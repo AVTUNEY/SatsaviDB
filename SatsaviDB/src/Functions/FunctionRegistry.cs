@@ -5,7 +5,6 @@ using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Functions;
 
-
 public sealed class SatsaviContext
 {
     public readonly Mem Result;
@@ -25,22 +24,17 @@ public sealed class SatsaviContext
     public void SetError(string msg) => SetNull();
 }
 
-
 public sealed class SatsaviAggContext
 {
 
     public object? UserData;
 }
 
-
 public delegate void SatsaviScalarFunc(SatsaviContext ctx, Mem[] args);
-
 
 public delegate void SatsaviAggStepFunc(SatsaviAggContext agg, Mem[] args);
 
-
 public delegate void SatsaviAggFinalFunc(SatsaviAggContext agg, SatsaviContext result);
-
 
 public sealed class FuncDef
 {
@@ -61,7 +55,6 @@ public sealed class FuncDef
     }
 }
 
-
 public static class FunctionRegistry
 {
     private static readonly Dictionary<string, FuncDef> _funcs =
@@ -80,13 +73,11 @@ public static class FunctionRegistry
         lock (_funcs) _funcs[func.Name] = func;
     }
 
-
     public static FuncDef? Lookup(string? name)
     {
         if (name == null) return null;
         lock (_funcs) return _funcs.GetValueOrDefault(name);
     }
-
 
     public static IReadOnlyList<string> GetAllNames()
     {

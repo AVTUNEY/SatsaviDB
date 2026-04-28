@@ -4,7 +4,6 @@ using System.Text;
 
 namespace SatsaviDB.Compiler;
 
-
 public sealed class SatsaviParseException : Exception
 {
     public int Position { get; }
@@ -26,13 +25,11 @@ public sealed class Tokenizer
         _pos = 0;
     }
 
-
     public Token Peek()
     {
         _peeked ??= ReadNext();
         return _peeked.Value;
     }
-
 
     public Token? LookAhead(int offset)
     {
@@ -75,7 +72,6 @@ public sealed class Tokenizer
         return false;
     }
 
-
     private Token ReadNext()
     {
         SkipWhitespaceAndComments();
@@ -86,10 +82,8 @@ public sealed class Tokenizer
 
         char c = _sql[_pos];
 
-
         if (c == '\'')
             return ReadStringLiteral(start);
-
 
         if ((c == 'x' || c == 'X') && _pos + 1 < _sql.Length && _sql[_pos + 1] == '\'')
         {
@@ -98,23 +92,18 @@ public sealed class Tokenizer
             return new Token(TokenType.Blob, blob.Value, start);
         }
 
-
         if (char.IsDigit(c))
             return ReadNumber(start);
-
 
         if (c == '.' && _pos + 1 < _sql.Length && char.IsDigit(_sql[_pos + 1]))
             return ReadNumber(start);
 
-
         if (IsIdStart(c))
             return ReadIdentifierOrKeyword(start);
-
 
         if (c == '"') return ReadQuotedId('"', '"', start);
         if (c == '`') return ReadQuotedId('`', '`', start);
         if (c == '[') return ReadQuotedId('[', ']', start);
-
 
         if (c == '?')
         {
@@ -132,7 +121,6 @@ public sealed class Tokenizer
                 return new Token(TokenType.Illegal, c.ToString(), start);
             return new Token(TokenType.Variable, _sql[start.._pos], start);
         }
-
 
         return ReadOperator(start);
     }
@@ -164,7 +152,6 @@ public sealed class Tokenizer
     {
         bool isFloat = false;
 
-
         if (_pos < _sql.Length && _sql[_pos] == '.')
         {
             isFloat = true;
@@ -178,7 +165,6 @@ public sealed class Tokenizer
             }
             return new Token(TokenType.Float, _sql[start.._pos], start);
         }
-
 
         if (_sql[_pos] == '0' && _pos + 1 < _sql.Length && (_sql[_pos + 1] == 'x' || _sql[_pos + 1] == 'X'))
         {
@@ -195,7 +181,6 @@ public sealed class Tokenizer
             }
             return new Token(TokenType.Integer, _sql[start.._pos], start);
         }
-
 
         while (_pos < _sql.Length && (char.IsDigit(_sql[_pos]) || _sql[_pos] == '_')) _pos++;
         if (_pos < _sql.Length && _sql[_pos] == '.')
@@ -342,13 +327,11 @@ public sealed class Tokenizer
             char c = _sql[_pos];
             if (char.IsWhiteSpace(c)) { _pos++; continue; }
 
-
             if (c == '-' && _pos + 1 < _sql.Length && _sql[_pos + 1] == '-')
             {
                 while (_pos < _sql.Length && _sql[_pos] != '\n') _pos++;
                 continue;
             }
-
 
             if (c == '/' && _pos + 1 < _sql.Length && _sql[_pos + 1] == '*')
             {
@@ -362,7 +345,6 @@ public sealed class Tokenizer
             break;
         }
     }
-
 
     private static readonly Dictionary<string, TokenType> Keywords =
         new(StringComparer.OrdinalIgnoreCase)

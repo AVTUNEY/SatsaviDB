@@ -30,7 +30,6 @@ internal static class JsonFunctions
     private static void R(string name, int nArg, SatsaviScalarFunc fn)
         => FunctionRegistry.Register(new FuncDef(name, nArg, fn));
 
-
     private static string? MemStr(Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0) return null;
@@ -52,7 +51,6 @@ internal static class JsonFunctions
         try { doc = JsonDocument.Parse(text); return true; }
         catch { return false; }
     }
-
 
     private static JsonElement? NavigatePath(JsonElement root, string path)
     {
@@ -154,7 +152,6 @@ internal static class JsonFunctions
         return "null";
     }
 
-
     private static void JsonValidate(SatsaviContext ctx, Mem[] args)
     {
         if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
@@ -163,7 +160,6 @@ internal static class JsonFunctions
         doc!.Dispose();
         ctx.SetText(text!);
     }
-
 
     private static void JsonValid(SatsaviContext ctx, Mem[] args)
     {
@@ -174,12 +170,10 @@ internal static class JsonFunctions
         ctx.SetInt64(1);
     }
 
-
     private static void JsonQuote(SatsaviContext ctx, Mem[] args)
     {
         ctx.SetText(MemToJsonValue(args[0]));
     }
-
 
     private static void JsonType(SatsaviContext ctx, Mem[] args)
     {
@@ -208,7 +202,6 @@ internal static class JsonFunctions
             });
         }
     }
-
 
     private static void JsonExtract(SatsaviContext ctx, Mem[] args)
     {
@@ -241,7 +234,6 @@ internal static class JsonFunctions
         }
     }
 
-
     private static void JsonObject(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length % 2 != 0) { ctx.SetNull(); return; }
@@ -258,7 +250,6 @@ internal static class JsonFunctions
         ctx.SetText(sb.ToString());
     }
 
-
     private static void JsonArray(SatsaviContext ctx, Mem[] args)
     {
         var sb = new StringBuilder("[");
@@ -270,7 +261,6 @@ internal static class JsonFunctions
         sb.Append(']');
         ctx.SetText(sb.ToString());
     }
-
 
     private static void JsonArrayLength(SatsaviContext ctx, Mem[] args)
     {
@@ -290,7 +280,6 @@ internal static class JsonFunctions
             ctx.SetInt64(el.GetArrayLength());
         }
     }
-
 
     private static void JsonKeys(SatsaviContext ctx, Mem[] args)
     {
@@ -320,7 +309,6 @@ internal static class JsonFunctions
         }
     }
 
-
     private static void JsonRemove(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length < 2) { ctx.SetNull(); return; }
@@ -340,7 +328,6 @@ internal static class JsonFunctions
         }
         catch { ctx.SetNull(); }
     }
-
 
     private enum JsonSetMode { Set, Insert, Replace }
 
@@ -370,7 +357,6 @@ internal static class JsonFunctions
     private static void JsonInsert(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Insert);
     private static void JsonReplace(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Replace);
 
-
     private static void JsonPatch(SatsaviContext ctx, Mem[] args)
     {
         string? base_ = MemStr(args[0]);
@@ -386,7 +372,6 @@ internal static class JsonFunctions
         }
         catch { ctx.SetNull(); }
     }
-
 
     private static object? CloneElement(JsonElement el) => el.ValueKind switch
     {

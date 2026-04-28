@@ -116,7 +116,7 @@ public sealed class AdvancedQueryTests : IDisposable
     public void GroupBy_CountsPerGroup()
     {
         var rows = DbHelper.Column(_conn, "SELECT dept, COUNT(*) FROM emp GROUP BY dept ORDER BY dept", 1);
-        // Eng=2, HR=2, Mkt=1
+
         Assert.Equal(new[] { "2", "2", "1" }, rows);
     }
 
@@ -158,7 +158,7 @@ public sealed class AdvancedQueryTests : IDisposable
     [Fact]
     public void Match_ReturnsRows()
     {
-        // MATCH stub always returns true; all rows visible
+
         var rows = DbHelper.Column(_conn, "SELECT id FROM jdoc WHERE data MATCH 'Alice'");
         Assert.Equal(2, rows.Count);
     }

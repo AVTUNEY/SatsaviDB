@@ -1,6 +1,5 @@
 namespace SatsaviDB;
 
-
 public enum ResultCode : int
 {
     OK = 0,
@@ -36,14 +35,12 @@ public enum ResultCode : int
     Done = 101,
 }
 
-
 public static class ExtendedResultCode
 {
 
     public const int ErrorMissingCollSeq = (int)ResultCode.Error | (1 << 8);
     public const int ErrorRetry = (int)ResultCode.Error | (2 << 8);
     public const int ErrorSnapshot = (int)ResultCode.Error | (3 << 8);
-
 
     public const int IoErrRead = (int)ResultCode.IoErr | (1 << 8);
     public const int IoErrShortRead = (int)ResultCode.IoErr | (2 << 8);
@@ -80,15 +77,12 @@ public static class ExtendedResultCode
     public const int IoErrCorruptFs = (int)ResultCode.IoErr | (33 << 8);
     public const int IoErrInPage = (int)ResultCode.IoErr | (34 << 8);
 
-
     public const int LockedSharedCache = (int)ResultCode.Locked | (1 << 8);
     public const int LockedVtab = (int)ResultCode.Locked | (2 << 8);
-
 
     public const int BusyRecovery = (int)ResultCode.Busy | (1 << 8);
     public const int BusySnapshot = (int)ResultCode.Busy | (2 << 8);
     public const int BusyTimeout = (int)ResultCode.Busy | (3 << 8);
-
 
     public const int CantOpenNoTempDir = (int)ResultCode.CantOpen | (1 << 8);
     public const int CantOpenIsDir = (int)ResultCode.CantOpen | (2 << 8);
@@ -96,11 +90,9 @@ public static class ExtendedResultCode
     public const int CantOpenConvPath = (int)ResultCode.CantOpen | (4 << 8);
     public const int CantOpenSymlink = (int)ResultCode.CantOpen | (6 << 8);
 
-
     public const int CorruptVtab = (int)ResultCode.Corrupt | (1 << 8);
     public const int CorruptSequence = (int)ResultCode.Corrupt | (2 << 8);
     public const int CorruptIndex = (int)ResultCode.Corrupt | (3 << 8);
-
 
     public const int ReadOnlyRecovery = (int)ResultCode.ReadOnly | (1 << 8);
     public const int ReadOnlyCantLock = (int)ResultCode.ReadOnly | (2 << 8);
@@ -109,9 +101,7 @@ public static class ExtendedResultCode
     public const int ReadOnlyCantInit = (int)ResultCode.ReadOnly | (5 << 8);
     public const int ReadOnlyDirectory = (int)ResultCode.ReadOnly | (6 << 8);
 
-
     public const int AbortRollback = (int)ResultCode.Abort | (2 << 8);
-
 
     public const int ConstraintCheck = (int)ResultCode.Constraint | (1 << 8);
     public const int ConstraintCommitHook = (int)ResultCode.Constraint | (2 << 8);
@@ -126,20 +116,15 @@ public static class ExtendedResultCode
     public const int ConstraintPinned = (int)ResultCode.Constraint | (11 << 8);
     public const int ConstraintDataType = (int)ResultCode.Constraint | (12 << 8);
 
-
     public const int NoticeRecoverWal = (int)ResultCode.Notice | (1 << 8);
     public const int NoticeRecoverRollback = (int)ResultCode.Notice | (2 << 8);
     public const int NoticeRbu = (int)ResultCode.Notice | (3 << 8);
 
-
     public const int WarningAutoIndex = (int)ResultCode.Warning | (1 << 8);
-
 
     public const int AuthUser = (int)ResultCode.Auth | (1 << 8);
 
-
     public const int OkLoadPermanently = (int)ResultCode.OK | (1 << 8);
-
 
     public static ResultCode Primary(int extendedCode) => (ResultCode)(extendedCode & 0xFF);
 }

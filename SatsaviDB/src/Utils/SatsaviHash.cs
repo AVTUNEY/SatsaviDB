@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Utils;
 
-
 public sealed class SatsaviHash
 {
 
@@ -14,7 +13,6 @@ public sealed class SatsaviHash
     private int _count;
 
     public int Count => _count;
-
 
     public bool Insert(string key, object value)
     {
@@ -46,7 +44,6 @@ public sealed class SatsaviHash
         if (_table[bucket] is not null) _table[bucket]!.Prev = newElem;
         _table[bucket] = newElem;
 
-
         newElem.NextAll = _first;
         if (_first is not null) _first.PrevAll = newElem;
         _first = newElem;
@@ -55,7 +52,6 @@ public sealed class SatsaviHash
         return true;
     }
 
-
     public object? Remove(string key)
     {
         if (_table.Length == 0) return null;
@@ -63,11 +59,9 @@ public sealed class SatsaviHash
         HashElem? elem = FindInChain(_table[slot], key);
         if (elem is null) return null;
 
-
         if (elem.Prev is not null) elem.Prev.Next = elem.Next;
         else _table[slot] = elem.Next;
         if (elem.Next is not null) elem.Next.Prev = elem.Prev;
-
 
         if (elem.PrevAll is not null) elem.PrevAll.NextAll = elem.NextAll;
         else _first = elem.NextAll;
@@ -76,7 +70,6 @@ public sealed class SatsaviHash
         _count--;
         return elem.Value;
     }
-
 
     public object? Find(string key)
     {
@@ -91,14 +84,12 @@ public sealed class SatsaviHash
         return value is not null;
     }
 
-
     public void Clear()
     {
         _table = Array.Empty<HashElem?>();
         _first = null;
         _count = 0;
     }
-
 
     public IEnumerable<(string Key, object Value)> Entries()
     {
@@ -109,7 +100,6 @@ public sealed class SatsaviHash
             cur = cur.NextAll;
         }
     }
-
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Hash(string key)
@@ -150,17 +140,14 @@ public sealed class SatsaviHash
         _table = newTable;
     }
 
-
     private sealed class HashElem
     {
         public readonly string Key;
         public readonly uint HashCode;
         public object Value;
 
-
         public HashElem? Next;
         public HashElem? Prev;
-
 
         public HashElem? NextAll;
         public HashElem? PrevAll;

@@ -2,13 +2,11 @@ using SatsaviDB.Utils;
 
 namespace SatsaviDB.IO;
 
-
 public sealed class DefaultVfs : IVirtualFileSystem
 {
     public const string VfsName = "default";
     public string Name => VfsName;
     public int MaxPathLength => 4096;
-
 
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
     {
@@ -39,7 +37,6 @@ public sealed class DefaultVfs : IVirtualFileSystem
 
             if ((flags & OpenFlags.DeleteOnClose) != 0)
                 options |= FileOptions.DeleteOnClose;
-
 
             if ((flags & (OpenFlags.MainDb | OpenFlags.MainJournal)) != 0)
                 options |= FileOptions.WriteThrough;
@@ -113,13 +110,11 @@ public sealed class DefaultVfs : IVirtualFileSystem
     public ResultCode CurrentTimeInt64(out long unixMs)
     {
 
-
         unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         return ResultCode.OK;
     }
 
     public int GetLastError() => 0;
-
 
     private static bool IsLocked(IOException ex) =>
         ex.HResult == unchecked((int)0x80070020) ||
@@ -137,7 +132,6 @@ public sealed class DefaultVfs : IVirtualFileSystem
         catch { return false; }
     }
 }
-
 
 internal sealed class DefaultFile : IVirtualFile
 {
@@ -203,7 +197,6 @@ internal sealed class DefaultFile : IVirtualFile
         catch (IOException) { size = 0; return ResultCode.IoErr; }
     }
 
-
     public ResultCode Lock(LockType lockType)
     {
         if (lockType <= _lockLevel) return ResultCode.OK;
@@ -228,7 +221,6 @@ internal sealed class DefaultFile : IVirtualFile
         return ResultCode.OK;
     }
 
-
     public ResultCode FileControl(int op, object? arg)
     {
         if (op == FileControlOp.SizeHint && arg is long hint)
@@ -244,7 +236,6 @@ internal sealed class DefaultFile : IVirtualFile
     public int SectorSize => 4096;
     public DeviceCharacteristics DeviceCharacteristics => DeviceCharacteristics.SafeAppend;
 
-
     public ResultCode ShmMap(int region, int regionSize, bool extend, out Memory<byte> memory)
     {
 
@@ -255,14 +246,12 @@ internal sealed class DefaultFile : IVirtualFile
     public void ShmBarrier() { }
     public ResultCode ShmUnmap(bool deleteFlag) => ResultCode.OK;
 
-
     public ResultCode Fetch(long offset, int count, out Memory<byte> memory)
     {
         memory = Memory<byte>.Empty;
         return ResultCode.OK;
     }
     public ResultCode Unfetch(long offset, Memory<byte> memory) => ResultCode.OK;
-
 
     public void Dispose()
     {
@@ -272,7 +261,6 @@ internal sealed class DefaultFile : IVirtualFile
         _stream.Dispose();
     }
 }
-
 
 internal static class FileLockTable
 {

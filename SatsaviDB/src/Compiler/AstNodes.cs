@@ -2,13 +2,11 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-
 public abstract class Statement
 {
-    /// <summary>Original SQL text for this statement; set by the compiler pipeline to persist DDL into satsavi_master.</summary>
+
     public string? OriginalSql;
 }
-
 
 public enum ExprKind
 {
@@ -30,7 +28,6 @@ public enum ExprKind
     Raise,
 }
 
-
 public class Expr
 {
     public ExprKind Kind;
@@ -50,6 +47,7 @@ public class Expr
     public WindowSpec? Over;
     public Expr? Filter;
     public RaiseType RaiseHow;
+    public Expr? LeftExpr;
 }
 
 public enum RaiseType { Abort, Fail, Ignore, Rollback }
@@ -77,7 +75,6 @@ public class WindowSpec
     public Expr? FrameEndOffset;
 }
 
-
 public class ResultColumn
 {
     public Expr? Expression;
@@ -85,7 +82,6 @@ public class ResultColumn
     public bool IsStar;
     public string? TableStar;
 }
-
 
 public class FromItem
 {
@@ -115,14 +111,12 @@ public enum JoinType
     Full = 64,
 }
 
-
 public class OrderByItem
 {
     public Expr Expr = null!;
     public bool Desc;
     public bool NullsLast;
 }
-
 
 public class Select : Statement
 {
@@ -145,7 +139,6 @@ public class Select : Statement
 
 public enum CompoundOp { None, Union, UnionAll, Intersect, Except }
 
-
 public class InsertStmt : Statement
 {
     public string Table = "";
@@ -165,7 +158,6 @@ public class InsertStmt : Statement
     public List<ResultColumn>? Returning;
 }
 
-
 public class UpdateStmt : Statement
 {
     public string Table = "";
@@ -181,7 +173,6 @@ public class UpdateStmt : Statement
     public List<ResultColumn>? Returning;
 }
 
-
 public class DeleteStmt : Statement
 {
     public string Table = "";
@@ -193,11 +184,9 @@ public class DeleteStmt : Statement
     public List<ResultColumn>? Returning;
 }
 
-
 public enum ConflictClause { None, Rollback, Abort, Fail, Ignore, Replace }
 
 public enum FkAction { NoAction, Cascade, SetNull, SetDefault, Restrict }
-
 
 public class ColumnDef
 {
@@ -220,7 +209,6 @@ public class ColumnDef
     public bool IsGenerated;
 }
 
-
 public class TableConstraint
 {
     public enum Kind { PrimaryKey, Unique, Check, ForeignKey }
@@ -232,7 +220,6 @@ public class TableConstraint
     public FkAction FkOnDelete;
     public FkAction FkOnUpdate;
 }
-
 
 public class CreateTableStmt : Statement
 {
@@ -248,7 +235,6 @@ public class CreateTableStmt : Statement
     public Select? AsSelect;
 }
 
-
 public class DropTableStmt : Statement
 {
     public string Table = "";
@@ -256,7 +242,6 @@ public class DropTableStmt : Statement
     public bool IfExists;
     public bool IsView;
 }
-
 
 public class CreateIndexStmt : Statement
 {
@@ -276,14 +261,12 @@ public class IndexedColumn
     public bool Desc;
 }
 
-
 public class DropIndexStmt : Statement
 {
     public string Index = "";
     public string? Schema;
     public bool IfExists;
 }
-
 
 public class BeginStmt : Statement { public TransactionMode Mode; }
 public class CommitStmt : Statement { }
@@ -293,7 +276,6 @@ public class ReleaseStmt : Statement { public string Name = ""; }
 
 public enum TransactionMode { Deferred, Immediate, Exclusive }
 
-
 public class PragmaStmt : Statement
 {
     public string Name = "";
@@ -302,13 +284,11 @@ public class PragmaStmt : Statement
     public bool IsCall;
 }
 
-
 public class ExplainStmt : Statement
 {
     public Statement Inner = null!;
     public bool QueryPlan;
 }
-
 
 public class CteDefinition
 {
@@ -316,7 +296,6 @@ public class CteDefinition
     public List<string>? ColumnNames;
     public Select Body = null!;
 }
-
 
 public enum AlterAction { Rename, RenameColumn, AddColumn, DropColumn }
 
@@ -331,7 +310,6 @@ public class AlterTableStmt : Statement
     public ColumnDef? NewColumn;
     public string? DropColumnName;
 }
-
 
 public enum TriggerTiming { Before, After, InsteadOf }
 public enum TriggerEvent { Insert, Update, Delete }
@@ -356,7 +334,6 @@ public class DropTriggerStmt : Statement
     public bool IfExists;
 }
 
-
 public class AttachStmt : Statement
 {
     public Expr FileName = null!;
@@ -367,7 +344,6 @@ public class DetachStmt : Statement
 {
     public string SchemaName = "";
 }
-
 
 public class VacuumStmt : Statement
 {
@@ -387,7 +363,6 @@ public class ReindexStmt : Statement
     public string? Target;
 }
 
-
 public class CreateVirtualTableStmt : Statement
 {
     public string Name = "";
@@ -396,7 +371,6 @@ public class CreateVirtualTableStmt : Statement
     public string ModuleName = "";
     public List<string> ModuleArgs = new();
 }
-
 
 public static class StatementSerializer
 {
@@ -469,8 +443,23 @@ public static class StatementSerializer
             ExprKind.Like => $"({ExprToSql(e.Args?[0])} LIKE {ExprToSql(e.Args?[1])})",
             ExprKind.Glob => $"({ExprToSql(e.Args?[0])} GLOB {ExprToSql(e.Args?[1])})",
             ExprKind.Raise => $"RAISE({e.RaiseHow.ToString().ToUpper()}{(e.StrVal != null ? ", '" + e.StrVal + "'" : "")})",
+            ExprKind.Case => BuildCaseSql(e),
             _ => e.StrVal ?? e.Name ?? "?"
         };
+    }
+
+    private static string BuildCaseSql(Expr e)
+    {
+        var sb = new System.Text.StringBuilder("CASE");
+        if (e.LeftExpr != null) sb.Append(' ').Append(ExprToSql(e.LeftExpr));
+        var args = e.Args ?? new System.Collections.Generic.List<Expr>();
+        bool hasElse = args.Count % 2 == 1;
+        int nPairs = hasElse ? args.Count - 1 : args.Count;
+        for (int i = 0; i < nPairs; i += 2)
+            sb.Append(" WHEN ").Append(ExprToSql(args[i])).Append(" THEN ").Append(ExprToSql(args[i + 1]));
+        if (hasElse) sb.Append(" ELSE ").Append(ExprToSql(args[args.Count - 1]));
+        sb.Append(" END");
+        return sb.ToString();
     }
 
     private static string BuildFunctionSql(Expr e)

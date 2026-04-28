@@ -25,7 +25,6 @@ internal static class AggregateFunctions
     private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final)
         => FunctionRegistry.Register(new FuncDef(name, nArg, step, final));
 
-
     private sealed class CountState { public long N; }
 
     private static void CountStep(SatsaviAggContext agg, Mem[] args)
@@ -42,7 +41,6 @@ internal static class AggregateFunctions
         var st = agg.UserData as CountState;
         ctx.SetInt64(st?.N ?? 0);
     }
-
 
     private sealed class SumState
     {
@@ -101,7 +99,6 @@ internal static class AggregateFunctions
         ctx.SetDouble(total);
     }
 
-
     private sealed class AvgState { public double Sum; public long Count; }
 
     private static void AvgStep(SatsaviAggContext agg, Mem[] args)
@@ -121,7 +118,6 @@ internal static class AggregateFunctions
         if (st == null || st.Count == 0) { ctx.SetNull(); return; }
         ctx.SetDouble(st.Sum / st.Count);
     }
-
 
     private sealed class MinMaxState { public Mem? Best; public bool IsMax; }
 
@@ -165,7 +161,6 @@ internal static class AggregateFunctions
         BuiltinFunctions.Copy(st.Best, ctx.Result);
     }
 
-
     private sealed class GroupConcatState
     {
         public readonly StringBuilder Sb = new();
@@ -179,7 +174,6 @@ internal static class AggregateFunctions
         var st = (GroupConcatState)agg.UserData;
 
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-
 
         if (args.Length >= 2 && (args[1].Flags & MemFlags.Null) == 0)
             st.Sep = BuiltinFunctions.StrVal(args[1]) ?? ",";
@@ -195,7 +189,6 @@ internal static class AggregateFunctions
         if (st == null || st.First) { ctx.SetNull(); return; }
         ctx.SetText(st.Sb.ToString());
     }
-
 
     private sealed class JsonGroupArrayState { public readonly List<object?> Items = new(); }
 
@@ -213,7 +206,6 @@ internal static class AggregateFunctions
         if (st == null) { ctx.SetText("[]"); return; }
         ctx.SetText(JsonSerializer.Serialize(st.Items));
     }
-
 
     private sealed class JsonGroupObjectState { public readonly List<(string Key, object? Val)> Pairs = new(); }
 
@@ -235,7 +227,6 @@ internal static class AggregateFunctions
             dict[k] = v;
         ctx.SetText(JsonSerializer.Serialize(dict));
     }
-
 
     private static object? MemToJsonValue(Mem m)
     {

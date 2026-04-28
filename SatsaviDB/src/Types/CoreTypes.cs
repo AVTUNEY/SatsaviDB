@@ -2,12 +2,11 @@ using SatsaviDB.Utils;
 
 namespace SatsaviDB.Types;
 
-
 public readonly struct LogEst : IEquatable<LogEst>, IComparable<LogEst>
 {
     private readonly short Value;
     public LogEst(short v) => Value = v;
-    
+
     public static implicit operator LogEst(short v) => new(v);
     public static implicit operator short(LogEst le) => le.Value;
 
@@ -35,34 +34,25 @@ public struct Token
     public override string ToString() => $"Token(off={Offset}, len={Length})";
 }
 
-
 public sealed class Schema
 {
 
     public int SchemaVersion;
 
-
     public int IVersion;
-
 
     public SchemaFlags Flags;
 
-
     public TextEncoding Encoding;
-
 
     public readonly SatsaviHash TableHash = new();
 
-
     public readonly SatsaviHash IndexHash = new();
-
 
     public readonly SatsaviHash TriggerHash = new();
 
-
     public readonly SatsaviHash FKeyHash = new();
 }
-
 
 [Flags]
 public enum SchemaFlags : ushort
@@ -73,29 +63,23 @@ public enum SchemaFlags : ushort
     Empty = 0x0004,
 }
 
-
 public sealed class Db
 {
 
     public string Name = string.Empty;
 
-
     public Schema? Schema;
-
 
     public byte SafetyLevel;
 
-
     public bool IsInMemory;
 }
-
 
 internal sealed class LookasideSlot
 {
     public LookasideSlot? Next = null;
     public byte[]? Buffer = null;
 }
-
 
 public sealed class Lookaside
 {
@@ -109,7 +93,6 @@ public sealed class Lookaside
     internal LookasideSlot? SmallFree = null;
     internal LookasideSlot? Free = null;
 }
-
 
 public sealed class BusyHandler
 {
@@ -140,7 +123,6 @@ public sealed class VarNameList
         _data[start] = 0;
         _data[start + 1] = name.Length;
         _data[start + 2] = id;
-
 
         Span<byte> dst = System.Runtime.InteropServices.MemoryMarshal
             .AsBytes(_data.AsSpan(start + 3, nameWords));

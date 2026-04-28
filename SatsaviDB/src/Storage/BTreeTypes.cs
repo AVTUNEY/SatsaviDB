@@ -3,7 +3,6 @@ using SatsaviDB.Types;
 
 namespace SatsaviDB.Storage;
 
-
 [Flags]
 internal enum PageTypeFlags : byte
 {
@@ -13,7 +12,6 @@ internal enum PageTypeFlags : byte
     Leaf = 0x08,
 }
 
-
 internal struct CellInfo
 {
     public long NKey;
@@ -22,7 +20,6 @@ internal struct CellInfo
     public ushort NLocal;
     public ushort NSize;
 }
-
 
 internal sealed class MemPage
 {
@@ -44,7 +41,6 @@ internal sealed class MemPage
     public ushort NCell;
     public ushort MaskPage;
 
-
     public ushort[] AiOvfl = new ushort[4];
     public byte[]?[] ApOvfl = new byte[]?[4];
 
@@ -55,7 +51,6 @@ internal sealed class MemPage
     public PageTypeFlags Flags;
 }
 
-
 internal enum BtLockType : byte { Read = 1, Write = 2 }
 
 internal sealed class BtLock
@@ -65,7 +60,6 @@ internal sealed class BtLock
     public BtLockType ELock;
     public BtLock? Next;
 }
-
 
 internal sealed class BtShared
 {
@@ -94,7 +88,6 @@ internal sealed class BtShared
     public Schema? BtSchema;
     public object? SchemaOwner;
 
-
     public int NRef;
     public BtShared? Next;
     public BtLock? PLock;
@@ -104,13 +97,10 @@ internal sealed class BtShared
     public byte[]? TmpSpace;
     public int NPreformatSize;
 
-
     public readonly object Mutex = new();
-
 
     public Bitvec? HasContent;
 }
-
 
 [Flags]
 internal enum BtSharedFlags : ushort
@@ -126,7 +116,6 @@ internal enum BtSharedFlags : ushort
     Pending = 0x0080,
 }
 
-
 internal sealed partial class BTree
 {
     public object? Db;
@@ -140,10 +129,8 @@ internal sealed partial class BTree
     public BTree? Next;
     public BTree? Prev;
 
-
     public BtLock Lock = new();
 }
-
 
 internal enum TransactionState : byte
 {
@@ -151,7 +138,6 @@ internal enum TransactionState : byte
     Read = 1,
     Write = 2,
 }
-
 
 internal sealed class BtCursor
 {
@@ -164,10 +150,8 @@ internal sealed class BtCursor
     public BTree? Pbtree;
     public uint[]? AOverflow;
 
-
     public byte[]? SavedKey;
     public long NKey;
-
 
     public BtShared? Bt;
     public BtCursor? Next;
@@ -183,7 +167,6 @@ internal sealed class BtCursor
     public MemPage? PPage;
     public MemPage?[] ApPage = new MemPage?[BTreeConstants.MaxDepth - 1];
 
-
     public const byte BTCF_WriteFlag = 0x01;
     public const byte BTCF_ValidNKey = 0x02;
     public const byte BTCF_ValidOvfl = 0x04;
@@ -193,7 +176,6 @@ internal sealed class BtCursor
     public const byte BTCF_Pinned = 0x40;
 }
 
-
 internal enum CursorState : byte
 {
     Valid = 0,
@@ -202,7 +184,6 @@ internal enum CursorState : byte
     RequireSeek = 3,
     Fault = 4,
 }
-
 
 [Flags]
 internal enum CursorFlags : byte
@@ -217,7 +198,6 @@ internal enum CursorFlags : byte
     Pinned = 0x40,
 }
 
-
 internal sealed class KeyInfo
 {
     public TextEncoding Enc;
@@ -227,10 +207,8 @@ internal sealed class KeyInfo
     public byte[]? SortFlags;
 }
 
-
 internal sealed class BtreePayload
 {
-
 
     public byte[]? PKey;
     public long NKey;
@@ -242,12 +220,10 @@ internal sealed class BtreePayload
     public ushort NMem;
 }
 
-
 internal static class BTreeConstants
 {
     public const int MaxDepth = 20;
     public const int MaxLocal = 65501;
-
 
     public const int FreePageCount = 0;
     public const int SchemaVersion = 1;
@@ -260,23 +236,19 @@ internal static class BTreeConstants
     public const int ApplicationId = 8;
     public const int DataVersion = 15;
 
-
     public const int IntKey = 1;
     public const int BlobKey = 2;
-
 
     public const byte SavePosition = 0x02;
     public const byte AuxDelete = 0x04;
     public const byte Append = 0x08;
     public const byte Preformat = 0x80;
 
-
     public const byte PtrmapRootPage = 1;
     public const byte PtrmapFreePage = 2;
     public const byte PtrmapOverflow1 = 3;
     public const byte PtrmapOverflow2 = 4;
     public const byte PtrmapBtree = 5;
-
 
     public const int OmitJournal = 1;
     public const int Memory = 2;

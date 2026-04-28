@@ -4,14 +4,12 @@ using System.Text;
 
 namespace SatsaviDB.Vdbe;
 
-
 public static class TextEncoding
 {
     public const byte Utf8 = 1;
     public const byte Utf16Le = 2;
     public const byte Utf16Be = 3;
 }
-
 
 public enum Affinity : byte
 {
@@ -24,10 +22,8 @@ public enum Affinity : byte
     None = 0,
 }
 
-
 public static class VdbeMem
 {
-
 
     public static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
     public static bool IsInt(Mem m) => (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
@@ -35,7 +31,6 @@ public static class VdbeMem
     public static bool IsStr(Mem m) => (m.Flags & MemFlags.Str) != 0;
     public static bool IsBlob(Mem m) => (m.Flags & MemFlags.Blob) != 0;
     public static bool IsNumeric(Mem m) => (m.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
-
 
     public static bool ToInteger(Mem m, out long val)
     {
@@ -69,7 +64,6 @@ public static class VdbeMem
         else m.SetInt64(0);
     }
 
-
     public static bool ToReal(Mem m, out double val)
     {
         if ((m.Flags & MemFlags.Real) != 0) { val = m.R; return true; }
@@ -91,7 +85,6 @@ public static class VdbeMem
         if (ToReal(m, out double v)) m.SetDouble(v);
         else m.SetDouble(0.0);
     }
-
 
     public static void Stringify(Mem m, byte enc = TextEncoding.Utf8)
     {
@@ -134,7 +127,6 @@ public static class VdbeMem
         return s;
     }
 
-
     public static void ApplyAffinity(Mem m, Affinity aff, byte enc)
     {
         switch (aff)
@@ -171,7 +163,6 @@ public static class VdbeMem
         }
     }
 
-
     public static int Compare(Mem lhs, Mem rhs, string? pColl)
     {
 
@@ -184,10 +175,8 @@ public static class VdbeMem
             return 1;
         }
 
-
         MemFlags lf = lhs.Flags & MemFlags.TypeMask;
         MemFlags rf = rhs.Flags & MemFlags.TypeMask;
-
 
         bool lNum = (lhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
         bool rNum = (rhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
@@ -204,10 +193,8 @@ public static class VdbeMem
             return ld.CompareTo(rd);
         }
 
-
         if (lNum && !rNum) return -1;
         if (!lNum && rNum) return 1;
-
 
         if ((lf & MemFlags.Str) != 0 && (rf & MemFlags.Str) != 0)
         {
@@ -234,14 +221,12 @@ public static class VdbeMem
             return cmp != 0 ? cmp : llen - rlen;
         }
 
-
         if ((lf & MemFlags.Blob) != 0 && (rf & MemFlags.Blob) != 0)
         {
             if (lhs.Z == null || rhs.Z == null) return lhs.N - rhs.N;
             int cmp = CompareBytes(lhs.Z, 0, lhs.N, rhs.Z, 0, rhs.N);
             return cmp != 0 ? cmp : lhs.N - rhs.N;
         }
-
 
         if ((lf & MemFlags.Str) != 0) return -1;
         if ((rf & MemFlags.Str) != 0) return 1;
@@ -271,7 +256,6 @@ public static class VdbeMem
         return aLen - bLen;
     }
 
-
     public static uint SerialType(Mem m, int fileFormat)
     {
         if ((m.Flags & MemFlags.Null) != 0) return 0;
@@ -298,7 +282,6 @@ public static class VdbeMem
         return 0;
     }
 
-
     public static int SerialTypeLen(uint st)
     {
         if (st >= 12)
@@ -320,7 +303,6 @@ public static class VdbeMem
             _ => 0,
         };
     }
-
 
     public static int SerialPut(Span<byte> buf, Mem m, uint serialType)
     {
@@ -353,7 +335,6 @@ public static class VdbeMem
         }
         return len;
     }
-
 
     public static int SerialGet(ReadOnlySpan<byte> buf, uint serialType, Mem m)
     {

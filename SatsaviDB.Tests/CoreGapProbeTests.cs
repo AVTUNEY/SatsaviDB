@@ -72,7 +72,7 @@ public class CoreGapProbeTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE t(a INT, b TEXT, c REAL)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,'x',1.5)");
         DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN b");
-        var cols = DbHelper.Column(_conn, "PRAGMA table_info(t)"); // col names
+        var cols = DbHelper.Column(_conn, "PRAGMA table_info(t)");
         Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM pragma_table_info('t')"));
     }
 

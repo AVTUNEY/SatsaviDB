@@ -8,18 +8,9 @@ using SatsaviDB;
 
 namespace SatsaviDB.Cli;
 
-/// <summary>
-/// Production-ready interactive shell for SatsaviDB.
-///
-/// Usage:
-///   satsavi                           -- open in-memory DB, interactive
-///   satsavi FILE                      -- open FILE, interactive
-///   satsavi FILE "SQL"                -- open FILE, run SQL, exit
-///   satsavi --batch -e "SQL" FILE     -- batch mode
-/// </summary>
 public sealed class Shell : IDisposable
 {
-    // ── State ─────────────────────────────────────────────────────────────────
+
 
     private SatsaviConnection? _conn;
     private string            _dbPath    = ":memory:";
@@ -32,12 +23,12 @@ public sealed class Shell : IDisposable
     private bool              _echo      = false;
     private bool              _bail      = false;
     private TextWriter        _out       = Console.Out;
-    private TextWriter?       _fileOut;          // set by .output / .once
-    private bool              _onceOut   = false; // if true, close after next result
+    private TextWriter?       _fileOut;
+    private bool              _onceOut   = false;
     private bool              _color     = true;
     private bool              _interactive = false;
 
-    // ANSI helpers — disabled when stdout is redirected or NO_COLOR is set
+
     private string Dim(string s)    => _color ? $"\x1b[2m{s}\x1b[0m"   : s;
     private string Bold(string s)   => _color ? $"\x1b[1m{s}\x1b[0m"   : s;
     private string Green(string s)  => _color ? $"\x1b[32m{s}\x1b[0m"  : s;
@@ -45,7 +36,7 @@ public sealed class Shell : IDisposable
     private string Red(string s)    => _color ? $"\x1b[31m{s}\x1b[0m"  : s;
     private string Cyan(string s)   => _color ? $"\x1b[36m{s}\x1b[0m"  : s;
 
-    // ── Entry point ───────────────────────────────────────────────────────────
+
 
     public static int Run(string[] args)
     {
@@ -55,12 +46,12 @@ public sealed class Shell : IDisposable
 
     private int Execute(string[] args)
     {
-        // Detect color support
+
         _color = !Console.IsOutputRedirected
                && Environment.GetEnvironmentVariable("NO_COLOR") == null
                && Environment.GetEnvironmentVariable("TERM") != "dumb";
 
-        // Parse command-line
+
         var initCmds = new List<string>();
         var execSqls = new List<string>();
         var files    = new List<string>();
@@ -127,16 +118,16 @@ public sealed class Shell : IDisposable
             }
         }
 
-        // First positional = database file
+
         if (files.Count > 0)
         {
             _dbPath = files[0];
-            // Remaining positionals = inline SQL
+
             for (int i = 1; i < files.Count; i++)
                 execSqls.Add(files[i]);
         }
 
-        // Open database
+
         try { OpenDatabase(_dbPath); }
         catch (Exception ex)
         {
@@ -144,15 +135,15 @@ public sealed class Shell : IDisposable
             return 1;
         }
 
-        // Run --init files
+
         foreach (var path in initCmds)
             if (!RunFile(path)) return 1;
 
-        // Run -e / positional SQL statements
+
         foreach (var sql in execSqls)
             if (!RunStatement(sql)) return 1;
 
-        // If we got explicit SQL or batch mode, don't enter interactive loop
+
         if (execSqls.Count > 0 || batch || Console.IsInputRedirected)
         {
             if (Console.IsInputRedirected)
@@ -163,12 +154,12 @@ public sealed class Shell : IDisposable
             return 0;
         }
 
-        // Interactive REPL
+
         _interactive = true;
         return Repl();
     }
 
-    // ── Database open/close ───────────────────────────────────────────────────
+
 
     private void OpenDatabase(string path)
     {
@@ -178,7 +169,7 @@ public sealed class Shell : IDisposable
         _conn.Open();
     }
 
-    // ── Interactive REPL ──────────────────────────────────────────────────────
+
 
     private int Repl()
     {
@@ -202,7 +193,7 @@ public sealed class Shell : IDisposable
 
             string trimmed = line.Trim();
 
-            // Blank line while in continuation → execute whatever is buffered
+
             if (trimmed == "")
             {
                 if (inSql && sb.Length > 0)
@@ -214,7 +205,7 @@ public sealed class Shell : IDisposable
                 continue;
             }
 
-            // Dot commands are always single-line
+
             if (!inSql && trimmed.StartsWith('.'))
             {
                 if (!HandleDotCommand(trimmed)) return 0;
@@ -223,7 +214,7 @@ public sealed class Shell : IDisposable
 
             sb.AppendLine(line);
 
-            // Execute when buffer ends with ';' (semicolon is optional — blank line also works)
+
             string accumulated = sb.ToString().Trim();
             if (accumulated.EndsWith(';'))
             {
@@ -241,13 +232,13 @@ public sealed class Shell : IDisposable
 
     private static bool IsCompleteStatement(string sql)
     {
-        // A statement is complete if the last non-whitespace char is ';'
-        // or it's a dot-command. Simple but sufficient for REPL.
+
+
         var s = sql.TrimEnd();
         return s.EndsWith(';');
     }
 
-    // ── Statement execution ───────────────────────────────────────────────────
+
 
     private bool RunStatement(string sql)
     {
@@ -260,7 +251,7 @@ public sealed class Shell : IDisposable
         var sw = _timer ? Stopwatch.StartNew() : null;
         try
         {
-            // Split on ';' to handle multi-statement input
+
             foreach (var stmt in SplitStatements(sql))
             {
                 var s = stmt.Trim();
@@ -306,7 +297,7 @@ public sealed class Shell : IDisposable
         MaybeCloseOnce();
     }
 
-    // ── .once / .output writer management ────────────────────────────────────
+
 
     private TextWriter CurrentWriter()
     {
@@ -325,7 +316,7 @@ public sealed class Shell : IDisposable
         }
     }
 
-    // ── File execution ────────────────────────────────────────────────────────
+
 
     private bool RunFile(string path)
     {
@@ -348,7 +339,7 @@ public sealed class Shell : IDisposable
         while ((line = reader.ReadLine()) != null)
         {
             string t = line.Trim();
-            if (t.StartsWith("--")) continue;           // SQL comment
+            if (t.StartsWith("--")) continue;
             if (t.StartsWith('.'))
             {
                 if (sb.Length > 0)
@@ -371,9 +362,9 @@ public sealed class Shell : IDisposable
         return true;
     }
 
-    // ── Dot commands ──────────────────────────────────────────────────────────
 
-    /// <returns>false = exit shell</returns>
+
+
     private bool HandleDotCommand(string line)
     {
         var parts = SplitArgs(line);
@@ -556,7 +547,7 @@ public sealed class Shell : IDisposable
         return true;
     }
 
-    // ── .dump ─────────────────────────────────────────────────────────────────
+
 
     private void DumpDatabase(string? tableName)
     {
@@ -620,7 +611,7 @@ public sealed class Shell : IDisposable
         MaybeCloseOnce();
     }
 
-    // ── .import ───────────────────────────────────────────────────────────────
+
 
     private void ImportCsv(string path, string tableName)
     {
@@ -634,7 +625,7 @@ public sealed class Shell : IDisposable
             var cols = ParseCsvLine(header);
             int n    = cols.Count;
 
-            // Create table if not exists
+
             var colDefs = string.Join(", ", cols.Select(c => $"\"{c.Replace("\"", "\"\"")}\" TEXT"));
             RunStatement($"CREATE TABLE IF NOT EXISTS \"{tableName}\" ({colDefs});");
 
@@ -656,15 +647,15 @@ public sealed class Shell : IDisposable
         }
     }
 
-    // ── Utilities ─────────────────────────────────────────────────────────────
+
 
     private static IEnumerable<string> SplitStatements(string sql)
     {
-        // Very lightweight splitter — splits on ';' that are not inside strings
+
         var  sb     = new StringBuilder();
         bool inStr  = false;
         char strCh  = '\0';
-        bool inLine = false;   // -- comment
+        bool inLine = false;
 
         for (int i = 0; i < sql.Length; i++)
         {
@@ -697,7 +688,7 @@ public sealed class Shell : IDisposable
                 if (c == strCh)
                 {
                     if (i + 1 < sql.Length && sql[i + 1] == strCh)
-                    { sb.Append(sql[++i]); }   // escaped quote
+                    { sb.Append(sql[++i]); }
                     else inStr = false;
                 }
                 continue;
@@ -724,7 +715,7 @@ public sealed class Shell : IDisposable
         bool inQ   = false;
         char qch   = '\0';
 
-        foreach (char c in line)
+        foreach (var c in line)
         {
             if (inQ)
             {
@@ -777,7 +768,7 @@ public sealed class Shell : IDisposable
         _onceOut = false;
     }
 
-    // ── Help text ─────────────────────────────────────────────────────────────
+
 
     private static void PrintHelp()
     {
@@ -843,7 +834,7 @@ Dot commands (start with '.', one per line):
 """);
     }
 
-    // ── IDisposable ───────────────────────────────────────────────────────────
+
 
     public void Dispose()
     {

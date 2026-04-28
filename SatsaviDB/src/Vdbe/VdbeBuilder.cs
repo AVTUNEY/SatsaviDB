@@ -3,13 +3,11 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Vdbe;
 
-
 public sealed class VdbeBuilder
 {
     private readonly Vdbe _v;
     private int _nReg;
     private readonly List<int> _fixup = new();
-
 
     private int[] _aLabel = new int[8];
     private int _nLabel;
@@ -19,9 +17,7 @@ public sealed class VdbeBuilder
 
     public Vdbe Vdbe => _v;
 
-
     public int NextCursorSlot => _v.NCursor;
-
 
     public int AllocReg(int n = 1)
     {
@@ -44,7 +40,6 @@ public sealed class VdbeBuilder
         _v.NMem = needed;
     }
 
-
     private int GrowOps()
     {
         if (_v.NOp >= _v.AOp.Length)
@@ -54,7 +49,6 @@ public sealed class VdbeBuilder
         }
         return _v.NOp++;
     }
-
 
     public int AddOp0(Opcode op)
     {
@@ -101,7 +95,6 @@ public sealed class VdbeBuilder
         return AddOp4(op, p1, p2, p3, new P4Union { Z = p4 }, P4Type.Static);
     }
 
-
     public int MakeLabel()
     {
         if (_nLabel >= _aLabel.Length)
@@ -110,13 +103,11 @@ public sealed class VdbeBuilder
         return ~(_nLabel++);
     }
 
-
     public void ResolveLabel(int label)
     {
         int idx = ~label;
         int addr = _v.NOp;
         _aLabel[idx] = addr;
-
 
         for (int i = 0; i < _v.NOp; i++)
         {
@@ -126,7 +117,6 @@ public sealed class VdbeBuilder
             if (op.P3 == label) op.P3 = addr;
         }
     }
-
 
     public void FixupLabels()
     {
@@ -186,13 +176,11 @@ public sealed class VdbeBuilder
         _ => false
     };
 
-
     public void ChangeToNoop(int addr)
     {
         if (addr < _v.NOp)
             _v.AOp[addr] = new VdbeOp { Opcode = Opcode.Noop };
     }
-
 
     public void JumpHere(int addr)
     {
@@ -200,9 +188,7 @@ public sealed class VdbeBuilder
             _v.AOp[addr].P2 = _v.NOp;
     }
 
-
     public ref VdbeOp GetOp(int addr) => ref _v.AOp[addr];
-
 
     public int AllocCursor(int nCursor)
     {
@@ -215,7 +201,6 @@ public sealed class VdbeBuilder
         _v.NCursor = Math.Max(_v.NCursor, nCursor);
         return nCursor - 1;
     }
-
 
     public void SetNumCols(int n)
     {
@@ -237,7 +222,6 @@ public sealed class VdbeBuilder
         }
     }
 
-
     public void FinalizeProgram()
     {
         FixupLabels();
@@ -246,7 +230,6 @@ public sealed class VdbeBuilder
             Array.Resize(ref _v.AOp, _v.NOp);
         _v.EVdbeState = VdbeState.Ready;
     }
-
 
     public string Explain()
     {

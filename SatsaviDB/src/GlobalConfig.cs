@@ -4,60 +4,43 @@ using SatsaviDB.Utils;
 
 namespace SatsaviDB;
 
-
 public sealed class GlobalConfig
 {
-
 
     private static readonly GlobalConfig _instance = new();
     public static GlobalConfig Instance => _instance;
 
     private GlobalConfig() { }
 
-
     public int ThreadSafe { get; set; } = 2;
-
 
     public long MemoryLimit { get; set; } = 0;
 
-
     public long HeapAlarmThreshold { get; set; } = long.MaxValue;
-
 
     public Action<long>? HeapAlarmCallback { get; set; }
 
-
     public int PageCacheSize { get; set; } = 0;
 
-
     public int PageCacheSlotSize { get; set; } = SatsaviLimits.DefaultPageSize + 8;
-
 
     public int LookasideSize { get; set; } = SatsaviLimits.DefaultLookasideSize;
     public int LookasideSlots { get; set; } = SatsaviLimits.DefaultLookasideSlots;
 
-
     public long DefaultMmapSize { get; set; } = SatsaviLimits.DefaultMmapSize;
-
 
     public long MaxMmapSize { get; set; } = SatsaviLimits.MaxMmapSize;
 
-
     public Action<int, string>? LogCallback { get; set; }
-
 
     public int WalAutoCheckpoint { get; set; } = SatsaviLimits.DefaultWalAutoCheckpoint;
 
-
     public SatsaviRandom Prng { get; } = SatsaviRandom.Instance;
-
 
     private volatile bool _initialized;
     private readonly object _initLock = new();
 
-
     public bool IsInitialized => _initialized;
-
 
     public void Initialize()
     {
@@ -70,7 +53,6 @@ public sealed class GlobalConfig
             _initialized = true;
         }
     }
-
 
     public void Reset()
     {
@@ -91,7 +73,6 @@ public sealed class GlobalConfig
             _initialized = false;
         }
     }
-
 
     public void Log(int errCode, string message) => LogCallback?.Invoke(errCode, message);
     public void Log(ResultCode rc, string message) => Log((int)rc, message);

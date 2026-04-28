@@ -5,12 +5,10 @@ using SatsaviDB.Vdbe;
 
 namespace SatsaviDB;
 
-
 public sealed class SatsaviCommand : IDisposable
 {
     private SatsaviStatement? _compiled;
     private bool _disposed;
-
 
     public SatsaviCommand() { }
 
@@ -32,7 +30,6 @@ public sealed class SatsaviCommand : IDisposable
         Transaction = transaction;
     }
 
-
     private string _commandText = string.Empty;
     public string CommandText
     {
@@ -43,7 +40,6 @@ public sealed class SatsaviCommand : IDisposable
     public SatsaviTransaction? Transaction { get; set; }
     public SatsaviParameterCollection Parameters { get; } = new();
 
-
     public void Prepare()
     {
         EnsureConnection();
@@ -51,14 +47,12 @@ public sealed class SatsaviCommand : IDisposable
         _compiled = Connection!.Prepare(CommandText);
     }
 
-
     public SatsaviDataReader ExecuteReader()
     {
         EnsureCompiled();
         BindParameters(_compiled!);
         return new SatsaviDataReader(_compiled!);
     }
-
 
     public int ExecuteNonQuery()
     {
@@ -73,7 +67,6 @@ public sealed class SatsaviCommand : IDisposable
         return (int)changes;
     }
 
-
     public object? ExecuteScalar()
     {
         EnsureCompiled();
@@ -84,7 +77,6 @@ public sealed class SatsaviCommand : IDisposable
         _compiled.Reset();
         return value;
     }
-
 
     private void BindParameters(SatsaviStatement stmt)
     {
@@ -119,7 +111,6 @@ public sealed class SatsaviCommand : IDisposable
         }
     }
 
-
     private void EnsureConnection()
     {
         if (Connection == null)
@@ -134,7 +125,6 @@ public sealed class SatsaviCommand : IDisposable
         if (_compiled == null)
             Prepare();
     }
-
 
     public void Dispose()
     {

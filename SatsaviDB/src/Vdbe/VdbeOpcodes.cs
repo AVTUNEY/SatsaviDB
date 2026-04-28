@@ -1,10 +1,8 @@
 namespace SatsaviDB.Vdbe;
 
-
 public enum Opcode : int
 {
     Noop = 0,
-
 
     Goto = 1,
     Gosub = 2,
@@ -47,13 +45,11 @@ public enum Opcode : int
     Concat = 52,
     Affinity = 53,
 
-
     Cast = 60,
     MustBeInt = 61,
     RealAffinity = 62,
     CollSeq = 63,
     TypeCheck = 64,
-
 
     Eq = 70,
     Ne = 71,
@@ -75,7 +71,6 @@ public enum Opcode : int
     IfNot = 87,
     IfNullRow = 88,
 
-
     OpenRead = 90,
     OpenWrite = 91,
     OpenDup = 92,
@@ -86,7 +81,6 @@ public enum Opcode : int
     SorterOpen = 97,
     Close = 98,
     ColumnsUsed = 99,
-
 
     SeekLT = 100,
     SeekLE = 101,
@@ -107,7 +101,6 @@ public enum Opcode : int
     DeferredSeek = 116,
     FinishSeek = 117,
 
-
     Rewind = 120,
     Last = 121,
     Next = 122,
@@ -117,14 +110,12 @@ public enum Opcode : int
     SorterNext = 126,
     IfEmpty = 127,
 
-
     Column = 130,
     Offset = 131,
     MakeRecord = 132,
     RowData = 133,
     Rowid = 134,
     NullRow = 135,
-
 
     Insert = 140,
     Delete = 141,
@@ -135,7 +126,6 @@ public enum Opcode : int
     ResetCount = 146,
     Count = 147,
 
-
     IdxInsert = 150,
     SorterInsert = 151,
     IdxDelete = 152,
@@ -145,10 +135,8 @@ public enum Opcode : int
     IdxLT = 156,
     IdxGE = 157,
 
-
     SorterCompare = 160,
     SorterData = 161,
-
 
     Transaction = 170,
     Savepoint = 171,
@@ -157,7 +145,6 @@ public enum Opcode : int
     JournalMode = 174,
     ReadCookie = 175,
     SetCookie = 176,
-
 
     CreateBtree = 180,
     Destroy = 181,
@@ -173,27 +160,22 @@ public enum Opcode : int
     Vacuum = 191,
     IncrVacuum = 192,
 
-
     RowSetAdd = 200,
     RowSetRead = 201,
     RowSetTest = 202,
 
-
     Program = 210,
     Param = 211,
-
 
     FkCheck = 220,
     FkCounter = 221,
     FkIfZero = 222,
-
 
     AggStep = 230,
     AggInverse = 231,
     AggStep1 = 232,
     AggValue = 233,
     AggFinal = 234,
-
 
     MemMax = 240,
     IfPos = 241,
@@ -207,24 +189,20 @@ public enum Opcode : int
     Pagecount = 249,
     MaxPgcnt = 250,
 
-
     Function = 260,
     PureFunc = 261,
     ClrSubtype = 262,
     GetSubtype = 263,
     SetSubtype = 264,
 
-
     FilterAdd = 270,
     Filter = 271,
-
 
     Trace = 280,
     CursorHint = 281,
     Abortable = 282,
     ReleaseReg = 283,
     FkCheck2 = 284,
-
 
     Negative = 285,
     AbsValue = 286,
@@ -240,7 +218,6 @@ public enum Opcode : int
     SubQueryEval = 296,
     EphHas = 297,
     EphAdd = 298,
-
 
     EphCount = 299,
     EphClear = 300,
@@ -263,7 +240,6 @@ public enum Opcode : int
     IdxConflict = 317,
     TvfOpen = 318,
 }
-
 
 public enum P4Type : sbyte
 {

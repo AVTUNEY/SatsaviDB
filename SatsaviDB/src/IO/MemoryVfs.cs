@@ -2,7 +2,6 @@ using SatsaviDB.Threading;
 
 namespace SatsaviDB.IO;
 
-
 public sealed class MemoryVfs : IVirtualFileSystem
 {
     public const string VfsName = "memdb";
@@ -13,16 +12,13 @@ public sealed class MemoryVfs : IVirtualFileSystem
     public string Name => VfsName;
     public int MaxPathLength => 512;
 
-
     private static readonly Dictionary<string, MemStore> _shared = new(StringComparer.Ordinal);
     private static readonly SatsaviMutex _lock = MutexFactory.CreateRecursive();
-
 
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
     {
         flagsOut = flags;
         file = null;
-
 
         if (!string.IsNullOrEmpty(path) && path[0] == '/')
         {
@@ -36,7 +32,6 @@ public sealed class MemoryVfs : IVirtualFileSystem
             file = new MemoryFile(store);
             return ResultCode.OK;
         }
-
 
         file = new MemoryFile(new MemStore(null));
         return ResultCode.OK;
@@ -78,7 +73,6 @@ public sealed class MemoryVfs : IVirtualFileSystem
 
     public int GetLastError() => 0;
 
-
     internal static void ReleaseShared(string name)
     {
         using var _ = _lock.Lock();
@@ -90,7 +84,6 @@ public sealed class MemoryVfs : IVirtualFileSystem
     }
 }
 
-
 internal sealed class MemStore
 {
     private byte[] _data = Array.Empty<byte>();
@@ -99,7 +92,6 @@ internal sealed class MemStore
 
     public readonly string? Name;
     public long MaxSize = long.MaxValue;
-
 
     private int _rdLocks;
     private bool _wrLock;
@@ -197,7 +189,6 @@ internal sealed class MemStore
     private static bool Set(ref bool b) { b = true; return true; }
 }
 
-
 internal sealed class MemoryFile : IVirtualFile
 {
     private readonly MemStore? _store;
@@ -266,7 +257,6 @@ internal sealed class MemoryFile : IVirtualFile
     public int SectorSize => 4096;
     public DeviceCharacteristics DeviceCharacteristics =>
         DeviceCharacteristics.AtomicWrites | DeviceCharacteristics.SafeAppend;
-
 
     public ResultCode ShmMap(int r, int rs, bool e, out Memory<byte> m) { m = Memory<byte>.Empty; return ResultCode.IoErr; }
     public ResultCode ShmLock(int o, int c, ShmLockFlags f) => ResultCode.IoErr;

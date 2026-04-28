@@ -25,7 +25,6 @@ public sealed class VdbeExecutor
 
     public VdbeExecutor(Vdbe v) => _v = v;
 
-
     public StepResult Step()
     {
         if (_v.EVdbeState == VdbeState.Halt)
@@ -49,7 +48,6 @@ public sealed class VdbeExecutor
 
         return ExecuteLoop();
     }
-
 
     private StepResult ExecuteLoop()
     {
@@ -88,7 +86,6 @@ public sealed class VdbeExecutor
             switch (op.Opcode)
             {
 
-
                 case Opcode.Init:
 
                     if (op.P2 > 0) { pc = op.P2; continue; }
@@ -115,7 +112,6 @@ public sealed class VdbeExecutor
                     if (op.P1 == 0)
                     {
 
-
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
                         if (!_v.NoAutoCommit && !inExplicit) _v.Btree?.Commit();
                         return StepResult.Done;
@@ -130,7 +126,6 @@ public sealed class VdbeExecutor
                 case Opcode.VCallStmt:
                     {
 
-
                         var encoded = op.P4.Z;
                         if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
                         {
@@ -142,7 +137,6 @@ public sealed class VdbeExecutor
                             int newBase = op.P1;
                             int nCols2 = op.P2;
                             int oldBase = op.P3;
-
 
                             if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
                             {
@@ -193,10 +187,8 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.SubQueryEval:
                     {
-
 
                         string? sqSql = op.P4.Z;
                         if (string.IsNullOrEmpty(sqSql)) break;
@@ -241,7 +233,7 @@ public sealed class VdbeExecutor
                         }
                         else if (mode == 5)
                         {
-                            // INTERSECT: keep only rows in ephemeral that also appear in subquery
+
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
                             var subSet = new System.Collections.Generic.HashSet<string>(
@@ -263,7 +255,7 @@ public sealed class VdbeExecutor
                         }
                         else if (mode == 6)
                         {
-                            // EXCEPT: remove from ephemeral any rows that appear in subquery
+
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
                             var subSet = new System.Collections.Generic.HashSet<string>(
@@ -285,11 +277,11 @@ public sealed class VdbeExecutor
                         }
                         else if (mode == 7)
                         {
-                            // UNION dedup-merge: dedup existing EphRows, then add new rows with dedup
+
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
 
-                            // Rebuild EphValueSet and deduplicate existing rows
+
                             var mergeSet = new System.Collections.Generic.HashSet<string>(
                                 System.StringComparer.Ordinal);
                             var dedupedRows = new System.Collections.Generic.List<byte[]>(eph.EphRows.Count);
@@ -302,7 +294,7 @@ public sealed class VdbeExecutor
                             eph.EphRows = dedupedRows;
                             eph.EphValueSet = mergeSet;
 
-                            // Add new rows with dedup
+
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
@@ -335,7 +327,6 @@ public sealed class VdbeExecutor
                                 byte[] record = SerializeMemRow(row);
                                 eph.EphRows.Add(record);
 
-
                                 if (!dedup)
                                 {
                                     if (eph.EphValueSet == null)
@@ -350,7 +341,6 @@ public sealed class VdbeExecutor
 
                 case Opcode.EphHas:
                     {
-
 
                         if (aMem[op.P1].Obj == null)
                             aMem[op.P1].Obj = new System.Collections.Generic.HashSet<string>();
@@ -369,7 +359,6 @@ public sealed class VdbeExecutor
                         addSet.Add(MemToString(aMem[op.P3]));
                         break;
                     }
-
 
                 case Opcode.Integer:
                     aMem[op.P2].SetInt64(op.P1);
@@ -411,7 +400,6 @@ public sealed class VdbeExecutor
                     aMem[op.P2].Flags = MemFlags.Null | MemFlags.Cleared;
                     break;
 
-
                 case Opcode.Move:
                     {
                         int n = op.P3;
@@ -438,7 +426,6 @@ public sealed class VdbeExecutor
                 case Opcode.IntCopy:
                     aMem[op.P2].SetInt64(aMem[op.P1].I);
                     break;
-
 
                 case Opcode.Add:
                     ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '+');
@@ -482,7 +469,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.BitAnd:
                     aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) & IntVal(aMem[op.P2]));
                     break;
@@ -503,7 +489,6 @@ public sealed class VdbeExecutor
                     aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) >> (int)(IntVal(aMem[op.P1]) & 63));
                     break;
 
-
                 case Opcode.And:
                     LogicOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], false);
                     break;
@@ -519,7 +504,6 @@ public sealed class VdbeExecutor
                         else aMem[op.P2].SetInt64(IntVal(src) == 0 ? 1 : 0);
                         break;
                     }
-
 
                 case Opcode.IsNull:
                     if ((aMem[op.P1].Flags & MemFlags.Null) != 0) { pc = op.P2; continue; }
@@ -565,7 +549,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Eq:
                 case Opcode.Ne:
                 case Opcode.Lt:
@@ -606,7 +589,6 @@ public sealed class VdbeExecutor
                     else if (_lastCompare == 0) { pc = op.P2; continue; }
                     else { pc = op.P3; continue; }
 
-
                 case Opcode.If:
                     {
                         var m = aMem[op.P1];
@@ -630,7 +612,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Variable:
                     {
                         int varNo = op.P1 - 1;
@@ -641,7 +622,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Sequence:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -649,7 +629,6 @@ public sealed class VdbeExecutor
                             aMem[op.P2].SetInt64(cur.SeqCount++);
                         break;
                     }
-
 
                 case Opcode.ResultRow:
                     {
@@ -662,7 +641,6 @@ public sealed class VdbeExecutor
                         _v.Pc = nextPc;
                         return StepResult.Row;
                     }
-
 
                 case Opcode.OpenRead:
                 case Opcode.OpenWrite:
@@ -786,7 +764,6 @@ public sealed class VdbeExecutor
                             break;
                         }
 
-
                         if (cur.ECurType == CursorType.Sorter)
                         {
                             var s = cur.PSorter;
@@ -796,7 +773,6 @@ public sealed class VdbeExecutor
                             break;
                         }
 
-
                         if (cur.IndexData != null)
                         {
                             cur.IndexReadIdx = 0;
@@ -804,7 +780,6 @@ public sealed class VdbeExecutor
                             cur.NullRow = false;
                             break;
                         }
-
 
                         if (cur.IsEphemeral && cur.EphRows != null)
                         {
@@ -938,7 +913,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Rowid:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -979,7 +953,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Column:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1013,7 +986,6 @@ public sealed class VdbeExecutor
                             break;
                         }
 
-
                         if (cur.IsEphemeral && cur.EphRows != null)
                         {
                             var ephRow = cur.ARow;
@@ -1034,7 +1006,6 @@ public sealed class VdbeExecutor
                         if (cur.PBtCursor == null)
                         { aMem[op.P3].SetNull(); break; }
 
-
                         if (cur.ARow == null || cur.CacheStatus != _v.CacheCtr)
                         {
                             uint payloadSz = cur.PBtCursor.PayloadSize();
@@ -1053,7 +1024,6 @@ public sealed class VdbeExecutor
                             aMem[op.P3].SetNull();
                         break;
                     }
-
 
                 case Opcode.MakeRecord:
                     {
@@ -1079,7 +1049,6 @@ public sealed class VdbeExecutor
                         aMem[op.P3].SetBlob(record, pos);
                         break;
                     }
-
 
                 case Opcode.Insert:
                 case Opcode.InsertInt:
@@ -1192,7 +1161,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.NotExists:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1219,7 +1187,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Found:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1235,7 +1202,6 @@ public sealed class VdbeExecutor
                         if (exists) { pc = op.P2; continue; }
                         break;
                     }
-
 
                 case Opcode.NotFound:
                     {
@@ -1253,7 +1219,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.SeekGE:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1265,7 +1230,6 @@ public sealed class VdbeExecutor
                         cur.NullRow = false;
                         break;
                     }
-
 
                 case Opcode.SeekGT:
                     {
@@ -1279,7 +1243,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.IdxGT:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1291,7 +1254,6 @@ public sealed class VdbeExecutor
                         if (cmp > 0) { pc = op.P2; continue; }
                         break;
                     }
-
 
                 case Opcode.IdxGE:
                     {
@@ -1305,7 +1267,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.IdxLT:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1317,7 +1278,6 @@ public sealed class VdbeExecutor
                         if (cmp < 0) { pc = op.P2; continue; }
                         break;
                     }
-
 
                 case Opcode.IdxLE:
                     {
@@ -1331,7 +1291,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.IdxRowid:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1342,7 +1301,6 @@ public sealed class VdbeExecutor
                             aMem[op.P2].SetNull();
                         break;
                     }
-
 
                 case Opcode.IdxInsert:
                     {
@@ -1382,7 +1340,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.IdxDelete:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1411,8 +1368,8 @@ public sealed class VdbeExecutor
 
                 case Opcode.IdxConflict:
                     {
-                        // Check if a conflicting entry exists in a UNIQUE index.
-                        // P1=cursor, P2=jump-on-conflict target, P3=keyReg, P4.I=nKeyCols
+
+
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null || !cur.IndexData.Unique) break;
                         int nCols = op.P4.I;
@@ -1420,19 +1377,18 @@ public sealed class VdbeExecutor
                         bool anyNull = false;
                         for (int i = 0; i < nCols; i++)
                             if ((keys[i].Flags & MemFlags.Null) != 0) { anyNull = true; break; }
-                        if (anyNull) break; // NULLs never conflict in UNIQUE indexes
+                        if (anyNull) break;
                         int chkPos = cur.IndexData.FindFirstGE(keys);
                         if (chkPos < cur.IndexData.Entries.Count)
                         {
                             var existing = cur.IndexData.Entries[chkPos];
                             if (IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0)
                             {
-                                pc = op.P2; continue; // conflict found → jump to skip label
+                                pc = op.P2; continue;
                             }
                         }
                         break;
                     }
-
 
                 case Opcode.SeekLE:
                     {
@@ -1448,7 +1404,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.SeekLT:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1461,7 +1416,6 @@ public sealed class VdbeExecutor
                         cur.NullRow = false;
                         break;
                     }
-
 
                 case Opcode.SeekRowid:
                     {
@@ -1480,7 +1434,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.HaltIfNull:
                     {
                         if ((aMem[op.P3].Flags & MemFlags.Null) != 0)
@@ -1493,7 +1446,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.ResetSorter:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1502,14 +1454,12 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.IfNotZero:
                     {
                         long v = IntVal(aMem[op.P1]);
                         if (v != 0) { pc = op.P2; continue; }
                         break;
                     }
-
 
                 case Opcode.MemMax:
                     {
@@ -1519,10 +1469,8 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Savepoint:
                     {
-
 
                         string? spName = op.P4.Z;
                         if (spName == null) break;
@@ -1535,7 +1483,6 @@ public sealed class VdbeExecutor
                         }
                         break;
                     }
-
 
                 case Opcode.AutoCommit:
                     {
@@ -1563,7 +1510,6 @@ public sealed class VdbeExecutor
 
                 case Opcode.CreateBtree:
                     {
-
 
                         if (_v.Btree != null)
                         {
@@ -1604,7 +1550,6 @@ public sealed class VdbeExecutor
                         _v.Btree.UpdateMeta(op.P3, (uint)aMem[op.P2].I);
                     break;
 
-
                 case Opcode.Affinity:
                     {
                         string? affinities = op.P4.Z;
@@ -1617,7 +1562,6 @@ public sealed class VdbeExecutor
                 case Opcode.Cast:
                     VdbeMem.ApplyAffinity(aMem[op.P1], (Affinity)op.P2, TextEncoding.Utf8);
                     break;
-
 
                 case Opcode.Function:
                 case Opcode.Function0:
@@ -1645,7 +1589,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.AggStep:
                 case Opcode.AggStep1:
                     {
@@ -1668,7 +1611,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.AggFinal:
                 case Opcode.AggValue:
                     {
@@ -1689,25 +1631,20 @@ public sealed class VdbeExecutor
                         var fctx = new SatsaviContext(aMem[resReg]);
                         func.Final(agg, fctx);
 
-
                         _aggCtx.Remove(accReg);
                         break;
                     }
-
 
                 case Opcode.Once:
 
                     break;
 
-
                 case Opcode.IncMaxid:
                     aMem[op.P2].SetInt64(1);
                     break;
 
-
                 case Opcode.SorterOpen:
                     {
-
 
                         int csr = op.P1;
                         int nOrderBy = op.P2;
@@ -1805,7 +1742,6 @@ public sealed class VdbeExecutor
                 case Opcode.SorterRow:
                     {
 
-
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter == null) break;
                         var s = cur.PSorter;
@@ -1824,7 +1760,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.EphCount:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1833,7 +1768,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.EphClear:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1841,7 +1775,6 @@ public sealed class VdbeExecutor
                         { cur.EphRows.Clear(); cur.EphReadIdx = 0; cur.NullRow = true; cur.ARow = null; }
                         break;
                     }
-
 
                 case Opcode.EphSeekFrom:
                     {
@@ -1860,12 +1793,10 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.IfSizeBetween:
                 case Opcode.InitCoroutine:
                 case Opcode.SorterCompare:
                     break;
-
 
                 case Opcode.AttachDb:
                     {
@@ -1878,7 +1809,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.DetachDb:
                     {
                         string schemaName = op.P4.Z ?? "";
@@ -1886,7 +1816,6 @@ public sealed class VdbeExecutor
                             conn3.DetachDatabase(schemaName);
                         break;
                     }
-
 
                 case Opcode.JsonEachOpen:
                     {
@@ -1925,7 +1854,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.TvfOpen:
                     {
                         int csr = op.P1;
@@ -1963,7 +1891,7 @@ public sealed class VdbeExecutor
                         else if (string.Equals(tvfName, "pragma_table_info", StringComparison.OrdinalIgnoreCase) ||
                                  string.Equals(tvfName, "pragma_table_xinfo", StringComparison.OrdinalIgnoreCase))
                         {
-                            // Get table name from arg0
+
                             string? tblArg = null;
                             var am0 = _v.AMem[arg0Reg];
                             if ((am0.Flags & MemFlags.Str) != 0 && am0.Z != null)
@@ -1977,12 +1905,12 @@ public sealed class VdbeExecutor
                                     {
                                         var col2 = ptiTbl.Columns[ci2];
                                         var row2 = new Mem[6];
-                                        row2[0] = new Mem { Flags = MemFlags.Int, I = ci2 };           // cid
-                                        row2[1] = StringMem(col2.Name);                                // name
-                                        row2[2] = StringMem(col2.TypeName ?? "");                       // type
-                                        row2[3] = new Mem { Flags = MemFlags.Int, I = col2.NotNull ? 1 : 0 }; // notnull
-                                        row2[4] = new Mem { Flags = MemFlags.Null };                   // dflt_value
-                                        row2[5] = new Mem { Flags = MemFlags.Int, I = col2.PrimaryKey ? 1 : 0 }; // pk
+                                        row2[0] = new Mem { Flags = MemFlags.Int, I = ci2 };
+                                        row2[1] = StringMem(col2.Name);
+                                        row2[2] = StringMem(col2.TypeName ?? "");
+                                        row2[3] = new Mem { Flags = MemFlags.Int, I = col2.NotNull ? 1 : 0 };
+                                        row2[4] = new Mem { Flags = MemFlags.Null };
+                                        row2[5] = new Mem { Flags = MemFlags.Int, I = col2.PrimaryKey ? 1 : 0 };
                                         tvfCur.EphRows.Add(SerializeMemRow(row2));
                                     }
                                 }
@@ -1990,7 +1918,7 @@ public sealed class VdbeExecutor
                         }
                         else if (string.Equals(tvfName, "generate_series", StringComparison.OrdinalIgnoreCase))
                         {
-                            // generate_series(start, stop [, step])
+
                             long start = 0, stop = 0, step = 1;
                             if (nArgs >= 1) { var ma = _v.AMem[arg0Reg]; start = IntVal(ma); }
                             if (nArgs >= 2) { var mb = _v.AMem[arg0Reg + 1]; stop = IntVal(mb); }
@@ -2005,24 +1933,23 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.TypeCheck:
                     {
-                        // STRICT table type enforcement
-                        // P1=register, P2=typeCode (1=INT,2=REAL,3=TEXT,4=BLOB), P4=colName
+
+
                         var tcMem = _v.AMem[op.P1];
-                        if ((tcMem.Flags & MemFlags.Null) != 0) break; // NULL always ok
+                        if ((tcMem.Flags & MemFlags.Null) != 0) break;
                         int typeCode = op.P2;
                         bool typeOk = typeCode switch
                         {
-                            1 => // INTEGER: must be integer (no fractional part)
+                            1 =>
                                 (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ||
                                 ((tcMem.Flags & MemFlags.Real) != 0 && tcMem.R == Math.Floor(tcMem.R)),
-                            2 => // REAL: must be numeric
+                            2 =>
                                 (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0,
-                            3 => // TEXT: must be text
+                            3 =>
                                 (tcMem.Flags & MemFlags.Str) != 0,
-                            4 => // BLOB: must be blob
+                            4 =>
                                 (tcMem.Flags & MemFlags.Blob) != 0,
                             _ => true
                         };
@@ -2035,13 +1962,11 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Analyze:
                     {
 
                         break;
                     }
-
 
                 case Opcode.SeekScan:
                 case Opcode.SeekHit:
@@ -2059,7 +1984,6 @@ public sealed class VdbeExecutor
                 case Opcode.BeginSubrtn:
                     break;
 
-
                 case Opcode.IfEmpty:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -2068,7 +1992,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.SequenceTest:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -2076,7 +1999,6 @@ public sealed class VdbeExecutor
                             nextPc = op.P2;
                         break;
                     }
-
 
                 case Opcode.RowCell:
                     {
@@ -2087,7 +2009,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.IncrVacuum:
                     break;
 
@@ -2097,7 +2018,6 @@ public sealed class VdbeExecutor
                             vacConn.PerformVacuum();
                         break;
                     }
-
 
                 case Opcode.RowSetAdd:
                     {
@@ -2135,7 +2055,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.Param:
                     {
                         if (_v.TriggerParams != null && op.P1 < _v.TriggerParams.Length)
@@ -2144,7 +2063,6 @@ public sealed class VdbeExecutor
                             aMem[op.P2].SetNull();
                         break;
                     }
-
 
                 case Opcode.FkCounter:
                     {
@@ -2159,7 +2077,6 @@ public sealed class VdbeExecutor
                     }
                 case Opcode.FkCheck:
                     break;
-
 
                 case Opcode.Pagecount:
                     {
@@ -2246,7 +2163,6 @@ public sealed class VdbeExecutor
                         break;
                     }
 
-
                 case Opcode.SetSubtype:
                     {
                         aMem[op.P2] = aMem[op.P1];
@@ -2263,7 +2179,6 @@ public sealed class VdbeExecutor
                         aMem[op.P1].ESubtype = 0;
                         break;
                     }
-
 
                 case Opcode.FilterAdd:
                     {
@@ -2386,16 +2301,13 @@ public sealed class VdbeExecutor
             pc = nextPc;
         }
 
-
         _v.Pc = pc;
         _v.EVdbeState = VdbeState.Halt;
         _v.Rc = 0;
         return StepResult.Done;
     }
 
-
     private int _lastCompare;
-
 
     private static string[] DecodeRecordStrings(byte[] data)
     {
@@ -2611,7 +2523,6 @@ public sealed class VdbeExecutor
         _v.NCursor = Math.Max(_v.NCursor, idx + 1);
     }
 
-
     private static Mem[] ExtractSearchKeys(Mem[] aMem, int keyBase, int nCols)
     {
         var keys = new Mem[nCols];
@@ -2619,7 +2530,6 @@ public sealed class VdbeExecutor
             keys[i] = aMem[keyBase + i];
         return keys;
     }
-
 
 private static void ParseRowHeader(VdbeCursor cur, byte[] data)
     {
@@ -2670,7 +2580,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         return mems;
     }
 
-
     private static int WriteVarint(Span<byte> buf, ulong v)
         => BTree.WriteVarIntStatic(buf, v);
 
@@ -2682,7 +2591,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         Span<byte> tmp = stackalloc byte[9];
         return BTree.WriteVarIntStatic(tmp, v);
     }
-
 
     private static byte[] SerializeMemRow(Mem[] row)
     {
@@ -2706,7 +2614,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         return record[..pos];
     }
 
-
     private static string MemToString(Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
@@ -2719,7 +2626,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         return "\x00N";
     }
 
-
     private static string MakeRowHash(Mem[] row)
     {
         var sb = new System.Text.StringBuilder();
@@ -2730,7 +2636,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         }
         return sb.ToString();
     }
-
 
     private static void JsonEachPopulate(
         System.Text.Json.JsonElement root,
@@ -2764,18 +2669,15 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         }
     }
 
-
     private static Mem[] BuildJsonRow(object key,
         System.Text.Json.JsonElement value, int id, int parentId,
         string fullkey, string path)
     {
         var row = new Mem[8];
 
-
         if (key is int ik) { row[0] = new Mem(); row[0].Flags = MemFlags.Int; row[0].I = ik; }
         else if (key is string sk) { row[0] = MakeStrMem(sk); }
         else { row[0] = new Mem { Flags = MemFlags.Null }; }
-
 
         switch (value.ValueKind)
         {
@@ -2832,7 +2734,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
                 break;
         }
 
-
         row[4] = new Mem { Flags = MemFlags.Int, I = id };
 
         row[5] = parentId == 0 ? new Mem { Flags = MemFlags.Null }
@@ -2850,7 +2751,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         byte[] bytes = Encoding.UTF8.GetBytes(s);
         return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
     }
-
 
     private static long HashMem(Mem m, long seed)
     {

@@ -1,6 +1,5 @@
 namespace SatsaviDB.IO;
 
-
 public sealed class MemoryJournal : IVirtualFile
 {
     private const int DefaultChunkSize = 1016;
@@ -24,13 +23,10 @@ public sealed class MemoryJournal : IVirtualFile
     private long _readOffset;
     private Chunk? _readChunk;
 
-
     private IVirtualFile? _realFile;
     private bool _disposed;
 
-
     public static MemoryJournal CreateMemOnly() => new(null, null, 0, -1);
-
 
     public static MemoryJournal Create(
         IVirtualFileSystem vfs, string journalPath,
@@ -54,14 +50,12 @@ public sealed class MemoryJournal : IVirtualFile
         }
     }
 
-
     public ResultCode Read(Span<byte> buf, int count, long offset)
     {
         if (_realFile is not null) return _realFile.Read(buf, count, offset);
 
         if (offset + count > _endOffset)
             return (ResultCode)ExtendedResultCode.IoErrShortRead;
-
 
         Chunk? chunk;
         if (_readOffset == offset && offset != 0 && _readChunk is not null)
@@ -102,14 +96,12 @@ public sealed class MemoryJournal : IVirtualFile
     {
         if (_realFile is not null) return _realFile.Write(buf, count, offset);
 
-
         if (_spillThreshold > 0 && offset + count > _spillThreshold)
         {
             var rc = FlushToDisk();
             if (rc != ResultCode.OK) return rc;
             return _realFile!.Write(buf, count, offset);
         }
-
 
         if (offset > 0 && offset < _endOffset)
             TruncateInMemory(offset);
@@ -160,7 +152,6 @@ public sealed class MemoryJournal : IVirtualFile
 
     public bool IsInMemory => _realFile is null;
 
-
     public ResultCode CreateDiskJournal()
     {
         if (_realFile is not null) return ResultCode.OK;
@@ -189,13 +180,11 @@ public sealed class MemoryJournal : IVirtualFile
             off += bytes;
         }
 
-
         _first = null;
         _endChunk = null;
         _realFile = real;
         return ResultCode.OK;
     }
-
 
     private void TruncateInMemory(long size)
     {
@@ -219,7 +208,6 @@ public sealed class MemoryJournal : IVirtualFile
         _readOffset = 0;
         _readChunk = null;
     }
-
 
     public ResultCode Lock(LockType t) => ResultCode.OK;
     public ResultCode Unlock(LockType t) => ResultCode.OK;

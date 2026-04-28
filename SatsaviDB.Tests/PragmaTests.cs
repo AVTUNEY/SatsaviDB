@@ -66,7 +66,7 @@ public sealed class PragmaExtrasTests : IDisposable
         Assert.NotNull(r);
     }
 
-    // ── CROSS JOIN ───────────────────────────────────────────────────────────
+
 
     [Fact]
     public void CrossJoin_Cartesian()
@@ -77,11 +77,11 @@ public sealed class PragmaExtrasTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO cj_b VALUES(4),(5),(6)");
         var rows = DbHelper.Column(_conn,
             "SELECT a.v || ',' || b.v FROM cj_a a CROSS JOIN cj_b b ORDER BY 1");
-        // 3 × 3 = 9 combinations
+
         Assert.Equal(9, rows.Count);
     }
 
-    // ── IS DISTINCT FROM / IS NOT DISTINCT FROM ──────────────────────────────
+
 
     [Fact]
     public void IsDistinctFrom_NonNull()
@@ -111,7 +111,7 @@ public sealed class PragmaExtrasTests : IDisposable
     public void IsNotDistinctFrom_Differ()
         => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT 1 IS NOT DISTINCT FROM 2"));
 
-    // ── json_group_array / json_group_object ─────────────────────────────────
+
 
     [Fact]
     public void JsonGroupArray_Basic()
@@ -124,7 +124,7 @@ public sealed class PragmaExtrasTests : IDisposable
     [Fact]
     public void JsonGroupObject_Basic()
     {
-        // key=text, value=int — pairs should appear in insertion order
+
         var r = DbHelper.Scalar(_conn,
             "SELECT json_group_object(k,v) FROM (SELECT 'a' AS k, 1 AS v UNION ALL SELECT 'b',2)");
         Assert.NotNull(r);
@@ -132,7 +132,7 @@ public sealed class PragmaExtrasTests : IDisposable
         Assert.Contains("\"b\"", r!);
     }
 
-    // ── ORDER BY COLLATE NOCASE ───────────────────────────────────────────────
+
 
     [Fact]
     public void OrderByCollateNocase()
@@ -140,7 +140,7 @@ public sealed class PragmaExtrasTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TEMP TABLE coll_t(s TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO coll_t VALUES('banana'),('Apple'),('cherry'),('Apricot')");
         var rows = DbHelper.Column(_conn, "SELECT s FROM coll_t ORDER BY s COLLATE NOCASE");
-        // Case-insensitive: Apple/Apricot before banana before cherry
+
         Assert.Equal("Apple", rows[0]);
         Assert.Equal("Apricot", rows[1]);
         Assert.Equal("banana", rows[2]);

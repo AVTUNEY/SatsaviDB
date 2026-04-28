@@ -1,6 +1,5 @@
 namespace SatsaviDB.IO;
 
-
 public static class FileControlOp
 {
     public const int LockState = 1;
@@ -47,12 +46,10 @@ public static class FileControlOp
 
     public const int DbUnchanged = unchecked((int)0xca093fa0);
 
-
     public static bool NoFaultInject(int op) =>
         op == CommitAtomicWrite || op == LockTimeout ||
         op == CkptDone || op == CkptStart;
 }
-
 
 [Flags]
 public enum DeviceCharacteristics : int
@@ -75,7 +72,6 @@ public enum DeviceCharacteristics : int
     BatchAtomicWrite = 0x00004000,
 }
 
-
 [Flags]
 public enum SyncFlags : int
 {
@@ -83,7 +79,6 @@ public enum SyncFlags : int
     Full = 0x00003,
     DataOnly = 0x00010,
 }
-
 
 public enum AccessType : int
 {

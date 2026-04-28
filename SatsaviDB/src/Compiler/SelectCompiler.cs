@@ -105,12 +105,10 @@ public static class SelectCompiler
         return new SatsaviStatement(vdbe);
     }
 
-
     private static readonly System.Collections.Generic.HashSet<string> _aggNames =
         new(System.StringComparer.OrdinalIgnoreCase)
         { "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg",
           "json_group_array", "json_group_object" };
-
 
     private static bool IsAggCall(Expr? e)
         => e != null && e.Kind == ExprKind.Function && e.Over == null && _aggNames.Contains(e.Name ?? "");
@@ -141,25 +139,19 @@ public static class SelectCompiler
             return;
         }
 
-
         NormalizeRightJoins(sel);
-
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
 
-
         var ctx = new CompileContext { Builder = b, Schema = schema };
-
 
         int cursorCount = 0;
         var cursorMap = new List<(int cursor, int endLabel)>();
-
 
         var pendingOpens = new List<(int cursor, int rootPage, string alias, TableInfo ti)>();
         var pendingValues = new List<(int cursor, List<List<Expr>> rows, int nCols)>();
         var pendingTvfs = new List<(int cursor, string funcName, List<Expr> args, string alias, TableInfo ti)>();
         var pendingSubSelects = new List<(int cursor, Select subSel)>();
-
 
         var cteNameSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (sel.Ctes != null)
@@ -228,15 +220,13 @@ public static class SelectCompiler
             }
         }
 
-
         b.JumpHere(initAddr);
-
 
         b.AddOp3(Opcode.Transaction, 0, 0, 0);
 
-
         if (sel.Ctes != null)
         {
+            var processedCteDefs = new List<CteDefinition>();
             foreach (var cte in sel.Ctes)
             {
 
@@ -248,6 +238,7 @@ public static class SelectCompiler
                 if (isRecursive)
                 {
                     CompileRecursiveCte(cte, b, schema, ctx, ref cursorCount, cursorMap);
+                    processedCteDefs.Add(cte);
                     continue;
                 }
 
@@ -255,12 +246,21 @@ public static class SelectCompiler
                 b.AllocCursor(cteCursor + 1);
                 b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
-                // Build CTE TableInfo from the body's column list (same as FROM subquery path)
+
                 var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body);
 
-                // Populate the ephemeral cursor by fully compiling the CTE body as a subquery.
-                // This handles GROUP BY, aggregates, window functions, JOINs, etc. correctly.
+
+
                 string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
+
+                if (processedCteDefs.Count > 0)
+                {
+                    var withParts = processedCteDefs
+                        .Select(pc => $"{pc.Name} AS ({StatementSerializer.SelectToSql(pc.Body)})");
+                    string withStr = string.Join(", ", withParts);
+                    if (!string.IsNullOrEmpty(withStr))
+                        cteBodySql = "WITH " + withStr + " " + cteBodySql;
+                }
                 b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, cteBodySql);
 
                 ctx.CteDefs[cte.Name] = (cteCursor, cteTi);
@@ -277,9 +277,9 @@ public static class SelectCompiler
                             { cursorMap[j] = (cteCursor, cursorMap[j].endLabel); break; }
                     }
                 }
+                processedCteDefs.Add(cte);
             }
         }
-
 
         foreach (var (cursor, rootPage, alias, ti) in pendingOpens)
         {
@@ -320,21 +320,19 @@ public static class SelectCompiler
             }
         }
 
-
         foreach (var (tvfCur, funcName, args, tvfAlias, _) in pendingTvfs)
         {
             b.AllocCursor(tvfCur + 1);
             b.AddOp2(Opcode.OpenEphemeral, tvfCur, 0);
-            // Compile all args into consecutive registers
+
             int arg0Reg = ctx.AllocTemp(Math.Max(args.Count, 1));
             for (int ai = 0; ai < args.Count; ai++)
                 ExprCompiler.Compile(args[ai], arg0Reg + ai, ctx);
             if (args.Count == 0)
                 b.AddOp2(Opcode.Null, 0, arg0Reg);
-            // TvfOpen: P1=cursor, P2=first-arg-reg, P3=arg-count, P4=funcName
+
             b.AddOp4Str(Opcode.TvfOpen, tvfCur, arg0Reg, args.Count, funcName);
         }
-
 
         foreach (var (subCur, subSel) in pendingSubSelects)
         {
@@ -342,10 +340,11 @@ public static class SelectCompiler
             b.AddOp4Str(Opcode.SubQueryEval, subCur, 0, 0, subSql);
         }
 
-
         var resultExprs = ExpandResultColumns(sel.Columns, ctx);
         int nCols = resultExprs.Count;
 
+
+        ResolveOrderByAliases(sel.OrderBy, resultExprs);
 
         if (sel.WindowDefs != null && sel.WindowDefs.Count > 0)
         {
@@ -356,10 +355,8 @@ public static class SelectCompiler
                 ResolveWindowNames(re.Expression, namedWindows);
         }
 
-
         bool isAgg = resultExprs.Exists(re => ContainsAggCall(re.Expression))
                   || (sel.GroupBy != null && sel.GroupBy.Count > 0);
-
 
         bool hasWindowFuncs = resultExprs.Exists(re => HasWindowFunc(re.Expression));
         if (hasWindowFuncs && !isAgg)
@@ -370,14 +367,11 @@ public static class SelectCompiler
             int nPartitionBy = partitionBy.Count;
             int nSortKey = nPartitionBy + nWinOrderBy;
 
-
             var nonWinCols = resultExprs.Where(re => !HasWindowFunc(re.Expression)).ToList();
             int nNonWin = nonWinCols.Count;
 
-
             var lagLeadArgExprs = new List<Expr>();
             var lagLeadSorterCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
-
 
             var aggWinFuncs = new List<(Expr expr, string name, int argDataCol)>();
             var aggWinArgExprs = new List<Expr>();
@@ -387,45 +381,52 @@ public static class SelectCompiler
 
             foreach (var re in resultExprs)
             {
-                var e = re.Expression;
-                if (e?.Over == null || !winAggNames.Contains(e.Name ?? "")) continue;
-                if (aggWinArgCols.ContainsKey(e)) continue;
-                Expr? argExpr = (e.Args?.Count >= 1 && !string.Equals(e.Name, "COUNT", StringComparison.OrdinalIgnoreCase))
-                    ? e.Args[0] : null;
-                int dataCol;
-                if (argExpr != null)
+                var allWinExprs = new List<Expr>();
+                CollectWindowFuncExprs(re.Expression, allWinExprs);
+                foreach (var e in allWinExprs)
                 {
-                    if (!aggWinArgCols.TryGetValue(argExpr, out dataCol))
+                    if (e.Over == null || !winAggNames.Contains(e.Name ?? "")) continue;
+                    if (aggWinArgCols.ContainsKey(e)) continue;
+                    Expr? argExpr = (e.Args?.Count >= 1 && !string.Equals(e.Name, "COUNT", StringComparison.OrdinalIgnoreCase))
+                        ? e.Args[0] : null;
+                    int dataCol;
+                    if (argExpr != null)
                     {
-                        dataCol = nNonWin + lagLeadArgExprs.Count + aggWinArgExprs.Count;
-                        aggWinArgCols[argExpr] = dataCol;
-                        aggWinArgExprs.Add(argExpr);
+                        if (!aggWinArgCols.TryGetValue(argExpr, out dataCol))
+                        {
+                            dataCol = nNonWin + lagLeadArgExprs.Count + aggWinArgExprs.Count;
+                            aggWinArgCols[argExpr] = dataCol;
+                            aggWinArgExprs.Add(argExpr);
+                        }
                     }
+                    else
+                    {
+                        dataCol = -1;
+                    }
+                    aggWinArgCols[e] = dataCol;
+                    aggWinFuncs.Add((e, e.Name!, dataCol));
                 }
-                else
-                {
-                    dataCol = -1;
-                }
-                aggWinArgCols[e] = dataCol;
-                aggWinFuncs.Add((e, e.Name!, dataCol));
             }
 
             foreach (var re in resultExprs)
             {
-                var e = re.Expression;
-                if (e?.Over != null && e.Args?.Count >= 1 &&
-                    (string.Equals(e.Name, "LAG", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(e.Name, "LEAD", StringComparison.OrdinalIgnoreCase)))
+                var allWinExprs2 = new List<Expr>();
+                CollectWindowFuncExprs(re.Expression, allWinExprs2);
+                foreach (var e in allWinExprs2)
                 {
-                    if (!lagLeadSorterCols.ContainsKey(e))
+                    if (e.Args?.Count >= 1 &&
+                        (string.Equals(e.Name, "LAG", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(e.Name, "LEAD", StringComparison.OrdinalIgnoreCase)))
                     {
-                        lagLeadSorterCols[e] = nNonWin + lagLeadArgExprs.Count + aggWinArgExprs.Count;
-                        lagLeadArgExprs.Add(e.Args[0]);
+                        if (!lagLeadSorterCols.ContainsKey(e))
+                        {
+                            lagLeadSorterCols[e] = nNonWin + lagLeadArgExprs.Count + aggWinArgExprs.Count;
+                            lagLeadArgExprs.Add(e.Args[0]);
+                        }
                     }
                 }
             }
             int nStoredData = nNonWin + aggWinArgExprs.Count + lagLeadArgExprs.Count;
-
 
             var firstLastNthArgExprs = new List<Expr>();
             var firstLastNthSorterCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
@@ -433,43 +434,47 @@ public static class SelectCompiler
                 { "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE" };
             foreach (var re in resultExprs)
             {
-                var e = re.Expression;
-                if (e?.Over == null || !flnNames.Contains(e.Name ?? "") || e.Args?.Count < 1) continue;
-                if (!firstLastNthSorterCols.ContainsKey(e))
+                var allWinExprs3 = new List<Expr>();
+                CollectWindowFuncExprs(re.Expression, allWinExprs3);
+                foreach (var e in allWinExprs3)
                 {
-                    int dataColFln = nStoredData + firstLastNthArgExprs.Count;
-                    firstLastNthSorterCols[e] = dataColFln;
-                    firstLastNthArgExprs.Add(e.Args[0]);
+                    if (!flnNames.Contains(e.Name ?? "") || e.Args?.Count < 1) continue;
+                    if (!firstLastNthSorterCols.ContainsKey(e))
+                    {
+                        int dataColFln = nStoredData + firstLastNthArgExprs.Count;
+                        firstLastNthSorterCols[e] = dataColFln;
+                        firstLastNthArgExprs.Add(e.Args[0]);
+                    }
                 }
             }
             nStoredData += firstLastNthArgExprs.Count;
 
-
-            bool needsTotalRows = resultExprs.Any(re =>
-                re.Expression?.Over != null && re.Expression.Name is { } fn2 &&
-                (fn2.Equals("NTILE", StringComparison.OrdinalIgnoreCase) ||
-                 fn2.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase) ||
-                 fn2.Equals("PERCENT_RANK", StringComparison.OrdinalIgnoreCase)))
-                || aggWinFuncs.Any(f =>
-                    f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
-                    f.expr.Over?.FrameStart == WindowFrameBound.UnboundedFollowing ||
-                    f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
-                    f.expr.Over?.FrameStart == WindowFrameBound.Following);
-
+            bool needsTotalRows = resultExprs.Any(re => {
+                var winExprs = new List<Expr>();
+                CollectWindowFuncExprs(re.Expression, winExprs);
+                return winExprs.Any(e =>
+                    e.Name?.Equals("NTILE", StringComparison.OrdinalIgnoreCase) == true ||
+                    e.Name?.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase) == true ||
+                    e.Name?.Equals("PERCENT_RANK", StringComparison.OrdinalIgnoreCase) == true);
+            })
+            || aggWinFuncs.Any(f =>
+                f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
+                f.expr.Over?.FrameStart == WindowFrameBound.UnboundedFollowing ||
+                f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
+                f.expr.Over?.FrameStart == WindowFrameBound.Following);
 
             int wSorterCur = cursorCount++;
             b.AllocCursor(wSorterCur + 1);
-            int[] wDescFlags = new int[Math.Max(nSortKey, 1)];
+            var wDescFlags = new int[Math.Max(nSortKey, 1)];
             for (int k = 0; k < nWinOrderBy; k++)
                 wDescFlags[nPartitionBy + k] = overOrderBy[k].Desc ? 1 : 0;
             b.AddOp4(Opcode.SorterOpen, wSorterCur, Math.Max(nSortKey, 1), 0,
                      new P4Union { Ai = wDescFlags },
                      P4Type.IntArray);
 
-
             int wSortBase = ctx.AllocTemp(Math.Max(nSortKey, 1) + Math.Max(nStoredData, 1));
             var wLoopTops = new List<int>();
-            // Build JOIN ON conditions before the scan loop
+
             var wJoinOnConds = new Expr?[cursorMap.Count];
             for (int i = 1; i < cursorMap.Count; i++)
             {
@@ -485,7 +490,7 @@ public static class SelectCompiler
             }
 
             int wSkipLabel = b.MakeLabel();
-            // Apply JOIN ON conditions
+
             for (int i = 1; i < cursorMap.Count; i++)
             {
                 if (wJoinOnConds[i] == null) continue;
@@ -499,7 +504,6 @@ public static class SelectCompiler
                 ExprCompiler.Compile(sel.Where, wCondReg, ctx);
                 b.AddOp2(Opcode.IfNot, wCondReg, wSkipLabel);
             }
-
 
             for (int k = 0; k < nPartitionBy; k++)
                 ExprCompiler.Compile(partitionBy[k], wSortBase + k, ctx);
@@ -528,9 +532,7 @@ public static class SelectCompiler
                 b.ResolveLabel(wendLabel);
             }
 
-
             b.AddOp1(Opcode.SorterSort, wSorterCur);
-
 
             var windowAggRegs = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
             foreach (var (aggExpr, aggFn, _) in aggWinFuncs)
@@ -565,15 +567,12 @@ public static class SelectCompiler
             }
             ctx.WindowAggRegs = windowAggRegs.Count > 0 ? windowAggRegs : null;
 
-
             int wCounterReg = ctx.AllocTemp();
             b.AddOp2(Opcode.Integer, 0, wCounterReg);
             ctx.WindowCounterReg = wCounterReg;
 
-
             int wRowIdxReg = ctx.AllocTemp();
             b.AddOp2(Opcode.Integer, -1, wRowIdxReg);
-
 
             int wRankReg = ctx.AllocTemp();
             int wDenseRankReg = ctx.AllocTemp();
@@ -583,7 +582,6 @@ public static class SelectCompiler
             b.AddOp2(Opcode.Integer, 1, isFirstRowReg);
             ctx.WindowRankReg = wRankReg;
             ctx.WindowDenseRankReg = wDenseRankReg;
-
 
             int curKeyBase = -1;
             int prevKeyBase = -1;
@@ -603,7 +601,6 @@ public static class SelectCompiler
             ctx.WindowFirstLastNthSorterCols = firstLastNthSorterCols.Count > 0
                                                 ? firstLastNthSorterCols : null;
 
-
             int wTotalRowsReg = -1;
             if (needsTotalRows)
             {
@@ -619,13 +616,28 @@ public static class SelectCompiler
             }
 
             int wSortEndLabel = b.MakeLabel();
+
+
+            bool hasOuterOrderBy = (sel.OrderBy?.Count ?? 0) > 0;
+            int outerSortCur = -1;
+            int outerSortBase = -1;
+            int nOuterOB = sel.OrderBy?.Count ?? 0;
+            if (hasOuterOrderBy)
+            {
+                outerSortCur = cursorCount++;
+                b.AllocCursor(outerSortCur + 1);
+                var outerDescFlags = sel.OrderBy!.Select(o => o.Desc ? 1 : 0).ToArray();
+                string?[] outerCollFlags = sel.OrderBy!.Select(o => ExprCompiler.GetOrderByCollation(o.Expr, ctx)).ToArray();
+                b.AddOp4(Opcode.SorterOpen, outerSortCur, nOuterOB, 0,
+                         new P4Union { Ai = outerDescFlags, P = outerCollFlags }, P4Type.IntArray);
+                outerSortBase = ctx.AllocTemp(nOuterOB + nCols);
+            }
+
             b.AddOp2(Opcode.Rewind, wSorterCur, wSortEndLabel);
             int wSortLoopTop = b.Vdbe.NOp;
 
-
             b.AddOp2(Opcode.AddImm, wCounterReg, 1);
             b.AddOp2(Opcode.AddImm, wRowIdxReg, 1);
-
 
             if (nSortKey > 0)
             {
@@ -638,13 +650,13 @@ public static class SelectCompiler
 
                 b.AddOp2(Opcode.If, isFirstRowReg, firstRowLabel);
 
-                // Check partition key change
+
                 if (nPartitionBy > 0)
                 {
                     for (int k = 0; k < nPartitionBy; k++)
                         b.AddOp3(Opcode.Ne, prevKeyBase + k, partChangedLabel, curKeyBase + k);
                 }
-                // Check ORDER BY key change (within same partition)
+
                 if (nWinOrderBy > 0)
                 {
                     for (int k = 0; k < nWinOrderBy; k++)
@@ -652,7 +664,7 @@ public static class SelectCompiler
                 }
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
-                // ORDER BY keys changed (same partition) — update rank/dense_rank
+
                 b.ResolveLabel(orderChangedLabel);
                 b.AddOp2(Opcode.SCopy, wCounterReg, wRankReg);
                 b.AddOp2(Opcode.AddImm, wDenseRankReg, 1);
@@ -660,13 +672,13 @@ public static class SelectCompiler
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
-                // PARTITION key changed — reset all per-partition state
+
                 b.ResolveLabel(partChangedLabel);
-                b.AddOp2(Opcode.Integer, 1, wCounterReg);   // reset row counter to 1
+                b.AddOp2(Opcode.Integer, 1, wCounterReg);
                 b.AddOp2(Opcode.Integer, 1, wRankReg);
                 b.AddOp2(Opcode.Integer, 1, wDenseRankReg);
-                b.AddOp2(Opcode.Integer, 0, wRowIdxReg);    // reset row index
-                // Reset window aggregate accumulators
+                b.AddOp2(Opcode.Integer, 0, wRowIdxReg);
+
                 foreach (var (wAggExpr, wAggFn, _) in aggWinFuncs)
                 {
                     if (!IsDefaultFrame(wAggExpr.Over)) continue;
@@ -683,7 +695,7 @@ public static class SelectCompiler
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
-                // First row ever
+
                 b.ResolveLabel(firstRowLabel);
                 for (int k = 0; k < nSortKey; k++)
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
@@ -692,16 +704,13 @@ public static class SelectCompiler
                 b.ResolveLabel(notChangedLabel);
             }
 
-
             if (windowAggRegs.Count > 0)
             {
-
 
                 int nAggArgCols = aggWinArgExprs.Count;
                 int aggArgBase = nAggArgCols > 0 ? ctx.AllocTemp(nAggArgCols) : -1;
                 if (nAggArgCols > 0)
                 {
-
 
                     int fullDataCount = nNonWin + nAggArgCols;
                     int fullDataBase = ctx.AllocTemp(Math.Max(fullDataCount, 1));
@@ -787,7 +796,6 @@ public static class SelectCompiler
                 }
             }
 
-
             foreach (var (aggExpr, aggFn, argDataCol) in aggWinFuncs)
             {
                 if (IsDefaultFrame(aggExpr.Over)) continue;
@@ -802,12 +810,36 @@ public static class SelectCompiler
             }
 
 
-            int wDataBase = ctx.AllocTemp(Math.Max(nNonWin, 1));
-            if (nNonWin > 0)
-                b.AddOp3(Opcode.SorterData, wSorterCur, wDataBase, nNonWin);
 
+            int nAllStoredData = nNonWin + aggWinArgExprs.Count + lagLeadArgExprs.Count + firstLastNthArgExprs.Count;
+            int wDataBase = ctx.AllocTemp(Math.Max(nAllStoredData, 1));
+            if (nAllStoredData > 0)
+                b.AddOp3(Opcode.SorterData, wSorterCur, wDataBase, nAllStoredData);
+
+
+            var winResultMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int k = 0; k < nNonWin; k++)
+            {
+                string key = StatementSerializer.ExprToSql(nonWinCols[k].Expression).ToUpperInvariant();
+                winResultMap[key] = wDataBase + k;
+            }
+
+            for (int k = 0; k < aggWinArgExprs.Count; k++)
+            {
+                string key = StatementSerializer.ExprToSql(aggWinArgExprs[k]).ToUpperInvariant();
+                winResultMap[key] = wDataBase + nNonWin + k;
+            }
+
+            for (int k = 0; k < lagLeadArgExprs.Count; k++)
+            {
+                string key = StatementSerializer.ExprToSql(lagLeadArgExprs[k]).ToUpperInvariant();
+                winResultMap[key] = wDataBase + nNonWin + aggWinArgExprs.Count + k;
+            }
 
             int wResultBase = ctx.AllocTemp(nCols);
+
+            ctx.HavingResultMap = winResultMap.Count > 0 ? winResultMap : null;
+
             int nonWinIdx = 0;
             for (int i = 0; i < nCols; i++)
             {
@@ -819,10 +851,46 @@ public static class SelectCompiler
                     nonWinIdx++;
                 }
             }
-            b.AddOp2(Opcode.ResultRow, wResultBase, nCols);
+
+
+            for (int k = 0; k < nCols; k++)
+            {
+                if (resultExprs[k].Alias != null)
+                    winResultMap[resultExprs[k].Alias!.ToUpperInvariant()] = wResultBase + k;
+                string eKey = StatementSerializer.ExprToSql(resultExprs[k].Expression).ToUpperInvariant();
+                winResultMap[eKey] = wResultBase + k;
+            }
+            ctx.HavingResultMap = winResultMap.Count > 0 ? winResultMap : null;
+
+            if (hasOuterOrderBy)
+            {
+                for (int k = 0; k < nOuterOB; k++)
+                    ExprCompiler.Compile(sel.OrderBy![k].Expr, outerSortBase + k, ctx);
+                for (int k = 0; k < nCols; k++)
+                    b.AddOp2(Opcode.SCopy, wResultBase + k, outerSortBase + nOuterOB + k);
+                b.AddOp3(Opcode.SorterInsert, outerSortCur, outerSortBase, nOuterOB + nCols);
+            }
+            else
+            {
+                b.AddOp2(Opcode.ResultRow, wResultBase, nCols);
+            }
+            ctx.HavingResultMap = null;
 
             b.AddOp2(Opcode.SorterNext, wSorterCur, wSortLoopTop);
             b.ResolveLabel(wSortEndLabel);
+
+            if (hasOuterOrderBy)
+            {
+                int outerDrainBase = ctx.AllocTemp(nCols);
+                b.AddOp1(Opcode.SorterSort, outerSortCur);
+                int outerDrainEnd = b.MakeLabel();
+                b.AddOp2(Opcode.Rewind, outerSortCur, outerDrainEnd);
+                int outerDrainTop = b.Vdbe.NOp;
+                b.AddOp3(Opcode.SorterData, outerSortCur, outerDrainBase, nCols);
+                b.AddOp2(Opcode.ResultRow, outerDrainBase, nCols);
+                b.AddOp2(Opcode.SorterNext, outerSortCur, outerDrainTop);
+                b.ResolveLabel(outerDrainEnd);
+            }
 
             b.AddOp0(Opcode.Halt);
             b.SetNumCols(nCols);
@@ -842,7 +910,6 @@ public static class SelectCompiler
             int nOrderBy = sel.OrderBy?.Count ?? 0;
             bool hasOrderBy = nOrderBy > 0;
 
-
             int limitReg = -1;
             int offsetReg = -1;
             if (sel.Limit != null)
@@ -856,14 +923,12 @@ public static class SelectCompiler
                 ExprCompiler.Compile(sel.Offset, offsetReg, ctx);
             }
 
-
             int limitZeroLabel = -1;
             if (limitReg >= 0)
             {
                 limitZeroLabel = b.MakeLabel();
                 b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
             }
-
 
             int sorterCursor = -1;
             int sortBase = -1;
@@ -876,13 +941,12 @@ public static class SelectCompiler
                 var descFlags = new int[nOrderBy];
                 for (int k = 0; k < nOrderBy; k++)
                     descFlags[k] = sel.OrderBy![k].Desc ? 1 : 0;
-                string?[] collFlags = new string?[nOrderBy];
+                var collFlags = new string?[nOrderBy];
                 for (int k = 0; k < nOrderBy; k++)
                     collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
                 b.AddOp4(Opcode.SorterOpen, sorterCursor, nOrderBy, 0,
                          new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
             }
-
 
             if (cursorMap.Count == 1 && ctx.Tables.Count >= 1)
             {
@@ -969,7 +1033,6 @@ public static class SelectCompiler
 
                         int idxLoopTop = b.Vdbe.NOp;
 
-
                         int ubKeyReg = -1;
                         if (qplan.Type == QueryPlan.PlanType.IndexEquality)
                         {
@@ -984,12 +1047,10 @@ public static class SelectCompiler
                             b.AddOp4Int(stopOp, idxCsr3, idxExitL, ubKeyReg, nIdxKeyCols);
                         }
 
-
                         int idxRowidReg = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxCsr3, idxRowidReg);
                         int idxSkipL = b.MakeLabel();
                         b.AddOp3(Opcode.NotExists, tCursor, idxSkipL, idxRowidReg);
-
 
                         int skipLbl3 = -1;
                         if (sel.Where != null)
@@ -1060,7 +1121,6 @@ public static class SelectCompiler
                             b.AddOp2(Opcode.Next, idxCsr3, idxLoopTop);
                             b.ResolveLabel(idxExitL);
 
-
                             b.AddOp1(Opcode.SorterSort, sorterCursor);
                             int drainEndL4 = b.MakeLabel();
                             int drainBase4 = ctx.AllocTemp(Math.Max(nCols, 1));
@@ -1125,7 +1185,6 @@ public static class SelectCompiler
                 }
             }
 
-
             var joinOnConds = new Expr?[cursorMap.Count];
             var matchedRegs = new int[cursorMap.Count];
             for (int i = 0; i < cursorMap.Count; i++) matchedRegs[i] = -1;
@@ -1139,7 +1198,6 @@ public static class SelectCompiler
 
             int baseReg = hasOrderBy ? -1 : ctx.AllocTemp(Math.Max(nCols, 1));
 
-
             int distinctSetReg = -1;
             int distinctKeyReg = -1;
             if (sel.Distinct && !hasOrderBy)
@@ -1148,7 +1206,6 @@ public static class SelectCompiler
                 distinctKeyReg = ctx.AllocTemp();
                 b.AddOp2(Opcode.Null, 0, distinctSetReg);
             }
-
 
             var loopTops = new List<int>();
             if (cursorMap.Count > 0)
@@ -1164,9 +1221,7 @@ public static class SelectCompiler
                 }
             }
 
-
             int skipLabel = b.MakeLabel();
-
 
             for (int i = 1; i < cursorMap.Count; i++)
             {
@@ -1183,7 +1238,6 @@ public static class SelectCompiler
                     b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
             }
 
-
             if (sel.Where != null)
             {
                 int condReg = ctx.AllocTemp();
@@ -1193,7 +1247,6 @@ public static class SelectCompiler
 
             if (hasOrderBy)
             {
-
 
                 for (int k = 0; k < nOrderBy; k++)
                     ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
@@ -1215,7 +1268,6 @@ public static class SelectCompiler
                     b.ResolveLabel(dontSkipL);
                 }
 
-
                 for (int i = 0; i < nCols; i++)
                     ExprCompiler.Compile(resultExprs[i].Expression!, baseReg + i, ctx);
 
@@ -1226,7 +1278,6 @@ public static class SelectCompiler
                     b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
                 }
                 b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-
 
                 int limitHitLabel = -1;
                 if (limitReg >= 0)
@@ -1271,7 +1322,6 @@ public static class SelectCompiler
                     }
                 }
 
-
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     var fi2 = sel.From[i];
@@ -1288,10 +1338,8 @@ public static class SelectCompiler
                     int fojFound = ctx.AllocTemp();
                     int fojSkip = b.MakeLabel();
 
-
                     b.AddOp2(Opcode.Rewind, rightCursor, fojEnd);
                     b.ResolveLabel(fojTopLbl);
-
 
                     b.AddOp2(Opcode.Integer, 0, fojFound);
                     b.AddOp2(Opcode.Rewind, leftCursor, fojAEnd);
@@ -1314,9 +1362,7 @@ public static class SelectCompiler
                     b.AddOp2(Opcode.Next, leftCursor, fojATop);
                     b.ResolveLabel(fojAEnd);
 
-
                     b.AddOp2(Opcode.If, fojFound, fojSkip);
-
 
                     b.AddOp2(Opcode.NullRow, leftCursor, 0);
                     for (int k = 0; k < nCols; k++)
@@ -1343,7 +1389,6 @@ public static class SelectCompiler
                 }
                 return;
             }
-
 
             b.ResolveLabel(skipLabel);
             for (int i = cursorMap.Count - 1; i >= 0; i--)
@@ -1372,7 +1417,7 @@ public static class SelectCompiler
                 }
             }
 
-            // FULL OUTER JOIN with ORDER BY: scan right tables for unmatched rows, push to sorter
+
             for (int i = 1; i < cursorMap.Count; i++)
             {
                 var fi2 = sel.From[i];
@@ -1424,11 +1469,9 @@ public static class SelectCompiler
                 b.ResolveLabel(fojEnd2);
             }
 
-
             b.AddOp1(Opcode.SorterSort, sorterCursor);
 
             int sortEndLabel = b.MakeLabel();
-
 
             int resultBase = ctx.AllocTemp(Math.Max(nCols, 1));
             int obDistSetReg = -1;
@@ -1444,7 +1487,6 @@ public static class SelectCompiler
 
             int sortLoopTop = b.Vdbe.NOp;
 
-
             int sortSkipLabel = -1;
             if (offsetReg >= 0)
             {
@@ -1455,7 +1497,6 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.Goto, 0, sortSkipLabel);
                 b.ResolveLabel(dontSkipL2);
             }
-
 
             b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, nCols);
 
@@ -1468,7 +1509,6 @@ public static class SelectCompiler
                 b.AddOp3(Opcode.EphAdd, obDistSetReg, 0, obDistKeyReg);
             }
             b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-
 
             int sortLimitHitLabel = -1;
             if (limitReg >= 0)
@@ -1492,9 +1532,23 @@ public static class SelectCompiler
             for (int i = 0; i < nCols; i++)
                 b.AddOp2(Opcode.Null, 0, resultBase + i);
 
+
+            bool hasAggOrderBy = sel.OrderBy != null && sel.OrderBy.Count > 0;
+            int nAggOrderBy = hasAggOrderBy ? sel.OrderBy!.Count : 0;
+            int aggOutSorterCur = -1;
+            int aggOutSortBase = -1;
+            if (hasAggOrderBy)
+            {
+                aggOutSorterCur = cursorCount++;
+                b.AllocCursor(aggOutSorterCur + 1);
+                var descFlagsOut = sel.OrderBy!.Select(o => o.Desc ? 1 : 0).ToArray();
+                b.AddOp4(Opcode.SorterOpen, aggOutSorterCur, nAggOrderBy, 0,
+                         new P4Union { Ai = descFlagsOut }, P4Type.IntArray);
+                aggOutSortBase = ctx.AllocTemp(nAggOrderBy + nCols);
+            }
+
             bool hasGroupBy = sel.GroupBy != null && sel.GroupBy.Count > 0;
             int nGroupBy = hasGroupBy ? sel.GroupBy!.Count : 0;
-
 
             var aggInfoList = new List<(int ci, string fn, int na, bool star, int slot)>();
             var nonAggInfoList = new List<(int ci, int slot)>();
@@ -1550,7 +1604,6 @@ public static class SelectCompiler
             int totalDataCols = totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
             int totalSorterCols = nGroupBy + totalDataCols;
 
-
             var joinOnCondsA = new Expr?[cursorMap.Count];
             var matchedRegsA = new int[cursorMap.Count];
             for (int i = 0; i < cursorMap.Count; i++) matchedRegsA[i] = -1;
@@ -1572,7 +1625,6 @@ public static class SelectCompiler
 
                 int grpSortBase = ctx.AllocTemp(Math.Max(totalSorterCols, 1));
 
-
                 var grpLoopTops = new List<int>();
                 if (cursorMap.Count > 0)
                 {
@@ -1588,7 +1640,6 @@ public static class SelectCompiler
 
                 int grpSkipLabel = b.MakeLabel();
 
-
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     if (joinOnCondsA[i] == null)
@@ -1602,14 +1653,12 @@ public static class SelectCompiler
                     if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
                 }
 
-
                 if (sel.Where != null)
                 {
                     int cR = ctx.AllocTemp();
                     ExprCompiler.Compile(sel.Where, cR, ctx);
                     b.AddOp2(Opcode.IfNot, cR, grpSkipLabel);
                 }
-
 
                 for (int k = 0; k < nGroupBy; k++)
                     ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
@@ -1623,7 +1672,7 @@ public static class SelectCompiler
                 foreach (var (ci2, slot2) in nonAggInfoList)
                     ExprCompiler.Compile(resultExprs[ci2].Expression!,
                                          grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
-                // Store hidden wrapped-agg arg values (e.g. salary for AVG(salary) inside ROUND)
+
                 foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
                 {
                     if (!wStarPh1 && wAggExprPh1.Args != null)
@@ -1635,7 +1684,6 @@ public static class SelectCompiler
                 b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
                 b.ResolveLabel(grpSkipLabel);
 
-
                 for (int i = cursorMap.Count - 1; i >= 0; i--)
                 {
                     var (cur, endLbl) = cursorMap[i];
@@ -1643,11 +1691,9 @@ public static class SelectCompiler
                     b.ResolveLabel(endLbl);
                 }
 
-
                 b.AddOp1(Opcode.SorterSort, groupSorterCur);
                 int grpEndLabel = b.MakeLabel();
                 b.AddOp2(Opcode.Rewind, groupSorterCur, grpEndLabel);
-
 
                 int prevKeyBase = ctx.AllocTemp(nGroupBy);
                 int curKeyBase = ctx.AllocTemp(nGroupBy);
@@ -1656,7 +1702,7 @@ public static class SelectCompiler
                 for (int k = 0; k < nGroupBy; k++) b.AddOp2(Opcode.Null, 0, prevKeyBase + k);
                 b.AddOp2(Opcode.Integer, 1, firstRowFlagReg);
 
-                // Allocate result registers for hidden wrapped-agg expressions (e.g. AVG inside ROUND)
+
                 for (int h = 0; h < hiddenWrappedAggs.Count; h++)
                 {
                     int hr = ctx.AllocTemp();
@@ -1670,7 +1716,7 @@ public static class SelectCompiler
                 {
                     string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression).ToUpperInvariant();
                     havingMap[k2] = resultBase + ciH;
-                    // Also map the SELECT alias so HAVING avg_sal > X works like HAVING AVG(...) > X
+
                     string? alias2 = resultExprs[ciH].Alias;
                     if (!string.IsNullOrEmpty(alias2))
                         havingMap[alias2.ToUpperInvariant()] = resultBase + ciH;
@@ -1681,13 +1727,13 @@ public static class SelectCompiler
                     havingMap[k2] = prevKeyBase + k;
                 }
 
-                // Add hidden wrapped agg result regs to havingMap so ExprCompiler resolves them
+
                 foreach (var (fn, nA, star, argSlot, hidReg, aggExpr) in hiddenWrappedAggs)
                 {
                     string hKey = StatementSerializer.ExprToSql(aggExpr).ToUpperInvariant();
                     havingMap[hKey] = hidReg;
                 }
-                // For wrapped-agg inner aggs covered by a top-level aggInfoList entry, map them too
+
                 foreach (var (naKey, idx) in hiddenWrappedAggKeyMap)
                 {
                     if (idx != -1) continue;
@@ -1700,7 +1746,7 @@ public static class SelectCompiler
                         }
                     }
                 }
-                // Map aliases of wrapped-agg result cols so HAVING alias > X works for them too
+
                 foreach (var (ci2, _) in nonAggInfoList)
                 {
                     if (!wrappedAggColSet.Contains(ci2)) continue;
@@ -1708,7 +1754,6 @@ public static class SelectCompiler
                     if (!string.IsNullOrEmpty(wAlias))
                         havingMap[wAlias.ToUpperInvariant()] = resultBase + ci2;
                 }
-
 
                 var hiddenHavingAggs = new List<(string fn, int hidReg)>();
                 if (sel.Having != null)
@@ -1738,7 +1783,6 @@ public static class SelectCompiler
                     }
                 }
 
-
                 int grpReadTop = b.Vdbe.NOp;
                 b.AddOp3(Opcode.SorterKeys, groupSorterCur, curKeyBase, nGroupBy);
 
@@ -1746,19 +1790,17 @@ public static class SelectCompiler
 
                 b.AddOp2(Opcode.If, firstRowFlagReg, grpAccLabel);
 
-
                 int grpChangedLabel = b.MakeLabel();
                 for (int k = 0; k < nGroupBy; k++)
                     b.AddOp3(Opcode.Ne, curKeyBase + k, grpChangedLabel, prevKeyBase + k);
                 b.AddOp2(Opcode.Goto, 0, grpAccLabel);
-
 
                 b.ResolveLabel(grpChangedLabel);
                 foreach (var (ci3, fn3, _, _, _) in aggInfoList)
                     b.AddOp4Str(Opcode.AggFinal, resultBase + ci3, resultBase + ci3, 0, fn3);
                 foreach (var (hfn3, hReg3) in hiddenHavingAggs)
                     b.AddOp4Str(Opcode.AggFinal, hReg3, hReg3, 0, hfn3);
-                // Finalize and re-evaluate wrapped-agg result cols (e.g. ROUND(AVG(x), 0))
+
                 foreach (var (wfn, _, _, _, wHidReg, wAggExpr) in hiddenWrappedAggs)
                     b.AddOp4Str(Opcode.AggFinal, wHidReg, wHidReg, 0, wfn);
                 if (wrappedAggColSet.Count > 0)
@@ -1770,10 +1812,10 @@ public static class SelectCompiler
                             ExprCompiler.Compile(resultExprs[ci2w].Expression!, resultBase + ci2w, ctx);
                     ctx.HavingResultMap = savedMap;
                 }
-                EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap);
+                EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy);
 
                 for (int i = 0; i < nCols; i++) b.AddOp2(Opcode.Null, 0, resultBase + i);
-
 
                 b.ResolveLabel(grpAccLabel);
                 b.AddOp2(Opcode.Integer, 0, firstRowFlagReg);
@@ -1803,7 +1845,7 @@ public static class SelectCompiler
 
                 foreach (var (hfnA, hRegA) in hiddenHavingAggs)
                     b.AddOp4Str(Opcode.AggStep, 0, 0, hRegA, hfnA);
-                // AggStep for hidden wrapped aggs
+
                 foreach (var (wfnS, wNA, wStar, wArgSlot, wHidRegS, _) in hiddenWrappedAggs)
                 {
                     int dataArgBase = wStar ? 0 : (dataRegBase + totalAggSlots + totalNonAggSlots + wArgSlot);
@@ -1812,12 +1854,11 @@ public static class SelectCompiler
 
                 b.AddOp2(Opcode.SorterNext, groupSorterCur, grpReadTop);
 
-
                 foreach (var (ci6, fn6, _, _, _) in aggInfoList)
                     b.AddOp4Str(Opcode.AggFinal, resultBase + ci6, resultBase + ci6, 0, fn6);
                 foreach (var (hfn6, hReg6) in hiddenHavingAggs)
                     b.AddOp4Str(Opcode.AggFinal, hReg6, hReg6, 0, hfn6);
-                // Finalize and re-evaluate wrapped-agg result cols for the last group
+
                 foreach (var (wfn6, _, _, _, wHidReg6, _) in hiddenWrappedAggs)
                     b.AddOp4Str(Opcode.AggFinal, wHidReg6, wHidReg6, 0, wfn6);
                 if (wrappedAggColSet.Count > 0)
@@ -1829,12 +1870,13 @@ public static class SelectCompiler
                             ExprCompiler.Compile(resultExprs[ci2w6].Expression!, resultBase + ci2w6, ctx);
                     ctx.HavingResultMap = savedMap6;
                 }
-                EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap);
+                EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy);
                 b.ResolveLabel(grpEndLabel);
             }
             else
             {
-                // Allocate hidden accumulator regs for wrapped-agg cols (e.g. AVG inside ROUND)
+
                 var noGrpHidRegs = new int[hiddenWrappedAggs.Count];
                 for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
                 {
@@ -1902,14 +1944,14 @@ public static class SelectCompiler
                     }
                     else if (wrappedAggColSet.Contains(i))
                     {
-                        // Skip — will be computed after AggFinal via HavingResultMap
+
                     }
                     else
                     {
                         ExprCompiler.Compile(expr!, resultBase + i, ctx);
                     }
                 }
-                // AggStep for hidden wrapped-agg inner functions (per row)
+
                 for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
                 {
                     var (wfn, wNA, wStar, _, _, wAggExpr) = hiddenWrappedAggs[wh];
@@ -1927,7 +1969,6 @@ public static class SelectCompiler
                     var (cursor, endLabel) = cursorMap[i];
                     b.AddOp2(Opcode.Next, cursor, loopTops[i]);
                     b.ResolveLabel(endLabel);
-
 
                     if (i > 0 && matchedRegsA[i] >= 0)
                     {
@@ -1951,7 +1992,6 @@ public static class SelectCompiler
                         b.ResolveLabel(afterNullLA);
                     }
                 }
-
 
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
@@ -2019,7 +2059,7 @@ public static class SelectCompiler
 
                 foreach (var (ci, fn, _, _, _) in aggInfoList)
                     b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
-                // Finalize hidden wrapped-agg accumulators and re-evaluate outer expressions
+
                 if (hiddenWrappedAggs.Count > 0)
                 {
                     var noGrpHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -2038,7 +2078,6 @@ public static class SelectCompiler
                     ctx.HavingResultMap = savedMap6;
                 }
 
-
                 int havSkip = -1;
                 if (sel.Having != null)
                 {
@@ -2047,14 +2086,58 @@ public static class SelectCompiler
                     havSkip = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, hav, havSkip);
                 }
-                b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+                if (hasAggOrderBy)
+                {
+
+                    var noGrpObMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (ciH, _, _, _, _) in aggInfoList)
+                    {
+                        string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression).ToUpperInvariant();
+                        noGrpObMap[k2] = resultBase + ciH;
+                        string? alias2 = resultExprs[ciH].Alias;
+                        if (!string.IsNullOrEmpty(alias2))
+                            noGrpObMap[alias2.ToUpperInvariant()] = resultBase + ciH;
+                    }
+
+                    foreach (var (ciN, _) in nonAggInfoList)
+                    {
+                        string? alias3 = resultExprs[ciN].Alias;
+                        if (!string.IsNullOrEmpty(alias3))
+                            noGrpObMap[alias3.ToUpperInvariant()] = resultBase + ciN;
+                    }
+                    var savedMapOb = ctx.HavingResultMap;
+                    ctx.HavingResultMap = noGrpObMap;
+                    for (int k = 0; k < nAggOrderBy; k++)
+                        ExprCompiler.Compile(sel.OrderBy![k].Expr, aggOutSortBase + k, ctx);
+                    ctx.HavingResultMap = savedMapOb;
+                    for (int k = 0; k < nCols; k++)
+                        b.AddOp2(Opcode.SCopy, resultBase + k, aggOutSortBase + nAggOrderBy + k);
+                    b.AddOp3(Opcode.SorterInsert, aggOutSorterCur, aggOutSortBase, nAggOrderBy + nCols);
+                }
+                else
+                {
+                    b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+                }
                 if (havSkip >= 0) b.ResolveLabel(havSkip);
+            }
+
+
+            if (hasAggOrderBy)
+            {
+                int aggDrainEndLabel = b.MakeLabel();
+                b.AddOp1(Opcode.SorterSort, aggOutSorterCur);
+                b.AddOp2(Opcode.Rewind, aggOutSorterCur, aggDrainEndLabel);
+                int aggDrainTop = b.Vdbe.NOp;
+                int drainBase = ctx.AllocTemp(nCols);
+
+                b.AddOp3(Opcode.SorterData, aggOutSorterCur, drainBase, nCols);
+                b.AddOp2(Opcode.ResultRow, drainBase, nCols);
+                b.AddOp2(Opcode.SorterNext, aggOutSorterCur, aggDrainTop);
+                b.ResolveLabel(aggDrainEndLabel);
             }
         }
 
-
         b.AddOp0(Opcode.Halt);
-
 
         b.SetNumCols(nCols);
         for (int i = 0; i < nCols; i++)
@@ -2066,11 +2149,32 @@ public static class SelectCompiler
         }
     }
 
-
     private static void EmitHavingAndResult(Select sel, int resultBase, int nCols,
                                              int skipTarget, CompileContext ctx, VdbeBuilder b,
-                                             Dictionary<string, int>? havingMap = null)
+                                             Dictionary<string, int>? havingMap = null,
+                                             int aggOutSorterCur = -1, int nAggOrderBy = 0,
+                                             int aggOutSortBase = -1,
+                                             List<OrderByItem>? orderBy = null)
     {
+        void EmitOutput()
+        {
+            if (aggOutSorterCur >= 0)
+            {
+                var savedMap = ctx.HavingResultMap;
+                ctx.HavingResultMap = havingMap;
+                for (int k = 0; k < nAggOrderBy; k++)
+                    ExprCompiler.Compile(orderBy![k].Expr, aggOutSortBase + k, ctx);
+                ctx.HavingResultMap = savedMap;
+                for (int k = 0; k < nCols; k++)
+                    b.AddOp2(Opcode.SCopy, resultBase + k, aggOutSortBase + nAggOrderBy + k);
+                b.AddOp3(Opcode.SorterInsert, aggOutSorterCur, aggOutSortBase, nAggOrderBy + nCols);
+            }
+            else
+            {
+                b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+            }
+        }
+
         if (sel.Having != null)
         {
             var savedMap = ctx.HavingResultMap;
@@ -2081,15 +2185,14 @@ public static class SelectCompiler
 
             int skipEmit = b.MakeLabel();
             b.AddOp2(Opcode.IfNot, hav, skipEmit);
-            b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+            EmitOutput();
             b.ResolveLabel(skipEmit);
         }
         else
         {
-            b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+            EmitOutput();
         }
     }
-
 
     private static void CompileCompound(Select rightmost, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -2119,9 +2222,9 @@ public static class SelectCompiler
         bool hasIntersectOrExcept = branches.Any(br =>
             br.Op == CompoundOp.Intersect || br.Op == CompoundOp.Except);
 
-        // Strip ORDER BY/LIMIT/OFFSET from the rightmost branch before serializing — these
-        // belong to the whole compound result and are applied by the drain loop below, not
-        // inside the sub-query that populates the ephemeral cursor.
+
+
+
         var savedOrderBy = rightmost.OrderBy;
         var savedLimit   = rightmost.Limit;
         var savedOffset  = rightmost.Offset;
@@ -2131,8 +2234,8 @@ public static class SelectCompiler
 
         if (!hasIntersectOrExcept)
         {
-            // Branch 0: mode 0 (just insert, no dedup).
-            // Subsequent branches: mode 0 for UNION ALL, mode 7 for UNION.
+
+
             string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel);
             b.AddOp4Str(Opcode.SubQueryEval, outCsr, 0, 0, firstSql);
             for (int i = 1; i < branches.Count; i++)
@@ -2144,7 +2247,7 @@ public static class SelectCompiler
         }
         else
         {
-            // First branch always populates deduplicated (mode 1).
+
             string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel);
             b.AddOp4Str(Opcode.SubQueryEval, outCsr, 1, 0, firstSql);
 
@@ -2159,12 +2262,12 @@ public static class SelectCompiler
             }
         }
 
-        // Restore stripped ORDER BY/LIMIT/OFFSET so the AST remains unmodified for callers.
+
         rightmost.OrderBy = savedOrderBy;
         rightmost.Limit   = savedLimit;
         rightmost.Offset  = savedOffset;
 
-        // Compile optional LIMIT / OFFSET registers.
+
         int limitReg = -1, offsetReg = -1;
         if (limitExpr != null)
         {
@@ -2188,16 +2291,16 @@ public static class SelectCompiler
             b.AddOp4(Opcode.SorterOpen, sortCsr, nOrderBy, 0,
                      new P4Union { Ai = descFlags }, P4Type.IntArray);
 
-            // Scan the ephemeral cursor and feed every row into the sorter.
+
             int scanEnd = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, outCsr, scanEnd);
             int scanTop = b.Vdbe.NOp;
 
             int sortBase = ctx.AllocTemp(nOrderBy + nCols);
-            // Read data columns from the ephemeral cursor first.
+
             for (int k = 0; k < nCols; k++)
                 b.AddOp3(Opcode.Column, outCsr, k, sortBase + nOrderBy + k);
-            // Build sort-key columns by mapping ORDER BY expressions to result columns.
+
             for (int k = 0; k < nOrderBy; k++)
             {
                 int colIdx = ResolveCompoundOrderByCol(orderBy[k].Expr, branches[0].Sel.Columns);
@@ -2262,7 +2365,7 @@ public static class SelectCompiler
         }
         else
         {
-            // No ORDER BY — drain the ephemeral cursor directly.
+
             b.AddOp2(Opcode.Rewind, outCsr, haltLabel);
             int loopTop = b.Vdbe.NOp;
 
@@ -2330,7 +2433,7 @@ public static class SelectCompiler
     private static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)
     {
         if (obExpr.Kind == ExprKind.Lit_Int)
-            return (int)obExpr.IntVal - 1; // 1-based positional reference → 0-based
+            return (int)obExpr.IntVal - 1;
         if (obExpr.Kind == ExprKind.Column)
         {
             for (int ci = 0; ci < cols.Count; ci++)
@@ -2345,7 +2448,6 @@ public static class SelectCompiler
         }
         return -1;
     }
-
 
     private static void CompileInsert(InsertStmt ins, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -2364,12 +2466,10 @@ public static class SelectCompiler
         var ctx = new CompileContext { Builder = b, Schema = schema };
         if (table != null) ctx.Tables.Add((ins.Table, table, cursor));
 
-
         var insIndexes = schema.IndexesForTable(ins.Table).ToList();
         const int insIdxBase = 100;
         for (int ii = 0; ii < insIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, insIdxBase + ii, 0, 0, insIndexes[ii].Name);
-
 
         void EmitIdxInserts(int baseReg, int nFullCols2, int rowidReg2)
         {
@@ -2398,8 +2498,8 @@ public static class SelectCompiler
             }
         }
 
-        // Emit IdxConflict checks for all UNIQUE secondary indexes before the primary Insert.
-        // On conflict, jump to skipLabel (skips the entire INSERT for OR IGNORE).
+
+
         void EmitIdxConflictChecks(int baseReg, int nFullCols2, int skipLabel)
         {
             for (int ii = 0; ii < insIndexes.Count; ii++)
@@ -2458,10 +2558,8 @@ public static class SelectCompiler
                 int rowidReg = ctx.AllocTemp();
                 int recReg = ctx.AllocTemp();
 
-
                 for (int ci = 0; ci < nFullCols; ci++)
                     b.AddOp2(Opcode.Null, 0, baseReg + ci);
-
 
                 if (ins.Columns != null && table != null)
                 {
@@ -2491,7 +2589,6 @@ public static class SelectCompiler
                         ExprCompiler.Compile(row[i], baseReg + i, ctx);
                 }
 
-
                 if (table != null)
                 {
                     var genCtx = new CompileContext
@@ -2512,7 +2609,6 @@ public static class SelectCompiler
                 }
 
 
-                // STRICT table type enforcement
                 if (table != null && table.IsStrict)
                     EmitStrictTypeChecks(table, baseReg, b);
 
@@ -2522,19 +2618,16 @@ public static class SelectCompiler
                 else
                     b.AddOp3(Opcode.NewRowid, cursor, rowidReg, 0);
 
-
                 EmitCheckConstraints(table, baseReg, ins.Table, ctx, b, schema);
 
-
                 EmitForeignKeyInsertCheck(table, baseReg, cursor + 1, ctx, b, schema);
-
 
                 if (ins.OnConflict == ConflictClause.Ignore && usesPk)
                 {
 
                     int skipLabel = b.MakeLabel();
                     b.AddOp3(Opcode.Found, cursor, skipLabel, rowidReg);
-                    // Check UNIQUE secondary indexes for conflicts before inserting.
+
                     EmitIdxConflictChecks(baseReg, nFullCols, skipLabel);
                     EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.Before, schema, b,
                         newRowBase: baseReg, nCols: nFullCols);
@@ -2569,7 +2662,6 @@ public static class SelectCompiler
                         ExprCompiler.Compile(ins.UpsertConflictWhere, cwReg, ctx);
                         b.AddOp2(Opcode.IfNot, cwReg, afterLabel);
                     }
-
 
                     var colList = table?.Columns ?? new System.Collections.Generic.List<ColumnInfo>();
                     int nAllCols = colList.Count > 0 ? colList.Count : nFullCols;
@@ -2752,7 +2844,6 @@ public static class SelectCompiler
         b.SetNumCols(nRetCols);
     }
 
-
     private static void CompileUpdate(UpdateStmt upd, VdbeBuilder b, DatabaseSchema schema)
     {
         int initAddr = b.AddOp1(Opcode.Init, 0);
@@ -2772,7 +2863,6 @@ public static class SelectCompiler
         var ctx = new CompileContext { Builder = b, Schema = schema };
         var ti = table ?? MakeStubTable(upd.Table);
         ctx.Tables.Add((upd.Alias ?? upd.Table, ti, cursor));
-
 
         int fromCursorBase = 50;
         if (upd.From != null && upd.From.Count > 0)
@@ -2931,7 +3021,6 @@ public static class SelectCompiler
                 for (int ci = 0; ci < table.Columns.Count; ci++)
                     updColToIdx[table.Columns[ci].Name] = ci;
 
-
             void EmitUpdateBody()
             {
                 for (int ci = 0; ci < nUpdCols; ci++)
@@ -2994,7 +3083,6 @@ public static class SelectCompiler
                 if (upd.Returning != null && upd.Returning.Count > 0)
                     EmitReturningFromRegs(upd.Returning, newRowBase, nUpdCols, rowidReg, table, ctx, b);
             }
-
 
             bool hasFrom = upd.From != null && upd.From.Count > 0;
             var updTerms = CollectWhereTerms(upd.Where);
@@ -3084,7 +3172,6 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.Rewind, cursor, endLabel);
                 int loopTop = b.Vdbe.NOp;
 
-
                 var fromLoopTops = new System.Collections.Generic.List<int>();
                 var fromEndLabels = new System.Collections.Generic.List<int>();
                 if (upd.From != null && upd.From.Count > 0)
@@ -3099,7 +3186,6 @@ public static class SelectCompiler
                         fromLoopTops.Add(b.Vdbe.NOp);
                     }
                 }
-
 
                 int skipLabel = -1;
                 if (upd.Where != null)
@@ -3121,7 +3207,6 @@ public static class SelectCompiler
 
                 if (upd.Where != null) b.ResolveLabel(skipLabel);
 
-
                 for (int fi = (upd.From?.Count ?? 0) - 1; fi >= 0; fi--)
                 {
                     if (upd.From![fi].TableName == null) continue;
@@ -3138,7 +3223,6 @@ public static class SelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(upd.Returning != null ? upd.Returning.Count : 0);
     }
-
 
     private static void CompileDelete(DeleteStmt del, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -3173,7 +3257,6 @@ public static class SelectCompiler
             delLimitCountReg = ctx.AllocTemp();
             b.AddOp2(Opcode.Integer, 0, delLimitCountReg);
         }
-
 
         void EmitDeleteRow(int rowCursor)
         {
@@ -3399,7 +3482,6 @@ public static class SelectCompiler
         b.SetNumCols(del.Returning != null ? del.Returning.Count : 0);
     }
 
-
     private static void CompileCreateTable(CreateTableStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
         int initAddr = b.AddOp1(Opcode.Init, 0);
@@ -3408,7 +3490,6 @@ public static class SelectCompiler
 
         if (!ct.IfNotExists || schema.FindTable(ct.Table, ct.Schema ?? "main") == null)
         {
-
 
             var ti = new TableInfo { Name = ct.Table, Schema = ct.Schema ?? "main", IsView = ct.IsView };
             for (int i = 0; i < ct.Columns.Count; i++)
@@ -3429,7 +3510,6 @@ public static class SelectCompiler
             }
             schema.AddTable(ti);
 
-
             ti.WithoutRowid = ct.WithoutRowId;
             ti.IsStrict = ct.Strict;
             if (ti.WithoutRowid)
@@ -3446,13 +3526,11 @@ public static class SelectCompiler
                         }
             }
 
-
             foreach (var cd in ct.Columns)
                 if (cd.CheckExpr != null) ti.CheckExprs.Add(cd.CheckExpr);
             foreach (var tc2 in ct.Constraints)
                 if (tc2.Type == TableConstraint.Kind.Check && tc2.CheckExpr != null)
                     ti.CheckExprs.Add(tc2.CheckExpr);
-
 
             foreach (var cd in ct.Columns)
             {
@@ -3487,7 +3565,6 @@ public static class SelectCompiler
                     }
                 }
             }
-
 
             foreach (var cd in ct.Columns)
             {
@@ -3529,14 +3606,14 @@ public static class SelectCompiler
                 }
             }
 
-            // Allocate 5 consecutive registers: type, name, tbl_name, rootpage, sql
-            // rootpage is at baseReg+3 so CreateBtree can write directly into it.
+
+
             int baseReg = b.AllocReg(5);
             int rootReg = baseReg + 3;
 
             b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, ct.Table);
 
-            // Persist the schema row into satsavi_master so it survives reopening.
+
             string sqlText = ct.OriginalSql ?? ReconstructCreateTableSql(ct);
             int recReg    = b.AllocReg(1);
             int rowidReg  = b.AllocReg(1);
@@ -3544,7 +3621,7 @@ public static class SelectCompiler
             b.AddOp4Str(Opcode.String8, 0, baseReg,     0, ct.IsView ? "view" : "table");
             b.AddOp4Str(Opcode.String8, 0, baseReg + 1, 0, ct.Table);
             b.AddOp4Str(Opcode.String8, 0, baseReg + 2, 0, ct.Table);
-            // baseReg+3 already set by CreateBtree at runtime
+
             b.AddOp4Str(Opcode.String8, 0, baseReg + 4, 0, sqlText);
 
             b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, "satsavi_master");
@@ -3558,7 +3635,6 @@ public static class SelectCompiler
         b.SetNumCols(0);
     }
 
-
     private static void CompileDropTable(DropTableStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
@@ -3569,18 +3645,18 @@ public static class SelectCompiler
 
         if (tableExists || !dt.IfExists)
         {
-            // Delete the satsavi_master row where name = tableName.
-            int nameReg = b.AllocReg(2);     // nameReg = expected, nameReg+1 = scanned column
+
+            int nameReg = b.AllocReg(2);
             b.AllocCursor(1);
             b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, "satsavi_master");
             int endLbl  = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, 0, endLbl);
             int loopTop = b.Vdbe.NOp;
             b.AddOp4Str(Opcode.String8, 0, nameReg, 0, dt.Table);
-            b.AddOp3(Opcode.Column, 0, 1, nameReg + 1);              // col 1 = "name"
-            int neAddr = b.AddOp3(Opcode.Ne, nameReg, 0, nameReg + 1); // jump over delete if !=
+            b.AddOp3(Opcode.Column, 0, 1, nameReg + 1);
+            int neAddr = b.AddOp3(Opcode.Ne, nameReg, 0, nameReg + 1);
             b.AddOp1(Opcode.Delete, 0);
-            b.AddOp2(Opcode.Goto, 0, endLbl);                        // row found and deleted
+            b.AddOp2(Opcode.Goto, 0, endLbl);
             b.JumpHere(neAddr);
             b.AddOp2(Opcode.Next, 0, loopTop);
             b.ResolveLabel(endLbl);
@@ -3590,7 +3666,6 @@ public static class SelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
-
 
     private static void CompileCreateIndex(CreateIndexStmt ci, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -3605,7 +3680,6 @@ public static class SelectCompiler
         var table = schema.FindTable(ci.Table, ci.Schema ?? "main");
         if (table == null)
             throw new SatsaviDB.SatsaviException($"No such table: {ci.Table}");
-
 
         var idx = new IndexInfo
         {
@@ -3629,7 +3703,6 @@ public static class SelectCompiler
         idx.WhereExpr = ci.Where;
         schema.AddIndex(idx);
 
-
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
@@ -3652,7 +3725,6 @@ public static class SelectCompiler
         int colsBase = ctx2.AllocTemp(nCols + 1);
         int rowidReg = colsBase + nCols;
 
-
         for (int ci2 = 0; ci2 < nCols; ci2++)
         {
             var icol = ci.Columns[ci2];
@@ -3662,7 +3734,6 @@ public static class SelectCompiler
                 b.AddOp3(Opcode.Column, tblCsr, idx.ColumnIndexes[ci2], colsBase + ci2);
         }
         b.AddOp2(Opcode.Rowid, tblCsr, rowidReg);
-
 
         int skipIdxInsert = -1;
         if (idx.WhereExpr != null)
@@ -3680,7 +3751,7 @@ public static class SelectCompiler
         b.AddOp2(Opcode.Next, tblCsr, loopTop);
         b.ResolveLabel(endLabel);
 
-        // Persist index into satsavi_master so it is visible on reopen.
+
         {
             string idxSql = ci.OriginalSql ?? ReconstructCreateIndexSql(ci);
             int mBaseReg  = b.AllocReg(5);
@@ -3689,9 +3760,9 @@ public static class SelectCompiler
             b.AddOp4Str(Opcode.String8, 0, mBaseReg,     0, "index");
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 1, 0, ci.Index);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 2, 0, ci.Table);
-            b.AddOp2(Opcode.Integer,    0, mBaseReg + 3);            // rootpage = 0 (no separate root for index)
+            b.AddOp2(Opcode.Integer,    0, mBaseReg + 3);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 4, 0, idxSql);
-            b.AddOp4Str(Opcode.OpenWrite, 2, 1, 0, "satsavi_master"); // cursor 2 (0,1 used above)
+            b.AddOp4Str(Opcode.OpenWrite, 2, 1, 0, "satsavi_master");
             b.AddOp3(Opcode.NewRowid,   2, mRowidReg, 0);
             b.AddOp3(Opcode.MakeRecord, mBaseReg, 5, mRecReg);
             b.AddOp3(Opcode.Insert,     2, mRecReg, mRowidReg);
@@ -3702,7 +3773,6 @@ public static class SelectCompiler
         b.SetNumCols(0);
     }
 
-
     private static void CompileDropIndex(DropIndexStmt di, VdbeBuilder b, DatabaseSchema schema)
     {
 
@@ -3712,7 +3782,6 @@ public static class SelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
-
 
     private static void CompileAlterTable(AlterTableStmt alt, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -3753,7 +3822,6 @@ public static class SelectCompiler
                     int rootPage = table.RootPage > 0 ? table.RootPage : 1;
                     int newColCount = oldColCount - 1;
 
-
                     int initAddr2 = b.AddOp1(Opcode.Init, 0);
                     b.JumpHere(initAddr2);
 
@@ -3784,7 +3852,6 @@ public static class SelectCompiler
                     b.AddOp2(Opcode.Next, rdCur, loopTop);
                     b.ResolveLabel(endLbl);
 
-
                     table.Columns.RemoveAt(dropIdx);
                     for (int i = 0; i < table.Columns.Count; i++) table.Columns[i].Index = i;
                     break;
@@ -3794,17 +3861,14 @@ public static class SelectCompiler
         b.SetNumCols(0);
     }
 
-
     private static void CompileAnalyze(AnalyzeStmt ana, VdbeBuilder b, DatabaseSchema schema)
     {
-
 
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
         b.AddOp4Str(Opcode.Analyze, 0, 0, 0, ana.Schema ?? "main");
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
-
 
     private static void CompileCreateVirtualTable(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -3817,7 +3881,6 @@ public static class SelectCompiler
     private static void CompileReindex(ReindexStmt rei, VdbeBuilder b, DatabaseSchema schema)
     {
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
-
 
         var targets = new List<(TableInfo table, IndexInfo idx)>();
         if (rei.Target != null)
@@ -3854,7 +3917,6 @@ public static class SelectCompiler
             b.AddOp3(Opcode.OpenRead, tblCsr2, table.RootPage > 0 ? table.RootPage : 1, 0);
             b.AddOp4Str(Opcode.OpenIndex, idxCsr2, 0, 0, idx.Name);
 
-
             b.AddOp2(Opcode.EphClear, idxCsr2, 0);
 
             var rctx = new CompileContext { Builder = b, Schema = schema };
@@ -3887,10 +3949,8 @@ public static class SelectCompiler
         b.SetNumCols(0);
     }
 
-
     private static void CompileCreateTrigger(CreateTriggerStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
-
 
         if (!ct.IfNotExists || !schema.TriggerExists(ct.Name, ct.Schema ?? "main"))
         {
@@ -3972,7 +4032,6 @@ public static class SelectCompiler
         b.SetNumCols(0);
     }
 
-
     private static void CompilePragma(PragmaStmt pr, VdbeBuilder b, DatabaseSchema schema)
     {
         string name = pr.Name.ToLowerInvariant();
@@ -4011,7 +4070,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "foreign_key_list":
                 {
                     string tblName = pr.Value is Expr vExpr2 ? ExprLiteralString(vExpr2) ?? "" : "";
@@ -4047,7 +4105,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "index_list":
                 {
                     string tblName2 = pr.Value is Expr vExpr3 ? ExprLiteralString(vExpr3) ?? "" : "";
@@ -4072,7 +4129,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "database_list":
                 {
                     b.SetNumCols(3);
@@ -4087,7 +4143,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "schema_version":
                 {
@@ -4112,7 +4167,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "user_version":
                 {
                     b.SetNumCols(1);
@@ -4136,7 +4190,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "integrity_check":
             case "quick_check":
                 {
@@ -4149,12 +4202,10 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "foreign_keys":
                 {
                     if (pr.Value != null)
                     {
-
 
                         b.AddOp0(Opcode.Halt);
                         b.SetNumCols(0);
@@ -4171,7 +4222,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "journal_mode":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4183,7 +4233,6 @@ public static class SelectCompiler
                     b.SetColName(0, 0, "journal_mode");
                     return;
                 }
-
 
             case "synchronous":
                 {
@@ -4197,7 +4246,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "cache_size":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4210,7 +4258,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "page_size":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4222,7 +4269,6 @@ public static class SelectCompiler
                     b.SetColName(0, 0, "page_size");
                     return;
                 }
-
 
             case "application_id":
                 {
@@ -4265,7 +4311,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "index_info":
             case "index_xinfo":
                 {
@@ -4293,7 +4338,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "page_count":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4305,7 +4349,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "freelist_count":
                 {
                     b.SetNumCols(1); b.SetColName(0, 0, "freelist_count");
@@ -4315,7 +4358,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "max_page_count":
                 {
@@ -4328,7 +4370,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "busy_timeout":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4340,7 +4381,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "wal_autocheckpoint":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4351,7 +4391,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "wal_checkpoint":
                 {
@@ -4368,14 +4407,12 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "optimize":
                 {
                     b.SetNumCols(1); b.SetColName(0, 0, "message");
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "mmap_size":
                 {
@@ -4388,7 +4425,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "secure_delete":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4399,7 +4435,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "soft_heap_limit":
             case "hard_heap_limit":
@@ -4413,7 +4448,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "threads":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4425,7 +4459,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "data_version":
                 {
                     b.SetNumCols(1); b.SetColName(0, 0, "data_version");
@@ -4435,7 +4468,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "defer_foreign_keys":
                 {
@@ -4448,7 +4480,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "ignore_check_constraints":
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
@@ -4460,7 +4491,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "shrink_memory":
                 {
                     b.AddOp0(Opcode.Halt);
@@ -4468,14 +4498,12 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "compile_options":
                 {
                     b.SetNumCols(1); b.SetColName(0, 0, "compile_options");
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "stats":
                 {
@@ -4487,7 +4515,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "cell_size_check":
                 {
@@ -4501,7 +4528,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "lock_status":
                 {
                     b.AddOp0(Opcode.Halt);
@@ -4510,7 +4536,6 @@ public static class SelectCompiler
                     b.SetColName(0, 1, "status");
                     return;
                 }
-
 
             case "table_list":
                 {
@@ -4536,7 +4561,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "function_list":
                 {
                     b.SetNumCols(4);
@@ -4556,7 +4580,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "pragma_list":
                 {
@@ -4594,7 +4617,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "analysis_limit":
             case "checkpoint_fullfsync":
@@ -4652,10 +4674,8 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "data_store_directory":
                 b.AddOp0(Opcode.Halt); b.SetNumCols(0); return;
-
 
             case "collation_list":
                 {
@@ -4674,7 +4694,6 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "module_list":
                 {
                     b.SetNumCols(1); b.SetColName(0, 0, "name");
@@ -4687,7 +4706,6 @@ public static class SelectCompiler
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
-
 
             case "foreign_key_check":
                 {
@@ -4703,10 +4721,8 @@ public static class SelectCompiler
                     return;
                 }
 
-
             case "incremental_vacuum":
                 b.AddOp0(Opcode.Halt); b.SetNumCols(0); return;
-
 
             default:
                 {
@@ -4744,7 +4760,6 @@ public static class SelectCompiler
         if (e.Kind == ExprKind.Column && long.TryParse(e.Name, out var v2)) return v2;
         return null;
     }
-
 
     private static List<ResultColumn> ExpandResultColumns(
         List<ResultColumn> cols, CompileContext ctx)
@@ -4806,6 +4821,27 @@ public static class SelectCompiler
     }
 
 
+    private static void ResolveOrderByAliases(List<OrderByItem>? orderBy, List<ResultColumn> resultExprs)
+    {
+        if (orderBy == null) return;
+        for (int k = 0; k < orderBy.Count; k++)
+        {
+            var oi = orderBy[k];
+            if (oi.Expr.Kind != ExprKind.Column || oi.Expr.TableName != null) continue;
+            string name = oi.Expr.Name ?? "";
+            for (int i = 0; i < resultExprs.Count; i++)
+            {
+                var rc = resultExprs[i];
+                if (rc.Alias != null && string.Equals(rc.Alias, name, StringComparison.OrdinalIgnoreCase)
+                    && rc.Expression != null)
+                {
+                    oi.Expr = rc.Expression;
+                    break;
+                }
+            }
+        }
+    }
+
     private static void EmitTriggers(string table, TriggerEvent evt, TriggerTiming timing,
         DatabaseSchema schema, VdbeBuilder b,
         int newRowBase = 0, int nCols = 0, int oldRowBase = 0)
@@ -4827,7 +4863,6 @@ public static class SelectCompiler
     private static TableInfo MakeStubTable(string name)
         => new TableInfo { Name = name, Schema = "main" };
 
-
     private static TableInfo MakeSubSelectTableInfo(string alias, Select subSel)
     {
         var ti = new TableInfo { Name = alias, Schema = "main" };
@@ -4843,7 +4878,6 @@ public static class SelectCompiler
         }
         return ti;
     }
-
 
     private static TableInfo MakeTvfTableInfo(string funcName, string alias)
     {
@@ -4881,7 +4915,6 @@ public static class SelectCompiler
             ti.Columns.Add(new ColumnInfo { Name = cols[i], Index = i });
         return ti;
     }
-
 
     private static void EmitReturningFromRegs(
         List<ResultColumn> returning,
@@ -4963,8 +4996,8 @@ public static class SelectCompiler
     {
         foreach (var rc in cols)
         {
-            var e = rc.Expression;
-            if (e?.Over?.OrderBy != null) return e.Over.OrderBy;
+            var found = FindWindowFuncWithOverOrderBy(rc.Expression);
+            if (found != null) return found.Over!.OrderBy;
         }
         return null;
     }
@@ -4973,12 +5006,46 @@ public static class SelectCompiler
     {
         foreach (var rc in cols)
         {
-            var e = rc.Expression;
-            if (e?.Over?.PartitionBy?.Count > 0) return e.Over.PartitionBy;
+            var found = FindWindowFuncWithOverPartition(rc.Expression);
+            if (found != null) return found.Over!.PartitionBy;
         }
         return null;
     }
 
+    private static Expr? FindWindowFuncWithOverOrderBy(Expr? e)
+    {
+        if (e == null) return null;
+        if (e.Over?.OrderBy != null) return e;
+        if (e.Args != null)
+            foreach (var a in e.Args)
+            {
+                var found = FindWindowFuncWithOverOrderBy(a);
+                if (found != null) return found;
+            }
+        return null;
+    }
+
+    private static Expr? FindWindowFuncWithOverPartition(Expr? e)
+    {
+        if (e == null) return null;
+        if (e.Over?.PartitionBy?.Count > 0) return e;
+        if (e.Args != null)
+            foreach (var a in e.Args)
+            {
+                var found = FindWindowFuncWithOverPartition(a);
+                if (found != null) return found;
+            }
+        return null;
+    }
+
+    private static void CollectWindowFuncExprs(Expr? e, List<Expr> result)
+    {
+        if (e == null) return;
+        if (e.Over != null) { result.Add(e); return; }
+        if (e.Args != null)
+            foreach (var a in e.Args)
+                CollectWindowFuncExprs(a, result);
+    }
 
     private static bool IsDefaultFrame(WindowSpec? spec)
     {
@@ -4988,7 +5055,6 @@ public static class SelectCompiler
             && spec.FrameStartOffset == null
             && spec.FrameEndOffset == null;
     }
-
 
     private static void EmitFrameWindowAgg(
         int wSorterCur,
@@ -5010,7 +5076,6 @@ public static class SelectCompiler
         int frameEndReg = ctx.AllocTemp();
         int zeroReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, zeroReg);
-
 
         switch (frameStartBound)
         {
@@ -5055,7 +5120,6 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.AddImm, frameStartReg, -1);
                 break;
         }
-
 
         int maxEndReg = ctx.AllocTemp();
         if (wTotalRowsReg >= 0)
@@ -5115,7 +5179,6 @@ public static class SelectCompiler
                 break;
         }
 
-
         if (fn == "COUNT")
         {
             b.AddOp2(Opcode.Integer, 0, aggResultReg);
@@ -5134,14 +5197,12 @@ public static class SelectCompiler
             b.AddOp2(Opcode.Integer, 0, aggResultReg);
         }
 
-
         int loopIdxReg = ctx.AllocTemp();
         int tempValReg = ctx.AllocTemp();
         b.AddOp2(Opcode.SCopy, frameStartReg, loopIdxReg);
 
         int innerLoopTop = b.Vdbe.NOp;
         int innerEnd = b.MakeLabel();
-
 
         b.AddOp3(Opcode.Gt, loopIdxReg, innerEnd, frameEndReg);
 
@@ -5212,16 +5273,15 @@ public static class SelectCompiler
         b.ResolveLabel(innerEnd);
     }
 
-
     private static void EmitStrictTypeChecks(TableInfo table, int baseReg, VdbeBuilder b)
     {
-        // STRICT table: each non-ANY, non-NULL column value must match its declared type
+
         for (int ci = 0; ci < table.Columns.Count; ci++)
         {
             var col = table.Columns[ci];
             if (col.IsGenerated) continue;
             string typeName = (col.TypeName ?? "ANY").ToUpperInvariant().Trim();
-            // Remove size spec e.g. "TEXT(50)" → "TEXT"
+
             int paren = typeName.IndexOf('(');
             if (paren >= 0) typeName = typeName[..paren].Trim();
             int typeCode = typeName switch
@@ -5231,10 +5291,10 @@ public static class SelectCompiler
                 "TEXT" => 3,
                 "BLOB" => 4,
                 "ANY" => 5,
-                _ => 0  // unrecognized → treated as NUMERIC/any
+                _ => 0
             };
-            if (typeCode == 5 || typeCode == 0) continue; // ANY accepts everything
-            // TypeCheck: P1=register, P2=typeCode, P4=column name for error
+            if (typeCode == 5 || typeCode == 0) continue;
+
             b.AddOp4Str(Opcode.TypeCheck, baseReg + ci, typeCode, 0,
                 $"{table.Name}.{col.Name}");
         }
@@ -5283,7 +5343,6 @@ public static class SelectCompiler
         }
     }
 
-
     private static void EmitForeignKeyInsertCheck(
         TableInfo? table, int baseReg, int startCursor,
         CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
@@ -5307,12 +5366,9 @@ public static class SelectCompiler
 
             b.AddOp2(Opcode.SCopy, baseReg + fk.LocalColIndex, fkValReg);
 
-
             b.AddOp2(Opcode.IsNull, fkValReg, skipLabel);
 
-
             b.AddOp3(Opcode.Found, fkCursor, okLabel, fkValReg);
-
 
             b.AddOp4Str(Opcode.Halt, 1, 0, 0, "FOREIGN KEY constraint failed");
 
@@ -5320,7 +5376,6 @@ public static class SelectCompiler
             b.ResolveLabel(skipLabel);
         }
     }
-
 
     private static void EmitForeignKeyDeleteCheck(
         string tableName, int rowidReg,
@@ -5409,7 +5464,6 @@ public static class SelectCompiler
             }
         }
     }
-
 
     private static void EmitForeignKeyUpdateCheck(
         string tableName, int oldRowidReg, int newRowidReg,
@@ -5505,7 +5559,6 @@ public static class SelectCompiler
         }
     }
 
-
     private sealed class WhereTerm
     {
         public string ColName = "";
@@ -5529,7 +5582,6 @@ public static class SelectCompiler
         public List<WhereTerm> UsedTerms = new();
         public List<WhereTerm> RemainingTerms = new();
     }
-
 
     private static List<WhereTerm> CollectWhereTerms(Expr? where)
     {
@@ -5569,7 +5621,6 @@ public static class SelectCompiler
         var lhs = e.Args?.Count > 0 ? e.Args[0] : null;
         var rhs = e.Args?.Count > 1 ? e.Args[1] : null;
         if (lhs == null || rhs == null) return null;
-
 
         if (lhs.Kind == ExprKind.Column && IsLiteralOrParam(rhs))
         {
@@ -5611,13 +5662,11 @@ public static class SelectCompiler
         => col.PrimaryKey &&
            (col.TypeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
 
-
     private static QueryPlan SelectQueryPlan(
         List<WhereTerm> terms, string alias, TableInfo ti, DatabaseSchema schema)
     {
         var plan = new QueryPlan();
         plan.RemainingTerms.AddRange(terms);
-
 
         var pkCol = ti.Columns.FirstOrDefault(c => IsIntegerPrimaryKey(c));
         if (pkCol != null)
@@ -5636,7 +5685,6 @@ public static class SelectCompiler
             }
         }
 
-
         foreach (var idx in schema.IndexesForTable(ti.Name))
         {
             if (idx.Columns.Count == 0) continue;
@@ -5645,7 +5693,6 @@ public static class SelectCompiler
             var firstExpr = idx.ColumnExprs.Count > 0 ? idx.ColumnExprs[0] : null;
             bool isExprIdx = firstExpr != null;
             string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr).ToLowerInvariant() : "";
-
 
             var eqTerm = terms.FirstOrDefault(t =>
                 (isExprIdx
@@ -5662,7 +5709,6 @@ public static class SelectCompiler
                 plan.RemainingTerms.Remove(eqTerm);
                 return plan;
             }
-
 
             var lbTerm = terms.FirstOrDefault(t =>
                 (isExprIdx
@@ -5747,7 +5793,6 @@ public static class SelectCompiler
         return result;
     }
 
-
     private static void CompileRecursiveCte(
         CteDefinition cte,
         VdbeBuilder b,
@@ -5760,11 +5805,9 @@ public static class SelectCompiler
         var recSel = cte.Body;
         int nCteCols = cte.ColumnNames?.Count ?? 0;
 
-
         int cteCursor = cursorCount++;
         b.AllocCursor(cteCursor + 1);
         b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
-
 
         var cteTi = new TableInfo { Name = cte.Name, Schema = "main" };
         var seedCtx = new CompileContext { Builder = b, Schema = schema };
@@ -5797,13 +5840,10 @@ public static class SelectCompiler
                 Index = i
             });
 
-
         ctx.CteDefs[cte.Name] = (cteCursor, cteTi);
-
 
         int cteRowidReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, cteRowidReg);
-
 
         var seedEndLabels = new List<int>();
         var seedLoopTops = new List<int>();
@@ -5839,7 +5879,6 @@ public static class SelectCompiler
             b.ResolveLabel(seedEndLabels[i]);
         }
 
-
         int scanStartReg = ctx.AllocTemp();
         int prevCountReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, scanStartReg);
@@ -5850,22 +5889,18 @@ public static class SelectCompiler
         b.ResolveLabel(loopTop);
         int loopTopPc = b.Vdbe.NOp;
 
-
         int curCountReg = ctx.AllocTemp();
         b.AddOp2(Opcode.EphCount, cteCursor, curCountReg);
 
         b.AddOp3(Opcode.Ge, scanStartReg, loopEnd, curCountReg);
 
-
         b.AddOp2(Opcode.SCopy, curCountReg, prevCountReg);
-
 
         int innerEnd = b.MakeLabel();
         int ephSeekAddr = b.AddOp3(Opcode.EphSeekFrom, cteCursor, scanStartReg, innerEnd);
 
         b.Vdbe.AOp[ephSeekAddr].P5 = (ushort)prevCountReg;
         int innerTop = b.Vdbe.NOp;
-
 
         var recCtx = new CompileContext(ctx);
 
@@ -5881,7 +5916,6 @@ public static class SelectCompiler
         if (!replaced)
             recCtx.Tables.Add((cte.Name, cteTi, cteCursor));
 
-
         var recExtraOpens = new List<(int cursor, int rootPage)>();
         var recLoopEnds = new List<int>();
         var recLoopTops = new List<int>();
@@ -5893,7 +5927,6 @@ public static class SelectCompiler
             if (string.Equals(rfi.TableName, cte.Name, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(rfi.Alias, cte.Name, StringComparison.OrdinalIgnoreCase))
             {
-
 
                 string cteAlias = rfi.Alias ?? rfi.TableName;
                 bool aliasExists = recCtx.Tables.Exists(t =>
@@ -5920,7 +5953,6 @@ public static class SelectCompiler
             recLoopTops.Add(-1);
         }
 
-
         for (int i = 0; i < recExtraOpens.Count; i++)
         {
             var (rCur2, _) = recExtraOpens[i];
@@ -5929,7 +5961,6 @@ public static class SelectCompiler
             b.AddOp2(Opcode.Rewind, rCur2, recEndL);
             recLoopTops[i] = b.Vdbe.NOp;
         }
-
 
         int recSkipL = b.MakeLabel();
 
@@ -5973,7 +6004,6 @@ public static class SelectCompiler
 
         b.ResolveLabel(recSkipL);
 
-
         for (int i = recExtraOpens.Count - 1; i >= 0; i--)
         {
             var (rCur2, _) = recExtraOpens[i];
@@ -5985,11 +6015,9 @@ public static class SelectCompiler
         b.AddOp2(Opcode.Next, cteCursor, innerTop);
         b.ResolveLabel(innerEnd);
 
-
         b.AddOp2(Opcode.SCopy, prevCountReg, scanStartReg);
         b.AddOp2(Opcode.Goto, 0, loopTopPc);
         b.ResolveLabel(loopEnd);
-
 
         for (int i = 0; i < ctx.Tables.Count; i++)
         {
@@ -6005,7 +6033,6 @@ public static class SelectCompiler
         }
     }
 
-
     private static void NormalizeRightJoins(Select sel)
     {
         if (sel.From.Count < 2) return;
@@ -6014,11 +6041,9 @@ public static class SelectCompiler
             var fi = sel.From[i];
             if ((fi.Join & JoinType.Right) == 0) continue;
 
-
             var prev = sel.From[i - 1];
             sel.From[i - 1] = fi;
             sel.From[i] = prev;
-
 
             sel.From[i - 1] = new FromItem
             {
@@ -6032,7 +6057,6 @@ public static class SelectCompiler
                 SchemaName = sel.From[i - 1].SchemaName,
                 Join = JoinType.None,
             };
-
 
             var newJoin = (fi.Join & ~JoinType.Right) | JoinType.Left;
             sel.From[i] = new FromItem
@@ -6050,7 +6074,6 @@ public static class SelectCompiler
         }
     }
 
-
     private static SatsaviStatement CompileExplain(ExplainStmt ex, DatabaseSchema schema)
     {
         var innerStmt = Compile(ex.Inner, schema);
@@ -6067,7 +6090,6 @@ public static class SelectCompiler
         b.FinalizeProgram();
         return new SatsaviDB.Vdbe.SatsaviStatement(vdbe);
     }
-
 
     private static void EmitExplainOpcodes(VdbeType inner, VdbeBuilder b)
     {
@@ -6103,7 +6125,6 @@ public static class SelectCompiler
         b.AddOp0(Opcode.Halt);
     }
 
-
     private static void EmitExplainQueryPlan(VdbeType inner, VdbeBuilder b)
     {
         b.SetNumCols(4);
@@ -6114,7 +6135,6 @@ public static class SelectCompiler
 
         int r = b.AllocReg(4);
         int id = 0;
-
 
         for (int i = 0; i < inner.NOp; i++)
         {
@@ -6155,7 +6175,6 @@ public static class SelectCompiler
             }
         }
 
-
         if (id == 0)
         {
             b.AddOp2(Opcode.Integer, 1, r + 0);
@@ -6168,14 +6187,14 @@ public static class SelectCompiler
         b.AddOp0(Opcode.Halt);
     }
 
-    // -----------------------------------------------------------------------
-    // Schema SQL reconstruction helper
-    // -----------------------------------------------------------------------
 
-    /// <summary>
-    /// Re-generates a canonical CREATE TABLE SQL string from the AST so it can
-    /// be stored in satsavi_master and parsed back on reopen.
-    /// </summary>
+
+
+
+
+
+
+
     private static string ReconstructCreateTableSql(CreateTableStmt ct)
     {
         var sb = new System.Text.StringBuilder();
@@ -6253,7 +6272,7 @@ public static class SelectCompiler
             first = false;
             if (col.Expr != null && col.Expr.Kind != ExprKind.Column)
             {
-                // expression index column — emit placeholder name
+
                 sb.Append(col.Expr.Name ?? "expr");
             }
             else

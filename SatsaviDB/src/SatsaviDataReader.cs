@@ -89,7 +89,6 @@ public sealed class SatsaviDataReader : IDisposable
         return n;
     }
 
-
     public bool HasRows => !_done || _hasRow;
     public bool IsClosed => !_open;
 
@@ -112,7 +111,6 @@ public sealed class SatsaviDataReader : IDisposable
         _open = false;
         _stmt.Reset();
     }
-
 
     public DataTable GetSchemaTable()
     {

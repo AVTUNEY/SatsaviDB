@@ -20,7 +20,7 @@ public static class SatsaviUtil
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static char ToLower(char c) => c is >= 'A' and <= 'Z' ? (char)(c + 32) : c;
-    
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsIdChar(byte c) =>
         (c >= 'a' && c <= 'z') ||
@@ -41,7 +41,6 @@ public static class SatsaviUtil
     public static bool IsHexDigit(byte c) =>
         (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 
-
     public static int StrICmp(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
     {
         int len = Math.Min(a.Length, b.Length);
@@ -53,7 +52,6 @@ public static class SatsaviUtil
         return a.Length - b.Length;
     }
 
-
     public static int StrICmp(string a, string b)
     {
         int len = Math.Min(a.Length, b.Length);
@@ -64,7 +62,6 @@ public static class SatsaviUtil
         }
         return a.Length - b.Length;
     }
-
 
     public static int StrNICmp(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int n)
     {
@@ -79,7 +76,6 @@ public static class SatsaviUtil
         if (n > b.Length) return 1;
         return 0;
     }
-
 
     public static int Atoi64(ReadOnlySpan<byte> text, out long value, out bool overflow)
     {
@@ -128,14 +124,12 @@ public static class SatsaviUtil
         return i - start > 0 ? i : 0;
     }
 
-
     public static bool AtoF(ReadOnlySpan<byte> text, out double value)
     {
         value = 0.0;
         int i = 0;
         while (i < text.Length && IsSpace(text[i])) i++;
         if (i == text.Length) return false;
-
 
         string s = Encoding.UTF8.GetString(text.Slice(i));
         bool ok = double.TryParse(s,
@@ -144,7 +138,7 @@ public static class SatsaviUtil
             out value);
         return ok && !double.IsInfinity(value) && !double.IsNaN(value);
     }
-    
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool AddInt64(ref long a, long b) => TryAddInt64(a, b, out a);
 
@@ -165,7 +159,7 @@ public static class SatsaviUtil
         try { result = checked(a * b); return true; }
         catch { result = 0; return false; }
     }
-    
+
     public static string Dequote(ReadOnlySpan<byte> quoted)
     {
         if (quoted.Length < 2) return Encoding.UTF8.GetString(quoted);
@@ -197,7 +191,6 @@ public static class SatsaviUtil
         return sb.ToString();
     }
 
-
     public static int Unquote(Span<byte> buf, byte quoteChar)
     {
         int w = 0;
@@ -217,10 +210,8 @@ public static class SatsaviUtil
         return w;
     }
 
-
     public static bool Glob(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> str)
         => GlobImpl(pattern, 0, str, 0, caseSensitive: true);
-
 
     public static bool Like(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> str,
                             byte escape = 0, bool caseSensitive = false)
@@ -331,7 +322,6 @@ public static class SatsaviUtil
         return si == str.Length;
     }
 
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int HexToInt(byte c) => c switch
     {
@@ -340,7 +330,6 @@ public static class SatsaviUtil
         >= (byte)'A' and <= (byte)'F' => c - 'A' + 10,
         _ => 0,
     };
-
 
     public static byte[] HexToBlob(ReadOnlySpan<byte> hex)
     {
@@ -351,21 +340,17 @@ public static class SatsaviUtil
         return result;
     }
 
-
     public static string DoubleToString(double value)
     {
         if (double.IsInfinity(value)) return value > 0 ? "Inf" : "-Inf";
         if (double.IsNaN(value)) return "NaN";
 
-
         string s = value.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
-
 
         if (!s.Contains('.') && !s.Contains('E') && !s.Contains('e'))
             s += ".0";
         return s;
     }
-
 
     public static bool IsBlank(ReadOnlySpan<byte> s)
     {
@@ -373,7 +358,6 @@ public static class SatsaviUtil
             if (!IsSpace(b)) return false;
         return true;
     }
-
 
     public static int Utf8CharLen(ReadOnlySpan<byte> s, int n)
     {
@@ -391,7 +375,6 @@ public static class SatsaviUtil
         }
         return byteLen;
     }
-
 
     public static int Utf8CharCount(ReadOnlySpan<byte> s)
     {

@@ -3,13 +3,11 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Utils;
 
-
 public sealed class SatsaviRandom
 {
 
     private static readonly SatsaviRandom _instance = new();
     public static SatsaviRandom Instance => _instance;
-
 
     private readonly uint[] _s = new uint[16];
     private readonly byte[] _out = new byte[64];
@@ -19,7 +17,6 @@ public sealed class SatsaviRandom
     private readonly object _lock = new();
 
     private SatsaviRandom() { }
-
 
     public void NextBytes(Span<byte> buf)
     {
@@ -31,7 +28,6 @@ public sealed class SatsaviRandom
         }
     }
 
-
     public int NextInt()
     {
         Span<byte> tmp = stackalloc byte[4];
@@ -39,20 +35,17 @@ public sealed class SatsaviRandom
         return (int)(BinaryPrimitives.ReadUInt32LittleEndian(tmp) & 0x7FFF_FFFF);
     }
 
-
     public int NextInt(int n)
     {
         if (n <= 1) return 0;
         return NextInt() % n;
     }
 
-
     private void Initialize()
     {
 
         var seed = new byte[40];
         System.Security.Cryptography.RandomNumberGenerator.Fill(seed);
-
 
         _s[0] = 0x61707865u;
         _s[1] = 0x3320646Eu;
@@ -94,7 +87,6 @@ public sealed class SatsaviRandom
         Span<uint> x = stackalloc uint[16];
         _s.AsSpan().CopyTo(x);
 
-
         for (int i = 0; i < 10; i++)
         {
 
@@ -109,13 +101,11 @@ public sealed class SatsaviRandom
             QuarterRound(ref x[3], ref x[4], ref x[9], ref x[14]);
         }
 
-
         for (int i = 0; i < 16; i++)
         {
             uint v = x[i] + _s[i];
             BinaryPrimitives.WriteUInt32LittleEndian(_out.AsSpan(i * 4), v);
         }
-
 
         _s[12]++;
         if (_s[12] == 0) _s[13]++;

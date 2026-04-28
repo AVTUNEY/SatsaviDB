@@ -26,7 +26,6 @@ public class CompileContext
         return (0, 0);
     }
 
-
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
     public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
@@ -45,14 +44,11 @@ public class CompileContext
     public Dictionary<Expr, int>? WindowFirstLastNthSorterCols;
     public int WindowTotalRowsReg = -1;
 
-
     public Dictionary<Expr, int>? WindowAggRegs;
-
 
     public Dictionary<string, int>? HavingResultMap;
 
     public int AllocCursorNum() => NextCursor++;
-
 
     public CompileContext(CompileContext parent)
     {
@@ -86,7 +82,6 @@ public static class ExprCompiler
     {
         var b = ctx.Builder;
 
-
         if (ctx.HavingResultMap != null
             && (expr.Kind == ExprKind.Function || expr.Kind == ExprKind.Column))
         {
@@ -100,7 +95,6 @@ public static class ExprCompiler
 
         switch (expr.Kind)
         {
-
 
             case ExprKind.Lit_Null:
                 b.AddOp2(Opcode.Null, 0, targetReg);
@@ -132,10 +126,8 @@ public static class ExprCompiler
                     break;
                 }
 
-
             case ExprKind.Column:
                 {
-
 
                     if (expr.TableName != null && ctx.Schema.TriggerTableInfo != null)
                     {
@@ -186,7 +178,6 @@ public static class ExprCompiler
                     break;
                 }
 
-
             case ExprKind.Variable:
                 {
                     int varNum = expr.VarNumber;
@@ -208,7 +199,6 @@ public static class ExprCompiler
                     break;
                 }
 
-
             case ExprKind.Unary:
                 {
                     int r1 = ctx.AllocTemp();
@@ -223,11 +213,9 @@ public static class ExprCompiler
                     break;
                 }
 
-
             case ExprKind.Binary:
                 CompileBinary(expr, targetReg, ctx);
                 break;
-
 
             case ExprKind.Between:
                 {
@@ -244,7 +232,6 @@ public static class ExprCompiler
                     break;
                 }
 
-
             case ExprKind.In_List:
                 {
 
@@ -253,7 +240,6 @@ public static class ExprCompiler
 
                     int foundLabel = b.MakeLabel();
                     int endLabel = b.MakeLabel();
-
 
                     for (int i = 1; i < expr.Args.Count; i++)
                     {
@@ -278,10 +264,8 @@ public static class ExprCompiler
                     string inSql = StatementSerializer.SelectToSql(expr.SubSelect!);
                     b.AddOp4Str(Opcode.SubQueryEval, setReg, 4, 0, inSql);
 
-
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
-
 
                     int foundLabel = b.MakeLabel();
                     int endLabel = b.MakeLabel();
@@ -294,7 +278,6 @@ public static class ExprCompiler
                     b.ResolveLabel(endLabel);
                     break;
                 }
-
 
             case ExprKind.Like:
             case ExprKind.Glob:
@@ -327,11 +310,9 @@ public static class ExprCompiler
                     break;
                 }
 
-
             case ExprKind.Case:
                 CompileCase(expr, targetReg, ctx);
                 break;
-
 
             case ExprKind.Cast:
                 {
@@ -342,7 +323,6 @@ public static class ExprCompiler
                     b.AddOp4Str(Opcode.Cast, r1, targetReg, 0, aff);
                     break;
                 }
-
 
             case ExprKind.Function:
                 {
@@ -398,7 +378,6 @@ public static class ExprCompiler
                         break;
                     }
 
-
                     if (expr.Over != null && ctx.WindowAggRegs != null &&
                         ctx.WindowAggRegs.TryGetValue(expr, out int aggReg))
                     {
@@ -422,7 +401,6 @@ public static class ExprCompiler
                         }
                         break;
                     }
-
 
                     if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
                         string.Equals(expr.Name, "FIRST_VALUE", StringComparison.OrdinalIgnoreCase) &&
@@ -471,7 +449,6 @@ public static class ExprCompiler
                         string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
                     {
 
-
                         int nTileReg = ctx.AllocTemp();
                         int t1 = ctx.AllocTemp();
                         int t2 = ctx.AllocTemp();
@@ -496,7 +473,6 @@ public static class ExprCompiler
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
                         string.Equals(expr.Name, "CUME_DIST", StringComparison.OrdinalIgnoreCase))
                     {
-
 
                         int oneRealR = ctx.AllocTemp();
                         int realCntReg = ctx.AllocTemp();
@@ -542,7 +518,6 @@ public static class ExprCompiler
                     break;
                 }
 
-
             case ExprKind.IsNull:
                 {
                     int r1 = ctx.AllocTemp();
@@ -572,7 +547,6 @@ public static class ExprCompiler
                     b.ResolveLabel(doneL);
                     break;
                 }
-
 
             case ExprKind.Subquery:
                 {
@@ -628,14 +602,12 @@ public static class ExprCompiler
         return targetReg;
     }
 
-
     private static void CompileBinary(Expr expr, int targetReg, CompileContext ctx)
     {
         var b = ctx.Builder;
         var op = expr.Name ?? "";
         var lhs = expr.Args![0];
         var rhs = expr.Args[1];
-
 
         if (op == "AND" || op == "OR")
         {
@@ -651,7 +623,6 @@ public static class ExprCompiler
         int rReg = ctx.AllocTemp();
         Compile(lhs, lReg, ctx);
         Compile(rhs, rReg, ctx);
-
 
         string? lColl = GetCollation(lhs, ctx);
         string? rColl = GetCollation(rhs, ctx);
@@ -672,12 +643,10 @@ public static class ExprCompiler
             case "%": b.AddOp3(Opcode.Remainder, lReg, rReg, targetReg); break;
             case "||": b.AddOp3(Opcode.Concat, lReg, rReg, targetReg); break;
 
-
             case "&": b.AddOp3(Opcode.BitAnd, lReg, rReg, targetReg); break;
             case "|": b.AddOp3(Opcode.BitOr, lReg, rReg, targetReg); break;
             case "<<": b.AddOp3(Opcode.ShiftLeft, lReg, rReg, targetReg); break;
             case ">>": b.AddOp3(Opcode.ShiftRight, lReg, rReg, targetReg); break;
-
 
             case "=":
             case "==":
@@ -745,7 +714,6 @@ public static class ExprCompiler
         int trueL = b.MakeLabel();
         int doneL = b.MakeLabel();
 
-
         b.AddOp3(cmpOp, lReg, trueL, rReg);
         b.AddOp2(Opcode.Integer, 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, doneL);
@@ -753,7 +721,6 @@ public static class ExprCompiler
         b.AddOp2(Opcode.Integer, 1, targetReg);
         b.ResolveLabel(doneL);
     }
-
 
     private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx)
     {
@@ -763,20 +730,15 @@ public static class ExprCompiler
         int sameL = b.MakeLabel();
         int doneL = b.MakeLabel();
 
-
         b.AddOp2(Opcode.IsNull, lReg, lNullL);
-
 
         b.AddOp2(Opcode.IsNull, rReg, oneNullL);
 
-
         b.AddOp3(Opcode.Eq, lReg, sameL, rReg);
-
 
         b.ResolveLabel(oneNullL);
         b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, doneL);
-
 
         b.ResolveLabel(lNullL);
         b.AddOp2(Opcode.IsNull, rReg, sameL);
@@ -784,12 +746,10 @@ public static class ExprCompiler
         b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, doneL);
 
-
         b.ResolveLabel(sameL);
         b.AddOp2(Opcode.Integer, isNot ? 0 : 1, targetReg);
         b.ResolveLabel(doneL);
     }
-
 
     private static void CompileCase(Expr expr, int targetReg, CompileContext ctx)
     {
@@ -797,19 +757,20 @@ public static class ExprCompiler
         var args = expr.Args ?? new List<Expr>();
         int doneL = b.MakeLabel();
 
-        int start = 0;
 
         int condReg = -1;
-        if (args.Count % 2 == 1)
+        if (expr.LeftExpr != null)
         {
-
             condReg = ctx.AllocTemp();
-            Compile(args[0], condReg, ctx);
-            start = 1;
+            Compile(expr.LeftExpr, condReg, ctx);
         }
 
 
-        for (int i = start; i + 1 < args.Count; i += 2)
+
+        bool hasElse = args.Count % 2 == 1;
+        int nPairs = hasElse ? args.Count - 1 : args.Count;
+
+        for (int i = 0; i < nPairs; i += 2)
         {
             int whenReg = ctx.AllocTemp();
             Compile(args[i], whenReg, ctx);
@@ -826,8 +787,6 @@ public static class ExprCompiler
             b.ResolveLabel(nextCaseL);
         }
 
-
-        bool hasElse = (args.Count - start) % 2 == 1;
         if (hasElse)
             Compile(args[args.Count - 1], targetReg, ctx);
         else
@@ -835,7 +794,6 @@ public static class ExprCompiler
 
         b.ResolveLabel(doneL);
     }
-
 
     private static void EmitMemLiteral(Mem m, int targetReg, VdbeBuilder b)
     {
@@ -870,7 +828,6 @@ public static class ExprCompiler
         }
     }
 
-
     private static string? GetCollation(Expr e, CompileContext ctx)
     {
         if (e.Collation != null) return e.Collation;
@@ -884,7 +841,6 @@ public static class ExprCompiler
         }
         return null;
     }
-
 
     internal static string? GetOrderByCollation(Expr e, CompileContext ctx) => GetCollation(e, ctx);
 
@@ -909,7 +865,6 @@ public static class ExprCompiler
         return result;
     }
 
-
     private static bool TryCompileExistsInline(Select innerSel, bool negated, int targetReg, CompileContext ctx)
     {
 
@@ -924,11 +879,9 @@ public static class ExprCompiler
         var b = ctx.Builder;
         string innerAlias = fromItem.Alias ?? fromItem.TableName;
 
-
         int innerCursor = b.NextCursorSlot;
         b.AllocCursor(innerCursor + 1);
         b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
-
 
         ctx.Tables.Add((innerAlias, innerTable, innerCursor));
 
@@ -953,17 +906,14 @@ public static class ExprCompiler
 
         b.AddOp2(Opcode.Next, innerCursor, loopTop);
 
-
         b.ResolveLabel(notFoundLabel);
         b.AddOp2(Opcode.Integer, negated ? 1 : 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, endLabel);
-
 
         b.ResolveLabel(foundLabel);
         b.AddOp2(Opcode.Integer, negated ? 0 : 1, targetReg);
 
         b.ResolveLabel(endLabel);
-
 
         ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
         return true;

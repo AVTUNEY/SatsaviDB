@@ -4,7 +4,6 @@ using System.Buffers;
 
 namespace SatsaviDB.Storage;
 
-
 [Flags]
 internal enum PageFlags : ushort
 {
@@ -17,7 +16,6 @@ internal enum PageFlags : ushort
     WalAppend = 0x040,
 }
 
-
 internal sealed class PgHdr
 {
     public uint Pgno;
@@ -26,10 +24,8 @@ internal sealed class PgHdr
     public PageFlags Flags;
     public long RefCount;
 
-
     public PgHdr? DirtyNext;
     public PgHdr? DirtyPrev;
-
 
     internal PCache? Cache;
     internal Pager? Pager;
@@ -47,7 +43,6 @@ internal sealed class PgHdr
     }
 }
 
-
 internal sealed class PCache
 {
 
@@ -56,25 +51,19 @@ internal sealed class PCache
     private bool _purgeable;
     private Func<PgHdr, bool>? _xStress;
 
-
     private int _nMax = 100;
     private int _nSpill;
 
-
     private readonly Dictionary<uint, PgHdr> _pages = new();
-
 
     private readonly LinkedList<PgHdr> _lruClean = new();
     private readonly Dictionary<PgHdr, LinkedListNode<PgHdr>> _lruNodes = new();
 
-
     private PgHdr? _pDirty;
-
 
     public long NHit;
     public long NMiss;
     public long NWrite;
-
 
     public void Open(int szPage, int szExtra, bool purgeable,
                      Func<PgHdr, bool>? xStress)
@@ -90,7 +79,6 @@ internal sealed class PCache
     public int GetCacheSize() => _nMax;
     public void SetSpillSize(int n) { _nSpill = n; }
 
-
     public PgHdr? Fetch(uint pgno, bool create)
     {
         if (_pages.TryGetValue(pgno, out PgHdr? pg))
@@ -101,7 +89,6 @@ internal sealed class PCache
         }
         NMiss++;
         if (!create) return null;
-
 
         if (_purgeable && _pages.Count >= _nMax)
             Evict();
@@ -116,14 +103,12 @@ internal sealed class PCache
         return pg;
     }
 
-
     public void Release(PgHdr pg)
     {
         pg.RefCount--;
         if (pg.RefCount == 0 && (pg.Flags & PageFlags.Dirty) == 0)
             AddToLru(pg);
     }
-
 
     public void MakeDirty(PgHdr pg)
     {
@@ -166,7 +151,6 @@ internal sealed class PCache
             pg.Flags &= ~PageFlags.Writeable;
     }
 
-
     public PgHdr? DirtyList()
     {
         if (_pDirty == null) return null;
@@ -183,7 +167,6 @@ internal sealed class PCache
         _pDirty = list[0];
         return _pDirty;
     }
-
 
     public void Drop(PgHdr pg)
     {
@@ -211,7 +194,6 @@ internal sealed class PCache
         _pages[newPgno] = pg;
     }
 
-
     public void Clear()
     {
         foreach (var pg in _pages.Values)
@@ -223,7 +205,6 @@ internal sealed class PCache
     }
 
     public void Close() => Clear();
-
 
     public Dictionary<uint, byte[]> TakeSnapshot()
     {
@@ -237,7 +218,6 @@ internal sealed class PCache
         }
         return snap;
     }
-
 
     public void RestoreSnapshot(Dictionary<uint, byte[]> snap)
     {
@@ -284,7 +264,6 @@ internal sealed class PCache
         }
     }
 
-
     public int PageCount() => _pages.Count;
     public long RefCount()
     {
@@ -314,7 +293,6 @@ internal sealed class PCache
         while (_lruClean.Count > 0)
             EvictLast();
     }
-
 
     private void Pin(PgHdr pg)
     {

@@ -16,12 +16,12 @@ public class CompoundSelectTests : IDisposable
 
     public void Dispose() => _conn.Dispose();
 
-    // ─── UNION dedup bug (UNION ALL then UNION) ─────────────────────────────
+
 
     [Fact]
     public void UnionAll_Then_Union_DedupsCorrectly()
     {
-        // A UNION ALL B produces [1,1], then UNION C deduplicates all → {1,2}
+
         var rows = DbHelper.Column(_conn, "SELECT 1 UNION ALL SELECT 1 UNION SELECT 2");
         Assert.Equal(2, rows.Count);
         Assert.Contains("1", rows);
@@ -32,7 +32,7 @@ public class CompoundSelectTests : IDisposable
     public void UnionAll_Then_Union_RemovesDuplicatesFromLeft()
     {
         var rows = DbHelper.Column(_conn, "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 2 UNION SELECT 3");
-        // After UNION: dedup({1,2,2}) ∪ {3} = {1,2,3}
+
         Assert.Equal(3, rows.Count);
         Assert.Contains("1", rows);
         Assert.Contains("2", rows);
@@ -48,7 +48,7 @@ public class CompoundSelectTests : IDisposable
         Assert.Contains("2", rows);
     }
 
-    // ─── Compound SELECT ORDER BY ────────────────────────────────────────────
+
 
     [Fact]
     public void CompoundSelect_OrderBy_Ascending()
@@ -67,12 +67,12 @@ public class CompoundSelectTests : IDisposable
     [Fact]
     public void CompoundSelect_Union_OrderBy()
     {
-        // UNION deduplicates then ORDER BY sorts
+
         var rows = DbHelper.Column(_conn, "SELECT 3 UNION SELECT 1 UNION SELECT 2 ORDER BY 1 ASC");
         Assert.Equal(new List<string> { "1", "2", "3" }, rows);
     }
 
-    // ─── Compound SELECT LIMIT / OFFSET ──────────────────────────────────────
+
 
     [Fact]
     public void CompoundSelect_Limit()
@@ -113,16 +113,16 @@ public class InsertOrIgnoreUniqueTests : IDisposable
     [Fact]
     public void InsertOrIgnore_SecondaryUnique_Conflict_IsIgnored()
     {
-        // 'a' already exists in UNIQUE column val — should be silently ignored
+
         DbHelper.Exec(_conn, "INSERT OR IGNORE INTO t (id, val) VALUES (2, 'a')");
         var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM t");
-        Assert.Equal("1", count); // still only 1 row
+        Assert.Equal("1", count);
     }
 
     [Fact]
     public void InsertOrIgnore_SecondaryUnique_NoConflict_Inserts()
     {
-        // 'b' is new — should insert normally
+
         DbHelper.Exec(_conn, "INSERT OR IGNORE INTO t (id, val) VALUES (2, 'b')");
         var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM t");
         Assert.Equal("2", count);
@@ -133,7 +133,7 @@ public class InsertOrIgnoreUniqueTests : IDisposable
     {
         DbHelper.Exec(_conn, "INSERT OR IGNORE INTO t (id, val) VALUES (1, 'new')");
         var val = DbHelper.Scalar(_conn, "SELECT val FROM t WHERE id = 1");
-        Assert.Equal("a", val); // unchanged
+        Assert.Equal("a", val);
     }
 
     [Fact]

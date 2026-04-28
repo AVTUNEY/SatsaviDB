@@ -61,7 +61,6 @@ public class TableInfo
     }
 }
 
-
 public class FtsIndex
 {
     public List<string> ContentColumns = new();
@@ -131,7 +130,6 @@ public class FtsIndex
     }
 }
 
-
 public class RTreeIndex
 {
     public string IdColumn = "id";
@@ -156,14 +154,12 @@ public class RTreeIndex
     }
 }
 
-
 public class IndexEntry
 {
     public SatsaviDB.Vdbe.Mem[] Keys;
     public long Rowid;
     public IndexEntry(SatsaviDB.Vdbe.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
 }
-
 
 public class IndexInfo
 {
@@ -177,7 +173,6 @@ public class IndexInfo
     public List<Expr?> ColumnExprs = new();
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
-
 
     public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys)
     {
@@ -193,7 +188,6 @@ public class IndexInfo
         return lo;
     }
 
-
     public int FindFirstGT(SatsaviDB.Vdbe.Mem[] searchKeys)
     {
         int lo = 0, hi = Entries.Count;
@@ -207,7 +201,6 @@ public class IndexInfo
         }
         return lo;
     }
-
 
     public int FindInsertPos(SatsaviDB.Vdbe.Mem[] keys, long rowid)
     {
@@ -223,7 +216,6 @@ public class IndexInfo
         }
         return lo;
     }
-
 
     public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
     {
@@ -289,7 +281,6 @@ public class IndexInfo
     }
 }
 
-
 public class DatabaseSchema
 {
     private readonly Dictionary<string, TableInfo> _tables =
@@ -298,7 +289,6 @@ public class DatabaseSchema
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TriggerInfo> _triggers =
         new(StringComparer.OrdinalIgnoreCase);
-
 
     public SatsaviDB.Vdbe.Mem[]? TriggerNewRow { get; set; }
     public SatsaviDB.Vdbe.Mem[]? TriggerOldRow { get; set; }
@@ -320,13 +310,11 @@ public class DatabaseSchema
     public IEnumerable<TableInfo> Tables => _tables.Values;
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
 
-
     public void AddTableWithSchema(TableInfo t, string schemaName)
     {
         t.Schema = schemaName;
         _tables[$"{schemaName}.{t.Name}"] = t;
     }
-
 
     public void RemoveSchemaPrefix(string schemaName)
     {
@@ -336,7 +324,6 @@ public class DatabaseSchema
             if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) keys.Add(k);
         foreach (var k in keys) _tables.Remove(k);
     }
-
 
     public void AddIndex(IndexInfo idx) => _indexes[idx.Name] = idx;
 
@@ -351,7 +338,6 @@ public class DatabaseSchema
             if (string.Equals(idx.TableName, tableName, StringComparison.OrdinalIgnoreCase))
                 yield return idx;
     }
-
 
     public void AddTrigger(TriggerInfo trig) => _triggers[trig.Name] = trig;
 

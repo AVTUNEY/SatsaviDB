@@ -48,7 +48,6 @@ internal static class BuiltinFunctions
         R("concat", -1, Concat);
         R("concat_ws", -1, ConcatWs);
 
-
         R("ceil", 1, MathCeil);
         R("ceiling", 1, MathCeil);
         R("floor", 1, MathFloor);
@@ -77,7 +76,6 @@ internal static class BuiltinFunctions
         R("hypot", 2, MathHypot);
         R("sign", 1, Sign);
 
-
         R("lpad", 3, LPad);
         R("rpad", 3, RPad);
         R("repeat", 2, Repeat);
@@ -90,7 +88,6 @@ internal static class BuiltinFunctions
         R("parse_int", 1, FnParseInt);
         R("parse_real", 1, FnParseReal);
 
-
         R("random", 0, FnRandom);
         R("changes", 0, FnChanges);
         R("total_changes", 0, FnTotalChanges);
@@ -98,15 +95,12 @@ internal static class BuiltinFunctions
         R("satsavi_version", 0, FnSatsaviVersion);
         R("satsavi_source_id", 0, FnSatsaviSourceId);
 
-
         R("satsavi_compileoption_used", 1, FnCompileOptionUsed);
         R("satsavi_compileoption_get", 1, FnCompileOptionGet);
-
 
         R("likelihood", 2, Likelihood);
         R("likely", 1, Likelihood);
         R("unlikely", 1, Likelihood);
-
 
         R("char_length", 1, Length);
 
@@ -117,7 +111,6 @@ internal static class BuiltinFunctions
 
     private static void R(string name, int nArg, SatsaviScalarFunc fn)
         => FunctionRegistry.Register(new FuncDef(name, nArg, fn));
-
 
     private static string? Str(Mem m)
     {
@@ -153,7 +146,6 @@ internal static class BuiltinFunctions
 
     private static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
 
-
     private static void Abs(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
@@ -164,7 +156,6 @@ internal static class BuiltinFunctions
         }
         else ctx.SetDouble(Math.Abs(Dbl(args[0])));
     }
-
 
     private static void Length(SatsaviContext ctx, Mem[] args)
     {
@@ -197,7 +188,6 @@ internal static class BuiltinFunctions
         return count;
     }
 
-
     private static void Upper(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
@@ -209,7 +199,6 @@ internal static class BuiltinFunctions
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         ctx.SetText((Str(args[0]) ?? "").ToLowerInvariant());
     }
-
 
     private static void Trim(SatsaviContext ctx, Mem[] args)
     {
@@ -241,14 +230,12 @@ internal static class BuiltinFunctions
         else ctx.SetText(s.TrimEnd());
     }
 
-
     private static void Substr(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         long start = args.Length >= 2 ? Int64(args[1]) : 1;
         long length = args.Length >= 3 ? Int64(args[2]) : (long)s.Length;
-
 
         if (start < 1)
         {
@@ -262,7 +249,6 @@ internal static class BuiltinFunctions
         ctx.SetText(s.Substring(idx, len));
     }
 
-
     private static void Replace(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
@@ -273,7 +259,6 @@ internal static class BuiltinFunctions
         ctx.SetText(s.Replace(from, to, StringComparison.Ordinal));
     }
 
-
     private static void Instr(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
@@ -283,7 +268,6 @@ internal static class BuiltinFunctions
         int idx = haystack.IndexOf(needle, StringComparison.Ordinal);
         ctx.SetInt64(idx < 0 ? 0 : idx + 1);
     }
-
 
     private static void Hex(SatsaviContext ctx, Mem[] args)
     {
@@ -317,7 +301,6 @@ internal static class BuiltinFunctions
         catch { ctx.SetNull(); }
     }
 
-
     private static void Char(SatsaviContext ctx, Mem[] args)
     {
         var sb = new StringBuilder(args.Length);
@@ -329,7 +312,6 @@ internal static class BuiltinFunctions
         ctx.SetText(sb.ToString());
     }
 
-
     private static void Unicode(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
@@ -337,7 +319,6 @@ internal static class BuiltinFunctions
         if (s.Length == 0) { ctx.SetNull(); return; }
         ctx.SetInt64(char.ConvertToUtf32(s, 0));
     }
-
 
     private static void Quote(SatsaviContext ctx, Mem[] args)
     {
@@ -359,7 +340,6 @@ internal static class BuiltinFunctions
         ctx.SetText("'" + s.Replace("'", "''", StringComparison.Ordinal) + "'");
     }
 
-
     private static void TypeOf(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) ctx.SetText("null");
@@ -370,7 +350,6 @@ internal static class BuiltinFunctions
         else ctx.SetText("null");
     }
 
-
     private static void Coalesce(SatsaviContext ctx, Mem[] args)
     {
         foreach (var m in args)
@@ -380,13 +359,11 @@ internal static class BuiltinFunctions
         ctx.SetNull();
     }
 
-
     private static void IfNull(SatsaviContext ctx, Mem[] args)
     {
         if (!IsNull(args[0])) Copy(args[0], ctx.Result);
         else Copy(args[1], ctx.Result);
     }
-
 
     private static void NullIf(SatsaviContext ctx, Mem[] args)
     {
@@ -395,7 +372,6 @@ internal static class BuiltinFunctions
         else Copy(args[0], ctx.Result);
     }
 
-
     private static void Round(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
@@ -403,7 +379,6 @@ internal static class BuiltinFunctions
         double v = Dbl(args[0]);
         ctx.SetDouble(Math.Round(v, Math.Clamp(digits, 0, 30), MidpointRounding.AwayFromZero));
     }
-
 
     private static readonly Random _rng = new();
     private static void RandomBlob(SatsaviContext ctx, Mem[] args)
@@ -414,13 +389,11 @@ internal static class BuiltinFunctions
         ctx.SetBlob(buf);
     }
 
-
     private static void ZeroBlob(SatsaviContext ctx, Mem[] args)
     {
         var n = (int)Math.Max(0, Math.Min(Int64(args[0]), 1_000_000));
         ctx.SetBlob(new byte[n]);
     }
-
 
     private static void Sign(SatsaviContext ctx, Mem[] args)
     {
@@ -434,7 +407,6 @@ internal static class BuiltinFunctions
         }
     }
 
-
     private static void Format(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
@@ -445,7 +417,6 @@ internal static class BuiltinFunctions
         }
         catch { ctx.SetNull(); }
     }
-
 
     private static string SatsaviPrintf(string fmt, Mem[] args, int firstArg)
     {
@@ -494,7 +465,6 @@ internal static class BuiltinFunctions
         return sb.ToString();
     }
 
-
     private static void GlobFunc(SatsaviContext ctx, Mem[] args)
     {
 
@@ -523,7 +493,6 @@ internal static class BuiltinFunctions
         while (pi < pattern.Length && pattern[pi] == '*') pi++;
         return pi == pattern.Length && ti == text.Length;
     }
-
 
     private static void LikeFunc(SatsaviContext ctx, Mem[] args)
     {
@@ -570,7 +539,6 @@ internal static class BuiltinFunctions
         return ti == text.Length;
     }
 
-
     private static void Iif(SatsaviContext ctx, Mem[] args)
     {
         bool cond = !IsNull(args[0]) &&
@@ -578,7 +546,6 @@ internal static class BuiltinFunctions
              (args[0].Flags & MemFlags.Real) != 0 ? args[0].R != 0.0 : (Str(args[0]) != "0"));
         Copy(cond ? args[1] : args[2], ctx.Result);
     }
-
 
     private static void ScalarMax(SatsaviContext ctx, Mem[] args)
     {
@@ -599,7 +566,6 @@ internal static class BuiltinFunctions
                 best = args[i];
         Copy(best, ctx.Result);
     }
-
 
     private static void Soundex(SatsaviContext ctx, Mem[] args)
     {
@@ -622,7 +588,6 @@ internal static class BuiltinFunctions
         ctx.SetText(sb.ToString());
     }
 
-
     private static void Concat(SatsaviContext ctx, Mem[] args)
     {
         var sb = new StringBuilder();
@@ -641,7 +606,6 @@ internal static class BuiltinFunctions
         ctx.SetText(string.Join(sep, parts));
     }
 
-
     internal static double ParseDouble(Mem m)
     {
         if ((m.Flags & MemFlags.Real) != 0) return m.R;
@@ -652,9 +616,7 @@ internal static class BuiltinFunctions
         return 0.0;
     }
 
-
     internal static string? StrVal(Mem m) => Str(m);
-
 
     internal static void Copy(Mem src, Mem dst)
     {
@@ -671,7 +633,6 @@ internal static class BuiltinFunctions
             dst.N = src.N;
         }
     }
-
 
     internal static int MemCompare(Mem a, Mem b)
     {
@@ -704,7 +665,6 @@ internal static class BuiltinFunctions
             return string.Compare(sa, sb2, StringComparison.Ordinal);
         }
 
-
         if ((a.Flags & MemFlags.Blob) != 0 && (b.Flags & MemFlags.Blob) != 0)
         {
             int cmp = MemoryExtensions.SequenceCompareTo<byte>(
@@ -712,14 +672,12 @@ internal static class BuiltinFunctions
             return cmp;
         }
 
-
         int TypeOrd(Mem m) =>
             (m.Flags & MemFlags.Null) != 0 ? 0 :
             (m.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0 ? 1 :
             (m.Flags & MemFlags.Str) != 0 ? 2 : 3;
         return TypeOrd(a).CompareTo(TypeOrd(b));
     }
-
 
     private static void MathCeil(SatsaviContext ctx, Mem[] args)
     {
@@ -865,7 +823,6 @@ internal static class BuiltinFunctions
         ctx.SetDouble(Math.Sqrt(Dbl(args[0]) * Dbl(args[0]) + Dbl(args[1]) * Dbl(args[1])));
     }
 
-
     private static void LPad(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
@@ -957,7 +914,6 @@ internal static class BuiltinFunctions
         ctx.SetInt64(s.EndsWith(sfx, StringComparison.Ordinal) ? 1 : 0);
     }
 
-
     private static void FnRandom(SatsaviContext ctx, Mem[] args)
     {
 
@@ -995,7 +951,6 @@ internal static class BuiltinFunctions
 
     private static void FnCompileOptionGet(SatsaviContext ctx, Mem[] args)
         => ctx.SetNull();
-
 
     private static void Likelihood(SatsaviContext ctx, Mem[] args)
     {

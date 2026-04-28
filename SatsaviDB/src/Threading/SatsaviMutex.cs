@@ -1,6 +1,5 @@
 namespace SatsaviDB.Threading;
 
-
 public abstract class SatsaviMutex : IDisposable
 {
     private bool _disposed;
@@ -8,7 +7,7 @@ public abstract class SatsaviMutex : IDisposable
     public abstract void Enter();
     public abstract bool TryEnter();
     public abstract void Leave();
-    
+
     public MutexScope Lock()
     {
         Enter();
@@ -69,7 +68,6 @@ public sealed class SlimMutex : SatsaviMutex
 public static class MutexFactory
 {
     private static volatile bool _isMultiThreaded = true;
-
 
     public static bool IsMultiThreaded
     {

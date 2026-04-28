@@ -228,7 +228,6 @@ internal static class DateTimeFunctions
     private static void CurrentTimestamp(SatsaviContext ctx, Mem[] args)
         => ctx.SetText(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss"));
 
-
     private static void TimeDiff(SatsaviContext ctx, Mem[] args)
     {
         if (!TryParseDateTime(args[0], out var t1) ||

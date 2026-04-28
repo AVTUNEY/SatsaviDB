@@ -9,7 +9,6 @@ namespace SatsaviDB.Cli;
 
 public enum OutputMode { Box, Table, Column, Csv, Json, List, Line }
 
-/// <summary>Renders a SatsaviDataReader in the chosen output mode.</summary>
 public static class Renderer
 {
     public static void Render(
@@ -33,7 +32,7 @@ public static class Renderer
         }
     }
 
-    // ── Unicode box ───────────────────────────────────────────────────────────
+
 
     private static void RenderBox(SatsaviDataReader rdr, bool showHeaders, string nullValue, TextWriter w)
     {
@@ -59,7 +58,7 @@ public static class Renderer
         w.WriteLine($"({rows.Count} row{(rows.Count == 1 ? "" : "s")})");
     }
 
-    // ── ASCII +--+ table ──────────────────────────────────────────────────────
+
 
     private static void RenderAsciiTable(SatsaviDataReader rdr, bool showHeaders, string nullValue, TextWriter w)
     {
@@ -82,7 +81,7 @@ public static class Renderer
         w.WriteLine($"({rows.Count} row{(rows.Count == 1 ? "" : "s")})");
     }
 
-    // ── Aligned columns ───────────────────────────────────────────────────────
+
 
     private static void RenderColumn(
         SatsaviDataReader rdr, bool showHeaders, string nullValue, int[] hints, TextWriter w)
@@ -102,7 +101,7 @@ public static class Renderer
             w.WriteLine(string.Join("  ", row.Select((v, i) => v.PadRight(widths[i]))));
     }
 
-    // ── Pipe-separated list ───────────────────────────────────────────────────
+
 
     private static void RenderList(
         SatsaviDataReader rdr, string sep, bool showHeaders, string nullValue, TextWriter w)
@@ -116,7 +115,7 @@ public static class Renderer
                 .Select(i => rdr.IsDBNull(i) ? nullValue : (rdr.GetValue(i)?.ToString() ?? nullValue))));
     }
 
-    // ── CSV (RFC 4180) ────────────────────────────────────────────────────────
+
 
     private static void RenderCsv(SatsaviDataReader rdr, bool showHeaders, string nullValue, TextWriter w)
     {
@@ -129,7 +128,7 @@ public static class Renderer
                 .Select(i => rdr.IsDBNull(i) ? "" : CsvQuote(rdr.GetValue(i)?.ToString() ?? ""))));
     }
 
-    // ── JSON array of objects ─────────────────────────────────────────────────
+
 
     private static void RenderJson(SatsaviDataReader rdr, string nullValue, TextWriter w)
     {
@@ -175,7 +174,7 @@ public static class Renderer
         w.WriteLine(']');
     }
 
-    // ── key = value per row ───────────────────────────────────────────────────
+
 
     private static void RenderLine(SatsaviDataReader rdr, string nullValue, TextWriter w)
     {
@@ -196,7 +195,7 @@ public static class Renderer
         }
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────────────
+
 
     private static string[] ColNames(SatsaviDataReader rdr, int n)
         => Enumerable.Range(0, n).Select(i => rdr.GetName(i)).ToArray();
@@ -220,7 +219,7 @@ public static class Renderer
         var widths = new int[n];
         for (int i = 0; i < n; i++)
         {
-            // Use hint if provided and positive, else compute from data
+
             if (i < hints.Length && hints[i] > 0)
             {
                 widths[i] = hints[i];
@@ -250,7 +249,7 @@ public static class Renderer
     {
         var sb = new StringBuilder(s.Length + 2);
         sb.Append('"');
-        foreach (char c in s)
+        foreach (var c in s)
             sb.Append(c switch
             {
                 '"'  => "\\\"",

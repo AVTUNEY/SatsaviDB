@@ -10,7 +10,6 @@ public sealed class Parser
 
     public Parser(string sql) => _tok = new Tokenizer(sql);
 
-
     public Statement ParseOne()
     {
         _tok.TryConsume(TokenType.Semi);
@@ -30,7 +29,6 @@ public sealed class Parser
         }
         return list;
     }
-
 
     private Statement ParseStatement()
     {
@@ -63,7 +61,6 @@ public sealed class Parser
                      $"Unexpected token {t.Type} ('{t.Value}') at start of statement", t.Pos),
         };
     }
-
 
     private Select ParseSelect()
     {
@@ -98,11 +95,9 @@ public sealed class Parser
         return sel;
     }
 
-
     private Select ParseCompoundSelect()
     {
         var sel = ParseSimpleSelect();
-
 
         while (true)
         {
@@ -140,7 +135,6 @@ public sealed class Parser
     private Select ParseSimpleSelect()
     {
         var sel = new Select();
-
 
         if (_tok.Check(TokenType.Values))
         {
@@ -230,16 +224,13 @@ public sealed class Parser
         if (_tok.TryConsume(TokenType.Star))
             return new ResultColumn { IsStar = true };
 
-
         if (_tok.Check(TokenType.Id))
         {
             var id = _tok.Peek();
 
-
         }
 
         var expr = ParseExpr();
-
 
         if (expr.Kind == ExprKind.Column && _tok.Check(TokenType.Dot))
         {
@@ -254,7 +245,6 @@ public sealed class Parser
 
         return new ResultColumn { Expression = expr, Alias = alias };
     }
-
 
     private List<FromItem> ParseFrom()
     {
@@ -297,13 +287,11 @@ public sealed class Parser
     {
         var item = new FromItem();
 
-
         if (parseJoin)
         {
             item.Join = ParseJoinType();
             _tok.TryConsume(TokenType.Join);
         }
-
 
         if (_tok.TryConsume(TokenType.LParen))
         {
@@ -364,7 +352,6 @@ public sealed class Parser
             }
         }
 
-
         if (_tok.TryConsume(TokenType.As))
         {
             item.Alias = ExpectName();
@@ -378,7 +365,6 @@ public sealed class Parser
         }
         else if (_tok.Check(TokenType.Id) && !IsCompoundKeyword(_tok.Peek().Type) && !IsCompoundKeyword(_tok.Peek().Value))
             item.Alias = _tok.Next().Value;
-
 
         if (_tok.TryConsume(TokenType.On))
             item.JoinOn = ParseExpr();
@@ -416,7 +402,6 @@ public sealed class Parser
         if (jt == JoinType.None) jt = JoinType.Inner;
         return jt;
     }
-
 
     private List<OrderByItem> ParseOrderByList()
     {
@@ -515,7 +500,6 @@ public sealed class Parser
         return (WindowFrameBound.Following, offsetExpr);
     }
 
-
     private InsertStmt ParseInsert(bool replace = false)
     {
         if (!replace)
@@ -543,9 +527,7 @@ public sealed class Parser
             stmt.Table = ExpectName();
         }
 
-
         if (_tok.TryConsume(TokenType.As)) ExpectName();
-
 
         if (_tok.TryConsume(TokenType.LParen))
         {
@@ -576,7 +558,6 @@ public sealed class Parser
                 _tok.Expect(TokenType.RParen);
             } while (_tok.TryConsume(TokenType.Comma));
         }
-
 
         if (_tok.Check(TokenType.On))
         {
@@ -621,7 +602,6 @@ public sealed class Parser
             }
         }
 
-
         if (_tok.Check(TokenType.Returning))
         {
             _tok.Next();
@@ -630,7 +610,6 @@ public sealed class Parser
 
         return stmt;
     }
-
 
     private UpdateStmt ParseUpdate()
     {
@@ -693,7 +672,6 @@ public sealed class Parser
         return stmt;
     }
 
-
     private DeleteStmt ParseDelete()
     {
         _tok.Expect(TokenType.Delete);
@@ -734,7 +712,6 @@ public sealed class Parser
 
         return stmt;
     }
-
 
     private Statement ParseCreate()
     {
@@ -834,7 +811,6 @@ public sealed class Parser
 
         _tok.Expect(TokenType.LParen);
 
-
         do
         {
             var pk = _tok.Peek();
@@ -851,7 +827,6 @@ public sealed class Parser
         } while (_tok.TryConsume(TokenType.Comma) && !_tok.Check(TokenType.RParen));
 
         _tok.Expect(TokenType.RParen);
-
 
         while (_tok.Check(TokenType.Without) || _tok.Check(TokenType.Strict) ||
                (_tok.Check(TokenType.Id) &&
@@ -934,7 +909,6 @@ public sealed class Parser
         return stmt;
     }
 
-
     private CreateTriggerStmt ParseCreateTrigger()
     {
         _tok.Expect(TokenType.Trigger);
@@ -949,12 +923,10 @@ public sealed class Parser
         stmt.Name = ExpectName();
         if (_tok.TryConsume(TokenType.Dot)) { stmt.Schema = stmt.Name; stmt.Name = ExpectName(); }
 
-
         if (_tok.TryConsume(TokenType.Before)) stmt.Timing = TriggerTiming.Before;
         else if (_tok.TryConsume(TokenType.After)) stmt.Timing = TriggerTiming.After;
         else if (_tok.TryConsume(TokenType.Instead)) { _tok.Expect(TokenType.Of); stmt.Timing = TriggerTiming.InsteadOf; }
         else throw new SatsaviParseException("Expected BEFORE/AFTER/INSTEAD OF in trigger", _tok.Peek().Pos);
-
 
         if (_tok.TryConsume(TokenType.Insert)) stmt.Event = TriggerEvent.Insert;
         else if (_tok.TryConsume(TokenType.Delete)) stmt.Event = TriggerEvent.Delete;
@@ -969,12 +941,10 @@ public sealed class Parser
         }
         else throw new SatsaviParseException("Expected INSERT/DELETE/UPDATE in trigger", _tok.Peek().Pos);
 
-
         if (!_tok.Check(TokenType.On))
             throw new SatsaviParseException("Expected ON in trigger", _tok.Peek().Pos);
         _tok.Next();
         stmt.Table = ExpectName();
-
 
         if (_tok.Check(TokenType.For))
         {
@@ -983,10 +953,8 @@ public sealed class Parser
             _tok.Expect(TokenType.Row2);
         }
 
-
         if (_tok.TryConsume(TokenType.When))
             stmt.When = ParseExpr();
-
 
         _tok.Expect(TokenType.Begin);
         while (!_tok.Check(TokenType.End) && !_tok.Check(TokenType.Eof))
@@ -999,7 +967,6 @@ public sealed class Parser
 
         return stmt;
     }
-
 
     private Statement ParseDrop()
     {
@@ -1039,7 +1006,6 @@ public sealed class Parser
         }
         throw new SatsaviParseException($"Expected TABLE/VIEW/INDEX/TRIGGER after DROP", pk.Pos);
     }
-
 
     private BeginStmt ParseBegin()
     {
@@ -1090,7 +1056,6 @@ public sealed class Parser
         return new ReleaseStmt { Name = ExpectName() };
     }
 
-
     private PragmaStmt ParsePragma()
     {
         _tok.Expect(TokenType.Pragma);
@@ -1114,7 +1079,6 @@ public sealed class Parser
         return stmt;
     }
 
-
     private Expr ParsePragmaValue()
     {
         var t = _tok.Peek();
@@ -1128,7 +1092,6 @@ public sealed class Parser
         }
         return ParseExpr();
     }
-
 
     private ExplainStmt ParseExplain()
     {
@@ -1147,7 +1110,6 @@ public sealed class Parser
         }
         return new ExplainStmt { Inner = ParseStatement(), QueryPlan = qp };
     }
-
 
     private Statement ParseAnalyze()
     {
@@ -1310,11 +1272,9 @@ public sealed class Parser
         return FkAction.NoAction;
     }
 
-
     private ColumnDef ParseColumnDef()
     {
         var col = new ColumnDef { Name = ExpectName() };
-
 
         if (_tok.Check(TokenType.Id) && !IsConstraintKeyword(_tok.Peek()))
         {
@@ -1332,12 +1292,10 @@ public sealed class Parser
             }
         }
 
-
         while (IsConstraintKeyword(_tok.Peek()))
         {
             ParseInlineConstraint(col);
         }
-
 
         if (_tok.TryConsume(TokenType.Generated))
         {
@@ -1491,7 +1449,6 @@ public sealed class Parser
     {
         var tc = new TableConstraint();
 
-
         if (_tok.TryConsume(TokenType.Constraint))
             ExpectName();
 
@@ -1554,7 +1511,6 @@ public sealed class Parser
         return tc;
     }
 
-
     public Expr ParseExpr() => ParseBinaryExpr(0);
 
     private Expr ParseBinaryExpr(int minPrec)
@@ -1567,7 +1523,6 @@ public sealed class Parser
             if (op == null || prec < minPrec) break;
 
             _tok.Next();
-
 
             bool negated = false;
 
@@ -1644,11 +1599,9 @@ public sealed class Parser
                 else if (_tok.Check(TokenType.Distinct))
                 {
 
-
                     _tok.Next();
                     _tok.Expect(TokenType.From);
                     var rhs = ParseBinaryExpr(prec + (rightAssoc ? 0 : 1));
-
 
                     lhs = new Expr
                     {
@@ -1691,7 +1644,6 @@ public sealed class Parser
 
         return lhs;
     }
-
 
     private static (string? op, int prec, bool ra) GetBinaryOp(Token t)
     {
@@ -1793,18 +1745,14 @@ public sealed class Parser
     {
         var t = _tok.Peek();
 
-
         if (t.Type == TokenType.Null) { _tok.Next(); return new Expr { Kind = ExprKind.Lit_Null }; }
-
 
         if (t.Type == TokenType.CurrentDate) { _tok.Next(); return new Expr { Kind = ExprKind.Function, Name = "current_date", Args = new List<Expr>() }; }
         if (t.Type == TokenType.CurrentTime) { _tok.Next(); return new Expr { Kind = ExprKind.Function, Name = "current_time", Args = new List<Expr>() }; }
         if (t.Type == TokenType.CurrentTimestamp) { _tok.Next(); return new Expr { Kind = ExprKind.Function, Name = "current_timestamp", Args = new List<Expr>() }; }
 
-
         if (t.Type == TokenType.True2) { _tok.Next(); return new Expr { Kind = ExprKind.Lit_Int, IntVal = 1 }; }
         if (t.Type == TokenType.False2) { _tok.Next(); return new Expr { Kind = ExprKind.Lit_Int, IntVal = 0 }; }
-
 
         if (t.Type == TokenType.Integer)
         {
@@ -1818,7 +1766,6 @@ public sealed class Parser
             return new Expr { Kind = ExprKind.Lit_Int, IntVal = v };
         }
 
-
         if (t.Type == TokenType.Float)
         {
             _tok.Next();
@@ -1828,20 +1775,17 @@ public sealed class Parser
             return new Expr { Kind = ExprKind.Lit_Float, FloatVal = v };
         }
 
-
         if (t.Type == TokenType.String)
         {
             _tok.Next();
             return new Expr { Kind = ExprKind.Lit_String, StrVal = t.Value };
         }
 
-
         if (t.Type == TokenType.Blob)
         {
             _tok.Next();
             return new Expr { Kind = ExprKind.Lit_Blob, StrVal = t.Value };
         }
-
 
         if (t.Type == TokenType.Variable)
         {
@@ -1855,7 +1799,6 @@ public sealed class Parser
             return new Expr { Kind = ExprKind.Variable, VarName = t.Value, VarNumber = ++_varCounter };
         }
 
-
         if (t.Type == TokenType.Cast)
         {
             _tok.Next();
@@ -1868,10 +1811,8 @@ public sealed class Parser
             return new Expr { Kind = ExprKind.Cast, CastType = typeName, Args = new List<Expr> { inner } };
         }
 
-
         if (t.Type == TokenType.Case)
             return ParseCase();
-
 
         if (t.Type == TokenType.Exists)
         {
@@ -1881,7 +1822,6 @@ public sealed class Parser
             _tok.Expect(TokenType.RParen);
             return new Expr { Kind = ExprKind.Exists, SubSelect = sub };
         }
-
 
         if (t.Type == TokenType.Not)
         {
@@ -1898,7 +1838,6 @@ public sealed class Parser
             return new Expr { Kind = ExprKind.Unary, Name = "NOT", Args = new List<Expr> { operand } };
         }
 
-
         if (t.Type == TokenType.LParen)
         {
             _tok.Next();
@@ -1913,13 +1852,11 @@ public sealed class Parser
             return e;
         }
 
-
         if (t.Type == TokenType.Star)
         {
             _tok.Next();
             return new Expr { Kind = ExprKind.Star };
         }
-
 
         if (t.Type == TokenType.Raise)
         {
@@ -1941,12 +1878,10 @@ public sealed class Parser
             return new Expr { Kind = ExprKind.Raise, RaiseHow = raiseHow, StrVal = raiseMsg };
         }
 
-
         if (t.Type == TokenType.Id || IsKeywordUsedAsId(t.Type))
         {
             _tok.Next();
             string name = t.Value;
-
 
             if (_tok.TryConsume(TokenType.Dot))
             {
@@ -1964,7 +1899,6 @@ public sealed class Parser
                 }
                 return new Expr { Kind = ExprKind.Column, TableName = name, Name = colName };
             }
-
 
             if (_tok.TryConsume(TokenType.LParen))
             {
@@ -2012,7 +1946,6 @@ public sealed class Parser
                 return new Expr { Kind = ExprKind.Function, Name = name.ToUpperInvariant(), Args = args, Distinct = distinct, Over = over, Filter = filterExpr };
             }
 
-
             if (string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase))
                 return new Expr { Kind = ExprKind.Rowid };
 
@@ -2045,9 +1978,8 @@ public sealed class Parser
         _tok.Expect(TokenType.End);
 
         if (elseExpr != null) args.Add(elseExpr);
-        if (caseVal != null) args.Insert(0, caseVal);
 
-        return new Expr { Kind = ExprKind.Case, Args = args };
+        return new Expr { Kind = ExprKind.Case, Args = args, LeftExpr = caseVal };
     }
 
     private Expr ParseIn(Expr lhs, bool negated)
@@ -2095,7 +2027,6 @@ public sealed class Parser
         return new Expr { Kind = ek, Args = args, Negated = negated };
     }
 
-
     public List<Expr> ParseExprList()
     {
         var list = new List<Expr> { ParseExpr() };
@@ -2114,7 +2045,6 @@ public sealed class Parser
         }
         throw new SatsaviParseException($"Expected identifier, got {t.Type} ('{t.Value}')", t.Pos);
     }
-
 
     private static bool IsKeywordUsedAsId(TokenType t) =>
         t == TokenType.Key || t == TokenType.Table || t == TokenType.Index ||

@@ -14,7 +14,7 @@ public sealed class SatsaviConnection : IDisposable
 
     public DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
-    
+
     public long LastInsertRowid { get; internal set; }
     public long Changes { get; internal set; }
     public long TotalChanges { get; internal set; }
@@ -25,7 +25,7 @@ public sealed class SatsaviConnection : IDisposable
     public bool QueryOnly { get; internal set; }
     public bool ParserTrace { get; internal set; }
     public bool CaseSensitiveLike { get; internal set; }
-    
+
     public SatsaviConnection(string connectionString)
     {
         ConnectionString = connectionString;
@@ -260,7 +260,7 @@ public sealed class SatsaviConnection : IDisposable
         pager.CommitPhaseOne(null, false);
         pager.CommitPhaseTwo();
     }
-    
+
     internal void AttachDatabase(string filename, string schemaName)
     {
         if (_attached.ContainsKey(schemaName))
@@ -272,7 +272,6 @@ public sealed class SatsaviConnection : IDisposable
                 : $"Data Source={filename}");
         attached.Open();
         _attached[schemaName] = attached;
-
 
         foreach (var tbl in attached.Schema.AllTables())
             Schema.AddTableWithSchema(tbl, schemaName);

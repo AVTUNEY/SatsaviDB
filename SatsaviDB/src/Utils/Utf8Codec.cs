@@ -4,20 +4,16 @@ using System.Text;
 
 namespace SatsaviDB.Utils;
 
-
 public static class Utf8Codec
 {
-
 
     public static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
     public static readonly Encoding Utf16LE = new UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: false);
     public static readonly Encoding Utf16BE = new UnicodeEncoding(bigEndian: true, byteOrderMark: false, throwOnInvalidBytes: false);
 
-
     public static byte[] ToUtf8(string s) => Utf8.GetBytes(s);
     public static byte[] ToUtf16LE(string s) => Utf16LE.GetBytes(s);
     public static byte[] ToUtf16BE(string s) => Utf16BE.GetBytes(s);
-
 
     public static byte[] Encode(string s, TextEncoding enc) => enc switch
     {
@@ -26,11 +22,9 @@ public static class Utf8Codec
         _ => ToUtf8(s),
     };
 
-
     public static string FromUtf8(ReadOnlySpan<byte> bytes) => Utf8.GetString(bytes);
     public static string FromUtf16LE(ReadOnlySpan<byte> bytes) => Utf16LE.GetString(bytes);
     public static string FromUtf16BE(ReadOnlySpan<byte> bytes) => Utf16BE.GetString(bytes);
-
 
     public static string Decode(ReadOnlySpan<byte> bytes, TextEncoding enc) => enc switch
     {
@@ -39,14 +33,12 @@ public static class Utf8Codec
         _ => FromUtf8(bytes),
     };
 
-
     public static byte[] Transcode(ReadOnlySpan<byte> bytes, TextEncoding from, TextEncoding to)
     {
         if (from == to) return bytes.ToArray();
         string s = Decode(bytes, from);
         return Encode(s, to);
     }
-
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ReadUtf8CodePoint(ReadOnlySpan<byte> buf, ref int offset)
@@ -85,11 +77,9 @@ public static class Utf8Codec
             return cp;
         }
 
-
         offset++;
         return 0xFFFD;
     }
-
 
     public static int WriteUtf8CodePoint(Span<byte> buf, int codePoint)
     {
@@ -118,7 +108,6 @@ public static class Utf8Codec
         return 4;
     }
 
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsHighSurrogate(char c) => c is >= '\uD800' and <= '\uDBFF';
 
@@ -128,7 +117,6 @@ public static class Utf8Codec
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int SurrogatePairToCodePoint(char high, char low) =>
         0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
-
 
     public static bool IsValidUtf8(ReadOnlySpan<byte> bytes)
     {
@@ -142,7 +130,6 @@ public static class Utf8Codec
         return true;
     }
 
-
     public static TextEncoding DetectEncoding(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
@@ -153,7 +140,6 @@ public static class Utf8Codec
             return TextEncoding.Utf16BE;
         return TextEncoding.Utf8;
     }
-
 
     public static ReadOnlySpan<byte> StripBom(ReadOnlySpan<byte> bytes)
     {

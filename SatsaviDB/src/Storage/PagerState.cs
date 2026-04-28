@@ -2,7 +2,6 @@ using System;
 
 namespace SatsaviDB.Storage;
 
-
 internal enum PagerState : byte
 {
 
@@ -21,7 +20,6 @@ internal enum PagerState : byte
     Error = 6,
 }
 
-
 internal enum JournalMode : int
 {
     Query = -1,
@@ -32,7 +30,6 @@ internal enum JournalMode : int
     Memory = 4,
     Wal = 5,
 }
-
 
 [Flags]
 internal enum PagerFlags : uint
@@ -51,7 +48,6 @@ internal enum PagerFlags : uint
     FlagsMask = 0x38,
 }
 
-
 [Flags]
 internal enum PagerGetFlags : byte
 {
@@ -60,14 +56,12 @@ internal enum PagerGetFlags : byte
     ReadOnly = 0x02,
 }
 
-
 internal enum LockingMode : int
 {
     Query = -1,
     Normal = 0,
     Exclusive = 1,
 }
-
 
 internal sealed class PagerSavepoint
 {
@@ -87,7 +81,6 @@ internal sealed class PagerSavepoint
         InSavepoint = new Bitvec(nPage);
     }
 }
-
 
 internal static class DbHeader
 {
@@ -121,18 +114,15 @@ internal static class DbHeader
 
     public const int HeaderSize = 100;
 
-
     public const uint DefaultPageSize = 4096;
     public const uint MinPageSize = 512;
     public const uint MaxPageSize = 65536;
-
 
     public const byte IndexInterior = 0x02;
     public const byte TableInterior = 0x05;
     public const byte IndexLeaf = 0x0a;
     public const byte TableLeaf = 0x0d;
 }
-
 
 internal static class JournalHeader
 {

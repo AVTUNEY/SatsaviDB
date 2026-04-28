@@ -7,7 +7,6 @@ using SatsaviDB.Types;
 
 namespace SatsaviDB.Storage;
 
-
 internal sealed partial class BTree
 {
     public static ResultCode Open(
@@ -50,7 +49,6 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-
     public ResultCode Close()
     {
 
@@ -66,7 +64,6 @@ internal sealed partial class BTree
         Bt?.Pager?.Close();
         return ResultCode.OK;
     }
-
 
     public ResultCode SetPageSize(int pageSize, int reserve, int fix)
     {
@@ -100,7 +97,6 @@ internal sealed partial class BTree
 
     public uint MaxPageCount(uint mxPage) => Bt?.Pager?.MaxPageCount(mxPage) ?? 0;
 
-
     public ResultCode SetAutoVacuum(int mode)
     {
         if (Bt == null) return ResultCode.OK;
@@ -109,7 +105,6 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
     public int GetAutoVacuum() => Bt == null ? 0 : Bt.IncrVacuum ? 2 : Bt.AutoVacuum ? 1 : 0;
-
 
     public int SecureDelete(int flag)
     {
@@ -121,7 +116,6 @@ internal sealed partial class BTree
 
     public bool IsReadonly => (Bt?.BtsFlags & BtSharedFlags.ReadOnly) != 0;
 
-
     public Schema? GetSchema(int alloc)
     {
         if (Bt == null) return null;
@@ -131,7 +125,6 @@ internal sealed partial class BTree
     }
 
     public bool SchemaLocked() => false;
-
 
     public ResultCode BeginTrans(int wrflag, out int pSchemaVersion)
     {
@@ -166,20 +159,17 @@ internal sealed partial class BTree
         InTrans = wrflag != 0 ? TransactionState.Write : TransactionState.Read;
         bt.NTransaction++;
 
-
         if (bt.Page1 == null)
         {
             rc = LockBtree();
             if (rc != ResultCode.OK) return rc;
         }
 
-
         if (wrflag != 0 && bt.NPage == 0)
         {
             rc = InitDatabasePage();
             if (rc != ResultCode.OK) return rc;
         }
-
 
         if (bt.Page1?.Data != null)
             pSchemaVersion = (int)BinaryPrimitives.ReadUInt32BigEndian(
@@ -236,7 +226,6 @@ internal sealed partial class BTree
 
     public bool IsInBackup => NBackup > 0;
 
-
     public ResultCode Savepoint(SavepointOp op, int iSavepoint)
         => Bt?.Pager?.Savepoint(op, iSavepoint) ?? ResultCode.OK;
 
@@ -249,7 +238,6 @@ internal sealed partial class BTree
     public ResultCode ReleaseSavepoint(string name)
         => Bt?.Pager?.ReleaseNamedSavepoint(name) ?? ResultCode.OK;
 
-
     public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt)
     {
         nLog = nCkpt = 0;
@@ -257,13 +245,11 @@ internal sealed partial class BTree
         return Bt.Pager.Checkpoint(mode, out nLog, out nCkpt);
     }
 
-
     public ResultCode CreateTable(out uint rootPage, int flags)
     {
         rootPage = 0;
         var bt = Bt!;
         if (bt.Pager == null) return ResultCode.Error;
-
 
         var rc = AllocatePage(out var page, out uint pgno);
         if (rc != ResultCode.OK) return rc;
@@ -292,7 +278,6 @@ internal sealed partial class BTree
         nChange = 0;
         var bt = Bt!;
         if (bt.Page1 == null || bt.Pager == null) return ResultCode.Error;
-
 
         var rc = OpenCursor(out var cur, tableRoot, wrFlag: true, keyInfo: null);
         if (rc != ResultCode.OK) return rc;
@@ -330,7 +315,6 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-
     public void GetMeta(int idx, out uint value)
     {
         value = 0;
@@ -364,7 +348,6 @@ internal sealed partial class BTree
         return InitDatabasePage();
     }
 
-
     public ResultCode OpenCursor(out BtCursor? cursor, uint rootPage, bool wrFlag, KeyInfo? keyInfo)
     {
         cursor = null;
@@ -385,7 +368,6 @@ internal sealed partial class BTree
         };
         if (wrFlag) cur.CurFlags |= CursorFlags.Write;
 
-
         cur.Next = bt.Cursors;
         bt.Cursors = cur;
 
@@ -402,13 +384,10 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-
     public string GetFilename() => Bt?.Pager?.Filename ?? "";
     public string GetJournalname() => Bt?.Pager?.Journalname ?? "";
 
-
     public ResultCode CopyFile(BTree src) => ResultCode.OK;
-
 
     public ResultCode IntegrityCheck(uint[] roots, int maxErr, out int nErr, out string? msg)
     {
@@ -416,12 +395,9 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-
     public ResultCode SetVersion(int version) => ResultCode.OK;
 
-
     public uint LastPage() => Bt?.NPage ?? 0;
-
 
     public static long RowCountEst(BtCursor cur)
     {
@@ -429,9 +405,7 @@ internal sealed partial class BTree
         return cur.PPage.NCell;
     }
 
-
     public ulong SeekCount;
-
 
     private ResultCode LockBtree()
     {
@@ -451,7 +425,6 @@ internal sealed partial class BTree
         };
         bt.Page1 = page;
 
-
         if (page.Data != null && page.Data.Length >= DbHeader.HeaderSize)
         {
             var magic = System.Text.Encoding.ASCII.GetString(
@@ -464,7 +437,6 @@ internal sealed partial class BTree
                     return InitDatabasePage();
                 return ResultCode.NotADb;
             }
-
 
             ushort pgsz = BinaryPrimitives.ReadUInt16BigEndian(page.Data.AsSpan(DbHeader.PageSizeOffset));
             bt.PageSize = pgsz == 1 ? DbHeader.MaxPageSize : pgsz;
@@ -493,7 +465,7 @@ internal sealed partial class BTree
 
         var data = Pager.GetData(dbPage!);
 
-        // Zero the entire header region so unset fields (e.g. application_id) start at 0.
+
         Array.Clear(data, 0, DbHeader.HeaderSize);
 
         System.Text.Encoding.ASCII.GetBytes(DbHeader.MagicString).AsSpan().CopyTo(data.AsSpan());
@@ -514,14 +486,11 @@ internal sealed partial class BTree
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.ChangeCounterOffset), 1);
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.DbSizeOffset), 1);
 
-
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.SchemaFormatOffset), 4);
 
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.TextEncodingOffset), 1);
 
-
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.SatsaviVersionOffset), 3046000);
-
 
         int bodyOffset = DbHeader.HeaderSize;
         data[bodyOffset] = (byte)(PageTypeFlags.IntKey | PageTypeFlags.Leaf | PageTypeFlags.LeafData);
@@ -569,7 +538,6 @@ internal sealed partial class BTree
         page = null;
         pgno = 0;
         var bt = Bt!;
-
 
         bt.NPage++;
         pgno = bt.NPage;
@@ -674,7 +642,6 @@ internal sealed partial class BTree
             Bt?.Pager?.Unref(page.DbPage);
     }
 
-
     private ResultCode MoveToRoot(BtCursor cur)
     {
         ReleasePage(cur.PPage);
@@ -727,7 +694,6 @@ internal sealed partial class BTree
         cur.EState = CursorState.Valid;
         return ResultCode.OK;
     }
-
 
     private static CellInfo ParseCell(MemPage page, int cellOffset)
     {
@@ -787,13 +753,11 @@ internal sealed partial class BTree
         return ci;
     }
 
-
     private static int GetCellOffset(MemPage page, int i)
     {
         int idx = page.CellOffset + i * 2;
         return BinaryPrimitives.ReadUInt16BigEndian(page.Data!.AsSpan(idx));
     }
-
 
     internal static (uint value, int bytesConsumed) ReadVarInt(byte[] data, int pos)
     {
@@ -842,13 +806,10 @@ internal sealed partial class BTree
         return n;
     }
 
-
 }
-
 
 internal static class BtCursorExt
 {
-
 
     public static ResultCode First(this BtCursor cur, out int pRes)
     {
@@ -859,7 +820,6 @@ internal static class BtCursorExt
         var rc = owner.MoveToRootPub(cur);
         if (rc == ResultCode.Empty) return ResultCode.OK;
         if (rc != ResultCode.OK) return rc;
-
 
         while (!cur.PPage!.Leaf)
         {
@@ -885,7 +845,6 @@ internal static class BtCursorExt
         if (rc == ResultCode.Empty) return ResultCode.OK;
         if (rc != ResultCode.OK) return rc;
 
-
         while (!cur.PPage!.Leaf)
         {
             int n = cur.PPage.NCell;
@@ -902,7 +861,6 @@ internal static class BtCursorExt
         pRes = cur.EState == CursorState.Valid ? 0 : 1;
         return ResultCode.OK;
     }
-
 
     public static ResultCode Next(this BtCursor cur, int flags)
     {
@@ -994,7 +952,6 @@ internal static class BtCursorExt
     public static bool Eof(this BtCursor cur)
         => cur.EState != CursorState.Valid && cur.EState != CursorState.SkipNext;
 
-
     public static ResultCode TableMoveto(this BtCursor cur, long intKey, int bias, out int pRes)
     {
         pRes = 0;
@@ -1038,7 +995,6 @@ internal static class BtCursorExt
                 return ResultCode.OK;
             }
 
-
             uint childPgno = lo <= 0 ? GetLeftChild(page, 0)
                            : lo > page.NCell ? GetRightChild(page)
                            : GetChildPgno(page, cmp == 0 ? mid + 1 : lo);
@@ -1048,7 +1004,6 @@ internal static class BtCursorExt
             if (rc != ResultCode.OK) return rc;
         }
     }
-
 
     public static ResultCode Payload(this BtCursor cur, uint offset, uint amt, Span<byte> dest)
     {
@@ -1068,7 +1023,6 @@ internal static class BtCursorExt
             amt -= take;
             dest = dest[(int)take..];
         }
-
 
         if (ci.NPayload > ci.NLocal && amt > 0)
         {
@@ -1132,7 +1086,6 @@ internal static class BtCursorExt
         return ci.NKey;
     }
 
-
     public static ResultCode Insert(this BtCursor cur, BtreePayload payload, int flags, int seekResult)
     {
         if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
@@ -1141,7 +1094,6 @@ internal static class BtCursorExt
         var owner = cur.Pbtree!;
         var bt = cur.Bt!;
         var pager = bt.Pager!;
-
 
         if (seekResult == 0 && cur.CurIntKey)
         {
@@ -1155,7 +1107,6 @@ internal static class BtCursorExt
         var rc = pager.Write(page.DbPage!);
         if (rc != ResultCode.OK) return rc;
 
-
         if (seekResult == 0)
         {
             DropCell(page, cur.Ix);
@@ -1164,14 +1115,11 @@ internal static class BtCursorExt
             BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdrOff + 3), page.NCell);
         }
 
-
         byte[] cell = BuildCell(cur, payload, out int cellLen);
         if (cell.Length == 0) return ResultCode.NoMem;
 
-
         return InsertCell(cur, page, cur.Ix, cell, cellLen, seekResult);
     }
-
 
     public static ResultCode Delete(this BtCursor cur, int flags)
     {
@@ -1187,7 +1135,6 @@ internal static class BtCursorExt
         DropCell(page, cur.Ix);
         page.NCell--;
 
-
         int hdr = page.HdrOffset;
         BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdr + 3), page.NCell);
 
@@ -1197,12 +1144,10 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
-
     public static void Close(this BtCursor cur)
     {
         var bt = cur.Bt;
         if (bt == null) return;
-
 
         if (bt.Cursors == cur) bt.Cursors = cur.Next;
         else
@@ -1212,13 +1157,11 @@ internal static class BtCursorExt
             if (p != null) p.Next = cur.Next;
         }
 
-
         var owner = cur.Pbtree!;
         owner.ReleasePage(cur.PPage);
         for (int i = 0; i < cur.IPage; i++) owner.ReleasePage(cur.ApPage[i]);
         cur.EState = CursorState.Fault;
     }
-
 
     public static bool HasMoved(this BtCursor cur)
         => cur.EState != CursorState.Valid && cur.EState != CursorState.Invalid;
@@ -1237,14 +1180,11 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
-
     public static void SetHintFlags(this BtCursor cur, uint mask) => cur.Hints = (byte)mask;
     public static bool HasHint(this BtCursor cur, uint mask) => (cur.Hints & mask) != 0;
 
-
     public static void Pin(this BtCursor cur) => cur.CurFlags |= CursorFlags.Pinned;
     public static void Unpin(this BtCursor cur) => cur.CurFlags &= ~CursorFlags.Pinned;
-
 
     private static uint GetChildPgno(MemPage page, int idx)
     {
@@ -1270,7 +1210,6 @@ internal static class BtCursorExt
         int ptr = page.CellOffset + idx * 2;
         uint usable = page.Bt?.UsableSize ?? (uint)data.Length;
 
-
         ushort contentStart = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 5));
         if (contentStart == 0) contentStart = (ushort)usable;
         if (contentStart < cellLen + ptr + 2) return ResultCode.Full;
@@ -1278,7 +1217,6 @@ internal static class BtCursorExt
         var newContent = (ushort)(contentStart - cellLen);
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), newContent);
         cell.AsSpan(0, cellLen).CopyTo(data.AsSpan(newContent));
-
 
         int nAfter = (page.NCell - idx) * 2;
         if (nAfter > 0)
@@ -1300,13 +1238,11 @@ internal static class BtCursorExt
         ushort cellOff = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(ptr));
         var ci = BTree.ParseCellStatic(page, cellOff);
 
-
         int nAfter = (page.NCell - idx - 1) * 2;
         if (nAfter > 0)
             data.AsSpan(ptr + 2, nAfter).CopyTo(data.AsSpan(ptr, nAfter));
 
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(ptr + nAfter), 0);
-
 
         data[hdr + 7] += (byte)Math.Min((int)ci.NSize, 255);
     }
@@ -1362,7 +1298,6 @@ internal static class BtCursorExt
     }
 }
 
-
 internal sealed partial class BTree
 {
     internal static int GetCellOffsetStatic(MemPage page, int i)
@@ -1383,7 +1318,6 @@ internal sealed partial class BTree
 
 }
 
-
 internal static class NullableExt
 {
     public static void Let<T>(this T? item, Action<T> action) where T : class
@@ -1391,6 +1325,5 @@ internal static class NullableExt
         if (item != null) action(item);
     }
 }
-
 
 internal enum TransactionStatePublic { None = 0, Read = 1, Write = 2 }

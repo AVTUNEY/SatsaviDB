@@ -2,18 +2,15 @@ using SatsaviDB.Threading;
 
 namespace SatsaviDB.IO;
 
-
 public static class VfsRegistry
 {
     private static readonly List<IVirtualFileSystem> _list = new();
     private static readonly SatsaviMutex _mutex = MutexFactory.CreateRecursive();
 
-
     public static void Register(IVirtualFileSystem vfs, bool makeDefault = false)
     {
         ArgumentNullException.ThrowIfNull(vfs);
         using var _ = _mutex.Lock();
-
 
         int existing = _list.FindIndex(v =>
             string.Equals(v.Name, vfs.Name, StringComparison.Ordinal));
@@ -25,7 +22,6 @@ public static class VfsRegistry
             _list.Add(vfs);
     }
 
-
     public static void Unregister(string name)
     {
         using var _ = _mutex.Lock();
@@ -33,7 +29,6 @@ public static class VfsRegistry
             string.Equals(v.Name, name, StringComparison.Ordinal));
         if (idx >= 0) _list.RemoveAt(idx);
     }
-
 
     public static IVirtualFileSystem? Find(string? name = null)
     {
@@ -44,13 +39,11 @@ public static class VfsRegistry
             string.Equals(v.Name, name, StringComparison.Ordinal));
     }
 
-
     public static string[] Names()
     {
         using var _ = _mutex.Lock();
         return _list.Select(v => v.Name).ToArray();
     }
-
 
     public static void RegisterBuiltins()
     {

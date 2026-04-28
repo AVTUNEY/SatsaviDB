@@ -5,16 +5,13 @@ using SatsaviDB.IO;
 
 namespace SatsaviDB.Storage;
 
-
 internal sealed class Wal
 {
 
     private const int WalHeaderSize = 32;
     private const int FrameHeaderSize = 24;
 
-
     private const uint WalMagicBE = 0x377f0683;
-
 
     private IVirtualFileSystem? _vfs;
     private IVirtualFile? _fd;
@@ -24,14 +21,11 @@ internal sealed class Wal
     private uint _salt1, _salt2;
     private bool _readLock;
 
-
     private readonly Dictionary<uint, uint> _index = new();
 
     private readonly List<(uint FrameNo, uint Pgno)> _frames = new();
 
-
     private uint _savedNFrames;
-
 
     public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize)
     {
@@ -42,7 +36,6 @@ internal sealed class Wal
         var flags = OpenFlags.ReadWrite | OpenFlags.Create;
         var rc = vfs.Open(walPath, flags, out _fd, out _);
         if (rc != ResultCode.OK) return rc;
-
 
         Span<byte> hdr = stackalloc byte[WalHeaderSize];
         if (_fd!.Read(hdr, WalHeaderSize, 0) == ResultCode.OK)
@@ -58,7 +51,6 @@ internal sealed class Wal
         return ResultCode.OK;
     }
 
-
     public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)
     {
         hit = false;
@@ -72,7 +64,6 @@ internal sealed class Wal
         return ResultCode.OK;
     }
 
-
     public ResultCode Write(uint pgno, ReadOnlySpan<byte> data)
     {
         if (_fd == null) return ResultCode.IoErr;
@@ -80,7 +71,6 @@ internal sealed class Wal
         _nFrames++;
         uint frameNo = _nFrames;
         long offset = FrameOffset(frameNo);
-
 
         Span<byte> hdr = stackalloc byte[FrameHeaderSize];
         BinaryPrimitives.WriteUInt32BigEndian(hdr, pgno);
@@ -102,7 +92,6 @@ internal sealed class Wal
         _frames.Add((frameNo, pgno));
         return ResultCode.OK;
     }
-
 
     public ResultCode SavePoint(out uint walData)
     {
@@ -132,15 +121,12 @@ internal sealed class Wal
         _nFrames = walData;
     }
 
-
     public int Callback() => (int)_nFrames;
-
 
     public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt)
     {
         nLog = (int)_nFrames;
         nCkpt = 0;
-
 
         var sortedFrames = new List<(uint FrameNo, uint Pgno)>(_frames);
         sortedFrames.Sort((a, b) => a.FrameNo.CompareTo(b.FrameNo));
@@ -158,7 +144,6 @@ internal sealed class Wal
             nCkpt++;
         }
 
-
         _index.Clear();
         _frames.Clear();
         _nFrames = 0;
@@ -166,7 +151,6 @@ internal sealed class Wal
 
         return ResultCode.OK;
     }
-
 
     private long FrameOffset(uint frameNo)
         => WalHeaderSize + ((long)(frameNo - 1)) * (_pageSize + FrameHeaderSize);
@@ -181,7 +165,6 @@ internal sealed class Wal
         var pgsz = (int)BinaryPrimitives.ReadUInt32BigEndian(hdr[8..]);
         if (pgsz < 512 || (pgsz & (pgsz - 1)) != 0) return;
         _pageSize = pgsz;
-
 
         uint frameNo = 0;
         Span<byte> fhdr = stackalloc byte[FrameHeaderSize];
@@ -219,7 +202,6 @@ internal sealed class Wal
         BinaryPrimitives.WriteUInt32BigEndian(hdr[28..], c2);
         _fd?.Write(hdr, WalHeaderSize, 0);
     }
-
 
     private static (uint, uint) WalChecksum(
         ReadOnlySpan<byte> hdrBytes,

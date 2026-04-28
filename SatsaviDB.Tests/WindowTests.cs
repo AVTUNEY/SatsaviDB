@@ -116,11 +116,11 @@ public sealed class WindowFrameTests : IDisposable
     [Fact]
     public void Frame_Rows_1Preceding_1Following_Sum()
     {
-        // Row 1: frame [0,1] → 10+20=30
-        // Row 2: frame [0,2] → 10+20+30=60
-        // Row 3: frame [1,3] → 20+30+40=90
-        // Row 4: frame [2,4] → 30+40+50=120
-        // Row 5: frame [3,4] → 40+50=90
+
+
+
+
+
         var rows = DbHelper.Column(_conn,
             "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t");
         Assert.Equal(new[] { "30", "60", "90", "120", "90" }, rows);
@@ -129,7 +129,7 @@ public sealed class WindowFrameTests : IDisposable
     [Fact]
     public void Frame_Rows_CurrentRow_UnboundedFollowing_Sum()
     {
-        // Running suffix sum
+
         var rows = DbHelper.Column(_conn,
             "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t");
         Assert.Equal(new[] { "150", "140", "120", "90", "50" }, rows);
@@ -138,7 +138,7 @@ public sealed class WindowFrameTests : IDisposable
     [Fact]
     public void Frame_Rows_UnboundedPreceding_UnboundedFollowing_Sum()
     {
-        // Grand total on every row
+
         var rows = DbHelper.Column(_conn,
             "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM t");
         Assert.Equal(new[] { "150", "150", "150", "150", "150" }, rows);
@@ -155,7 +155,7 @@ public sealed class WindowFrameTests : IDisposable
     [Fact]
     public void Frame_Rows_1Preceding_CurrentRow_Min()
     {
-        // min of (prev, current)
+
         var rows = DbHelper.Column(_conn,
             "SELECT MIN(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t");
         Assert.Equal(new[] { "10", "10", "20", "30", "40" }, rows);
@@ -172,9 +172,203 @@ public sealed class WindowFrameTests : IDisposable
     [Fact]
     public void Frame_Rows_1Preceding_1Following_Avg()
     {
-        // AVG: 30/2=15, 60/3=20, 90/3=30, 120/3=40, 90/2=45
+
         var rows = DbHelper.Column(_conn,
             "SELECT AVG(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t");
         Assert.Equal(new[] { "15", "20", "30", "40", "45" }, rows);
+    }
+}
+
+public sealed class WindowInArithmeticTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public WindowInArithmeticTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Alice',95000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (2,'Bob',82000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (3,'Carol',71000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (4,'Dave',68000)");
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void SalaryMinusLag_ReturnsArithmeticResult()
+    {
+
+
+
+        var rows = DbHelper.ColumnTimeout(_conn,
+            "SELECT salary - LAG(salary, 1) OVER (ORDER BY salary) AS diff FROM emp ORDER BY salary",
+            col: 0);
+        Assert.Equal(["null", "3000", "11000", "13000"], rows);
+    }
+
+    [Fact]
+    public void SalaryMinusLag_OuterOrderByDescendingPreserved()
+    {
+
+        var rows = DbHelper.ColumnTimeout(_conn,
+            "SELECT salary - LAG(salary, 1) OVER (ORDER BY salary) AS diff FROM emp ORDER BY salary DESC",
+            col: 0);
+        Assert.Equal(["13000", "11000", "3000", "null"], rows);
+    }
+
+    [Fact]
+    public void NameColumnAlongsideWindowArithmetic_Correct()
+    {
+
+        var names = DbHelper.ColumnTimeout(_conn,
+            "SELECT name, salary - LAG(salary, 1) OVER (ORDER BY salary) AS diff FROM emp ORDER BY salary",
+            col: 0);
+        Assert.Equal(["Dave", "Carol", "Bob", "Alice"], names);
+    }
+
+    [Fact]
+    public void RoundPercentRankNested_ReturnsCorrectValues()
+    {
+
+
+        var rows = DbHelper.ColumnTimeout(_conn,
+            "SELECT ROUND(PERCENT_RANK() OVER (ORDER BY salary), 2) FROM emp ORDER BY salary");
+        Assert.Equal(["0", "0.33", "0.67", "1"], rows);
+    }
+
+    [Fact]
+    public void OuterOrderBy_WindowQuerySortsCorrectly()
+    {
+
+        var ids = DbHelper.ColumnTimeout(_conn,
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY salary DESC) AS rn FROM emp ORDER BY id");
+        Assert.Equal(["1", "2", "3", "4"], ids);
+        var rns = DbHelper.ColumnTimeout(_conn,
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY salary DESC) AS rn FROM emp ORDER BY id",
+            col: 1);
+
+        Assert.Equal(["1", "2", "3", "4"], rns);
+    }
+
+    [Fact]
+    public void OuterOrderBy_AscendingByRank()
+    {
+
+        var names = DbHelper.ColumnTimeout(_conn,
+            "SELECT name, RANK() OVER (ORDER BY salary DESC) AS rn FROM emp ORDER BY rn",
+            col: 0);
+        Assert.Equal(["Alice", "Bob", "Carol", "Dave"], names);
+    }
+}
+
+public sealed class ChainedCteTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public ChainedCteTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER, salary INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE dept (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO dept VALUES (1,'Engineering'),(2,'Marketing'),(3,'Sales')");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Alice',1,95000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (2,'Bob',1,82000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (3,'Carol',2,71000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (4,'Dave',2,68000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (5,'Eve',3,91000)");
+        DbHelper.Exec(_conn, "INSERT INTO emp VALUES (6,'Frank',3,75000)");
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void TwoCtes_SecondReferencesFirst_CorrectRowCount()
+    {
+
+
+
+
+        const string sql = @"
+            WITH dept_avg AS (
+                SELECT dept_id, AVG(salary) AS avg_sal FROM emp GROUP BY dept_id
+            ),
+            above_avg AS (
+                SELECT e.name, e.salary
+                FROM emp AS e
+                JOIN dept_avg AS da ON e.dept_id = da.dept_id
+                WHERE e.salary > da.avg_sal
+            )
+            SELECT name FROM above_avg ORDER BY salary DESC";
+        var names = DbHelper.ColumnTimeout(_conn, sql);
+        Assert.Equal(["Alice", "Eve", "Carol"], names);
+    }
+
+    [Fact]
+    public void TwoCtes_SecondReferencesFirst_SalaryValues()
+    {
+        const string sql = @"
+            WITH dept_avg AS (
+                SELECT dept_id, AVG(salary) AS avg_sal FROM emp GROUP BY dept_id
+            ),
+            above_avg AS (
+                SELECT e.name, e.salary
+                FROM emp AS e
+                JOIN dept_avg AS da ON e.dept_id = da.dept_id
+                WHERE e.salary > da.avg_sal
+            )
+            SELECT salary FROM above_avg ORDER BY salary DESC";
+        var salaries = DbHelper.ColumnTimeout(_conn, sql);
+        Assert.Equal(["95000", "91000", "71000"], salaries);
+    }
+
+    [Fact]
+    public void ThreeCtes_ChainedCorrectly()
+    {
+
+        const string sql = @"
+            WITH base AS (
+                SELECT id, salary FROM emp WHERE salary > 70000
+            ),
+            high AS (
+                SELECT id, salary FROM base WHERE salary > 85000
+            ),
+            top AS (
+                SELECT id FROM high WHERE salary > 90000
+            )
+            SELECT id FROM top ORDER BY id";
+        var ids = DbHelper.ColumnTimeout(_conn, sql);
+        Assert.Equal(["1", "5"], ids);
+    }
+
+    [Fact]
+    public void Cte_WithWindowFunc_InChain()
+    {
+
+        const string sql = @"
+            WITH ranked AS (
+                SELECT name, salary,
+                    ROW_NUMBER() OVER (ORDER BY salary DESC) AS rn
+                FROM emp
+            )
+            SELECT name FROM ranked WHERE rn <= 2 ORDER BY salary DESC";
+        var names = DbHelper.ColumnTimeout(_conn, sql);
+        Assert.Equal(["Alice", "Eve"], names);
+    }
+
+    [Fact]
+    public void Cte_WithWindowAndJoin_PartitionBy()
+    {
+
+        const string sql = @"
+            WITH ranked AS (
+                SELECT e.name, d.name AS dept, e.salary,
+                    ROW_NUMBER() OVER (PARTITION BY e.dept_id ORDER BY e.salary DESC) AS rn
+                FROM emp AS e
+                JOIN dept AS d ON e.dept_id = d.id
+            )
+            SELECT name, dept FROM ranked WHERE rn = 1 ORDER BY salary DESC";
+        var names = DbHelper.ColumnTimeout(_conn, sql, col: 0);
+        Assert.Equal(["Alice", "Eve", "Carol"], names);
     }
 }

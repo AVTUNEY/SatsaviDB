@@ -42,7 +42,7 @@ public sealed class Mem
     public Action<object?>? XDel;
     public SortedSet<long>? RowSet;
     public HashSet<long>? BloomFilter;
-    
+
     public object? ToObject()
     {
         if ((Flags & MemFlags.Null) != 0) return null;
@@ -122,7 +122,7 @@ public sealed class Mem
             m.Flags |= MemFlags.Ephem;
         return m;
     }
-    
+
     public static Mem CloneMem(Mem src)
     {
         var dst = new Mem { I = src.I, R = src.R, NZero = src.NZero, Flags = src.Flags & ~MemFlags.Dyn, Enc = src.Enc, ESubtype = src.ESubtype };
@@ -146,7 +146,6 @@ public struct VdbeOp
     public int P3;
     public P4Union P4;
 }
-
 
 public struct P4Union
 {
@@ -212,7 +211,6 @@ public sealed class VdbeCursor
     public uint[]? AType;
 }
 
-
 public sealed class SorterState
 {
     public List<Mem[]> Records = new();
@@ -221,7 +219,6 @@ public sealed class SorterState
     public string?[]? Collations = null;
     public int ReadIdx = -1;
 }
-
 
 public sealed class VdbeFrame
 {
@@ -243,7 +240,6 @@ public sealed class VdbeFrame
     public long NDbChange;
 }
 
-
 public sealed class SubProgram
 {
     public VdbeOp[] AOp = Array.Empty<VdbeOp>();
@@ -255,7 +251,6 @@ public sealed class SubProgram
     public SubProgram? PNext;
 }
 
-
 public enum VdbeState : byte
 {
     Init = 0,
@@ -263,7 +258,6 @@ public enum VdbeState : byte
     Run = 2,
     Halt = 3,
 }
-
 
 public sealed class Vdbe
 {
@@ -308,9 +302,8 @@ public sealed class Vdbe
     public VdbeFrame? PFrame;
     public VdbeFrame? PDelFrame;
     public int NFrame;
-    
-    public SubProgram? PProgram;
 
+    public SubProgram? PProgram;
 
     public int FkViolations;
     public int FkImmViolations;

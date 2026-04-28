@@ -3,17 +3,14 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Storage;
 
-
 internal sealed class RowSet
 {
-
 
     private readonly List<long> _entries = new(64);
     private bool _sorted;
     private int _batch;
     private int _readPos;
     private bool _extracting;
-
 
     public void Insert(long rowid)
     {
@@ -22,7 +19,6 @@ internal sealed class RowSet
         _entries.Add(rowid);
         _sorted = false;
     }
-
 
     public bool Test(long rowid, int batch)
     {
@@ -45,7 +41,6 @@ internal sealed class RowSet
         return false;
     }
 
-
     public bool Smallest(out long rowid)
     {
         if (!_sorted) SortAndDedup();
@@ -59,7 +54,6 @@ internal sealed class RowSet
         rowid = 0;
         return false;
     }
-
 
     private void SortAndDedup()
     {

@@ -21,7 +21,7 @@ public sealed class SatsaviStatement : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         return _exec.Step();
     }
-    
+
     public void Reset()
     {
         _v.Pc = 0;
@@ -33,7 +33,7 @@ public sealed class SatsaviStatement : IDisposable
 
         if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
     }
-    
+
     public void FinalizeStatement() => Dispose();
 
     public void Dispose()
@@ -45,7 +45,6 @@ public sealed class SatsaviStatement : IDisposable
         foreach (var m in _v.AVar) m.Release();
         _v.EVdbeState = VdbeState.Halt;
     }
-
 
     public void BindNull(int index)
     {
@@ -90,7 +89,6 @@ public sealed class SatsaviStatement : IDisposable
         return (i >= 0 && i < _v.AVar.Length) ? _v.AVar[i] : null;
     }
 
-
     public int ColumnCount => _v.NResColumn;
 
     public string? ColumnName(int col)
@@ -101,7 +99,6 @@ public sealed class SatsaviStatement : IDisposable
             return Encoding.UTF8.GetString(m.Z, 0, m.N);
         return null;
     }
-
 
     private Mem? ColMem(int col)
     {
@@ -173,7 +170,6 @@ public sealed class SatsaviStatement : IDisposable
     public long Changes => _v.NChange;
     public bool ReadOnly => _v.ReadOnly;
 }
-
 
 public enum ColumnType : int
 {
