@@ -1,0 +1,96 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Functions;
+
+
+public sealed class SatsaviContext
+{
+    public readonly Mem Result;
+
+    public object? Db;
+    public SatsaviContext(Mem result, object? db = null) { Result = result; Db = db; }
+
+    public void SetNull() => Result.SetNull();
+    public void SetInt64(long v) => Result.SetInt64(v);
+    public void SetDouble(double v) => Result.SetDouble(v);
+    public void SetText(string s)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(s);
+        Result.SetString(bytes, bytes.Length);
+    }
+    public void SetBlob(byte[] b) => Result.SetBlob(b, b.Length);
+    public void SetError(string msg) => SetNull();
+}
+
+
+public sealed class SatsaviAggContext
+{
+
+    public object? UserData;
+}
+
+
+public delegate void SatsaviScalarFunc(SatsaviContext ctx, Mem[] args);
+
+
+public delegate void SatsaviAggStepFunc(SatsaviAggContext agg, Mem[] args);
+
+
+public delegate void SatsaviAggFinalFunc(SatsaviAggContext agg, SatsaviContext result);
+
+
+public sealed class FuncDef
+{
+    public string Name;
+
+    public int NArg;
+    public SatsaviScalarFunc? Scalar;
+    public SatsaviAggStepFunc? Step;
+    public SatsaviAggFinalFunc? Final;
+
+    public FuncDef(string name, int nArg, SatsaviScalarFunc scalar)
+    {
+        Name = name; NArg = nArg; Scalar = scalar;
+    }
+    public FuncDef(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final)
+    {
+        Name = name; NArg = nArg; Step = step; Final = final;
+    }
+}
+
+
+public static class FunctionRegistry
+{
+    private static readonly Dictionary<string, FuncDef> _funcs =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    static FunctionRegistry()
+    {
+        BuiltinFunctions.RegisterAll();
+        AggregateFunctions.RegisterAll();
+        DateTimeFunctions.RegisterAll();
+        JsonFunctions.RegisterAll();
+    }
+
+    public static void Register(FuncDef func)
+    {
+        lock (_funcs) _funcs[func.Name] = func;
+    }
+
+
+    public static FuncDef? Lookup(string? name)
+    {
+        if (name == null) return null;
+        lock (_funcs) return _funcs.GetValueOrDefault(name);
+    }
+
+
+    public static IReadOnlyList<string> GetAllNames()
+    {
+        lock (_funcs)
+            return _funcs.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+}

@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using SatsaviDB.Compiler;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB;
+
+
+public sealed class SatsaviCommand : IDisposable
+{
+    private SatsaviStatement? _compiled;
+    private bool _disposed;
+
+
+    public SatsaviCommand() { }
+
+    public SatsaviCommand(string sql)
+    {
+        CommandText = sql;
+    }
+
+    public SatsaviCommand(string sql, SatsaviConnection connection)
+    {
+        CommandText = sql;
+        Connection = connection;
+    }
+
+    public SatsaviCommand(string sql, SatsaviConnection connection, SatsaviTransaction? transaction)
+    {
+        CommandText = sql;
+        Connection = connection;
+        Transaction = transaction;
+    }
+
+
+    private string _commandText = string.Empty;
+    public string CommandText
+    {
+        get => _commandText;
+        set { if (_commandText != value) { _commandText = value; _compiled?.Dispose(); _compiled = null; } }
+    }
+    public SatsaviConnection? Connection { get; set; }
+    public SatsaviTransaction? Transaction { get; set; }
+    public SatsaviParameterCollection Parameters { get; } = new();
+
+
+    public void Prepare()
+    {
+        EnsureConnection();
+        _compiled?.Dispose();
+        _compiled = Connection!.Prepare(CommandText);
+    }
+
+
+    public SatsaviDataReader ExecuteReader()
+    {
+        EnsureCompiled();
+        BindParameters(_compiled!);
+        return new SatsaviDataReader(_compiled!);
+    }
+
+
+    public int ExecuteNonQuery()
+    {
+        EnsureCompiled();
+        BindParameters(_compiled!);
+        var result = _compiled!.Step();
+        long changes = _compiled.Changes;
+        string? errMsg = _compiled.ErrMsg;
+        _compiled.Reset();
+        if (result == StepResult.Error)
+            throw new SatsaviException(errMsg ?? "Error executing statement.");
+        return (int)changes;
+    }
+
+
+    public object? ExecuteScalar()
+    {
+        EnsureCompiled();
+        BindParameters(_compiled!);
+        object? value = null;
+        if (_compiled!.Step() == StepResult.Row)
+            value = _compiled.ColumnValue(0);
+        _compiled.Reset();
+        return value;
+    }
+
+
+    private void BindParameters(SatsaviStatement stmt)
+    {
+        int positional = 1;
+        foreach (var p in Parameters.All)
+        {
+            int idx = p.ParameterIndex > 0 ? p.ParameterIndex : positional++;
+            BindValue(stmt, idx, p.Value);
+        }
+    }
+
+    private static void BindValue(SatsaviStatement stmt, int idx, object? value)
+    {
+        switch (value)
+        {
+            case null: stmt.BindNull(idx); break;
+            case DBNull: stmt.BindNull(idx); break;
+            case bool b: stmt.BindInt64(idx, b ? 1 : 0); break;
+            case byte v: stmt.BindInt64(idx, v); break;
+            case short v: stmt.BindInt64(idx, v); break;
+            case int v: stmt.BindInt64(idx, v); break;
+            case long v: stmt.BindInt64(idx, v); break;
+            case float v: stmt.BindDouble(idx, v); break;
+            case double v: stmt.BindDouble(idx, v); break;
+            case decimal v: stmt.BindDouble(idx, (double)v); break;
+            case string v: stmt.BindText(idx, v); break;
+            case byte[] v: stmt.BindBlob(idx, v); break;
+            case DateTime v: stmt.BindText(idx, v.ToString("o")); break;
+            case DateTimeOffset v: stmt.BindText(idx, v.ToString("o")); break;
+            case Guid v: stmt.BindText(idx, v.ToString()); break;
+            default: stmt.BindText(idx, value.ToString()); break;
+        }
+    }
+
+
+    private void EnsureConnection()
+    {
+        if (Connection == null)
+            throw new InvalidOperationException("SatsaviCommand has no Connection.");
+        if (!Connection.IsOpen)
+            throw new InvalidOperationException("Connection is not open.");
+    }
+
+    private void EnsureCompiled()
+    {
+        EnsureConnection();
+        if (_compiled == null)
+            Prepare();
+    }
+
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _compiled?.Dispose();
+        _compiled = null;
+    }
+}

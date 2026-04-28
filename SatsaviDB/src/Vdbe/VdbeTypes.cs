@@ -1,0 +1,324 @@
+using SatsaviDB.Storage;
+
+namespace SatsaviDB.Vdbe;
+
+[Flags]
+public enum MemFlags : ushort
+{
+    Undefined = 0x0000,
+    Null = 0x0001,
+    Str = 0x0002,
+    Int = 0x0004,
+    Real = 0x0008,
+    Blob = 0x0010,
+    IntReal = 0x0020,
+    AffMask = 0x003f,
+    FromBind = 0x0040,
+    Cleared = 0x0100,
+    Term = 0x0200,
+    Zero = 0x0400,
+    Subtype = 0x0800,
+    TypeMask = 0x0dbf,
+    Dyn = 0x1000,
+    Static = 0x2000,
+    Ephem = 0x4000,
+    Agg = 0x8000,
+}
+
+public sealed class Mem
+{
+    public long I;
+    public double R;
+    public int NZero;
+    public byte[]? Z;
+    public int N;
+    public MemFlags Flags = MemFlags.Null;
+    public byte Enc;
+    public byte ESubtype;
+    public object? Db;
+    public object? Obj;
+    public int SzMalloc;
+    public uint UTemp;
+    public Action<object?>? XDel;
+    public SortedSet<long>? RowSet;
+    public HashSet<long>? BloomFilter;
+    
+    public object? ToObject()
+    {
+        if ((Flags & MemFlags.Null) != 0) return null;
+        if ((Flags & MemFlags.Int) != 0) return I;
+        if ((Flags & MemFlags.IntReal) != 0) return (double)I;
+        if ((Flags & MemFlags.Real) != 0) return R;
+        if ((Flags & MemFlags.Str) != 0) return Z != null ? System.Text.Encoding.UTF8.GetString(Z, 0, N) : string.Empty;
+        if ((Flags & MemFlags.Blob) != 0) return Z != null ? Z[..N] : Array.Empty<byte>();
+        return null;
+    }
+
+    public void SetNull()
+    {
+        Release();
+        Flags = MemFlags.Null;
+    }
+
+    public void SetInt64(long v)
+    {
+        Release();
+        I = v;
+        Flags = MemFlags.Int;
+    }
+
+    public void SetDouble(double v)
+    {
+        Release();
+        R = v;
+        Flags = MemFlags.Real;
+    }
+
+    public void SetString(byte[] s, int len)
+    {
+        Release();
+        Z = s;
+        N = len;
+        Flags = MemFlags.Str | MemFlags.Term;
+        Enc = 1;
+    }
+
+    public void SetBlob(byte[] b, int len)
+    {
+        Release();
+        Z = b;
+        N = len;
+        Flags = MemFlags.Blob;
+    }
+
+    public void Release()
+    {
+        if ((Flags & MemFlags.Dyn) != 0 && XDel != null)
+        {
+            XDel(Z);
+            XDel = null;
+        }
+        Z = null;
+        N = 0;
+    }
+
+    public Mem ShallowCopy()
+    {
+        var m = new Mem
+        {
+            I = I,
+            R = R,
+            NZero = NZero,
+            Z = Z,
+            N = N,
+            Flags = Flags & ~MemFlags.Dyn,
+            Enc = Enc,
+            ESubtype = ESubtype,
+            Db = Db
+        };
+
+        if ((m.Flags & MemFlags.Ephem) != 0 || (m.Flags & MemFlags.Static) != 0) { }
+        else if ((m.Flags & MemFlags.Str) != 0 || (m.Flags & MemFlags.Blob) != 0)
+            m.Flags |= MemFlags.Ephem;
+        return m;
+    }
+    
+    public static Mem CloneMem(Mem src)
+    {
+        var dst = new Mem { I = src.I, R = src.R, NZero = src.NZero, Flags = src.Flags & ~MemFlags.Dyn, Enc = src.Enc, ESubtype = src.ESubtype };
+        if (src.Z != null && src.N > 0)
+        {
+            dst.Z = new byte[src.N];
+            Array.Copy(src.Z, dst.Z, src.N);
+            dst.N = src.N;
+        }
+        return dst;
+    }
+}
+
+public struct VdbeOp
+{
+    public Opcode Opcode;
+    public P4Type P4Type;
+    public ushort P5;
+    public int P1;
+    public int P2;
+    public int P3;
+    public P4Union P4;
+}
+
+
+public struct P4Union
+{
+    public int I;
+    public long I64;
+    public double R;
+    public string? Z;
+    public byte[]? Blob;
+    public object? P;
+    public int[]? Ai;
+    public SubProgram? PProgram;
+    public object? PKeyInfo;
+}
+
+public enum CursorType : byte
+{
+    BTree = 0,
+    Sorter = 1,
+    VTab = 2,
+    Pseudo = 3,
+}
+
+public sealed class VdbeCursor
+{
+    public CursorType ECurType;
+    public sbyte IDb;
+    public bool NullRow;
+    public bool DeferredMoveto;
+    public bool IsTable;
+    public bool IsEphemeral;
+    public bool UseRandomRowid;
+    public bool IsOrdered;
+    public bool NoReuse;
+    public ushort SeekHit;
+    internal BtCursor? PBtCursor;
+    public SorterState? PSorter;
+    public object? PVCur;
+    public List<byte[]>? EphRows;
+    public int EphReadIdx = -1;
+    public int EphScanEnd = int.MaxValue;
+    public HashSet<string>? EphValueSet;
+    public SatsaviDB.Compiler.IndexInfo? IndexData;
+    public int IndexReadIdx;
+    public SatsaviDB.Compiler.FtsIndex? FtsTable;
+    public IEnumerator<long>? FtsScanEnum;
+    public long FtsCurrentRowid;
+    public SatsaviDB.Compiler.RTreeIndex? RTreeTable;
+    public IEnumerator<long>? RTreeScanEnum;
+    public long RTreeCurrentRowid;
+    public object? PKeyInfo;
+    public uint PgnoRoot;
+    public long SeqCount;
+    public uint CacheStatus;
+    public int SeekResult;
+    public uint IHdrOffset;
+    public short NField;
+    public ushort NHdrParsed;
+    public long MovetoTarget;
+    public uint[]? AOffset;
+    public byte[]? ARow;
+    public uint PayloadSize;
+    public uint SzRow;
+    public uint[]? AType;
+}
+
+
+public sealed class SorterState
+{
+    public List<Mem[]> Records = new();
+    public int NOrderBy = 0;
+    public bool[] Desc = Array.Empty<bool>();
+    public string?[]? Collations = null;
+    public int ReadIdx = -1;
+}
+
+
+public sealed class VdbeFrame
+{
+    public Vdbe? V;
+    public VdbeFrame? PParent;
+    public VdbeOp[]? AOp;
+    public Mem[]? AMem;
+    public VdbeCursor[]? ApCsr;
+    public byte[]? AOnce;
+    public object? Token;
+    public long LastRowid;
+    public int NCursor;
+    public int Pc;
+    public int NOp;
+    public int NMem;
+    public int NChildMem;
+    public int NChildCsr;
+    public long NChange;
+    public long NDbChange;
+}
+
+
+public sealed class SubProgram
+{
+    public VdbeOp[] AOp = Array.Empty<VdbeOp>();
+    public int NOp;
+    public int NMem;
+    public int NCsr;
+    public byte[]? AOnce;
+    public object? Token;
+    public SubProgram? PNext;
+}
+
+
+public enum VdbeState : byte
+{
+    Init = 0,
+    Ready = 1,
+    Run = 2,
+    Halt = 3,
+}
+
+
+public sealed class Vdbe
+{
+    public object? Db;
+    internal BTree? Btree;
+    public int NVar;
+    public int NMem;
+    public int NCursor;
+    public uint CacheCtr;
+    public int Pc;
+    public int Rc;
+    public long NChange;
+    public int IStatement;
+    public long ICurrentTime;
+
+    public Mem[] AMem = Array.Empty<Mem>();
+    public Mem[] AVar = Array.Empty<Mem>();
+    public Mem[]? ApArg;
+    public VdbeCursor[] ApCsr = Array.Empty<VdbeCursor>();
+
+    public VdbeOp[] AOp = Array.Empty<VdbeOp>();
+    public int NOp;
+    public int NOpAlloc;
+
+    public Mem[]? AColName;
+    public Mem[]? PResultRow;
+    public string? ZErrMsg;
+
+    public ushort NResColumn;
+    public byte ErrorAction;
+    public byte MinWriteFileFormat;
+    public byte PrepFlags;
+    public VdbeState EVdbeState;
+    public bool NoAutoCommit;
+    public bool ReadOnly;
+    public bool BIsReader;
+    public bool ChangeCntOn;
+    public bool UsesStmtJournal;
+
+    public string? ZSql;
+
+    public VdbeFrame? PFrame;
+    public VdbeFrame? PDelFrame;
+    public int NFrame;
+    
+    public SubProgram? PProgram;
+
+
+    public int FkViolations;
+    public int FkImmViolations;
+
+    public Mem[]? TriggerParams;
+    public Mem Reg(int idx) => AMem[idx];
+    public Mem? TryReg(int idx) => (idx >= 0 && idx < AMem.Length) ? AMem[idx] : null;
+
+    public VdbeCursor? Cursor(int i)
+        => (i >= 0 && i < ApCsr.Length) ? ApCsr[i] : null;
+}

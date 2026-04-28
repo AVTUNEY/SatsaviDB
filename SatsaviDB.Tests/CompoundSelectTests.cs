@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Generic;
+using SatsaviDB;
+using Xunit;
+
+namespace SatsaviDB.Tests;
+
+public class CompoundSelectTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public CompoundSelectTests()
+    {
+        _conn = DbHelper.OpenMemory();
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    // ─── UNION dedup bug (UNION ALL then UNION) ─────────────────────────────
+
+    [Fact]
+    public void UnionAll_Then_Union_DedupsCorrectly()
+    {
+        // A UNION ALL B produces [1,1], then UNION C deduplicates all → {1,2}
+        var rows = DbHelper.Column(_conn, "SELECT 1 UNION ALL SELECT 1 UNION SELECT 2");
+        Assert.Equal(2, rows.Count);
+        Assert.Contains("1", rows);
+        Assert.Contains("2", rows);
+    }
+
+    [Fact]
+    public void UnionAll_Then_Union_RemovesDuplicatesFromLeft()
+    {
+        var rows = DbHelper.Column(_conn, "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 2 UNION SELECT 3");
+        // After UNION: dedup({1,2,2}) ∪ {3} = {1,2,3}
+        Assert.Equal(3, rows.Count);
+        Assert.Contains("1", rows);
+        Assert.Contains("2", rows);
+        Assert.Contains("3", rows);
+    }
+
+    [Fact]
+    public void Union_DeduplicatesBasicCase()
+    {
+        var rows = DbHelper.Column(_conn, "SELECT 1 UNION SELECT 1 UNION SELECT 2");
+        Assert.Equal(2, rows.Count);
+        Assert.Contains("1", rows);
+        Assert.Contains("2", rows);
+    }
+
+    // ─── Compound SELECT ORDER BY ────────────────────────────────────────────
+
+    [Fact]
+    public void CompoundSelect_OrderBy_Ascending()
+    {
+        var rows = DbHelper.Column(_conn, "SELECT 3 UNION ALL SELECT 1 UNION ALL SELECT 2 ORDER BY 1");
+        Assert.Equal(new List<string> { "1", "2", "3" }, rows);
+    }
+
+    [Fact]
+    public void CompoundSelect_OrderBy_Descending()
+    {
+        var rows = DbHelper.Column(_conn, "SELECT 1 UNION ALL SELECT 2 ORDER BY 1 DESC");
+        Assert.Equal(new List<string> { "2", "1" }, rows);
+    }
+
+    [Fact]
+    public void CompoundSelect_Union_OrderBy()
+    {
+        // UNION deduplicates then ORDER BY sorts
+        var rows = DbHelper.Column(_conn, "SELECT 3 UNION SELECT 1 UNION SELECT 2 ORDER BY 1 ASC");
+        Assert.Equal(new List<string> { "1", "2", "3" }, rows);
+    }
+
+    // ─── Compound SELECT LIMIT / OFFSET ──────────────────────────────────────
+
+    [Fact]
+    public void CompoundSelect_Limit()
+    {
+        var rows = DbHelper.Column(_conn, "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 LIMIT 2");
+        Assert.Equal(2, rows.Count);
+    }
+
+    [Fact]
+    public void CompoundSelect_OrderBy_Limit()
+    {
+        var rows = DbHelper.Column(_conn, "SELECT 3 UNION ALL SELECT 1 UNION ALL SELECT 2 ORDER BY 1 LIMIT 2");
+        Assert.Equal(new List<string> { "1", "2" }, rows);
+    }
+
+    [Fact]
+    public void CompoundSelect_OrderBy_Offset()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 10 OFFSET 1");
+        Assert.Equal(new List<string> { "2", "3" }, rows);
+    }
+}
+
+public class InsertOrIgnoreUniqueTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public InsertOrIgnoreUniqueTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT UNIQUE)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'a')");
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void InsertOrIgnore_SecondaryUnique_Conflict_IsIgnored()
+    {
+        // 'a' already exists in UNIQUE column val — should be silently ignored
+        DbHelper.Exec(_conn, "INSERT OR IGNORE INTO t (id, val) VALUES (2, 'a')");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM t");
+        Assert.Equal("1", count); // still only 1 row
+    }
+
+    [Fact]
+    public void InsertOrIgnore_SecondaryUnique_NoConflict_Inserts()
+    {
+        // 'b' is new — should insert normally
+        DbHelper.Exec(_conn, "INSERT OR IGNORE INTO t (id, val) VALUES (2, 'b')");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM t");
+        Assert.Equal("2", count);
+    }
+
+    [Fact]
+    public void InsertOrIgnore_PrimaryKey_Conflict_IsIgnored()
+    {
+        DbHelper.Exec(_conn, "INSERT OR IGNORE INTO t (id, val) VALUES (1, 'new')");
+        var val = DbHelper.Scalar(_conn, "SELECT val FROM t WHERE id = 1");
+        Assert.Equal("a", val); // unchanged
+    }
+
+    [Fact]
+    public void InsertOrIgnore_NoPk_UniqueOnly_Conflict_IsIgnored()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE u (x TEXT UNIQUE)");
+        DbHelper.Exec(_conn, "INSERT INTO u VALUES ('hello')");
+        DbHelper.Exec(_conn, "INSERT OR IGNORE INTO u VALUES ('hello')");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM u");
+        Assert.Equal("1", count);
+    }
+
+    [Fact]
+    public void InsertOrIgnore_NoPk_UniqueOnly_NoConflict_Inserts()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE u (x TEXT UNIQUE)");
+        DbHelper.Exec(_conn, "INSERT INTO u VALUES ('hello')");
+        DbHelper.Exec(_conn, "INSERT OR IGNORE INTO u VALUES ('world')");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM u");
+        Assert.Equal("2", count);
+    }
+}

@@ -1,0 +1,499 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Functions;
+
+internal static class JsonFunctions
+{
+    internal static void RegisterAll()
+    {
+        R("json", 1, JsonValidate);
+        R("json_valid", 1, JsonValid);
+        R("json_quote", 1, JsonQuote);
+        R("json_type", -1, JsonType);
+        R("json_extract", -1, JsonExtract);
+        R("json_object", -1, JsonObject);
+        R("json_array", -1, JsonArray);
+        R("json_array_length", -1, JsonArrayLength);
+        R("json_keys", -1, JsonKeys);
+        R("json_remove", -1, JsonRemove);
+        R("json_set", -1, JsonSet);
+        R("json_insert", -1, JsonInsert);
+        R("json_replace", -1, JsonReplace);
+        R("json_patch", 2, JsonPatch);
+    }
+
+    private static void R(string name, int nArg, SatsaviScalarFunc fn)
+        => FunctionRegistry.Register(new FuncDef(name, nArg, fn));
+
+
+    private static string? MemStr(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return null;
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+            return Encoding.UTF8.GetString(m.Z, 0, m.N);
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return m.I.ToString(CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Real) != 0)
+            return m.R.ToString("G", CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            return Encoding.UTF8.GetString(m.Z, 0, m.N);
+        return null;
+    }
+
+    private static bool TryParseJson(string? text, out JsonDocument? doc)
+    {
+        doc = null;
+        if (text == null) return false;
+        try { doc = JsonDocument.Parse(text); return true; }
+        catch { return false; }
+    }
+
+
+    private static JsonElement? NavigatePath(JsonElement root, string path)
+    {
+        if (!path.StartsWith("$")) return null;
+        var parts = ParsePath(path[1..]);
+        var cur = root;
+        foreach (var part in parts)
+        {
+            if (part.isIndex)
+            {
+                if (cur.ValueKind != JsonValueKind.Array) return null;
+                int idx = part.index;
+                if (idx < 0 || idx >= cur.GetArrayLength()) return null;
+                cur = cur[idx];
+            }
+            else
+            {
+                if (cur.ValueKind != JsonValueKind.Object) return null;
+                if (!cur.TryGetProperty(part.key!, out cur)) return null;
+            }
+        }
+        return cur;
+    }
+
+    private static List<(bool isIndex, string? key, int index)> ParsePath(string path)
+    {
+        var result = new List<(bool, string?, int)>();
+        int i = 0;
+        while (i < path.Length)
+        {
+            if (path[i] == '.')
+            {
+                i++;
+                int start = i;
+                while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
+                string key = path[start..i];
+                if (key.Length > 0) result.Add((false, key, 0));
+            }
+            else if (path[i] == '[')
+            {
+                i++;
+                int start = i;
+                while (i < path.Length && path[i] != ']') i++;
+                if (int.TryParse(path[start..i], out int idx))
+                    result.Add((true, null, idx));
+                if (i < path.Length) i++;
+            }
+            else
+            {
+                int start = i;
+                while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
+                string key = path[start..i];
+                if (key.Length > 0) result.Add((false, key, 0));
+            }
+        }
+        return result;
+    }
+
+    private static void SetFromJsonElement(SatsaviContext ctx, JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Null:
+                ctx.SetNull();
+                break;
+            case JsonValueKind.True:
+                ctx.SetInt64(1);
+                break;
+            case JsonValueKind.False:
+                ctx.SetInt64(0);
+                break;
+            case JsonValueKind.Number:
+                if (el.TryGetInt64(out long lv)) ctx.SetInt64(lv);
+                else ctx.SetDouble(el.GetDouble());
+                break;
+            case JsonValueKind.String:
+                ctx.SetText(el.GetString() ?? "");
+                break;
+            default:
+                ctx.SetText(el.GetRawText());
+                break;
+        }
+    }
+
+    private static string MemToJsonValue(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return "null";
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return m.I.ToString(CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Real) != 0)
+            return m.R.ToString("G", CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+        {
+            string s = Encoding.UTF8.GetString(m.Z, 0, m.N);
+            return JsonSerializer.Serialize(s);
+        }
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            return JsonSerializer.Serialize(Convert.ToBase64String(m.Z, 0, m.N));
+        return "null";
+    }
+
+
+    private static void JsonValidate(SatsaviContext ctx, Mem[] args)
+    {
+        if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
+        string? text = MemStr(args[0]);
+        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
+        doc!.Dispose();
+        ctx.SetText(text!);
+    }
+
+
+    private static void JsonValid(SatsaviContext ctx, Mem[] args)
+    {
+        if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetInt64(0); return; }
+        string? text = MemStr(args[0]);
+        if (!TryParseJson(text, out var doc)) { ctx.SetInt64(0); return; }
+        doc!.Dispose();
+        ctx.SetInt64(1);
+    }
+
+
+    private static void JsonQuote(SatsaviContext ctx, Mem[] args)
+    {
+        ctx.SetText(MemToJsonValue(args[0]));
+    }
+
+
+    private static void JsonType(SatsaviContext ctx, Mem[] args)
+    {
+        string? text = MemStr(args[0]);
+        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
+        using (doc)
+        {
+            JsonElement el = doc!.RootElement;
+            if (args.Length > 1)
+            {
+                string? path = MemStr(args[1]);
+                var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
+                if (nav == null) { ctx.SetNull(); return; }
+                el = nav.Value;
+            }
+            ctx.SetText(el.ValueKind switch
+            {
+                JsonValueKind.Object => "object",
+                JsonValueKind.Array => "array",
+                JsonValueKind.String => "text",
+                JsonValueKind.Number => el.TryGetInt64(out _) ? "integer" : "real",
+                JsonValueKind.True
+                or JsonValueKind.False => "integer",
+                JsonValueKind.Null => "null",
+                _ => "null",
+            });
+        }
+    }
+
+
+    private static void JsonExtract(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 2) { ctx.SetNull(); return; }
+        string? text = MemStr(args[0]);
+        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
+        using (doc)
+        {
+            if (args.Length == 2)
+            {
+                string? path = MemStr(args[1]);
+                var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
+                if (el == null) ctx.SetNull();
+                else SetFromJsonElement(ctx, el.Value);
+            }
+            else
+            {
+
+                var sb = new StringBuilder("[");
+                for (int i = 1; i < args.Length; i++)
+                {
+                    if (i > 1) sb.Append(',');
+                    string? path = MemStr(args[i]);
+                    var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
+                    sb.Append(el.HasValue ? el.Value.GetRawText() : "null");
+                }
+                sb.Append(']');
+                ctx.SetText(sb.ToString());
+            }
+        }
+    }
+
+
+    private static void JsonObject(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length % 2 != 0) { ctx.SetNull(); return; }
+        var sb = new StringBuilder("{");
+        for (int i = 0; i < args.Length; i += 2)
+        {
+            if (i > 0) sb.Append(',');
+            string key = MemStr(args[i]) ?? "";
+            sb.Append(JsonSerializer.Serialize(key));
+            sb.Append(':');
+            sb.Append(MemToJsonValue(args[i + 1]));
+        }
+        sb.Append('}');
+        ctx.SetText(sb.ToString());
+    }
+
+
+    private static void JsonArray(SatsaviContext ctx, Mem[] args)
+    {
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(MemToJsonValue(args[i]));
+        }
+        sb.Append(']');
+        ctx.SetText(sb.ToString());
+    }
+
+
+    private static void JsonArrayLength(SatsaviContext ctx, Mem[] args)
+    {
+        string? text = MemStr(args[0]);
+        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
+        using (doc)
+        {
+            JsonElement el = doc!.RootElement;
+            if (args.Length > 1)
+            {
+                string? path = MemStr(args[1]);
+                var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
+                if (nav == null) { ctx.SetNull(); return; }
+                el = nav.Value;
+            }
+            if (el.ValueKind != JsonValueKind.Array) { ctx.SetNull(); return; }
+            ctx.SetInt64(el.GetArrayLength());
+        }
+    }
+
+
+    private static void JsonKeys(SatsaviContext ctx, Mem[] args)
+    {
+        string? text = MemStr(args[0]);
+        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
+        using (doc)
+        {
+            JsonElement el = doc!.RootElement;
+            if (args.Length > 1)
+            {
+                string? path = MemStr(args[1]);
+                var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
+                if (nav == null) { ctx.SetNull(); return; }
+                el = nav.Value;
+            }
+            if (el.ValueKind != JsonValueKind.Object) { ctx.SetNull(); return; }
+            var sb = new StringBuilder("[");
+            bool first = true;
+            foreach (var prop in el.EnumerateObject())
+            {
+                if (!first) sb.Append(',');
+                sb.Append(JsonSerializer.Serialize(prop.Name));
+                first = false;
+            }
+            sb.Append(']');
+            ctx.SetText(sb.ToString());
+        }
+    }
+
+
+    private static void JsonRemove(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 2) { ctx.SetNull(); return; }
+        string? text = MemStr(args[0]);
+        if (text == null) { ctx.SetNull(); return; }
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+
+            var node = CloneElement(doc.RootElement);
+            for (int i = 1; i < args.Length; i++)
+            {
+                string? path = MemStr(args[i]);
+                if (path != null) node = RemoveAtPath(node, ParsePath(path.Length > 1 ? path[1..] : ""));
+            }
+            ctx.SetText(SerializeNode(node));
+        }
+        catch { ctx.SetNull(); }
+    }
+
+
+    private enum JsonSetMode { Set, Insert, Replace }
+
+    private static void JsonSetCore(SatsaviContext ctx, Mem[] args, JsonSetMode mode)
+    {
+        if (args.Length < 3 || args.Length % 2 == 0) { ctx.SetNull(); return; }
+        string? text = MemStr(args[0]);
+        if (text == null) { ctx.SetNull(); return; }
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            var node = CloneElement(doc.RootElement);
+            for (int i = 1; i + 1 < args.Length; i += 2)
+            {
+                string? path = MemStr(args[i]);
+                if (path == null) continue;
+                string valJson = MemToJsonValue(args[i + 1]);
+                using var vdoc = JsonDocument.Parse(valJson);
+                node = SetAtPath(node, ParsePath(path.Length > 1 ? path[1..] : ""), CloneElement(vdoc.RootElement), mode);
+            }
+            ctx.SetText(SerializeNode(node));
+        }
+        catch { ctx.SetNull(); }
+    }
+
+    private static void JsonSet(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Set);
+    private static void JsonInsert(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Insert);
+    private static void JsonReplace(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Replace);
+
+
+    private static void JsonPatch(SatsaviContext ctx, Mem[] args)
+    {
+        string? base_ = MemStr(args[0]);
+        string? patch = MemStr(args[1]);
+        if (base_ == null || patch == null) { ctx.SetNull(); return; }
+        try
+        {
+            using var baseDoc = JsonDocument.Parse(base_);
+            using var patchDoc = JsonDocument.Parse(patch);
+            var node = CloneElement(baseDoc.RootElement);
+            node = MergePatch(node, patchDoc.RootElement);
+            ctx.SetText(SerializeNode(node));
+        }
+        catch { ctx.SetNull(); }
+    }
+
+
+    private static object? CloneElement(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.Null => null,
+        JsonValueKind.True => (object)true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number => el.TryGetInt64(out long lv) ? (object)lv : el.GetDouble(),
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Array => el.EnumerateArray()
+                                   .Select(x => CloneElement(x))
+                                   .ToList<object?>(),
+        JsonValueKind.Object => el.EnumerateObject()
+                                   .ToDictionary(p => p.Name, p => CloneElement(p.Value)),
+        _ => null,
+    };
+
+    private static object? RemoveAtPath(object? root, List<(bool isIndex, string? key, int index)> parts)
+    {
+        if (parts.Count == 0) return null;
+        if (parts.Count == 1)
+        {
+            var p = parts[0];
+            if (!p.isIndex && root is Dictionary<string, object?> obj)
+                obj.Remove(p.key!);
+            else if (p.isIndex && root is List<object?> arr && p.index < arr.Count)
+                arr.RemoveAt(p.index);
+            return root;
+        }
+        var head = parts[0];
+        if (!head.isIndex && root is Dictionary<string, object?> obj2 && obj2.TryGetValue(head.key!, out var child))
+            obj2[head.key!] = RemoveAtPath(child, parts.GetRange(1, parts.Count - 1));
+        else if (head.isIndex && root is List<object?> arr2 && head.index < arr2.Count)
+            arr2[head.index] = RemoveAtPath(arr2[head.index], parts.GetRange(1, parts.Count - 1));
+        return root;
+    }
+
+    private static object? SetAtPath(object? root, List<(bool isIndex, string? key, int index)> parts, object? value, JsonSetMode mode = JsonSetMode.Set)
+    {
+        if (parts.Count == 0) return value;
+        var head = parts[0];
+        if (parts.Count == 1)
+        {
+            if (!head.isIndex)
+            {
+                if (root is not Dictionary<string, object?> obj) obj = new Dictionary<string, object?>();
+                bool exists = obj.ContainsKey(head.key!);
+                if (mode == JsonSetMode.Insert && exists) return obj;
+                if (mode == JsonSetMode.Replace && !exists) return obj;
+                obj[head.key!] = value;
+                return obj;
+            }
+            else
+            {
+                if (root is not List<object?> arr) arr = new List<object?>();
+                bool exists = head.index < arr.Count;
+                if (mode == JsonSetMode.Insert && exists) return arr;
+                if (mode == JsonSetMode.Replace && !exists) return arr;
+                while (arr.Count <= head.index) arr.Add(null);
+                arr[head.index] = value;
+                return arr;
+            }
+        }
+        if (!head.isIndex)
+        {
+            if (root is not Dictionary<string, object?> obj2) obj2 = new Dictionary<string, object?>();
+            obj2.TryGetValue(head.key!, out var child);
+            obj2[head.key!] = SetAtPath(child, parts.GetRange(1, parts.Count - 1), value, mode);
+            return obj2;
+        }
+        else
+        {
+            if (root is not List<object?> arr2) arr2 = new List<object?>();
+            while (arr2.Count <= head.index) arr2.Add(null);
+            arr2[head.index] = SetAtPath(arr2[head.index], parts.GetRange(1, parts.Count - 1), value, mode);
+            return arr2;
+        }
+    }
+
+    private static object? MergePatch(object? target, JsonElement patch)
+    {
+        if (patch.ValueKind != JsonValueKind.Object)
+            return CloneElement(patch);
+        if (target is not Dictionary<string, object?> obj)
+            obj = new Dictionary<string, object?>();
+        foreach (var prop in patch.EnumerateObject())
+        {
+            if (prop.Value.ValueKind == JsonValueKind.Null)
+                obj.Remove(prop.Name);
+            else
+            {
+                obj.TryGetValue(prop.Name, out var existing);
+                obj[prop.Name] = MergePatch(existing, prop.Value);
+            }
+        }
+        return obj;
+    }
+
+    private static string SerializeNode(object? node)
+    {
+        var opts = new JsonSerializerOptions { WriteIndented = false };
+        return JsonSerializer.Serialize(node, opts);
+    }
+
+    private static List<object?> ToList<T>(IEnumerable<T> src)
+    {
+        var list = new List<object?>();
+        foreach (var item in src) list.Add(item);
+        return list;
+    }
+}

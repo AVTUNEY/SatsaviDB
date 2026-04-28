@@ -1,0 +1,127 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using SatsaviDB;
+using SatsaviDB.Compiler;
+using Xunit;
+
+namespace SatsaviDB.Tests;
+
+public class DateTimeFunctionTests
+{
+    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+
+    [Fact] public void DateNow() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(date('now')) > 0"));
+    [Fact] public void TimeNow() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(time('now')) > 0"));
+    [Fact] public void DatetimeNow() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(datetime('now')) > 0"));
+    [Fact] public void StrftimeYear() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(strftime('%Y', 'now')) = 4"));
+    [Fact] public void Julianday() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT julianday('2000-01-01') > 2400000"));
+    [Fact] public void Unixepoch() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT unixepoch('1970-01-01') = 0"));
+
+    [Fact] public void Date_Literal() => Assert.Equal("2024-03-15", DbHelper.Scalar(_conn, "SELECT date('2024-03-15')"));
+    [Fact] public void Time_Literal() => Assert.Equal("14:30:00", DbHelper.Scalar(_conn, "SELECT time('2024-03-15 14:30:00')"));
+    [Fact] public void Datetime_Literal() => Assert.Equal("2024-03-15 14:30:00", DbHelper.Scalar(_conn, "SELECT datetime('2024-03-15 14:30:00')"));
+    [Fact] public void Date_PlusOneDay() => Assert.Equal("2024-03-16", DbHelper.Scalar(_conn, "SELECT date('2024-03-15', '+1 day')"));
+    [Fact] public void Date_MinusOneMonth() => Assert.Equal("2024-02-15", DbHelper.Scalar(_conn, "SELECT date('2024-03-15', '-1 month')"));
+    [Fact] public void Date_StartOfMonth() => Assert.Equal("2024-03-01", DbHelper.Scalar(_conn, "SELECT date('2024-03-15', 'start of month')"));
+    [Fact] public void Date_StartOfYear() => Assert.Equal("2024-01-01", DbHelper.Scalar(_conn, "SELECT date('2024-03-15', 'start of year')"));
+    [Fact] public void Unixepoch_Known() => Assert.Equal("1710473400", DbHelper.Scalar(_conn, "SELECT unixepoch('2024-03-15 03:30:00')"));
+    [Fact] public void Julianday_Epoch() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT abs(julianday('1970-01-01') - 2440587.5) < 0.001"));
+    [Fact] public void Strftime_YMD() => Assert.Equal("2024/03/15", DbHelper.Scalar(_conn, "SELECT strftime('%Y/%m/%d', '2024-03-15')"));
+    [Fact] public void Strftime_HMS() => Assert.Equal("14:30:00", DbHelper.Scalar(_conn, "SELECT strftime('%H:%M:%S', '2024-03-15 14:30:00')"));
+    [Fact] public void Strftime_UnixSecs() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT strftime('%s', '1970-01-01')"));
+    [Fact] public void Timediff_Positive() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT timediff('2024-03-15', '2024-03-10') IS NOT NULL"));
+    [Fact] public void Date_NullInput() => Assert.Null(DbHelper.Scalar(_conn, "SELECT date(NULL)"));
+    [Fact] public void CurrentDate_Format() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(current_date) = 10"));
+    [Fact] public void CurrentTime_Format() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(current_time) = 8"));
+    [Fact] public void CurrentTimestamp_Format() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(current_timestamp) = 19"));
+}
+
+public class MathFunctionTests
+{
+    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+
+    [Fact] public void Ceil() => Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT ceil(1.2)"));
+    [Fact] public void Floor() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT floor(1.9)"));
+    [Fact] public void Sqrt() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT sqrt(9)"));
+    [Fact] public void Pow() => Assert.Equal("1024", DbHelper.Scalar(_conn, "SELECT pow(2,10)"));
+    [Fact] public void AbsNeg() => Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT abs(-5)"));
+    [Fact] public void Round2() => Assert.Equal("3.46", DbHelper.Scalar(_conn, "SELECT round(3.456,2)"));
+    [Fact] public void Pi() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT pi() > 3.14"));
+    [Fact] public void Log10() => Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT log10(100)"));
+    [Fact] public void Log2() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT log2(8)"));
+    [Fact] public void Exp0() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT exp(0)"));
+    [Fact] public void Sin0() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT sin(0)"));
+    [Fact] public void Cos0() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT cos(0)"));
+    [Fact] public void Mod() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT mod(10,3)"));
+}
+
+public class StringFunctionTests
+{
+    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+
+    [Fact] public void Lpad() => Assert.Equal("000hi", DbHelper.Scalar(_conn, "SELECT lpad('hi',5,'0')"));
+    [Fact] public void Rpad() => Assert.Equal("hi000", DbHelper.Scalar(_conn, "SELECT rpad('hi',5,'0')"));
+    [Fact] public void Repeat() => Assert.Equal("ababab", DbHelper.Scalar(_conn, "SELECT repeat('ab',3)"));
+    [Fact] public void Reverse() => Assert.Equal("olleh", DbHelper.Scalar(_conn, "SELECT reverse('hello')"));
+    [Fact] public void Space() => Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT length(space(5))"));
+    [Fact] public void Charindex() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT charindex('llo','hello')"));
+    [Fact] public void Startswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT startswith('hello','he')"));
+    [Fact] public void Endswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT endswith('hello','lo')"));
+}
+
+public class JsonFunctionTests
+{
+    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+
+    [Fact] public void JsonValid() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}')"));
+    [Fact] public void JsonExtract() => Assert.Equal("42", DbHelper.Scalar(_conn, "SELECT json_extract('{\"a\":42}','$.a')"));
+    [Fact] public void JsonTypeObject() => Assert.Equal("object", DbHelper.Scalar(_conn, "SELECT json_type('{\"a\":1}')"));
+    [Fact] public void JsonTypeInteger() => Assert.Equal("integer", DbHelper.Scalar(_conn, "SELECT json_type('[1,2,3]','$[0]')"));
+    [Fact] public void JsonArrayLength() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT json_array_length('[1,2,3]')"));
+    [Fact] public void JsonObject() => Assert.Equal("7", DbHelper.Scalar(_conn, "SELECT json_extract(json_object('k',7),'$.k')"));
+    [Fact] public void JsonArray() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT json_array_length(json_array(1,2,3))"));
+    [Fact] public void JsonKeys() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_keys('{\"x\":1,\"y\":2}') IS NOT NULL"));
+}
+
+public class Base64FunctionTests
+{
+    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+
+    [Fact]
+    public void Base64_EncodesText()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT base64('hello')");
+        Assert.Equal(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("hello")), r);
+    }
+
+    [Fact]
+    public void Base64_RoundTrip()
+    {
+        var encoded = DbHelper.Scalar(_conn, "SELECT base64('world')");
+        Assert.NotNull(encoded);
+        Assert.Equal("world", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(encoded!)));
+    }
+
+    [Fact]
+    public void Unbase64_DecodesBase64()
+    {
+        var b64 = Convert.ToBase64String(new byte[] { 1, 2, 3 });
+        var r = DbHelper.Scalar(_conn, $"SELECT typeof(unbase64('{b64}'))");
+        Assert.Equal("blob", r);
+    }
+
+    [Fact]
+    public void Unbase64_NullOnInvalidInput()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT unbase64('!!!invalid!!!')");
+        Assert.Null(r);
+    }
+
+    [Fact]
+    public void Base64_NullInput_ReturnsNull()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT base64(NULL)");
+        Assert.Null(r);
+    }
+}

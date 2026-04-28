@@ -1,0 +1,361 @@
+using System;
+using System.Collections.Generic;
+using System.Buffers;
+
+namespace SatsaviDB.Storage;
+
+
+[Flags]
+internal enum PageFlags : ushort
+{
+    Clean = 0x001,
+    Dirty = 0x002,
+    Writeable = 0x004,
+    NeedSync = 0x008,
+    DontWrite = 0x010,
+    Mmap = 0x020,
+    WalAppend = 0x040,
+}
+
+
+internal sealed class PgHdr
+{
+    public uint Pgno;
+    public byte[] Data;
+    public byte[]? Extra;
+    public PageFlags Flags;
+    public long RefCount;
+
+
+    public PgHdr? DirtyNext;
+    public PgHdr? DirtyPrev;
+
+
+    internal PCache? Cache;
+    internal Pager? Pager;
+
+    public PgHdr(int pageSize, int extraSize)
+    {
+        Data = ArrayPool<byte>.Shared.Rent(pageSize);
+        Extra = extraSize > 0 ? new byte[extraSize] : null;
+        Flags = PageFlags.Clean;
+    }
+
+    internal void Return()
+    {
+        ArrayPool<byte>.Shared.Return(Data, clearArray: false);
+    }
+}
+
+
+internal sealed class PCache
+{
+
+    private int _szPage;
+    private int _szExtra;
+    private bool _purgeable;
+    private Func<PgHdr, bool>? _xStress;
+
+
+    private int _nMax = 100;
+    private int _nSpill;
+
+
+    private readonly Dictionary<uint, PgHdr> _pages = new();
+
+
+    private readonly LinkedList<PgHdr> _lruClean = new();
+    private readonly Dictionary<PgHdr, LinkedListNode<PgHdr>> _lruNodes = new();
+
+
+    private PgHdr? _pDirty;
+
+
+    public long NHit;
+    public long NMiss;
+    public long NWrite;
+
+
+    public void Open(int szPage, int szExtra, bool purgeable,
+                     Func<PgHdr, bool>? xStress)
+    {
+        _szPage = szPage;
+        _szExtra = szExtra;
+        _purgeable = purgeable;
+        _xStress = xStress;
+    }
+
+    public void SetPageSize(int sz) { _szPage = sz; }
+    public void SetCacheSize(int n) { _nMax = n > 1 ? n : 1; }
+    public int GetCacheSize() => _nMax;
+    public void SetSpillSize(int n) { _nSpill = n; }
+
+
+    public PgHdr? Fetch(uint pgno, bool create)
+    {
+        if (_pages.TryGetValue(pgno, out PgHdr? pg))
+        {
+            NHit++;
+            Pin(pg);
+            return pg;
+        }
+        NMiss++;
+        if (!create) return null;
+
+
+        if (_purgeable && _pages.Count >= _nMax)
+            Evict();
+
+        pg = new PgHdr(_szPage, _szExtra)
+        {
+            Pgno = pgno,
+            Cache = this,
+            Flags = PageFlags.Clean,
+        };
+        _pages[pgno] = pg;
+        return pg;
+    }
+
+
+    public void Release(PgHdr pg)
+    {
+        pg.RefCount--;
+        if (pg.RefCount == 0 && (pg.Flags & PageFlags.Dirty) == 0)
+            AddToLru(pg);
+    }
+
+
+    public void MakeDirty(PgHdr pg)
+    {
+        if ((pg.Flags & PageFlags.Dirty) != 0) return;
+        pg.Flags = (pg.Flags & ~PageFlags.Clean) | PageFlags.Dirty;
+        RemoveFromLru(pg);
+
+        pg.DirtyNext = _pDirty;
+        pg.DirtyPrev = null;
+        if (_pDirty != null) _pDirty.DirtyPrev = pg;
+        _pDirty = pg;
+    }
+
+    public void MakeClean(PgHdr pg)
+    {
+        if ((pg.Flags & PageFlags.Dirty) == 0) return;
+
+        if (pg.DirtyPrev != null) pg.DirtyPrev.DirtyNext = pg.DirtyNext;
+        else _pDirty = pg.DirtyNext;
+        if (pg.DirtyNext != null) pg.DirtyNext.DirtyPrev = pg.DirtyPrev;
+        pg.DirtyNext = pg.DirtyPrev = null;
+        pg.Flags = (pg.Flags & ~PageFlags.Dirty) | PageFlags.Clean;
+        if (pg.RefCount == 0) AddToLru(pg);
+    }
+
+    public void CleanAll()
+    {
+        PgHdr? p = _pDirty;
+        while (p != null)
+        {
+            PgHdr? next = p.DirtyNext;
+            MakeClean(p);
+            p = next;
+        }
+    }
+
+    public void ClearWritable()
+    {
+        foreach (var pg in _pages.Values)
+            pg.Flags &= ~PageFlags.Writeable;
+    }
+
+
+    public PgHdr? DirtyList()
+    {
+        if (_pDirty == null) return null;
+
+        var list = new List<PgHdr>();
+        for (var p = _pDirty; p != null; p = p.DirtyNext) list.Add(p);
+        list.Sort((a, b) => a.Pgno.CompareTo(b.Pgno));
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            list[i].DirtyNext = i + 1 < list.Count ? list[i + 1] : null;
+            list[i].DirtyPrev = i > 0 ? list[i - 1] : null;
+        }
+        _pDirty = list[0];
+        return _pDirty;
+    }
+
+
+    public void Drop(PgHdr pg)
+    {
+        MakeClean(pg);
+        RemoveFromLru(pg);
+        _pages.Remove(pg.Pgno);
+        pg.Return();
+    }
+
+    public void Truncate(uint maxPgno)
+    {
+        var toRemove = new List<uint>();
+        foreach (var kv in _pages)
+            if (kv.Key > maxPgno) toRemove.Add(kv.Key);
+        foreach (var k in toRemove)
+        {
+            Drop(_pages[k]);
+        }
+    }
+
+    public void Move(PgHdr pg, uint newPgno)
+    {
+        _pages.Remove(pg.Pgno);
+        pg.Pgno = newPgno;
+        _pages[newPgno] = pg;
+    }
+
+
+    public void Clear()
+    {
+        foreach (var pg in _pages.Values)
+            pg.Return();
+        _pages.Clear();
+        _lruClean.Clear();
+        _lruNodes.Clear();
+        _pDirty = null;
+    }
+
+    public void Close() => Clear();
+
+
+    public Dictionary<uint, byte[]> TakeSnapshot()
+    {
+        var snap = new Dictionary<uint, byte[]>(_pages.Count);
+        foreach (var kv in _pages)
+        {
+            int sz = _szPage;
+            var copy = new byte[sz];
+            Buffer.BlockCopy(kv.Value.Data, 0, copy, 0, sz);
+            snap[kv.Key] = copy;
+        }
+        return snap;
+    }
+
+
+    public void RestoreSnapshot(Dictionary<uint, byte[]> snap)
+    {
+
+        var toRemove = new List<uint>();
+        foreach (var pgno in _pages.Keys)
+            if (!snap.ContainsKey(pgno))
+                toRemove.Add(pgno);
+        foreach (var pgno in toRemove)
+        {
+            var pg = _pages[pgno];
+            _pages.Remove(pgno);
+            if (_lruNodes.TryGetValue(pg, out var node))
+            {
+                _lruClean.Remove(node);
+                _lruNodes.Remove(pg);
+            }
+            if ((pg.Flags & PageFlags.Dirty) != 0)
+            {
+                if (pg.DirtyPrev != null) pg.DirtyPrev.DirtyNext = pg.DirtyNext;
+                else _pDirty = pg.DirtyNext;
+                if (pg.DirtyNext != null) pg.DirtyNext.DirtyPrev = pg.DirtyPrev;
+            }
+            pg.Return();
+        }
+
+        foreach (var kv in snap)
+        {
+            if (_pages.TryGetValue(kv.Key, out var pg))
+            {
+                Buffer.BlockCopy(kv.Value, 0, pg.Data, 0, _szPage);
+                pg.Flags |= PageFlags.Dirty;
+            }
+            else
+            {
+
+                var newPg = new PgHdr(_szPage, _szExtra) { Pgno = kv.Key, Cache = this, Flags = PageFlags.Dirty };
+                Buffer.BlockCopy(kv.Value, 0, newPg.Data, 0, _szPage);
+                _pages[kv.Key] = newPg;
+                newPg.DirtyNext = _pDirty;
+                if (_pDirty != null) _pDirty.DirtyPrev = newPg;
+                _pDirty = newPg;
+            }
+        }
+    }
+
+
+    public int PageCount() => _pages.Count;
+    public long RefCount()
+    {
+        long n = 0;
+        foreach (var pg in _pages.Values) n += pg.RefCount;
+        return n;
+    }
+    public long PageRefcount(PgHdr pg) => pg.RefCount;
+
+    public void ClearSyncFlags()
+    {
+        foreach (var pg in _pages.Values)
+            pg.Flags &= ~PageFlags.NeedSync;
+    }
+
+    public int PercentDirty()
+    {
+        if (_nMax == 0) return 0;
+        int dirty = 0;
+        for (var p = _pDirty; p != null; p = p.DirtyNext) dirty++;
+        return dirty * 100 / _nMax;
+    }
+
+    public void Shrink()
+    {
+
+        while (_lruClean.Count > 0)
+            EvictLast();
+    }
+
+
+    private void Pin(PgHdr pg)
+    {
+        pg.RefCount++;
+        RemoveFromLru(pg);
+    }
+
+    private void AddToLru(PgHdr pg)
+    {
+        if (_lruNodes.ContainsKey(pg)) return;
+        var node = _lruClean.AddFirst(pg);
+        _lruNodes[pg] = node;
+    }
+
+    private void RemoveFromLru(PgHdr pg)
+    {
+        if (_lruNodes.TryGetValue(pg, out var node))
+        {
+            _lruClean.Remove(node);
+            _lruNodes.Remove(pg);
+        }
+    }
+
+    private void Evict()
+    {
+
+        if (_xStress != null && _pDirty != null)
+        {
+            PgHdr? p = _pDirty;
+            while (p != null && p.RefCount > 0) p = p.DirtyNext;
+            if (p != null && _xStress(p))
+                return;
+        }
+
+        EvictLast();
+    }
+
+    private void EvictLast()
+    {
+        if (_lruClean.Last == null) return;
+        var pg = _lruClean.Last.Value;
+        Drop(pg);
+    }
+}

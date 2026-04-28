@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="SatsaviDB/SatsaviDB.csproj" />
+  <Project Path="SatsaviDB.Console/SatsaviDB.Console.csproj" />
+  <Project Path="SatsaviDB.Desktop/SatsaviDB.Desktop.csproj" />
+  <Project Path="SatsaviDB.Tests/SatsaviDB.Tests.csproj" />
+</Solution>

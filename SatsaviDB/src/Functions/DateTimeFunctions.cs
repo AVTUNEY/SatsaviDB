@@ -1,0 +1,254 @@
+using System;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Functions;
+
+internal static class DateTimeFunctions
+{
+    internal static void RegisterAll()
+    {
+        R("date", -1, Date);
+        R("time", -1, Time2);
+        R("datetime", -1, DateTime2);
+        R("julianday", -1, JulianDay);
+        R("unixepoch", -1, UnixEpoch);
+        R("strftime", -1, StrfTime);
+        R("timediff", 2, TimeDiff);
+        R("current_date", 0, CurrentDate);
+        R("current_time", 0, CurrentTime);
+        R("current_timestamp", 0, CurrentTimestamp);
+    }
+
+    private static void R(string name, int nArg, SatsaviScalarFunc fn)
+        => FunctionRegistry.Register(new FuncDef(name, nArg, fn));
+
+    private static string? Str(Mem m)
+    {
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+            return Encoding.UTF8.GetString(m.Z, 0, m.N);
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return m.I.ToString(CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Real) != 0)
+            return m.R.ToString("G", CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            return Encoding.UTF8.GetString(m.Z, 0, m.N);
+        return null;
+    }
+
+    private static double Dbl(Mem m)
+    {
+        if ((m.Flags & MemFlags.Real) != 0) return m.R;
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
+        var s = Str(m);
+        if (s != null && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)) return v;
+        return 0.0;
+    }
+
+    private static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
+
+    private static DateTime JulianDayToDateTime(double jd)
+    {
+        double unixSec = (jd - 2440587.5) * 86400.0;
+        return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(unixSec);
+    }
+
+    private static double DateTimeToJulianDay(DateTime dt)
+    {
+        double unixSec = (dt - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        return unixSec / 86400.0 + 2440587.5;
+    }
+
+    private static bool TryParseDateTime(Mem arg, out DateTime dt)
+    {
+        dt = DateTime.UtcNow;
+        string? s = Str(arg);
+        if (s == null)
+        {
+            if ((arg.Flags & (MemFlags.Real | MemFlags.Int | MemFlags.IntReal)) != 0)
+            {
+                double jd = Dbl(arg);
+                if (jd > 1000000) { dt = JulianDayToDateTime(jd); return true; }
+            }
+            return false;
+        }
+        s = s.Trim();
+        if (string.Equals(s, "now", StringComparison.OrdinalIgnoreCase)) { dt = DateTime.UtcNow; return true; }
+        if (string.Equals(s, "today", StringComparison.OrdinalIgnoreCase)) { dt = DateTime.UtcNow.Date; return true; }
+        if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double jd2) && jd2 > 1000000)
+        { dt = JulianDayToDateTime(jd2); return true; }
+        string[] fmts = {
+            "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
+            "yyyy-MM-dd", "HH:mm:ss.fff", "HH:mm:ss", "HH:mm"
+        };
+        foreach (var fmt in fmts)
+            if (DateTime.TryParseExact(s, fmt, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out dt))
+                return true;
+        return false;
+    }
+
+    private static DateTime ApplyModifier(DateTime dt, string mod)
+    {
+        mod = mod.Trim().ToLowerInvariant();
+        if (mod == "start of day") return dt.Date;
+        if (mod == "start of month") return new DateTime(dt.Year, dt.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        if (mod == "start of year") return new DateTime(dt.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        if (mod == "localtime") return DateTime.SpecifyKind(dt.ToLocalTime(), DateTimeKind.Utc);
+        if (mod == "utc") return dt.ToUniversalTime();
+        var m = Regex.Match(mod, @"^([+-]?\d+(?:\.\d+)?)\s*(second|minute|hour|day|month|year)s?$");
+        if (m.Success)
+        {
+            double n = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+            return m.Groups[2].Value switch
+            {
+                "second" => dt.AddSeconds(n),
+                "minute" => dt.AddMinutes(n),
+                "hour" => dt.AddHours(n),
+                "day" => dt.AddDays(n),
+                "month" => dt.AddMonths((int)n),
+                "year" => dt.AddYears((int)n),
+                _ => dt
+            };
+        }
+        var wm = Regex.Match(mod, @"^weekday\s+(\d)$");
+        if (wm.Success)
+        {
+            int target = int.Parse(wm.Groups[1].Value);
+            var current = (int)dt.DayOfWeek;
+            int delta = (target - current + 7) % 7;
+            return dt.AddDays(delta);
+        }
+        return dt;
+    }
+
+    private static DateTime? ComputeDateTime(Mem[] args, int startArg = 0)
+    {
+        if (args.Length <= startArg || IsNull(args[startArg])) return null;
+        if (!TryParseDateTime(args[startArg], out var dt)) return null;
+        for (int i = startArg + 1; i < args.Length; i++)
+        {
+            string? mod = Str(args[i]);
+            if (mod != null) dt = ApplyModifier(dt, mod);
+        }
+        return dt;
+    }
+
+    private static string FormatStrftime(string fmt, DateTime dt)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < fmt.Length; i++)
+        {
+            if (fmt[i] == '%' && i + 1 < fmt.Length)
+            {
+                i++;
+                switch (fmt[i])
+                {
+                    case 'Y': sb.Append(dt.Year.ToString("D4")); break;
+                    case 'm': sb.Append(dt.Month.ToString("D2")); break;
+                    case 'd': sb.Append(dt.Day.ToString("D2")); break;
+                    case 'H': sb.Append(dt.Hour.ToString("D2")); break;
+                    case 'M': sb.Append(dt.Minute.ToString("D2")); break;
+                    case 'S': sb.Append(dt.Second.ToString("D2")); break;
+                    case 'f': sb.Append(dt.ToString("ss.fff")); break;
+                    case 'j': sb.Append(dt.DayOfYear.ToString("D3")); break;
+                    case 'w': sb.Append((int)dt.DayOfWeek); break;
+                    case 'W':
+                        {
+                            int week = CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(
+                                dt, CalendarWeekRule.FirstDay, DayOfWeek.Monday);
+                            sb.Append(week.ToString("D2"));
+                            break;
+                        }
+                    case 's': sb.Append((long)(dt - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds); break;
+                    case 'J': sb.Append(DateTimeToJulianDay(dt).ToString("F6", CultureInfo.InvariantCulture)); break;
+                    case '%': sb.Append('%'); break;
+                    default: sb.Append('%'); sb.Append(fmt[i]); break;
+                }
+            }
+            else sb.Append(fmt[i]);
+        }
+        return sb.ToString();
+    }
+
+    private static void Date(SatsaviContext ctx, Mem[] args)
+    {
+        var dt = ComputeDateTime(args);
+        if (dt == null) { ctx.SetNull(); return; }
+        ctx.SetText(dt.Value.ToString("yyyy-MM-dd"));
+    }
+
+    private static void Time2(SatsaviContext ctx, Mem[] args)
+    {
+        var dt = ComputeDateTime(args);
+        if (dt == null) { ctx.SetNull(); return; }
+        ctx.SetText(dt.Value.ToString("HH:mm:ss"));
+    }
+
+    private static void DateTime2(SatsaviContext ctx, Mem[] args)
+    {
+        var dt = ComputeDateTime(args);
+        if (dt == null) { ctx.SetNull(); return; }
+        ctx.SetText(dt.Value.ToString("yyyy-MM-dd HH:mm:ss"));
+    }
+
+    private static void JulianDay(SatsaviContext ctx, Mem[] args)
+    {
+        var dt = ComputeDateTime(args);
+        if (dt == null) { ctx.SetNull(); return; }
+        ctx.SetDouble(DateTimeToJulianDay(dt.Value));
+    }
+
+    private static void UnixEpoch(SatsaviContext ctx, Mem[] args)
+    {
+        var dt = ComputeDateTime(args);
+        if (dt == null) { ctx.SetNull(); return; }
+        var secs = (long)(dt.Value - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        ctx.SetInt64(secs);
+    }
+
+    private static void StrfTime(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 2) { ctx.SetNull(); return; }
+        string? fmt = Str(args[0]);
+        if (fmt == null) { ctx.SetNull(); return; }
+        var dt = ComputeDateTime(args, startArg: 1);
+        if (dt == null) { ctx.SetNull(); return; }
+        ctx.SetText(FormatStrftime(fmt, dt.Value));
+    }
+
+    private static void CurrentDate(SatsaviContext ctx, Mem[] args)
+        => ctx.SetText(DateTime.UtcNow.ToString("yyyy-MM-dd"));
+
+    private static void CurrentTime(SatsaviContext ctx, Mem[] args)
+        => ctx.SetText(DateTime.UtcNow.ToString("HH:mm:ss"));
+
+    private static void CurrentTimestamp(SatsaviContext ctx, Mem[] args)
+        => ctx.SetText(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss"));
+
+
+    private static void TimeDiff(SatsaviContext ctx, Mem[] args)
+    {
+        if (!TryParseDateTime(args[0], out var t1) ||
+            !TryParseDateTime(args[1], out var t2))
+        { ctx.SetNull(); return; }
+
+        TimeSpan diff = t1 - t2;
+        char sign = diff >= TimeSpan.Zero ? '+' : '-';
+        TimeSpan abs = diff.Duration();
+
+        var totalDays = (int)abs.TotalDays;
+        int years = totalDays / 365;
+        int remDays = totalDays % 365;
+        int months = remDays / 30;
+        int days = remDays % 30;
+        int hours = abs.Hours;
+        int minutes = abs.Minutes;
+        int seconds = abs.Seconds;
+        int millis = abs.Milliseconds;
+
+        ctx.SetText($"{sign}{years:D4}-{months:D2}-{days:D2} {hours:D2}:{minutes:D2}:{seconds:D2}.{millis:D3}");
+    }
+}

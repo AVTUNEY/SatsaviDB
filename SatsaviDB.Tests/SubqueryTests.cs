@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using SatsaviDB;
+using SatsaviDB.Compiler;
+using Xunit;
+
+namespace SatsaviDB.Tests;
+
+public class UnionSubqueryTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public UnionSubqueryTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE ua (v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO ua VALUES (1)");
+        DbHelper.Exec(_conn, "INSERT INTO ua VALUES (2)");
+        DbHelper.Exec(_conn, "INSERT INTO ua VALUES (3)");
+        DbHelper.Exec(_conn, "CREATE TABLE ub (v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO ub VALUES (3)");
+        DbHelper.Exec(_conn, "INSERT INTO ub VALUES (4)");
+        DbHelper.Exec(_conn, "INSERT INTO ub VALUES (5)");
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void UnionAll()
+        => Assert.Equal(["1", "2", "3", "3", "4", "5"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua UNION ALL SELECT v FROM ub"));
+
+    [Fact]
+    public void UnionDedup()
+        => Assert.Equal(["1", "2", "3", "4", "5"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua UNION SELECT v FROM ub"));
+
+    [Fact]
+    public void ScalarSubqueryCount()
+        => Assert.Equal("3", DbHelper.ScalarTimeout(_conn, "SELECT (SELECT COUNT(*) FROM ua)"));
+
+    [Fact]
+    public void ScalarSubqueryInWhere()
+        => Assert.Equal(["2", "3"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE v > (SELECT MIN(v) FROM ua)"));
+
+    [Fact]
+    public void InSubquery()
+        => Assert.Equal(["3"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ub WHERE v IN (SELECT v FROM ua)"));
+
+    [Fact]
+    public void NotInSubquery()
+        => Assert.Equal(["4", "5"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ub WHERE v NOT IN (SELECT v FROM ua)"));
+
+    [Fact]
+    public void InListLiteral()
+        => Assert.Equal(["1", "3"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE v IN (1, 3)"));
+
+    [Fact]
+    public void NotInListLiteral()
+        => Assert.Equal(["2"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE v NOT IN (1, 3)"));
+
+    [Fact]
+    public void Exists()
+        => Assert.Equal(["3"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE EXISTS (SELECT 1 FROM ub WHERE ub.v = ua.v)"));
+
+    [Fact]
+    public void NotExists()
+        => Assert.Equal(["1", "2"],
+            DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE NOT EXISTS (SELECT 1 FROM ub WHERE ub.v = ua.v)"));
+}
+
+public sealed class RecursiveCteTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public RecursiveCteTests() { _conn = DbHelper.OpenMemory(); }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void RecursiveCte_CountsTo5()
+    {
+        var r = DbHelper.Scalar(_conn,
+            "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<5) SELECT MAX(n) FROM cnt");
+        Assert.Equal("5", r);
+    }
+
+    [Fact]
+    public void RecursiveCte_Fibonacci()
+    {
+        var rows = DbHelper.Column(_conn,
+            "WITH RECURSIVE fib(a,b) AS (SELECT 0,1 UNION ALL SELECT b,a+b FROM fib WHERE a<10) SELECT a FROM fib");
+        Assert.Equal(new[] { "0", "1", "1", "2", "3", "5", "8", "13" }, rows);
+    }
+
+    [Fact]
+    public void RecursiveCte_TreeHierarchy()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE nodes(id INT, parent INT)");
+        DbHelper.Exec(_conn, "INSERT INTO nodes VALUES(1,NULL),(2,1),(3,1),(4,2)");
+        var rows = DbHelper.Column(_conn,
+            @"WITH RECURSIVE tree(id) AS (
+                SELECT id FROM nodes WHERE parent IS NULL
+                UNION ALL
+                SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id
+              ) SELECT id FROM tree ORDER BY id");
+        Assert.Equal(new[] { "1", "2", "3", "4" }, rows);
+    }
+}

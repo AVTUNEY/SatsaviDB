@@ -1,0 +1,2864 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Text;
+using SatsaviDB.Compiler;
+using SatsaviDB.Functions;
+using SatsaviDB.Storage;
+
+namespace SatsaviDB.Vdbe;
+
+public enum StepResult
+{
+    Row = 100,
+    Done = 101,
+    Error = 1,
+    Busy = 5,
+    Misuse = 21,
+}
+
+public sealed class VdbeExecutor
+{
+    private readonly Vdbe _v;
+
+    private readonly Dictionary<int, SatsaviAggContext> _aggCtx = new();
+
+    public VdbeExecutor(Vdbe v) => _v = v;
+
+
+    public StepResult Step()
+    {
+        if (_v.EVdbeState == VdbeState.Halt)
+            return (StepResult)_v.Rc;
+
+        if (_v.EVdbeState == VdbeState.Init)
+        {
+            _v.Pc = 0;
+            _v.EVdbeState = VdbeState.Run;
+
+            if (_v.Db is SatsaviConnection listingConn && listingConn.VdbeListing)
+            {
+                Console.Error.WriteLine("VDBE Program Listing:");
+                for (var li = 0; li < _v.NOp; li++)
+                {
+                    var lop = _v.AOp[li];
+                    Console.Error.WriteLine($"  [{li:D3}] {lop.Opcode,-20} P1={lop.P1,4} P2={lop.P2,4} P3={lop.P3,4} P4={lop.P4.Z ?? lop.P4.I.ToString()}");
+                }
+            }
+        }
+
+        return ExecuteLoop();
+    }
+
+
+    private StepResult ExecuteLoop()
+    {
+        Mem[] aMem = _v.AMem;
+        VdbeOp[] aOp = _v.AOp;
+        int pc = _v.Pc;
+        int nOp = _v.NOp;
+        int _safeCtr = 0;
+        int _lastPc = -1;
+        var _pcTrace = new System.Collections.Generic.Queue<int>(32);
+
+        while (pc < nOp)
+        {
+            if (++_safeCtr > 500_000)
+            {
+
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"INFINITE_LOOP at pc={pc} op={aOp[pc].Opcode} nOp={nOp}");
+                for (int di = 0; di < nOp; di++)
+                    sb.AppendLine($"  [{di:D2}] {aOp[di].Opcode} P1={aOp[di].P1} P2={aOp[di].P2} P3={aOp[di].P3} P4={aOp[di].P4.Z ?? aOp[di].P4.I.ToString()}");
+                string trace = string.Join(",", _pcTrace);
+                sb.Append($"  recent=[{trace}]");
+                _v.ZErrMsg = sb.ToString();
+                _v.EVdbeState = VdbeState.Halt;
+                _v.Rc = 1;
+                return StepResult.Error;
+            }
+            if (_safeCtr > 499_970) { if (_pcTrace.Count >= 30) _pcTrace.Dequeue(); _pcTrace.Enqueue(pc); }
+            _lastPc = pc;
+            ref VdbeOp op = ref aOp[pc];
+            int nextPc = pc + 1;
+
+            if (_v.Db is SatsaviConnection traceConn && traceConn.VdbeTrace)
+                Console.Error.WriteLine($"VDBE({pc}): {op.Opcode} P1={op.P1} P2={op.P2} P3={op.P3} P4={op.P4.Z ?? op.P4.I.ToString()}");
+
+            switch (op.Opcode)
+            {
+
+
+                case Opcode.Init:
+
+                    if (op.P2 > 0) { pc = op.P2; continue; }
+                    break;
+
+                case Opcode.Goto:
+                    pc = op.P2;
+                    continue;
+
+                case Opcode.Gosub:
+                    aMem[op.P1].SetInt64(pc + 1);
+                    pc = op.P2;
+                    continue;
+
+                case Opcode.Return:
+                    pc = (int)aMem[op.P1].I;
+                    continue;
+
+                case Opcode.Halt:
+                    _v.Pc = pc;
+                    _v.EVdbeState = VdbeState.Halt;
+                    _v.Rc = op.P1;
+                    if (!string.IsNullOrEmpty(op.P4.Z)) _v.ZErrMsg = op.P4.Z;
+                    if (op.P1 == 0)
+                    {
+
+
+                        bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
+                        if (!_v.NoAutoCommit && !inExplicit) _v.Btree?.Commit();
+                        return StepResult.Done;
+                    }
+                    _v.Btree?.Rollback(op.P1, 0);
+                    return StepResult.Error;
+
+                case Opcode.Noop:
+                case Opcode.Explain:
+                    break;
+
+                case Opcode.VCallStmt:
+                    {
+
+
+                        var encoded = op.P4.Z;
+                        if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
+                        {
+
+                            int sepIdx = encoded.IndexOf('\x01');
+                            string tableName = sepIdx >= 0 ? encoded[..sepIdx] : "";
+                            string sql = sepIdx >= 0 ? encoded[(sepIdx + 1)..] : encoded;
+
+                            int newBase = op.P1;
+                            int nCols2 = op.P2;
+                            int oldBase = op.P3;
+
+
+                            if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
+                            {
+                                var trigTable = trigConn.Schema.FindTable(tableName, "main");
+                                if (trigTable != null)
+                                {
+                                    trigConn.Schema.TriggerTableInfo = trigTable;
+                                    if (newBase > 0)
+                                    {
+                                        var newRow = new Mem[nCols2];
+                                        for (int ni = 0; ni < nCols2; ni++)
+                                        {
+                                            int ri = newBase + ni;
+                                            newRow[ni] = ri < aMem.Length ? aMem[ri] : new Mem();
+                                        }
+                                        trigConn.Schema.TriggerNewRow = newRow;
+                                    }
+                                    if (oldBase > 0)
+                                    {
+                                        var oldRow = new Mem[nCols2];
+                                        for (int oi = 0; oi < nCols2; oi++)
+                                        {
+                                            int ri = oldBase + oi;
+                                            oldRow[oi] = ri < aMem.Length ? aMem[ri] : new Mem();
+                                        }
+                                        trigConn.Schema.TriggerOldRow = oldRow;
+                                    }
+                                }
+                            }
+
+                            try
+                            {
+                                if (!string.IsNullOrEmpty(sql))
+                                {
+                                    using var trigCmd = trigConn.CreateCommand();
+                                    trigCmd.CommandText = sql;
+                                    trigCmd.ExecuteNonQuery();
+                                }
+                            }
+                            finally
+                            {
+
+                                trigConn.Schema.TriggerNewRow = null;
+                                trigConn.Schema.TriggerOldRow = null;
+                                trigConn.Schema.TriggerTableInfo = null;
+                            }
+                        }
+                        break;
+                    }
+
+
+                case Opcode.SubQueryEval:
+                    {
+
+
+                        string? sqSql = op.P4.Z;
+                        if (string.IsNullOrEmpty(sqSql)) break;
+                        if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
+
+                        int mode = op.P2;
+
+                        if (mode == 4)
+                        {
+
+                            if (aMem[op.P1].Obj != null) break;
+                            var inSet = new System.Collections.Generic.HashSet<string>(
+                                System.StringComparer.Ordinal);
+                            using var inSub = sqConn.Prepare(sqSql);
+                            inSub.Vdbe.NoAutoCommit = true;
+                            while (inSub.Step() == StepResult.Row)
+                            {
+                                var inRow = inSub.Vdbe.PResultRow;
+                                if (inRow?.Length > 0)
+                                    inSet.Add(MemToString(inRow[0]));
+                            }
+                            aMem[op.P1].Obj = inSet;
+                            break;
+                        }
+
+                        using var sub = sqConn.Prepare(sqSql);
+                        sub.Vdbe.NoAutoCommit = true;
+
+                        if (mode == 2)
+                        {
+                            if (sub.Step() == StepResult.Row)
+                            {
+                                var row = sub.Vdbe.PResultRow;
+                                if (row?.Length > 0) Copy(row[0], aMem[op.P1]);
+                                else aMem[op.P1].SetNull();
+                            }
+                            else aMem[op.P1].SetNull();
+                        }
+                        else if (mode == 3)
+                        {
+                            aMem[op.P1].SetInt64(sub.Step() == StepResult.Row ? 1L : 0L);
+                        }
+                        else if (mode == 5)
+                        {
+                            // INTERSECT: keep only rows in ephemeral that also appear in subquery
+                            var eph = _v.Cursor(op.P1);
+                            if (eph?.EphRows == null) break;
+                            var subSet = new System.Collections.Generic.HashSet<string>(
+                                System.StringComparer.Ordinal);
+                            while (sub.Step() == StepResult.Row)
+                            {
+                                var row = sub.Vdbe.PResultRow;
+                                if (row != null && row.Length > 0)
+                                    subSet.Add(MakeRowHash(row));
+                            }
+                            eph.EphRows.RemoveAll(r =>
+                            {
+                                var desRow = DeserializeEphRow(r);
+                                return !subSet.Contains(MakeRowHash(desRow));
+                            });
+                            eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
+                                eph.EphRows.Select(r => MakeRowHash(DeserializeEphRow(r))),
+                                System.StringComparer.Ordinal);
+                        }
+                        else if (mode == 6)
+                        {
+                            // EXCEPT: remove from ephemeral any rows that appear in subquery
+                            var eph = _v.Cursor(op.P1);
+                            if (eph?.EphRows == null) break;
+                            var subSet = new System.Collections.Generic.HashSet<string>(
+                                System.StringComparer.Ordinal);
+                            while (sub.Step() == StepResult.Row)
+                            {
+                                var row = sub.Vdbe.PResultRow;
+                                if (row != null && row.Length > 0)
+                                    subSet.Add(MakeRowHash(row));
+                            }
+                            eph.EphRows.RemoveAll(r =>
+                            {
+                                var desRow = DeserializeEphRow(r);
+                                return subSet.Contains(MakeRowHash(desRow));
+                            });
+                            eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
+                                eph.EphRows.Select(r => MakeRowHash(DeserializeEphRow(r))),
+                                System.StringComparer.Ordinal);
+                        }
+                        else if (mode == 7)
+                        {
+                            // UNION dedup-merge: dedup existing EphRows, then add new rows with dedup
+                            var eph = _v.Cursor(op.P1);
+                            if (eph?.EphRows == null) break;
+
+                            // Rebuild EphValueSet and deduplicate existing rows
+                            var mergeSet = new System.Collections.Generic.HashSet<string>(
+                                System.StringComparer.Ordinal);
+                            var dedupedRows = new System.Collections.Generic.List<byte[]>(eph.EphRows.Count);
+                            foreach (var existRow in eph.EphRows)
+                            {
+                                var desRow = DeserializeEphRow(existRow);
+                                if (mergeSet.Add(MakeRowHash(desRow)))
+                                    dedupedRows.Add(existRow);
+                            }
+                            eph.EphRows = dedupedRows;
+                            eph.EphValueSet = mergeSet;
+
+                            // Add new rows with dedup
+                            while (sub.Step() == StepResult.Row)
+                            {
+                                var row = sub.Vdbe.PResultRow;
+                                if (row == null || row.Length == 0) continue;
+                                string hash = MakeRowHash(row);
+                                if (!eph.EphValueSet.Add(hash)) continue;
+                                eph.EphRows.Add(SerializeMemRow(row));
+                            }
+                        }
+                        else
+                        {
+                            var eph = _v.Cursor(op.P1);
+                            if (eph?.EphRows == null) break;
+                            bool dedup = mode == 1;
+                            if (dedup && eph.EphValueSet == null)
+                                eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
+                                    System.StringComparer.Ordinal);
+
+                            while (sub.Step() == StepResult.Row)
+                            {
+                                var row = sub.Vdbe.PResultRow;
+                                if (row == null || row.Length == 0) continue;
+
+                                if (dedup)
+                                {
+                                    string hash = MakeRowHash(row);
+                                    if (!eph.EphValueSet!.Add(hash)) continue;
+                                }
+
+                                byte[] record = SerializeMemRow(row);
+                                eph.EphRows.Add(record);
+
+
+                                if (!dedup)
+                                {
+                                    if (eph.EphValueSet == null)
+                                        eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
+                                            System.StringComparer.Ordinal);
+                                    eph.EphValueSet.Add(MemToString(row[0]));
+                                }
+                            }
+                        }
+                        break;
+                    }
+
+                case Opcode.EphHas:
+                    {
+
+
+                        if (aMem[op.P1].Obj == null)
+                            aMem[op.P1].Obj = new System.Collections.Generic.HashSet<string>();
+                        var setObj = (System.Collections.Generic.HashSet<string>)aMem[op.P1].Obj!;
+                        string key = MemToString(aMem[op.P3]);
+                        if (setObj.Contains(key)) { pc = op.P2; continue; }
+                        break;
+                    }
+
+                case Opcode.EphAdd:
+                    {
+
+                        if (aMem[op.P1].Obj == null)
+                            aMem[op.P1].Obj = new System.Collections.Generic.HashSet<string>();
+                        var addSet = (System.Collections.Generic.HashSet<string>)aMem[op.P1].Obj!;
+                        addSet.Add(MemToString(aMem[op.P3]));
+                        break;
+                    }
+
+
+                case Opcode.Integer:
+                    aMem[op.P2].SetInt64(op.P1);
+                    break;
+
+                case Opcode.Int64:
+                    aMem[op.P2].SetInt64(op.P4.I64);
+                    break;
+
+                case Opcode.Real:
+                    aMem[op.P2].SetDouble(op.P4.R);
+                    break;
+
+                case Opcode.String8:
+                case Opcode.String:
+                    {
+                        string? s = op.P4.Z;
+                        if (s == null) { aMem[op.P2].SetNull(); break; }
+                        byte[] b = Encoding.UTF8.GetBytes(s);
+                        aMem[op.P2].SetString(b, b.Length);
+                        break;
+                    }
+
+                case Opcode.Null:
+
+                    for (int i = op.P2; i <= (op.P3 >= op.P2 ? op.P3 : op.P2); i++)
+                        aMem[i].SetNull();
+                    break;
+
+                case Opcode.Blob:
+                    {
+                        byte[]? b = op.P4.Blob;
+                        if (b == null) { aMem[op.P2].SetBlob(Array.Empty<byte>(), 0); break; }
+                        aMem[op.P2].SetBlob(b, op.P1);
+                        break;
+                    }
+
+                case Opcode.SoftNull:
+                    aMem[op.P2].Flags = MemFlags.Null | MemFlags.Cleared;
+                    break;
+
+
+                case Opcode.Move:
+                    {
+                        int n = op.P3;
+                        for (int i = 0; i < n; i++)
+                        {
+                            Copy(aMem[op.P1 + i], aMem[op.P2 + i]);
+                            aMem[op.P1 + i].SetNull();
+                        }
+                        break;
+                    }
+
+                case Opcode.Copy:
+                    {
+                        int n = op.P3 + 1;
+                        for (int i = 0; i < n; i++)
+                            Copy(aMem[op.P1 + i], aMem[op.P2 + i]);
+                        break;
+                    }
+
+                case Opcode.SCopy:
+                    ShallowCopy(aMem[op.P1], aMem[op.P2]);
+                    break;
+
+                case Opcode.IntCopy:
+                    aMem[op.P2].SetInt64(aMem[op.P1].I);
+                    break;
+
+
+                case Opcode.Add:
+                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '+');
+                    break;
+
+                case Opcode.Subtract:
+                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '-');
+                    break;
+
+                case Opcode.Multiply:
+                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '*');
+                    break;
+
+                case Opcode.Divide:
+                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '/');
+                    break;
+
+                case Opcode.Remainder:
+                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '%');
+                    break;
+
+                case Opcode.Concat:
+                    ConcatOp(aMem[op.P1], aMem[op.P2], aMem[op.P3]);
+                    break;
+
+                case Opcode.Negative:
+                    {
+                        var src = aMem[op.P1];
+                        if ((src.Flags & MemFlags.Int) != 0) aMem[op.P2].SetInt64(-src.I);
+                        else if ((src.Flags & MemFlags.Real) != 0) aMem[op.P2].SetDouble(-src.R);
+                        else aMem[op.P2].SetNull();
+                        break;
+                    }
+
+                case Opcode.AbsValue:
+                    {
+                        var src = aMem[op.P1];
+                        if ((src.Flags & MemFlags.Int) != 0) aMem[op.P2].SetInt64(Math.Abs(src.I));
+                        else if ((src.Flags & MemFlags.Real) != 0) aMem[op.P2].SetDouble(Math.Abs(src.R));
+                        else Copy(src, aMem[op.P2]);
+                        break;
+                    }
+
+
+                case Opcode.BitAnd:
+                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) & IntVal(aMem[op.P2]));
+                    break;
+
+                case Opcode.BitOr:
+                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) | IntVal(aMem[op.P2]));
+                    break;
+
+                case Opcode.BitNot:
+                    aMem[op.P2].SetInt64(~IntVal(aMem[op.P1]));
+                    break;
+
+                case Opcode.ShiftLeft:
+                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) << (int)(IntVal(aMem[op.P1]) & 63));
+                    break;
+
+                case Opcode.ShiftRight:
+                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) >> (int)(IntVal(aMem[op.P1]) & 63));
+                    break;
+
+
+                case Opcode.And:
+                    LogicOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], false);
+                    break;
+
+                case Opcode.Or:
+                    LogicOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], true);
+                    break;
+
+                case Opcode.Not:
+                    {
+                        var src = aMem[op.P1];
+                        if ((src.Flags & MemFlags.Null) != 0) aMem[op.P2].SetNull();
+                        else aMem[op.P2].SetInt64(IntVal(src) == 0 ? 1 : 0);
+                        break;
+                    }
+
+
+                case Opcode.IsNull:
+                    if ((aMem[op.P1].Flags & MemFlags.Null) != 0) { pc = op.P2; continue; }
+                    break;
+
+                case Opcode.NotNull:
+                    if ((aMem[op.P1].Flags & MemFlags.Null) == 0) { pc = op.P2; continue; }
+                    break;
+
+                case Opcode.ZeroOrNull:
+                    if ((aMem[op.P1].Flags & MemFlags.Null) != 0) aMem[op.P3].SetNull();
+                    else aMem[op.P3].SetInt64(0);
+                    break;
+
+                case Opcode.AddImm:
+                    {
+
+                        var m = aMem[op.P1];
+                        long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I
+                               : (m.Flags & MemFlags.Real) != 0 ? (long)m.R : 0L;
+                        aMem[op.P1].SetInt64(v + op.P2);
+                        break;
+                    }
+
+                case Opcode.IfPos:
+                    {
+
+                        var m = aMem[op.P1];
+                        long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I
+                               : (m.Flags & MemFlags.Real) != 0 ? (long)m.R : 0L;
+                        if (v > 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+                case Opcode.DecrJumpZero:
+                    {
+
+                        var m = aMem[op.P1];
+                        long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I : 0L;
+                        v--;
+                        aMem[op.P1].SetInt64(v);
+                        if (v <= 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.Eq:
+                case Opcode.Ne:
+                case Opcode.Lt:
+                case Opcode.Le:
+                case Opcode.Gt:
+                case Opcode.Ge:
+                    {
+                        int cmp = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null);
+                        bool jump = op.Opcode switch
+                        {
+                            Opcode.Eq => cmp == 0,
+                            Opcode.Ne => cmp != 0,
+                            Opcode.Lt => cmp < 0,
+                            Opcode.Le => cmp <= 0,
+                            Opcode.Gt => cmp > 0,
+                            Opcode.Ge => cmp >= 0,
+                            _ => false,
+                        };
+
+                        bool anyNull = (aMem[op.P1].Flags & MemFlags.Null) != 0 ||
+                                       (aMem[op.P3].Flags & MemFlags.Null) != 0;
+                        if (anyNull)
+                        {
+                            jump = (op.P5 & 0x10) != 0;
+                            if (!jump) { break; }
+                        }
+                        if (jump) { pc = op.P2; continue; }
+                        break;
+                    }
+
+                case Opcode.Compare:
+
+                    _lastCompare = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null);
+                    break;
+
+                case Opcode.Jump:
+                    if (_lastCompare < 0) { pc = op.P1; continue; }
+                    else if (_lastCompare == 0) { pc = op.P2; continue; }
+                    else { pc = op.P3; continue; }
+
+
+                case Opcode.If:
+                    {
+                        var m = aMem[op.P1];
+                        if ((m.Flags & MemFlags.Null) != 0) break;
+                        if (IntVal(m) != 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+                case Opcode.IfNot:
+                    {
+                        var m = aMem[op.P1];
+                        if ((m.Flags & MemFlags.Null) != 0) break;
+                        if (IntVal(m) == 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+                case Opcode.IfNullRow:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null && cur.NullRow) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.Variable:
+                    {
+                        int varNo = op.P1 - 1;
+                        if (varNo >= 0 && varNo < _v.AVar.Length)
+                            Copy(_v.AVar[varNo], aMem[op.P2]);
+                        else
+                            aMem[op.P2].SetNull();
+                        break;
+                    }
+
+
+                case Opcode.Sequence:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null)
+                            aMem[op.P2].SetInt64(cur.SeqCount++);
+                        break;
+                    }
+
+
+                case Opcode.ResultRow:
+                    {
+
+                        int n = op.P2;
+                        var row = new Mem[n];
+                        for (int i = 0; i < n; i++)
+                            row[i] = aMem[op.P1 + i].ShallowCopy();
+                        _v.PResultRow = row;
+                        _v.Pc = nextPc;
+                        return StepResult.Row;
+                    }
+
+
+                case Opcode.OpenRead:
+                case Opcode.OpenWrite:
+                    {
+                        int csr = op.P1;
+                        EnsureCursor(csr);
+                        var cur = _v.ApCsr[csr];
+                        cur.ECurType = CursorType.BTree;
+                        cur.PgnoRoot = (uint)op.P2;
+                        cur.NullRow = true;
+                        cur.ARow = null;
+                        cur.IsTable = op.P4Type != P4Type.KeyInfo;
+
+                        if (_v.Db is SatsaviConnection vtOpenConn)
+                        {
+                            var tblName = op.P4.Z;
+                            if (tblName != null)
+                            {
+                                var vtTbl = vtOpenConn.Schema.FindTable(tblName);
+                                if (vtTbl?.IsFts5 == true)
+                                {
+                                    cur.FtsTable = vtTbl.FtsIndex;
+                                    break;
+                                }
+                                if (vtTbl?.IsRTree == true)
+                                {
+                                    cur.RTreeTable = vtTbl.RTreeIndex;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (_v.Btree != null)
+                        {
+                            bool wrFlag = op.Opcode == Opcode.OpenWrite;
+                            var rc2 = _v.Btree.OpenCursor(out BtCursor? btc, cur.PgnoRoot, wrFlag, null);
+                            if (rc2 == ResultCode.OK && btc != null)
+                                cur.PBtCursor = btc;
+                        }
+                        break;
+                    }
+
+                case Opcode.OpenEphemeral:
+                case Opcode.OpenAutoindex:
+                    {
+                        int csr = op.P1;
+                        EnsureCursor(csr);
+                        _v.ApCsr[csr].ECurType = CursorType.BTree;
+                        _v.ApCsr[csr].IsEphemeral = true;
+                        _v.ApCsr[csr].NullRow = true;
+                        _v.ApCsr[csr].EphRows = new List<byte[]>();
+                        _v.ApCsr[csr].EphReadIdx = -1;
+                        break;
+                    }
+
+                case Opcode.OpenIndex:
+                    {
+
+                        int csr = op.P1;
+                        EnsureCursor(csr);
+                        var cur = _v.ApCsr[csr];
+                        cur.ECurType = CursorType.BTree;
+                        cur.NullRow = true;
+                        cur.ARow = null;
+                        if (_v.Db is global::SatsaviDB.SatsaviConnection sconn2)
+                        {
+                            var idxInfo = sconn2.Schema.FindIndex(op.P4.Z ?? "");
+                            cur.IndexData = idxInfo;
+                        }
+                        cur.IndexReadIdx = 0;
+                        break;
+                    }
+
+                case Opcode.Close:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null)
+                        {
+                            cur.PBtCursor?.Close();
+                            cur.PBtCursor = null;
+                            cur.NullRow = true;
+                        }
+                        break;
+                    }
+
+                case Opcode.Rewind:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null) { pc = op.P2; continue; }
+
+                        if (cur.FtsTable != null)
+                        {
+                            cur.FtsScanEnum = cur.FtsTable.Docs.Keys.GetEnumerator();
+                            if (!cur.FtsScanEnum.MoveNext()) { cur.NullRow = true; pc = op.P2; continue; }
+                            cur.FtsCurrentRowid = cur.FtsScanEnum.Current;
+                            cur.NullRow = false;
+                            break;
+                        }
+
+                        if (cur.RTreeTable != null)
+                        {
+                            cur.RTreeScanEnum = cur.RTreeTable.Entries.Keys.GetEnumerator();
+                            if (!cur.RTreeScanEnum.MoveNext()) { cur.NullRow = true; pc = op.P2; continue; }
+                            cur.RTreeCurrentRowid = cur.RTreeScanEnum.Current;
+                            cur.NullRow = false;
+                            break;
+                        }
+
+
+                        if (cur.ECurType == CursorType.Sorter)
+                        {
+                            var s = cur.PSorter;
+                            if (s == null || s.Records.Count == 0) { cur.NullRow = true; pc = op.P2; continue; }
+                            s.ReadIdx = 0;
+                            cur.NullRow = false;
+                            break;
+                        }
+
+
+                        if (cur.IndexData != null)
+                        {
+                            cur.IndexReadIdx = 0;
+                            if (cur.IndexData.Entries.Count == 0) { cur.NullRow = true; pc = op.P2; continue; }
+                            cur.NullRow = false;
+                            break;
+                        }
+
+
+                        if (cur.IsEphemeral && cur.EphRows != null)
+                        {
+                            if (cur.EphRows.Count == 0) { cur.NullRow = true; pc = op.P2; continue; }
+                            cur.EphReadIdx = 0;
+                            cur.EphScanEnd = int.MaxValue;
+                            cur.NullRow = false;
+                            cur.ARow = cur.EphRows[0];
+                            cur.CacheStatus = 0;
+                            break;
+                        }
+
+                        if (cur.PBtCursor == null) { pc = op.P2; continue; }
+                        var rc2 = cur.PBtCursor.First(out int pRes);
+                        if (rc2 != ResultCode.OK || pRes != 0)
+                        {
+                            cur.NullRow = true;
+                            pc = op.P2; continue;
+                        }
+                        cur.NullRow = false;
+                        cur.ARow = null;
+                        break;
+                    }
+
+                case Opcode.Next:
+                    {
+                        var cur = _v.Cursor(op.P1);
+
+                        if (cur?.FtsTable != null)
+                        {
+                            if (cur.FtsScanEnum != null && cur.FtsScanEnum.MoveNext())
+                            {
+                                cur.FtsCurrentRowid = cur.FtsScanEnum.Current;
+                                cur.NullRow = false;
+                                _v.CacheCtr++;
+                                pc = op.P2; continue;
+                            }
+                            cur.NullRow = true;
+                            break;
+                        }
+
+                        if (cur?.RTreeTable != null)
+                        {
+                            if (cur.RTreeScanEnum != null && cur.RTreeScanEnum.MoveNext())
+                            {
+                                cur.RTreeCurrentRowid = cur.RTreeScanEnum.Current;
+                                cur.NullRow = false;
+                                _v.CacheCtr++;
+                                pc = op.P2; continue;
+                            }
+                            cur.NullRow = true;
+                            break;
+                        }
+
+                        if (cur?.IndexData != null)
+                        {
+                            cur.IndexReadIdx++;
+                            if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
+                            {
+                                cur.NullRow = false;
+                                _v.CacheCtr++;
+                                pc = op.P2; continue;
+                            }
+                            cur.NullRow = true;
+                            break;
+                        }
+
+                        if (cur?.IsEphemeral == true && cur.EphRows != null)
+                        {
+                            cur.EphReadIdx++;
+                            int ephLimit = Math.Min(cur.EphScanEnd, cur.EphRows.Count);
+                            if (cur.EphReadIdx < ephLimit)
+                            {
+                                cur.NullRow = false;
+                                cur.ARow = cur.EphRows[cur.EphReadIdx];
+                                cur.CacheStatus = 0;
+                                _v.CacheCtr++;
+                                pc = op.P2; continue;
+                            }
+                            cur.NullRow = true;
+                            break;
+                        }
+                        if (cur?.PBtCursor == null || cur.NullRow) break;
+                        var rc2 = cur.PBtCursor.Next(0);
+                        if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
+                        {
+                            cur.NullRow = false;
+                            cur.ARow = null;
+                            _v.CacheCtr++;
+                            pc = op.P2; continue;
+                        }
+                        cur.NullRow = true;
+                        break;
+                    }
+
+                case Opcode.Prev:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PBtCursor == null || cur.NullRow) break;
+                        var rc2 = cur.PBtCursor.Previous(0);
+                        if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
+                        {
+                            cur.NullRow = false;
+                            cur.ARow = null;
+                            _v.CacheCtr++;
+                            pc = op.P2; continue;
+                        }
+                        cur.NullRow = true;
+                        break;
+                    }
+
+                case Opcode.Last:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PBtCursor == null) { pc = op.P2; continue; }
+                        var rc2 = cur.PBtCursor.Last(out int pRes);
+                        if (rc2 != ResultCode.OK || pRes != 0)
+                        {
+                            cur.NullRow = true;
+                            pc = op.P2; continue;
+                        }
+                        cur.NullRow = false;
+                        cur.ARow = null;
+                        break;
+                    }
+
+                case Opcode.NullRow:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null) cur.NullRow = true;
+                        break;
+                    }
+
+
+                case Opcode.Rowid:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow)
+                            aMem[op.P2].SetNull();
+                        else if (cur.FtsTable != null)
+                            aMem[op.P2].SetInt64(cur.FtsCurrentRowid);
+                        else if (cur.RTreeTable != null)
+                            aMem[op.P2].SetInt64(cur.RTreeCurrentRowid);
+                        else if (cur.PBtCursor != null)
+                            aMem[op.P2].SetInt64(cur.PBtCursor.IntegerKey());
+                        else
+                            aMem[op.P2].SetNull();
+                        break;
+                    }
+
+                case Opcode.NewRowid:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        long rowid = 1;
+                        if (cur?.FtsTable != null)
+                        {
+                            rowid = cur.FtsTable.Docs.Count > 0 ? cur.FtsTable.Docs.Keys.Max() + 1 : 1;
+                        }
+                        else if (cur?.RTreeTable != null)
+                        {
+                            rowid = cur.RTreeTable.Entries.Count > 0 ? cur.RTreeTable.Entries.Keys.Max() + 1 : 1;
+                        }
+                        else if (cur?.PBtCursor != null)
+                        {
+                            var lrc = cur.PBtCursor.Last(out int pRes);
+                            if (lrc == ResultCode.OK && pRes == 0 && !cur.PBtCursor.Eof())
+                                rowid = cur.PBtCursor.IntegerKey() + 1;
+                        }
+                        else if (cur != null)
+                            rowid = ++cur.SeqCount;
+                        aMem[op.P2].SetInt64(rowid);
+                        break;
+                    }
+
+
+                case Opcode.Column:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow)
+                        { aMem[op.P3].SetNull(); break; }
+
+                        if (cur.FtsTable != null)
+                        {
+                            if (op.P2 == 0)
+                            { aMem[op.P3].SetInt64(cur.FtsCurrentRowid); break; }
+                            if (!cur.FtsTable.Docs.TryGetValue(cur.FtsCurrentRowid, out var docVals))
+                            { aMem[op.P3].SetNull(); break; }
+                            if (op.P2 < docVals.Length)
+                                aMem[op.P3].SetString(Encoding.UTF8.GetBytes(docVals[op.P2]), docVals[op.P2].Length);
+                            else
+                                aMem[op.P3].SetNull();
+                            break;
+                        }
+
+                        if (cur.RTreeTable != null)
+                        {
+                            if (!cur.RTreeTable.Entries.TryGetValue(cur.RTreeCurrentRowid, out var coords))
+                            { aMem[op.P3].SetNull(); break; }
+                            var colIdx = op.P2;
+                            if (colIdx == 0)
+                                aMem[op.P3].SetInt64(cur.RTreeCurrentRowid);
+                            else if (colIdx - 1 < coords.Length)
+                                aMem[op.P3].SetDouble(coords[colIdx - 1]);
+                            else
+                                aMem[op.P3].SetNull();
+                            break;
+                        }
+
+
+                        if (cur.IsEphemeral && cur.EphRows != null)
+                        {
+                            var ephRow = cur.ARow;
+                            if (ephRow == null) { aMem[op.P3].SetNull(); break; }
+                            if (cur.CacheStatus != _v.CacheCtr || cur.AType == null)
+                            {
+                                ParseRowHeader(cur, ephRow);
+                                cur.CacheStatus = _v.CacheCtr;
+                            }
+                            int col2 = op.P2;
+                            if (cur.AType != null && cur.AOffset != null && col2 < cur.NField)
+                                VdbeMem.SerialGet(ephRow.AsSpan((int)cur.AOffset[col2]), cur.AType[col2], aMem[op.P3]);
+                            else
+                                aMem[op.P3].SetNull();
+                            break;
+                        }
+
+                        if (cur.PBtCursor == null)
+                        { aMem[op.P3].SetNull(); break; }
+
+
+                        if (cur.ARow == null || cur.CacheStatus != _v.CacheCtr)
+                        {
+                            uint payloadSz = cur.PBtCursor.PayloadSize();
+                            if (payloadSz == 0) { aMem[op.P3].SetNull(); break; }
+                            var row = new byte[payloadSz];
+                            var payRc = cur.PBtCursor.Payload(0, payloadSz, row.AsSpan());
+                            if (payRc != ResultCode.OK) { aMem[op.P3].SetNull(); break; }
+                            ParseRowHeader(cur, row);
+                            cur.CacheStatus = _v.CacheCtr;
+                        }
+
+                        int col = op.P2;
+                        if (cur.AType != null && cur.AOffset != null && col < cur.NField)
+                            VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[col]), cur.AType[col], aMem[op.P3]);
+                        else
+                            aMem[op.P3].SetNull();
+                        break;
+                    }
+
+
+                case Opcode.MakeRecord:
+                    {
+                        int nField = op.P2;
+                        int regBase = op.P1;
+
+                        var types = new uint[nField];
+                        int total = 0;
+                        for (int i = 0; i < nField; i++)
+                        {
+                            types[i] = VdbeMem.SerialType(aMem[regBase + i], 4);
+                            total += VdbeMem.SerialTypeLen(types[i]);
+                        }
+
+                        var hdr = new byte[nField + 4];
+                        int hdrLen = 0;
+                        foreach (var t in types) hdrLen += WriteVarint(hdr.AsSpan(hdrLen), t);
+                        int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
+                        var record = new byte[hdrTotal + total];
+                        int pos = WriteVarint(record, (ulong)(hdrTotal));
+                        for (int i = 0; i < nField; i++) pos += WriteVarint(record.AsSpan(pos), types[i]);
+                        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(record.AsSpan(pos), aMem[regBase + i], types[i]);
+                        aMem[op.P3].SetBlob(record, pos);
+                        break;
+                    }
+
+
+                case Opcode.Insert:
+                case Opcode.InsertInt:
+                    {
+                        if (_v.Db is SatsaviConnection qoConn && qoConn.QueryOnly)
+                            throw new InvalidOperationException("attempt to write a readonly database");
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null) break;
+
+                        long rowid = op.Opcode == Opcode.InsertInt
+                            ? (long)op.P3
+                            : aMem[op.P3].I;
+                        var recMem = aMem[op.P2];
+                        byte[]? recData = recMem.Z != null ? recMem.Z[..recMem.N] : null;
+                        if (recData == null) { _v.NChange++; break; }
+
+                        if (cur.FtsTable != null)
+                        {
+                            var vals = DecodeRecordStrings(recData);
+                            cur.FtsTable.Remove(rowid);
+                            cur.FtsTable.Index(rowid, vals);
+                            _v.NChange++;
+                            if (_v.Db is SatsaviConnection connFts)
+                            { connFts.LastInsertRowid = rowid; connFts.Changes++; connFts.TotalChanges++; }
+                            break;
+                        }
+
+                        if (cur.RTreeTable != null)
+                        {
+                            var vals = DecodeRecordDoubles(recData);
+                            if (vals.Length > 0)
+                            {
+                                var coords = vals.Length > 1 ? vals[1..] : vals;
+                                cur.RTreeTable.Entries[rowid] = coords;
+                            }
+                            _v.NChange++;
+                            if (_v.Db is SatsaviConnection connRt)
+                            { connRt.LastInsertRowid = rowid; connRt.Changes++; connRt.TotalChanges++; }
+                            break;
+                        }
+
+                        if (cur.IsEphemeral && cur.EphRows != null)
+                        {
+                            cur.EphRows.Add(recData);
+                            _v.NChange++;
+                            break;
+                        }
+
+                        if (cur.PBtCursor != null)
+                        {
+                            var payload = new BtreePayload
+                            {
+                                NKey = rowid,
+                                PData = recData,
+                                NData = recData.Length,
+                            };
+                            var irc = cur.PBtCursor.Insert(payload, 0, 0);
+                            if (irc != ResultCode.OK)
+                                _v.ZErrMsg = $"Insert failed: {irc}";
+                        }
+                        cur.ARow = null;
+                        _v.CacheCtr++;
+                        _v.NChange++;
+                        if (_v.Db is SatsaviConnection connIns)
+                        {
+                            connIns.LastInsertRowid = rowid;
+                            connIns.Changes++;
+                            connIns.TotalChanges++;
+                        }
+                        break;
+                    }
+
+                case Opcode.Delete:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.FtsTable != null)
+                        {
+                            cur.FtsTable.Remove(cur.FtsCurrentRowid);
+                            _v.NChange++;
+                            if (_v.Db is SatsaviConnection connFtsDel)
+                            { connFtsDel.Changes++; connFtsDel.TotalChanges++; }
+                            break;
+                        }
+                        if (cur?.RTreeTable != null)
+                        {
+                            cur.RTreeTable.Entries.Remove(cur.RTreeCurrentRowid);
+                            _v.NChange++;
+                            if (_v.Db is SatsaviConnection connRtDel)
+                            { connRtDel.Changes++; connRtDel.TotalChanges++; }
+                            break;
+                        }
+                        if (cur?.PBtCursor != null)
+                        {
+                            var drc = cur.PBtCursor.Delete(op.P2);
+                            if (drc == ResultCode.OK)
+                            {
+                                _v.NChange++;
+                                if (_v.Db is SatsaviConnection connDel)
+                                { connDel.Changes++; connDel.TotalChanges++; }
+                            }
+                            cur.ARow = null;
+                            _v.CacheCtr++;
+                        }
+                        else
+                        {
+                            _v.NChange++;
+                            if (_v.Db is SatsaviConnection connDel2)
+                            { connDel2.Changes++; connDel2.TotalChanges++; }
+                        }
+                        break;
+                    }
+
+
+                case Opcode.NotExists:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        long rid = IntVal(aMem[op.P3]);
+                        bool exists = false;
+                        if (cur?.RTreeTable != null)
+                        {
+                            exists = cur.RTreeTable.Entries.ContainsKey(rid);
+                            if (exists) { cur.RTreeCurrentRowid = rid; cur.NullRow = false; }
+                        }
+                        else if (cur?.FtsTable != null)
+                        {
+                            exists = cur.FtsTable.Docs.ContainsKey(rid);
+                            if (exists) { cur.FtsCurrentRowid = rid; cur.NullRow = false; }
+                        }
+                        else if (cur?.PBtCursor != null)
+                        {
+                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                            exists = rc2 == ResultCode.OK && pRes == 0;
+                            cur.ARow = null;
+                            if (exists) cur.NullRow = false;
+                        }
+                        if (!exists) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.Found:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        long rid = IntVal(aMem[op.P3]);
+                        bool exists = false;
+                        if (cur?.PBtCursor != null)
+                        {
+                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                            exists = rc2 == ResultCode.OK && pRes == 0;
+                            cur.ARow = null;
+                            if (exists) cur.NullRow = false;
+                        }
+                        if (exists) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.NotFound:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        long rid = IntVal(aMem[op.P3]);
+                        bool exists = false;
+                        if (cur?.PBtCursor != null)
+                        {
+                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                            exists = rc2 == ResultCode.OK && pRes == 0;
+                            cur.ARow = null;
+                            if (exists) cur.NullRow = false;
+                        }
+                        if (!exists) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.SeekGE:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null) break;
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        cur.IndexReadIdx = cur.IndexData.FindFirstGE(keys);
+                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { cur.NullRow = true; pc = op.P2; continue; }
+                        cur.NullRow = false;
+                        break;
+                    }
+
+
+                case Opcode.SeekGT:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null) break;
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        cur.IndexReadIdx = cur.IndexData.FindFirstGT(keys);
+                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { cur.NullRow = true; pc = op.P2; continue; }
+                        cur.NullRow = false;
+                        break;
+                    }
+
+
+                case Opcode.IdxGT:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
+                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
+                        if (cmp > 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.IdxGE:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
+                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
+                        if (cmp >= 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.IdxLT:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
+                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
+                        if (cmp < 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.IdxLE:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
+                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
+                        if (cmp <= 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.IdxRowid:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null || cur.NullRow) { aMem[op.P2].SetNull(); break; }
+                        if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
+                            aMem[op.P2].SetInt64(cur.IndexData.Entries[cur.IndexReadIdx].Rowid);
+                        else
+                            aMem[op.P2].SetNull();
+                        break;
+                    }
+
+
+                case Opcode.IdxInsert:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null) break;
+                        int nCols = op.P3;
+                        var keys = new global::SatsaviDB.Vdbe.Mem[nCols];
+                        for (int i = 0; i < nCols; i++)
+                            keys[i] = Mem.CloneMem(aMem[op.P2 + i]);
+                        long rowid = IntVal(aMem[op.P2 + nCols]);
+
+                        if (cur.IndexData.Unique && nCols > 0)
+                        {
+                            bool anyNull = false;
+                            for (int i = 0; i < nCols; i++)
+                                if ((keys[i].Flags & MemFlags.Null) != 0) { anyNull = true; break; }
+                            if (!anyNull)
+                            {
+                                int chkPos = cur.IndexData.FindFirstGE(keys);
+                                if (chkPos < cur.IndexData.Entries.Count)
+                                {
+                                    var existing = cur.IndexData.Entries[chkPos];
+                                    if (SatsaviDB.Compiler.IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0
+                                        && existing.Rowid != rowid)
+                                    {
+                                        string colName = cur.IndexData.Columns.Count > 0
+                                            ? cur.IndexData.Columns[0] : "?";
+                                        throw new SatsaviDB.SatsaviException(
+                                            $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
+                                    }
+                                }
+                            }
+                        }
+
+                        int pos = cur.IndexData.FindInsertPos(keys, rowid);
+                        cur.IndexData.Entries.Insert(pos, new IndexEntry(keys, rowid));
+                        break;
+                    }
+
+
+                case Opcode.IdxDelete:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null) break;
+                        int nCols = op.P3;
+                        var keys = ExtractSearchKeys(aMem, op.P2, nCols);
+                        long rowid = IntVal(aMem[op.P2 + nCols]);
+                        int pos = cur.IndexData.FindFirstGE(keys);
+                        while (pos < cur.IndexData.Entries.Count)
+                        {
+                            var e = cur.IndexData.Entries[pos];
+                            int cmp = IndexInfo.CompareKeys(e.Keys, keys, nCols);
+                            if (cmp != 0) break;
+                            if (e.Rowid == rowid) { cur.IndexData.Entries.RemoveAt(pos); break; }
+                            pos++;
+                        }
+                        break;
+                    }
+
+                case Opcode.Transaction:
+                    {
+
+                        _v.Btree?.BeginTrans(op.P2, out _);
+                        break;
+                    }
+
+                case Opcode.IdxConflict:
+                    {
+                        // Check if a conflicting entry exists in a UNIQUE index.
+                        // P1=cursor, P2=jump-on-conflict target, P3=keyReg, P4.I=nKeyCols
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null || !cur.IndexData.Unique) break;
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        bool anyNull = false;
+                        for (int i = 0; i < nCols; i++)
+                            if ((keys[i].Flags & MemFlags.Null) != 0) { anyNull = true; break; }
+                        if (anyNull) break; // NULLs never conflict in UNIQUE indexes
+                        int chkPos = cur.IndexData.FindFirstGE(keys);
+                        if (chkPos < cur.IndexData.Entries.Count)
+                        {
+                            var existing = cur.IndexData.Entries[chkPos];
+                            if (IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0)
+                            {
+                                pc = op.P2; continue; // conflict found → jump to skip label
+                            }
+                        }
+                        break;
+                    }
+
+
+                case Opcode.SeekLE:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null) break;
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+
+                        int pos = cur.IndexData.FindFirstGT(keys) - 1;
+                        if (pos < 0) { cur.NullRow = true; pc = op.P2; continue; }
+                        cur.IndexReadIdx = pos;
+                        cur.NullRow = false;
+                        break;
+                    }
+
+
+                case Opcode.SeekLT:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null) break;
+                        int nCols = op.P4.I;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        int pos = cur.IndexData.FindFirstGE(keys) - 1;
+                        if (pos < 0) { cur.NullRow = true; pc = op.P2; continue; }
+                        cur.IndexReadIdx = pos;
+                        cur.NullRow = false;
+                        break;
+                    }
+
+
+                case Opcode.SeekRowid:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        long rid = IntVal(aMem[op.P3]);
+                        bool found = false;
+                        if (cur?.PBtCursor != null)
+                        {
+                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                            found = rc2 == ResultCode.OK && pRes == 0;
+                            cur.ARow = null;
+                            _v.CacheCtr++;
+                        }
+                        cur!.NullRow = !found;
+                        if (!found) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.HaltIfNull:
+                    {
+                        if ((aMem[op.P3].Flags & MemFlags.Null) != 0)
+                        {
+                            _v.ZErrMsg = op.P4.Z ?? "NOT NULL constraint failed";
+                            _v.EVdbeState = VdbeState.Halt;
+                            _v.Rc = op.P1 != 0 ? op.P1 : 19;
+                            return StepResult.Error;
+                        }
+                        break;
+                    }
+
+
+                case Opcode.ResetSorter:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter != null)
+                        { cur.PSorter.Records.Clear(); cur.PSorter.ReadIdx = -1; }
+                        break;
+                    }
+
+
+                case Opcode.IfNotZero:
+                    {
+                        long v = IntVal(aMem[op.P1]);
+                        if (v != 0) { pc = op.P2; continue; }
+                        break;
+                    }
+
+
+                case Opcode.MemMax:
+                    {
+                        long a = IntVal(aMem[op.P1]);
+                        long b = IntVal(aMem[op.P2]);
+                        if (b > a) aMem[op.P1].SetInt64(b);
+                        break;
+                    }
+
+
+                case Opcode.Savepoint:
+                    {
+
+
+                        string? spName = op.P4.Z;
+                        if (spName == null) break;
+                        if (_v.Btree == null) break;
+                        switch (op.P1)
+                        {
+                            case 0: _v.Btree.BeginSavepoint(spName); break;
+                            case 1: _v.Btree.ReleaseSavepoint(spName); break;
+                            case 2: _v.Btree.RollbackSavepoint(spName); break;
+                        }
+                        break;
+                    }
+
+
+                case Opcode.AutoCommit:
+                    {
+                        if (_v.Db is global::SatsaviDB.SatsaviConnection acConn)
+                        {
+                            if (op.P1 == 0)
+                            {
+
+                                acConn.InExplicitTransaction = true;
+                            }
+                            else
+                            {
+
+                                acConn.InExplicitTransaction = false;
+                                if (op.P2 == 1)
+                                {
+
+                                    _v.Btree?.Rollback(0, 0);
+                                }
+
+                            }
+                        }
+                        break;
+                    }
+
+                case Opcode.CreateBtree:
+                    {
+
+
+                        if (_v.Btree != null)
+                        {
+                            var rc2 = _v.Btree.CreateTable(out uint rootPage, op.P1);
+                            if (rc2 != ResultCode.OK)
+                            {
+                                _v.ZErrMsg = $"CreateBtree failed: {rc2}";
+                                _v.EVdbeState = VdbeState.Halt;
+                                _v.Rc = 1;
+                                return StepResult.Error;
+                            }
+                            aMem[op.P2].SetInt64((long)rootPage);
+
+                            string? tblName = op.P4.Z;
+                            if (tblName != null && _v.Db is global::SatsaviDB.SatsaviConnection sconn)
+                            {
+                                var tbl = sconn.Schema.FindTable(tblName);
+                                if (tbl != null) tbl.RootPage = (int)rootPage;
+                            }
+                        }
+                        break;
+                    }
+
+                case Opcode.ReadCookie:
+                    if (_v.Btree != null)
+                    {
+                        _v.Btree.GetMeta(op.P3, out var cval);
+                        aMem[op.P2].SetInt64(cval);
+                    }
+                    else
+                    {
+                        aMem[op.P2].SetInt64(0);
+                    }
+                    break;
+
+                case Opcode.SetCookie:
+                    if (_v.Btree != null)
+                        _v.Btree.UpdateMeta(op.P3, (uint)aMem[op.P2].I);
+                    break;
+
+
+                case Opcode.Affinity:
+                    {
+                        string? affinities = op.P4.Z;
+                        if (affinities != null)
+                            for (int i = 0; i < affinities.Length && i < op.P2; i++)
+                                VdbeMem.ApplyAffinity(aMem[op.P1 + i], (Affinity)affinities[i], TextEncoding.Utf8);
+                        break;
+                    }
+
+                case Opcode.Cast:
+                    VdbeMem.ApplyAffinity(aMem[op.P1], (Affinity)op.P2, TextEncoding.Utf8);
+                    break;
+
+
+                case Opcode.Function:
+                case Opcode.Function0:
+                case Opcode.PureFunc:
+                case Opcode.PureFunc0:
+                    {
+                        int nArgs = op.P1;
+                        int baseArg = op.P2;
+                        int resReg = op.P3;
+                        string? fnName = op.P4.Z;
+
+                        var func = FunctionRegistry.Lookup(fnName);
+                        if (func?.Scalar == null)
+                        {
+                            aMem[resReg].SetNull();
+                            break;
+                        }
+
+                        var args = new Mem[nArgs];
+                        for (int ai = 0; ai < nArgs; ai++)
+                            args[ai] = aMem[baseArg + ai];
+
+                        var fctx = new SatsaviContext(aMem[resReg], _v.Db);
+                        func.Scalar(fctx, args);
+                        break;
+                    }
+
+
+                case Opcode.AggStep:
+                case Opcode.AggStep1:
+                    {
+                        int nArgs = op.P1;
+                        int baseArg = op.P2;
+                        int accReg = op.P3;
+                        string? fnName = op.P4.Z;
+
+                        var func = FunctionRegistry.Lookup(fnName);
+                        if (func?.Step == null) break;
+
+                        if (!_aggCtx.TryGetValue(accReg, out var agg))
+                            _aggCtx[accReg] = agg = new SatsaviAggContext();
+
+                        var args = new Mem[nArgs];
+                        for (int ai = 0; ai < nArgs; ai++)
+                            args[ai] = aMem[baseArg + ai];
+
+                        func.Step(agg, args);
+                        break;
+                    }
+
+
+                case Opcode.AggFinal:
+                case Opcode.AggValue:
+                    {
+                        int accReg = op.P1;
+                        int resReg = op.P2 != 0 ? op.P2 : op.P1;
+                        string? fnName = op.P4.Z;
+
+                        var func = FunctionRegistry.Lookup(fnName);
+                        if (func?.Final == null)
+                        {
+                            aMem[resReg].SetNull();
+                            break;
+                        }
+
+                        if (!_aggCtx.TryGetValue(accReg, out var agg))
+                            agg = new SatsaviAggContext();
+
+                        var fctx = new SatsaviContext(aMem[resReg]);
+                        func.Final(agg, fctx);
+
+
+                        _aggCtx.Remove(accReg);
+                        break;
+                    }
+
+
+                case Opcode.Once:
+
+                    break;
+
+
+                case Opcode.IncMaxid:
+                    aMem[op.P2].SetInt64(1);
+                    break;
+
+
+                case Opcode.SorterOpen:
+                    {
+
+
+                        int csr = op.P1;
+                        int nOrderBy = op.P2;
+                        EnsureCursor(csr);
+                        var cur = _v.ApCsr[csr];
+                        cur.ECurType = CursorType.Sorter;
+                        cur.NullRow = true;
+                        bool[] desc = op.P4.Ai != null
+                            ? System.Linq.Enumerable.Select(op.P4.Ai, x => x != 0).ToArray()
+                            : new bool[Math.Max(nOrderBy, 0)];
+                        string?[]? collations = op.P4.P as string?[];
+                        cur.PSorter = new SorterState { NOrderBy = nOrderBy, Desc = desc, Collations = collations };
+                        break;
+                    }
+
+                case Opcode.SorterInsert:
+                    {
+
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null) break;
+                        int nCols2 = op.P3;
+                        var row = new Mem[nCols2];
+                        for (int k = 0; k < nCols2; k++)
+                            row[k] = aMem[op.P2 + k].ShallowCopy();
+                        cur.PSorter.Records.Add(row);
+                        break;
+                    }
+
+                case Opcode.SorterSort:
+                    {
+
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null) break;
+                        var s = cur.PSorter;
+                        s.Records.Sort((ra, rb) =>
+                        {
+                            for (int k = 0; k < s.NOrderBy && k < ra.Length; k++)
+                            {
+                                string? coll = s.Collations != null && k < s.Collations.Length ? s.Collations[k] : null;
+                                int cmp = VdbeMem.Compare(ra[k], rb[k], coll);
+                                if (cmp != 0)
+                                    return (s.Desc.Length > k && s.Desc[k]) ? -cmp : cmp;
+                            }
+                            return 0;
+                        });
+                        s.ReadIdx = -1;
+                        break;
+                    }
+
+                case Opcode.SorterData:
+                    {
+
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null) break;
+                        var s = cur.PSorter;
+                        if (s.ReadIdx < 0 || s.ReadIdx >= s.Records.Count) break;
+                        var row = s.Records[s.ReadIdx];
+                        int dataStart = s.NOrderBy;
+                        int nData2 = op.P3;
+                        for (int k = 0; k < nData2 && (dataStart + k) < row.Length; k++)
+                            Copy(row[dataStart + k], aMem[op.P2 + k]);
+                        break;
+                    }
+
+                case Opcode.SorterNext:
+                    {
+
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null) break;
+                        var s = cur.PSorter;
+                        s.ReadIdx++;
+                        if (s.ReadIdx < s.Records.Count)
+                        {
+                            cur.NullRow = false;
+                            pc = op.P2; continue;
+                        }
+                        cur.NullRow = true;
+                        break;
+                    }
+
+                case Opcode.SorterKeys:
+                    {
+
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null) break;
+                        var s = cur.PSorter;
+                        if (s.ReadIdx < 0 || s.ReadIdx >= s.Records.Count) break;
+                        var row = s.Records[s.ReadIdx];
+                        int nKeys = op.P3;
+                        for (int k = 0; k < nKeys && k < row.Length; k++)
+                            Copy(row[k], aMem[op.P2 + k]);
+                        break;
+                    }
+
+                case Opcode.SorterRow:
+                    {
+
+
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null) break;
+                        var s = cur.PSorter;
+                        var idx = (int)IntVal(aMem[op.P2]);
+                        if (idx < 0 || idx >= s.Records.Count)
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
+                        var row = s.Records[idx];
+                        int pos = s.NOrderBy + op.P4.I;
+                        if (pos < row.Length)
+                            Copy(row[pos], aMem[op.P3]);
+                        else
+                            aMem[op.P3].SetNull();
+                        break;
+                    }
+
+
+                case Opcode.EphCount:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        int count = (cur?.IsEphemeral == true && cur.EphRows != null) ? cur.EphRows.Count : 0;
+                        aMem[op.P2].SetInt64(count);
+                        break;
+                    }
+
+
+                case Opcode.EphClear:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IsEphemeral == true && cur.EphRows != null)
+                        { cur.EphRows.Clear(); cur.EphReadIdx = 0; cur.NullRow = true; cur.ARow = null; }
+                        break;
+                    }
+
+
+                case Opcode.EphSeekFrom:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IsEphemeral != true || cur.EphRows == null) { pc = op.P3; continue; }
+                        var startIdx = (int)IntVal(aMem[op.P2]);
+                        cur.EphScanEnd = (op.P5 > 0) ? (int)IntVal(aMem[op.P5]) : int.MaxValue;
+                        int limit = Math.Min(cur.EphScanEnd, cur.EphRows.Count);
+                        if (startIdx >= limit) { cur.NullRow = true; pc = op.P3; continue; }
+                        cur.EphReadIdx = startIdx;
+                        cur.NullRow = false;
+                        cur.ARow = cur.EphRows[startIdx];
+                        cur.CacheStatus = 0;
+
+                        _v.CacheCtr++;
+                        break;
+                    }
+
+
+                case Opcode.IfSizeBetween:
+                case Opcode.InitCoroutine:
+                case Opcode.SorterCompare:
+                    break;
+
+
+                case Opcode.AttachDb:
+                    {
+                        string raw = op.P4.Z ?? "";
+                        int sep = raw.IndexOf("|||", StringComparison.Ordinal);
+                        string filename = sep >= 0 ? raw[..sep] : raw;
+                        string schemaName = sep >= 0 ? raw[(sep + 3)..] : "aux";
+                        if (_v.Db is SatsaviDB.SatsaviConnection conn2)
+                            conn2.AttachDatabase(filename, schemaName);
+                        break;
+                    }
+
+
+                case Opcode.DetachDb:
+                    {
+                        string schemaName = op.P4.Z ?? "";
+                        if (_v.Db is SatsaviDB.SatsaviConnection conn3)
+                            conn3.DetachDatabase(schemaName);
+                        break;
+                    }
+
+
+                case Opcode.JsonEachOpen:
+                    {
+
+                        int csr = op.P1;
+                        int argR = op.P2;
+                        bool isTree = string.Equals(op.P4.Z, "json_tree", StringComparison.OrdinalIgnoreCase);
+
+                        EnsureCursor(csr);
+                        var cur = _v.ApCsr[csr];
+                        cur.IsEphemeral = true;
+                        cur.NullRow = false;
+                        cur.EphRows ??= new List<byte[]>();
+                        cur.EphRows.Clear();
+                        cur.EphReadIdx = -1;
+
+                        string? jsonText = null;
+                        var jm = _v.AMem[argR];
+                        if ((jm.Flags & MemFlags.Str) != 0 && jm.Z != null)
+                            jsonText = Encoding.UTF8.GetString(jm.Z, 0, jm.N);
+                        else if ((jm.Flags & MemFlags.Int) != 0)
+                            jsonText = jm.I.ToString();
+                        else if ((jm.Flags & MemFlags.Real) != 0)
+                            jsonText = jm.R.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                        if (jsonText != null)
+                        {
+                            try
+                            {
+                                using var jdoc = System.Text.Json.JsonDocument.Parse(jsonText);
+                                int idCtr = 0;
+                                JsonEachPopulate(jdoc.RootElement, cur.EphRows, ref idCtr, 0, "$", isTree);
+                            }
+                            catch { }
+                        }
+                        break;
+                    }
+
+
+                case Opcode.TvfOpen:
+                    {
+                        int csr = op.P1;
+                        int arg0Reg = op.P2;
+                        int nArgs = op.P3;
+                        string tvfName = op.P4.Z ?? "";
+
+                        EnsureCursor(csr);
+                        var tvfCur = _v.ApCsr[csr];
+                        tvfCur.IsEphemeral = true;
+                        tvfCur.NullRow = false;
+                        tvfCur.EphRows ??= new List<byte[]>();
+                        tvfCur.EphRows.Clear();
+                        tvfCur.EphReadIdx = -1;
+
+                        if (string.Equals(tvfName, "json_each", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(tvfName, "json_tree", StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool isTree2 = tvfName.Equals("json_tree", StringComparison.OrdinalIgnoreCase);
+                            string? jsonText2 = null;
+                            var jm2 = _v.AMem[arg0Reg];
+                            if ((jm2.Flags & MemFlags.Str) != 0 && jm2.Z != null)
+                                jsonText2 = Encoding.UTF8.GetString(jm2.Z, 0, jm2.N);
+                            if (jsonText2 != null)
+                            {
+                                try
+                                {
+                                    using var jdoc2 = System.Text.Json.JsonDocument.Parse(jsonText2);
+                                    int idCtr2 = 0;
+                                    JsonEachPopulate(jdoc2.RootElement, tvfCur.EphRows, ref idCtr2, 0, "$", isTree2);
+                                }
+                                catch { }
+                            }
+                        }
+                        else if (string.Equals(tvfName, "pragma_table_info", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(tvfName, "pragma_table_xinfo", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // Get table name from arg0
+                            string? tblArg = null;
+                            var am0 = _v.AMem[arg0Reg];
+                            if ((am0.Flags & MemFlags.Str) != 0 && am0.Z != null)
+                                tblArg = Encoding.UTF8.GetString(am0.Z, 0, am0.N);
+                            if (tblArg != null && _v.Db is SatsaviConnection ptiConn)
+                            {
+                                var ptiTbl = ptiConn.Schema.FindTable(tblArg, "main");
+                                if (ptiTbl != null)
+                                {
+                                    for (int ci2 = 0; ci2 < ptiTbl.Columns.Count; ci2++)
+                                    {
+                                        var col2 = ptiTbl.Columns[ci2];
+                                        var row2 = new Mem[6];
+                                        row2[0] = new Mem { Flags = MemFlags.Int, I = ci2 };           // cid
+                                        row2[1] = StringMem(col2.Name);                                // name
+                                        row2[2] = StringMem(col2.TypeName ?? "");                       // type
+                                        row2[3] = new Mem { Flags = MemFlags.Int, I = col2.NotNull ? 1 : 0 }; // notnull
+                                        row2[4] = new Mem { Flags = MemFlags.Null };                   // dflt_value
+                                        row2[5] = new Mem { Flags = MemFlags.Int, I = col2.PrimaryKey ? 1 : 0 }; // pk
+                                        tvfCur.EphRows.Add(SerializeMemRow(row2));
+                                    }
+                                }
+                            }
+                        }
+                        else if (string.Equals(tvfName, "generate_series", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // generate_series(start, stop [, step])
+                            long start = 0, stop = 0, step = 1;
+                            if (nArgs >= 1) { var ma = _v.AMem[arg0Reg]; start = IntVal(ma); }
+                            if (nArgs >= 2) { var mb = _v.AMem[arg0Reg + 1]; stop = IntVal(mb); }
+                            if (nArgs >= 3) { var mc = _v.AMem[arg0Reg + 2]; step = IntVal(mc); if (step == 0) step = 1; }
+                            if (step > 0)
+                                for (long v = start; v <= stop; v += step)
+                                    tvfCur.EphRows.Add(SerializeMemRow(new[] { new Mem { Flags = MemFlags.Int, I = v } }));
+                            else
+                                for (long v = start; v >= stop; v += step)
+                                    tvfCur.EphRows.Add(SerializeMemRow(new[] { new Mem { Flags = MemFlags.Int, I = v } }));
+                        }
+                        break;
+                    }
+
+
+                case Opcode.TypeCheck:
+                    {
+                        // STRICT table type enforcement
+                        // P1=register, P2=typeCode (1=INT,2=REAL,3=TEXT,4=BLOB), P4=colName
+                        var tcMem = _v.AMem[op.P1];
+                        if ((tcMem.Flags & MemFlags.Null) != 0) break; // NULL always ok
+                        int typeCode = op.P2;
+                        bool typeOk = typeCode switch
+                        {
+                            1 => // INTEGER: must be integer (no fractional part)
+                                (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ||
+                                ((tcMem.Flags & MemFlags.Real) != 0 && tcMem.R == Math.Floor(tcMem.R)),
+                            2 => // REAL: must be numeric
+                                (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0,
+                            3 => // TEXT: must be text
+                                (tcMem.Flags & MemFlags.Str) != 0,
+                            4 => // BLOB: must be blob
+                                (tcMem.Flags & MemFlags.Blob) != 0,
+                            _ => true
+                        };
+                        if (!typeOk)
+                        {
+                            string typeNames2 = typeCode switch { 1 => "INTEGER", 2 => "REAL", 3 => "TEXT", 4 => "BLOB", _ => "?" };
+                            throw new InvalidOperationException(
+                                $"cannot store {GetMemTypeName(tcMem)} value in {typeNames2} column {op.P4.Z}");
+                        }
+                        break;
+                    }
+
+
+                case Opcode.Analyze:
+                    {
+
+                        break;
+                    }
+
+
+                case Opcode.SeekScan:
+                case Opcode.SeekHit:
+                case Opcode.SeekEnd:
+                case Opcode.IfNotOpen:
+                case Opcode.IfNoHope:
+                case Opcode.Expire:
+                case Opcode.TableLock:
+                case Opcode.CursorLock:
+                case Opcode.CursorUnlock:
+                case Opcode.Trace:
+                case Opcode.CursorHint:
+                case Opcode.Abortable:
+                case Opcode.ReleaseReg:
+                case Opcode.BeginSubrtn:
+                    break;
+
+
+                case Opcode.IfEmpty:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow)
+                            nextPc = op.P2;
+                        break;
+                    }
+
+
+                case Opcode.SequenceTest:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null && cur.SeqCount > 0)
+                            nextPc = op.P2;
+                        break;
+                    }
+
+
+                case Opcode.RowCell:
+                    {
+                        var src = _v.Cursor(op.P2);
+                        var dst = _v.Cursor(op.P1);
+                        if (src != null && dst != null)
+                            dst.ARow = src.ARow;
+                        break;
+                    }
+
+
+                case Opcode.IncrVacuum:
+                    break;
+
+                case Opcode.Vacuum:
+                    {
+                        if (_v.Db is SatsaviConnection vacConn)
+                            vacConn.PerformVacuum();
+                        break;
+                    }
+
+
+                case Opcode.RowSetAdd:
+                    {
+                        ref Mem rsReg = ref aMem[op.P1];
+                        if (rsReg.RowSet == null) rsReg.RowSet = new SortedSet<long>();
+                        rsReg.RowSet.Add(IntVal(aMem[op.P2]));
+                        break;
+                    }
+                case Opcode.RowSetRead:
+                    {
+                        ref Mem rsReg = ref aMem[op.P1];
+                        if (rsReg.RowSet == null || rsReg.RowSet.Count == 0)
+                        {
+                            nextPc = op.P2;
+                        }
+                        else
+                        {
+                            long first = rsReg.RowSet.Min;
+                            rsReg.RowSet.Remove(first);
+                            aMem[op.P3].SetInt64(first);
+                        }
+                        break;
+                    }
+                case Opcode.RowSetTest:
+                    {
+                        ref Mem rsReg = ref aMem[op.P1];
+                        long rowid = IntVal(aMem[op.P3]);
+                        if (rsReg.RowSet != null && rsReg.RowSet.Contains(rowid))
+                            nextPc = op.P2;
+                        else
+                        {
+                            if (rsReg.RowSet == null) rsReg.RowSet = new SortedSet<long>();
+                            rsReg.RowSet.Add(rowid);
+                        }
+                        break;
+                    }
+
+
+                case Opcode.Param:
+                    {
+                        if (_v.TriggerParams != null && op.P1 < _v.TriggerParams.Length)
+                            aMem[op.P2] = _v.TriggerParams[op.P1];
+                        else
+                            aMem[op.P2].SetNull();
+                        break;
+                    }
+
+
+                case Opcode.FkCounter:
+                    {
+                        _v.FkViolations += op.P2;
+                        break;
+                    }
+                case Opcode.FkIfZero:
+                    {
+                        int count = op.P1 == 0 ? _v.FkImmViolations : _v.FkViolations;
+                        if (count == 0) nextPc = op.P2;
+                        break;
+                    }
+                case Opcode.FkCheck:
+                    break;
+
+
+                case Opcode.Pagecount:
+                    {
+                        long pgcnt = _v.Btree != null ? (long)_v.Btree.LastPage() : 0L;
+                        aMem[op.P2].SetInt64(pgcnt);
+                        break;
+                    }
+                case Opcode.MaxPgcnt:
+                    {
+                        if (op.P3 > 0 && _v.Btree != null)
+                            _v.Btree.MaxPageCount((uint)op.P3);
+                        long cur2 = _v.Btree != null ? (long)_v.Btree.LastPage() : 0L;
+                        aMem[op.P2].SetInt64(cur2);
+                        break;
+                    }
+
+                case Opcode.ReadDbPageSize:
+                    {
+                        var pgsz = _v.Btree?.GetPageSize() ?? (int)DbHeader.DefaultPageSize;
+                        aMem[op.P2].SetInt64(pgsz);
+                        break;
+                    }
+
+                case Opcode.ForeignKeyCheck:
+                    {
+                        if (!(_v.Db is global::SatsaviDB.SatsaviConnection fkConn)) break;
+                        var fkTargetTable = op.P4.Z;
+                        var fkSchema = fkConn.Schema;
+                        var fkBase = op.P1;
+                        var fkQueries = new System.Text.StringBuilder();
+                        var first = true;
+                        var fkGlobalId = 0;
+
+                        foreach (var fkTbl in fkSchema.AllTables())
+                        {
+                            if (fkTargetTable != null &&
+                                !string.Equals(fkTbl.Name, fkTargetTable, System.StringComparison.OrdinalIgnoreCase))
+                            {
+                                fkGlobalId += fkTbl.ForeignKeys.Count;
+                                continue;
+                            }
+                            for (var fki = 0; fki < fkTbl.ForeignKeys.Count; fki++)
+                            {
+                                var fk = fkTbl.ForeignKeys[fki];
+                                var parentTbl = fkSchema.FindTable(fk.ParentTable);
+                                string parentPkCol;
+                                if (fk.ParentColName != null)
+                                    parentPkCol = fk.ParentColName;
+                                else if (parentTbl != null)
+                                {
+                                    var pkc = parentTbl.PkColumnIndex >= 0
+                                        ? parentTbl.Columns[parentTbl.PkColumnIndex]
+                                        : (parentTbl.Columns.Count > 0 ? parentTbl.Columns[0] : null);
+                                    parentPkCol = pkc?.Name ?? "rowid";
+                                }
+                                else
+                                    parentPkCol = "rowid";
+
+                                var childCol = fkTbl.Columns.Count > fk.LocalColIndex
+                                    ? fkTbl.Columns[fk.LocalColIndex].Name : "rowid";
+
+                                if (!first) fkQueries.Append(" UNION ALL ");
+                                fkQueries.Append($"SELECT '{fkTbl.Name.Replace("'", "''")}', child.rowid, '{fk.ParentTable.Replace("'", "''")}', {fkGlobalId + fki} FROM \"{fkTbl.Name}\" AS child WHERE child.\"{childCol}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"{fk.ParentTable}\" AS parent WHERE parent.\"{parentPkCol}\" = child.\"{childCol}\")");
+                                first = false;
+                            }
+                            fkGlobalId += fkTbl.ForeignKeys.Count;
+                        }
+
+                        if (first) break;
+
+                        using var fkStmt = fkConn.Prepare(fkQueries.ToString());
+                        fkStmt.Vdbe.NoAutoCommit = true;
+                        while (fkStmt.Step() == StepResult.Row)
+                        {
+                            var fkRow = fkStmt.Vdbe.PResultRow;
+                            if (fkRow == null || fkRow.Length < 4) continue;
+                            for (var ri = 0; ri < 4 && ri < fkRow.Length; ri++)
+                                Copy(fkRow[ri], aMem[fkBase + ri]);
+                            _v.PResultRow = new Mem[] { aMem[fkBase], aMem[fkBase+1], aMem[fkBase+2], aMem[fkBase+3] };
+                            _v.Pc = nextPc;
+                            pc = nextPc;
+                            return StepResult.Row;
+                        }
+                        break;
+                    }
+
+
+                case Opcode.SetSubtype:
+                    {
+                        aMem[op.P2] = aMem[op.P1];
+                        aMem[op.P2].ESubtype = (byte)op.P3;
+                        break;
+                    }
+                case Opcode.GetSubtype:
+                    {
+                        aMem[op.P2].SetInt64(aMem[op.P1].ESubtype);
+                        break;
+                    }
+                case Opcode.ClrSubtype:
+                    {
+                        aMem[op.P1].ESubtype = 0;
+                        break;
+                    }
+
+
+                case Opcode.FilterAdd:
+                    {
+                        ref Mem fReg = ref aMem[op.P1];
+                        if (fReg.BloomFilter == null) fReg.BloomFilter = new HashSet<long>();
+                        long h = 0;
+                        for (int i = 0; i < op.P4.I; i++)
+                            h = HashMem(aMem[op.P3 + i], h);
+                        fReg.BloomFilter.Add(h);
+                        break;
+                    }
+                case Opcode.Filter:
+                    {
+                        ref Mem fReg = ref aMem[op.P1];
+                        if (fReg.BloomFilter == null) { nextPc = op.P2; break; }
+                        long h2 = 0;
+                        for (int i = 0; i < op.P4.I; i++)
+                            h2 = HashMem(aMem[op.P3 + i], h2);
+                        if (!fReg.BloomFilter.Contains(h2))
+                            nextPc = op.P2;
+                        break;
+                    }
+
+                case Opcode.SetDbFlag:
+                    {
+                        if (_v.Db is SatsaviConnection flagConn)
+                        {
+                            var flagName = op.P4.Z ?? "";
+                            var flagVal = op.P1 != 0;
+                            switch (flagName)
+                            {
+                                case "vdbe_trace": flagConn.VdbeTrace = flagVal; break;
+                                case "vdbe_listing": flagConn.VdbeListing = flagVal; break;
+                                case "query_only": flagConn.QueryOnly = flagVal; break;
+                                case "parser_trace": flagConn.ParserTrace = flagVal; break;
+                                case "case_sensitive_like": flagConn.CaseSensitiveLike = flagVal; break;
+                            }
+                        }
+                        break;
+                    }
+
+                case Opcode.GetDbFlag:
+                    {
+                        if (_v.Db is SatsaviConnection flagConn2)
+                        {
+                            var flagName2 = op.P4.Z ?? "";
+                            bool flagVal2 = flagName2 switch
+                            {
+                                "vdbe_trace" => flagConn2.VdbeTrace,
+                                "vdbe_listing" => flagConn2.VdbeListing,
+                                "query_only" => flagConn2.QueryOnly,
+                                "parser_trace" => flagConn2.ParserTrace,
+                                "case_sensitive_like" => flagConn2.CaseSensitiveLike,
+                                _ => false,
+                            };
+                            aMem[op.P2].SetInt64(flagVal2 ? 1 : 0);
+                        }
+                        break;
+                    }
+
+                case Opcode.CreateVirtualTable:
+                    {
+                        if (!(_v.Db is SatsaviConnection vtConn)) break;
+                        var parts = (op.P4.Z ?? "").Split("|||");
+                        if (parts.Length < 2) break;
+                        var vtName = parts[0];
+                        var moduleName = parts[1];
+                        var moduleArgs = parts.Skip(2).Where(s => s.Length > 0).ToList();
+                        var vtSchema = vtConn.Schema;
+
+                        if (vtSchema.FindTable(vtName) != null) break;
+
+                        switch (moduleName)
+                        {
+                            case "fts5":
+                            {
+                                var cols = moduleArgs
+                                    .Where(a => !a.Contains('='))
+                                    .Select(a => a.Trim().Trim('\'', '"'))
+                                    .Where(a => a.Length > 0)
+                                    .ToList();
+                                var ti = new TableInfo { Name = vtName, IsFts5 = true };
+                                ti.Columns.Add(new ColumnInfo { Name = vtName, TypeName = "TEXT" });
+                                foreach (var col in cols)
+                                    ti.Columns.Add(new ColumnInfo { Name = col, TypeName = "TEXT" });
+                                ti.FtsIndex = new FtsIndex { ContentColumns = cols };
+                                vtSchema.AddTable(ti);
+                                break;
+                            }
+                            case "rtree":
+                            case "rtree_i32":
+                            {
+                                var colNames = moduleArgs.Select(a => a.Trim().Trim('\'', '"')).ToList();
+                                var ti = new TableInfo { Name = vtName, IsRTree = true };
+                                for (var ci = 0; ci < colNames.Count; ci++)
+                                {
+                                    var colType = ci == 0 ? "INTEGER" : "REAL";
+                                    var isPk = ci == 0;
+                                    ti.Columns.Add(new ColumnInfo { Name = colNames[ci], TypeName = colType, PrimaryKey = isPk });
+                                }
+                                var rtIdx = new RTreeIndex();
+                                if (colNames.Count > 0) rtIdx.IdColumn = colNames[0];
+                                rtIdx.CoordColumns = colNames.Skip(1).ToList();
+                                ti.RTreeIndex = rtIdx;
+                                ti.PkColumnIndex = 0;
+                                vtSchema.AddTable(ti);
+                                break;
+                            }
+                        }
+                        break;
+                    }
+
+                default:
+                    _v.ZErrMsg = $"Unimplemented opcode: {op.Opcode}";
+                    _v.EVdbeState = VdbeState.Halt;
+                    _v.Rc = 1;
+                    return StepResult.Error;
+            }
+
+            pc = nextPc;
+        }
+
+
+        _v.Pc = pc;
+        _v.EVdbeState = VdbeState.Halt;
+        _v.Rc = 0;
+        return StepResult.Done;
+    }
+
+
+    private int _lastCompare;
+
+
+    private static string[] DecodeRecordStrings(byte[] data)
+    {
+        if (data == null || data.Length == 0) return Array.Empty<string>();
+        int pos = 0;
+        var hdrLen = (int)ReadVarint(data, ref pos);
+        var types = new List<ulong>();
+        var hdrEnd = hdrLen;
+        while (pos < hdrEnd)
+            types.Add(ReadVarint(data, ref pos));
+        var results = new string[types.Count];
+        for (int i = 0; i < types.Count; i++)
+        {
+            var t = types[i];
+            if (t == 0) { results[i] = ""; continue; }
+            if (t >= 13 && (t & 1) == 1)
+            {
+                var len = (int)((t - 13) / 2);
+                results[i] = Encoding.UTF8.GetString(data, pos, len);
+                pos += len;
+            }
+            else if (t >= 12 && (t & 1) == 0)
+            {
+                var len = (int)((t - 12) / 2);
+                pos += len;
+                results[i] = "";
+            }
+            else if (t == 8)
+                results[i] = "0";
+            else if (t == 9)
+                results[i] = "1";
+            else
+            {
+                var sz = t switch { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, 6 => 8, 7 => 8, _ => 0 };
+                if (t == 7 && sz == 8)
+                {
+                    var v = BinaryPrimitives.ReadDoubleBigEndian(data.AsSpan(pos, 8));
+                    results[i] = v.ToString();
+                }
+                else
+                {
+                    long iv = 0;
+                    for (int b = 0; b < sz; b++) iv = (iv << 8) | data[pos + b];
+                    results[i] = iv.ToString();
+                }
+                pos += (int)sz;
+            }
+        }
+        return results;
+    }
+
+    private static double[] DecodeRecordDoubles(byte[] data)
+    {
+        var strs = DecodeRecordStrings(data);
+        var result = new double[strs.Length];
+        for (int i = 0; i < strs.Length; i++)
+            double.TryParse(strs[i], out result[i]);
+        return result;
+    }
+
+    private static ulong ReadVarint(byte[] data, ref int pos)
+    {
+        ulong v = 0;
+        for (int i = 0; i < 9 && pos < data.Length; i++)
+        {
+            var b = data[pos++];
+            if (i == 8) { v = (v << 8) | b; break; }
+            v = (v << 7) | (ulong)(b & 0x7f);
+            if ((b & 0x80) == 0) break;
+        }
+        return v;
+    }
+
+    private static Mem StringMem(string s)
+    {
+        var bytes = Encoding.UTF8.GetBytes(s);
+        return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
+    }
+
+    private static string GetMemTypeName(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return "NULL";
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return "integer";
+        if ((m.Flags & MemFlags.Real) != 0) return "real";
+        if ((m.Flags & MemFlags.Str) != 0) return "text";
+        if ((m.Flags & MemFlags.Blob) != 0) return "blob";
+        return "unknown";
+    }
+
+    private static long IntVal(Mem m)
+    {
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
+        if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+        {
+            if (long.TryParse(Encoding.UTF8.GetString(m.Z, 0, m.N), out long v)) return v;
+        }
+        return 0;
+    }
+
+    private static void Copy(Mem src, Mem dst)
+    {
+        dst.Release();
+        dst.I = src.I;
+        dst.R = src.R;
+        dst.NZero = src.NZero;
+        dst.Flags = src.Flags & ~MemFlags.Dyn;
+        dst.Enc = src.Enc;
+        dst.ESubtype = src.ESubtype;
+        if (src.Z != null)
+        {
+            dst.Z = (byte[])src.Z.Clone();
+            dst.N = src.N;
+        }
+    }
+
+    private static void ShallowCopy(Mem src, Mem dst)
+    {
+        var shallow = src.ShallowCopy();
+        dst.Release();
+        dst.I = shallow.I; dst.R = shallow.R;
+        dst.Z = shallow.Z; dst.N = shallow.N;
+        dst.Flags = shallow.Flags;
+        dst.Enc = shallow.Enc;
+        dst.ESubtype = shallow.ESubtype;
+    }
+
+    private static void ArithOp(Mem a, Mem b, Mem res, char op)
+    {
+        if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
+        {
+            res.SetNull(); return;
+        }
+        bool aInt = (a.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        bool bInt = (b.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        if (aInt && bInt && op != '/')
+        {
+            long ia = a.I, ib = b.I;
+            long r = op switch
+            {
+                '+' => ia + ib,
+                '-' => ia - ib,
+                '*' => ia * ib,
+                '%' => ib == 0 ? 0 : ia % ib,
+                _ => 0
+            };
+            res.SetInt64(r);
+        }
+        else if (aInt && bInt && op == '/')
+        {
+
+            if (b.I == 0) { res.SetNull(); return; }
+            res.SetInt64(a.I / b.I);
+        }
+        else
+        {
+            double da = aInt ? (double)a.I : a.R;
+            double db = bInt ? (double)b.I : b.R;
+            double dr = op switch
+            {
+                '+' => da + db,
+                '-' => da - db,
+                '*' => da * db,
+                '/' => db == 0 ? 0.0 : da / db,
+                '%' => db == 0 ? 0.0 : da % db,
+                _ => 0
+            };
+            res.SetDouble(dr);
+        }
+    }
+
+    private static void ConcatOp(Mem a, Mem b, Mem res)
+    {
+        if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
+        { res.SetNull(); return; }
+        VdbeMem.Stringify(a); VdbeMem.Stringify(b);
+        int lena = a.Z?.Length ?? 0, lenb = b.Z?.Length ?? 0;
+        var buf = new byte[lena + lenb];
+        a.Z?.AsSpan(0, lena).CopyTo(buf);
+        b.Z?.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
+        res.SetString(buf, lena + lenb);
+    }
+
+    private static void LogicOp(Mem a, Mem b, Mem res, bool isOr)
+    {
+        bool aNul = (a.Flags & MemFlags.Null) != 0;
+        bool bNul = (b.Flags & MemFlags.Null) != 0;
+        long ia = aNul ? 0 : IntVal(a);
+        long ib = bNul ? 0 : IntVal(b);
+        if (isOr)
+        {
+            if (ia != 0 || ib != 0) res.SetInt64(1);
+            else if (aNul || bNul) res.SetNull();
+            else res.SetInt64(0);
+        }
+        else
+        {
+            if (ia == 0 || ib == 0) res.SetInt64(0);
+            else if (aNul || bNul) res.SetNull();
+            else res.SetInt64(1);
+        }
+    }
+
+    private void EnsureCursor(int idx)
+    {
+        if (_v.ApCsr.Length <= idx)
+        {
+            Array.Resize(ref _v.ApCsr, idx + 4);
+            for (int i = _v.NCursor; i < _v.ApCsr.Length; i++)
+                _v.ApCsr[i] = new VdbeCursor();
+        }
+        _v.ApCsr[idx] ??= new VdbeCursor();
+        _v.NCursor = Math.Max(_v.NCursor, idx + 1);
+    }
+
+
+    private static Mem[] ExtractSearchKeys(Mem[] aMem, int keyBase, int nCols)
+    {
+        var keys = new Mem[nCols];
+        for (int i = 0; i < nCols; i++)
+            keys[i] = aMem[keyBase + i];
+        return keys;
+    }
+
+
+private static void ParseRowHeader(VdbeCursor cur, byte[] data)
+    {
+        cur.ARow = data;
+
+        var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
+        var headerEnd = (int)hdrSize;
+
+        var types = new System.Collections.Generic.List<uint>();
+        var offsets = new System.Collections.Generic.List<uint>();
+        var dataOff = (uint)headerEnd;
+
+        while (pos < headerEnd)
+        {
+            var (st, nb) = BTree.ReadVarInt(data, pos);
+            pos += nb;
+            offsets.Add(dataOff);
+            types.Add(st);
+            dataOff += (uint)VdbeMem.SerialTypeLen(st);
+        }
+
+        cur.AType = types.ToArray();
+        cur.AOffset = offsets.ToArray();
+        cur.NField = (short)types.Count;
+    }
+
+    private static Mem[] DeserializeEphRow(byte[] data)
+    {
+        var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
+        var headerEnd = (int)hdrSize;
+        var types = new System.Collections.Generic.List<uint>();
+        var offsets = new System.Collections.Generic.List<uint>();
+        uint dataOff = (uint)headerEnd;
+        while (pos < headerEnd)
+        {
+            var (st, nb) = BTree.ReadVarInt(data, pos);
+            pos += nb;
+            offsets.Add(dataOff);
+            types.Add(st);
+            dataOff += (uint)VdbeMem.SerialTypeLen(st);
+        }
+        var mems = new Mem[types.Count];
+        for (int i = 0; i < types.Count; i++)
+        {
+            mems[i] = new Mem();
+            VdbeMem.SerialGet(data.AsSpan((int)offsets[i]), types[i], mems[i]);
+        }
+        return mems;
+    }
+
+
+    private static int WriteVarint(Span<byte> buf, ulong v)
+        => BTree.WriteVarIntStatic(buf, v);
+
+    private static int WriteVarint(byte[] buf, ulong v)
+        => BTree.WriteVarIntStatic(buf.AsSpan(), v);
+
+    private static int VarIntLen(ulong v)
+    {
+        Span<byte> tmp = stackalloc byte[9];
+        return BTree.WriteVarIntStatic(tmp, v);
+    }
+
+
+    private static byte[] SerializeMemRow(Mem[] row)
+    {
+        int nField = row.Length;
+        var types = new uint[nField];
+        int dataLen = 0;
+        for (int i = 0; i < nField; i++)
+        {
+            types[i] = VdbeMem.SerialType(row[i], 4);
+            dataLen += VdbeMem.SerialTypeLen(types[i]);
+        }
+
+        var hdrBuf = new byte[nField * 5 + 5];
+        int hdrLen = 0;
+        foreach (var t in types) hdrLen += WriteVarint(hdrBuf.AsSpan(hdrLen), t);
+        int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
+        var record = new byte[hdrTotal + dataLen];
+        int pos = WriteVarint(record, (ulong)hdrTotal);
+        for (int i = 0; i < nField; i++) pos += WriteVarint(record.AsSpan(pos), types[i]);
+        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(record.AsSpan(pos), row[i], types[i]);
+        return record[..pos];
+    }
+
+
+    private static string MemToString(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
+        if ((m.Flags & MemFlags.Int) != 0) return "I" + m.I.ToString();
+        if ((m.Flags & MemFlags.IntReal) != 0) return "I" + m.I.ToString();
+        if ((m.Flags & MemFlags.Real) != 0)
+            return "R" + m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
+        if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && m.Z != null)
+            return "S" + System.Text.Encoding.UTF8.GetString(m.Z, 0, m.N);
+        return "\x00N";
+    }
+
+
+    private static string MakeRowHash(Mem[] row)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < row.Length; i++)
+        {
+            if (i > 0) sb.Append('\x01');
+            sb.Append(MemToString(row[i]));
+        }
+        return sb.ToString();
+    }
+
+
+    private static void JsonEachPopulate(
+        System.Text.Json.JsonElement root,
+        List<byte[]> rows, ref int id, int parentId, string path, bool isTree)
+    {
+        if (root.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            int idx = 0;
+            foreach (var el in root.EnumerateArray())
+            {
+                int myId = ++id;
+                string fk = $"{path}[{idx}]";
+                rows.Add(SerializeMemRow(BuildJsonRow(idx, el, myId, parentId, fk, path)));
+                if (isTree && (el.ValueKind == System.Text.Json.JsonValueKind.Array ||
+                               el.ValueKind == System.Text.Json.JsonValueKind.Object))
+                    JsonEachPopulate(el, rows, ref id, myId, fk, isTree);
+                idx++;
+            }
+        }
+        else if (root.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            foreach (var prop in root.EnumerateObject())
+            {
+                int myId = ++id;
+                string fk = $"{path}.{prop.Name}";
+                rows.Add(SerializeMemRow(BuildJsonRow(prop.Name, prop.Value, myId, parentId, fk, path)));
+                if (isTree && (prop.Value.ValueKind == System.Text.Json.JsonValueKind.Array ||
+                               prop.Value.ValueKind == System.Text.Json.JsonValueKind.Object))
+                    JsonEachPopulate(prop.Value, rows, ref id, myId, fk, isTree);
+            }
+        }
+    }
+
+
+    private static Mem[] BuildJsonRow(object key,
+        System.Text.Json.JsonElement value, int id, int parentId,
+        string fullkey, string path)
+    {
+        var row = new Mem[8];
+
+
+        if (key is int ik) { row[0] = new Mem(); row[0].Flags = MemFlags.Int; row[0].I = ik; }
+        else if (key is string sk) { row[0] = MakeStrMem(sk); }
+        else { row[0] = new Mem { Flags = MemFlags.Null }; }
+
+
+        switch (value.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.Null:
+                row[1] = new Mem { Flags = MemFlags.Null };
+                row[2] = MakeStrMem("null");
+                row[3] = new Mem { Flags = MemFlags.Null };
+                break;
+            case System.Text.Json.JsonValueKind.True:
+                row[1] = new Mem { Flags = MemFlags.Int, I = 1 };
+                row[2] = MakeStrMem("true");
+                row[3] = new Mem { Flags = MemFlags.Int, I = 1 };
+                break;
+            case System.Text.Json.JsonValueKind.False:
+                row[1] = new Mem { Flags = MemFlags.Int, I = 0 };
+                row[2] = MakeStrMem("false");
+                row[3] = new Mem { Flags = MemFlags.Int, I = 0 };
+                break;
+            case System.Text.Json.JsonValueKind.Number:
+                if (value.TryGetInt64(out long lv))
+                {
+                    row[1] = new Mem { Flags = MemFlags.Int, I = lv };
+                    row[2] = MakeStrMem("integer");
+                    row[3] = new Mem { Flags = MemFlags.Int, I = lv };
+                }
+                else
+                {
+                    double dv = value.GetDouble();
+                    row[1] = new Mem { Flags = MemFlags.Real, R = dv };
+                    row[2] = MakeStrMem("real");
+                    row[3] = new Mem { Flags = MemFlags.Real, R = dv };
+                }
+                break;
+            case System.Text.Json.JsonValueKind.String:
+                string sv = value.GetString() ?? "";
+                row[1] = MakeStrMem(sv);
+                row[2] = MakeStrMem("text");
+                row[3] = MakeStrMem(sv);
+                break;
+            case System.Text.Json.JsonValueKind.Array:
+                row[1] = MakeStrMem(value.GetRawText());
+                row[2] = MakeStrMem("array");
+                row[3] = new Mem { Flags = MemFlags.Null };
+                break;
+            case System.Text.Json.JsonValueKind.Object:
+                row[1] = MakeStrMem(value.GetRawText());
+                row[2] = MakeStrMem("object");
+                row[3] = new Mem { Flags = MemFlags.Null };
+                break;
+            default:
+                row[1] = new Mem { Flags = MemFlags.Null };
+                row[2] = MakeStrMem("null");
+                row[3] = new Mem { Flags = MemFlags.Null };
+                break;
+        }
+
+
+        row[4] = new Mem { Flags = MemFlags.Int, I = id };
+
+        row[5] = parentId == 0 ? new Mem { Flags = MemFlags.Null }
+                                : new Mem { Flags = MemFlags.Int, I = parentId };
+
+        row[6] = MakeStrMem(fullkey);
+
+        row[7] = MakeStrMem(path);
+
+        return row;
+    }
+
+    private static Mem MakeStrMem(string s)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(s);
+        return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
+    }
+
+
+    private static long HashMem(Mem m, long seed)
+    {
+        unchecked
+        {
+            var h = seed ^ (long)0x9e3779b97f4a7c15;
+            if ((m.Flags & MemFlags.Int) != 0)
+            {
+                h ^= m.I * 2654435769L;
+            }
+            else if ((m.Flags & MemFlags.Real) != 0)
+            {
+                h ^= BitConverter.DoubleToInt64Bits(m.R) * 2654435769L;
+            }
+            else if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+            {
+                for (int i = 0; i < m.N; i++) h = h * 31 + m.Z[i];
+            }
+            else if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            {
+                for (int i = 0; i < m.N; i++) h = h * 31 + m.Z[i];
+            }
+            return h;
+        }
+    }
+}

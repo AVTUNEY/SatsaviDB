@@ -1,0 +1,971 @@
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Compiler;
+
+public class CompileContext
+{
+    public VdbeBuilder Builder = null!;
+    public DatabaseSchema Schema = null!;
+    public List<(string? Alias, TableInfo Table, int Cursor)> Tables = new();
+
+    public (int cursor, int col) ResolveColumn(string? tbl, string colName)
+    {
+        foreach (var (alias, table, cursor) in Tables)
+        {
+
+            if (tbl != null)
+            {
+                bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
+                bool matchName = string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase);
+                if (!matchAlias && !matchName) continue;
+            }
+            int col = table.ColumnIndex(colName);
+            if (col >= 0) return (cursor, col);
+        }
+
+        return (0, 0);
+    }
+
+
+    public int AllocTemp(int n = 1) => Builder.AllocReg(n);
+
+    public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
+    public int RowBaseReg = -1;
+    public TableInfo? RowTable;
+    public string? RowTableName;
+    public int NextCursor = 0;
+    public int WindowCounterReg = -1;
+    public int WindowRankReg = -1;
+    public int WindowDenseRankReg = -1;
+    public int WindowPrevKeyBase = -1;
+    public int WindowCurKeyBase = -1;
+    public int WindowNOrderBy = 0;
+    public int WindowSorterCur = -1;
+    public Dictionary<Expr, int>? WindowLagLeadSorterCols;
+    public Dictionary<Expr, int>? WindowFirstLastNthSorterCols;
+    public int WindowTotalRowsReg = -1;
+
+
+    public Dictionary<Expr, int>? WindowAggRegs;
+
+
+    public Dictionary<string, int>? HavingResultMap;
+
+    public int AllocCursorNum() => NextCursor++;
+
+
+    public CompileContext(CompileContext parent)
+    {
+        Builder = parent.Builder;
+        Schema = parent.Schema;
+        Tables = parent.Tables;
+        CteDefs = parent.CteDefs;
+        RowBaseReg = parent.RowBaseReg;
+        RowTable = parent.RowTable;
+        RowTableName = parent.RowTableName;
+        NextCursor = parent.NextCursor;
+        WindowCounterReg = parent.WindowCounterReg;
+        WindowRankReg = parent.WindowRankReg;
+        WindowDenseRankReg = parent.WindowDenseRankReg;
+        WindowPrevKeyBase = parent.WindowPrevKeyBase;
+        WindowCurKeyBase = parent.WindowCurKeyBase;
+        WindowNOrderBy = parent.WindowNOrderBy;
+        WindowSorterCur = parent.WindowSorterCur;
+        WindowLagLeadSorterCols = parent.WindowLagLeadSorterCols;
+        WindowFirstLastNthSorterCols = parent.WindowFirstLastNthSorterCols;
+        WindowTotalRowsReg = parent.WindowTotalRowsReg;
+        WindowAggRegs = parent.WindowAggRegs;
+    }
+    public CompileContext() { }
+}
+
+public static class ExprCompiler
+{
+
+    public static int Compile(Expr expr, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+
+
+        if (ctx.HavingResultMap != null
+            && (expr.Kind == ExprKind.Function || expr.Kind == ExprKind.Column))
+        {
+            string key = StatementSerializer.ExprToSql(expr).ToUpperInvariant();
+            if (ctx.HavingResultMap.TryGetValue(key, out int precompReg))
+            {
+                b.AddOp2(Opcode.SCopy, precompReg, targetReg);
+                return targetReg;
+            }
+        }
+
+        switch (expr.Kind)
+        {
+
+
+            case ExprKind.Lit_Null:
+                b.AddOp2(Opcode.Null, 0, targetReg);
+                break;
+
+            case ExprKind.Lit_Int:
+                if (expr.IntVal >= int.MinValue && expr.IntVal <= int.MaxValue)
+                    b.AddOp2(Opcode.Integer, (int)expr.IntVal, targetReg);
+                else
+                    b.AddOp4(Opcode.Int64, 0, targetReg, 0,
+                             new P4Union { I64 = expr.IntVal }, P4Type.Int64);
+                break;
+
+            case ExprKind.Lit_Float:
+                b.AddOp4(Opcode.Real, 0, targetReg, 0,
+                         new P4Union { R = expr.FloatVal }, P4Type.Real);
+                break;
+
+            case ExprKind.Lit_String:
+                b.AddOp4Str(Opcode.String8, 0, targetReg, 0, expr.StrVal ?? "");
+                break;
+
+            case ExprKind.Lit_Blob:
+                {
+
+                    byte[] bytes = HexDecode(expr.StrVal ?? "");
+                    b.AddOp4(Opcode.Blob, bytes.Length, targetReg, 0,
+                             new P4Union { Blob = bytes }, P4Type.Blob);
+                    break;
+                }
+
+
+            case ExprKind.Column:
+                {
+
+
+                    if (expr.TableName != null && ctx.Schema.TriggerTableInfo != null)
+                    {
+                        if (string.Equals(expr.TableName, "NEW", StringComparison.OrdinalIgnoreCase)
+                            && ctx.Schema.TriggerNewRow != null)
+                        {
+                            int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
+                            if (ci >= 0 && ci < ctx.Schema.TriggerNewRow.Length)
+                            {
+                                EmitMemLiteral(ctx.Schema.TriggerNewRow[ci], targetReg, b);
+                                break;
+                            }
+                        }
+                        if (string.Equals(expr.TableName, "OLD", StringComparison.OrdinalIgnoreCase)
+                            && ctx.Schema.TriggerOldRow != null)
+                        {
+                            int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
+                            if (ci >= 0 && ci < ctx.Schema.TriggerOldRow.Length)
+                            {
+                                EmitMemLiteral(ctx.Schema.TriggerOldRow[ci], targetReg, b);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (ctx.RowBaseReg >= 0 && ctx.RowTable != null)
+                    {
+                        if (expr.TableName == null ||
+                            string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            int colIdx2 = ctx.RowTable.ColumnIndex(expr.Name ?? "");
+                            if (colIdx2 >= 0)
+                            {
+                                b.AddOp2(Opcode.SCopy, ctx.RowBaseReg + colIdx2, targetReg);
+                                break;
+                            }
+                        }
+                    }
+                    var (cursor, col) = ctx.ResolveColumn(expr.TableName, expr.Name ?? "");
+                    b.AddOp3(Opcode.Column, cursor, col, targetReg);
+                    break;
+                }
+
+            case ExprKind.Rowid:
+                {
+                    int cursor = ctx.Tables.Count > 0 ? ctx.Tables[0].Cursor : 0;
+                    b.AddOp2(Opcode.Rowid, cursor, targetReg);
+                    break;
+                }
+
+
+            case ExprKind.Variable:
+                {
+                    int varNum = expr.VarNumber;
+
+                    var vdbe = ctx.Builder.Vdbe;
+                    if (varNum > vdbe.NVar)
+                    {
+                        vdbe.NVar = varNum;
+                        if (vdbe.AVar.Length < varNum)
+                        {
+                            var newAVar = new Mem[varNum + 4];
+                            vdbe.AVar.CopyTo(newAVar, 0);
+                            for (int i = vdbe.AVar.Length; i < newAVar.Length; i++)
+                                newAVar[i] = new Mem();
+                            vdbe.AVar = newAVar;
+                        }
+                    }
+                    b.AddOp2(Opcode.Variable, varNum, targetReg);
+                    break;
+                }
+
+
+            case ExprKind.Unary:
+                {
+                    int r1 = ctx.AllocTemp();
+                    Compile(expr.Args![0], r1, ctx);
+                    switch (expr.Name)
+                    {
+                        case "-": b.AddOp2(Opcode.Negative, r1, targetReg); break;
+                        case "NOT": b.AddOp2(Opcode.Not, r1, targetReg); break;
+                        case "~": b.AddOp2(Opcode.BitNot, r1, targetReg); break;
+                        default: b.AddOp2(Opcode.SCopy, r1, targetReg); break;
+                    }
+                    break;
+                }
+
+
+            case ExprKind.Binary:
+                CompileBinary(expr, targetReg, ctx);
+                break;
+
+
+            case ExprKind.Between:
+                {
+
+                    var x = expr.Args![0];
+                    var lo = expr.Args[1];
+                    var hi = expr.Args[2];
+                    var geExpr = new Expr { Kind = ExprKind.Binary, Name = ">=", Args = new List<Expr> { x, lo } };
+                    var leExpr = new Expr { Kind = ExprKind.Binary, Name = "<=", Args = new List<Expr> { x, hi } };
+                    var andExpr = new Expr { Kind = ExprKind.Binary, Name = "AND", Args = new List<Expr> { geExpr, leExpr } };
+                    if (expr.Negated)
+                        andExpr = new Expr { Kind = ExprKind.Unary, Name = "NOT", Args = new List<Expr> { andExpr } };
+                    Compile(andExpr, targetReg, ctx);
+                    break;
+                }
+
+
+            case ExprKind.In_List:
+                {
+
+                    int lhsReg = ctx.AllocTemp();
+                    Compile(expr.Args![0], lhsReg, ctx);
+
+                    int foundLabel = b.MakeLabel();
+                    int endLabel = b.MakeLabel();
+
+
+                    for (int i = 1; i < expr.Args.Count; i++)
+                    {
+                        int valReg = ctx.AllocTemp();
+                        Compile(expr.Args[i], valReg, ctx);
+                        b.AddOp3(Opcode.Eq, lhsReg, foundLabel, valReg);
+                    }
+
+                    b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, endLabel);
+                    b.ResolveLabel(foundLabel);
+                    b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+                    b.ResolveLabel(endLabel);
+                    break;
+                }
+
+            case ExprKind.In_Select:
+                {
+
+                    int setReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Null, 0, setReg);
+                    string inSql = StatementSerializer.SelectToSql(expr.SubSelect!);
+                    b.AddOp4Str(Opcode.SubQueryEval, setReg, 4, 0, inSql);
+
+
+                    int lhsReg = ctx.AllocTemp();
+                    Compile(expr.Args![0], lhsReg, ctx);
+
+
+                    int foundLabel = b.MakeLabel();
+                    int endLabel = b.MakeLabel();
+                    b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+
+                    b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, endLabel);
+                    b.ResolveLabel(foundLabel);
+                    b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+                    b.ResolveLabel(endLabel);
+                    break;
+                }
+
+
+            case ExprKind.Like:
+            case ExprKind.Glob:
+            case ExprKind.Regexp:
+                {
+                    string fn = expr.Kind == ExprKind.Like ? "LIKE" :
+                                expr.Kind == ExprKind.Glob ? "GLOB" : "REGEXP";
+                    int nArgs = expr.Args?.Count ?? 0;
+                    int baseR = ctx.AllocTemp(nArgs);
+                    var compiledArgs = expr.Args!;
+                    if (nArgs >= 2)
+                    {
+                        Compile(compiledArgs[1], baseR + 0, ctx);
+                        Compile(compiledArgs[0], baseR + 1, ctx);
+                        for (int i = 2; i < nArgs; i++)
+                            Compile(compiledArgs[i], baseR + i, ctx);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < nArgs; i++)
+                            Compile(compiledArgs[i], baseR + i, ctx);
+                    }
+                    b.AddOp4Str(Opcode.Function, nArgs, baseR, targetReg, fn);
+                    if (expr.Negated)
+                    {
+                        int r2 = ctx.AllocTemp();
+                        b.AddOp2(Opcode.SCopy, targetReg, r2);
+                        b.AddOp2(Opcode.Not, r2, targetReg);
+                    }
+                    break;
+                }
+
+
+            case ExprKind.Case:
+                CompileCase(expr, targetReg, ctx);
+                break;
+
+
+            case ExprKind.Cast:
+                {
+                    int r1 = ctx.AllocTemp();
+                    Compile(expr.Args![0], r1, ctx);
+
+                    string aff = TypeNameToAffinity(expr.CastType ?? "TEXT");
+                    b.AddOp4Str(Opcode.Cast, r1, targetReg, 0, aff);
+                    break;
+                }
+
+
+            case ExprKind.Function:
+                {
+
+                    if (expr.Over != null && ctx.WindowCounterReg >= 0 &&
+                        string.Equals(expr.Name, "ROW_NUMBER", StringComparison.OrdinalIgnoreCase))
+                    {
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowRankReg >= 0 &&
+                        string.Equals(expr.Name, "RANK", StringComparison.OrdinalIgnoreCase))
+                    {
+                        b.AddOp2(Opcode.SCopy, ctx.WindowRankReg, targetReg);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowDenseRankReg >= 0 &&
+                        string.Equals(expr.Name, "DENSE_RANK", StringComparison.OrdinalIgnoreCase))
+                    {
+                        b.AddOp2(Opcode.SCopy, ctx.WindowDenseRankReg, targetReg);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
+                        string.Equals(expr.Name, "LAG", StringComparison.OrdinalIgnoreCase) &&
+                        ctx.WindowLagLeadSorterCols?.TryGetValue(expr, out int lagColOff) == true)
+                    {
+                        int offset = 1;
+                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
+                            offset = (int)expr.Args[1].IntVal;
+                        int idxReg = ctx.AllocTemp();
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
+
+                        b.AddOp2(Opcode.AddImm, idxReg, -(offset + 1));
+                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, lagColOff);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
+                        string.Equals(expr.Name, "LEAD", StringComparison.OrdinalIgnoreCase) &&
+                        ctx.WindowLagLeadSorterCols?.TryGetValue(expr, out int leadColOff) == true)
+                    {
+                        int offset = 1;
+                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
+                            offset = (int)expr.Args[1].IntVal;
+                        int idxReg = ctx.AllocTemp();
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
+
+                        b.AddOp2(Opcode.AddImm, idxReg, offset - 1);
+                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, leadColOff);
+                        break;
+                    }
+
+
+                    if (expr.Over != null && ctx.WindowAggRegs != null &&
+                        ctx.WindowAggRegs.TryGetValue(expr, out int aggReg))
+                    {
+                        string fnUp = (expr.Name ?? "").ToUpperInvariant();
+                        if (fnUp == "AVG")
+                        {
+
+                            int sumR = aggReg;
+                            int cntR = aggReg + 1;
+                            int doneL = b.MakeLabel();
+                            int zeroL = b.MakeLabel();
+                            b.AddOp2(Opcode.Integer, 0, targetReg);
+                            b.AddOp3(Opcode.Eq, cntR, doneL, targetReg);
+                            b.AddOp3(Opcode.Divide, sumR, cntR, targetReg);
+                            b.ResolveLabel(doneL);
+                            _ = zeroL;
+                        }
+                        else
+                        {
+                            b.AddOp2(Opcode.SCopy, aggReg, targetReg);
+                        }
+                        break;
+                    }
+
+
+                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
+                        string.Equals(expr.Name, "FIRST_VALUE", StringComparison.OrdinalIgnoreCase) &&
+                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int fvColOff) == true)
+                    {
+                        int idxReg = ctx.AllocTemp();
+                        b.AddOp2(Opcode.Integer, 0, idxReg);
+                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, fvColOff);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
+                        string.Equals(expr.Name, "LAST_VALUE", StringComparison.OrdinalIgnoreCase) &&
+                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int lvColOff) == true)
+                    {
+                        int idxReg = ctx.AllocTemp();
+
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
+                        b.AddOp2(Opcode.AddImm, idxReg, -1);
+                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, lvColOff);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
+                        string.Equals(expr.Name, "NTH_VALUE", StringComparison.OrdinalIgnoreCase) &&
+                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int nthColOff) == true)
+                    {
+                        int idxReg = ctx.AllocTemp();
+
+                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
+                        {
+                            var n = (int)Math.Max(1, expr.Args[1].IntVal);
+                            b.AddOp2(Opcode.Integer, n - 1, idxReg);
+                        }
+                        else
+                        {
+
+                            Compile(expr.Args![1], idxReg, ctx);
+                            b.AddOp2(Opcode.AddImm, idxReg, -1);
+                        }
+                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, nthColOff);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
+                        string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
+                    {
+
+
+                        int nTileReg = ctx.AllocTemp();
+                        int t1 = ctx.AllocTemp();
+                        int t2 = ctx.AllocTemp();
+                        if (expr.Args?.Count >= 1 && expr.Args[0].Kind == ExprKind.Lit_Int)
+                            b.AddOp2(Opcode.Integer, (int)expr.Args[0].IntVal, nTileReg);
+                        else
+                            Compile(expr.Args![0], nTileReg, ctx);
+
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, t1);
+                        b.AddOp2(Opcode.AddImm, t1, -1);
+
+                        b.AddOp3(Opcode.Multiply, t1, nTileReg, t2);
+
+                        b.AddOp3(Opcode.Divide, t2, ctx.WindowTotalRowsReg, targetReg);
+
+                        b.AddOp4Str(Opcode.Cast, targetReg, targetReg, 0, "I");
+
+                        b.AddOp2(Opcode.AddImm, targetReg, 1);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
+                        string.Equals(expr.Name, "CUME_DIST", StringComparison.OrdinalIgnoreCase))
+                    {
+
+
+                        int oneRealR = ctx.AllocTemp();
+                        int realCntReg = ctx.AllocTemp();
+                        b.AddOp4(Opcode.Real, 0, oneRealR, 0, new P4Union { R = 1.0 }, P4Type.Real);
+
+                        b.AddOp3(Opcode.Multiply, ctx.WindowCounterReg, oneRealR, realCntReg);
+
+                        b.AddOp3(Opcode.Divide, realCntReg, ctx.WindowTotalRowsReg, targetReg);
+                        break;
+                    }
+
+                    if (expr.Over != null && ctx.WindowRankReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
+                        string.Equals(expr.Name, "PERCENT_RANK", StringComparison.OrdinalIgnoreCase))
+                    {
+
+                        int denomReg = ctx.AllocTemp();
+                        int realNumR = ctx.AllocTemp();
+                        int oneRealR2 = ctx.AllocTemp();
+                        int doneL = b.MakeLabel();
+
+                        b.AddOp2(Opcode.SCopy, ctx.WindowTotalRowsReg, denomReg);
+                        b.AddOp2(Opcode.AddImm, denomReg, -1);
+
+                        b.AddOp4(Opcode.Real, 0, targetReg, 0, new P4Union { R = 0.0 }, P4Type.Real);
+                        b.AddOp3(Opcode.Le, denomReg, doneL, targetReg);
+
+                        b.AddOp4(Opcode.Real, 0, oneRealR2, 0, new P4Union { R = 1.0 }, P4Type.Real);
+                        b.AddOp2(Opcode.SCopy, ctx.WindowRankReg, realNumR);
+                        b.AddOp2(Opcode.AddImm, realNumR, -1);
+                        b.AddOp3(Opcode.Multiply, realNumR, oneRealR2, realNumR);
+
+                        b.AddOp3(Opcode.Divide, realNumR, denomReg, targetReg);
+                        b.ResolveLabel(doneL);
+                        break;
+                    }
+
+                    int nArgs = expr.Args?.Count ?? 0;
+                    int baseR = nArgs > 0 ? ctx.AllocTemp(nArgs) : 0;
+                    for (int i = 0; i < nArgs; i++)
+                        Compile(expr.Args![i], baseR + i, ctx);
+                    b.AddOp4Str(Opcode.Function, nArgs, nArgs > 0 ? baseR : 0, targetReg,
+                                expr.Name ?? "");
+                    break;
+                }
+
+
+            case ExprKind.IsNull:
+                {
+                    int r1 = ctx.AllocTemp();
+                    Compile(expr.Args![0], r1, ctx);
+                    int trueL = b.MakeLabel();
+                    int doneL = b.MakeLabel();
+                    b.AddOp2(Opcode.IsNull, r1, trueL);
+                    b.AddOp2(Opcode.Integer, 0, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, doneL);
+                    b.ResolveLabel(trueL);
+                    b.AddOp2(Opcode.Integer, 1, targetReg);
+                    b.ResolveLabel(doneL);
+                    break;
+                }
+
+            case ExprKind.IsNotNull:
+                {
+                    int r1 = ctx.AllocTemp();
+                    Compile(expr.Args![0], r1, ctx);
+                    int trueL = b.MakeLabel();
+                    int doneL = b.MakeLabel();
+                    b.AddOp2(Opcode.NotNull, r1, trueL);
+                    b.AddOp2(Opcode.Integer, 0, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, doneL);
+                    b.ResolveLabel(trueL);
+                    b.AddOp2(Opcode.Integer, 1, targetReg);
+                    b.ResolveLabel(doneL);
+                    break;
+                }
+
+
+            case ExprKind.Subquery:
+                {
+
+                    string scalarSql = StatementSerializer.SelectToSql(expr.SubSelect!);
+                    b.AddOp4Str(Opcode.SubQueryEval, targetReg, 2, 0, scalarSql);
+                    break;
+                }
+
+            case ExprKind.Exists:
+                {
+                    var innerSel = expr.SubSelect!;
+                    bool inlined = TryCompileExistsInline(innerSel, expr.Negated, targetReg, ctx);
+                    if (!inlined)
+                    {
+
+                        string existsSql = StatementSerializer.SelectToSql(innerSel);
+                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 3, 0, existsSql);
+                        if (expr.Negated)
+                        {
+                            int tmpReg = ctx.AllocTemp();
+                            b.AddOp2(Opcode.SCopy, targetReg, tmpReg);
+                            b.AddOp2(Opcode.Not, tmpReg, targetReg);
+                        }
+                    }
+                    break;
+                }
+
+            case ExprKind.Star:
+
+                b.AddOp2(Opcode.Null, 0, targetReg);
+                break;
+
+            case ExprKind.Raise:
+
+                int raiseCode = expr.RaiseHow switch
+                {
+                    RaiseType.Ignore => 0,
+                    RaiseType.Rollback => 1,
+                    RaiseType.Abort => 2,
+                    RaiseType.Fail => 3,
+                    _ => 2
+                };
+                b.AddOp4Str(Opcode.Halt, raiseCode, 0, 0, expr.StrVal ?? "");
+                b.AddOp2(Opcode.Null, 0, targetReg);
+                break;
+
+            default:
+                b.AddOp2(Opcode.Null, 0, targetReg);
+                break;
+        }
+
+        return targetReg;
+    }
+
+
+    private static void CompileBinary(Expr expr, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        var op = expr.Name ?? "";
+        var lhs = expr.Args![0];
+        var rhs = expr.Args[1];
+
+
+        if (op == "AND" || op == "OR")
+        {
+            int r1 = ctx.AllocTemp();
+            int r2 = ctx.AllocTemp();
+            Compile(lhs, r1, ctx);
+            Compile(rhs, r2, ctx);
+            b.AddOp3(op == "AND" ? Opcode.And : Opcode.Or, r1, r2, targetReg);
+            return;
+        }
+
+        int lReg = ctx.AllocTemp();
+        int rReg = ctx.AllocTemp();
+        Compile(lhs, lReg, ctx);
+        Compile(rhs, rReg, ctx);
+
+
+        string? lColl = GetCollation(lhs, ctx);
+        string? rColl = GetCollation(rhs, ctx);
+        if (string.Equals(lColl, "NOCASE", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(rColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
+        {
+            b.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
+            b.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
+        }
+
+        switch (op)
+        {
+
+            case "+": b.AddOp3(Opcode.Add, lReg, rReg, targetReg); break;
+            case "-": b.AddOp3(Opcode.Subtract, lReg, rReg, targetReg); break;
+            case "*": b.AddOp3(Opcode.Multiply, lReg, rReg, targetReg); break;
+            case "/": b.AddOp3(Opcode.Divide, lReg, rReg, targetReg); break;
+            case "%": b.AddOp3(Opcode.Remainder, lReg, rReg, targetReg); break;
+            case "||": b.AddOp3(Opcode.Concat, lReg, rReg, targetReg); break;
+
+
+            case "&": b.AddOp3(Opcode.BitAnd, lReg, rReg, targetReg); break;
+            case "|": b.AddOp3(Opcode.BitOr, lReg, rReg, targetReg); break;
+            case "<<": b.AddOp3(Opcode.ShiftLeft, lReg, rReg, targetReg); break;
+            case ">>": b.AddOp3(Opcode.ShiftRight, lReg, rReg, targetReg); break;
+
+
+            case "=":
+            case "==":
+                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx); break;
+            case "!=":
+            case "<>":
+                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx); break;
+            case "<":
+                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx); break;
+            case "<=":
+                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx); break;
+            case ">":
+                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx); break;
+            case ">=":
+                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx); break;
+
+            case "IS":
+                EmitIsComparison(false, lReg, rReg, targetReg, ctx); break;
+            case "IS NOT":
+                EmitIsComparison(true, lReg, rReg, targetReg, ctx); break;
+
+            case "->":
+            case "->>":
+
+                b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract");
+                break;
+
+            case "MATCH":
+                {
+                    string? ftsTableName = null;
+                    int ftsCursor = -1;
+                    if (lhs.Kind == ExprKind.Column)
+                    {
+                        foreach (var (alias, ti, cur) in ctx.Tables)
+                        {
+                            bool nameMatch = string.Equals(ti.Name, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
+                                             string.Equals(alias, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
+                                             string.Equals(ti.Name, lhs.TableName, StringComparison.OrdinalIgnoreCase);
+                            if (nameMatch && ti.IsFts5)
+                            { ftsTableName = ti.Name; ftsCursor = cur; break; }
+                        }
+                    }
+                    if (ftsTableName != null)
+                    {
+                        int argsBase = ctx.AllocTemp(3);
+                        b.AddOp4Str(Opcode.String8, 0, argsBase, 0, ftsTableName);
+                        b.AddOp2(Opcode.Rowid, ftsCursor, argsBase + 1);
+                        b.AddOp2(Opcode.SCopy, rReg, argsBase + 2);
+                        b.AddOp4Str(Opcode.Function, 3, argsBase, targetReg, "fts_match");
+                    }
+                    else
+                        b.AddOp2(Opcode.Integer, 1, targetReg);
+                    break;
+                }
+
+            default:
+                b.AddOp2(Opcode.Null, 0, targetReg);
+                break;
+        }
+    }
+
+    private static void EmitComparison(Opcode cmpOp, int lReg, int rReg, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        int trueL = b.MakeLabel();
+        int doneL = b.MakeLabel();
+
+
+        b.AddOp3(cmpOp, lReg, trueL, rReg);
+        b.AddOp2(Opcode.Integer, 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, doneL);
+        b.ResolveLabel(trueL);
+        b.AddOp2(Opcode.Integer, 1, targetReg);
+        b.ResolveLabel(doneL);
+    }
+
+
+    private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        int lNullL = b.MakeLabel();
+        int oneNullL = b.MakeLabel();
+        int sameL = b.MakeLabel();
+        int doneL = b.MakeLabel();
+
+
+        b.AddOp2(Opcode.IsNull, lReg, lNullL);
+
+
+        b.AddOp2(Opcode.IsNull, rReg, oneNullL);
+
+
+        b.AddOp3(Opcode.Eq, lReg, sameL, rReg);
+
+
+        b.ResolveLabel(oneNullL);
+        b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, doneL);
+
+
+        b.ResolveLabel(lNullL);
+        b.AddOp2(Opcode.IsNull, rReg, sameL);
+
+        b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, doneL);
+
+
+        b.ResolveLabel(sameL);
+        b.AddOp2(Opcode.Integer, isNot ? 0 : 1, targetReg);
+        b.ResolveLabel(doneL);
+    }
+
+
+    private static void CompileCase(Expr expr, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        var args = expr.Args ?? new List<Expr>();
+        int doneL = b.MakeLabel();
+
+        int start = 0;
+
+        int condReg = -1;
+        if (args.Count % 2 == 1)
+        {
+
+            condReg = ctx.AllocTemp();
+            Compile(args[0], condReg, ctx);
+            start = 1;
+        }
+
+
+        for (int i = start; i + 1 < args.Count; i += 2)
+        {
+            int whenReg = ctx.AllocTemp();
+            Compile(args[i], whenReg, ctx);
+
+            int nextCaseL = b.MakeLabel();
+
+            if (condReg >= 0)
+                b.AddOp3(Opcode.Ne, condReg, nextCaseL, whenReg);
+            else
+                b.AddOp2(Opcode.IfNot, whenReg, nextCaseL);
+
+            Compile(args[i + 1], targetReg, ctx);
+            b.AddOp2(Opcode.Goto, 0, doneL);
+            b.ResolveLabel(nextCaseL);
+        }
+
+
+        bool hasElse = (args.Count - start) % 2 == 1;
+        if (hasElse)
+            Compile(args[args.Count - 1], targetReg, ctx);
+        else
+            b.AddOp2(Opcode.Null, 0, targetReg);
+
+        b.ResolveLabel(doneL);
+    }
+
+
+    private static void EmitMemLiteral(Mem m, int targetReg, VdbeBuilder b)
+    {
+        if ((m.Flags & MemFlags.Null) != 0)
+        {
+            b.AddOp2(Opcode.Null, 0, targetReg);
+        }
+        else if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (m.I >= int.MinValue && m.I <= int.MaxValue)
+                b.AddOp2(Opcode.Integer, (int)m.I, targetReg);
+            else
+                b.AddOp4(Opcode.Int64, 0, targetReg, 0, new P4Union { I64 = m.I }, P4Type.Int64);
+        }
+        else if ((m.Flags & MemFlags.Real) != 0)
+        {
+            b.AddOp4(Opcode.Real, 0, targetReg, 0, new P4Union { R = m.R }, P4Type.Real);
+        }
+        else if ((m.Flags & MemFlags.Str) != 0)
+        {
+            string s = m.Z != null ? System.Text.Encoding.UTF8.GetString(m.Z, 0, m.N) : string.Empty;
+            b.AddOp4Str(Opcode.String8, 0, targetReg, 0, s);
+        }
+        else if ((m.Flags & MemFlags.Blob) != 0)
+        {
+            byte[] bytes = m.Z != null ? m.Z[..m.N] : Array.Empty<byte>();
+            b.AddOp4(Opcode.Blob, bytes.Length, targetReg, 0, new P4Union { Blob = bytes }, P4Type.Blob);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Null, 0, targetReg);
+        }
+    }
+
+
+    private static string? GetCollation(Expr e, CompileContext ctx)
+    {
+        if (e.Collation != null) return e.Collation;
+        if (e.Kind == ExprKind.Column)
+        {
+            foreach (var (_, table, _) in ctx.Tables)
+            {
+                int col = table.ColumnIndex(e.Name ?? "");
+                if (col >= 0) return table.Columns[col].Collation;
+            }
+        }
+        return null;
+    }
+
+
+    internal static string? GetOrderByCollation(Expr e, CompileContext ctx) => GetCollation(e, ctx);
+
+    private static string TypeNameToAffinity(string typeName) =>
+        typeName.ToUpperInvariant() switch
+        {
+            "INTEGER" or "INT" or "TINYINT" or "SMALLINT" or "MEDIUMINT" or
+            "BIGINT" or "INT2" or "INT8" => "D",
+            "REAL" or "DOUBLE" or "FLOAT" or "NUMERIC" or "DECIMAL" => "E",
+            "TEXT" or "CLOB" or "VARCHAR" or "CHAR" or "NCHAR" or
+            "NVARCHAR" or "CHARACTER" => "B",
+            "BLOB" or "NONE" => "A",
+            _ => "B",
+        };
+
+    private static byte[] HexDecode(string hex)
+    {
+        if (hex.Length % 2 != 0) hex = "0" + hex;
+        var result = new byte[hex.Length / 2];
+        for (int i = 0; i < result.Length; i++)
+            result[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        return result;
+    }
+
+
+    private static bool TryCompileExistsInline(Select innerSel, bool negated, int targetReg, CompileContext ctx)
+    {
+
+        if (innerSel.Prior != null) return false;
+        if (innerSel.From.Count != 1) return false;
+        var fromItem = innerSel.From[0];
+        if (fromItem.TableName == null) return false;
+
+        var innerTable = ctx.Schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main");
+        if (innerTable == null || innerTable.RootPage <= 0) return false;
+
+        var b = ctx.Builder;
+        string innerAlias = fromItem.Alias ?? fromItem.TableName;
+
+
+        int innerCursor = b.NextCursorSlot;
+        b.AllocCursor(innerCursor + 1);
+        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+
+
+        ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+
+        int foundLabel = b.MakeLabel();
+        int notFoundLabel = b.MakeLabel();
+        int endLabel = b.MakeLabel();
+
+        b.AddOp2(Opcode.Rewind, innerCursor, notFoundLabel);
+        int loopTop = b.Vdbe.NOp;
+
+        if (innerSel.Where != null)
+        {
+            int condReg = ctx.AllocTemp();
+            Compile(innerSel.Where, condReg, ctx);
+            b.AddOp3(Opcode.If, condReg, foundLabel, 0);
+        }
+        else
+        {
+
+            b.AddOp2(Opcode.Goto, 0, foundLabel);
+        }
+
+        b.AddOp2(Opcode.Next, innerCursor, loopTop);
+
+
+        b.ResolveLabel(notFoundLabel);
+        b.AddOp2(Opcode.Integer, negated ? 1 : 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, endLabel);
+
+
+        b.ResolveLabel(foundLabel);
+        b.AddOp2(Opcode.Integer, negated ? 0 : 1, targetReg);
+
+        b.ResolveLabel(endLabel);
+
+
+        ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+        return true;
+    }
+}

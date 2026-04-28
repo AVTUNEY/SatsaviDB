@@ -1,0 +1,25 @@
+# Build outputs
+bin/
+obj/
+out/
+publish/
+
+# .NET
+*.user
+*.suo
+.vs/
+.vscode/
+.idea/
+
+# macOS
+.DS_Store
+
+# Test results
+TestResults/
+
+# NuGet
+*.nupkg
+packages/
+
+# Temp / scratch DB files
+*.satsavi

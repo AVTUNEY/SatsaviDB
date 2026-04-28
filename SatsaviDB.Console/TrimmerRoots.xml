@@ -1,0 +1,4 @@
+<linker>
+  <!-- Keep all public types in the engine so user-registered functions survive trimming -->
+  <assembly fullname="SatsaviDB" preserve="all" />
+</linker>

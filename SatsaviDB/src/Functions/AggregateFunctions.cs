@@ -1,0 +1,249 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Text.Json;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Functions;
+
+internal static class AggregateFunctions
+{
+    internal static void RegisterAll()
+    {
+        A("count", -1, CountStep, CountFinal);
+        A("sum", 1, SumStep, SumFinal);
+        A("total", 1, TotalStep, TotalFinal);
+        A("avg", 1, AvgStep, AvgFinal);
+        A("min", 1, MinStep, MinFinal);
+        A("max", 1, MaxStep, MaxFinal);
+        A("group_concat", -1, GroupConcatStep, GroupConcatFinal);
+        A("string_agg", 2, GroupConcatStep, GroupConcatFinal);
+        A("json_group_array", 1, JsonGroupArrayStep, JsonGroupArrayFinal);
+        A("json_group_object", 2, JsonGroupObjectStep, JsonGroupObjectFinal);
+    }
+
+    private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final)
+        => FunctionRegistry.Register(new FuncDef(name, nArg, step, final));
+
+
+    private sealed class CountState { public long N; }
+
+    private static void CountStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new CountState();
+        var st = (CountState)agg.UserData;
+
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) == 0)
+            st.N++;
+    }
+
+    private static void CountFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as CountState;
+        ctx.SetInt64(st?.N ?? 0);
+    }
+
+
+    private sealed class SumState
+    {
+        public double Sum;
+        public bool HasReal;
+        public bool HasValue;
+        public long ISum;
+        public bool Overflow;
+    }
+
+    private static void SumStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new SumState();
+        var st = (SumState)agg.UserData;
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        st.HasValue = true;
+        if ((args[0].Flags & MemFlags.Real) != 0)
+        {
+            st.HasReal = true;
+            st.Sum += args[0].R;
+        }
+        else if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (!st.Overflow)
+            {
+                try { st.ISum = checked(st.ISum + args[0].I); }
+                catch { st.Overflow = true; }
+            }
+            st.Sum += (double)args[0].I;
+        }
+        else
+        {
+            double v = BuiltinFunctions.ParseDouble(args[0]);
+            st.HasReal = true;
+            st.Sum += v;
+        }
+    }
+
+    private static void SumFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as SumState;
+        if (st == null || !st.HasValue) { ctx.SetNull(); return; }
+        if (!st.HasReal && !st.Overflow) ctx.SetInt64(st.ISum);
+        else ctx.SetDouble(st.Sum);
+    }
+
+    private static void TotalStep(SatsaviAggContext agg, Mem[] args)
+        => SumStep(agg, args);
+
+    private static void TotalFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as SumState;
+        double total = 0.0;
+        if (st != null && st.HasValue)
+            total = (!st.HasReal && !st.Overflow) ? (double)st.ISum : st.Sum;
+        ctx.SetDouble(total);
+    }
+
+
+    private sealed class AvgState { public double Sum; public long Count; }
+
+    private static void AvgStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new AvgState();
+        var st = (AvgState)agg.UserData;
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        st.Sum += (args[0].Flags & MemFlags.Real) != 0 ? args[0].R :
+                  (args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)args[0].I :
+                  BuiltinFunctions.ParseDouble(args[0]);
+        st.Count++;
+    }
+
+    private static void AvgFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as AvgState;
+        if (st == null || st.Count == 0) { ctx.SetNull(); return; }
+        ctx.SetDouble(st.Sum / st.Count);
+    }
+
+
+    private sealed class MinMaxState { public Mem? Best; public bool IsMax; }
+
+    private static void MinStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new MinMaxState { IsMax = false };
+        AggMinMaxStep((MinMaxState)agg.UserData, args, false);
+    }
+
+    private static void MaxStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new MinMaxState { IsMax = true };
+        AggMinMaxStep((MinMaxState)agg.UserData, args, true);
+    }
+
+    private static void AggMinMaxStep(MinMaxState st, Mem[] args, bool isMax)
+    {
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (st.Best == null)
+        {
+            st.Best = new Mem();
+            BuiltinFunctions.Copy(args[0], st.Best);
+        }
+        else
+        {
+            int cmp = BuiltinFunctions.MemCompare(args[0], st.Best);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
+                BuiltinFunctions.Copy(args[0], st.Best);
+        }
+    }
+
+    private static void MinFinal(SatsaviAggContext agg, SatsaviContext ctx)
+        => AggMinMaxFinal(agg, ctx);
+    private static void MaxFinal(SatsaviAggContext agg, SatsaviContext ctx)
+        => AggMinMaxFinal(agg, ctx);
+
+    private static void AggMinMaxFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as MinMaxState;
+        if (st?.Best == null) { ctx.SetNull(); return; }
+        BuiltinFunctions.Copy(st.Best, ctx.Result);
+    }
+
+
+    private sealed class GroupConcatState
+    {
+        public readonly StringBuilder Sb = new();
+        public string Sep = ",";
+        public bool First = true;
+    }
+
+    private static void GroupConcatStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new GroupConcatState();
+        var st = (GroupConcatState)agg.UserData;
+
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+
+
+        if (args.Length >= 2 && (args[1].Flags & MemFlags.Null) == 0)
+            st.Sep = BuiltinFunctions.StrVal(args[1]) ?? ",";
+
+        if (!st.First) st.Sb.Append(st.Sep);
+        st.First = false;
+        st.Sb.Append(BuiltinFunctions.StrVal(args[0]) ?? "");
+    }
+
+    private static void GroupConcatFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as GroupConcatState;
+        if (st == null || st.First) { ctx.SetNull(); return; }
+        ctx.SetText(st.Sb.ToString());
+    }
+
+
+    private sealed class JsonGroupArrayState { public readonly List<object?> Items = new(); }
+
+    private static void JsonGroupArrayStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new JsonGroupArrayState();
+        var st = (JsonGroupArrayState)agg.UserData;
+        if (args.Length == 0) return;
+        st.Items.Add(MemToJsonValue(args[0]));
+    }
+
+    private static void JsonGroupArrayFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as JsonGroupArrayState;
+        if (st == null) { ctx.SetText("[]"); return; }
+        ctx.SetText(JsonSerializer.Serialize(st.Items));
+    }
+
+
+    private sealed class JsonGroupObjectState { public readonly List<(string Key, object? Val)> Pairs = new(); }
+
+    private static void JsonGroupObjectStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new JsonGroupObjectState();
+        var st = (JsonGroupObjectState)agg.UserData;
+        if (args.Length < 2 || (args[0].Flags & MemFlags.Null) != 0) return;
+        string key = BuiltinFunctions.StrVal(args[0]) ?? "null";
+        st.Pairs.Add((key, MemToJsonValue(args[1])));
+    }
+
+    private static void JsonGroupObjectFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as JsonGroupObjectState;
+        if (st == null) { ctx.SetText("{}"); return; }
+        var dict = new Dictionary<string, object?>();
+        foreach (var (k, v) in st.Pairs)
+            dict[k] = v;
+        ctx.SetText(JsonSerializer.Serialize(dict));
+    }
+
+
+    private static object? MemToJsonValue(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return null;
+        if ((m.Flags & MemFlags.Int) != 0) return m.I;
+        if ((m.Flags & MemFlags.Real) != 0) return m.R;
+        if ((m.Flags & MemFlags.IntReal) != 0) return (double)m.I;
+
+        return BuiltinFunctions.StrVal(m) ?? "";
+    }
+}

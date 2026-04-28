@@ -1,0 +1,243 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using SatsaviDB.IO;
+
+namespace SatsaviDB.Storage;
+
+
+internal sealed class Wal
+{
+
+    private const int WalHeaderSize = 32;
+    private const int FrameHeaderSize = 24;
+
+
+    private const uint WalMagicBE = 0x377f0683;
+
+
+    private IVirtualFileSystem? _vfs;
+    private IVirtualFile? _fd;
+    private string _walPath = "";
+    private int _pageSize;
+    private uint _nFrames;
+    private uint _salt1, _salt2;
+    private bool _readLock;
+
+
+    private readonly Dictionary<uint, uint> _index = new();
+
+    private readonly List<(uint FrameNo, uint Pgno)> _frames = new();
+
+
+    private uint _savedNFrames;
+
+
+    public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize)
+    {
+        _vfs = vfs;
+        _walPath = walPath;
+        _pageSize = pageSize;
+
+        var flags = OpenFlags.ReadWrite | OpenFlags.Create;
+        var rc = vfs.Open(walPath, flags, out _fd, out _);
+        if (rc != ResultCode.OK) return rc;
+
+
+        Span<byte> hdr = stackalloc byte[WalHeaderSize];
+        if (_fd!.Read(hdr, WalHeaderSize, 0) == ResultCode.OK)
+            RecoverFromExistingWal(hdr);
+
+        return ResultCode.OK;
+    }
+
+    public ResultCode Close()
+    {
+        _fd?.Dispose();
+        _fd = null;
+        return ResultCode.OK;
+    }
+
+
+    public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)
+    {
+        hit = false;
+        if (!_index.TryGetValue(pgno, out uint frameNo)) return ResultCode.OK;
+
+        long offset = FrameOffset(frameNo);
+        var rc = _fd!.Read(buf, _pageSize, offset + FrameHeaderSize);
+        if (rc != ResultCode.OK) return rc;
+
+        hit = true;
+        return ResultCode.OK;
+    }
+
+
+    public ResultCode Write(uint pgno, ReadOnlySpan<byte> data)
+    {
+        if (_fd == null) return ResultCode.IoErr;
+
+        _nFrames++;
+        uint frameNo = _nFrames;
+        long offset = FrameOffset(frameNo);
+
+
+        Span<byte> hdr = stackalloc byte[FrameHeaderSize];
+        BinaryPrimitives.WriteUInt32BigEndian(hdr, pgno);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], 0);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[8..], _salt1);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[12..], _salt2);
+
+        (uint c1, uint c2) = WalChecksum(hdr[..8], data, _salt1, _salt2);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[16..], c1);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[20..], c2);
+
+        var rc = _fd.Write(hdr, FrameHeaderSize, offset);
+        if (rc != ResultCode.OK) { _nFrames--; return rc; }
+
+        rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
+        if (rc != ResultCode.OK) { _nFrames--; return rc; }
+
+        _index[pgno] = frameNo;
+        _frames.Add((frameNo, pgno));
+        return ResultCode.OK;
+    }
+
+
+    public ResultCode SavePoint(out uint walData)
+    {
+        walData = _nFrames;
+        _savedNFrames = _nFrames;
+        return ResultCode.OK;
+    }
+
+    public void SavePointUndo(uint walData)
+    {
+
+        while (_frames.Count > 0 && _frames[^1].FrameNo > walData)
+        {
+            var (fno, pgno) = _frames[^1];
+            _frames.RemoveAt(_frames.Count - 1);
+
+            _index.Remove(pgno);
+            for (int i = _frames.Count - 1; i >= 0; i--)
+            {
+                if (_frames[i].Pgno == pgno)
+                {
+                    _index[pgno] = _frames[i].FrameNo;
+                    break;
+                }
+            }
+        }
+        _nFrames = walData;
+    }
+
+
+    public int Callback() => (int)_nFrames;
+
+
+    public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt)
+    {
+        nLog = (int)_nFrames;
+        nCkpt = 0;
+
+
+        var sortedFrames = new List<(uint FrameNo, uint Pgno)>(_frames);
+        sortedFrames.Sort((a, b) => a.FrameNo.CompareTo(b.FrameNo));
+
+        var buf = new byte[_pageSize];
+        foreach (var (frameNo, pgno) in sortedFrames)
+        {
+            long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
+            var rc = _fd!.Read(buf, _pageSize, walOffset);
+            if (rc != ResultCode.OK) return rc;
+
+            long dbOffset = ((long)pgno - 1) * _pageSize;
+            rc = dbFile.Write(buf, _pageSize, dbOffset);
+            if (rc != ResultCode.OK) return rc;
+            nCkpt++;
+        }
+
+
+        _index.Clear();
+        _frames.Clear();
+        _nFrames = 0;
+        WriteWalHeader();
+
+        return ResultCode.OK;
+    }
+
+
+    private long FrameOffset(uint frameNo)
+        => WalHeaderSize + ((long)(frameNo - 1)) * (_pageSize + FrameHeaderSize);
+
+    private void RecoverFromExistingWal(ReadOnlySpan<byte> hdr)
+    {
+        uint magic = BinaryPrimitives.ReadUInt32BigEndian(hdr);
+        if (magic != WalMagicBE && magic != 0x377f0682) return;
+
+        _salt1 = BinaryPrimitives.ReadUInt32BigEndian(hdr[16..]);
+        _salt2 = BinaryPrimitives.ReadUInt32BigEndian(hdr[20..]);
+        var pgsz = (int)BinaryPrimitives.ReadUInt32BigEndian(hdr[8..]);
+        if (pgsz < 512 || (pgsz & (pgsz - 1)) != 0) return;
+        _pageSize = pgsz;
+
+
+        uint frameNo = 0;
+        Span<byte> fhdr = stackalloc byte[FrameHeaderSize];
+        var data = new byte[_pageSize];
+        while (true)
+        {
+            frameNo++;
+            long off = FrameOffset(frameNo);
+            if (_fd!.Read(fhdr, FrameHeaderSize, off) != ResultCode.OK) break;
+            uint pgno = BinaryPrimitives.ReadUInt32BigEndian(fhdr);
+            if (pgno == 0) break;
+
+            if (_fd.Read(data, _pageSize, off + FrameHeaderSize) != ResultCode.OK) break;
+
+            _index[pgno] = frameNo;
+            _frames.Add((frameNo, pgno));
+        }
+        _nFrames = frameNo - 1;
+    }
+
+    private void WriteWalHeader()
+    {
+        Span<byte> hdr = stackalloc byte[WalHeaderSize];
+        BinaryPrimitives.WriteUInt32BigEndian(hdr, WalMagicBE);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], 3007000);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[8..], (uint)_pageSize);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[12..], 0);
+        _salt1 = (uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(int.MaxValue);
+        _salt2 = (uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(int.MaxValue);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[16..], _salt1);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[20..], _salt2);
+
+        (uint c1, uint c2) = WalChecksum(hdr[..24], default, 0, 0);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[24..], c1);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[28..], c2);
+        _fd?.Write(hdr, WalHeaderSize, 0);
+    }
+
+
+    private static (uint, uint) WalChecksum(
+        ReadOnlySpan<byte> hdrBytes,
+        ReadOnlySpan<byte> data,
+        uint s1, uint s2)
+    {
+        static void Accum(ReadOnlySpan<byte> b, ref uint a, ref uint c)
+        {
+            int i = 0;
+            while (i + 8 <= b.Length)
+            {
+                a += BinaryPrimitives.ReadUInt32BigEndian(b[i..]) + c;
+                c += BinaryPrimitives.ReadUInt32BigEndian(b[(i + 4)..]) + a;
+                i += 8;
+            }
+        }
+        Accum(hdrBytes, ref s1, ref s2);
+        Accum(data, ref s1, ref s2);
+        return (s1, s2);
+    }
+}

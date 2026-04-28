@@ -1,0 +1,322 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using SatsaviDB;
+using SatsaviDB.Compiler;
+using Xunit;
+
+namespace SatsaviDB.Tests;
+
+public class PragmaTests
+{
+    [Fact]
+    public void TableInfo()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE users (id INTEGER, name TEXT, age INTEGER)");
+        var cols = DbHelper.Column(conn, "PRAGMA table_info(users)", col: 1);
+        Assert.Equal(3, cols.Count);
+        Assert.Contains("id", cols);
+        Assert.Contains("name", cols);
+        Assert.Contains("age", cols);
+    }
+}
+
+public sealed class PragmaExtrasTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public PragmaExtrasTests() { _conn = DbHelper.OpenMemory(); }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void Pragma_ForeignKeys_Set()
+    {
+        DbHelper.Exec(_conn, "PRAGMA foreign_keys = ON");
+        var r = DbHelper.Scalar(_conn, "PRAGMA foreign_keys");
+        Assert.Equal("1", r);
+    }
+
+    [Fact]
+    public void Pragma_JournalMode_Returns()
+    {
+        var r = DbHelper.Scalar(_conn, "PRAGMA journal_mode");
+        Assert.NotNull(r);
+    }
+
+    [Fact]
+    public void Pragma_CacheSize_SetGet()
+    {
+        DbHelper.Exec(_conn, "PRAGMA cache_size = 200");
+        var r = DbHelper.Scalar(_conn, "PRAGMA cache_size");
+        Assert.NotNull(r);
+    }
+
+    [Fact]
+    public void Pragma_Synchronous_Set()
+    {
+        DbHelper.Exec(_conn, "PRAGMA synchronous = NORMAL");
+        var r = DbHelper.Scalar(_conn, "PRAGMA synchronous");
+        Assert.NotNull(r);
+    }
+
+    [Fact]
+    public void Pragma_PageSize_Returns()
+    {
+        var r = DbHelper.Scalar(_conn, "PRAGMA page_size");
+        Assert.NotNull(r);
+    }
+
+    // ── CROSS JOIN ───────────────────────────────────────────────────────────
+
+    [Fact]
+    public void CrossJoin_Cartesian()
+    {
+        DbHelper.Exec(_conn, "CREATE TEMP TABLE cj_a(v INT)");
+        DbHelper.Exec(_conn, "CREATE TEMP TABLE cj_b(v INT)");
+        DbHelper.Exec(_conn, "INSERT INTO cj_a VALUES(1),(2),(3)");
+        DbHelper.Exec(_conn, "INSERT INTO cj_b VALUES(4),(5),(6)");
+        var rows = DbHelper.Column(_conn,
+            "SELECT a.v || ',' || b.v FROM cj_a a CROSS JOIN cj_b b ORDER BY 1");
+        // 3 × 3 = 9 combinations
+        Assert.Equal(9, rows.Count);
+    }
+
+    // ── IS DISTINCT FROM / IS NOT DISTINCT FROM ──────────────────────────────
+
+    [Fact]
+    public void IsDistinctFrom_NonNull()
+        => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT 1 IS DISTINCT FROM 2"));
+
+    [Fact]
+    public void IsDistinctFrom_Equal()
+        => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT 1 IS DISTINCT FROM 1"));
+
+    [Fact]
+    public void IsDistinctFrom_NullVsValue()
+        => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT NULL IS DISTINCT FROM 1"));
+
+    [Fact]
+    public void IsDistinctFrom_BothNull()
+        => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT NULL IS DISTINCT FROM NULL"));
+
+    [Fact]
+    public void IsNotDistinctFrom_BothNull()
+        => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT NULL IS NOT DISTINCT FROM NULL"));
+
+    [Fact]
+    public void IsNotDistinctFrom_Equal()
+        => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT 42 IS NOT DISTINCT FROM 42"));
+
+    [Fact]
+    public void IsNotDistinctFrom_Differ()
+        => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT 1 IS NOT DISTINCT FROM 2"));
+
+    // ── json_group_array / json_group_object ─────────────────────────────────
+
+    [Fact]
+    public void JsonGroupArray_Basic()
+    {
+        var r = DbHelper.Scalar(_conn,
+            "SELECT json_group_array(v) FROM (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3)");
+        Assert.Equal("[1,2,3]", r);
+    }
+
+    [Fact]
+    public void JsonGroupObject_Basic()
+    {
+        // key=text, value=int — pairs should appear in insertion order
+        var r = DbHelper.Scalar(_conn,
+            "SELECT json_group_object(k,v) FROM (SELECT 'a' AS k, 1 AS v UNION ALL SELECT 'b',2)");
+        Assert.NotNull(r);
+        Assert.Contains("\"a\"", r!);
+        Assert.Contains("\"b\"", r!);
+    }
+
+    // ── ORDER BY COLLATE NOCASE ───────────────────────────────────────────────
+
+    [Fact]
+    public void OrderByCollateNocase()
+    {
+        DbHelper.Exec(_conn, "CREATE TEMP TABLE coll_t(s TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO coll_t VALUES('banana'),('Apple'),('cherry'),('Apricot')");
+        var rows = DbHelper.Column(_conn, "SELECT s FROM coll_t ORDER BY s COLLATE NOCASE");
+        // Case-insensitive: Apple/Apricot before banana before cherry
+        Assert.Equal("Apple", rows[0]);
+        Assert.Equal("Apricot", rows[1]);
+        Assert.Equal("banana", rows[2]);
+        Assert.Equal("cherry", rows[3]);
+    }
+}
+
+public sealed class PragmaHeaderTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public PragmaHeaderTests() { _conn = DbHelper.OpenMemory(); }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void PageSize_ReturnsActual()
+    {
+        var r = DbHelper.Scalar(_conn, "PRAGMA page_size");
+        Assert.NotNull(r);
+        Assert.True(int.Parse(r!) >= 512);
+    }
+
+    [Fact]
+    public void PageCount_ReturnsNonZero()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE pc_t(x)");
+        DbHelper.Exec(_conn, "INSERT INTO pc_t VALUES(1)");
+        var r = DbHelper.Scalar(_conn, "PRAGMA page_count");
+        Assert.NotNull(r);
+        Assert.True(int.Parse(r!) >= 1);
+    }
+
+    [Fact]
+    public void UserVersion_RoundTrip()
+    {
+        var before = DbHelper.Scalar(_conn, "PRAGMA user_version");
+        Assert.Equal("0", before);
+        DbHelper.Exec(_conn, "PRAGMA user_version = 42");
+        var after = DbHelper.Scalar(_conn, "PRAGMA user_version");
+        Assert.Equal("42", after);
+    }
+
+    [Fact]
+    public void ApplicationId_RoundTrip()
+    {
+        var before = DbHelper.Scalar(_conn, "PRAGMA application_id");
+        Assert.Equal("0", before);
+        DbHelper.Exec(_conn, "PRAGMA application_id = 12345");
+        var after = DbHelper.Scalar(_conn, "PRAGMA application_id");
+        Assert.Equal("12345", after);
+    }
+
+    [Fact]
+    public void SchemaVersion_ReturnsValue()
+    {
+        var r = DbHelper.Scalar(_conn, "PRAGMA schema_version");
+        Assert.NotNull(r);
+        Assert.True(int.TryParse(r, out _));
+    }
+
+    [Fact]
+    public void ForeignKeyCheck_Empty_WhenNoViolations()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE fk_parent(id INTEGER PRIMARY KEY)");
+        DbHelper.Exec(_conn, "CREATE TABLE fk_child(id INTEGER, pid INTEGER REFERENCES fk_parent(id))");
+        DbHelper.Exec(_conn, "INSERT INTO fk_parent VALUES(1),(2)");
+        DbHelper.Exec(_conn, "INSERT INTO fk_child VALUES(10,1),(11,2)");
+        var rows = DbHelper.Column(_conn, "PRAGMA foreign_key_check");
+        Assert.Empty(rows);
+    }
+}
+
+public class CaseSensitiveLikePragmaTests
+{
+    [Fact]
+    public void Like_CaseInsensitiveByDefault()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES('Hello'),('WORLD'),('foo')");
+        var rows = DbHelper.Column(conn, "SELECT v FROM t WHERE v LIKE 'h%'");
+        Assert.Contains("Hello", rows);
+    }
+
+    [Fact]
+    public void Like_CaseSensitiveAfterPragma()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(conn, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES('Hello'),('hello'),('HELLO')");
+        var rows = DbHelper.Column(conn, "SELECT v FROM t WHERE v LIKE 'hello'");
+        Assert.Single(rows);
+        Assert.Equal("hello", rows[0]);
+    }
+
+    [Fact]
+    public void Like_ResetsToInsensitiveOnZero()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(conn, "PRAGMA case_sensitive_like = 0");
+        DbHelper.Exec(conn, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES('Hello'),('hello')");
+        var rows = DbHelper.Column(conn, "SELECT v FROM t WHERE v LIKE 'hello'");
+        Assert.Equal(2, rows.Count);
+    }
+}
+
+public class VacuumTests
+{
+    [Fact]
+    public void Vacuum_DoesNotThrow()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES(1,'a'),(2,'b'),(3,'c')");
+        DbHelper.Exec(conn, "DELETE FROM t WHERE id = 2");
+        DbHelper.Exec(conn, "VACUUM");
+        var rows = DbHelper.Column(conn, "SELECT v FROM t ORDER BY id");
+        Assert.Equal(new[] { "a", "c" }, rows);
+    }
+
+    [Fact]
+    public void Vacuum_PreservesAllData()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)");
+        for (int i = 1; i <= 20; i++)
+            DbHelper.Exec(conn, $"INSERT INTO t VALUES({i},'row{i}')");
+        DbHelper.Exec(conn, "DELETE FROM t WHERE id % 3 = 0");
+        DbHelper.Exec(conn, "VACUUM");
+        var count = DbHelper.Scalar(conn, "SELECT count(*) FROM t");
+        Assert.Equal("14", count);
+    }
+}
+
+public class WithoutRowidTests
+{
+    [Fact]
+    public void WithoutRowid_BasicInsertAndSelect()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT) WITHOUT ROWID");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES(1,'alice'),(2,'bob'),(3,'charlie')");
+        var rows = DbHelper.Column(conn, "SELECT name FROM t ORDER BY id");
+        Assert.Equal(new[] { "alice", "bob", "charlie" }, rows);
+    }
+
+    [Fact]
+    public void WithoutRowid_SelectById()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val TEXT) WITHOUT ROWID");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES(10,'ten'),(20,'twenty')");
+        var r = DbHelper.Scalar(conn, "SELECT val FROM t WHERE id = 10");
+        Assert.Equal("ten", r);
+    }
+
+    [Fact]
+    public void WithoutRowid_TableConstraintPk()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE t(a INTEGER, b TEXT, PRIMARY KEY(a)) WITHOUT ROWID");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES(5,'five')");
+        var r = DbHelper.Scalar(conn, "SELECT b FROM t WHERE a = 5");
+        Assert.Equal("five", r);
+    }
+
+    [Fact]
+    public void WithoutRowid_Update()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT) WITHOUT ROWID");
+        DbHelper.Exec(conn, "INSERT INTO t VALUES(1,'old')");
+        DbHelper.Exec(conn, "UPDATE t SET v = 'new' WHERE id = 1");
+        var r = DbHelper.Scalar(conn, "SELECT v FROM t WHERE id = 1");
+        Assert.Equal("new", r);
+    }
+}

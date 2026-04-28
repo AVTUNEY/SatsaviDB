@@ -1,0 +1,394 @@
+using System;
+using System.Buffers.Binary;
+using System.Text;
+
+namespace SatsaviDB.Vdbe;
+
+
+public static class TextEncoding
+{
+    public const byte Utf8 = 1;
+    public const byte Utf16Le = 2;
+    public const byte Utf16Be = 3;
+}
+
+
+public enum Affinity : byte
+{
+    Blob = (byte)'A',
+    Text = (byte)'B',
+    Numeric = (byte)'C',
+    Integer = (byte)'D',
+    Real = (byte)'E',
+    Flexible = (byte)'F',
+    None = 0,
+}
+
+
+public static class VdbeMem
+{
+
+
+    public static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
+    public static bool IsInt(Mem m) => (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+    public static bool IsReal(Mem m) => (m.Flags & MemFlags.Real) != 0;
+    public static bool IsStr(Mem m) => (m.Flags & MemFlags.Str) != 0;
+    public static bool IsBlob(Mem m) => (m.Flags & MemFlags.Blob) != 0;
+    public static bool IsNumeric(Mem m) => (m.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
+
+
+    public static bool ToInteger(Mem m, out long val)
+    {
+        if ((m.Flags & MemFlags.Int) != 0) { val = m.I; return true; }
+        if ((m.Flags & MemFlags.IntReal) != 0) { val = m.I; return true; }
+        if ((m.Flags & MemFlags.Real) != 0)
+        {
+            val = (long)m.R;
+            if ((double)val == m.R) return true;
+            return false;
+        }
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+        {
+            var s = Encoding.UTF8.GetString(m.Z, 0, m.N).Trim();
+            if (long.TryParse(s, out val)) return true;
+            if (double.TryParse(s, System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out double d))
+            {
+                val = (long)d;
+                return (double)val == d;
+            }
+        }
+        val = 0;
+        return false;
+    }
+
+    public static void Integerify(Mem m)
+    {
+        if ((m.Flags & MemFlags.Int) != 0) return;
+        if (ToInteger(m, out long v)) m.SetInt64(v);
+        else m.SetInt64(0);
+    }
+
+
+    public static bool ToReal(Mem m, out double val)
+    {
+        if ((m.Flags & MemFlags.Real) != 0) { val = m.R; return true; }
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { val = (double)m.I; return true; }
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+        {
+            var s = Encoding.UTF8.GetString(m.Z, 0, m.N).Trim();
+            if (double.TryParse(s, System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out val))
+                return true;
+        }
+        val = 0.0;
+        return false;
+    }
+
+    public static void Realify(Mem m)
+    {
+        if ((m.Flags & MemFlags.Real) != 0) return;
+        if (ToReal(m, out double v)) m.SetDouble(v);
+        else m.SetDouble(0.0);
+    }
+
+
+    public static void Stringify(Mem m, byte enc = TextEncoding.Utf8)
+    {
+        if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0) return;
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            var s = m.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            SetStringFromSystemString(m, s);
+        }
+        else if ((m.Flags & MemFlags.Real) != 0)
+        {
+            var s = FormatDouble(m.R);
+            SetStringFromSystemString(m, s);
+        }
+        else
+        {
+            SetStringFromSystemString(m, string.Empty);
+        }
+    }
+
+    private static void SetStringFromSystemString(Mem m, string s)
+    {
+        var bytes = Encoding.UTF8.GetBytes(s);
+        m.Z = bytes;
+        m.N = bytes.Length;
+        m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
+        m.Enc = TextEncoding.Utf8;
+    }
+
+    private static string FormatDouble(double v)
+    {
+        if (double.IsInfinity(v)) return v > 0 ? "Inf" : "-Inf";
+        if (double.IsNaN(v)) return "NaN";
+
+        var s = v.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
+
+        if (!s.Contains('.') && !s.Contains('E') && !s.Contains('e') &&
+            !s.Contains('N') && !s.Contains('I'))
+            s += ".0";
+        return s;
+    }
+
+
+    public static void ApplyAffinity(Mem m, Affinity aff, byte enc)
+    {
+        switch (aff)
+        {
+            case Affinity.Text:
+                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) == 0)
+                    Stringify(m, enc);
+                break;
+
+            case Affinity.Numeric:
+            case Affinity.Integer:
+                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+                {
+                    if (ToInteger(m, out long iv)) { m.SetInt64(iv); break; }
+                    if (ToReal(m, out double rv)) { m.SetDouble(rv); break; }
+                }
+                if (aff == Affinity.Integer && (m.Flags & MemFlags.Real) != 0)
+                {
+                    double dv = m.R;
+                    var iv = (long)dv;
+                    if ((double)iv == dv) m.SetInt64(iv);
+                }
+                break;
+
+            case Affinity.Real:
+                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+                    if (ToReal(m, out double rv)) m.SetDouble(rv);
+                if ((m.Flags & MemFlags.Int) != 0)
+                {
+                    m.R = (double)m.I;
+                    m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Real;
+                }
+                break;
+        }
+    }
+
+
+    public static int Compare(Mem lhs, Mem rhs, string? pColl)
+    {
+
+        bool lNull = (lhs.Flags & MemFlags.Null) != 0;
+        bool rNull = (rhs.Flags & MemFlags.Null) != 0;
+        if (lNull || rNull)
+        {
+            if (lNull && rNull) return 0;
+            if (lNull) return -1;
+            return 1;
+        }
+
+
+        MemFlags lf = lhs.Flags & MemFlags.TypeMask;
+        MemFlags rf = rhs.Flags & MemFlags.TypeMask;
+
+
+        bool lNum = (lhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
+        bool rNum = (rhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
+
+        if (lNum && rNum)
+        {
+
+            bool lInt = (lhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+            bool rInt = (rhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+            if (lInt && rInt) return lhs.I.CompareTo(rhs.I);
+
+            double ld = lInt ? (double)lhs.I : lhs.R;
+            double rd = rInt ? (double)rhs.I : rhs.R;
+            return ld.CompareTo(rd);
+        }
+
+
+        if (lNum && !rNum) return -1;
+        if (!lNum && rNum) return 1;
+
+
+        if ((lf & MemFlags.Str) != 0 && (rf & MemFlags.Str) != 0)
+        {
+            int llen = lhs.N, rlen = rhs.N;
+            if (lhs.Z == null || rhs.Z == null) return llen - rlen;
+
+            if (string.Equals(pColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
+            {
+
+                string ls = System.Text.Encoding.UTF8.GetString(lhs.Z, 0, lhs.N);
+                string rs = System.Text.Encoding.UTF8.GetString(rhs.Z, 0, rhs.N);
+                return string.Compare(ls, rs, StringComparison.OrdinalIgnoreCase);
+            }
+            if (string.Equals(pColl, "RTRIM", StringComparison.OrdinalIgnoreCase))
+            {
+
+                string ls = System.Text.Encoding.UTF8.GetString(lhs.Z, 0, lhs.N).TrimEnd(' ');
+                string rs = System.Text.Encoding.UTF8.GetString(rhs.Z, 0, rhs.N).TrimEnd(' ');
+                int cmpR = CompareString(ls, rs);
+                return cmpR;
+            }
+
+            int cmp = CompareBytes(lhs.Z, 0, lhs.N, rhs.Z, 0, rhs.N);
+            return cmp != 0 ? cmp : llen - rlen;
+        }
+
+
+        if ((lf & MemFlags.Blob) != 0 && (rf & MemFlags.Blob) != 0)
+        {
+            if (lhs.Z == null || rhs.Z == null) return lhs.N - rhs.N;
+            int cmp = CompareBytes(lhs.Z, 0, lhs.N, rhs.Z, 0, rhs.N);
+            return cmp != 0 ? cmp : lhs.N - rhs.N;
+        }
+
+
+        if ((lf & MemFlags.Str) != 0) return -1;
+        if ((rf & MemFlags.Str) != 0) return 1;
+        return 0;
+    }
+
+    private static int CompareString(string a, string b)
+    {
+        int len = Math.Min(a.Length, b.Length);
+        for (int i = 0; i < len; i++)
+        {
+            int d = a[i] - b[i];
+            if (d != 0) return d;
+        }
+        return a.Length - b.Length;
+    }
+
+    private static int CompareBytes(byte[] a, int aOff, int aLen,
+                                    byte[] b, int bOff, int bLen)
+    {
+        int len = Math.Min(aLen, bLen);
+        for (int i = 0; i < len; i++)
+        {
+            int d = a[aOff + i] - b[bOff + i];
+            if (d != 0) return d;
+        }
+        return aLen - bLen;
+    }
+
+
+    public static uint SerialType(Mem m, int fileFormat)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return 0;
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            long v = m.I;
+            if (v == 0) return 8;
+            if (v == 1 && fileFormat >= 4) return 9;
+            if (v >= -128 && v <= 127) return 1;
+            if (v >= -32768 && v <= 32767) return 2;
+            if (v >= -(1 << 23) && v <= (1 << 23) - 1) return 3;
+            if (v >= int.MinValue && v <= int.MaxValue) return 4;
+            if (v >= -(1L << 39) && v <= (1L << 39) - 1) return 5;
+            if (v >= -(1L << 47) && v <= (1L << 47) - 1) return 6;
+            return 6;
+        }
+        if ((m.Flags & MemFlags.Real) != 0) return 7;
+        if ((m.Flags & MemFlags.Str) != 0) return (uint)(m.N * 2 + 13);
+        if ((m.Flags & MemFlags.Blob) != 0)
+        {
+            int n = m.N + ((m.Flags & MemFlags.Zero) != 0 ? m.NZero : 0);
+            return (uint)(n * 2 + 12);
+        }
+        return 0;
+    }
+
+
+    public static int SerialTypeLen(uint st)
+    {
+        if (st >= 12)
+        {
+            return (int)((st - 12) / 2);
+        }
+        return st switch
+        {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 4,
+            5 => 6,
+            6 => 8,
+            7 => 8,
+            8 => 0,
+            9 => 0,
+            _ => 0,
+        };
+    }
+
+
+    public static int SerialPut(Span<byte> buf, Mem m, uint serialType)
+    {
+        if (serialType == 0 || serialType == 8 || serialType == 9) return 0;
+        if (serialType <= 6)
+        {
+            long v = m.I;
+            int n = SerialTypeLen(serialType);
+
+            for (int i = n - 1; i >= 0; i--)
+            {
+                buf[i] = (byte)(v & 0xff);
+                v >>= 8;
+            }
+            return n;
+        }
+        if (serialType == 7)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(m.R);
+            BinaryPrimitives.WriteInt64BigEndian(buf, bits);
+            return 8;
+        }
+
+        int len = SerialTypeLen(serialType);
+        if (m.Z != null && len > 0)
+        {
+            m.Z.AsSpan(0, Math.Min(len, m.N)).CopyTo(buf);
+            if (len > m.N && (m.Flags & MemFlags.Zero) != 0)
+                buf[m.N..len].Clear();
+        }
+        return len;
+    }
+
+
+    public static int SerialGet(ReadOnlySpan<byte> buf, uint serialType, Mem m)
+    {
+        if (serialType == 0) { m.Flags = MemFlags.Null; return 0; }
+        if (serialType == 8) { m.SetInt64(0); return 0; }
+        if (serialType == 9) { m.SetInt64(1); return 0; }
+        if (serialType <= 6)
+        {
+            int n = SerialTypeLen(serialType);
+            long v = (buf[0] & 0x80) != 0 ? -1L : 0L;
+            for (int i = 0; i < n; i++) v = (v << 8) | buf[i];
+            m.SetInt64(v);
+            return n;
+        }
+        if (serialType == 7)
+        {
+            long bits = BinaryPrimitives.ReadInt64BigEndian(buf);
+            m.SetDouble(BitConverter.Int64BitsToDouble(bits));
+            return 8;
+        }
+
+        int len = SerialTypeLen(serialType);
+        if (len > 0)
+        {
+            byte[] data = buf[..len].ToArray();
+            if ((serialType & 1) != 0)
+                m.SetString(data, len);
+            else
+                m.SetBlob(data, len);
+        }
+        else
+        {
+            if ((serialType & 1) != 0) m.SetString(Array.Empty<byte>(), 0);
+            else m.SetBlob(Array.Empty<byte>(), 0);
+        }
+        return len;
+    }
+}

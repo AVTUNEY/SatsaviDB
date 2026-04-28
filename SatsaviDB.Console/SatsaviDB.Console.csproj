@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>satsavi</AssemblyName>
+    <RootNamespace>SatsaviDB.Cli</RootNamespace>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Description>satsavi — SatsaviDB pure-C# embedded database engine</Description>
+    <!-- AOT-ready: activate with  dotnet publish -r linux-x64 -c Release -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TrimmerRootDescriptor>TrimmerRoots.xml</TrimmerRootDescriptor>
+  </PropertyGroup>
+
+  <!-- Suppress AOT warnings during normal build (only matter at publish time) -->
+  <PropertyGroup Condition="'$(PublishAot)' != 'true'">
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../SatsaviDB/SatsaviDB.csproj" />
+  </ItemGroup>
+
+</Project>

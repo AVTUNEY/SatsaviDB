@@ -1,0 +1,289 @@
+using SatsaviDB.Compiler;
+using SatsaviDB.IO;
+using SatsaviDB.Storage;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB;
+
+public sealed class SatsaviConnection : IDisposable
+{
+    private bool _open;
+    private bool _disposed;
+    private BTree? _btree;
+    private SatsaviTransaction? _currentTransaction;
+
+    public DatabaseSchema Schema { get; } = new();
+    private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
+    
+    public long LastInsertRowid { get; internal set; }
+    public long Changes { get; internal set; }
+    public long TotalChanges { get; internal set; }
+    public bool InExplicitTransaction { get; internal set; }
+
+    public bool VdbeTrace { get; internal set; }
+    public bool VdbeListing { get; internal set; }
+    public bool QueryOnly { get; internal set; }
+    public bool ParserTrace { get; internal set; }
+    public bool CaseSensitiveLike { get; internal set; }
+    
+    public SatsaviConnection(string connectionString)
+    {
+        ConnectionString = connectionString;
+    }
+
+    private string ConnectionString { get; set; } = string.Empty;
+
+    private string ParseDataSource()
+    {
+        var cs = ConnectionString.Trim();
+        if (cs.StartsWith("Data Source=", StringComparison.OrdinalIgnoreCase))
+            cs = cs["Data Source=".Length..].Trim();
+        if (cs.StartsWith("DataSource=", StringComparison.OrdinalIgnoreCase))
+            cs = cs["DataSource=".Length..].Trim();
+        if (cs.Length >= 2 && cs[0] == '"' && cs[^1] == '"')
+            cs = cs[1..^1];
+        return cs;
+    }
+
+    public bool IsOpen => _open && !_disposed;
+
+    public void Open()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_open) return;
+
+        string dataSource = ParseDataSource();
+
+        if (string.IsNullOrEmpty(dataSource) || dataSource == ":memory:")
+        {
+            VfsRegistry.Register(MemoryVfs.Instance, makeDefault: true);
+            var memRc = BTree.Open(
+                MemoryVfs.Instance, ":memory:", this,
+                out _btree,
+                flags: BTreeConstants.Memory,
+                vfsFlags: (int)(OpenFlags.Memory | OpenFlags.ReadWrite | OpenFlags.Create));
+            if (memRc != ResultCode.OK)
+                throw new SatsaviException("Cannot create in-memory database.", memRc);
+        }
+        else
+        {
+            var fileVfs = new DefaultVfs();
+            VfsRegistry.Register(fileVfs, makeDefault: true);
+            var rc = BTree.Open(
+                fileVfs, dataSource, this,
+                out _btree,
+                flags: 0,
+                vfsFlags: (int)(OpenFlags.ReadWrite | OpenFlags.Create));
+            if (rc != ResultCode.OK)
+                throw new SatsaviException($"Cannot open database '{dataSource}'.", rc);
+        }
+
+        _open = true;
+        LoadSchema();
+    }
+
+    private void Close()
+    {
+        if (!_open) return;
+        _currentTransaction?.Rollback();
+        _btree?.Close();
+        _btree = null;
+        _open = false;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Close();
+    }
+
+    private void LoadSchema()
+    {
+        Schema.AddTable(new TableInfo
+        {
+            Name = "satsavi_master",
+            Schema = "main",
+            RootPage = 1,
+            Columns =
+            {
+                new ColumnInfo { Name = "type",     TypeName = "TEXT",    Index = 0 },
+                new ColumnInfo { Name = "name",     TypeName = "TEXT",    Index = 1 },
+                new ColumnInfo { Name = "tbl_name", TypeName = "TEXT",    Index = 2 },
+                new ColumnInfo { Name = "rootpage", TypeName = "INTEGER", Index = 3 },
+                new ColumnInfo { Name = "sql",      TypeName = "TEXT",    Index = 4 },
+            },
+        });
+
+        try
+        {
+            using var cmd = new SatsaviCommand { Connection = this };
+            cmd.CommandText = "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string? type = reader.IsDBNull(0) ? null : reader.GetString(0);
+                string? name = reader.IsDBNull(1) ? null : reader.GetString(1);
+                long rootPage = reader.IsDBNull(3) ? 0 : reader.GetInt64(3);
+                string? sql = reader.IsDBNull(4) ? null : reader.GetString(4);
+
+                if (sql == null || name == null) continue;
+                if (string.Equals(type, "table", StringComparison.OrdinalIgnoreCase))
+                {
+                    var ti = ParseCreateTable(sql, name, (int)rootPage);
+                    if (ti != null) Schema.AddTable(ti);
+                }
+            }
+        }
+        catch
+        {
+
+        }
+    }
+
+    private static TableInfo? ParseCreateTable(string sql, string name, int rootPage)
+    {
+        try
+        {
+            var stmt = new Parser(sql).ParseOne();
+            if (stmt is not CreateTableStmt ct) return null;
+
+            var ti = new TableInfo
+            {
+                Name = ct.Table.Length > 0 ? ct.Table : name,
+                Schema = ct.Schema ?? "main",
+                RootPage = rootPage,
+            };
+            for (int i = 0; i < ct.Columns.Count; i++)
+            {
+                var col = ct.Columns[i];
+                ti.Columns.Add(new ColumnInfo
+                {
+                    Name = col.Name,
+                    TypeName = col.TypeName ?? "TEXT",
+                    Index = i,
+                });
+            }
+            return ti;
+        }
+        catch { return null; }
+    }
+
+    public SatsaviCommand CreateCommand()
+    {
+        EnsureOpen();
+        return new SatsaviCommand { Connection = this };
+    }
+
+    public SatsaviCommand CreateCommand(string sql)
+    {
+        EnsureOpen();
+        return new SatsaviCommand(sql, this);
+    }
+
+    public SatsaviTransaction BeginTransaction(
+        TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
+    {
+        EnsureOpen();
+        if (_currentTransaction?.IsActive == true)
+            throw new InvalidOperationException("A transaction is already active.");
+
+        string mode = level switch
+        {
+            TransactionIsolationLevel.Immediate => "IMMEDIATE",
+            TransactionIsolationLevel.Exclusive => "EXCLUSIVE",
+            _ => "DEFERRED",
+        };
+        ExecuteNonQuery($"BEGIN {mode}");
+        _currentTransaction = new SatsaviTransaction(this, level);
+        return _currentTransaction;
+    }
+
+    internal void ClearTransaction() => _currentTransaction = null;
+
+    public SatsaviStatement Prepare(string sql)
+    {
+        EnsureOpen();
+        Statement ast;
+        try
+        {
+            var parser = new Parser(sql);
+            ast = parser.ParseOne();
+        }
+        catch (SatsaviParseException ex)
+        {
+            throw new SatsaviException($"Parse error: {ex.Message}");
+        }
+
+        ast.OriginalSql = sql;
+        var stmt = SelectCompiler.Compile(ast, Schema);
+        stmt.Vdbe.ZSql = sql;
+        stmt.Vdbe.Btree = _btree;
+        stmt.Vdbe.Db = this;
+        return stmt;
+    }
+
+    public int ExecuteNonQuery(string sql)
+    {
+        using var cmd = CreateCommand(sql);
+        return cmd.ExecuteNonQuery();
+    }
+
+    public object? ExecuteScalar(string sql)
+    {
+        using var cmd = CreateCommand(sql);
+        return cmd.ExecuteScalar();
+    }
+
+    public List<Dictionary<string, object?>> ExecuteQuery(string sql)
+    {
+        using var cmd = CreateCommand(sql);
+        using var rdr = cmd.ExecuteReader();
+        var results = new List<Dictionary<string, object?>>();
+        foreach (var row in rdr.Rows())
+            results.Add(row);
+        return results;
+    }
+
+    private void EnsureOpen()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_open)
+            throw new InvalidOperationException("Connection is not open.");
+    }
+
+    internal void PerformVacuum()
+    {
+        if (_btree == null) return;
+        var pager = _btree.Bt?.Pager;
+        if (pager == null || pager.IsMemdb) return;
+        pager.CommitPhaseOne(null, false);
+        pager.CommitPhaseTwo();
+    }
+    
+    internal void AttachDatabase(string filename, string schemaName)
+    {
+        if (_attached.ContainsKey(schemaName))
+            throw new InvalidOperationException($"Schema '{schemaName}' is already attached.");
+
+        var attached = new SatsaviConnection(
+            string.IsNullOrEmpty(filename) || filename == ":memory:"
+                ? ""
+                : $"Data Source={filename}");
+        attached.Open();
+        _attached[schemaName] = attached;
+
+
+        foreach (var tbl in attached.Schema.AllTables())
+            Schema.AddTableWithSchema(tbl, schemaName);
+    }
+
+    internal void DetachDatabase(string schemaName)
+    {
+        if (!_attached.TryGetValue(schemaName, out var attached))
+            throw new InvalidOperationException($"No attached database with schema name '{schemaName}'.");
+        Schema.RemoveSchemaPrefix(schemaName);
+        _attached.Remove(schemaName);
+        attached.Dispose();
+    }
+}
