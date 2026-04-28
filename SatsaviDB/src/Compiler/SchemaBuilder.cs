@@ -305,7 +305,12 @@ public class DatabaseSchema
     public TableInfo? TriggerTableInfo { get; set; }
 
     public TableInfo? FindTable(string name, string schema = "main")
-        => _tables.TryGetValue(name, out var t) ? t : null;
+    {
+        if (_tables.TryGetValue(name, out var t)) return t;
+        if (!string.Equals(schema, "main", StringComparison.OrdinalIgnoreCase))
+            if (_tables.TryGetValue($"{schema}.{name}", out var t2)) return t2;
+        return null;
+    }
 
     public void AddTable(TableInfo t) => _tables[t.Name] = t;
 
@@ -317,7 +322,10 @@ public class DatabaseSchema
 
 
     public void AddTableWithSchema(TableInfo t, string schemaName)
-        => _tables[$"{schemaName}.{t.Name}"] = t;
+    {
+        t.Schema = schemaName;
+        _tables[$"{schemaName}.{t.Name}"] = t;
+    }
 
 
     public void RemoveSchemaPrefix(string schemaName)

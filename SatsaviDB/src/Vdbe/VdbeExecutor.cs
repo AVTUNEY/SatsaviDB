@@ -681,6 +681,21 @@ public sealed class VdbeExecutor
                             var tblName = op.P4.Z;
                             if (tblName != null)
                             {
+                                var dotIdx = tblName.IndexOf('.');
+                                if (dotIdx > 0)
+                                {
+                                    string schemaPrefix = tblName[..dotIdx];
+                                    var attachedBtree = vtOpenConn.GetAttachedBtree(schemaPrefix);
+                                    if (attachedBtree != null)
+                                    {
+                                        bool wrFlag2 = op.Opcode == Opcode.OpenWrite;
+                                        var rc3 = attachedBtree.OpenCursor(out BtCursor? btc2, cur.PgnoRoot, wrFlag2, null);
+                                        if (rc3 == ResultCode.OK && btc2 != null)
+                                            cur.PBtCursor = btc2;
+                                        break;
+                                    }
+                                }
+
                                 var vtTbl = vtOpenConn.Schema.FindTable(tblName);
                                 if (vtTbl?.IsFts5 == true)
                                 {

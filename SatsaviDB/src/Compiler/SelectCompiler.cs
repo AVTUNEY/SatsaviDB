@@ -341,7 +341,13 @@ public static class SelectCompiler
             if (ti.IsFts5 || ti.IsRTree)
                 b.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, ti.Name);
             else if (rootPage >= 0)
-                b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+            {
+                bool isAttached = !string.Equals(ti.Schema, "main", StringComparison.OrdinalIgnoreCase);
+                if (isAttached)
+                    b.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{ti.Schema}.{ti.Name}");
+                else
+                    b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+            }
             else
                 b.AddOp2(Opcode.OpenEphemeral, cursor, 0);
         }

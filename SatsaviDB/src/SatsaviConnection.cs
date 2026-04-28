@@ -278,6 +278,9 @@ public sealed class SatsaviConnection : IDisposable
             Schema.AddTableWithSchema(tbl, schemaName);
     }
 
+    internal BTree? GetAttachedBtree(string schemaName)
+        => _attached.TryGetValue(schemaName, out var conn) ? conn._btree : null;
+
     internal void DetachDatabase(string schemaName)
     {
         if (!_attached.TryGetValue(schemaName, out var attached))
