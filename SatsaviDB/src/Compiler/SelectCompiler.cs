@@ -2469,8 +2469,16 @@ public static class SelectCompiler
                         b.AddOp2(Opcode.Delete, cursor, 0);
                         b.ResolveLabel(ifNotFoundL);
                     }
+                    else if (usesPk && table != null && !table.WithoutRowid
+                        && IsIntegerPrimaryKey(table.Columns[pkColIdx]))
+                    {
+                        int noDupLabel = b.MakeLabel();
+                        b.AddOp3(Opcode.NotFound, cursor, noDupLabel, rowidReg);
+                        b.AddOp4Str(Opcode.Halt, 1, 0, 0,
+                            $"UNIQUE constraint failed: {ins.Table}.{table.Columns[pkColIdx].Name}");
+                        b.ResolveLabel(noDupLabel);
+                    }
 
-                    // OR IGNORE with no integer PK: still check secondary UNIQUE indexes.
                     bool hasIgnoreSkip = false;
                     int ignoreSkipLabel = 0;
                     if (ins.OnConflict == ConflictClause.Ignore && !usesPk)

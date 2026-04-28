@@ -35,6 +35,11 @@ public sealed class SatsaviDataReader : IDisposable
     private void Advance()
     {
         var result = _stmt.Step();
+        if (result == StepResult.Error)
+        {
+            _done = true;
+            throw new SatsaviException(_stmt.ErrMsg ?? "Error executing statement.");
+        }
         _hasRow = result == StepResult.Row;
         if (!_hasRow) _done = true;
     }

@@ -202,7 +202,17 @@ public sealed class Shell : IDisposable
 
             string trimmed = line.Trim();
 
-            if (trimmed == "") continue;
+            // Blank line while in continuation → execute whatever is buffered
+            if (trimmed == "")
+            {
+                if (inSql && sb.Length > 0)
+                {
+                    inSql = false;
+                    RunStatement(sb.ToString().Trim());
+                    sb.Clear();
+                }
+                continue;
+            }
 
             // Dot commands are always single-line
             if (!inSql && trimmed.StartsWith('.'))
@@ -213,9 +223,9 @@ public sealed class Shell : IDisposable
 
             sb.AppendLine(line);
 
-            // Simple heuristic: if the accumulated buffer ends with ';', execute
+            // Execute when buffer ends with ';' (semicolon is optional — blank line also works)
             string accumulated = sb.ToString().Trim();
-            if (accumulated.EndsWith(';') || IsCompleteStatement(accumulated))
+            if (accumulated.EndsWith(';'))
             {
                 inSql = false;
                 RunStatement(accumulated);
