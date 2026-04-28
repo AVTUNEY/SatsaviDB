@@ -115,6 +115,13 @@ public static class SelectCompiler
     private static bool IsAggCall(Expr? e)
         => e != null && e.Kind == ExprKind.Function && e.Over == null && _aggNames.Contains(e.Name ?? "");
 
+    private static bool ContainsAggCall(Expr? e)
+    {
+        if (e == null) return false;
+        if (IsAggCall(e)) return true;
+        if (e.Args != null) foreach (var a in e.Args) if (ContainsAggCall(a)) return true;
+        return false;
+    }
 
     private static void CollectAggCalls(Expr? expr, List<Expr> result)
     {
@@ -248,75 +255,15 @@ public static class SelectCompiler
                 b.AllocCursor(cteCursor + 1);
                 b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
-                var cteTi = new TableInfo { Name = cte.Name, Schema = "main" };
-                var cteCtx = new CompileContext { Builder = b, Schema = schema };
+                // Build CTE TableInfo from the body's column list (same as FROM subquery path)
+                var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body);
 
-                var cteOpens = new List<(int cursor, int rootPage)>();
-                foreach (var fi in cte.Body.From)
-                {
-                    if (fi.TableName != null)
-                    {
-                        var srcTable = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
-                        int srcCursor = cursorCount++;
-                        b.AllocCursor(srcCursor + 1);
-                        int srcRoot = srcTable?.RootPage > 0 ? srcTable.RootPage : 1;
-                        var srcTi = srcTable ?? MakeStubTable(fi.TableName);
-                        cteCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCursor));
-                        cteOpens.Add((srcCursor, srcRoot));
-                    }
-                }
-                foreach (var (c, rp) in cteOpens)
-                    b.AddOp3(Opcode.OpenRead, c, rp, 0);
-
-                var cteResultCols = ExpandResultColumns(cte.Body.Columns, cteCtx);
-                for (int i = 0; i < cteResultCols.Count; i++)
-                    cteTi.Columns.Add(new ColumnInfo
-                    {
-                        Name = cteResultCols[i].Alias ?? ExprToName(cteResultCols[i].Expression) ?? $"c{i}",
-                        Index = i
-                    });
+                // Populate the ephemeral cursor by fully compiling the CTE body as a subquery.
+                // This handles GROUP BY, aggregates, window functions, JOINs, etc. correctly.
+                string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
+                b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, cteBodySql);
 
                 ctx.CteDefs[cte.Name] = (cteCursor, cteTi);
-
-                int cteRowidReg = ctx.AllocTemp();
-                b.AddOp2(Opcode.Integer, 0, cteRowidReg);
-
-                var cteEndLabels = new List<int>();
-                var cteLoopTops = new List<int>();
-                for (int i = 0; i < cteOpens.Count; i++)
-                {
-                    int endL = b.MakeLabel();
-                    b.AddOp2(Opcode.Rewind, cteOpens[i].cursor, endL);
-                    cteEndLabels.Add(endL);
-                    cteLoopTops.Add(b.Vdbe.NOp);
-                }
-
-                int cteSkipL = b.MakeLabel();
-                if (cte.Body.Where != null)
-                {
-                    int wcReg = cteCtx.AllocTemp();
-                    ExprCompiler.Compile(cte.Body.Where, wcReg, cteCtx);
-                    b.AddOp2(Opcode.IfNot, wcReg, cteSkipL);
-                }
-
-                int nCteCols = cteResultCols.Count;
-                int cteBase = cteCtx.AllocTemp(nCteCols > 0 ? nCteCols : 1);
-                for (int i = 0; i < nCteCols; i++)
-                    ExprCompiler.Compile(cteResultCols[i].Expression!, cteBase + i, cteCtx);
-
-                int cteRecReg = cteCtx.AllocTemp();
-                b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
-                b.AddOp3(Opcode.MakeRecord, cteBase, nCteCols > 0 ? nCteCols : 1, cteRecReg);
-                b.AddOp3(Opcode.Insert, cteCursor, cteRecReg, cteRowidReg);
-
-                b.ResolveLabel(cteSkipL);
-
-                for (int i = cteOpens.Count - 1; i >= 0; i--)
-                {
-                    b.AddOp2(Opcode.Next, cteOpens[i].cursor, cteLoopTops[i]);
-                    b.ResolveLabel(cteEndLabels[i]);
-                }
-
 
                 for (int i = 0; i < ctx.Tables.Count; i++)
                 {
@@ -410,7 +357,7 @@ public static class SelectCompiler
         }
 
 
-        bool isAgg = resultExprs.Exists(re => IsAggCall(re.Expression))
+        bool isAgg = resultExprs.Exists(re => ContainsAggCall(re.Expression))
                   || (sel.GroupBy != null && sel.GroupBy.Count > 0);
 
 
@@ -419,6 +366,9 @@ public static class SelectCompiler
         {
             var overOrderBy = GetWindowOrderBy(resultExprs) ?? new List<OrderByItem>();
             int nWinOrderBy = overOrderBy.Count;
+            var partitionBy = GetWindowPartitionBy(resultExprs) ?? new List<Expr>();
+            int nPartitionBy = partitionBy.Count;
+            int nSortKey = nPartitionBy + nWinOrderBy;
 
 
             var nonWinCols = resultExprs.Where(re => !HasWindowFunc(re.Expression)).ToList();
@@ -509,14 +459,24 @@ public static class SelectCompiler
 
             int wSorterCur = cursorCount++;
             b.AllocCursor(wSorterCur + 1);
-            int[] wDescFlags = overOrderBy.Select(ob => ob.Desc ? 1 : 0).ToArray();
-            b.AddOp4(Opcode.SorterOpen, wSorterCur, Math.Max(nWinOrderBy, 1), 0,
-                     new P4Union { Ai = wDescFlags.Length > 0 ? wDescFlags : new int[1] },
+            int[] wDescFlags = new int[Math.Max(nSortKey, 1)];
+            for (int k = 0; k < nWinOrderBy; k++)
+                wDescFlags[nPartitionBy + k] = overOrderBy[k].Desc ? 1 : 0;
+            b.AddOp4(Opcode.SorterOpen, wSorterCur, Math.Max(nSortKey, 1), 0,
+                     new P4Union { Ai = wDescFlags },
                      P4Type.IntArray);
 
 
-            int wSortBase = ctx.AllocTemp(Math.Max(nWinOrderBy, 1) + Math.Max(nStoredData, 1));
+            int wSortBase = ctx.AllocTemp(Math.Max(nSortKey, 1) + Math.Max(nStoredData, 1));
             var wLoopTops = new List<int>();
+            // Build JOIN ON conditions before the scan loop
+            var wJoinOnConds = new Expr?[cursorMap.Count];
+            for (int i = 1; i < cursorMap.Count; i++)
+            {
+                var fi = sel.From.Count > i ? sel.From[i] : null;
+                if (fi != null) wJoinOnConds[i] = BuildJoinCondExpr(fi);
+            }
+
             for (int i = 0; i < cursorMap.Count; i++)
             {
                 var (wcur, wendLabel) = cursorMap[i];
@@ -525,6 +485,14 @@ public static class SelectCompiler
             }
 
             int wSkipLabel = b.MakeLabel();
+            // Apply JOIN ON conditions
+            for (int i = 1; i < cursorMap.Count; i++)
+            {
+                if (wJoinOnConds[i] == null) continue;
+                int condR = ctx.AllocTemp();
+                ExprCompiler.Compile(wJoinOnConds[i]!, condR, ctx);
+                b.AddOp2(Opcode.IfNot, condR, wSkipLabel);
+            }
             if (sel.Where != null)
             {
                 int wCondReg = ctx.AllocTemp();
@@ -533,22 +501,24 @@ public static class SelectCompiler
             }
 
 
+            for (int k = 0; k < nPartitionBy; k++)
+                ExprCompiler.Compile(partitionBy[k], wSortBase + k, ctx);
             for (int k = 0; k < nWinOrderBy; k++)
-                ExprCompiler.Compile(overOrderBy[k].Expr, wSortBase + k, ctx);
+                ExprCompiler.Compile(overOrderBy[k].Expr, wSortBase + nPartitionBy + k, ctx);
 
             for (int k = 0; k < nNonWin; k++)
-                ExprCompiler.Compile(nonWinCols[k].Expression!, wSortBase + nWinOrderBy + k, ctx);
+                ExprCompiler.Compile(nonWinCols[k].Expression!, wSortBase + nSortKey + k, ctx);
 
             for (int k = 0; k < aggWinArgExprs.Count; k++)
-                ExprCompiler.Compile(aggWinArgExprs[k], wSortBase + nWinOrderBy + nNonWin + k, ctx);
+                ExprCompiler.Compile(aggWinArgExprs[k], wSortBase + nSortKey + nNonWin + k, ctx);
 
             for (int k = 0; k < lagLeadArgExprs.Count; k++)
-                ExprCompiler.Compile(lagLeadArgExprs[k], wSortBase + nWinOrderBy + nNonWin + aggWinArgExprs.Count + k, ctx);
+                ExprCompiler.Compile(lagLeadArgExprs[k], wSortBase + nSortKey + nNonWin + aggWinArgExprs.Count + k, ctx);
 
             int flnBaseOff = nNonWin + aggWinArgExprs.Count + lagLeadArgExprs.Count;
             for (int k = 0; k < firstLastNthArgExprs.Count; k++)
-                ExprCompiler.Compile(firstLastNthArgExprs[k], wSortBase + nWinOrderBy + flnBaseOff + k, ctx);
-            b.AddOp3(Opcode.SorterInsert, wSorterCur, wSortBase, Math.Max(nWinOrderBy, 1) + nStoredData);
+                ExprCompiler.Compile(firstLastNthArgExprs[k], wSortBase + nSortKey + flnBaseOff + k, ctx);
+            b.AddOp3(Opcode.SorterInsert, wSorterCur, wSortBase, Math.Max(nSortKey, 1) + nStoredData);
 
             b.ResolveLabel(wSkipLabel);
             for (int i = cursorMap.Count - 1; i >= 0; i--)
@@ -617,15 +587,15 @@ public static class SelectCompiler
 
             int curKeyBase = -1;
             int prevKeyBase = -1;
-            if (nWinOrderBy > 0)
+            if (nSortKey > 0)
             {
-                curKeyBase = ctx.AllocTemp(nWinOrderBy);
-                prevKeyBase = ctx.AllocTemp(nWinOrderBy);
-                for (int k = 0; k < nWinOrderBy; k++)
+                curKeyBase = ctx.AllocTemp(nSortKey);
+                prevKeyBase = ctx.AllocTemp(nSortKey);
+                for (int k = 0; k < nSortKey; k++)
                     b.AddOp2(Opcode.Null, 0, prevKeyBase + k);
                 ctx.WindowPrevKeyBase = prevKeyBase;
                 ctx.WindowCurKeyBase = curKeyBase;
-                ctx.WindowNOrderBy = nWinOrderBy;
+                ctx.WindowNOrderBy = nSortKey;
             }
 
             ctx.WindowSorterCur = wSorterCur;
@@ -657,33 +627,65 @@ public static class SelectCompiler
             b.AddOp2(Opcode.AddImm, wRowIdxReg, 1);
 
 
-            if (nWinOrderBy > 0)
+            if (nSortKey > 0)
             {
-                b.AddOp3(Opcode.SorterKeys, wSorterCur, curKeyBase, nWinOrderBy);
+                b.AddOp3(Opcode.SorterKeys, wSorterCur, curKeyBase, nSortKey);
 
                 int firstRowLabel = b.MakeLabel();
-                int changedLabel = b.MakeLabel();
+                int partChangedLabel = b.MakeLabel();
+                int orderChangedLabel = b.MakeLabel();
                 int notChangedLabel = b.MakeLabel();
-
 
                 b.AddOp2(Opcode.If, isFirstRowReg, firstRowLabel);
 
-
-                for (int k = 0; k < nWinOrderBy; k++)
-                    b.AddOp3(Opcode.Ne, prevKeyBase + k, changedLabel, curKeyBase + k);
+                // Check partition key change
+                if (nPartitionBy > 0)
+                {
+                    for (int k = 0; k < nPartitionBy; k++)
+                        b.AddOp3(Opcode.Ne, prevKeyBase + k, partChangedLabel, curKeyBase + k);
+                }
+                // Check ORDER BY key change (within same partition)
+                if (nWinOrderBy > 0)
+                {
+                    for (int k = 0; k < nWinOrderBy; k++)
+                        b.AddOp3(Opcode.Ne, prevKeyBase + nPartitionBy + k, orderChangedLabel, curKeyBase + nPartitionBy + k);
+                }
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
-
-                b.ResolveLabel(changedLabel);
+                // ORDER BY keys changed (same partition) — update rank/dense_rank
+                b.ResolveLabel(orderChangedLabel);
                 b.AddOp2(Opcode.SCopy, wCounterReg, wRankReg);
                 b.AddOp2(Opcode.AddImm, wDenseRankReg, 1);
-                for (int k = 0; k < nWinOrderBy; k++)
+                for (int k = 0; k < nSortKey; k++)
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
+                // PARTITION key changed — reset all per-partition state
+                b.ResolveLabel(partChangedLabel);
+                b.AddOp2(Opcode.Integer, 1, wCounterReg);   // reset row counter to 1
+                b.AddOp2(Opcode.Integer, 1, wRankReg);
+                b.AddOp2(Opcode.Integer, 1, wDenseRankReg);
+                b.AddOp2(Opcode.Integer, 0, wRowIdxReg);    // reset row index
+                // Reset window aggregate accumulators
+                foreach (var (wAggExpr, wAggFn, _) in aggWinFuncs)
+                {
+                    if (!IsDefaultFrame(wAggExpr.Over)) continue;
+                    int runReg = windowAggRegs[wAggExpr];
+                    string wFn = wAggFn.ToUpperInvariant();
+                    if (wFn is "COUNT" or "SUM" or "TOTAL")
+                        b.AddOp2(Opcode.Integer, 0, runReg);
+                    else if (wFn == "AVG")
+                    { b.AddOp2(Opcode.Integer, 0, runReg); b.AddOp2(Opcode.Integer, 0, runReg + 1); }
+                    else if (wFn is "MIN" or "MAX")
+                        b.AddOp2(Opcode.Null, 0, runReg);
+                }
+                for (int k = 0; k < nSortKey; k++)
+                    b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
+                b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
+                // First row ever
                 b.ResolveLabel(firstRowLabel);
-                for (int k = 0; k < nWinOrderBy; k++)
+                for (int k = 0; k < nSortKey; k++)
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
                 b.AddOp2(Opcode.Integer, 0, isFirstRowReg);
 
@@ -1515,7 +1517,37 @@ public static class SelectCompiler
                     totalNonAggSlots++;
                 }
             }
-            int totalDataCols = totalAggSlots + totalNonAggSlots;
+            var hiddenWrappedAggs = new List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)>();
+            var hiddenWrappedAggKeyMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var wrappedAggColSet = new HashSet<int>();
+            int hiddenWrappedArgSlots = 0;
+
+            foreach (var (ciW, _) in nonAggInfoList)
+            {
+                var nestedAggExprs = new List<Expr>();
+                CollectAggCalls(resultExprs[ciW].Expression, nestedAggExprs);
+                if (nestedAggExprs.Count == 0) continue;
+                wrappedAggColSet.Add(ciW);
+                foreach (var na in nestedAggExprs)
+                {
+                    string naKey = StatementSerializer.ExprToSql(na).ToUpperInvariant();
+                    if (hiddenWrappedAggKeyMap.ContainsKey(naKey)) continue;
+                    if (aggInfoList.Any(a => StatementSerializer.ExprToSql(resultExprs[a.ci].Expression).ToUpperInvariant() == naKey))
+                    {
+                        hiddenWrappedAggKeyMap[naKey] = -1;
+                        continue;
+                    }
+                    string naFn = na.Name ?? "count";
+                    bool naStar = naFn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+                                  && na.Args?.Count == 1 && na.Args[0].Kind == ExprKind.Star;
+                    int naArgs = naStar ? 0 : (na.Args?.Count ?? 0);
+                    hiddenWrappedAggKeyMap[naKey] = hiddenWrappedAggs.Count;
+                    hiddenWrappedAggs.Add((naFn, naArgs, naStar, hiddenWrappedArgSlots, 0, na));
+                    hiddenWrappedArgSlots += naArgs;
+                }
+            }
+
+            int totalDataCols = totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
             int totalSorterCols = nGroupBy + totalDataCols;
 
 
@@ -1591,6 +1623,14 @@ public static class SelectCompiler
                 foreach (var (ci2, slot2) in nonAggInfoList)
                     ExprCompiler.Compile(resultExprs[ci2].Expression!,
                                          grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
+                // Store hidden wrapped-agg arg values (e.g. salary for AVG(salary) inside ROUND)
+                foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
+                {
+                    if (!wStarPh1 && wAggExprPh1.Args != null)
+                        for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
+                            ExprCompiler.Compile(wAggExprPh1.Args[j],
+                                grpSortBase + nGroupBy + totalAggSlots + totalNonAggSlots + wArgSlotPh1 + j, ctx);
+                }
 
                 b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
                 b.ResolveLabel(grpSkipLabel);
@@ -1616,17 +1656,57 @@ public static class SelectCompiler
                 for (int k = 0; k < nGroupBy; k++) b.AddOp2(Opcode.Null, 0, prevKeyBase + k);
                 b.AddOp2(Opcode.Integer, 1, firstRowFlagReg);
 
+                // Allocate result registers for hidden wrapped-agg expressions (e.g. AVG inside ROUND)
+                for (int h = 0; h < hiddenWrappedAggs.Count; h++)
+                {
+                    int hr = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Null, 0, hr);
+                    var (fn, nA, star, argSlot, _, aggExpr) = hiddenWrappedAggs[h];
+                    hiddenWrappedAggs[h] = (fn, nA, star, argSlot, hr, aggExpr);
+                }
 
                 var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (ciH, _, _, _, _) in aggInfoList)
                 {
                     string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression).ToUpperInvariant();
                     havingMap[k2] = resultBase + ciH;
+                    // Also map the SELECT alias so HAVING avg_sal > X works like HAVING AVG(...) > X
+                    string? alias2 = resultExprs[ciH].Alias;
+                    if (!string.IsNullOrEmpty(alias2))
+                        havingMap[alias2.ToUpperInvariant()] = resultBase + ciH;
                 }
                 for (int k = 0; k < nGroupBy; k++)
                 {
                     string k2 = StatementSerializer.ExprToSql(sel.GroupBy![k]).ToUpperInvariant();
                     havingMap[k2] = prevKeyBase + k;
+                }
+
+                // Add hidden wrapped agg result regs to havingMap so ExprCompiler resolves them
+                foreach (var (fn, nA, star, argSlot, hidReg, aggExpr) in hiddenWrappedAggs)
+                {
+                    string hKey = StatementSerializer.ExprToSql(aggExpr).ToUpperInvariant();
+                    havingMap[hKey] = hidReg;
+                }
+                // For wrapped-agg inner aggs covered by a top-level aggInfoList entry, map them too
+                foreach (var (naKey, idx) in hiddenWrappedAggKeyMap)
+                {
+                    if (idx != -1) continue;
+                    foreach (var (ci, _, _, _, _) in aggInfoList)
+                    {
+                        if (StatementSerializer.ExprToSql(resultExprs[ci].Expression).ToUpperInvariant() == naKey)
+                        {
+                            havingMap[naKey] = resultBase + ci;
+                            break;
+                        }
+                    }
+                }
+                // Map aliases of wrapped-agg result cols so HAVING alias > X works for them too
+                foreach (var (ci2, _) in nonAggInfoList)
+                {
+                    if (!wrappedAggColSet.Contains(ci2)) continue;
+                    string? wAlias = resultExprs[ci2].Alias;
+                    if (!string.IsNullOrEmpty(wAlias))
+                        havingMap[wAlias.ToUpperInvariant()] = resultBase + ci2;
                 }
 
 
@@ -1678,6 +1758,18 @@ public static class SelectCompiler
                     b.AddOp4Str(Opcode.AggFinal, resultBase + ci3, resultBase + ci3, 0, fn3);
                 foreach (var (hfn3, hReg3) in hiddenHavingAggs)
                     b.AddOp4Str(Opcode.AggFinal, hReg3, hReg3, 0, hfn3);
+                // Finalize and re-evaluate wrapped-agg result cols (e.g. ROUND(AVG(x), 0))
+                foreach (var (wfn, _, _, _, wHidReg, wAggExpr) in hiddenWrappedAggs)
+                    b.AddOp4Str(Opcode.AggFinal, wHidReg, wHidReg, 0, wfn);
+                if (wrappedAggColSet.Count > 0)
+                {
+                    var savedMap = ctx.HavingResultMap;
+                    ctx.HavingResultMap = havingMap;
+                    foreach (var (ci2w, _) in nonAggInfoList)
+                        if (wrappedAggColSet.Contains(ci2w))
+                            ExprCompiler.Compile(resultExprs[ci2w].Expression!, resultBase + ci2w, ctx);
+                    ctx.HavingResultMap = savedMap;
+                }
                 EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap);
 
                 for (int i = 0; i < nCols; i++) b.AddOp2(Opcode.Null, 0, resultBase + i);
@@ -1711,6 +1803,12 @@ public static class SelectCompiler
 
                 foreach (var (hfnA, hRegA) in hiddenHavingAggs)
                     b.AddOp4Str(Opcode.AggStep, 0, 0, hRegA, hfnA);
+                // AggStep for hidden wrapped aggs
+                foreach (var (wfnS, wNA, wStar, wArgSlot, wHidRegS, _) in hiddenWrappedAggs)
+                {
+                    int dataArgBase = wStar ? 0 : (dataRegBase + totalAggSlots + totalNonAggSlots + wArgSlot);
+                    b.AddOp4Str(Opcode.AggStep, wNA, dataArgBase, wHidRegS, wfnS);
+                }
 
                 b.AddOp2(Opcode.SorterNext, groupSorterCur, grpReadTop);
 
@@ -1719,11 +1817,30 @@ public static class SelectCompiler
                     b.AddOp4Str(Opcode.AggFinal, resultBase + ci6, resultBase + ci6, 0, fn6);
                 foreach (var (hfn6, hReg6) in hiddenHavingAggs)
                     b.AddOp4Str(Opcode.AggFinal, hReg6, hReg6, 0, hfn6);
+                // Finalize and re-evaluate wrapped-agg result cols for the last group
+                foreach (var (wfn6, _, _, _, wHidReg6, _) in hiddenWrappedAggs)
+                    b.AddOp4Str(Opcode.AggFinal, wHidReg6, wHidReg6, 0, wfn6);
+                if (wrappedAggColSet.Count > 0)
+                {
+                    var savedMap6 = ctx.HavingResultMap;
+                    ctx.HavingResultMap = havingMap;
+                    foreach (var (ci2w6, _) in nonAggInfoList)
+                        if (wrappedAggColSet.Contains(ci2w6))
+                            ExprCompiler.Compile(resultExprs[ci2w6].Expression!, resultBase + ci2w6, ctx);
+                    ctx.HavingResultMap = savedMap6;
+                }
                 EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap);
                 b.ResolveLabel(grpEndLabel);
             }
             else
             {
+                // Allocate hidden accumulator regs for wrapped-agg cols (e.g. AVG inside ROUND)
+                var noGrpHidRegs = new int[hiddenWrappedAggs.Count];
+                for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
+                {
+                    noGrpHidRegs[wh] = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Null, 0, noGrpHidRegs[wh]);
+                }
 
                 var loopTops = new List<int>();
                 if (cursorMap.Count > 0)
@@ -1783,10 +1900,24 @@ public static class SelectCompiler
                         b.AddOp4Str(Opcode.AggStep, nArgs, argBase, resultBase + i, funcName);
                         if (filterSkip.HasValue) b.ResolveLabel(filterSkip.Value);
                     }
+                    else if (wrappedAggColSet.Contains(i))
+                    {
+                        // Skip — will be computed after AggFinal via HavingResultMap
+                    }
                     else
                     {
                         ExprCompiler.Compile(expr!, resultBase + i, ctx);
                     }
+                }
+                // AggStep for hidden wrapped-agg inner functions (per row)
+                for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
+                {
+                    var (wfn, wNA, wStar, _, _, wAggExpr) = hiddenWrappedAggs[wh];
+                    int argReg = wStar ? 0 : ctx.AllocTemp(Math.Max(wNA, 1));
+                    if (!wStar && wAggExpr.Args != null)
+                        for (int j = 0; j < wNA && j < wAggExpr.Args.Count; j++)
+                            ExprCompiler.Compile(wAggExpr.Args[j], argReg + j, ctx);
+                    b.AddOp4Str(Opcode.AggStep, wNA, argReg, noGrpHidRegs[wh], wfn);
                 }
 
                 b.ResolveLabel(skipLabel);
@@ -1888,6 +2019,24 @@ public static class SelectCompiler
 
                 foreach (var (ci, fn, _, _, _) in aggInfoList)
                     b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
+                // Finalize hidden wrapped-agg accumulators and re-evaluate outer expressions
+                if (hiddenWrappedAggs.Count > 0)
+                {
+                    var noGrpHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
+                    {
+                        var (wfn6, _, _, _, _, wAggExpr6) = hiddenWrappedAggs[wh];
+                        b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn6);
+                        string hKey6 = StatementSerializer.ExprToSql(wAggExpr6).ToUpperInvariant();
+                        noGrpHavingMap[hKey6] = noGrpHidRegs[wh];
+                    }
+                    var savedMap6 = ctx.HavingResultMap;
+                    ctx.HavingResultMap = noGrpHavingMap;
+                    foreach (var (ci6, _) in nonAggInfoList)
+                        if (wrappedAggColSet.Contains(ci6))
+                            ExprCompiler.Compile(resultExprs[ci6].Expression!, resultBase + ci6, ctx);
+                    ctx.HavingResultMap = savedMap6;
+                }
 
 
                 int havSkip = -1;
@@ -4816,6 +4965,16 @@ public static class SelectCompiler
         {
             var e = rc.Expression;
             if (e?.Over?.OrderBy != null) return e.Over.OrderBy;
+        }
+        return null;
+    }
+
+    private static List<Expr>? GetWindowPartitionBy(List<ResultColumn> cols)
+    {
+        foreach (var rc in cols)
+        {
+            var e = rc.Expression;
+            if (e?.Over?.PartitionBy?.Count > 0) return e.Over.PartitionBy;
         }
         return null;
     }

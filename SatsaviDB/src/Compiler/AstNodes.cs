@@ -456,7 +456,7 @@ public static class StatementSerializer
             ExprKind.Rowid => "rowid",
             ExprKind.Binary => $"({ExprToSql(e.Args?[0])} {e.Name} {ExprToSql(e.Args?[1])})",
             ExprKind.Unary => $"({e.Name} {ExprToSql(e.Args?[0])})",
-            ExprKind.Function => $"{e.Name}({string.Join(", ", (e.Args ?? new()).ConvertAll(ExprToSql))})",
+            ExprKind.Function => BuildFunctionSql(e),
             ExprKind.Variable => e.VarName ?? $"?{e.VarNumber}",
             ExprKind.IsNull => $"({ExprToSql(e.Args?[0])} IS NULL)",
             ExprKind.IsNotNull => $"({ExprToSql(e.Args?[0])} IS NOT NULL)",
@@ -473,13 +473,58 @@ public static class StatementSerializer
         };
     }
 
+    private static string BuildFunctionSql(Expr e)
+    {
+        var args = string.Join(", ", (e.Args ?? new()).ConvertAll(ExprToSql));
+        var sb = new System.Text.StringBuilder();
+        sb.Append(e.Name).Append('(').Append(args).Append(')');
+        if (e.Over != null)
+        {
+            sb.Append(" OVER (");
+            bool needSpace = false;
+            if (e.Over.PartitionBy?.Count > 0)
+            {
+                sb.Append("PARTITION BY ").Append(string.Join(", ", e.Over.PartitionBy.ConvertAll(ExprToSql)));
+                needSpace = true;
+            }
+            if (e.Over.OrderBy?.Count > 0)
+            {
+                if (needSpace) sb.Append(' ');
+                sb.Append("ORDER BY ").Append(string.Join(", ",
+                    e.Over.OrderBy.ConvertAll(o => ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""))));
+                needSpace = true;
+            }
+            if (e.Over.FrameType != WindowFrameType.Range ||
+                e.Over.FrameStart != WindowFrameBound.UnboundedPreceding ||
+                e.Over.FrameEnd != WindowFrameBound.CurrentRow)
+            {
+                if (needSpace) sb.Append(' ');
+                string ft = e.Over.FrameType == WindowFrameType.Rows ? "ROWS" : "RANGE";
+                sb.Append(ft).Append(' ').Append(FrameBoundToSql(e.Over.FrameStart, e.Over.FrameStartOffset));
+                if (e.Over.FrameEnd != WindowFrameBound.CurrentRow)
+                    sb.Append(" AND ").Append(FrameBoundToSql(e.Over.FrameEnd, e.Over.FrameEndOffset));
+            }
+            sb.Append(')');
+        }
+        return sb.ToString();
+    }
+
+    private static string FrameBoundToSql(WindowFrameBound bound, Expr? offset) => bound switch
+    {
+        WindowFrameBound.UnboundedPreceding => "UNBOUNDED PRECEDING",
+        WindowFrameBound.Preceding => (offset != null ? ExprToSql(offset) : "1") + " PRECEDING",
+        WindowFrameBound.CurrentRow => "CURRENT ROW",
+        WindowFrameBound.Following => (offset != null ? ExprToSql(offset) : "1") + " FOLLOWING",
+        WindowFrameBound.UnboundedFollowing => "UNBOUNDED FOLLOWING",
+        _ => "CURRENT ROW"
+    };
+
     public static string SelectToSql(Select sel)
     {
         var sb = new System.Text.StringBuilder();
         AppendSelectBranch(sb, sel);
         return sb.ToString();
     }
-
 
     public static string SelectBranchToSql(Select sel)
     {
