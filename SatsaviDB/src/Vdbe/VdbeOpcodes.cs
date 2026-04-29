@@ -252,6 +252,7 @@ public enum Opcode : int
     VCheck = 328,
     VInitIn = 329,
     VRename = 330,
+    RTreeFilter = 331,
 }
 
 public enum P4Type : sbyte

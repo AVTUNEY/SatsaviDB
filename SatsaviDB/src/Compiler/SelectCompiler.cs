@@ -302,7 +302,7 @@ public static class SelectCompiler
         {
 
             b.AllocCursor(cursor + 1);
-            if (ti.IsFts5 || ti.IsRTree)
+            if (ti.IsFts5 || ti.IsRTree || ti.IsFts5Vocab)
                 b.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, ti.Name);
             else if (rootPage >= 0)
             {
@@ -315,6 +315,10 @@ public static class SelectCompiler
             else
                 b.AddOp2(Opcode.OpenEphemeral, cursor, 0);
         }
+
+        var rTreeCursors = pendingOpens
+            .Where(p => p.ti.IsRTree)
+            .ToDictionary(p => p.cursor, p => (p.ti, p.alias));
 
         foreach (var (vCur, rows, nvc) in pendingValues)
         {
@@ -666,7 +670,6 @@ public static class SelectCompiler
                 ctx.WindowTotalRowsReg = wTotalRowsReg;
             }
 
-            // Per-partition total rows (for NTILE/CUME_DIST/PERCENT_RANK with PARTITION BY)
             bool needsPerPartitionTotal = needsTotalRows && nPartitionBy > 0;
             int wPartTotalRowsReg = -1;
             if (needsPerPartitionTotal)
@@ -676,7 +679,6 @@ public static class SelectCompiler
                 ctx.WindowTotalRowsReg = wPartTotalRowsReg; // override; emitter uses this for N
             }
 
-            // CUME_DIST peer-group end numerator
             int wCumeDistNumReg = -1;
             if (needsCumeDist)
             {
@@ -1322,13 +1324,13 @@ public static class SelectCompiler
             var loopTops = new List<int>();
             if (cursorMap.Count > 0)
             {
+                EmitRTreeFilterIfNeeded(cursorMap[0].cursor, rTreeCursors, sel.Where, ctx, b);
                 b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
                 loopTops.Add(b.Vdbe.NOp);
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     if (matchedRegs[i] >= 0)
                         b.AddOp2(Opcode.Integer, 0, matchedRegs[i]);
-                    // Re-populate correlated TVF cursors on each outer-loop iteration
                     if (tvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvfJ))
                     {
                         for (int ai = 0; ai < tvfJ.args.Count; ai++)
@@ -1337,6 +1339,7 @@ public static class SelectCompiler
                             b.AddOp2(Opcode.Null, 0, tvfJ.argReg);
                         b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJ.argReg, tvfJ.args.Count, tvfJ.funcName);
                     }
+                    EmitRTreeFilterIfNeeded(cursorMap[i].cursor, rTreeCursors, sel.Where, ctx, b);
                     b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
                     loopTops.Add(b.Vdbe.NOp);
                 }
@@ -3956,6 +3959,8 @@ public static class SelectCompiler
                         ParentColName = cd.FkColumn,
                         OnDelete = cd.FkOnDelete,
                         OnUpdate = cd.FkOnUpdate,
+                        Deferrable = cd.FkDeferrable,
+                        InitiallyDeferred = cd.FkInitiallyDeferred,
                     });
                 }
             }
@@ -3973,6 +3978,8 @@ public static class SelectCompiler
                             ParentColName = tc2.FkColumns != null && i2 < tc2.FkColumns.Count ? tc2.FkColumns[i2] : null,
                             OnDelete = tc2.FkOnDelete,
                             OnUpdate = tc2.FkOnUpdate,
+                            Deferrable = tc2.FkDeferrable,
+                            InitiallyDeferred = tc2.FkInitiallyDeferred,
                         });
                     }
                 }
@@ -6209,7 +6216,14 @@ public static class SelectCompiler
 
             b.AddOp3(Opcode.Found, fkCursor, okLabel, fkValReg);
 
-            b.AddOp4Str(Opcode.Halt, 1, 0, 0, "FOREIGN KEY constraint failed");
+            if (fk.InitiallyDeferred)
+            {
+                b.AddOp2(Opcode.FkCounter, 0, 1);
+            }
+            else
+            {
+                b.AddOp4Str(Opcode.Halt, 1, 0, 0, "FOREIGN KEY constraint failed");
+            }
 
             b.ResolveLabel(okLabel);
             b.ResolveLabel(skipLabel);
@@ -6421,6 +6435,94 @@ public static class SelectCompiler
         public List<WhereTerm> UsedTerms = new();
         public List<WhereTerm> RemainingTerms = new();
     }
+
+    private static void EmitRTreeFilterIfNeeded(
+        int cursor,
+        Dictionary<int, (TableInfo ti, string alias)> rTreeCursors,
+        Expr? where,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        if (!rTreeCursors.TryGetValue(cursor, out var entry)) return;
+        var (ti, alias) = entry;
+        var bounds = ExtractRTreeBounds(where, ti, alias);
+        if (bounds.Count == 0) return;
+
+        int numDims = ti.RTreeIndex?.NumDimensions ?? ((ti.Columns.Count - 1) / 2);
+        if (numDims <= 0) return;
+
+        int firstReg = ctx.AllocTemp(numDims * 2);
+        for (int d = 0; d < numDims; d++)
+        {
+            double minVal = double.NegativeInfinity;
+            double maxVal = double.PositiveInfinity;
+            if (bounds.TryGetValue(d, out var bd))
+            {
+                if (bd.min.HasValue) minVal = bd.min.Value;
+                if (bd.max.HasValue) maxVal = bd.max.Value;
+            }
+            b.AddOpReal(firstReg + d * 2, minVal);
+            b.AddOpReal(firstReg + d * 2 + 1, maxVal);
+        }
+        b.AddOp3(Opcode.RTreeFilter, cursor, numDims, firstReg);
+    }
+    
+    private static Dictionary<int, (double? min, double? max)> ExtractRTreeBounds(
+        Expr? where, TableInfo ti, string alias)
+    {
+        var result = new Dictionary<int, (double? min, double? max)>();
+        if (where == null || ti.Columns.Count < 3) return result;
+
+        var terms = CollectWhereTerms(where);
+        foreach (var term in terms)
+        {
+            string op = term.Op;
+            if (op != "<" && op != "<=" && op != ">" && op != ">=" && op != "=") continue;
+            if (term.TableAlias.Length > 0 && !string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var ve = term.ValueExpr;
+            double? literal = null;
+            if (ve != null)
+            {
+                if (ve.Kind == ExprKind.Lit_Int) literal = ve.IntVal;
+                else if (ve.Kind == ExprKind.Lit_Float) literal = ve.FloatVal;
+                else if (ve.Kind == ExprKind.Lit_String && double.TryParse(ve.StrVal,
+                    System.Globalization.NumberStyles.Any,
+                    System.Globalization.CultureInfo.InvariantCulture, out double pd)) literal = pd;
+            }
+            if (literal == null) continue;
+
+            int colIdx = ti.Columns.FindIndex(c => string.Equals(c.Name, term.ColName, StringComparison.OrdinalIgnoreCase));
+            if (colIdx <= 0) continue;
+
+            int dim = (colIdx - 1) / 2;
+            int minOrMax = (colIdx - 1) % 2; // 0=min coord col, 1=max coord col
+            if (!result.TryGetValue(dim, out var bd)) bd = (null, null);
+
+            string effectiveOp = term.Reversed ? FlipOp(op) : op;
+            double val = literal.Value;
+
+            if (minOrMax == 0)
+            {
+                if (effectiveOp == ">=" || effectiveOp == ">") bd = (val, bd.max);
+                else if (effectiveOp == "<=" || effectiveOp == "<") bd = (bd.min, val);
+                else if (effectiveOp == "=") bd = (val, val);
+            }
+            else
+            {
+                if (effectiveOp == "<=" || effectiveOp == "<") bd = (bd.min, val);
+                else if (effectiveOp == ">=" || effectiveOp == ">") bd = (val, bd.max);
+                else if (effectiveOp == "=") bd = (val, val);
+            }
+            result[dim] = bd;
+        }
+        return result;
+    }
+    private static string FlipOp(string op) => op switch
+    {
+        "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op
+    };
 
     private static List<WhereTerm> CollectWhereTerms(Expr? where)
     {

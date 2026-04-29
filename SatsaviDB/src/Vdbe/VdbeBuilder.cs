@@ -95,6 +95,11 @@ public sealed class VdbeBuilder
         return AddOp4(op, p1, p2, p3, new P4Union { Z = p4 }, P4Type.Static);
     }
 
+    public int AddOpReal(int reg, double value)
+    {
+        return AddOp4(Opcode.Real, 0, reg, 0, new P4Union { R = value }, P4Type.Real);
+    }
+
     public int MakeLabel()
     {
         if (_nLabel >= _aLabel.Length)

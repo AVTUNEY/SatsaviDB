@@ -149,6 +149,58 @@ public class VirtualTableTests
         Assert.Single(results);
         Assert.Equal("Alice", results[0]);
     }
+
+    [Fact]
+    public void RTree_RangeFilter_ReturnsOverlappingRows()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE VIRTUAL TABLE pts USING rtree(id, minX, maxX, minY, maxY)");
+        DbHelper.Exec(conn, "INSERT INTO pts VALUES (1, 0.0, 2.0, 0.0, 2.0)");   // inside
+        DbHelper.Exec(conn, "INSERT INTO pts VALUES (2, 10.0, 12.0, 10.0, 12.0)"); // outside
+        DbHelper.Exec(conn, "INSERT INTO pts VALUES (3, 1.0, 3.0, 1.0, 3.0)");   // overlaps
+
+        var ids = DbHelper.Column(conn, "SELECT id FROM pts WHERE minX >= 0.0 AND maxX <= 5.0", col: 0);
+        Assert.DoesNotContain("2", ids);
+        Assert.Contains("1", ids);
+    }
+
+    [Fact]
+    public void Fts5Vocab_ReturnsTerms()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE VIRTUAL TABLE docs USING fts5(body)");
+        DbHelper.Exec(conn, "INSERT INTO docs(rowid, body) VALUES (1, 'hello world')");
+        DbHelper.Exec(conn, "INSERT INTO docs(rowid, body) VALUES (2, 'hello sqlite')");
+        DbHelper.Exec(conn, "CREATE VIRTUAL TABLE vocab USING fts5vocab(docs, 'row')");
+
+        var terms = DbHelper.Column(conn, "SELECT term FROM vocab ORDER BY term", col: 0);
+        Assert.Contains("hello", terms);
+        Assert.Contains("world", terms);
+        Assert.Contains("sqlite", terms);
+    }
+
+    [Fact]
+    public void Fts5Vocab_DocCountIsCorrect()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE VIRTUAL TABLE docs USING fts5(body)");
+        DbHelper.Exec(conn, "INSERT INTO docs(rowid, body) VALUES (1, 'foo bar')");
+        DbHelper.Exec(conn, "INSERT INTO docs(rowid, body) VALUES (2, 'foo baz')");
+        DbHelper.Exec(conn, "CREATE VIRTUAL TABLE vocab USING fts5vocab(docs, 'row')");
+
+        var doc = DbHelper.Scalar(conn, "SELECT doc FROM vocab WHERE term = 'foo'");
+        Assert.Equal("2", doc);
+    }
+
+    [Fact]
+    public void Fts5Tokenize_ReturnsStemmedTokens()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var result = DbHelper.Scalar(conn, "SELECT fts5_tokenize('running jumped quickly')");
+        Assert.NotNull(result);
+        Assert.Contains("run", result);
+        Assert.Contains("jump", result);
+    }
 }
 
 public class JsonEachTests

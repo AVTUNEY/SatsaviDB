@@ -1412,6 +1412,20 @@ public sealed class Parser
         }
         return FkAction.NoAction;
     }
+    
+    private bool ParseFkInitialConstraint()
+    {
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.Id)
+        {
+            string v = pk.Value.ToUpperInvariant();
+            if (v == "DEFERRED") { _tok.Next(); return true; }
+            if (v == "IMMEDIATE") { _tok.Next(); return false; }
+        }
+        if (pk.Type == TokenType.Deferred) { _tok.Next(); return true; }
+        if (pk.Type == TokenType.Immediate) { _tok.Next(); return false; }
+        return false;
+    }
 
     private ColumnDef ParseColumnDef()
     {
@@ -1534,6 +1548,18 @@ public sealed class Parser
                 if (isDelete) col.FkOnDelete = action;
                 else col.FkOnUpdate = action;
             }
+            if (_tok.Check(TokenType.Deferrable))
+            {
+                _tok.Next(); col.FkDeferrable = true;
+                if (_tok.Check(TokenType.Initially)) { _tok.Next(); col.FkInitiallyDeferred = ParseFkInitialConstraint(); }
+            }
+            else if (_tok.Check(TokenType.Not))
+            {
+                var saved = _tok.Peek();
+                _tok.Next();
+                if (_tok.Check(TokenType.Deferrable))
+                { _tok.Next(); col.FkDeferrable = false; }
+            }
         }
         else if (pk.Type == TokenType.Autoincrement)
         {
@@ -1646,6 +1672,17 @@ public sealed class Parser
                 var action = ParseFkActionKind();
                 if (isDelete) tc.FkOnDelete = action;
                 else tc.FkOnUpdate = action;
+            }
+            if (_tok.Check(TokenType.Deferrable))
+            {
+                _tok.Next(); tc.FkDeferrable = true;
+                if (_tok.Check(TokenType.Initially)) { _tok.Next(); tc.FkInitiallyDeferred = ParseFkInitialConstraint(); }
+            }
+            else if (_tok.Check(TokenType.Not))
+            {
+                _tok.Next();
+                if (_tok.Check(TokenType.Deferrable))
+                { _tok.Next(); tc.FkDeferrable = false; }
             }
         }
 

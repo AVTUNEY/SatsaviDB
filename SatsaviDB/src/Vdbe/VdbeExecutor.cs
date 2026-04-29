@@ -704,6 +704,23 @@ public sealed class VdbeExecutor
                                     cur.RTreeTable = vtTbl.RTreeIndex;
                                     break;
                                 }
+                                if (vtTbl?.IsFts5Vocab == true)
+                                {
+                                    var srcFts = vtOpenConn.Schema.FindTable(vtTbl.Fts5VocabSource ?? "");
+                                    if (srcFts?.FtsIndex != null)
+                                    {
+                                        cur.Fts5VocabRows = srcFts.FtsIndex.Inverted
+                                            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                                            .Select(kv => (kv.Key, (long)kv.Value.Count, (long)kv.Value.Count))
+                                            .ToList();
+                                    }
+                                    else
+                                    {
+                                        cur.Fts5VocabRows = new();
+                                    }
+                                    cur.Fts5VocabIdx = 0;
+                                    break;
+                                }
 
                                 if (cur.PgnoRoot == 0 && vtTbl != null && vtTbl.RootPage > 0)
                                     cur.PgnoRoot = (uint)vtTbl.RootPage;
@@ -777,11 +794,29 @@ public sealed class VdbeExecutor
                             break;
                         }
 
+                        if (cur.Fts5VocabRows != null)
+                        {
+                            cur.Fts5VocabIdx = 0;
+                            if (cur.Fts5VocabRows.Count == 0) { cur.NullRow = true; pc = op.P2; continue; }
+                            cur.NullRow = false;
+                            break;
+                        }
+
                         if (cur.RTreeTable != null)
                         {
-                            cur.RTreeScanEnum = cur.RTreeTable.Entries.Keys.GetEnumerator();
-                            if (!cur.RTreeScanEnum.MoveNext()) { cur.NullRow = true; pc = op.P2; continue; }
-                            cur.RTreeCurrentRowid = cur.RTreeScanEnum.Current;
+                            if (cur.RTreeMatchRowids != null)
+                            {
+                                cur.RTreeMatchIdx = 0;
+                                if (cur.RTreeMatchRowids.Count == 0) { cur.NullRow = true; pc = op.P2; continue; }
+                                cur.RTreeCurrentRowid = cur.RTreeMatchRowids[0];
+                                cur.RTreeMatchIdx = 1;
+                            }
+                            else
+                            {
+                                cur.RTreeScanEnum = cur.RTreeTable.Entries.Keys.GetEnumerator();
+                                if (!cur.RTreeScanEnum.MoveNext()) { cur.NullRow = true; pc = op.P2; continue; }
+                                cur.RTreeCurrentRowid = cur.RTreeScanEnum.Current;
+                            }
                             cur.NullRow = false;
                             break;
                         }
@@ -843,8 +878,33 @@ public sealed class VdbeExecutor
                             break;
                         }
 
+                        if (cur?.Fts5VocabRows != null)
+                        {
+                            cur.Fts5VocabIdx++;
+                            if (cur.Fts5VocabIdx < cur.Fts5VocabRows.Count)
+                            {
+                                cur.NullRow = false;
+                                _v.CacheCtr++;
+                                pc = op.P2; continue;
+                            }
+                            cur.NullRow = true;
+                            break;
+                        }
+
                         if (cur?.RTreeTable != null)
                         {
+                            if (cur.RTreeMatchRowids != null)
+                            {
+                                if (cur.RTreeMatchIdx < cur.RTreeMatchRowids.Count)
+                                {
+                                    cur.RTreeCurrentRowid = cur.RTreeMatchRowids[cur.RTreeMatchIdx++];
+                                    cur.NullRow = false;
+                                    _v.CacheCtr++;
+                                    pc = op.P2; continue;
+                                }
+                                cur.NullRow = true;
+                                break;
+                            }
                             if (cur.RTreeScanEnum != null && cur.RTreeScanEnum.MoveNext())
                             {
                                 cur.RTreeCurrentRowid = cur.RTreeScanEnum.Current;
@@ -1005,6 +1065,23 @@ public sealed class VdbeExecutor
                                 aMem[op.P3].SetDouble(coords[colIdx - 1]);
                             else
                                 aMem[op.P3].SetNull();
+                            break;
+                        }
+
+                        if (cur.Fts5VocabRows != null)
+                        {
+                            if (cur.Fts5VocabIdx < cur.Fts5VocabRows.Count)
+                            {
+                                var vr = cur.Fts5VocabRows[cur.Fts5VocabIdx];
+                                switch (op.P2)
+                                {
+                                    case 0: aMem[op.P3].SetString(Encoding.UTF8.GetBytes(vr.term), vr.term.Length); break;
+                                    case 1: aMem[op.P3].SetInt64(vr.doc); break;
+                                    case 2: aMem[op.P3].SetInt64(vr.cnt); break;
+                                    default: aMem[op.P3].SetNull(); break;
+                                }
+                            }
+                            else aMem[op.P3].SetNull();
                             break;
                         }
 
@@ -1525,8 +1602,21 @@ public sealed class VdbeExecutor
                                 acConn.InExplicitTransaction = false;
                                 if (op.P2 == 1)
                                 {
-
+                                    acConn.DeferredFkViolations = 0;
                                     _v.Btree?.Rollback(0, 0);
+                                }
+                                else
+                                {
+                                    // Committing — check for deferred FK violations
+                                    if (acConn.DeferredFkViolations > 0)
+                                    {
+                                        acConn.DeferredFkViolations = 0;
+                                        _v.Btree?.Rollback(0, 0);
+                                        _v.ZErrMsg = "FOREIGN KEY constraint failed";
+                                        _v.Rc = ExtendedResultCode.ConstraintForeignKey;
+                                        _v.EVdbeState = VdbeState.Halt;
+                                        return StepResult.Error;
+                                    }
                                 }
 
                             }
@@ -2273,12 +2363,20 @@ public sealed class VdbeExecutor
 
                 case Opcode.FkCounter:
                     {
-                        _v.FkViolations += op.P2;
+                        // P1=0 means deferred, P2 = delta
+                        if (op.P1 == 0 && _v.Db is global::SatsaviDB.SatsaviConnection fkConn)
+                            fkConn.DeferredFkViolations += op.P2;
+                        else
+                            _v.FkViolations += op.P2;
                         break;
                     }
                 case Opcode.FkIfZero:
                     {
-                        int count = op.P1 == 0 ? _v.FkImmViolations : _v.FkViolations;
+                        int count;
+                        if (op.P1 == 0 && _v.Db is global::SatsaviDB.SatsaviConnection fkConn2)
+                            count = fkConn2.DeferredFkViolations;
+                        else
+                            count = op.P1 == 0 ? _v.FkViolations : _v.FkImmViolations;
                         if (count == 0) nextPc = op.P2;
                         break;
                     }
@@ -2472,6 +2570,16 @@ public sealed class VdbeExecutor
                                 foreach (var col in cols)
                                     ti.Columns.Add(new ColumnInfo { Name = col, TypeName = "TEXT" });
                                 ti.FtsIndex = new FtsIndex { ContentColumns = cols };
+                                vtSchema.AddTable(ti);
+                                break;
+                            }
+                            case "fts5vocab":
+                            {
+                                var src = moduleArgs.Count > 0 ? moduleArgs[0].Trim().Trim('\'', '"') : "";
+                                var ti = new TableInfo { Name = vtName, IsFts5Vocab = true, Fts5VocabSource = src };
+                                ti.Columns.Add(new ColumnInfo { Name = "term", TypeName = "TEXT" });
+                                ti.Columns.Add(new ColumnInfo { Name = "doc", TypeName = "INTEGER" });
+                                ti.Columns.Add(new ColumnInfo { Name = "cnt", TypeName = "INTEGER" });
                                 vtSchema.AddTable(ti);
                                 break;
                             }
@@ -2953,7 +3061,28 @@ public sealed class VdbeExecutor
                 case Opcode.VRename:
                     break;
 
-                default:
+                case Opcode.RTreeFilter:
+                    {
+                        // P1=cursor, P2=numDims, P3=firstReg (2*numDims values: min0,max0,min1,max1,...)
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.RTreeTable != null)
+                        {
+                            int numDims = op.P2;
+                            int firstReg = op.P3;
+                            var mins = new double[numDims];
+                            var maxs = new double[numDims];
+                            for (int d = 0; d < numDims; d++)
+                            {
+                                mins[d] = (aMem[firstReg + d * 2].Flags & MemFlags.Real) != 0 ? aMem[firstReg + d * 2].R
+                                        : (double)IntVal(aMem[firstReg + d * 2]);
+                                maxs[d] = (aMem[firstReg + d * 2 + 1].Flags & MemFlags.Real) != 0 ? aMem[firstReg + d * 2 + 1].R
+                                        : (double)IntVal(aMem[firstReg + d * 2 + 1]);
+                            }
+                            cur.RTreeMatchRowids = cur.RTreeTable.QueryRange(mins, maxs).ToList();
+                            cur.RTreeMatchIdx = 0;
+                        }
+                        break;
+                    }
                     _v.ZErrMsg = $"Unimplemented opcode: {op.Opcode}";
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = 1;

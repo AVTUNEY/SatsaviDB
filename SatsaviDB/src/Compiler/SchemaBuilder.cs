@@ -26,6 +26,8 @@ public class ForeignKeyInfo
     public string? ParentColName;
     public FkAction OnDelete;
     public FkAction OnUpdate;
+    public bool Deferrable;
+    public bool InitiallyDeferred;
 }
 
 public class TableInfo
@@ -43,6 +45,8 @@ public class TableInfo
     public int PkColumnIndex = -1;
     public bool IsFts5;
     public bool IsRTree;
+    public bool IsFts5Vocab;
+    public string? Fts5VocabSource;
     public FtsIndex? FtsIndex;
     public RTreeIndex? RTreeIndex;
 
@@ -533,6 +537,7 @@ public class RTreeIndex
     public string IdColumn = "id";
     public List<string> CoordColumns = new();
     public Dictionary<long, double[]> Entries = new();
+    public int NumDimensions => CoordColumns.Count / 2;
 
     public IEnumerable<long> QueryRange(double[] mins, double[] maxs)
     {
@@ -540,12 +545,13 @@ public class RTreeIndex
         {
             var coords = kv.Value;
             var match = true;
-            for (var i = 0; i < CoordColumns.Count && i + 1 < coords.Length * 2; i += 2)
+            for (var i = 0; i + 1 < coords.Length; i += 2)
             {
                 var entMin = coords[i];
                 var entMax = coords[i + 1];
-                if (i / 2 < mins.Length && maxs[i / 2] < entMin) { match = false; break; }
-                if (i / 2 < maxs.Length && mins[i / 2] > entMax) { match = false; break; }
+                int d = i / 2;
+                if (d < maxs.Length && maxs[d] < entMin) { match = false; break; }
+                if (d < mins.Length && mins[d] > entMax) { match = false; break; }
             }
             if (match) yield return kv.Key;
         }

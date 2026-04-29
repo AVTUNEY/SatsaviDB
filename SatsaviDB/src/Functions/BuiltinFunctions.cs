@@ -125,6 +125,7 @@ internal static class BuiltinFunctions
         R("highlight", 4, FtsHighlight);
         R("snippet", 6, FtsSnippet);
         R("bm25", -1, FtsBm25);
+        R("fts5_tokenize", 1, Fts5Tokenize);
         R("base64", 1, Base64Func);
         R("unbase64", 1, Unbase64Func);
     }
@@ -1213,7 +1214,6 @@ internal static class BuiltinFunctions
 
     private static void FtsBm25(SatsaviContext ctx, Mem[] args)
     {
-        // bm25(table [, weight0, weight1, ...]) — returns BM25 score for current row
         if (args.Length < 1) { ctx.SetDouble(0.0); return; }
         string? tableName = StrVal(args[0]);
         if (tableName == null) { ctx.SetDouble(0.0); return; }
@@ -1227,5 +1227,18 @@ internal static class BuiltinFunctions
         var terms = ti.FtsIndex.ParseQueryTerms(query);
         double score = ti.FtsIndex.Bm25Score(rowid.Value, terms);
         ctx.SetDouble(score);
+    }
+
+    private static void Fts5Tokenize(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 1 || (args[0].Flags & MemFlags.Null) != 0)
+        { ctx.SetNull(); return; }
+        var text = args[0].Z != null
+            ? System.Text.Encoding.UTF8.GetString(args[0].Z!, 0, args[0].N)
+            : "";
+        var tokens = global::SatsaviDB.Compiler.FtsIndex.Tokenize(text)
+            .Select(t => global::SatsaviDB.Compiler.FtsIndex.PorterStem(t))
+            .ToList();
+        ctx.SetText(string.Join(" ", tokens));
     }
 }

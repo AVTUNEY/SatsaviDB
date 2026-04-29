@@ -208,6 +208,8 @@ public class ColumnDef
     public string? FkColumn;
     public FkAction FkOnDelete;
     public FkAction FkOnUpdate;
+    public bool FkDeferrable;
+    public bool FkInitiallyDeferred;
     public Expr? GeneratedExpr;
     public bool IsStored;
     public bool IsGenerated;
@@ -223,6 +225,8 @@ public class TableConstraint
     public List<string>? FkColumns;
     public FkAction FkOnDelete;
     public FkAction FkOnUpdate;
+    public bool FkDeferrable;
+    public bool FkInitiallyDeferred;
 }
 
 public class CreateTableStmt : Statement

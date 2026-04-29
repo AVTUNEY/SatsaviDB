@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Threading.Tasks;
-using SatsaviDB;
-using SatsaviDB.Compiler;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -291,5 +286,53 @@ public class IntersectExceptTests : IDisposable
         var rows = DbHelper.Column(_conn, "SELECT 7 EXCEPT SELECT 99");
         Assert.Single(rows);
         Assert.Equal("7", rows[0]);
+    }
+}
+
+
+public class DeferredForeignKeyTests
+{
+    [Fact]
+    public void DeferrableFK_ParsesWithoutError()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+        DbHelper.Exec(conn, @"CREATE TABLE child (
+            id INTEGER PRIMARY KEY,
+            pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+        )");
+        
+    }
+
+    [Fact]
+    public void DeferrableFK_ImmediateInsert_DoesNotThrow()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "PRAGMA foreign_keys = ON");
+        DbHelper.Exec(conn, "CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+        DbHelper.Exec(conn, "INSERT INTO parent VALUES (1)");
+        DbHelper.Exec(conn, @"CREATE TABLE child (
+            id INTEGER PRIMARY KEY,
+            pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+        )");
+        DbHelper.Exec(conn, "INSERT INTO child VALUES (1, 1)");
+        var cnt = DbHelper.Scalar(conn, "SELECT COUNT(*) FROM child");
+        Assert.Equal("1", cnt);
+    }
+
+    [Fact]
+    public void DeferrableFK_ViolationAtCommit_Throws()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "PRAGMA foreign_keys = ON");
+        DbHelper.Exec(conn, "CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+        DbHelper.Exec(conn, @"CREATE TABLE child (
+            id INTEGER PRIMARY KEY,
+            pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+        )");
+        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(conn, "INSERT INTO child VALUES (1, 99)");
+        var ex = Assert.ThrowsAny<Exception>(() => DbHelper.Exec(conn, "COMMIT"));
+        Assert.Contains("FOREIGN KEY", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

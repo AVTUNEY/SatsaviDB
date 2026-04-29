@@ -19,6 +19,7 @@ public sealed class SatsaviConnection : IDisposable
     public long Changes { get; internal set; }
     public long TotalChanges { get; internal set; }
     public bool InExplicitTransaction { get; internal set; }
+    public int DeferredFkViolations { get; internal set; }
 
     public bool VdbeTrace { get; internal set; }
     public bool VdbeListing { get; internal set; }
@@ -26,7 +27,6 @@ public sealed class SatsaviConnection : IDisposable
     public bool ParserTrace { get; internal set; }
     public bool CaseSensitiveLike { get; internal set; }
 
-    // FTS context: set by fts_match() so highlight/snippet/bm25 know the current row + query
     public string? LastFtsQuery { get; internal set; }
     public long? LastFtsRowid { get; internal set; }
 

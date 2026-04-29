@@ -209,6 +209,10 @@ public sealed class VdbeCursor
     public SatsaviDB.Compiler.RTreeIndex? RTreeTable;
     public IEnumerator<long>? RTreeScanEnum;
     public long RTreeCurrentRowid;
+    public List<long>? RTreeMatchRowids;
+    public int RTreeMatchIdx;
+    public List<(string term, long doc, long cnt)>? Fts5VocabRows;
+    public int Fts5VocabIdx;
     public object? PKeyInfo;
     public uint PgnoRoot;
     public long SeqCount;
