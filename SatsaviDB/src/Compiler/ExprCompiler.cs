@@ -189,12 +189,19 @@ public static class ExprCompiler
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-                    b.AddOp3(Opcode.Column, cursor, col, targetReg);
-                    if (colInfo?.DefaultExpr != null)
+                    if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
                     {
-                        int skipDefault = b.AddOp2(Opcode.NotNull, targetReg, 0);
-                        Compile(colInfo.DefaultExpr, targetReg, ctx);
-                        b.JumpHere(skipDefault);
+                        Compile(colInfo.GeneratedExpr, targetReg, ctx);
+                    }
+                    else
+                    {
+                        b.AddOp3(Opcode.Column, cursor, col, targetReg);
+                        if (colInfo?.DefaultExpr != null && !(colInfo.IsGenerated))
+                        {
+                            int skipDefault = b.AddOp2(Opcode.NotNull, targetReg, 0);
+                            Compile(colInfo.DefaultExpr, targetReg, ctx);
+                            b.JumpHere(skipDefault);
+                        }
                     }
                     break;
                 }
@@ -493,10 +500,6 @@ public static class ExprCompiler
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
                         string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
                     {
-                        // SQLite NTILE algorithm: nSize=N/k; if nSize==0 result=counter;
-                        // else nLarge=N-k*nSize; iSmall=nLarge*(nSize+1);
-                        // if iRow<iSmall: bucket=iRow/(nSize+1) else: bucket=nLarge+(iRow-iSmall)/nSize
-                        // result = bucket + 1
                         int nTileReg  = ctx.AllocTemp();
                         int iRowReg   = ctx.AllocTemp(); // 0-based counter
                         int nSizeReg  = ctx.AllocTemp(); // N/k

@@ -554,6 +554,7 @@ internal sealed partial class BTree
             Data = Pager.GetData(dbPage!),
             DbPage = dbPage,
             Pgno = pgno,
+            HdrOffset = pgno == 1 ? (byte)DbHeader.HeaderSize : (byte)0,
         };
         return ResultCode.OK;
     }

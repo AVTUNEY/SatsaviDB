@@ -262,7 +262,7 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
 
-                var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body);
+                var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
 
 
 
@@ -345,7 +345,6 @@ public static class SelectCompiler
             int tvfPos = cursorMap.FindIndex(c => c.cursor == tvfCur);
             if (tvfPos > 0)
             {
-                // Correlated join TVF — defer TvfOpen to the per-row join loop
                 tvfJoinInfo[tvfCur] = (funcName, args, arg0Reg);
             }
             else
@@ -2620,7 +2619,15 @@ public static class SelectCompiler
         if (table?.IsFts5 == true || table?.IsRTree == true)
             b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, ins.Table);
         else
-            b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
+        {
+            bool insIsAttached = table != null &&
+                                 !string.IsNullOrEmpty(table.Schema) &&
+                                 !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+            if (insIsAttached)
+                b.AddOp4Str(Opcode.OpenWrite, cursor, rootPage, 0, $"{table!.Schema}.{ins.Table}");
+            else
+                b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
+        }
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
         if (table != null) ctx.Tables.Add((ins.Table, table, cursor));
@@ -3102,7 +3109,15 @@ public static class SelectCompiler
             }
         }
 
-        b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
+        {
+            bool updIsAttached = table != null &&
+                                 !string.IsNullOrEmpty(table.Schema) &&
+                                 !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+            if (updIsAttached)
+                b.AddOp4Str(Opcode.OpenWrite, cursor, rootPage, 0, $"{table!.Schema}.{upd.Table}");
+            else
+                b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
+        }
 
         var updIndexes = schema.IndexesForTable(upd.Table).ToList();
         const int updIdxBase = 100;
@@ -3546,7 +3561,15 @@ public static class SelectCompiler
         if (table?.IsFts5 == true || table?.IsRTree == true)
             b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, del.Table);
         else
-            b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
+        {
+            bool delIsAttached = table != null &&
+                                 !string.IsNullOrEmpty(table.Schema) &&
+                                 !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+            if (delIsAttached)
+                b.AddOp4Str(Opcode.OpenWrite, cursor, rootPage, 0, $"{table!.Schema}.{del.Table}");
+            else
+                b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
+        }
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
         var ti = table ?? MakeStubTable(del.Table);
@@ -3861,9 +3884,12 @@ public static class SelectCompiler
                     DefaultExpr = cd.DefaultExpr,
                 });
             }
-            schema.AddTable(ti);
-
-            ti.WithoutRowid = ct.WithoutRowId;
+            bool isNonMainSchema = !string.IsNullOrEmpty(ct.Schema) &&
+                                   !string.Equals(ct.Schema, "main", StringComparison.OrdinalIgnoreCase);
+            if (isNonMainSchema)
+                schema.AddTableWithSchema(ti, ct.Schema!);
+            else
+                schema.AddTable(ti);
             ti.IsStrict = ct.Strict;
 
             if (ct.Strict)
@@ -3983,7 +4009,10 @@ public static class SelectCompiler
             int baseReg = b.AllocReg(5);
             int rootReg = baseReg + 3;
 
-            b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, ct.Table);
+            string createBtreeTag = isNonMainSchema ? $"{ct.Schema}.{ct.Table}" : ct.Table;
+            string satsaviMasterTag = isNonMainSchema ? $"{ct.Schema}.satsavi_master" : "satsavi_master";
+
+            b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, createBtreeTag);
 
 
             string sqlText = ct.OriginalSql ?? ReconstructCreateTableSql(ct);
@@ -3996,7 +4025,7 @@ public static class SelectCompiler
 
             b.AddOp4Str(Opcode.String8, 0, baseReg + 4, 0, sqlText);
 
-            b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, "satsavi_master");
+            b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, satsaviMasterTag);
             b.AddOp3(Opcode.NewRowid,  0, rowidReg, 0);
             b.AddOp3(Opcode.MakeRecord, baseReg, 5, recReg);
             b.AddOp3(Opcode.Insert,    0, recReg, rowidReg);
@@ -5397,7 +5426,7 @@ public static class SelectCompiler
     private static TableInfo MakeStubTable(string name)
         => new TableInfo { Name = name, Schema = "main" };
 
-    private static TableInfo MakeSubSelectTableInfo(string alias, Select subSel)
+    private static TableInfo MakeSubSelectTableInfo(string alias, Select subSel, List<string>? columnNames = null)
     {
         var ti = new TableInfo { Name = alias, Schema = "main" };
 
@@ -5406,8 +5435,9 @@ public static class SelectCompiler
         int idx = 0;
         foreach (var col in branch.Columns)
         {
-            string colName = col.Alias
-                ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name ?? $"col{idx}" : $"col{idx}");
+            string colName = (columnNames != null && idx < columnNames.Count)
+                ? columnNames[idx]
+                : col.Alias ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name ?? $"col{idx}" : $"col{idx}");
             ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx++ });
         }
         return ti;
@@ -5423,7 +5453,7 @@ public static class SelectCompiler
             int cteCur = cteCursorBase + ci;
             b.AllocCursor(cteCur + 1);
             b.AddOp2(Opcode.OpenEphemeral, cteCur, 0);
-            var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body);
+            var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
             string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
             if (processedCtes.Count > 0)
             {

@@ -1536,10 +1536,30 @@ public sealed class VdbeExecutor
 
                 case Opcode.CreateBtree:
                     {
+                        string? tblTag = op.P4.Z;
+                        BTree? targetBtree = _v.Btree;
 
-                        if (_v.Btree != null)
+                        if (tblTag != null && _v.Db is global::SatsaviDB.SatsaviConnection sconnCb)
                         {
-                            var rc2 = _v.Btree.CreateTable(out uint rootPage, op.P1);
+                            var dotCb = tblTag.IndexOf('.');
+                            if (dotCb > 0)
+                            {
+                                string schemaCb = tblTag[..dotCb];
+                                string tableOnlyCb = tblTag[(dotCb + 1)..];
+                                var attachedBtreeCb = sconnCb.GetAttachedBtree(schemaCb);
+                                if (attachedBtreeCb != null)
+                                {
+                                    // Ensure the attached btree is initialized before creating tables
+                                    attachedBtreeCb.BeginTrans(1, out _);
+                                    targetBtree = attachedBtreeCb;
+                                    tblTag = tableOnlyCb;
+                                }
+                            }
+                        }
+
+                        if (targetBtree != null)
+                        {
+                            var rc2 = targetBtree.CreateTable(out uint rootPage, op.P1);
                             if (rc2 != ResultCode.OK)
                             {
                                 _v.ZErrMsg = $"CreateBtree failed: {rc2}";
@@ -1549,10 +1569,10 @@ public sealed class VdbeExecutor
                             }
                             aMem[op.P2].SetInt64((long)rootPage);
 
-                            string? tblName = op.P4.Z;
-                            if (tblName != null && _v.Db is global::SatsaviDB.SatsaviConnection sconn)
+                            if (tblTag != null && _v.Db is global::SatsaviDB.SatsaviConnection sconn2)
                             {
-                                var tbl = sconn.Schema.FindTable(tblName);
+                                var tbl = sconn2.Schema.FindTable(tblTag) ??
+                                          sconn2.Schema.FindTable(op.P4.Z ?? tblTag);
                                 if (tbl != null) tbl.RootPage = (int)rootPage;
                             }
                         }
