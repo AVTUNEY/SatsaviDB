@@ -26,6 +26,10 @@ public sealed class SatsaviConnection : IDisposable
     public bool ParserTrace { get; internal set; }
     public bool CaseSensitiveLike { get; internal set; }
 
+    // FTS context: set by fts_match() so highlight/snippet/bm25 know the current row + query
+    public string? LastFtsQuery { get; internal set; }
+    public long? LastFtsRowid { get; internal set; }
+
     public SatsaviConnection(string connectionString)
     {
         ConnectionString = connectionString;

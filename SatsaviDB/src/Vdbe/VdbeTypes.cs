@@ -146,6 +146,8 @@ public sealed class Mem
         }
         return dst;
     }
+
+    public Mem Clone() => CloneMem(this);
 }
 
 public struct VdbeOp

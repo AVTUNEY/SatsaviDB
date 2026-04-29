@@ -109,7 +109,8 @@ public static class SelectCompiler
         new(System.StringComparer.OrdinalIgnoreCase)
         { "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg",
           "json_group_array", "json_group_object",
-          "median", "percentile", "percentile_cont", "percentile_disc" };
+          "median", "percentile", "percentile_cont", "percentile_disc",
+          "first", "last" };
 
     private static bool IsAggCall(Expr? e)
         => e != null && e.Kind == ExprKind.Function && e.Over == null && _aggNames.Contains(e.Name ?? "");
@@ -5193,6 +5194,8 @@ public static class SelectCompiler
                 }
 
             case "analysis_limit":
+            case "automatic_index":
+            case "cache_spill":
             case "checkpoint_fullfsync":
             case "count_changes":
             case "default_cache_size":
@@ -5203,6 +5206,7 @@ public static class SelectCompiler
             case "legacy_file_format":
             case "reverse_unordered_selects":
             case "short_column_names":
+            case "temp_store_directory":
             case "trusted_schema":
             case "vdbe_addoptrace":
             case "vdbe_debug":

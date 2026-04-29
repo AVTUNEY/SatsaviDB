@@ -25,6 +25,9 @@ internal static class AggregateFunctions
         A("percentile", 2, PercentileStep, PercentileFinal);
         A("percentile_cont", 2, PercentileContStep, PercentileContFinal);
         A("percentile_disc", 2, PercentileDiscStep, PercentileDiscFinal);
+
+        A("first", 1, FirstStep, FirstFinal);
+        A("last", 1, LastStep, LastFinal);
     }
 
     private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
@@ -389,5 +392,39 @@ internal static class AggregateFunctions
         if ((m.Flags & MemFlags.IntReal) != 0) return (double)m.I;
 
         return BuiltinFunctions.StrVal(m) ?? "";
+    }
+
+    private sealed class FirstState { public Mem? Value; }
+
+    private static void FirstStep(SatsaviAggContext agg, Mem[] args)
+    {
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        agg.UserData ??= new FirstState();
+        var st = (FirstState)agg.UserData;
+        st.Value ??= args[0].Clone();
+    }
+
+    private static void FirstFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as FirstState;
+        if (st?.Value == null) { ctx.SetNull(); return; }
+        BuiltinFunctions.CopyMemToCtx(st.Value, ctx);
+    }
+
+    private sealed class LastState { public Mem? Value; }
+
+    private static void LastStep(SatsaviAggContext agg, Mem[] args)
+    {
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        agg.UserData ??= new LastState();
+        var st = (LastState)agg.UserData;
+        st.Value = args[0].Clone();
+    }
+
+    private static void LastFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as LastState;
+        if (st?.Value == null) { ctx.SetNull(); return; }
+        BuiltinFunctions.CopyMemToCtx(st.Value, ctx);
     }
 }

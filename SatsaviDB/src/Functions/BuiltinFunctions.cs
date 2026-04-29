@@ -638,6 +638,20 @@ internal static class BuiltinFunctions
 
     internal static string? StrVal(Mem m) => Str(m);
 
+    internal static void CopyMemToCtx(Mem m, SatsaviContext ctx)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
+        if ((m.Flags & MemFlags.Real) != 0) { ctx.SetDouble(m.R); return; }
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { ctx.SetInt64(m.I); return; }
+        if ((m.Flags & MemFlags.Blob) != 0)
+        {
+            if (m.Z != null) ctx.SetBlob(m.Z.AsSpan(0, m.N).ToArray());
+            else ctx.SetNull();
+            return;
+        }
+        ctx.SetText(Str(m) ?? "");
+    }
+
     internal static void Copy(Mem src, Mem dst)
     {
         dst.Release();
@@ -1065,7 +1079,11 @@ internal static class BuiltinFunctions
         var ti = conn.Schema.FindTable(tableName);
         if (ti?.FtsIndex == null) { ctx.SetInt64(1); return; }
         var matches = ti.FtsIndex.Match(query);
-        ctx.SetInt64(matches.Any(r => r == rowid.Value) ? 1 : 0);
+        bool matched = matches.Any(r => r == rowid.Value);
+        // Store context so highlight/snippet/bm25 can access current row
+        conn.LastFtsQuery = query;
+        conn.LastFtsRowid = rowid.Value;
+        ctx.SetInt64(matched ? 1 : 0);
     }
 
     // sqlite_log(errcode, msg) — accepted silently; SatsaviDB has no error log callback
@@ -1093,28 +1111,121 @@ internal static class BuiltinFunctions
     private static void FtsHighlight(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length < 4) { ctx.SetNull(); return; }
-        string? text = StrVal(args[1]);
+        string? tableName = StrVal(args[0]);
+        int colNum = args[1].I > 0 ? (int)args[1].I : 0;
         string open = StrVal(args[2]) ?? "<b>";
         string close = StrVal(args[3]) ?? "</b>";
-        ctx.SetText(text ?? "");
+
+        if (tableName == null) { ctx.SetNull(); return; }
+        if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetNull(); return; }
+
+        var query = conn.LastFtsQuery;
+        var ti = conn.Schema.FindTable(tableName);
+        if (ti?.FtsIndex == null || query == null) { ctx.SetNull(); return; }
+
+        long? rowid = conn.LastFtsRowid;
+        if (rowid == null) { ctx.SetNull(); return; }
+        if (!ti.FtsIndex.Docs.TryGetValue(rowid.Value, out var vals) || colNum >= vals.Length)
+        { ctx.SetNull(); return; }
+
+        var text = vals[colNum] ?? "";
+        var terms = ti.FtsIndex.ParseQueryTerms(query);
+        var positions = ti.FtsIndex.FindMatchPositions(rowid.Value, terms)
+            .Where(p => p.col == colNum).OrderBy(p => p.start).ToList();
+
+        var sb = new System.Text.StringBuilder();
+        int pos = 0;
+        foreach (var (_, start, end) in positions)
+        {
+            if (start < pos) continue; // overlap
+            sb.Append(text[pos..start]);
+            sb.Append(open);
+            sb.Append(text[start..end]);
+            sb.Append(close);
+            pos = end;
+        }
+        sb.Append(text[pos..]);
+        ctx.SetText(sb.ToString());
     }
-    
+
     private static void FtsSnippet(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length < 6) { ctx.SetNull(); return; }
-        string? text = StrVal(args[1]);
+        string? tableName = StrVal(args[0]);
+        int colNum = args[1].I >= 0 ? (int)args[1].I : 0;
         string open = StrVal(args[2]) ?? "<b>";
         string close = StrVal(args[3]) ?? "</b>";
         string ellipsis = StrVal(args[4]) ?? "...";
         int tokenCount = args[5].I > 0 ? (int)args[5].I : 64;
-        if (text == null) { ctx.SetNull(); return; }
-        var words = text.Split(' ');
-        string excerpt = words.Length <= tokenCount
-            ? text
-            : string.Join(" ", words, 0, tokenCount) + ellipsis;
-        ctx.SetText(excerpt);
+
+        if (tableName == null) { ctx.SetNull(); return; }
+        if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetNull(); return; }
+
+        var query = conn.LastFtsQuery;
+        var ti = conn.Schema.FindTable(tableName);
+        long? rowid = conn.LastFtsRowid;
+        if (ti?.FtsIndex == null || query == null || rowid == null) { ctx.SetNull(); return; }
+
+        if (!ti.FtsIndex.Docs.TryGetValue(rowid.Value, out var vals) || colNum >= vals.Length)
+        { ctx.SetNull(); return; }
+
+        var text = vals[colNum] ?? "";
+        var terms = ti.FtsIndex.ParseQueryTerms(query);
+        var positions = ti.FtsIndex.FindMatchPositions(rowid.Value, terms)
+            .Where(p => p.col == colNum).OrderBy(p => p.start).ToList();
+
+        if (positions.Count == 0)
+        {
+            var allWords = text.Split(' ');
+            string excerpt = allWords.Length <= tokenCount ? text
+                : string.Join(" ", allWords, 0, tokenCount) + ellipsis;
+            ctx.SetText(excerpt);
+            return;
+        }
+
+        int matchStart = positions[0].start;
+        int matchEnd = positions[^1].end;
+
+        int contextChars = tokenCount * 5;
+        int snipStart = Math.Max(0, matchStart - contextChars / 2);
+        int snipEnd = Math.Min(text.Length, matchEnd + contextChars / 2);
+
+        while (snipStart > 0 && text[snipStart] != ' ') snipStart--;
+        while (snipEnd < text.Length && text[snipEnd] != ' ') snipEnd++;
+
+        var sb = new System.Text.StringBuilder();
+        if (snipStart > 0) sb.Append(ellipsis);
+
+        int pos = snipStart;
+        foreach (var (_, start, end) in positions.Where(p => p.start >= snipStart && p.end <= snipEnd).OrderBy(p => p.start))
+        {
+            if (start < pos) continue;
+            sb.Append(text[pos..start]);
+            sb.Append(open);
+            sb.Append(text[start..end]);
+            sb.Append(close);
+            pos = end;
+        }
+        sb.Append(text[pos..snipEnd]);
+        if (snipEnd < text.Length) sb.Append(ellipsis);
+        ctx.SetText(sb.ToString());
     }
-    
+
     private static void FtsBm25(SatsaviContext ctx, Mem[] args)
-        => ctx.SetDouble(0.0);
+    {
+        // bm25(table [, weight0, weight1, ...]) — returns BM25 score for current row
+        if (args.Length < 1) { ctx.SetDouble(0.0); return; }
+        string? tableName = StrVal(args[0]);
+        if (tableName == null) { ctx.SetDouble(0.0); return; }
+        if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetDouble(0.0); return; }
+
+        var query = conn.LastFtsQuery;
+        var ti = conn.Schema.FindTable(tableName);
+        long? rowid = conn.LastFtsRowid;
+        if (ti?.FtsIndex == null || query == null || rowid == null) { ctx.SetDouble(0.0); return; }
+
+        var terms = ti.FtsIndex.ParseQueryTerms(query);
+        double score = ti.FtsIndex.Bm25Score(rowid.Value, terms);
+        ctx.SetDouble(score);
+    }
 }
