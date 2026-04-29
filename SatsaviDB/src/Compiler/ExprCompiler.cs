@@ -107,7 +107,7 @@ public static class ExprCompiler
         if (ctx.HavingResultMap != null
             && (expr.Kind == ExprKind.Function || expr.Kind == ExprKind.Column))
         {
-            string key = StatementSerializer.ExprToSql(expr).ToUpperInvariant();
+            string key = StatementSerializer.ExprToSql(expr);
             if (ctx.HavingResultMap.TryGetValue(key, out int precompReg))
             {
                 b.AddOp2(Opcode.SCopy, precompReg, targetReg);

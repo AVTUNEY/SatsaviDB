@@ -98,30 +98,55 @@ internal static class DateTimeFunctions
         if (mod == "start of year") return new DateTime(dt.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         if (mod == "localtime") return DateTime.SpecifyKind(dt.ToLocalTime(), DateTimeKind.Utc);
         if (mod == "utc") return dt.ToUniversalTime();
-        var m = Regex.Match(mod, @"^([+-]?\d+(?:\.\d+)?)\s*(second|minute|hour|day|month|year)s?$");
-        if (m.Success)
+
+        if (TryParseNumberUnit(mod, out double n, out string unit))
         {
-            double n = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-            return m.Groups[2].Value switch
+            return unit switch
             {
-                "second" => dt.AddSeconds(n),
-                "minute" => dt.AddMinutes(n),
-                "hour" => dt.AddHours(n),
-                "day" => dt.AddDays(n),
-                "month" => dt.AddMonths((int)n),
-                "year" => dt.AddYears((int)n),
+                "second" or "seconds" => dt.AddSeconds(n),
+                "minute" or "minutes" => dt.AddMinutes(n),
+                "hour" or "hours" => dt.AddHours(n),
+                "day" or "days" => dt.AddDays(n),
+                "month" or "months" => dt.AddMonths((int)n),
+                "year" or "years" => dt.AddYears((int)n),
                 _ => dt
             };
         }
-        var wm = Regex.Match(mod, @"^weekday\s+(\d)$");
-        if (wm.Success)
+
+        if (mod.StartsWith("weekday ", StringComparison.Ordinal) && mod.Length == 9
+            && mod[8] >= '0' && mod[8] <= '6')
         {
-            int target = int.Parse(wm.Groups[1].Value);
+            int target = mod[8] - '0';
             var current = (int)dt.DayOfWeek;
             int delta = (target - current + 7) % 7;
             return dt.AddDays(delta);
         }
         return dt;
+    }
+
+    private static bool TryParseNumberUnit(string s, out double number, out string unit)
+    {
+        number = 0; unit = string.Empty;
+        int i = 0;
+        if (i >= s.Length) return false;
+        int numStart = i;
+        if (s[i] == '+' || s[i] == '-') i++;
+        bool hasDigit = false;
+        while (i < s.Length && s[i] >= '0' && s[i] <= '9') { i++; hasDigit = true; }
+        if (i < s.Length && s[i] == '.')
+        {
+            i++;
+            while (i < s.Length && s[i] >= '0' && s[i] <= '9') { i++; hasDigit = true; }
+        }
+        if (!hasDigit) return false;
+        if (!double.TryParse(s.AsSpan(numStart, i - numStart),
+            NumberStyles.Float, CultureInfo.InvariantCulture, out number)) return false;
+        while (i < s.Length && s[i] == ' ') i++;
+        int unitStart = i;
+        while (i < s.Length && ((s[i] >= 'a' && s[i] <= 'z'))) i++;
+        if (i == unitStart || i != s.Length) return false;
+        unit = s.Substring(unitStart, i - unitStart);
+        return true;
     }
 
     private static DateTime? ComputeDateTime(Mem[] args, int startArg = 0)

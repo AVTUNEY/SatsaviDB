@@ -128,11 +128,8 @@ internal sealed class Wal
         nLog = (int)_nFrames;
         nCkpt = 0;
 
-        var sortedFrames = new List<(uint FrameNo, uint Pgno)>(_frames);
-        sortedFrames.Sort((a, b) => a.FrameNo.CompareTo(b.FrameNo));
-
         var buf = new byte[_pageSize];
-        foreach (var (frameNo, pgno) in sortedFrames)
+        foreach (var (frameNo, pgno) in _frames)
         {
             long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
             var rc = _fd!.Read(buf, _pageSize, walOffset);

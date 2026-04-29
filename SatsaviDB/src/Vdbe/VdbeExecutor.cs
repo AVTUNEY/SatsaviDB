@@ -1156,10 +1156,12 @@ public sealed class VdbeExecutor
                         {
                             uint payloadSz = cur.PBtCursor.PayloadSize();
                             if (payloadSz == 0) { aMem[op.P3].SetNull(); break; }
-                            var row = new byte[payloadSz];
-                            var payRc = cur.PBtCursor.Payload(0, payloadSz, row.AsSpan());
+                            int needed = (int)payloadSz;
+                            if (cur.ARowBuf == null || cur.ARowBuf.Length < needed)
+                                cur.ARowBuf = new byte[Math.Max(needed, 64)];
+                            var payRc = cur.PBtCursor.Payload(0, payloadSz, cur.ARowBuf.AsSpan(0, needed));
                             if (payRc != ResultCode.OK) { aMem[op.P3].SetNull(); break; }
-                            ParseRowHeader(cur, row);
+                            ParseRowHeader(cur, cur.ARowBuf);
                             cur.CacheStatus = _v.CacheCtr;
                         }
 
@@ -3326,6 +3328,7 @@ public sealed class VdbeExecutor
         return "unknown";
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long IntVal(Mem m)
     {
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
@@ -3337,33 +3340,40 @@ public sealed class VdbeExecutor
         return 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Copy(Mem src, Mem dst)
     {
         dst.Release();
         dst.I = src.I;
         dst.R = src.R;
         dst.NZero = src.NZero;
-        dst.Flags = src.Flags & ~MemFlags.Dyn;
         dst.Enc = src.Enc;
         dst.ESubtype = src.ESubtype;
-        if (src.Z != null)
-        {
-            dst.Z = (byte[])src.Z.Clone();
-            dst.N = src.N;
-        }
+        dst.Z = src.Z;
+        dst.N = src.N;
+        var f = src.Flags & ~MemFlags.Dyn;
+        if ((f & (MemFlags.Str | MemFlags.Blob)) != 0
+            && (f & (MemFlags.Static | MemFlags.Ephem)) == 0)
+            f |= MemFlags.Ephem;
+        dst.Flags = f;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ShallowCopy(Mem src, Mem dst)
     {
-        var shallow = src.ShallowCopy();
         dst.Release();
-        dst.I = shallow.I; dst.R = shallow.R;
-        dst.Z = shallow.Z; dst.N = shallow.N;
-        dst.Flags = shallow.Flags;
-        dst.Enc = shallow.Enc;
-        dst.ESubtype = shallow.ESubtype;
+        dst.I = src.I; dst.R = src.R; dst.NZero = src.NZero;
+        dst.Z = src.Z; dst.N = src.N;
+        dst.Enc = src.Enc;
+        dst.ESubtype = src.ESubtype;
+        var f = src.Flags & ~MemFlags.Dyn;
+        if ((f & (MemFlags.Str | MemFlags.Blob)) != 0
+            && (f & (MemFlags.Static | MemFlags.Ephem)) == 0)
+            f |= MemFlags.Ephem;
+        dst.Flags = f;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ArithOp(Mem a, Mem b, Mem res, char op)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
@@ -3408,18 +3418,21 @@ public sealed class VdbeExecutor
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ConcatOp(Mem a, Mem b, Mem res)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
         { res.SetNull(); return; }
         VdbeMem.Stringify(a); VdbeMem.Stringify(b);
-        int lena = a.Z?.Length ?? 0, lenb = b.Z?.Length ?? 0;
-        var buf = new byte[lena + lenb];
-        a.Z?.AsSpan(0, lena).CopyTo(buf);
-        b.Z?.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
-        res.SetString(buf, lena + lenb);
+        int lena = a.N, lenb = b.N;
+        int total = lena + lenb;
+        var buf = new byte[total];
+        if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(buf);
+        if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
+        res.SetString(buf, total);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void LogicOp(Mem a, Mem b, Mem res, bool isOr)
     {
         bool aNul = (a.Flags & MemFlags.Null) != 0;
@@ -3524,22 +3537,58 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
     {
         var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
         var headerEnd = (int)hdrSize;
-        var types = new System.Collections.Generic.List<uint>();
-        var offsets = new System.Collections.Generic.List<uint>();
+        const int StackMax = 64;
+        Span<uint> typesSpan = stackalloc uint[StackMax];
+        Span<uint> offsetsSpan = stackalloc uint[StackMax];
+        uint[]? typesHeap = null;
+        uint[]? offsetsHeap = null;
+        int count = 0;
         uint dataOff = (uint)headerEnd;
         while (pos < headerEnd)
         {
             var (st, nb) = BTree.ReadVarInt(data, pos);
             pos += nb;
-            offsets.Add(dataOff);
-            types.Add(st);
+            if (count < StackMax)
+            {
+                offsetsSpan[count] = dataOff;
+                typesSpan[count] = st;
+            }
+            else
+            {
+                if (typesHeap == null)
+                {
+                    typesHeap = new uint[StackMax * 2];
+                    offsetsHeap = new uint[StackMax * 2];
+                    typesSpan.CopyTo(typesHeap);
+                    offsetsSpan.CopyTo(offsetsHeap);
+                }
+                else if (count == typesHeap.Length)
+                {
+                    Array.Resize(ref typesHeap, count * 2);
+                    Array.Resize(ref offsetsHeap, count * 2);
+                }
+                typesHeap[count] = st;
+                offsetsHeap![count] = dataOff;
+            }
             dataOff += (uint)VdbeMem.SerialTypeLen(st);
+            count++;
         }
-        var mems = new Mem[types.Count];
-        for (int i = 0; i < types.Count; i++)
+        var mems = new Mem[count];
+        if (typesHeap == null)
         {
-            mems[i] = new Mem();
-            VdbeMem.SerialGet(data.AsSpan((int)offsets[i]), types[i], mems[i]);
+            for (int i = 0; i < count; i++)
+            {
+                mems[i] = new Mem();
+                VdbeMem.SerialGet(data.AsSpan((int)offsetsSpan[i]), typesSpan[i], mems[i]);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+            {
+                mems[i] = new Mem();
+                VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], mems[i]);
+            }
         }
         return mems;
     }

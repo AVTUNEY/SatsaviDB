@@ -172,8 +172,7 @@ internal sealed class Pager : IDisposable
         rc = ReadFileHeader(hdr);
         if (rc != ResultCode.OK) goto fail;
 
-        if (Encoding.ASCII.GetString(hdr[..DbHeader.MagicLength])
-                .TrimEnd('\0') == DbHeader.MagicString)
+        if (IsMagicValid(hdr.Slice(0, DbHeader.MagicLength)))
         {
             ushort pgsz = BinaryPrimitives.ReadUInt16BigEndian(hdr[DbHeader.PageSizeOffset..]);
             _pageSize = pgsz == 1 ? DbHeader.MaxPageSize : pgsz;
@@ -584,6 +583,7 @@ internal sealed class Pager : IDisposable
     public void SetBusyHandler(Func<int, bool>? xBusy) => _xBusy = xBusy;
 
     private byte[]? _tmpSpace;
+    private byte[]? _journalRecBuf;
     public byte[] TempSpace()
     {
         _tmpSpace ??= new byte[_pageSize];
@@ -628,16 +628,19 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
         }
 
-        var rec = new byte[4 + (int)_pageSize + 4];
+        int recSize = 4 + (int)_pageSize + 4;
+        if (_journalRecBuf == null || _journalRecBuf.Length < recSize)
+            _journalRecBuf = new byte[recSize];
+        var rec = _journalRecBuf;
         BinaryPrimitives.WriteUInt32BigEndian(rec, pg.Pgno);
-        pg.Data.AsSpan(0, (int)_pageSize).CopyTo(rec[4..]);
+        pg.Data.AsSpan(0, (int)_pageSize).CopyTo(rec.AsSpan(4));
         uint cksum = Checksum(pg.Data.AsSpan(0, (int)_pageSize));
-        BinaryPrimitives.WriteUInt32BigEndian(rec[(4 + (int)_pageSize)..], cksum);
+        BinaryPrimitives.WriteUInt32BigEndian(rec.AsSpan(4 + (int)_pageSize), cksum);
 
-        var wrc = _jfd.Write(rec, rec.Length, _journalOff);
+        var wrc = _jfd.Write(rec, recSize, _journalOff);
         if (wrc != ResultCode.OK) return wrc;
 
-        _journalOff += rec.Length;
+        _journalOff += recSize;
         _nRec++;
         _pInJournal?.Set(pg.Pgno);
 
@@ -732,19 +735,19 @@ internal sealed class Pager : IDisposable
         if (_jfd == null && _journalMode != JournalMode.Memory) return;
 
         long pos = 0;
+        Span<byte> hdr = stackalloc byte[JournalHeader.Size];
+        byte[]? rec = null;
         while (true)
         {
-
-            var hdr = new byte[JournalHeader.Size];
             if (_jfd!.Read(hdr, JournalHeader.Size, pos) != ResultCode.OK) break;
             pos += JournalHeader.Size;
 
-            int nRec = BinaryPrimitives.ReadInt32BigEndian(hdr[8..]);
-            uint pgSz = BinaryPrimitives.ReadUInt32BigEndian(hdr[24..]);
+            int nRec = BinaryPrimitives.ReadInt32BigEndian(hdr.Slice(8));
+            uint pgSz = BinaryPrimitives.ReadUInt32BigEndian(hdr.Slice(24));
             if (pgSz == 0 || (pgSz & (pgSz - 1)) != 0) break;
 
             int recSize = 4 + (int)pgSz + 4;
-            var rec = new byte[recSize];
+            if (rec == null || rec.Length < recSize) rec = new byte[recSize];
 
             int count = nRec < 0 ? int.MaxValue : nRec;
             for (int i = 0; i < count; i++)
@@ -756,7 +759,7 @@ internal sealed class Pager : IDisposable
                 var pg = _pcache.Fetch(pgno, create: false);
                 if (pg != null)
                 {
-                    rec[4..(4 + (int)pgSz)].CopyTo(pg.Data);
+                    rec.AsSpan(4, (int)pgSz).CopyTo(pg.Data);
                     _pcache.MakeClean(pg);
                 }
 
@@ -809,6 +812,16 @@ internal sealed class Pager : IDisposable
         if (sync >= PagerFlags.SynchronousFull || (f & PagerFlags.FullFsync) != 0)
             return IO.SyncFlags.Full;
         return IO.SyncFlags.Normal;
+    }
+
+    private static bool IsMagicValid(ReadOnlySpan<byte> magic)
+    {
+        ReadOnlySpan<byte> expected = "SatsaviDB v1.0"u8;
+        if (magic.Length < expected.Length) return false;
+        if (!magic.Slice(0, expected.Length).SequenceEqual(expected)) return false;
+        for (int i = expected.Length; i < magic.Length; i++)
+            if (magic[i] != 0) return false;
+        return true;
     }
 
     private static uint Checksum(ReadOnlySpan<byte> data)

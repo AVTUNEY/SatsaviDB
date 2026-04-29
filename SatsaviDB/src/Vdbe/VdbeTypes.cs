@@ -224,6 +224,7 @@ public sealed class VdbeCursor
     public long MovetoTarget;
     public uint[]? AOffset;
     public byte[]? ARow;
+    public byte[]? ARowBuf;
     public uint PayloadSize;
     public uint SzRow;
     public uint[]? AType;

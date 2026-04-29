@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -428,10 +429,17 @@ internal sealed partial class BTree
 
         if (page.Data != null && page.Data.Length >= DbHeader.HeaderSize)
         {
-            var magic = System.Text.Encoding.ASCII.GetString(
-                page.Data, 0, DbHeader.MagicLength).TrimEnd('\0');
+            ReadOnlySpan<byte> expected = "SatsaviDB v1.0"u8;
+            var magicSpan = page.Data.AsSpan(0, DbHeader.MagicLength);
+            bool magicOk = magicSpan.Length >= expected.Length
+                && magicSpan.Slice(0, expected.Length).SequenceEqual(expected);
+            if (magicOk)
+            {
+                for (int i = expected.Length; i < magicSpan.Length; i++)
+                    if (magicSpan[i] != 0) { magicOk = false; break; }
+            }
 
-            if (magic != DbHeader.MagicString)
+            if (!magicOk)
             {
 
                 if (InTrans == TransactionState.Write)
@@ -1255,50 +1263,54 @@ internal static class BtCursorExt
     {
 
         var page = cur.PPage!;
-        var buf = new System.Collections.Generic.List<byte>(64);
 
+        int dataLen = p.NData;
+        int zeroLen = p.NZero;
+        int keyLen = p.PKey?.Length ?? 0;
+        int maxSize = (page.Leaf ? 0 : 4) + 9 + 9 + dataLen + zeroLen + keyLen + 16;
+
+        Span<byte> stackBuf = stackalloc byte[256];
+        byte[]? rented = null;
+        Span<byte> buf = maxSize <= 256
+            ? stackBuf
+            : (rented = ArrayPool<byte>.Shared.Rent(maxSize)).AsSpan(0, maxSize);
+
+        int pos = 0;
         if (!page.Leaf)
         {
-
-            buf.Add(0); buf.Add(0); buf.Add(0); buf.Add(0);
+            buf[pos++] = 0; buf[pos++] = 0; buf[pos++] = 0; buf[pos++] = 0;
         }
 
         if (page.IntKey)
         {
             if (page.Leaf && p.PData != null)
             {
-
-                var tmp = new byte[9];
-                int n = BTree.WriteVarIntStatic(tmp.AsSpan(), (ulong)(p.NData + p.NZero));
-                buf.AddRange(tmp[..n]);
-
-                n = BTree.WriteVarIntStatic(tmp.AsSpan(), (ulong)p.NKey);
-                buf.AddRange(tmp[..n]);
-
-                if (p.PData != null) buf.AddRange(p.PData[..p.NData]);
-
-                for (int z = 0; z < p.NZero; z++) buf.Add(0);
+                pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)(p.NData + p.NZero));
+                pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)p.NKey);
+                p.PData.AsSpan(0, p.NData).CopyTo(buf.Slice(pos));
+                pos += p.NData;
+                if (p.NZero > 0) { buf.Slice(pos, p.NZero).Clear(); pos += p.NZero; }
             }
             else
             {
-
-                var tmp = new byte[9];
-                int n = BTree.WriteVarIntStatic(tmp.AsSpan(), (ulong)p.NKey);
-                buf.AddRange(tmp[..n]);
+                pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)p.NKey);
             }
         }
         else
         {
-
-            int totalPayload = (p.PKey?.Length ?? 0);
-            var tmp = new byte[9];
-            int n = BTree.WriteVarIntStatic(tmp.AsSpan(), (ulong)totalPayload);
-            buf.AddRange(tmp[..n]);
-            if (p.PKey != null) buf.AddRange(p.PKey);
+            int totalPayload = keyLen;
+            pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)totalPayload);
+            if (p.PKey != null)
+            {
+                p.PKey.AsSpan().CopyTo(buf.Slice(pos));
+                pos += keyLen;
+            }
         }
 
-        cellLen = buf.Count;
-        return buf.ToArray();
+        cellLen = pos;
+        var result = buf.Slice(0, pos).ToArray();
+        if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+        return result;
     }
 }
 

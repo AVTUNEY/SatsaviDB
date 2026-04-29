@@ -251,7 +251,7 @@ internal static class BuiltinFunctions
         if (args.Length >= 2 && !IsNull(args[1]))
         {
             string chars = Str(args[1]) ?? "";
-            ctx.SetText(s.Trim(chars.ToCharArray()));
+            ctx.SetText(s.AsSpan().Trim(chars.AsSpan()).ToString());
         }
         else ctx.SetText(s.Trim());
     }
@@ -261,7 +261,7 @@ internal static class BuiltinFunctions
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         if (args.Length >= 2 && !IsNull(args[1]))
-            ctx.SetText(s.TrimStart((Str(args[1]) ?? "").ToCharArray()));
+            ctx.SetText(s.AsSpan().TrimStart((Str(args[1]) ?? "").AsSpan()).ToString());
         else ctx.SetText(s.TrimStart());
     }
 
@@ -270,7 +270,7 @@ internal static class BuiltinFunctions
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         if (args.Length >= 2 && !IsNull(args[1]))
-            ctx.SetText(s.TrimEnd((Str(args[1]) ?? "").ToCharArray()));
+            ctx.SetText(s.AsSpan().TrimEnd((Str(args[1]) ?? "").AsSpan()).ToString());
         else ctx.SetText(s.TrimEnd());
     }
 
@@ -317,7 +317,6 @@ internal static class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         var a = args[0];
-        // Use raw bytes if available — avoid string allocation; Convert.ToHexString returns uppercase
         if ((a.Flags & (MemFlags.Blob | MemFlags.Str)) != 0 && a.Z != null)
         {
             ctx.SetText(Convert.ToHexString(a.Z.AsSpan(0, a.N)));
@@ -656,10 +655,16 @@ internal static class BuiltinFunctions
     {
         if (args.Length < 1 || IsNull(args[0])) { ctx.SetNull(); return; }
         string sep = Str(args[0]) ?? "";
-        var parts = new System.Collections.Generic.List<string>();
+        var sb = new StringBuilder();
+        bool first = true;
         for (int i = 1; i < args.Length; i++)
-            if (!IsNull(args[i])) parts.Add(Str(args[i]) ?? "");
-        ctx.SetText(string.Join(sep, parts));
+        {
+            if (IsNull(args[i])) continue;
+            if (!first) sb.Append(sep);
+            sb.Append(Str(args[i]) ?? "");
+            first = false;
+        }
+        ctx.SetText(sb.ToString());
     }
 
     internal static double ParseDouble(Mem m)
@@ -925,8 +930,11 @@ internal static class BuiltinFunctions
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         var n = (int)Int64(args[1]);
-        if (n <= 0) { ctx.SetText(""); return; }
-        ctx.SetText(string.Concat(System.Linq.Enumerable.Repeat(s, n)));
+        if (n <= 0 || s.Length == 0) { ctx.SetText(""); return; }
+        if (s.Length == 1) { ctx.SetText(new string(s[0], n)); return; }
+        var sb = new StringBuilder(s.Length * n);
+        for (int i = 0; i < n; i++) sb.Append(s);
+        ctx.SetText(sb.ToString());
     }
     private static void Reverse(SatsaviContext ctx, Mem[] args)
     {

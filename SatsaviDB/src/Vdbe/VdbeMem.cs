@@ -90,8 +90,18 @@ public static class VdbeMem
         if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0) return;
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
         {
-            var s = m.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            SetStringFromSystemString(m, s);
+            Span<byte> tmp = stackalloc byte[24];
+            if (Utf8Formatter.TryFormat(m.I, tmp, out int written))
+            {
+                var bytes = new byte[written];
+                tmp.Slice(0, written).CopyTo(bytes);
+                m.Z = bytes;
+                m.N = written;
+                m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
+                m.Enc = TextEncoding.Utf8;
+                return;
+            }
+            SetStringFromSystemString(m, m.I.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
         else if ((m.Flags & MemFlags.Real) != 0)
         {
@@ -131,9 +141,13 @@ public static class VdbeMem
 
         var s = v.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
 
-        if (!s.Contains('.') && !s.Contains('E') && !s.Contains('e') &&
-            !s.Contains('N') && !s.Contains('I'))
-            s += ".0";
+        bool needsDot = true;
+        foreach (char c in s)
+        {
+            if (c == '.' || c == 'E' || c == 'e' || c == 'N' || c == 'I')
+            { needsDot = false; break; }
+        }
+        if (needsDot) s += ".0";
         return s;
     }
 
@@ -211,6 +225,12 @@ public static class VdbeMem
             int llen = lhs.N, rlen = rhs.N;
             if (lhs.Z == null || rhs.Z == null) return llen - rlen;
 
+            if (pColl == null)
+            {
+                int cmpFast = lhs.Z.AsSpan(0, llen).SequenceCompareTo(rhs.Z.AsSpan(0, rlen));
+                return cmpFast;
+            }
+
             if (string.Equals(pColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
             {
                 return NoCaseCompare(lhs.Z.AsSpan(0, lhs.N), rhs.Z.AsSpan(0, rhs.N));
@@ -223,15 +243,14 @@ public static class VdbeMem
                 return cmpR;
             }
 
-            int cmp = CompareBytes(lhs.Z, 0, lhs.N, rhs.Z, 0, rhs.N);
-            return cmp != 0 ? cmp : llen - rlen;
+            int cmp = lhs.Z.AsSpan(0, llen).SequenceCompareTo(rhs.Z.AsSpan(0, rlen));
+            return cmp;
         }
 
         if ((lf & MemFlags.Blob) != 0 && (rf & MemFlags.Blob) != 0)
         {
             if (lhs.Z == null || rhs.Z == null) return lhs.N - rhs.N;
-            int cmp = CompareBytes(lhs.Z, 0, lhs.N, rhs.Z, 0, rhs.N);
-            return cmp != 0 ? cmp : lhs.N - rhs.N;
+            return lhs.Z.AsSpan(0, lhs.N).SequenceCompareTo(rhs.Z.AsSpan(0, rhs.N));
         }
 
         if ((lf & MemFlags.Str) != 0) return -1;
