@@ -1,0 +1,215 @@
+using Xunit;
+
+namespace SatsaviDB.Tests;
+
+public sealed class SorterCompareTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public SorterCompareTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER, grp INTEGER, val INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,1,10)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (2,1,20)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (3,2,30)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (4,2,40)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (5,3,50)");
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void GroupBy_SingleKey_Sum()
+    {
+        var rows = DbHelper.Query(_conn,
+            "SELECT grp, SUM(val) FROM t GROUP BY grp ORDER BY grp");
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "1", "30" }, rows[0]);
+        Assert.Equal(new[] { "2", "70" }, rows[1]);
+        Assert.Equal(new[] { "3", "50" }, rows[2]);
+    }
+
+    [Fact]
+    public void GroupBy_SingleKey_Count()
+    {
+        var rows = DbHelper.Query(_conn,
+            "SELECT grp, COUNT(*) FROM t GROUP BY grp ORDER BY grp");
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "1", "2" }, rows[0]);
+        Assert.Equal(new[] { "2", "2" }, rows[1]);
+        Assert.Equal(new[] { "3", "1" }, rows[2]);
+    }
+
+    [Fact]
+    public void GroupBy_SingleKey_Avg()
+    {
+        var rows = DbHelper.Query(_conn,
+            "SELECT grp, AVG(val) FROM t GROUP BY grp ORDER BY grp");
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("15", rows[0][1]);
+        Assert.Equal("35", rows[1][1]);
+        Assert.Equal("50", rows[2][1]);
+    }
+
+    [Fact]
+    public void GroupBy_MultiKey_Sum()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE mt (a INTEGER, b INTEGER, v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO mt VALUES (1,1,5)");
+        DbHelper.Exec(_conn, "INSERT INTO mt VALUES (1,1,15)");
+        DbHelper.Exec(_conn, "INSERT INTO mt VALUES (1,2,10)");
+        DbHelper.Exec(_conn, "INSERT INTO mt VALUES (2,1,20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT a, b, SUM(v) FROM mt GROUP BY a, b ORDER BY a, b");
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "1", "1", "20" }, rows[0]);
+        Assert.Equal(new[] { "1", "2", "10" }, rows[1]);
+        Assert.Equal(new[] { "2", "1", "20" }, rows[2]);
+    }
+
+    [Fact]
+    public void GroupBy_OrderByAggDesc()
+    {
+        var rows = DbHelper.Query(_conn,
+            "SELECT grp, SUM(val) FROM t GROUP BY grp ORDER BY SUM(val) DESC");
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("2", rows[0][0]);
+        Assert.Equal("3", rows[1][0]);
+        Assert.Equal("1", rows[2][0]);
+    }
+
+    [Fact]
+    public void GroupBy_Having()
+    {
+        var rows = DbHelper.Query(_conn,
+            "SELECT grp, SUM(val) FROM t GROUP BY grp HAVING SUM(val) > 30 ORDER BY grp");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "70" }, rows[0]);
+        Assert.Equal(new[] { "3", "50" }, rows[1]);
+    }
+
+    [Fact]
+    public void GroupBy_TextKey()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE st (cat TEXT, n INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO st VALUES ('apple', 1)");
+        DbHelper.Exec(_conn, "INSERT INTO st VALUES ('banana', 2)");
+        DbHelper.Exec(_conn, "INSERT INTO st VALUES ('apple', 3)");
+        DbHelper.Exec(_conn, "INSERT INTO st VALUES ('banana', 4)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT cat, SUM(n) FROM st GROUP BY cat ORDER BY cat");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "apple", "4" }, rows[0]);
+        Assert.Equal(new[] { "banana", "6" }, rows[1]);
+    }
+}
+
+public sealed class AggInverseTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public AggInverseTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,10)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (2,20)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (3,30)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (4,40)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (5,50)");
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void SlidingWindow_Sum_1Preceding_1Following()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t");
+        Assert.Equal(new[] { "30", "60", "90", "120", "90" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Sum_2Preceding_CurrentRow()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM t");
+        Assert.Equal(new[] { "10", "30", "60", "90", "120" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Avg_1Preceding_1Following()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT AVG(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t");
+        Assert.Equal(new[] { "15", "20", "30", "40", "45" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Count_1Preceding_1Following()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT COUNT(*) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t");
+        Assert.Equal(new[] { "2", "3", "3", "3", "2" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Sum_CurrentRow_1Following()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) FROM t");
+        Assert.Equal(new[] { "30", "50", "70", "90", "50" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Sum_Wider_Window()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING) FROM t");
+        Assert.Equal(new[] { "60", "100", "150", "140", "120" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Sum_WithNulls()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE tn (id INTEGER PRIMARY KEY, v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO tn VALUES (1, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO tn VALUES (2, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO tn VALUES (3, 30)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM tn");
+        Assert.Equal(new[] { "10", "40", "30" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Count_WithNulls()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE cn (id INTEGER PRIMARY KEY, v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO cn VALUES (1, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO cn VALUES (2, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO cn VALUES (3, 30)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT COUNT(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM cn");
+        Assert.Equal(new[] { "1", "2", "1" }, rows);
+    }
+
+    [Fact]
+    public void SlidingWindow_Partitioned_Sum()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE pt (id INTEGER, grp INTEGER, v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO pt VALUES (1,1,10)");
+        DbHelper.Exec(_conn, "INSERT INTO pt VALUES (2,1,20)");
+        DbHelper.Exec(_conn, "INSERT INTO pt VALUES (3,1,30)");
+        DbHelper.Exec(_conn, "INSERT INTO pt VALUES (4,2,100)");
+        DbHelper.Exec(_conn, "INSERT INTO pt VALUES (5,2,200)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(v) OVER (PARTITION BY grp ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM pt ORDER BY id");
+        Assert.Equal(new[] { "10", "30", "50", "100", "300" }, rows);
+    }
+}
