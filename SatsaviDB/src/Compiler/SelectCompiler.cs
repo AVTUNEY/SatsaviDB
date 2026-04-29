@@ -1309,6 +1309,7 @@ public static class SelectCompiler
 
             var joinOnConds = new Expr?[cursorMap.Count];
             var matchedRegs = new int[cursorMap.Count];
+            var rowidProbeExpr = new Expr?[cursorMap.Count];
             for (int i = 0; i < cursorMap.Count; i++) matchedRegs[i] = -1;
             for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
             {
@@ -1316,6 +1317,16 @@ public static class SelectCompiler
                 joinOnConds[i] = BuildJoinCondExpr(fi);
                 if ((fi.Join & (JoinType.Left | JoinType.Full)) != 0)
                     matchedRegs[i] = ctx.AllocTemp();
+            }
+
+            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+            {
+                if (matchedRegs[i] >= 0) continue;
+                if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
+                TableInfo? innerTi = null;
+                int innerCur = cursorMap[i].cursor;
+                foreach (var (_, t, c) in ctx.Tables) if (c == innerCur) { innerTi = t; break; }
+                rowidProbeExpr[i] = TryGetRowidJoinProbe(joinOnConds[i], innerCur, innerTi, ctx);
             }
 
             int baseReg = hasOrderBy ? -1 : ctx.AllocTemp(Math.Max(nCols, 1));
@@ -1348,8 +1359,15 @@ public static class SelectCompiler
                         b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJ.argReg, tvfJ.args.Count, tvfJ.funcName);
                     }
                     EmitRTreeFilterIfNeeded(cursorMap[i].cursor, rTreeCursors, sel.Where, ctx, b);
-                    b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
-                    loopTops.Add(b.Vdbe.NOp);
+                    if (rowidProbeExpr[i] != null)
+                    {
+                        loopTops.Add(-1);
+                    }
+                    else
+                    {
+                        b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
+                        loopTops.Add(b.Vdbe.NOp);
+                    }
                 }
             }
 
@@ -1361,6 +1379,14 @@ public static class SelectCompiler
                 {
                     if (matchedRegs[i] >= 0)
                         b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
+                    continue;
+                }
+                if (rowidProbeExpr[i] != null)
+                {
+                    int rowidR = ctx.AllocTemp();
+                    ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
+                    b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
+                    b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
                     continue;
                 }
                 int condR = ctx.AllocTemp();
@@ -1423,6 +1449,11 @@ public static class SelectCompiler
                 for (int i = cursorMap.Count - 1; i >= 0; i--)
                 {
                     var (cursor, endLabel) = cursorMap[i];
+                    if (i > 0 && loopTops[i] < 0)
+                    {
+                        b.ResolveLabel(endLabel);
+                        continue;
+                    }
                     b.AddOp2(Opcode.Next, cursor, loopTops[i]);
                     b.ResolveLabel(endLabel);
 
@@ -1526,6 +1557,11 @@ public static class SelectCompiler
             for (int i = cursorMap.Count - 1; i >= 0; i--)
             {
                 var (cursor, endLabel) = cursorMap[i];
+                if (i > 0 && loopTops[i] < 0)
+                {
+                    b.ResolveLabel(endLabel);
+                    continue;
+                }
                 b.AddOp2(Opcode.Next, cursor, loopTops[i]);
                 b.ResolveLabel(endLabel);
 
@@ -6671,6 +6707,68 @@ public static class SelectCompiler
     private static bool IsIntegerPrimaryKey(ColumnInfo col)
         => col.PrimaryKey &&
            (col.TypeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx)
+    {
+        if (e == null) return true;
+        switch (e.Kind)
+        {
+            case ExprKind.Column:
+            {
+                var (cur, _) = ctx.ResolveColumn(e.TableName, e.Name ?? "");
+                if (cur >= innerCursor) return false;
+                break;
+            }
+            case ExprKind.Rowid:
+            {
+                if (e.TableName == null) return false;
+                var (cur, _) = ctx.ResolveColumn(e.TableName, "rowid");
+                if (cur >= innerCursor) return false;
+                break;
+            }
+            case ExprKind.Subquery:
+            case ExprKind.In_Select:
+            case ExprKind.Exists:
+                return false;
+        }
+        if (e.Args != null)
+            foreach (var a in e.Args)
+                if (!ExprRefsOnlyOuterCursors(a, innerCursor, ctx)) return false;
+        return true;
+    }
+
+    private static Expr? TryGetRowidJoinProbe(
+        Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx)
+    {
+        if (joinOn == null) return null;
+        if (innerTable == null || innerTable.WithoutRowid) return null;
+        if (innerTable.RootPage <= 0) return null;
+        if (joinOn.Kind != ExprKind.Binary || joinOn.Name != "="
+            || joinOn.Args == null || joinOn.Args.Count != 2) return null;
+
+        bool IsInnerIpk(Expr e)
+        {
+            if (e.Kind == ExprKind.Rowid)
+            {
+                if (e.TableName == null) return false;
+                var (cur, _) = ctx.ResolveColumn(e.TableName, "rowid");
+                return cur == innerCursor;
+            }
+            if (e.Kind == ExprKind.Column)
+            {
+                var (cur, _, ci) = ctx.ResolveColumnFull(e.TableName, e.Name ?? "");
+                if (cur != innerCursor) return false;
+                return ci != null && IsIntegerPrimaryKey(ci);
+            }
+            return false;
+        }
+
+        var L = joinOn.Args[0];
+        var R = joinOn.Args[1];
+        if (IsInnerIpk(L) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx)) return R;
+        if (IsInnerIpk(R) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx)) return L;
+        return null;
+    }
 
     private static QueryPlan SelectQueryPlan(
         List<WhereTerm> terms, string alias, TableInfo ti, DatabaseSchema schema)

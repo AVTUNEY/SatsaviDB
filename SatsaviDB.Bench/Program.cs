@@ -296,6 +296,9 @@ internal static class Program
                 w.WriteLine($"{r.Name},{r.Min:F2},{r.Med:F2},{r.Max:F2},{r.AllocMB:F2}");
             Console.WriteLine($"wrote {outFile}");
         }
+
+        if (args.Contains("--advanced")) AdvancedBench.Run();
+
         return 0;
     }
 
