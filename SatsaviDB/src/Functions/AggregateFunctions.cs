@@ -165,7 +165,7 @@ internal static class AggregateFunctions
         if (st.Count > 0) st.Count--;
     }
 
-    private sealed class MinMaxState { public Mem? Best; public bool IsMax; }
+    private sealed class MinMaxState { public Mem Best = new() { Flags = MemFlags.Null }; public bool HasBest; public bool IsMax; }
 
     private static void MinStep(SatsaviAggContext agg, Mem[] args)
     {
@@ -182,16 +182,16 @@ internal static class AggregateFunctions
     private static void AggMinMaxStep(MinMaxState st, Mem[] args, bool isMax)
     {
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-        if (st.Best == null)
+        if (!st.HasBest)
         {
-            st.Best = new Mem();
-            BuiltinFunctions.Copy(args[0], st.Best);
+            st.HasBest = true;
+            BuiltinFunctions.Copy(args[0], ref st.Best);
         }
         else
         {
             int cmp = BuiltinFunctions.MemCompare(args[0], st.Best);
             if ((isMax && cmp > 0) || (!isMax && cmp < 0))
-                BuiltinFunctions.Copy(args[0], st.Best);
+                BuiltinFunctions.Copy(args[0], ref st.Best);
         }
     }
 
@@ -203,8 +203,8 @@ internal static class AggregateFunctions
     private static void AggMinMaxFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
         var st = agg.UserData as MinMaxState;
-        if (st?.Best == null) { ctx.SetNull(); return; }
-        BuiltinFunctions.Copy(st.Best, ctx.Result);
+        if (st == null || !st.HasBest) { ctx.SetNull(); return; }
+        BuiltinFunctions.Copy(st.Best, ref ctx.Result);
     }
 
     private sealed class GroupConcatState
@@ -394,24 +394,24 @@ internal static class AggregateFunctions
         return BuiltinFunctions.StrVal(m) ?? "";
     }
 
-    private sealed class FirstState { public Mem? Value; }
+    private sealed class FirstState { public Mem Value = new() { Flags = MemFlags.Null }; public bool HasValue; }
 
     private static void FirstStep(SatsaviAggContext agg, Mem[] args)
     {
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
         agg.UserData ??= new FirstState();
         var st = (FirstState)agg.UserData;
-        st.Value ??= args[0].Clone();
+        if (!st.HasValue) { st.Value = args[0].Clone(); st.HasValue = true; }
     }
 
     private static void FirstFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
         var st = agg.UserData as FirstState;
-        if (st?.Value == null) { ctx.SetNull(); return; }
+        if (st == null || !st.HasValue) { ctx.SetNull(); return; }
         BuiltinFunctions.CopyMemToCtx(st.Value, ctx);
     }
 
-    private sealed class LastState { public Mem? Value; }
+    private sealed class LastState { public Mem Value = new() { Flags = MemFlags.Null }; public bool HasValue; }
 
     private static void LastStep(SatsaviAggContext agg, Mem[] args)
     {
@@ -419,12 +419,13 @@ internal static class AggregateFunctions
         agg.UserData ??= new LastState();
         var st = (LastState)agg.UserData;
         st.Value = args[0].Clone();
+        st.HasValue = true;
     }
 
     private static void LastFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
         var st = agg.UserData as LastState;
-        if (st?.Value == null) { ctx.SetNull(); return; }
+        if (st == null || !st.HasValue) { ctx.SetNull(); return; }
         BuiltinFunctions.CopyMemToCtx(st.Value, ctx);
     }
 }

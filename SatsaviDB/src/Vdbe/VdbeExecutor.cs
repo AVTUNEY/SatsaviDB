@@ -300,7 +300,7 @@ public sealed class VdbeExecutor
                             if (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
-                                if (row?.Length > 0) Copy(row[0], aMem[op.P1]);
+                                if (row?.Length > 0) Copy(row[0], ref aMem[op.P1]);
                                 else aMem[op.P1].SetNull();
                             }
                             else aMem[op.P1].SetNull();
@@ -483,7 +483,7 @@ public sealed class VdbeExecutor
                         int n = op.P3;
                         for (int i = 0; i < n; i++)
                         {
-                            Copy(aMem[op.P1 + i], aMem[op.P2 + i]);
+                            Copy(aMem[op.P1 + i], ref aMem[op.P2 + i]);
                             aMem[op.P1 + i].SetNull();
                         }
                         break;
@@ -493,12 +493,12 @@ public sealed class VdbeExecutor
                     {
                         int n = op.P3 + 1;
                         for (int i = 0; i < n; i++)
-                            Copy(aMem[op.P1 + i], aMem[op.P2 + i]);
+                            Copy(aMem[op.P1 + i], ref aMem[op.P2 + i]);
                         break;
                     }
 
                 case Opcode.SCopy:
-                    ShallowCopy(aMem[op.P1], aMem[op.P2]);
+                    ShallowCopy(aMem[op.P1], ref aMem[op.P2]);
                     break;
 
                 case Opcode.IntCopy:
@@ -506,32 +506,32 @@ public sealed class VdbeExecutor
                     break;
 
                 case Opcode.Add:
-                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '+');
+                    ArithOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], '+');
                     break;
 
                 case Opcode.Subtract:
-                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '-');
+                    ArithOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], '-');
                     break;
 
                 case Opcode.Multiply:
-                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '*');
+                    ArithOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], '*');
                     break;
 
                 case Opcode.Divide:
-                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '/');
+                    ArithOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], '/');
                     break;
 
                 case Opcode.Remainder:
-                    ArithOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], '%');
+                    ArithOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], '%');
                     break;
 
                 case Opcode.Concat:
-                    ConcatOp(aMem[op.P1], aMem[op.P2], aMem[op.P3]);
+                    ConcatOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3]);
                     break;
 
                 case Opcode.Negative:
                     {
-                        var src = aMem[op.P1];
+                        ref var src = ref aMem[op.P1];
                         if ((src.Flags & MemFlags.Int) != 0) aMem[op.P2].SetInt64(-src.I);
                         else if ((src.Flags & MemFlags.Real) != 0) aMem[op.P2].SetDouble(-src.R);
                         else aMem[op.P2].SetNull();
@@ -540,10 +540,10 @@ public sealed class VdbeExecutor
 
                 case Opcode.AbsValue:
                     {
-                        var src = aMem[op.P1];
+                        ref var src = ref aMem[op.P1];
                         if ((src.Flags & MemFlags.Int) != 0) aMem[op.P2].SetInt64(Math.Abs(src.I));
                         else if ((src.Flags & MemFlags.Real) != 0) aMem[op.P2].SetDouble(Math.Abs(src.R));
-                        else Copy(src, aMem[op.P2]);
+                        else Copy(src, ref aMem[op.P2]);
                         break;
                     }
 
@@ -568,16 +568,16 @@ public sealed class VdbeExecutor
                     break;
 
                 case Opcode.And:
-                    LogicOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], false);
+                    LogicOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], false);
                     break;
 
                 case Opcode.Or:
-                    LogicOp(aMem[op.P1], aMem[op.P2], aMem[op.P3], true);
+                    LogicOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], true);
                     break;
 
                 case Opcode.Not:
                     {
-                        var src = aMem[op.P1];
+                        ref var src = ref aMem[op.P1];
                         if ((src.Flags & MemFlags.Null) != 0) aMem[op.P2].SetNull();
                         else aMem[op.P2].SetInt64(IntVal(src) == 0 ? 1 : 0);
                         break;
@@ -599,7 +599,7 @@ public sealed class VdbeExecutor
                 case Opcode.AddImm:
                     {
 
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I
                                : (m.Flags & MemFlags.Real) != 0 ? (long)m.R : 0L;
                         aMem[op.P1].SetInt64(v + op.P2);
@@ -608,7 +608,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.IfPos:
                     {
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I
                                : (m.Flags & MemFlags.Real) != 0 ? (long)m.R : 0L;
                         if (v > 0)
@@ -621,7 +621,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.DecrJumpZero:
                     {
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I : 0L;
                         if (v > long.MinValue) v--;
                         aMem[op.P1].SetInt64(v);
@@ -671,7 +671,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.If:
                     {
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Null) != 0) break;
                         if (IntVal(m) != 0) { pc = op.P2; continue; }
                         break;
@@ -679,7 +679,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.IfNot:
                     {
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Null) != 0) break;
                         if (IntVal(m) == 0) { pc = op.P2; continue; }
                         break;
@@ -696,7 +696,7 @@ public sealed class VdbeExecutor
                     {
                         int varNo = op.P1 - 1;
                         if (varNo >= 0 && varNo < _v.AVar.Length)
-                            Copy(_v.AVar[varNo], aMem[op.P2]);
+                            Copy(_v.AVar[varNo], ref aMem[op.P2]);
                         else
                             aMem[op.P2].SetNull();
                         break;
@@ -1165,7 +1165,7 @@ public sealed class VdbeExecutor
                             }
                             int col2 = op.P2;
                             if (cur.AType != null && cur.AOffset != null && col2 < cur.NField)
-                                VdbeMem.SerialGet(ephRow.AsSpan((int)cur.AOffset[col2]), cur.AType[col2], aMem[op.P3]);
+                                VdbeMem.SerialGet(ephRow.AsSpan((int)cur.AOffset[col2]), cur.AType[col2], ref aMem[op.P3]);
                             else
                                 aMem[op.P3].SetNull();
                             break;
@@ -1189,7 +1189,7 @@ public sealed class VdbeExecutor
 
                         int col = op.P2;
                         if (cur.AType != null && cur.AOffset != null && col < cur.NField)
-                            VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[col]), cur.AType[col], aMem[op.P3]);
+                            VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[col]), cur.AType[col], ref aMem[op.P3]);
                         else
                             aMem[op.P3].SetNull();
                         break;
@@ -1247,7 +1247,7 @@ public sealed class VdbeExecutor
                         long rowid = op.Opcode == Opcode.InsertInt
                             ? (long)op.P3
                             : aMem[op.P3].I;
-                        var recMem = aMem[op.P2];
+                        ref var recMem = ref aMem[op.P2];
                         byte[]? recData = recMem.Z != null ? recMem.Z[..recMem.N] : null;
                         if (recData == null) { _v.NChange++; break; }
 
@@ -1776,7 +1776,7 @@ public sealed class VdbeExecutor
                         string? affinities = op.P4.Z;
                         if (affinities != null)
                             for (int i = 0; i < affinities.Length && i < op.P2; i++)
-                                VdbeMem.ApplyAffinity(aMem[op.P1 + i], (Affinity)affinities[i], TextEncoding.Utf8);
+                                VdbeMem.ApplyAffinity(ref aMem[op.P1 + i], (Affinity)affinities[i], TextEncoding.Utf8);
                         break;
                     }
 
@@ -1786,7 +1786,7 @@ public sealed class VdbeExecutor
                         int dstReg = op.P2;
                         string? affStr = op.P4.Z;
                         if (srcReg != dstReg)
-                            ShallowCopy(aMem[srcReg], aMem[dstReg]);
+                            ShallowCopy(aMem[srcReg], ref aMem[dstReg]);
                         if (!string.IsNullOrEmpty(affStr))
                         {
                             var aff = affStr[0] switch
@@ -1797,7 +1797,7 @@ public sealed class VdbeExecutor
                                 'T' or 'B' or 'b' => Affinity.Text,
                                 _ => Affinity.Blob,
                             };
-                            VdbeMem.ApplyAffinity(aMem[dstReg], aff, TextEncoding.Utf8);
+                            VdbeMem.ApplyAffinity(ref aMem[dstReg], aff, TextEncoding.Utf8);
                         }
                         break;
                     }
@@ -1827,7 +1827,7 @@ public sealed class VdbeExecutor
                         for (int ai = 0; ai < nArgs; ai++)
                             argsBuf[ai] = aMem[baseArg + ai];
 
-                        _funcCtx.Reset(aMem[resReg], _v.Db);
+                        _funcCtx.Reset(aMem, resReg, _v.Db);
                         func.Scalar(_funcCtx, argsBuf);
                         break;
                     }
@@ -1882,7 +1882,7 @@ public sealed class VdbeExecutor
                         if (!TryGetAgg(accReg, out var agg))
                             agg = new SatsaviAggContext();
 
-                        _funcCtx.Reset(aMem[resReg]);
+                        _funcCtx.Reset(aMem, resReg);
                         func.Final(agg, _funcCtx);
 
                         RemoveAgg(accReg);
@@ -1959,7 +1959,7 @@ public sealed class VdbeExecutor
                         int dataStart = s.NOrderBy;
                         int nData2 = op.P3;
                         for (int k = 0; k < nData2 && (dataStart + k) < row.Length; k++)
-                            Copy(row[dataStart + k], aMem[op.P2 + k]);
+                            Copy(row[dataStart + k], ref aMem[op.P2 + k]);
                         break;
                     }
 
@@ -1989,7 +1989,7 @@ public sealed class VdbeExecutor
                         var row = s.Records[s.ReadIdx];
                         int nKeys = op.P3;
                         for (int k = 0; k < nKeys && k < row.Length; k++)
-                            Copy(row[k], aMem[op.P2 + k]);
+                            Copy(row[k], ref aMem[op.P2 + k]);
                         break;
                     }
 
@@ -2010,7 +2010,7 @@ public sealed class VdbeExecutor
                             ? s.NOrderBy + op.P4.I
                             : -(op.P4.I + 1);
                         if (pos >= 0 && pos < row.Length)
-                            Copy(row[pos], aMem[op.P3]);
+                            Copy(row[pos], ref aMem[op.P3]);
                         else
                             aMem[op.P3].SetNull();
                         break;
@@ -2024,7 +2024,7 @@ public sealed class VdbeExecutor
                         if (s.ReadIdx < 0 || s.ReadIdx >= s.Records.Count) break;
                         var row = s.Records[s.ReadIdx];
                         var nKeyCol = op.P4.I;
-                        var keyMem = aMem[op.P3];
+                        ref var keyMem = ref aMem[op.P3];
                         bool different = false;
                         if ((keyMem.Flags & MemFlags.Blob) != 0 && keyMem.Z != null)
                         {
@@ -2037,7 +2037,7 @@ public sealed class VdbeExecutor
                             for (int i = 0; i < nKeyCol && i < row.Length && i < serialTypes.Count; i++)
                             {
                                 var decoded = new Mem();
-                                dataPos += VdbeMem.SerialGet(blobData.AsSpan(dataPos), serialTypes[i], decoded);
+                                dataPos += VdbeMem.SerialGet(blobData.AsSpan(dataPos), serialTypes[i], ref decoded);
                                 var cmp = VdbeMem.Compare(row[i], decoded, null);
                                 if (cmp != 0) { different = true; break; }
                             }
@@ -2560,7 +2560,7 @@ public sealed class VdbeExecutor
                             var fkRow = fkStmt.Vdbe.PResultRow;
                             if (fkRow == null || fkRow.Length < 4) continue;
                             for (var ri = 0; ri < 4 && ri < fkRow.Length; ri++)
-                                Copy(fkRow[ri], aMem[fkBase + ri]);
+                                Copy(fkRow[ri], ref aMem[fkBase + ri]);
                             _v.PResultRow = new Mem[] { aMem[fkBase], aMem[fkBase+1], aMem[fkBase+2], aMem[fkBase+3] };
                             _v.Pc = nextPc;
                             pc = nextPc;
@@ -2798,7 +2798,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.MustBeInt:
                     {
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Int) != 0) break;
                         if ((m.Flags & MemFlags.Real) != 0 && m.R == Math.Floor(m.R))
                         { aMem[op.P1].SetInt64((long)m.R); break; }
@@ -2816,7 +2816,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.RealAffinity:
                     {
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
                             aMem[op.P1].SetDouble((double)m.I);
                         break;
@@ -2824,7 +2824,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.IsTrue:
                     {
-                        var m = aMem[op.P1];
+                        ref var m = ref aMem[op.P1];
                         bool result;
                         if ((m.Flags & MemFlags.Null) != 0)
                             result = op.P3 != 0;
@@ -2837,7 +2837,7 @@ public sealed class VdbeExecutor
 
                 case Opcode.IsType:
                     {
-                        var m = aMem[op.P2];
+                        ref var m = ref aMem[op.P2];
                         var typeMask = op.P4.I;
                         var matches =
                             ((typeMask & 1) != 0 && (m.Flags & MemFlags.Null) != 0) ||
@@ -2903,7 +2903,7 @@ public sealed class VdbeExecutor
                         }
                         else if (cur.ECurType == CursorType.Pseudo && cur.PseudoReg > 0)
                         {
-                            var srcMem = aMem[cur.PseudoReg];
+                            ref var srcMem = ref aMem[cur.PseudoReg];
                             if ((srcMem.Flags & MemFlags.Blob) != 0 && srcMem.Z != null)
                             {
                                 var copy = new byte[srcMem.N];
@@ -3071,7 +3071,7 @@ public sealed class VdbeExecutor
                     {
                         var cur = _v.Cursor(op.P1);
                         if (cur == null) { pc = op.P2; continue; }
-                        var keyMem = aMem[op.P3];
+                        ref var keyMem = ref aMem[op.P3];
                         var found = false;
                         if (cur.PBtCursor != null)
                         {
@@ -3391,7 +3391,7 @@ public sealed class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Copy(Mem src, Mem dst)
+    private static void Copy(Mem src, ref Mem dst)
     {
         dst.Release();
         dst.I = src.I;
@@ -3409,7 +3409,7 @@ public sealed class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ShallowCopy(Mem src, Mem dst)
+    private static void ShallowCopy(Mem src, ref Mem dst)
     {
         dst.Release();
         dst.I = src.I; dst.R = src.R; dst.NZero = src.NZero;
@@ -3424,7 +3424,7 @@ public sealed class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ArithOp(Mem a, Mem b, Mem res, char op)
+    private static void ArithOp(Mem a, Mem b, ref Mem res, char op)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
         {
@@ -3469,11 +3469,11 @@ public sealed class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ConcatOp(Mem a, Mem b, Mem res)
+    private static void ConcatOp(Mem a, Mem b, ref Mem res)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
         { res.SetNull(); return; }
-        VdbeMem.Stringify(a); VdbeMem.Stringify(b);
+        VdbeMem.Stringify(ref a); VdbeMem.Stringify(ref b);
         int lena = a.N, lenb = b.N;
         int total = lena + lenb;
         var buf = new byte[total];
@@ -3483,7 +3483,7 @@ public sealed class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void LogicOp(Mem a, Mem b, Mem res, bool isOr)
+    private static void LogicOp(Mem a, Mem b, ref Mem res, bool isOr)
     {
         bool aNul = (a.Flags & MemFlags.Null) != 0;
         bool bNul = (b.Flags & MemFlags.Null) != 0;
@@ -3617,7 +3617,7 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
             for (int i = 0; i < count; i++)
             {
                 mems[i] = new Mem();
-                VdbeMem.SerialGet(data.AsSpan((int)offsetsSpan[i]), typesSpan[i], mems[i]);
+                VdbeMem.SerialGet(data.AsSpan((int)offsetsSpan[i]), typesSpan[i], ref mems[i]);
             }
         }
         else
@@ -3625,7 +3625,7 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
             for (int i = 0; i < count; i++)
             {
                 mems[i] = new Mem();
-                VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], mems[i]);
+                VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], ref mems[i]);
             }
         }
         return mems;

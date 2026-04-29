@@ -36,17 +36,19 @@ public sealed class MemAux
     public HashSet<long>? BloomFilter;
 }
 
-public sealed class Mem
+public struct Mem
 {
     public long I;
     public double R;
     public byte[]? Z;
     public int N;
-    public MemFlags Flags = MemFlags.Null;
+    public MemFlags Flags;
     public byte Enc;
     public byte ESubtype;
 
     private MemAux? _aux;
+
+    public Mem() { Flags = MemFlags.Null; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private MemAux EnsureAux() => _aux ??= new MemAux();
@@ -381,7 +383,6 @@ public sealed class Vdbe
 
     public Mem[]? TriggerParams;
     public Mem Reg(int idx) => AMem[idx];
-    public Mem? TryReg(int idx) => (idx >= 0 && idx < AMem.Length) ? AMem[idx] : null;
 
     public VdbeCursor? Cursor(int i)
         => (i >= 0 && i < ApCsr.Length) ? ApCsr[i] : null;

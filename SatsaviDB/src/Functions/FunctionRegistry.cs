@@ -9,13 +9,19 @@ namespace SatsaviDB.Functions;
 
 public sealed class SatsaviContext
 {
-    public Mem Result = null!;
+    private Mem[]? _arr;
+    private int _idx;
+
+    public ref Mem Result
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => ref _arr![_idx];
+    }
 
     public object? Db;
     public SatsaviContext() { }
-    public SatsaviContext(Mem result, object? db = null) { Result = result; Db = db; }
 
-    public void Reset(Mem result, object? db = null) { Result = result; Db = db; }
+    public void Reset(Mem[] arr, int idx, object? db = null) { _arr = arr; _idx = idx; Db = db; }
 
     public void SetNull() => Result.SetNull();
     public void SetInt64(long v) => Result.SetInt64(v);

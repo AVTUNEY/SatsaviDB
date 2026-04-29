@@ -412,22 +412,22 @@ internal static class BuiltinFunctions
     {
         foreach (var m in args)
         {
-            if (!IsNull(m)) { Copy(m, ctx.Result); return; }
+            if (!IsNull(m)) { Copy(m, ref ctx.Result); return; }
         }
         ctx.SetNull();
     }
 
     private static void IfNull(SatsaviContext ctx, Mem[] args)
     {
-        if (!IsNull(args[0])) Copy(args[0], ctx.Result);
-        else Copy(args[1], ctx.Result);
+        if (!IsNull(args[0])) Copy(args[0], ref ctx.Result);
+        else Copy(args[1], ref ctx.Result);
     }
 
     private static void NullIf(SatsaviContext ctx, Mem[] args)
     {
 
         if (MemCompare(args[0], args[1]) == 0) ctx.SetNull();
-        else Copy(args[0], ctx.Result);
+        else Copy(args[0], ref ctx.Result);
     }
 
     private static void Round(SatsaviContext ctx, Mem[] args)
@@ -650,7 +650,7 @@ internal static class BuiltinFunctions
         bool cond = !IsNull(args[0]) &&
             ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? args[0].I != 0 :
              (args[0].Flags & MemFlags.Real) != 0 ? args[0].R != 0.0 : (Str(args[0]) != "0"));
-        Copy(cond ? args[1] : args[2], ctx.Result);
+        Copy(cond ? args[1] : args[2], ref ctx.Result);
     }
 
     private static void ScalarMax(SatsaviContext ctx, Mem[] args)
@@ -660,7 +660,7 @@ internal static class BuiltinFunctions
         for (int i = 1; i < args.Length; i++)
             if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) > 0))
                 best = args[i];
-        Copy(best, ctx.Result);
+        Copy(best, ref ctx.Result);
     }
 
     private static void ScalarMin(SatsaviContext ctx, Mem[] args)
@@ -670,7 +670,7 @@ internal static class BuiltinFunctions
         for (int i = 1; i < args.Length; i++)
             if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) < 0))
                 best = args[i];
-        Copy(best, ctx.Result);
+        Copy(best, ref ctx.Result);
     }
 
     private static void Soundex(SatsaviContext ctx, Mem[] args)
@@ -744,7 +744,7 @@ internal static class BuiltinFunctions
         ctx.SetText(Str(m) ?? "");
     }
 
-    internal static void Copy(Mem src, Mem dst)
+    internal static void Copy(Mem src, ref Mem dst)
     {
         dst.Release();
         dst.Flags = src.Flags & ~MemFlags.Dyn;

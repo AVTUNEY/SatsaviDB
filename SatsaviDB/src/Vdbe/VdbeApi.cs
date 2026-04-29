@@ -47,45 +47,41 @@ public sealed class SatsaviStatement : IDisposable
 
     public void BindNull(int index)
     {
-        var m = VarAt(index);
-        m?.SetNull();
+        if (TryVarSlot(index, out int s)) _v.AVar[s].SetNull();
     }
 
     public void BindInt64(int index, long value)
     {
-        var m = VarAt(index);
-        m?.SetInt64(value);
+        if (TryVarSlot(index, out int s)) _v.AVar[s].SetInt64(value);
     }
 
     public void BindInt(int index, int value) => BindInt64(index, value);
 
     public void BindDouble(int index, double value)
     {
-        var m = VarAt(index);
-        m?.SetDouble(value);
+        if (TryVarSlot(index, out int s)) _v.AVar[s].SetDouble(value);
     }
 
     public void BindText(int index, string? value)
     {
-        var m = VarAt(index);
-        if (m == null) return;
-        if (value == null) { m.SetNull(); return; }
+        if (!TryVarSlot(index, out int s)) return;
+        if (value == null) { _v.AVar[s].SetNull(); return; }
         var b = Encoding.UTF8.GetBytes(value);
-        m.SetString(b, b.Length);
+        _v.AVar[s].SetString(b, b.Length);
     }
 
     public void BindBlob(int index, byte[]? value)
     {
-        var m = VarAt(index);
-        if (m == null) return;
-        if (value == null) { m.SetNull(); return; }
-        m.SetBlob(value, value.Length);
+        if (!TryVarSlot(index, out int s)) return;
+        if (value == null) { _v.AVar[s].SetNull(); return; }
+        _v.AVar[s].SetBlob(value, value.Length);
     }
 
-    private Mem? VarAt(int index)
+    private bool TryVarSlot(int index, out int slot)
     {
         int i = index - 1;
-        return (i >= 0 && i < _v.AVar.Length) ? _v.AVar[i] : null;
+        if (i >= 0 && i < _v.AVar.Length) { slot = i; return true; }
+        slot = -1; return false;
     }
 
     public int ColumnCount => _v.NResColumn;
@@ -99,18 +95,19 @@ public sealed class SatsaviStatement : IDisposable
         return null;
     }
 
-    private Mem? ColMem(int col)
+    private bool TryColSlot(int col, out int slot)
     {
         var row = _v.PResultRow;
-        return (row != null && col >= 0 && col < row.Length) ? row[col] : null;
+        if (row != null && col >= 0 && col < row.Length) { slot = col; return true; }
+        slot = -1; return false;
     }
 
-    public object? ColumnValue(int col) => ColMem(col)?.ToObject();
+    public object? ColumnValue(int col) => TryColSlot(col, out int s) ? _v.PResultRow![s].ToObject() : null;
 
     public long ColumnInt64(int col)
     {
-        var m = ColMem(col);
-        if (m == null) return 0;
+        if (!TryColSlot(col, out int s)) return 0;
+        ref var m = ref _v.PResultRow![s];
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
         if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
         if (VdbeMem.ToInteger(m, out long v)) return v;
@@ -121,8 +118,8 @@ public sealed class SatsaviStatement : IDisposable
 
     public double ColumnDouble(int col)
     {
-        var m = ColMem(col);
-        if (m == null) return 0.0;
+        if (!TryColSlot(col, out int s)) return 0.0;
+        ref var m = ref _v.PResultRow![s];
         if ((m.Flags & MemFlags.Real) != 0) return m.R;
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
         if (VdbeMem.ToReal(m, out double v)) return v;
@@ -131,29 +128,31 @@ public sealed class SatsaviStatement : IDisposable
 
     public string? ColumnText(int col)
     {
-        var m = ColMem(col);
-        if (m == null || (m.Flags & MemFlags.Null) != 0) return null;
-        VdbeMem.Stringify(m);
+        if (!TryColSlot(col, out int s)) return null;
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Null) != 0) return null;
+        VdbeMem.Stringify(ref m);
         return m.Z != null ? Encoding.UTF8.GetString(m.Z, 0, m.N) : string.Empty;
     }
 
     public byte[]? ColumnBlob(int col)
     {
-        var m = ColMem(col);
-        if (m == null || (m.Flags & MemFlags.Null) != 0) return null;
+        if (!TryColSlot(col, out int s)) return null;
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Null) != 0) return null;
         return m.Z?[..m.N];
     }
 
     public int ColumnBytes(int col)
     {
-        var m = ColMem(col);
-        return m?.N ?? 0;
+        if (!TryColSlot(col, out int s)) return 0;
+        return _v.PResultRow![s].N;
     }
 
     public ColumnType GetColumnType(int col)
     {
-        var m = ColMem(col);
-        if (m == null) return ColumnType.Null;
+        if (!TryColSlot(col, out int s)) return ColumnType.Null;
+        ref var m = ref _v.PResultRow![s];
         if ((m.Flags & MemFlags.Null) != 0) return ColumnType.Null;
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return ColumnType.Integer;
         if ((m.Flags & MemFlags.Real) != 0) return ColumnType.Float;

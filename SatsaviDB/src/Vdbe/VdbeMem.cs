@@ -65,7 +65,7 @@ public static class VdbeMem
         return false;
     }
 
-    public static void Integerify(Mem m)
+    public static void Integerify(ref Mem m)
     {
         if ((m.Flags & MemFlags.Int) != 0) return;
         if (ToInteger(m, out long v)) m.SetInt64(v);
@@ -85,14 +85,14 @@ public static class VdbeMem
         return false;
     }
 
-    public static void Realify(Mem m)
+    public static void Realify(ref Mem m)
     {
         if ((m.Flags & MemFlags.Real) != 0) return;
         if (ToReal(m, out double v)) m.SetDouble(v);
         else m.SetDouble(0.0);
     }
 
-    public static void Stringify(Mem m, byte enc = TextEncoding.Utf8)
+    public static void Stringify(ref Mem m, byte enc = TextEncoding.Utf8)
     {
         if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0) return;
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
@@ -108,22 +108,22 @@ public static class VdbeMem
                 m.Enc = TextEncoding.Utf8;
                 return;
             }
-            SetStringFromSystemString(m, m.I.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            SetStringFromSystemString(ref m, m.I.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
         else if ((m.Flags & MemFlags.Real) != 0)
         {
-            FormatDoubleInto(m, m.R);
+            FormatDoubleInto(ref m, m.R);
         }
         else
         {
-            SetStringFromSystemString(m, string.Empty);
+            SetStringFromSystemString(ref m, string.Empty);
         }
     }
 
-    private static void FormatDoubleInto(Mem m, double v)
+    private static void FormatDoubleInto(ref Mem m, double v)
     {
-        if (double.IsInfinity(v)) { SetStringFromSystemString(m, v > 0 ? "Inf" : "-Inf"); return; }
-        if (double.IsNaN(v)) { SetStringFromSystemString(m, "NaN"); return; }
+        if (double.IsInfinity(v)) { SetStringFromSystemString(ref m, v > 0 ? "Inf" : "-Inf"); return; }
+        if (double.IsNaN(v)) { SetStringFromSystemString(ref m, "NaN"); return; }
 
         Span<byte> tmp = stackalloc byte[64];
         if (Utf8Formatter.TryFormat(v, tmp, out int written, new StandardFormat('G', 15)))
@@ -144,10 +144,10 @@ public static class VdbeMem
             m.Enc = TextEncoding.Utf8;
             return;
         }
-        SetStringFromSystemString(m, FormatDouble(v));
+        SetStringFromSystemString(ref m, FormatDouble(v));
     }
 
-    private static void SetStringFromSystemString(Mem m, string s)
+    private static void SetStringFromSystemString(ref Mem m, string s)
     {
         int maxBytes = Encoding.UTF8.GetMaxByteCount(s.Length);
         byte[] bytes;
@@ -184,13 +184,13 @@ public static class VdbeMem
         return s;
     }
 
-    public static void ApplyAffinity(Mem m, Affinity aff, byte enc)
+    public static void ApplyAffinity(ref Mem m, Affinity aff, byte enc)
     {
         switch (aff)
         {
             case Affinity.Text:
                 if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) == 0)
-                    Stringify(m, enc);
+                    Stringify(ref m, enc);
                 break;
 
             case Affinity.Numeric:
@@ -389,7 +389,7 @@ public static class VdbeMem
         return len;
     }
 
-    public static int SerialGet(ReadOnlySpan<byte> buf, uint serialType, Mem m)
+    public static int SerialGet(ReadOnlySpan<byte> buf, uint serialType, ref Mem m)
     {
         switch (serialType)
         {

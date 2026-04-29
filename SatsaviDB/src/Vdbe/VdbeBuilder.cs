@@ -212,7 +212,7 @@ public sealed class VdbeBuilder
         int idx = col + nameType * _v.NResColumn;
         if (idx < _v.AColName.Length)
         {
-            var m = _v.AColName[idx];
+            ref var m = ref _v.AColName[idx];
             var bytes = System.Text.Encoding.UTF8.GetBytes(name);
             m.SetString(bytes, bytes.Length);
         }
