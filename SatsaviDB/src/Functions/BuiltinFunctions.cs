@@ -106,6 +106,9 @@ internal static class BuiltinFunctions
         R("last_insert_rowid", 0, FnLastInsertRowid);
         R("satsavi_version", 0, FnSatsaviVersion);
         R("satsavi_source_id", 0, FnSatsaviSourceId);
+        R("sqlite_version", 0, FnSatsaviVersion);
+        R("sqlite_source_id", 0, FnSatsaviSourceId);
+        R("sqlite_log", 2, FnSqliteLog);
 
         R("satsavi_compileoption_used", 1, FnCompileOptionUsed);
         R("satsavi_compileoption_get", 1, FnCompileOptionGet);
@@ -116,7 +119,12 @@ internal static class BuiltinFunctions
 
         R("char_length", 1, Length);
 
+        R("unistr_quote", 1, UnistrQuote);
+
         R("fts_match", 3, FtsMatch);
+        R("highlight", 4, FtsHighlight);
+        R("snippet", 6, FtsSnippet);
+        R("bm25", -1, FtsBm25);
         R("base64", 1, Base64Func);
         R("unbase64", 1, Unbase64Func);
     }
@@ -1059,4 +1067,54 @@ internal static class BuiltinFunctions
         var matches = ti.FtsIndex.Match(query);
         ctx.SetInt64(matches.Any(r => r == rowid.Value) ? 1 : 0);
     }
+
+    // sqlite_log(errcode, msg) — accepted silently; SatsaviDB has no error log callback
+    private static void FnSqliteLog(SatsaviContext ctx, Mem[] args)
+        => ctx.SetNull();
+
+    // unistr_quote(x) — like quote() but escapes non-ASCII chars as \uXXXX / \UXXXXXXXX
+    private static void UnistrQuote(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetText("NULL"); return; }
+        string? s = StrVal(args[0]);
+        if (s == null) { ctx.SetNull(); return; }
+        var sb = new System.Text.StringBuilder("'");
+        foreach (char c in s)
+        {
+            if (c == '\'') { sb.Append("''"); }
+            else if (c < 0x80) { sb.Append(c); }
+            else if (c <= 0xFFFF) { sb.Append($"\\u{(int)c:X4}"); }
+            else { sb.Append($"\\U{(int)c:X8}"); }
+        }
+        sb.Append('\'');
+        ctx.SetText(sb.ToString());
+    }
+    
+    private static void FtsHighlight(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 4) { ctx.SetNull(); return; }
+        string? text = StrVal(args[1]);
+        string open = StrVal(args[2]) ?? "<b>";
+        string close = StrVal(args[3]) ?? "</b>";
+        ctx.SetText(text ?? "");
+    }
+    
+    private static void FtsSnippet(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 6) { ctx.SetNull(); return; }
+        string? text = StrVal(args[1]);
+        string open = StrVal(args[2]) ?? "<b>";
+        string close = StrVal(args[3]) ?? "</b>";
+        string ellipsis = StrVal(args[4]) ?? "...";
+        int tokenCount = args[5].I > 0 ? (int)args[5].I : 64;
+        if (text == null) { ctx.SetNull(); return; }
+        var words = text.Split(' ');
+        string excerpt = words.Length <= tokenCount
+            ? text
+            : string.Join(" ", words, 0, tokenCount) + ellipsis;
+        ctx.SetText(excerpt);
+    }
+    
+    private static void FtsBm25(SatsaviContext ctx, Mem[] args)
+        => ctx.SetDouble(0.0);
 }

@@ -17,6 +17,7 @@ public enum Opcode : int
     Jump = 11,
     BeginSubrtn = 12,
     Integer = 20,
+    Int = 20,
     Int64 = 21,
     Real = 22,
     String8 = 23,

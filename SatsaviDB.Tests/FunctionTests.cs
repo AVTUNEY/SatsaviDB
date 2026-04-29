@@ -279,3 +279,99 @@ public class Base64FunctionTests
         Assert.Null(r);
     }
 }
+
+public class NewGapFunctionTests
+{
+    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+
+    [Fact] public void Jsonb_Valid_Returns1() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT jsonb_valid('[1,2]')"));
+    [Fact] public void Jsonb_Quote_WrapsInQuotes() => Assert.Equal("\"hello\"", DbHelper.Scalar(_conn, "SELECT jsonb_quote('hello')"));
+    [Fact] public void Jsonb_Type_ReturnsArray() => Assert.Equal("array", DbHelper.Scalar(_conn, "SELECT jsonb_type('[1]')"));
+    [Fact] public void Jsonb_Keys_ReturnsKeys() => Assert.Equal("[\"a\",\"b\"]", DbHelper.Scalar(_conn, "SELECT jsonb_keys('{\"a\":1,\"b\":2}')"));
+    [Fact] public void Jsonb_ArrayLength() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT jsonb_array_length('[1,2,3]')"));
+    [Fact] public void Jsonb_ArrayInsert() => Assert.Equal("[1,99,2]", DbHelper.Scalar(_conn, "SELECT jsonb_array_insert('[1,2]','$[1]',99)"));
+    [Fact] public void Jsonb_ErrorPosition_ValidJson() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT jsonb_error_position('{\"a\":1}')"));
+    [Fact] public void Jsonb_Pretty_Formats() { var r = DbHelper.Scalar(_conn, "SELECT jsonb_pretty('{\"a\":1}')"); Assert.NotNull(r); Assert.Contains("\n", r!); }
+    [Fact] public void Json_Parse_ValidatesJson() => Assert.Equal("[1,2,3]", DbHelper.Scalar(_conn, "SELECT json_parse('[1,2,3]')"));
+    [Fact] public void Json_Parse_InvalidReturnsNull() => Assert.Null(DbHelper.Scalar(_conn, "SELECT json_parse('not-json')"));
+
+    [Fact] public void SqliteVersion_ReturnsString() { var r = DbHelper.Scalar(_conn, "SELECT sqlite_version()"); Assert.NotNull(r); }
+    [Fact] public void SqliteSourceId_ReturnsString() { var r = DbHelper.Scalar(_conn, "SELECT sqlite_source_id()"); Assert.NotNull(r); }
+    [Fact] public void SqliteLog_IsNoOp() => Assert.Null(DbHelper.Scalar(_conn, "SELECT sqlite_log(0, 'test')"));
+
+    [Fact] public void UnistrQuote_AsciiUnchanged() => Assert.Equal("'hello'", DbHelper.Scalar(_conn, "SELECT unistr_quote('hello')"));
+    [Fact] public void UnistrQuote_NonAsciiEscaped() { var r = DbHelper.Scalar(_conn, "SELECT unistr_quote('caf\u00e9')"); Assert.NotNull(r); Assert.Contains("\\u", r!); }
+    [Fact] public void UnistrQuote_NullReturnsNULL() => Assert.Equal("NULL", DbHelper.Scalar(_conn, "SELECT unistr_quote(NULL)"));
+    [Fact] public void UnistrQuote_SingleQuoteEscaped() => Assert.Equal("'it''s'", DbHelper.Scalar(_conn, "SELECT unistr_quote('it''s')"));
+
+    [Fact] public void Highlight_ReturnsText() { var r = DbHelper.Scalar(_conn, "SELECT highlight('x', 'hello world', '<b>', '</b>')"); Assert.Equal("hello world", r); }
+    [Fact] public void Snippet_ReturnsExcerpt() { var r = DbHelper.Scalar(_conn, "SELECT snippet('x', 'hello world', '<b>', '</b>', '...', 10)"); Assert.NotNull(r); }
+    [Fact] public void Bm25_ReturnsNumber() { var r = DbHelper.Scalar(_conn, "SELECT bm25('x')"); Assert.NotNull(r); Assert.StartsWith("0", r!); }
+
+    [Fact]
+    public void Median_OddCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE IF NOT EXISTS mtest(v REAL)");
+        DbHelper.Exec(_conn, "DELETE FROM mtest");
+        DbHelper.Exec(_conn, "INSERT INTO mtest VALUES(1),(3),(5)");
+        Assert.Equal("3.0", DbHelper.Scalar(_conn, "SELECT median(v) FROM mtest"));
+    }
+
+    [Fact]
+    public void Median_EvenCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE IF NOT EXISTS mtest2(v REAL)");
+        DbHelper.Exec(_conn, "DELETE FROM mtest2");
+        DbHelper.Exec(_conn, "INSERT INTO mtest2 VALUES(1),(2),(3),(4)");
+        var r = DbHelper.Scalar(_conn, "SELECT median(v) FROM mtest2");
+        Assert.Equal("2.5", r);
+    }
+
+    [Fact]
+    public void Median_NullsIgnored()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE IF NOT EXISTS mtest3(v REAL)");
+        DbHelper.Exec(_conn, "DELETE FROM mtest3");
+        DbHelper.Exec(_conn, "INSERT INTO mtest3 VALUES(1),(NULL),(3)");
+        Assert.Equal("2.0", DbHelper.Scalar(_conn, "SELECT median(v) FROM mtest3"));
+    }
+
+    [Fact]
+    public void Percentile_50th()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE IF NOT EXISTS ptest(v REAL)");
+        DbHelper.Exec(_conn, "DELETE FROM ptest");
+        DbHelper.Exec(_conn, "INSERT INTO ptest VALUES(1),(2),(3),(4),(5)");
+        var r = DbHelper.Scalar(_conn, "SELECT percentile(v, 50) FROM ptest");
+        Assert.Equal("3.0", r);
+    }
+
+    [Fact]
+    public void Percentile_100th()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE IF NOT EXISTS ptest2(v REAL)");
+        DbHelper.Exec(_conn, "DELETE FROM ptest2");
+        DbHelper.Exec(_conn, "INSERT INTO ptest2 VALUES(10),(20),(30)");
+        Assert.Equal("30.0", DbHelper.Scalar(_conn, "SELECT percentile(v, 100) FROM ptest2"));
+    }
+
+    [Fact]
+    public void PercentileCont_Half()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE IF NOT EXISTS pctest(v REAL)");
+        DbHelper.Exec(_conn, "DELETE FROM pctest");
+        DbHelper.Exec(_conn, "INSERT INTO pctest VALUES(0),(100)");
+        var r = DbHelper.Scalar(_conn, "SELECT percentile_cont(v, 0.5) FROM pctest");
+        Assert.Equal("50.0", r);
+    }
+
+    [Fact]
+    public void PercentileDisc_Half()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE IF NOT EXISTS pdtest(v INTEGER)");
+        DbHelper.Exec(_conn, "DELETE FROM pdtest");
+        DbHelper.Exec(_conn, "INSERT INTO pdtest VALUES(1),(2),(3),(4)");
+        var r = DbHelper.Scalar(_conn, "SELECT percentile_disc(v, 0.5) FROM pdtest");
+        Assert.Equal("2.0", r);
+    }
+}

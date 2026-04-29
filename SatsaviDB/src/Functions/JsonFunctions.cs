@@ -42,6 +42,19 @@ internal static class JsonFunctions
         R("jsonb_extract", -1, JsonExtract);
         R("jsonb_each", -1, JsonbEachStub);
         R("jsonb_tree", -1, JsonbEachStub);
+
+        R("jsonb_valid", 1, JsonValid);
+        R("jsonb_valid", 2, JsonValid);
+        R("jsonb_quote", 1, JsonQuote);
+        R("jsonb_type", -1, JsonType);
+        R("jsonb_keys", -1, JsonKeys);
+        R("jsonb_array_length", -1, JsonArrayLength);
+        R("jsonb_array_insert", -1, JsonArrayInsert);
+        R("jsonb_error_position", 1, JsonErrorPosition);
+        R("jsonb_pretty", 1, JsonPretty);
+        R("jsonb_pretty", 2, JsonPretty);
+
+        R("json_parse", 1, JsonValidate);
     }
 
     private static void R(string name, int nArg, SatsaviScalarFunc fn)

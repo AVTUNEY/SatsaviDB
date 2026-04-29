@@ -108,7 +108,8 @@ public static class SelectCompiler
     private static readonly System.Collections.Generic.HashSet<string> _aggNames =
         new(System.StringComparer.OrdinalIgnoreCase)
         { "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg",
-          "json_group_array", "json_group_object" };
+          "json_group_array", "json_group_object",
+          "median", "percentile", "percentile_cont", "percentile_disc" };
 
     private static bool IsAggCall(Expr? e)
         => e != null && e.Kind == ExprKind.Function && e.Over == null && _aggNames.Contains(e.Name ?? "");

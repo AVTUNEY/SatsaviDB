@@ -20,6 +20,11 @@ internal static class AggregateFunctions
         A("string_agg", 2, GroupConcatStep, GroupConcatFinal);
         A("json_group_array", 1, JsonGroupArrayStep, JsonGroupArrayFinal);
         A("json_group_object", 2, JsonGroupObjectStep, JsonGroupObjectFinal);
+
+        A("median", 1, MedianStep, MedianFinal);
+        A("percentile", 2, PercentileStep, PercentileFinal);
+        A("percentile_cont", 2, PercentileContStep, PercentileContFinal);
+        A("percentile_disc", 2, PercentileDiscStep, PercentileDiscFinal);
     }
 
     private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
@@ -264,6 +269,116 @@ internal static class AggregateFunctions
         foreach (var (k, v) in st.Pairs)
             dict[k] = v;
         ctx.SetText(JsonSerializer.Serialize(dict));
+    }
+    private sealed class SortedValuesState { public readonly List<double> Values = new(); }
+
+    private static void MedianStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new SortedValuesState();
+        var st = (SortedValuesState)agg.UserData;
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        st.Values.Add(MemToDouble(args[0]));
+    }
+
+    private static void MedianFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as SortedValuesState;
+        if (st == null || st.Values.Count == 0) { ctx.SetNull(); return; }
+        st.Values.Sort();
+        int n = st.Values.Count;
+        double result = (n % 2 == 1)
+            ? st.Values[n / 2]
+            : (st.Values[n / 2 - 1] + st.Values[n / 2]) / 2.0;
+        ctx.SetDouble(result);
+    }
+
+    private sealed class PercentileState
+    {
+        public readonly List<double> Values = new();
+        public double P = 50.0;
+    }
+
+    private static void PercentileStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new PercentileState();
+        var st = (PercentileState)agg.UserData;
+        if (args.Length < 2) return;
+        if ((args[0].Flags & MemFlags.Null) == 0) st.Values.Add(MemToDouble(args[0]));
+        if ((args[1].Flags & MemFlags.Null) == 0) st.P = MemToDouble(args[1]);
+    }
+
+    private static void PercentileFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as PercentileState;
+        if (st == null || st.Values.Count == 0) { ctx.SetNull(); return; }
+        st.Values.Sort();
+        double p = Math.Clamp(st.P / 100.0, 0.0, 1.0);
+        ctx.SetDouble(PercentileContCalc(st.Values, p));
+    }
+
+    private sealed class PercentileContState
+    {
+        public readonly List<double> Values = new();
+        public double P = 0.5;
+    }
+
+    private static void PercentileContStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new PercentileContState();
+        var st = (PercentileContState)agg.UserData;
+        if (args.Length < 2) return;
+        if ((args[0].Flags & MemFlags.Null) == 0) st.Values.Add(MemToDouble(args[0]));
+        if ((args[1].Flags & MemFlags.Null) == 0) st.P = MemToDouble(args[1]);
+    }
+
+    private static void PercentileContFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as PercentileContState;
+        if (st == null || st.Values.Count == 0) { ctx.SetNull(); return; }
+        st.Values.Sort();
+        ctx.SetDouble(PercentileContCalc(st.Values, Math.Clamp(st.P, 0.0, 1.0)));
+    }
+
+    private sealed class PercentileDiscState
+    {
+        public readonly List<double> Values = new();
+        public double P = 0.5;
+    }
+
+    private static void PercentileDiscStep(SatsaviAggContext agg, Mem[] args)
+    {
+        agg.UserData ??= new PercentileDiscState();
+        var st = (PercentileDiscState)agg.UserData;
+        if (args.Length < 2) return;
+        if ((args[0].Flags & MemFlags.Null) == 0) st.Values.Add(MemToDouble(args[0]));
+        if ((args[1].Flags & MemFlags.Null) == 0) st.P = MemToDouble(args[1]);
+    }
+
+    private static void PercentileDiscFinal(SatsaviAggContext agg, SatsaviContext ctx)
+    {
+        var st = agg.UserData as PercentileDiscState;
+        if (st == null || st.Values.Count == 0) { ctx.SetNull(); return; }
+        st.Values.Sort();
+        double p = Math.Clamp(st.P, 0.0, 1.0);
+        int idx = (int)Math.Ceiling(p * st.Values.Count) - 1;
+        idx = Math.Clamp(idx, 0, st.Values.Count - 1);
+        ctx.SetDouble(st.Values[idx]);
+    }
+
+    private static double PercentileContCalc(List<double> sorted, double p)
+    {
+        if (sorted.Count == 1) return sorted[0];
+        double h = p * (sorted.Count - 1);
+        int lo = (int)Math.Floor(h);
+        int hi = Math.Min(lo + 1, sorted.Count - 1);
+        return sorted[lo] + (h - lo) * (sorted[hi] - sorted[lo]);
+    }
+
+    private static double MemToDouble(Mem m)
+    {
+        if ((m.Flags & MemFlags.Real) != 0) return m.R;
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
+        return BuiltinFunctions.ParseDouble(m);
     }
 
     private static object? MemToJsonValue(Mem m)
