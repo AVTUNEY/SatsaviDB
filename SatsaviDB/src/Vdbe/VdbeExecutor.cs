@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
 using SatsaviDB.Compiler;
@@ -2793,8 +2794,8 @@ public sealed class VdbeExecutor
                         { aMem[op.P1].SetInt64((long)m.R); break; }
                         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
                         {
-                            var s = Encoding.UTF8.GetString(m.Z, 0, m.N);
-                            if (long.TryParse(s, out var iv)) { aMem[op.P1].SetInt64(iv); break; }
+                            if (Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long iv, out _))
+                            { aMem[op.P1].SetInt64(iv); break; }
                         }
                         if (op.P2 != 0) { pc = op.P2; continue; }
                         _v.ZErrMsg = "type mismatch";

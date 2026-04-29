@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Functions;
@@ -65,7 +67,7 @@ public sealed class FuncDef
 
 public static class FunctionRegistry
 {
-    private static readonly Dictionary<string, FuncDef> _funcs =
+    private static readonly ConcurrentDictionary<string, FuncDef> _funcs =
         new(StringComparer.OrdinalIgnoreCase);
 
     static FunctionRegistry()
@@ -78,18 +80,18 @@ public static class FunctionRegistry
 
     public static void Register(FuncDef func)
     {
-        lock (_funcs) _funcs[func.Name] = func;
+        _funcs[func.Name] = func;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FuncDef? Lookup(string? name)
     {
         if (name == null) return null;
-        lock (_funcs) return _funcs.GetValueOrDefault(name);
+        return _funcs.TryGetValue(name, out var f) ? f : null;
     }
 
     public static IReadOnlyList<string> GetAllNames()
     {
-        lock (_funcs)
-            return _funcs.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+        return _funcs.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
     }
 }

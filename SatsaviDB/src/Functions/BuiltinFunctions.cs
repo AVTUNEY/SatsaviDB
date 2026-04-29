@@ -777,6 +777,7 @@ internal static class BuiltinFunctions
 
         if (aNum && bNum)
         {
+            if (aInt && bInt) return a.I.CompareTo(b.I);
             double da = aInt ? (double)a.I : a.R;
             double db = bInt ? (double)b.I : b.R;
             return da.CompareTo(db);
@@ -786,16 +787,15 @@ internal static class BuiltinFunctions
         bool bStr = (b.Flags & MemFlags.Str) != 0;
         if (aStr && bStr)
         {
-            string sa = a.Z != null ? Encoding.UTF8.GetString(a.Z, 0, a.N) : "";
-            string sb2 = b.Z != null ? Encoding.UTF8.GetString(b.Z, 0, b.N) : "";
-            return string.Compare(sa, sb2, StringComparison.Ordinal);
+            ReadOnlySpan<byte> sa = a.Z != null ? a.Z.AsSpan(0, a.N) : ReadOnlySpan<byte>.Empty;
+            ReadOnlySpan<byte> sb = b.Z != null ? b.Z.AsSpan(0, b.N) : ReadOnlySpan<byte>.Empty;
+            return sa.SequenceCompareTo(sb);
         }
 
         if ((a.Flags & MemFlags.Blob) != 0 && (b.Flags & MemFlags.Blob) != 0)
         {
-            int cmp = MemoryExtensions.SequenceCompareTo<byte>(
+            return MemoryExtensions.SequenceCompareTo<byte>(
                 a.Z.AsSpan(0, a.N), b.Z.AsSpan(0, b.N));
-            return cmp;
         }
 
         int TypeOrd(Mem m) =>

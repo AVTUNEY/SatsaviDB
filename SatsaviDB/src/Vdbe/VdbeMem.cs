@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Runtime.CompilerServices;
@@ -111,13 +112,39 @@ public static class VdbeMem
         }
         else if ((m.Flags & MemFlags.Real) != 0)
         {
-            var s = FormatDouble(m.R);
-            SetStringFromSystemString(m, s);
+            FormatDoubleInto(m, m.R);
         }
         else
         {
             SetStringFromSystemString(m, string.Empty);
         }
+    }
+
+    private static void FormatDoubleInto(Mem m, double v)
+    {
+        if (double.IsInfinity(v)) { SetStringFromSystemString(m, v > 0 ? "Inf" : "-Inf"); return; }
+        if (double.IsNaN(v)) { SetStringFromSystemString(m, "NaN"); return; }
+
+        Span<byte> tmp = stackalloc byte[64];
+        if (Utf8Formatter.TryFormat(v, tmp, out int written, new StandardFormat('G', 15)))
+        {
+            bool needsDot = true;
+            for (int i = 0; i < written; i++)
+            {
+                byte c = tmp[i];
+                if (c == (byte)'.' || c == (byte)'E' || c == (byte)'e') { needsDot = false; break; }
+            }
+            int total = written + (needsDot ? 2 : 0);
+            var bytes = new byte[total];
+            tmp.Slice(0, written).CopyTo(bytes);
+            if (needsDot) { bytes[written] = (byte)'.'; bytes[written + 1] = (byte)'0'; }
+            m.Z = bytes;
+            m.N = total;
+            m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
+            m.Enc = TextEncoding.Utf8;
+            return;
+        }
+        SetStringFromSystemString(m, FormatDouble(v));
     }
 
     private static void SetStringFromSystemString(Mem m, string s)
