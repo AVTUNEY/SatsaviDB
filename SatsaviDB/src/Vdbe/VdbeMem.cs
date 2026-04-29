@@ -318,26 +318,16 @@ public static class VdbeMem
         return 0;
     }
 
+    private static ReadOnlySpan<byte> SerialTypeLenTable => new byte[12]
+    {
+        0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int SerialTypeLen(uint st)
     {
-        if (st >= 12)
-        {
-            return (int)((st - 12) / 2);
-        }
-        return st switch
-        {
-            0 => 0,
-            1 => 1,
-            2 => 2,
-            3 => 3,
-            4 => 4,
-            5 => 6,
-            6 => 8,
-            7 => 8,
-            8 => 0,
-            9 => 0,
-            _ => 0,
-        };
+        if (st >= 12) return (int)((st - 12) >> 1);
+        return SerialTypeLenTable[(int)st];
     }
 
     public static int SerialPut(Span<byte> buf, Mem m, uint serialType)
@@ -374,22 +364,33 @@ public static class VdbeMem
 
     public static int SerialGet(ReadOnlySpan<byte> buf, uint serialType, Mem m)
     {
-        if (serialType == 0) { m.Flags = MemFlags.Null; return 0; }
-        if (serialType == 8) { m.SetInt64(0); return 0; }
-        if (serialType == 9) { m.SetInt64(1); return 0; }
-        if (serialType <= 6)
+        switch (serialType)
         {
-            int n = SerialTypeLen(serialType);
-            long v = (buf[0] & 0x80) != 0 ? -1L : 0L;
-            for (int i = 0; i < n; i++) v = (v << 8) | buf[i];
-            m.SetInt64(v);
-            return n;
-        }
-        if (serialType == 7)
-        {
-            long bits = BinaryPrimitives.ReadInt64BigEndian(buf);
-            m.SetDouble(BitConverter.Int64BitsToDouble(bits));
-            return 8;
+            case 0: m.Flags = MemFlags.Null; return 0;
+            case 1: m.SetInt64((sbyte)buf[0]); return 1;
+            case 2: m.SetInt64(BinaryPrimitives.ReadInt16BigEndian(buf)); return 2;
+            case 3:
+                {
+                    long v = ((sbyte)buf[0] << 16) | (buf[1] << 8) | buf[2];
+                    m.SetInt64(v); return 3;
+                }
+            case 4: m.SetInt64(BinaryPrimitives.ReadInt32BigEndian(buf)); return 4;
+            case 5:
+                {
+                    long v = ((long)(sbyte)buf[0] << 40) | ((long)buf[1] << 32)
+                           | ((long)buf[2] << 24) | ((long)buf[3] << 16)
+                           | ((long)buf[4] << 8) | buf[5];
+                    m.SetInt64(v); return 6;
+                }
+            case 6: m.SetInt64(BinaryPrimitives.ReadInt64BigEndian(buf)); return 8;
+            case 7:
+                {
+                    long bits = BinaryPrimitives.ReadInt64BigEndian(buf);
+                    m.SetDouble(BitConverter.Int64BitsToDouble(bits));
+                    return 8;
+                }
+            case 8: m.SetInt64(0); return 0;
+            case 9: m.SetInt64(1); return 0;
         }
 
         int len = SerialTypeLen(serialType);

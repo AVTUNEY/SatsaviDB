@@ -3322,7 +3322,18 @@ public sealed class VdbeExecutor
         return result;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong ReadVarint(byte[] data, ref int pos)
+    {
+        if ((uint)pos < (uint)data.Length)
+        {
+            byte b0 = data[pos];
+            if (b0 < 0x80) { pos++; return b0; }
+        }
+        return ReadVarintSlow(data, ref pos);
+    }
+
+    private static ulong ReadVarintSlow(byte[] data, ref int pos)
     {
         ulong v = 0;
         for (int i = 0; i < 9 && pos < data.Length; i++)
@@ -3623,10 +3634,18 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
     private static int WriteVarint(byte[] buf, ulong v)
         => BTree.WriteVarIntStatic(buf.AsSpan(), v);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int VarIntLen(ulong v)
     {
-        Span<byte> tmp = stackalloc byte[9];
-        return BTree.WriteVarIntStatic(tmp, v);
+        if (v <= 0x7fUL) return 1;
+        if (v <= 0x3fffUL) return 2;
+        if (v <= 0x1fffffUL) return 3;
+        if (v <= 0xfffffffUL) return 4;
+        if (v <= 0x7ffffffffUL) return 5;
+        if (v <= 0x3ffffffffffUL) return 6;
+        if (v <= 0x1ffffffffffffUL) return 7;
+        if (v <= 0xffffffffffffffUL) return 8;
+        return 9;
     }
 
     private static byte[] SerializeMemRow(Mem[] row)

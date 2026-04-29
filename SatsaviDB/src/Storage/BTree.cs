@@ -772,6 +772,13 @@ internal sealed partial class BTree
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static (uint value, int bytesConsumed) ReadVarInt(byte[] data, int pos)
     {
+        byte b0 = data[pos];
+        if (b0 < 0x80) return (b0, 1);
+        return ReadVarIntSlow(data, pos);
+    }
+
+    private static (uint value, int bytesConsumed) ReadVarIntSlow(byte[] data, int pos)
+    {
         ulong v = 0;
         int n = 0;
         for (; n < 9; n++)
