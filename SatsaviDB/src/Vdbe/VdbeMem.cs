@@ -27,11 +27,17 @@ public enum Affinity : byte
 public static class VdbeMem
 {
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsInt(Mem m) => (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsReal(Mem m) => (m.Flags & MemFlags.Real) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsStr(Mem m) => (m.Flags & MemFlags.Str) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsBlob(Mem m) => (m.Flags & MemFlags.Blob) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsNumeric(Mem m) => (m.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
 
     public static bool ToInteger(Mem m, out long val)

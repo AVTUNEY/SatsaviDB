@@ -1,5 +1,6 @@
 using SatsaviDB.Storage;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Vdbe;
 
@@ -36,10 +37,7 @@ public sealed class Mem
     public MemFlags Flags = MemFlags.Null;
     public byte Enc;
     public byte ESubtype;
-    public object? Db;
     public object? Obj;
-    public int SzMalloc;
-    public uint UTemp;
     public Action<object?>? XDel;
     public SortedSet<long>? RowSet;
     public HashSet<long>? BloomFilter;
@@ -66,12 +64,14 @@ public sealed class Mem
         return s;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetNull()
     {
         Release();
         Flags = MemFlags.Null;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetInt64(long v)
     {
         Release();
@@ -79,6 +79,7 @@ public sealed class Mem
         Flags = MemFlags.Int;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetDouble(double v)
     {
         Release();
@@ -86,6 +87,7 @@ public sealed class Mem
         Flags = MemFlags.Real;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetString(byte[] s, int len)
     {
         Release();
@@ -95,6 +97,7 @@ public sealed class Mem
         Enc = 1;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetBlob(byte[] b, int len)
     {
         Release();
@@ -103,6 +106,7 @@ public sealed class Mem
         Flags = MemFlags.Blob;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Release()
     {
         if ((Flags & MemFlags.Dyn) != 0 && XDel != null)
@@ -126,7 +130,6 @@ public sealed class Mem
             Flags = Flags & ~MemFlags.Dyn,
             Enc = Enc,
             ESubtype = ESubtype,
-            Db = Db
         };
 
         if ((m.Flags & MemFlags.Ephem) != 0 || (m.Flags & MemFlags.Static) != 0) { }

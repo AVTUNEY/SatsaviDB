@@ -59,8 +59,16 @@ public sealed class VdbeExecutor
     }
 
     private readonly SatsaviContext _funcCtx = new();
-    private Mem[] _funcArgsBuf = new Mem[8];
+    private readonly Mem[]?[] _funcArgsBySize = new Mem[]?[16];
     private Mem[] _searchKeyBuf = new Mem[16];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Mem[] RentArgsBuf(int n)
+    {
+        if ((uint)n < (uint)_funcArgsBySize.Length)
+            return _funcArgsBySize[n] ??= new Mem[n];
+        return new Mem[n];
+    }
 
     public VdbeExecutor(Vdbe v) => _v = v;
 
@@ -96,7 +104,9 @@ public sealed class VdbeExecutor
         int nOp = _v.NOp;
         int _safeCtr = 0;
         int _lastPc = -1;
-        var _pcTrace = new System.Collections.Generic.Queue<int>(32);
+        System.Collections.Generic.Queue<int>? _pcTrace = null;
+
+        bool traceEnabled = _v.Db is SatsaviConnection __tc && __tc.VdbeTrace;
 
         while (pc < nOp)
         {
@@ -107,19 +117,24 @@ public sealed class VdbeExecutor
                 sb.AppendLine($"INFINITE_LOOP at pc={pc} op={aOp[pc].Opcode} nOp={nOp}");
                 for (int di = 0; di < nOp; di++)
                     sb.AppendLine($"  [{di:D2}] {aOp[di].Opcode} P1={aOp[di].P1} P2={aOp[di].P2} P3={aOp[di].P3} P4={aOp[di].P4.Z ?? aOp[di].P4.I.ToString()}");
-                string trace = string.Join(",", _pcTrace);
+                string trace = _pcTrace != null ? string.Join(",", _pcTrace) : "";
                 sb.Append($"  recent=[{trace}]");
                 _v.ZErrMsg = sb.ToString();
                 _v.EVdbeState = VdbeState.Halt;
                 _v.Rc = 1;
                 return StepResult.Error;
             }
-            if (_safeCtr > 499_970) { if (_pcTrace.Count >= 30) _pcTrace.Dequeue(); _pcTrace.Enqueue(pc); }
+            if (_safeCtr > 499_970)
+            {
+                if (_pcTrace == null) _pcTrace = new System.Collections.Generic.Queue<int>(32);
+                if (_pcTrace.Count >= 30) _pcTrace.Dequeue();
+                _pcTrace.Enqueue(pc);
+            }
             _lastPc = pc;
             ref VdbeOp op = ref aOp[pc];
             int nextPc = pc + 1;
 
-            if (_v.Db is SatsaviConnection traceConn && traceConn.VdbeTrace)
+            if (traceEnabled)
                 Console.Error.WriteLine($"VDBE({pc}): {op.Opcode} P1={op.P1} P2={op.P2} P3={op.P3} P4={op.P4.Z ?? op.P4.I.ToString()}");
 
             switch (op.Opcode)
@@ -1095,7 +1110,10 @@ public sealed class VdbeExecutor
                             if (!cur.FtsTable.Docs.TryGetValue(cur.FtsCurrentRowid, out var docVals))
                             { aMem[op.P3].SetNull(); break; }
                             if (op.P2 < docVals.Length)
-                                aMem[op.P3].SetString(Encoding.UTF8.GetBytes(docVals[op.P2]), docVals[op.P2].Length);
+                            {
+                                var docBytes = Encoding.UTF8.GetBytes(docVals[op.P2]);
+                                aMem[op.P3].SetString(docBytes, docBytes.Length);
+                            }
                             else
                                 aMem[op.P3].SetNull();
                             break;
@@ -1122,7 +1140,12 @@ public sealed class VdbeExecutor
                                 var vr = cur.Fts5VocabRows[cur.Fts5VocabIdx];
                                 switch (op.P2)
                                 {
-                                    case 0: aMem[op.P3].SetString(Encoding.UTF8.GetBytes(vr.term), vr.term.Length); break;
+                                    case 0:
+                                        {
+                                            var termBytes = Encoding.UTF8.GetBytes(vr.term);
+                                            aMem[op.P3].SetString(termBytes, termBytes.Length);
+                                            break;
+                                        }
                                     case 1: aMem[op.P3].SetInt64(vr.doc); break;
                                     case 2: aMem[op.P3].SetInt64(vr.cnt); break;
                                     default: aMem[op.P3].SetNull(); break;
@@ -1797,12 +1820,12 @@ public sealed class VdbeExecutor
                             break;
                         }
 
-                        if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
+                        var argsBuf = RentArgsBuf(nArgs);
                         for (int ai = 0; ai < nArgs; ai++)
-                            _funcArgsBuf[ai] = aMem[baseArg + ai];
+                            argsBuf[ai] = aMem[baseArg + ai];
 
                         _funcCtx.Reset(aMem[resReg], _v.Db);
-                        func.Scalar(_funcCtx, _funcArgsBuf);
+                        func.Scalar(_funcCtx, argsBuf);
                         break;
                     }
 
@@ -1823,11 +1846,11 @@ public sealed class VdbeExecutor
                             SetAgg(accReg, agg);
                         }
 
-                        if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
+                        var stepArgsBuf = RentArgsBuf(nArgs);
                         for (int ai = 0; ai < nArgs; ai++)
-                            _funcArgsBuf[ai] = aMem[baseArg + ai];
+                            stepArgsBuf[ai] = aMem[baseArg + ai];
 
-                        func.Step(agg, _funcArgsBuf);
+                        func.Step(agg, stepArgsBuf);
                         break;
                     }
 
@@ -3180,11 +3203,11 @@ public sealed class VdbeExecutor
                             SetAgg(accReg, agg);
                         }
 
-                        if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
+                        var invArgsBuf = RentArgsBuf(nArgs);
                         for (var ai = 0; ai < nArgs; ai++)
-                            _funcArgsBuf[ai] = aMem[baseArg + ai];
+                            invArgsBuf[ai] = aMem[baseArg + ai];
 
-                        func.Inverse(agg, _funcArgsBuf);
+                        func.Inverse(agg, invArgsBuf);
                         break;
                     }
 
