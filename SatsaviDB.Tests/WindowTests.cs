@@ -372,3 +372,61 @@ public sealed class ChainedCteTests : IDisposable
         Assert.Equal(["Alice", "Eve", "Carol"], names);
     }
 }
+
+public sealed class RangeFrameTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+
+    public RangeFrameTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE scores (id INT, grp INT, val INT)");
+        DbHelper.Exec(_conn,
+            "INSERT INTO scores VALUES " +
+            "(1,1,10),(2,1,10),(3,1,20),(4,1,30)," +
+            "(5,2,5),(6,2,5),(7,2,15)");
+    }
+
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void Range_CurrentRow_IncludesPeers_Sum()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (ORDER BY val RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM scores ORDER BY id");
+        Assert.Equal(["30", "30", "65", "95", "10", "10", "45"], rows);
+    }
+
+    [Fact]
+    public void Range_Preceding_ValueOffset_Sum()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (ORDER BY val RANGE BETWEEN 10 PRECEDING AND CURRENT ROW) FROM scores ORDER BY id");
+        Assert.Equal(["30", "30", "55", "50", "10", "10", "45"], rows);
+    }
+
+    [Fact]
+    public void Range_Following_ValueOffset_Sum()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (ORDER BY val RANGE BETWEEN CURRENT ROW AND 10 FOLLOWING) FROM scores ORDER BY id");
+        Assert.Equal(["55", "55", "50", "30", "45", "45", "35"], rows);
+    }
+
+    [Fact]
+    public void Range_UnboundedFollowing_Partitioned_Sum()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (PARTITION BY grp ORDER BY val RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM scores ORDER BY id");
+        Assert.Equal(["70", "70", "50", "30", "25", "25", "15"], rows);
+    }
+
+    [Fact]
+    public void Range_Partitioned_UnboundedPreceding_UnboundedFollowing()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM scores ORDER BY id");
+        Assert.Equal(["70", "70", "70", "70", "25", "25", "25"], rows);
+    }
+}
+

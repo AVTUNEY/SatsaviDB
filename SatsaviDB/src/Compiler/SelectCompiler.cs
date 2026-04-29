@@ -183,16 +183,31 @@ public static class SelectCompiler
                 bool isCte = cteNameSet.Contains(fromItem.TableName);
                 var table = !isCte ? schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") : null;
                 int cursor = cursorCount++;
-                int rootPage = table?.RootPage > 0 ? table.RootPage : 1;
 
                 string alias = fromItem.Alias ?? fromItem.TableName;
-                var ti = table ?? MakeStubTable(fromItem.TableName);
-                ctx.Tables.Add((alias, ti, cursor));
 
-                int endLabel = b.MakeLabel();
-                cursorMap.Add((cursor, endLabel));
-                if (!isCte)
-                    pendingOpens.Add((cursor, rootPage, alias, ti));
+                if (!isCte && table != null && table.IsView && !string.IsNullOrEmpty(table.ViewSql))
+                {
+                    var viewSelect = new Parser(table.ViewSql).ParseSelect();
+                    var subTi = MakeSubSelectTableInfo(alias, viewSelect);
+                    ctx.Tables.Add((alias, subTi, cursor));
+                    int endLabel = b.MakeLabel();
+                    cursorMap.Add((cursor, endLabel));
+                    pendingOpens.Add((cursor, -1, alias, subTi));
+                    pendingSubSelects.Add((cursor, viewSelect));
+                }
+                else
+                {
+                    if (!isCte && table == null)
+                        throw new SatsaviException($"no such table: {fromItem.TableName}");
+                    int rootPage = table?.RootPage > 0 ? table.RootPage : 1;
+                    var ti = table ?? MakeStubTable(fromItem.TableName);
+                    ctx.Tables.Add((alias, ti, cursor));
+                    int endLabel = b.MakeLabel();
+                    cursorMap.Add((cursor, endLabel));
+                    if (!isCte)
+                        pendingOpens.Add((cursor, rootPage, alias, ti));
+                }
 
             }
             else if (fromItem.SubSelect != null)
@@ -451,6 +466,15 @@ public static class SelectCompiler
             }
             nStoredData += firstLastNthArgExprs.Count;
 
+            var outerOBStoredExprs = new List<Expr>();
+            int outerOBStoredOffset = nStoredData;
+            if ((sel.OrderBy?.Count ?? 0) > 0)
+            {
+                foreach (var ob in sel.OrderBy!)
+                    outerOBStoredExprs.Add(ob.Expr);
+                nStoredData += outerOBStoredExprs.Count;
+            }
+
             bool needsTotalRows = resultExprs.Any(re => {
                 var winExprs = new List<Expr>();
                 CollectWindowFuncExprs(re.Expression, winExprs);
@@ -524,6 +548,8 @@ public static class SelectCompiler
             int flnBaseOff = nNonWin + aggWinArgExprs.Count + lagLeadArgExprs.Count;
             for (int k = 0; k < firstLastNthArgExprs.Count; k++)
                 ExprCompiler.Compile(firstLastNthArgExprs[k], wSortBase + nSortKey + flnBaseOff + k, ctx);
+            for (int k = 0; k < outerOBStoredExprs.Count; k++)
+                ExprCompiler.Compile(outerOBStoredExprs[k], wSortBase + nSortKey + outerOBStoredOffset + k, ctx);
             b.AddOp3(Opcode.SorterInsert, wSorterCur, wSortBase, Math.Max(nSortKey, 1) + nStoredData);
 
             b.ResolveLabel(wSkipLabel);
@@ -623,6 +649,19 @@ public static class SelectCompiler
                 ctx.WindowTotalRowsReg = wTotalRowsReg;
             }
 
+            bool needsPartEnd = nPartitionBy > 0 && wTotalRowsReg >= 0 && aggWinFuncs.Any(f =>
+                f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing);
+            int wPartEndReg = -1;
+            if (needsPartEnd)
+            {
+                wPartEndReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Integer, 0, wPartEndReg);
+            }
+
+            bool hasRangeFrames = aggWinFuncs.Any(f => !IsDefaultFrame(f.expr.Over) &&
+                (f.expr.Over?.FrameType ?? WindowFrameType.Rows) == WindowFrameType.Range);
+            int orderBySorterKeyIdx = nPartitionBy;
+
             int wSortEndLabel = b.MakeLabel();
 
 
@@ -703,6 +742,9 @@ public static class SelectCompiler
                 }
                 for (int k = 0; k < nSortKey; k++)
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
+                if (needsPartEnd)
+                    EmitPartitionEndScan(wSorterCur, wAbsRowIdxReg, wPartEndReg,
+                        wTotalRowsReg, curKeyBase, nPartitionBy, ctx, b);
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
 
@@ -710,6 +752,9 @@ public static class SelectCompiler
                 for (int k = 0; k < nSortKey; k++)
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
                 b.AddOp2(Opcode.Integer, 0, isFirstRowReg);
+                if (needsPartEnd)
+                    EmitPartitionEndScan(wSorterCur, wAbsRowIdxReg, wPartEndReg,
+                        wTotalRowsReg, curKeyBase, nPartitionBy, ctx, b);
 
                 b.ResolveLabel(notChangedLabel);
             }
@@ -811,17 +856,18 @@ public static class SelectCompiler
                 if (IsDefaultFrame(aggExpr.Over)) continue;
                 var spec = aggExpr.Over!;
                 EmitFrameWindowAgg(
-                    wSorterCur, wAbsRowIdxReg, wPartStartReg, wTotalRowsReg,
+                    wSorterCur, wAbsRowIdxReg, wPartStartReg, wTotalRowsReg, wPartEndReg,
                     aggFn, argDataCol,
                     spec.FrameStartOffset, spec.FrameEndOffset,
                     spec.FrameStart, spec.FrameEnd,
+                    spec.FrameType, orderBySorterKeyIdx,
                     windowAggRegs[aggExpr],
                     ctx, b);
             }
 
 
 
-            int nAllStoredData = nNonWin + aggWinArgExprs.Count + lagLeadArgExprs.Count + firstLastNthArgExprs.Count;
+            int nAllStoredData = nStoredData;
             int wDataBase = ctx.AllocTemp(Math.Max(nAllStoredData, 1));
             if (nAllStoredData > 0)
                 b.AddOp3(Opcode.SorterData, wSorterCur, wDataBase, nAllStoredData);
@@ -875,7 +921,7 @@ public static class SelectCompiler
             if (hasOuterOrderBy)
             {
                 for (int k = 0; k < nOuterOB; k++)
-                    ExprCompiler.Compile(sel.OrderBy![k].Expr, outerSortBase + k, ctx);
+                    b.AddOp2(Opcode.SCopy, wDataBase + outerOBStoredOffset + k, outerSortBase + k);
                 for (int k = 0; k < nCols; k++)
                     b.AddOp2(Opcode.SCopy, wResultBase + k, outerSortBase + nOuterOB + k);
                 b.AddOp3(Opcode.SorterInsert, outerSortCur, outerSortBase, nOuterOB + nCols);
@@ -3502,6 +3548,10 @@ public static class SelectCompiler
         {
 
             var ti = new TableInfo { Name = ct.Table, Schema = ct.Schema ?? "main", IsView = ct.IsView };
+
+            if (ct.IsView && ct.AsSelect != null)
+                ti.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
+
             for (int i = 0; i < ct.Columns.Count; i++)
             {
                 var cd = ct.Columns[i];
@@ -3655,8 +3705,8 @@ public static class SelectCompiler
 
         if (tableExists || !dt.IfExists)
         {
-
-            int nameReg = b.AllocReg(2);
+            var expectedType = dt.IsView ? "view" : "table";
+            int nameReg = b.AllocReg(3);
             b.AllocCursor(1);
             b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, "satsavi_master");
             int endLbl  = b.MakeLabel();
@@ -3665,8 +3715,12 @@ public static class SelectCompiler
             b.AddOp4Str(Opcode.String8, 0, nameReg, 0, dt.Table);
             b.AddOp3(Opcode.Column, 0, 1, nameReg + 1);
             int neAddr = b.AddOp3(Opcode.Ne, nameReg, 0, nameReg + 1);
+            b.AddOp4Str(Opcode.String8, 0, nameReg + 2, 0, expectedType);
+            b.AddOp3(Opcode.Column, 0, 0, nameReg + 1);
+            int neType = b.AddOp3(Opcode.Ne, nameReg + 2, 0, nameReg + 1);
             b.AddOp1(Opcode.Delete, 0);
             b.AddOp2(Opcode.Goto, 0, endLbl);
+            b.JumpHere(neType);
             b.JumpHere(neAddr);
             b.AddOp2(Opcode.Next, 0, loopTop);
             b.ResolveLabel(endLbl);
@@ -5060,10 +5114,35 @@ public static class SelectCompiler
     private static bool IsDefaultFrame(WindowSpec? spec)
     {
         if (spec == null) return true;
+        if (spec.FrameType == WindowFrameType.Range && spec.FrameEnd == WindowFrameBound.CurrentRow)
+            return false;
         return spec.FrameStart == WindowFrameBound.UnboundedPreceding
             && spec.FrameEnd == WindowFrameBound.CurrentRow
             && spec.FrameStartOffset == null
             && spec.FrameEndOffset == null;
+    }
+
+    private static void EmitPartitionEndScan(
+        int wSorterCur, int wAbsRowIdxReg, int wPartEndReg,
+        int wTotalRowsReg, int curKeyBase, int nPartitionBy,
+        CompileContext ctx, VdbeBuilder b)
+    {
+        var scanNextReg = ctx.AllocTemp();
+        var tempPKeyReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, wPartEndReg);
+        int scanTop = b.Vdbe.NOp;
+        int scanDone = b.MakeLabel();
+        b.AddOp2(Opcode.SCopy, wPartEndReg, scanNextReg);
+        b.AddOp2(Opcode.AddImm, scanNextReg, 1);
+        b.AddOp3(Opcode.Ge, scanNextReg, scanDone, wTotalRowsReg);
+        for (var k = 0; k < nPartitionBy; k++)
+        {
+            b.AddOp4Int(Opcode.SorterRow, wSorterCur, scanNextReg, tempPKeyReg, -(k + 1));
+            b.AddOp3(Opcode.Ne, curKeyBase + k, scanDone, tempPKeyReg);
+        }
+        b.AddOp2(Opcode.SCopy, scanNextReg, wPartEndReg);
+        b.AddOp2(Opcode.Goto, 0, scanTop);
+        b.ResolveLabel(scanDone);
     }
 
     private static void EmitFrameWindowAgg(
@@ -5071,12 +5150,15 @@ public static class SelectCompiler
         int wAbsRowIdxReg,
         int wPartStartReg,
         int wTotalRowsReg,
+        int wPartEndReg,
         string aggFn,
         int argDataCol,
         Expr? frameStartOffsetExpr,
         Expr? frameEndOffsetExpr,
         WindowFrameBound frameStartBound,
         WindowFrameBound frameEndBound,
+        WindowFrameType frameType,
+        int orderBySorterKeyIdx,
         int aggResultReg,
         CompileContext ctx,
         VdbeBuilder b)
@@ -5093,24 +5175,69 @@ public static class SelectCompiler
                 break;
 
             case WindowFrameBound.Preceding:
+                if (frameType == WindowFrameType.Range && frameStartOffsetExpr != null)
+                {
+                    int offR = ctx.AllocTemp();
+                    ExprCompiler.Compile(frameStartOffsetExpr, offR, ctx);
+                    int curOrdR = ctx.AllocTemp();
+                    int thrR = ctx.AllocTemp();
+                    int scanR = ctx.AllocTemp();
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp3(Opcode.Subtract, curOrdR, offR, thrR);
+                    b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameStartReg);
+                    b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanR);
+                    int scanTop = b.Vdbe.NOp;
+                    int scanDone = b.MakeLabel();
+                    int prevR = ctx.AllocTemp();
+                    b.AddOp2(Opcode.SCopy, scanR, prevR);
+                    b.AddOp2(Opcode.AddImm, prevR, -1);
+                    b.AddOp3(Opcode.Lt, prevR, scanDone, wPartStartReg);
+                    int prevOrdR = ctx.AllocTemp();
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, prevR, prevOrdR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp3(Opcode.Lt, prevOrdR, scanDone, thrR);
+                    b.AddOp2(Opcode.SCopy, prevR, scanR);
+                    b.AddOp2(Opcode.SCopy, prevR, frameStartReg);
+                    b.AddOp2(Opcode.Goto, 0, scanTop);
+                    b.ResolveLabel(scanDone);
+                }
+                else
                 {
                     int offR = ctx.AllocTemp();
                     if (frameStartOffsetExpr != null)
                         ExprCompiler.Compile(frameStartOffsetExpr, offR, ctx);
                     else
                         b.AddOp2(Opcode.Integer, 1, offR);
-
                     b.AddOp3(Opcode.Subtract, wAbsRowIdxReg, offR, frameStartReg);
-
                     int clampL = b.MakeLabel();
                     b.AddOp3(Opcode.Ge, frameStartReg, clampL, wPartStartReg);
                     b.AddOp2(Opcode.SCopy, wPartStartReg, frameStartReg);
                     b.ResolveLabel(clampL);
-                    break;
                 }
+                break;
 
             case WindowFrameBound.CurrentRow:
                 b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameStartReg);
+                if (frameType == WindowFrameType.Range && orderBySorterKeyIdx >= 0)
+                {
+                    var curOrdR2 = ctx.AllocTemp();
+                    var peerIdxR2 = ctx.AllocTemp();
+                    var prevIdxR2 = ctx.AllocTemp();
+                    var prevOrdR2 = ctx.AllocTemp();
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdR2, -(orderBySorterKeyIdx + 1));
+                    b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, peerIdxR2);
+                    int bpTop = b.Vdbe.NOp;
+                    int bpDone = b.MakeLabel();
+                    b.AddOp2(Opcode.SCopy, peerIdxR2, prevIdxR2);
+                    b.AddOp2(Opcode.AddImm, prevIdxR2, -1);
+                    b.AddOp3(Opcode.Lt, prevIdxR2, bpDone, wPartStartReg);
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, prevIdxR2, prevOrdR2, -(orderBySorterKeyIdx + 1));
+                    b.AddOp2(Opcode.IsNull, prevOrdR2, bpDone);
+                    b.AddOp3(Opcode.Ne, curOrdR2, bpDone, prevOrdR2);
+                    b.AddOp2(Opcode.SCopy, prevIdxR2, peerIdxR2);
+                    b.AddOp2(Opcode.SCopy, prevIdxR2, frameStartReg);
+                    b.AddOp2(Opcode.Goto, 0, bpTop);
+                    b.ResolveLabel(bpDone);
+                }
                 break;
 
             case WindowFrameBound.Following:
@@ -5125,20 +5252,30 @@ public static class SelectCompiler
                 }
 
             default:
-                b.AddOp2(Opcode.SCopy, wTotalRowsReg, frameStartReg);
-                b.AddOp2(Opcode.AddImm, frameStartReg, -1);
+                if (wPartEndReg >= 0)
+                    b.AddOp2(Opcode.SCopy, wPartEndReg, frameStartReg);
+                else if (wTotalRowsReg >= 0)
+                {
+                    b.AddOp2(Opcode.SCopy, wTotalRowsReg, frameStartReg);
+                    b.AddOp2(Opcode.AddImm, frameStartReg, -1);
+                }
+                else
+                    b.AddOp2(Opcode.Integer, 0x7fffffff, frameStartReg);
                 break;
         }
 
         int maxEndReg = ctx.AllocTemp();
-        if (wTotalRowsReg >= 0)
+        if (wPartEndReg >= 0)
+        {
+            b.AddOp2(Opcode.SCopy, wPartEndReg, maxEndReg);
+        }
+        else if (wTotalRowsReg >= 0)
         {
             b.AddOp2(Opcode.SCopy, wTotalRowsReg, maxEndReg);
             b.AddOp2(Opcode.AddImm, maxEndReg, -1);
         }
         else
         {
-
             b.AddOp2(Opcode.Integer, 0x7fffffff, maxEndReg);
         }
 
@@ -5149,6 +5286,29 @@ public static class SelectCompiler
                 break;
 
             case WindowFrameBound.Preceding:
+                if (frameType == WindowFrameType.Range && frameEndOffsetExpr != null)
+                {
+                    int offR = ctx.AllocTemp();
+                    ExprCompiler.Compile(frameEndOffsetExpr, offR, ctx);
+                    int curOrdR = ctx.AllocTemp();
+                    int thrR = ctx.AllocTemp();
+                    int scanR = ctx.AllocTemp();
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp3(Opcode.Subtract, curOrdR, offR, thrR);
+                    b.AddOp2(Opcode.SCopy, wPartStartReg, frameEndReg);
+                    b.AddOp2(Opcode.SCopy, wPartStartReg, scanR);
+                    int scanTop = b.Vdbe.NOp;
+                    int scanDone = b.MakeLabel();
+                    b.AddOp3(Opcode.Gt, scanR, scanDone, wAbsRowIdxReg);
+                    int nextR = ctx.AllocTemp();
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, scanR, nextR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp3(Opcode.Lt, nextR, scanDone, thrR);
+                    b.AddOp2(Opcode.SCopy, scanR, frameEndReg);
+                    b.AddOp2(Opcode.AddImm, scanR, 1);
+                    b.AddOp2(Opcode.Goto, 0, scanTop);
+                    b.ResolveLabel(scanDone);
+                }
+                else
                 {
                     int offR = ctx.AllocTemp();
                     if (frameEndOffsetExpr != null)
@@ -5160,14 +5320,61 @@ public static class SelectCompiler
                     b.AddOp3(Opcode.Ge, frameEndReg, clampL, wPartStartReg);
                     b.AddOp2(Opcode.SCopy, wPartStartReg, frameEndReg);
                     b.ResolveLabel(clampL);
-                    break;
                 }
+                break;
 
             case WindowFrameBound.CurrentRow:
                 b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameEndReg);
+                if (frameType == WindowFrameType.Range && orderBySorterKeyIdx >= 0)
+                {
+                    int curOrdR = ctx.AllocTemp();
+                    int peerIdxR = ctx.AllocTemp();
+                    int nextIdxR = ctx.AllocTemp();
+                    int nextOrdR = ctx.AllocTemp();
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, peerIdxR);
+                    int peerTop = b.Vdbe.NOp;
+                    int peerDone = b.MakeLabel();
+                    b.AddOp2(Opcode.SCopy, peerIdxR, nextIdxR);
+                    b.AddOp2(Opcode.AddImm, nextIdxR, 1);
+                    b.AddOp3(Opcode.Gt, nextIdxR, peerDone, maxEndReg);
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxR, nextOrdR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp2(Opcode.IsNull, nextOrdR, peerDone);
+                    b.AddOp3(Opcode.Ne, curOrdR, peerDone, nextOrdR);
+                    b.AddOp2(Opcode.SCopy, nextIdxR, peerIdxR);
+                    b.AddOp2(Opcode.SCopy, nextIdxR, frameEndReg);
+                    b.AddOp2(Opcode.Goto, 0, peerTop);
+                    b.ResolveLabel(peerDone);
+                }
                 break;
 
             case WindowFrameBound.Following:
+                if (frameType == WindowFrameType.Range && frameEndOffsetExpr != null)
+                {
+                    int offR = ctx.AllocTemp();
+                    ExprCompiler.Compile(frameEndOffsetExpr, offR, ctx);
+                    int curOrdR = ctx.AllocTemp();
+                    int thrR = ctx.AllocTemp();
+                    int scanR = ctx.AllocTemp();
+                    int scanOrdR = ctx.AllocTemp();
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp3(Opcode.Add, curOrdR, offR, thrR);
+                    b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameEndReg);
+                    b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanR);
+                    int scanTop = b.Vdbe.NOp;
+                    int scanDone = b.MakeLabel();
+                    int nextR2 = ctx.AllocTemp();
+                    b.AddOp2(Opcode.SCopy, scanR, nextR2);
+                    b.AddOp2(Opcode.AddImm, nextR2, 1);
+                    b.AddOp3(Opcode.Gt, nextR2, scanDone, maxEndReg);
+                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextR2, scanOrdR, -(orderBySorterKeyIdx + 1));
+                    b.AddOp3(Opcode.Gt, scanOrdR, scanDone, thrR);
+                    b.AddOp2(Opcode.SCopy, nextR2, scanR);
+                    b.AddOp2(Opcode.SCopy, nextR2, frameEndReg);
+                    b.AddOp2(Opcode.Goto, 0, scanTop);
+                    b.ResolveLabel(scanDone);
+                }
+                else
                 {
                     int offR = ctx.AllocTemp();
                     if (frameEndOffsetExpr != null)
@@ -5175,13 +5382,12 @@ public static class SelectCompiler
                     else
                         b.AddOp2(Opcode.Integer, 1, offR);
                     b.AddOp3(Opcode.Add, wAbsRowIdxReg, offR, frameEndReg);
-
                     int clampL = b.MakeLabel();
                     b.AddOp3(Opcode.Le, frameEndReg, clampL, maxEndReg);
                     b.AddOp2(Opcode.SCopy, maxEndReg, frameEndReg);
                     b.ResolveLabel(clampL);
-                    break;
                 }
+                break;
 
             default:
                 b.AddOp2(Opcode.SCopy, maxEndReg, frameEndReg);

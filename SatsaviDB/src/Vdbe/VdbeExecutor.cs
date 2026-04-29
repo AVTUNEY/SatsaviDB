@@ -1758,8 +1758,10 @@ public sealed class VdbeExecutor
                             break;
                         }
                         var row = s.Records[idx];
-                        int pos = s.NOrderBy + op.P4.I;
-                        if (pos < row.Length)
+                        int pos = op.P4.I >= 0
+                            ? s.NOrderBy + op.P4.I
+                            : -(op.P4.I + 1);
+                        if (pos >= 0 && pos < row.Length)
                             Copy(row[pos], aMem[op.P3]);
                         else
                             aMem[op.P3].SetNull();

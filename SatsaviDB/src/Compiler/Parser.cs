@@ -62,7 +62,7 @@ public sealed class Parser
         };
     }
 
-    private Select ParseSelect()
+    internal Select ParseSelect()
     {
         if (_tok.TryConsume(TokenType.With))
         {
