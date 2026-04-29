@@ -155,3 +155,180 @@ public class InsertSelectTests : IDisposable
         => Assert.Equal(["Bob", "Eve"],
             DbHelper.Column(_conn, "WITH young AS (SELECT name FROM users WHERE age < 28) SELECT name FROM young"));
 }
+
+public sealed class WithCteUpdateDeleteTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public WithCteUpdateDeleteTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER, val TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d')");
+        DbHelper.Exec(_conn, "CREATE TABLE ids (id INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO ids VALUES (2),(4)");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void WithDeleteInSubquery()
+    {
+        DbHelper.Exec(_conn, "WITH to_del AS (SELECT id FROM ids) DELETE FROM t WHERE id IN (SELECT id FROM to_del)");
+        Assert.Equal(["1","3"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
+    }
+
+    [Fact]
+    public void WithUpdateInSubquery()
+    {
+        DbHelper.Exec(_conn, "WITH targets AS (SELECT id FROM ids) UPDATE t SET val = 'X' WHERE id IN (SELECT id FROM targets)");
+        Assert.Equal(["a","X","c","X"], DbHelper.Column(_conn, "SELECT val FROM t ORDER BY id"));
+    }
+
+    [Fact]
+    public void WithUpdateScalarSubquery()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE extras (id INTEGER, label TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO extras VALUES (1,'one'),(2,'two')");
+        // Use UPDATE...FROM (JOIN-style) with CTE as the FROM source
+        DbHelper.Exec(_conn, "WITH src AS (SELECT id, label FROM extras) UPDATE t SET val = src.label FROM src WHERE src.id = t.id AND t.id <= 2");
+        Assert.Equal(["one","two","c","d"], DbHelper.Column(_conn, "SELECT val FROM t ORDER BY id"));
+    }
+
+    [Fact]
+    public void WithMultipleCtes()
+    {
+        DbHelper.Exec(_conn, "WITH a AS (SELECT id FROM t WHERE id <= 2), b AS (SELECT id FROM a WHERE id = 1) DELETE FROM t WHERE id IN (SELECT id FROM b)");
+        Assert.Equal(["2","3","4"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
+    }
+
+    [Fact]
+    public void WithInsertSelect()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE copy (id INTEGER, val TEXT)");
+        DbHelper.Exec(_conn, "WITH src AS (SELECT id, val FROM t WHERE id <= 2) INSERT INTO copy SELECT id, val FROM src");
+        Assert.Equal(["1","2"], DbHelper.Column(_conn, "SELECT id FROM copy ORDER BY id"));
+    }
+}
+
+public sealed class DmlEdgeCaseTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public DmlEdgeCaseTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER, name TEXT, score REAL)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'Alice',9.5),(2,'Bob',7.0),(3,'Charlie',8.5),(4,'Diana',6.0)");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void MultiRowInsert()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE nums (v INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO nums VALUES (10),(20),(30)");
+        Assert.Equal(["10","20","30"], DbHelper.Column(_conn, "SELECT v FROM nums ORDER BY v"));
+    }
+
+    [Fact]
+    public void InsertDefaultValues()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE defaults (id INTEGER, name TEXT DEFAULT 'anon', score REAL DEFAULT 0.0)");
+        DbHelper.Exec(_conn, "INSERT INTO defaults DEFAULT VALUES");
+        var rows = DbHelper.Query(_conn, "SELECT name, score FROM defaults");
+        Assert.Single(rows);
+        Assert.Equal("anon", rows[0][0]);
+        Assert.Equal("0", rows[0][1]);
+    }
+
+    [Fact]
+    public void InsertOrIgnore()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO u VALUES (1,'Alice')");
+        DbHelper.Exec(_conn, "INSERT OR IGNORE INTO u VALUES (1,'Bob')");
+        Assert.Equal("Alice", DbHelper.Scalar(_conn, "SELECT name FROM u WHERE id=1"));
+    }
+
+    [Fact]
+    public void InsertOrReplace()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO u VALUES (1,'Alice')");
+        DbHelper.Exec(_conn, "INSERT OR REPLACE INTO u VALUES (1,'Bob')");
+        Assert.Equal("Bob", DbHelper.Scalar(_conn, "SELECT name FROM u WHERE id=1"));
+    }
+
+    [Fact]
+    public void UpsertDoNothing()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO u VALUES (1,'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO u VALUES (1,'Bob') ON CONFLICT DO NOTHING");
+        Assert.Equal("Alice", DbHelper.Scalar(_conn, "SELECT name FROM u WHERE id=1"));
+    }
+
+    [Fact]
+    public void UpsertDoUpdate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE u (id INTEGER PRIMARY KEY, cnt INTEGER DEFAULT 0)");
+        DbHelper.Exec(_conn, "INSERT INTO u VALUES (1,1)");
+        DbHelper.Exec(_conn, "INSERT INTO u(id,cnt) VALUES (1,1) ON CONFLICT(id) DO UPDATE SET cnt = cnt + 1");
+        Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT cnt FROM u WHERE id=1"));
+    }
+
+    [Fact]
+    public void UpdateOrderByLimit()
+    {
+        DbHelper.Exec(_conn, "UPDATE t SET score = 0.0 WHERE id IN (SELECT id FROM t ORDER BY score ASC LIMIT 2)");
+        Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT count(*) FROM t WHERE score = 0.0"));
+    }
+
+    [Fact]
+    public void DeleteOrderByLimit()
+    {
+        DbHelper.Exec(_conn, "DELETE FROM t WHERE id IN (SELECT id FROM t ORDER BY score DESC LIMIT 2)");
+        Assert.Equal(["2","4"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
+    }
+
+    [Fact]
+    public void InsertReturning()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE ret (id INTEGER, name TEXT)");
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "INSERT INTO ret VALUES (99,'Test') RETURNING id, name";
+        using var rdr = cmd.ExecuteReader();
+        Assert.True(rdr.Read());
+        Assert.Equal("99", rdr.GetValue(0)?.ToString());
+        Assert.Equal("Test", rdr.GetValue(1)?.ToString());
+    }
+
+    [Fact]
+    public void UpdateReturning()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE t SET score = 10.0 WHERE id = 1 RETURNING id, score";
+        using var rdr = cmd.ExecuteReader();
+        Assert.True(rdr.Read());
+        Assert.Equal("1", rdr.GetValue(0)?.ToString());
+        Assert.Equal("10", rdr.GetValue(1)?.ToString());
+    }
+
+    [Fact]
+    public void DeleteReturning()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM t WHERE id = 3 RETURNING name";
+        using var rdr = cmd.ExecuteReader();
+        Assert.True(rdr.Read());
+        Assert.Equal("Charlie", rdr.GetValue(0)?.ToString());
+    }
+
+    [Fact]
+    public void UpdateFrom()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bonus (id INTEGER, extra REAL)");
+        DbHelper.Exec(_conn, "INSERT INTO bonus VALUES (1, 1.0),(2, 2.0)");
+        DbHelper.Exec(_conn, "UPDATE t SET score = t.score + bonus.extra FROM bonus WHERE t.id = bonus.id");
+        Assert.Equal("10.5", DbHelper.Scalar(_conn, "SELECT score FROM t WHERE id=1"));
+        Assert.Equal("9", DbHelper.Scalar(_conn, "SELECT score FROM t WHERE id=2"));
+    }
+}

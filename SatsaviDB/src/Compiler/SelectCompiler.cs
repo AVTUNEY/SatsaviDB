@@ -2522,6 +2522,9 @@ public static class SelectCompiler
         var ctx = new CompileContext { Builder = b, Schema = schema };
         if (table != null) ctx.Tables.Add((ins.Table, table, cursor));
 
+        if (ins.Ctes != null && ins.Ctes.Count > 0)
+            SetupDmlCtes(ins.Ctes, ctx, b, schema, 200);
+
         var insIndexes = schema.IndexesForTable(ins.Table).ToList();
         const int insIdxBase = 100;
         for (int ii = 0; ii < insIndexes.Count; ii++)
@@ -2585,11 +2588,20 @@ public static class SelectCompiler
 
         if (ins.DefaultValues)
         {
-
+            int nFullCols = table?.Columns.Count ?? 1;
+            int baseReg = ctx.AllocTemp(nFullCols);
             int rowidReg = ctx.AllocTemp();
             int recReg = ctx.AllocTemp();
             b.AddOp3(Opcode.NewRowid, cursor, rowidReg, 0);
-            b.AddOp2(Opcode.Null, 0, recReg);
+            for (int ci = 0; ci < nFullCols; ci++)
+            {
+                var col = table?.Columns[ci];
+                if (col?.DefaultExpr != null)
+                    ExprCompiler.Compile(col.DefaultExpr, baseReg + ci, ctx);
+                else
+                    b.AddOp2(Opcode.Null, 0, baseReg + ci);
+            }
+            b.AddOp3(Opcode.MakeRecord, baseReg, nFullCols, recReg);
             b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
         }
         else if (ins.Values != null)
@@ -2688,7 +2700,7 @@ public static class SelectCompiler
 
                 EmitForeignKeyInsertCheck(table, baseReg, cursor + 1, ctx, b, schema);
 
-                if (ins.OnConflict == ConflictClause.Ignore && usesPk)
+                if ((ins.OnConflict == ConflictClause.Ignore || ins.UpsertDoNothing) && usesPk)
                 {
 
                     int skipLabel = b.MakeLabel();
@@ -2788,7 +2800,7 @@ public static class SelectCompiler
 
                     bool hasIgnoreSkip = false;
                     int ignoreSkipLabel = 0;
-                    if (ins.OnConflict == ConflictClause.Ignore && !usesPk)
+                    if ((ins.OnConflict == ConflictClause.Ignore || ins.UpsertDoNothing) && !usesPk)
                     {
                         hasIgnoreSkip = true;
                         ignoreSkipLabel = b.MakeLabel();
@@ -2814,26 +2826,39 @@ public static class SelectCompiler
             int nextCursor = 1;
             var srcCursorMap = new List<(int cursor, int endLabel)>();
             var srcOpens = new List<(int cursor, int rootPage)>();
+            
+            var selCtx = new CompileContext { Builder = b, Schema = schema };
+            selCtx.CteDefs = ctx.CteDefs;
+            selCtx.CtePrefix = ctx.CtePrefix;
 
             foreach (var fi in sel.From)
             {
                 if (fi.TableName != null)
                 {
-                    var srcTable = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
-                    int srcCursor = nextCursor++;
-                    int srcRoot = srcTable?.RootPage > 0 ? srcTable.RootPage : 1;
-                    var srcTi = srcTable ?? MakeStubTable(fi.TableName);
-                    ctx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCursor));
-                    int endLabel = b.MakeLabel();
-                    srcCursorMap.Add((srcCursor, endLabel));
-                    srcOpens.Add((srcCursor, srcRoot));
+                    if (ctx.CteDefs.TryGetValue(fi.TableName, out var cteInfo))
+                    {
+                        selCtx.Tables.Add((fi.Alias ?? fi.TableName, cteInfo.ti, cteInfo.cursor));
+                        int endLabel = b.MakeLabel();
+                        srcCursorMap.Add((cteInfo.cursor, endLabel));
+                    }
+                    else
+                    {
+                        var srcTable = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
+                        int srcCursor = nextCursor++;
+                        int srcRoot = srcTable?.RootPage > 0 ? srcTable.RootPage : 1;
+                        var srcTi = srcTable ?? MakeStubTable(fi.TableName);
+                        selCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCursor));
+                        int endLabel = b.MakeLabel();
+                        srcCursorMap.Add((srcCursor, endLabel));
+                        srcOpens.Add((srcCursor, srcRoot));
+                    }
                 }
             }
 
             foreach (var (c, rp) in srcOpens)
                 b.AddOp3(Opcode.OpenRead, c, rp, 0);
 
-            var srcResultExprs = ExpandResultColumns(sel.Columns, ctx);
+            var srcResultExprs = ExpandResultColumns(sel.Columns, selCtx);
             int nSrcCols = srcResultExprs.Count;
             int nFullCols = table?.Columns.Count ?? nSrcCols;
             if (nFullCols == 0) nFullCols = nSrcCols;
@@ -2864,8 +2889,8 @@ public static class SelectCompiler
             int srcSkipLabel = b.MakeLabel();
             if (sel.Where != null)
             {
-                int condReg2 = ctx.AllocTemp();
-                ExprCompiler.Compile(sel.Where, condReg2, ctx);
+                int condReg2 = selCtx.AllocTemp();
+                ExprCompiler.Compile(sel.Where, condReg2, selCtx);
                 b.AddOp2(Opcode.IfNot, condReg2, srcSkipLabel);
             }
 
@@ -2877,7 +2902,7 @@ public static class SelectCompiler
             {
                 int targetIdx = colMap[i];
                 if (targetIdx < 0 || targetIdx >= nFullCols) targetIdx = i < nFullCols ? i : 0;
-                ExprCompiler.Compile(srcResultExprs[i].Expression!, fullBaseReg + targetIdx, ctx);
+                ExprCompiler.Compile(srcResultExprs[i].Expression!, fullBaseReg + targetIdx, selCtx);
             }
 
             b.AddOp3(Opcode.MakeRecord, fullBaseReg, Math.Max(nFullCols, 1), recReg2);
@@ -2930,18 +2955,29 @@ public static class SelectCompiler
         var ti = table ?? MakeStubTable(upd.Table);
         ctx.Tables.Add((upd.Alias ?? upd.Table, ti, cursor));
 
+        if (upd.Ctes != null && upd.Ctes.Count > 0)
+            SetupDmlCtes(upd.Ctes, ctx, b, schema, 200);
+
         int fromCursorBase = 50;
+        var fromActualCursors = new System.Collections.Generic.List<int>();
         if (upd.From != null && upd.From.Count > 0)
         {
             for (int fi = 0; fi < upd.From.Count; fi++)
             {
                 var fromItem = upd.From[fi];
                 if (fromItem.TableName == null) continue;
+                if (ctx.CteDefs.TryGetValue(fromItem.TableName, out var cteDef))
+                {
+                    ctx.Tables.Add((fromItem.Alias ?? fromItem.TableName, cteDef.ti, cteDef.cursor));
+                    fromActualCursors.Add(cteDef.cursor);
+                    continue;
+                }
                 var fromTi = schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") ?? MakeStubTable(fromItem.TableName);
                 int fromRp = fromTi.RootPage > 0 ? fromTi.RootPage : 1;
                 int fCur = fromCursorBase + fi;
                 b.AddOp3(Opcode.OpenRead, fCur, fromRp, 0);
                 ctx.Tables.Add((fromItem.Alias ?? fromItem.TableName, fromTi, fCur));
+                fromActualCursors.Add(fCur);
             }
         }
 
@@ -3246,10 +3282,9 @@ public static class SelectCompiler
                 var fromEndLabels = new System.Collections.Generic.List<int>();
                 if (upd.From != null && upd.From.Count > 0)
                 {
-                    for (int fi = 0; fi < upd.From.Count; fi++)
+                    for (int fi = 0; fi < fromActualCursors.Count; fi++)
                     {
-                        if (upd.From[fi].TableName == null) continue;
-                        int fCur2 = fromCursorBase + fi;
+                        int fCur2 = fromActualCursors[fi];
                         int fEnd = b.MakeLabel();
                         fromEndLabels.Add(fEnd);
                         b.AddOp2(Opcode.Rewind, fCur2, fEnd);
@@ -3277,13 +3312,10 @@ public static class SelectCompiler
 
                 if (upd.Where != null) b.ResolveLabel(skipLabel);
 
-                for (int fi = (upd.From?.Count ?? 0) - 1; fi >= 0; fi--)
+                for (int fi = fromActualCursors.Count - 1; fi >= 0; fi--)
                 {
-                    if (upd.From![fi].TableName == null) continue;
-                    int fCur3 = fromCursorBase + fi;
-                    int fLoopIdx = fi;
-                    b.AddOp2(Opcode.Next, fCur3, fromLoopTops[fLoopIdx]);
-                    b.ResolveLabel(fromEndLabels[fLoopIdx]);
+                    b.AddOp2(Opcode.Next, fromActualCursors[fi], fromLoopTops[fi]);
+                    b.ResolveLabel(fromEndLabels[fi]);
                 }
 
                 b.AddOp2(Opcode.Next, cursor, loopTop);
@@ -3311,6 +3343,9 @@ public static class SelectCompiler
         var ctx = new CompileContext { Builder = b, Schema = schema };
         var ti = table ?? MakeStubTable(del.Table);
         ctx.Tables.Add((del.Table, ti, cursor));
+
+        if (del.Ctes != null && del.Ctes.Count > 0)
+            SetupDmlCtes(del.Ctes, ctx, b, schema, 200);
 
         var delIndexes = schema.IndexesForTable(del.Table).ToList();
         const int delIdxBase = 100;
@@ -3566,7 +3601,6 @@ public static class SelectCompiler
             if (ct.IsView && ct.AsSelect != null)
                 ti.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
 
-            // CTAS: derive columns from SELECT result columns
             if (!ct.IsView && ct.AsSelect != null && ct.Columns.Count == 0)
             {
                 int colIdx = 0;
@@ -3574,7 +3608,6 @@ public static class SelectCompiler
                 {
                     if (rc.IsStar || rc.Expression?.Kind == ExprKind.Star)
                     {
-                        // Expand * from source table(s)
                         foreach (var fi in ct.AsSelect.From)
                         {
                             if (fi.TableName != null)
@@ -3617,6 +3650,7 @@ public static class SelectCompiler
                     GeneratedExpr = cd.GeneratedExpr,
                     IsStored = cd.IsStored,
                     IsGenerated = cd.IsGenerated,
+                    DefaultExpr = cd.DefaultExpr,
                 });
             }
             schema.AddTable(ti);
@@ -3997,7 +4031,7 @@ public static class SelectCompiler
                 schema.RemoveTable(oldName, table.Schema);
                 table.Name = newName;
                 schema.AddTable(table);
-                // Update any views that reference the old table name in their SQL
+
                 foreach (var v in schema.AllTables().Where(t => t.IsView && t.ViewSql != null).ToList())
                 {
                     v.ViewSql = ReplaceTableNameInSql(v.ViewSql!, oldName, newName);
@@ -5167,6 +5201,33 @@ public static class SelectCompiler
             ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx++ });
         }
         return ti;
+    }
+    
+    private static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
+    {
+        var processedCtes = new List<CteDefinition>();
+        var prefixParts = new System.Collections.Generic.List<string>();
+        for (int ci = 0; ci < ctes.Count; ci++)
+        {
+            var cte = ctes[ci];
+            int cteCur = cteCursorBase + ci;
+            b.AllocCursor(cteCur + 1);
+            b.AddOp2(Opcode.OpenEphemeral, cteCur, 0);
+            var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body);
+            string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
+            if (processedCtes.Count > 0)
+            {
+                string prevPrefix = "WITH " + string.Join(", ", processedCtes.Select(pc =>
+                    $"{pc.Name} AS ({StatementSerializer.SelectToSql(pc.Body)})")) + " ";
+                cteBodySql = prevPrefix + cteBodySql;
+            }
+            b.AddOp4Str(Opcode.SubQueryEval, cteCur, 0, 0, cteBodySql);
+            ctx.CteDefs[cte.Name] = (cteCur, cteTi);
+            prefixParts.Add($"{cte.Name} AS ({StatementSerializer.SelectToSql(cte.Body)})");
+            processedCtes.Add(cte);
+        }
+        if (prefixParts.Count > 0)
+            ctx.CtePrefix = "WITH " + string.Join(", ", prefixParts) + " ";
     }
 
     private static TableInfo MakeTvfTableInfo(string funcName, string alias)
@@ -6712,10 +6773,8 @@ public static class SelectCompiler
 
     private static string EscapeIdent(string name) => name.Replace("\"", "\"\"");
 
-    // Replace bare occurrences of oldTable with newTable in a SQL string (for view SQL update on RENAME).
     private static string ReplaceTableNameInSql(string sql, string oldName, string newName)
     {
-        // Tokenize-level replacement: replace word-boundary occurrences case-insensitively.
         var result = System.Text.RegularExpressions.Regex.Replace(
             sql,
             @"(?<![A-Za-z0-9_$""'`\[])(" + System.Text.RegularExpressions.Regex.Escape(oldName) + @")(?![A-Za-z0-9_$""'`\]])",

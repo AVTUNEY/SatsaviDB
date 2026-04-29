@@ -45,6 +45,7 @@ public class CompileContext
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
     public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
+    public string CtePrefix = "";
     public int RowBaseReg = -1;
     public TableInfo? RowTable;
     public string? RowTableName;
@@ -72,6 +73,7 @@ public class CompileContext
         Schema = parent.Schema;
         Tables = parent.Tables;
         CteDefs = parent.CteDefs;
+        CtePrefix = parent.CtePrefix;
         RowBaseReg = parent.RowBaseReg;
         RowTable = parent.RowTable;
         RowTableName = parent.RowTableName;
@@ -283,7 +285,7 @@ public static class ExprCompiler
 
                     int setReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Null, 0, setReg);
-                    string inSql = StatementSerializer.SelectToSql(expr.SubSelect!);
+                    string inSql = ctx.CtePrefix + StatementSerializer.SelectToSql(expr.SubSelect!);
                     b.AddOp4Str(Opcode.SubQueryEval, setReg, 4, 0, inSql);
 
                     int lhsReg = ctx.AllocTemp();
@@ -573,7 +575,7 @@ public static class ExprCompiler
             case ExprKind.Subquery:
                 {
 
-                    string scalarSql = StatementSerializer.SelectToSql(expr.SubSelect!);
+                    string scalarSql = ctx.CtePrefix + StatementSerializer.SelectToSql(expr.SubSelect!);
                     b.AddOp4Str(Opcode.SubQueryEval, targetReg, 2, 0, scalarSql);
                     break;
                 }
@@ -585,7 +587,7 @@ public static class ExprCompiler
                     if (!inlined)
                     {
 
-                        string existsSql = StatementSerializer.SelectToSql(innerSel);
+                        string existsSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
                         b.AddOp4Str(Opcode.SubQueryEval, targetReg, 3, 0, existsSql);
                         if (expr.Negated)
                         {

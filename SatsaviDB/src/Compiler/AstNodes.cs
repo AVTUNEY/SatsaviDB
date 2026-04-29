@@ -157,6 +157,7 @@ public class InsertStmt : Statement
     public bool UpsertDoNothing;
 
     public List<ResultColumn>? Returning;
+    public List<CteDefinition>? Ctes;
 }
 
 public class UpdateStmt : Statement
@@ -172,6 +173,7 @@ public class UpdateStmt : Statement
     public Expr? Offset;
     public ConflictClause OnConflict;
     public List<ResultColumn>? Returning;
+    public List<CteDefinition>? Ctes;
 }
 
 public class DeleteStmt : Statement
@@ -183,6 +185,7 @@ public class DeleteStmt : Statement
     public Expr? Limit;
     public Expr? Offset;
     public List<ResultColumn>? Returning;
+    public List<CteDefinition>? Ctes;
 }
 
 public enum ConflictClause { None, Rollback, Abort, Fail, Ignore, Replace }

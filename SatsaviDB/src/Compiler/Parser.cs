@@ -36,8 +36,8 @@ public sealed class Parser
         return t.Type switch
         {
             TokenType.Select
-            or TokenType.With
             or TokenType.Values => ParseSelect(),
+            TokenType.With => ParseWithPrefixed(),
             TokenType.Insert => ParseInsert(),
             TokenType.Replace => ParseInsert(replace: true),
             TokenType.Update => ParseUpdate(),
@@ -60,6 +60,55 @@ public sealed class Parser
             _ => throw new SatsaviParseException(
                      $"Unexpected token {t.Type} ('{t.Value}') at start of statement", t.Pos),
         };
+    }
+
+    private Statement ParseWithPrefixed()
+    {
+        _tok.Expect(TokenType.With);
+        _tok.TryConsume(TokenType.Recursive);
+        var ctes = new List<CteDefinition>();
+        do
+        {
+            var cte = new CteDefinition();
+            cte.Name = ExpectName();
+            if (_tok.TryConsume(TokenType.LParen))
+            {
+                cte.ColumnNames = new List<string>();
+                do { cte.ColumnNames.Add(ExpectName()); }
+                while (_tok.TryConsume(TokenType.Comma));
+                _tok.Expect(TokenType.RParen);
+            }
+            _tok.Expect(TokenType.As);
+            if (_tok.TryConsume(TokenType.Not)) _tok.TryConsume(TokenType.Materialized);
+            else _tok.TryConsume(TokenType.Materialized);
+            _tok.Expect(TokenType.LParen);
+            cte.Body = ParseCompoundSelect();
+            _tok.Expect(TokenType.RParen);
+            ctes.Add(cte);
+        } while (_tok.TryConsume(TokenType.Comma));
+
+        if (_tok.Check(TokenType.Update))
+        {
+            var upd = ParseUpdate();
+            upd.Ctes = ctes;
+            return upd;
+        }
+        if (_tok.Check(TokenType.Delete))
+        {
+            var del = ParseDelete();
+            del.Ctes = ctes;
+            return del;
+        }
+        if (_tok.Check(TokenType.Insert))
+        {
+            var ins = ParseInsert();
+            ins.Ctes = ctes;
+            return ins;
+        }
+
+        var sel = ParseCompoundSelect();
+        sel.Ctes = ctes;
+        return sel;
     }
 
     internal Select ParseSelect()
