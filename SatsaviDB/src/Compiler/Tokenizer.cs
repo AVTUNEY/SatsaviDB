@@ -127,20 +127,33 @@ public sealed class Tokenizer
 
     private Token ReadStringLiteral(int start)
     {
-
         char q = _sql[_pos++];
-        var sb = new StringBuilder();
+        int contentStart = _pos;
+
+        // Fast path: scan for close quote; if no doubled-quote escape found, return span slice directly
+        while (_pos < _sql.Length)
+        {
+            char c = _sql[_pos];
+            if (c == q)
+            {
+                if (_pos + 1 < _sql.Length && _sql[_pos + 1] == q)
+                    break; // escape found — fall through to slow path
+                string val = _sql[contentStart.._pos];
+                _pos++;
+                return new Token(TokenType.String, val, start);
+            }
+            _pos++;
+        }
+
+        // Slow path: string contains escaped quotes (doubled)
+        _pos = contentStart;
+        var sb = new StringBuilder(_pos - contentStart + 16);
         while (_pos < _sql.Length)
         {
             char c = _sql[_pos++];
             if (c == q)
             {
-                if (_pos < _sql.Length && _sql[_pos] == q)
-                {
-
-                    sb.Append(q);
-                    _pos++;
-                }
+                if (_pos < _sql.Length && _sql[_pos] == q) { sb.Append(q); _pos++; }
                 else break;
             }
             else sb.Append(c);

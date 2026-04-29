@@ -154,18 +154,44 @@ internal sealed class PCache
     public PgHdr? DirtyList()
     {
         if (_pDirty == null) return null;
-
-        var list = new List<PgHdr>();
-        for (var p = _pDirty; p != null; p = p.DirtyNext) list.Add(p);
-        list.Sort((a, b) => a.Pgno.CompareTo(b.Pgno));
-
-        for (int i = 0; i < list.Count; i++)
+        // In-place merge sort — zero allocation
+        _pDirty = MergeSortDirty(_pDirty);
+        // Rebuild DirtyPrev links
+        PgHdr? prev = null;
+        for (var p = _pDirty; p != null; p = p.DirtyNext)
         {
-            list[i].DirtyNext = i + 1 < list.Count ? list[i + 1] : null;
-            list[i].DirtyPrev = i > 0 ? list[i - 1] : null;
+            p.DirtyPrev = prev;
+            prev = p;
         }
-        _pDirty = list[0];
         return _pDirty;
+    }
+
+    private static PgHdr? MergeSortDirty(PgHdr? list)
+    {
+        if (list?.DirtyNext == null) return list;
+        // Split into two halves via slow/fast pointers
+        PgHdr? slow = list, fast = list.DirtyNext;
+        while (fast?.DirtyNext != null) { slow = slow!.DirtyNext; fast = fast.DirtyNext!.DirtyNext; }
+        PgHdr? second = slow!.DirtyNext;
+        slow.DirtyNext = null;
+        return MergeDirty(MergeSortDirty(list), MergeSortDirty(second));
+    }
+
+    private static PgHdr? MergeDirty(PgHdr? a, PgHdr? b)
+    {
+        PgHdr? head = null, tail = null;
+        while (a != null && b != null)
+        {
+            PgHdr chosen;
+            if (a.Pgno <= b.Pgno) { chosen = a; a = a.DirtyNext; }
+            else                  { chosen = b; b = b.DirtyNext; }
+            if (tail == null) head = tail = chosen;
+            else { tail.DirtyNext = chosen; tail = chosen; }
+        }
+        var rest = a ?? b;
+        if (tail != null) tail.DirtyNext = rest;
+        else head = rest;
+        return head;
     }
 
     public void Drop(PgHdr pg)

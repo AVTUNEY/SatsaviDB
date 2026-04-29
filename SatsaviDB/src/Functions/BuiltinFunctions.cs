@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
+using SatsaviDB.Utils;
 using SatsaviDB.Vdbe;
 using SatsaviDB.Compiler;
 
@@ -181,20 +183,41 @@ internal static class BuiltinFunctions
     private static void Length(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        if ((args[0].Flags & MemFlags.Blob) != 0)
+        var a = args[0];
+        if ((a.Flags & MemFlags.Blob) != 0) { ctx.SetInt64(a.N); return; }
+        // Count Unicode codepoints directly from UTF-8 bytes — no string allocation
+        if ((a.Flags & MemFlags.Str) != 0 && a.Z != null)
         {
-            ctx.SetInt64(args[0].N);
+            ctx.SetInt64(CountUtf8CodePoints(a.Z.AsSpan(0, a.N)));
             return;
         }
-        string s = Str(args[0]) ?? "";
+        string s = Str(a) ?? "";
         ctx.SetInt64(CountCodePoints(s));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CountUtf8CodePoints(ReadOnlySpan<byte> utf8)
+    {
+        int count = 0, i = 0;
+        while (i < utf8.Length)
+        {
+            byte b = utf8[i];
+            if (b < 0x80) i++;
+            else if ((b & 0xE0) == 0xC0) i += 2;
+            else if ((b & 0xF0) == 0xE0) i += 3;
+            else i += 4;
+            count++;
+        }
+        return count;
     }
 
     private static void OctetLength(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        if ((args[0].Flags & MemFlags.Blob) != 0) { ctx.SetInt64(args[0].N); return; }
-        string s = Str(args[0]) ?? "";
+        var a = args[0];
+        // For Str and Blob, m.N is already the byte count — no string allocation needed
+        if ((a.Flags & (MemFlags.Str | MemFlags.Blob)) != 0) { ctx.SetInt64(a.N); return; }
+        string s = Str(a) ?? "";
         ctx.SetInt64(Encoding.UTF8.GetByteCount(s));
     }
 
@@ -293,12 +316,14 @@ internal static class BuiltinFunctions
     private static void Hex(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        byte[] data;
-        if ((args[0].Flags & MemFlags.Blob) != 0 && args[0].Z != null)
-            data = args[0].Z[..args[0].N];
-        else
-            data = Encoding.UTF8.GetBytes(Str(args[0]) ?? "");
-        ctx.SetText(Convert.ToHexString(data).ToUpperInvariant());
+        var a = args[0];
+        // Use raw bytes if available — avoid string allocation; Convert.ToHexString returns uppercase
+        if ((a.Flags & (MemFlags.Blob | MemFlags.Str)) != 0 && a.Z != null)
+        {
+            ctx.SetText(Convert.ToHexString(a.Z.AsSpan(0, a.N)));
+            return;
+        }
+        ctx.SetText(Convert.ToHexString(Encoding.UTF8.GetBytes(Str(a) ?? "")));
     }
 
     private static void Unhex(SatsaviContext ctx, Mem[] args)
@@ -336,7 +361,15 @@ internal static class BuiltinFunctions
     private static void Unicode(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        string s = Str(args[0]) ?? "";
+        var a = args[0];
+        // Read first UTF-8 codepoint directly from bytes — no string allocation
+        if ((a.Flags & MemFlags.Str) != 0 && a.Z != null && a.N > 0)
+        {
+            int off = 0;
+            ctx.SetInt64(Utf8Codec.ReadUtf8CodePoint(a.Z.AsSpan(0, a.N), ref off));
+            return;
+        }
+        string s = Str(a) ?? "";
         if (s.Length == 0) { ctx.SetNull(); return; }
         ctx.SetInt64(char.ConvertToUtf32(s, 0));
     }
@@ -439,9 +472,12 @@ internal static class BuiltinFunctions
         catch { ctx.SetNull(); }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsFormatChar(char c) => c is '+' or '-' or '.' or ' ' or (>= '0' and <= '9');
+
     private static string SatsaviPrintf(string fmt, Mem[] args, int firstArg)
     {
-        var sb = new StringBuilder();
+        var sb = new StringBuilder(fmt.Length + 16);
         int ai = firstArg;
         for (int i = 0; i < fmt.Length; i++)
         {
@@ -449,13 +485,12 @@ internal static class BuiltinFunctions
             i++;
             if (i >= fmt.Length) break;
 
-            var spec = new StringBuilder("%");
-            while (i < fmt.Length && "+-0123456789. ".Contains(fmt[i]))
-                spec.Append(fmt[i++]);
+            int specStart = i;
+            while (i < fmt.Length && IsFormatChar(fmt[i])) i++;
             if (i >= fmt.Length) break;
             char conv = fmt[i];
             if (ai >= args.Length && conv != '%') { sb.Append('?'); continue; }
-            Mem a = ai < args.Length ? args[ai] : new Mem();
+            Mem a = ai < args.Length ? args[ai] : default!;
             switch (conv)
             {
                 case '%': sb.Append('%'); break;
@@ -463,9 +498,9 @@ internal static class BuiltinFunctions
                 case 'f':
                     ai++;
                     int prec = 6;
-                    var specStr = spec.ToString();
-                    int dotIdx = specStr.IndexOf('.');
-                    if (dotIdx >= 0 && int.TryParse(specStr[(dotIdx + 1)..], out int p2)) prec = p2;
+                    // Parse precision directly from fmt span — no alloc
+                    int dotIdx = fmt.IndexOf('.', specStart, i - specStart);
+                    if (dotIdx >= 0 && int.TryParse(fmt.AsSpan(dotIdx + 1, i - dotIdx - 1), out int p2)) prec = p2;
                     sb.Append(Dbl(a).ToString("F" + prec, CultureInfo.InvariantCulture)); break;
                 case 'g':
                 case 'e':
