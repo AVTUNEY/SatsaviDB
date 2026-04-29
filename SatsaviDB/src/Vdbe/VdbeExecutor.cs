@@ -1922,7 +1922,7 @@ public sealed class VdbeExecutor
                         int nCols2 = op.P3;
                         var row = new Mem[nCols2];
                         for (int k = 0; k < nCols2; k++)
-                            row[k] = aMem[op.P2 + k].ShallowCopy();
+                            row[k] = Mem.CloneMem(aMem[op.P2 + k]);
                         cur.PSorter.Records.Add(row);
                         break;
                     }

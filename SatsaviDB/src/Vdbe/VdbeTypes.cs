@@ -154,6 +154,41 @@ public struct Mem
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetStringSpan(ReadOnlySpan<byte> data)
+    {
+        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
+        if (Z == null || Z.Length < data.Length || (Flags & NotOwnedMask) != 0)
+        {
+            Release();
+            Z = data.ToArray();
+        }
+        else
+        {
+            data.CopyTo(Z);
+        }
+        N = data.Length;
+        Flags = MemFlags.Str | MemFlags.Term;
+        Enc = 1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetBlobSpan(ReadOnlySpan<byte> data)
+    {
+        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
+        if (Z == null || Z.Length < data.Length || (Flags & NotOwnedMask) != 0)
+        {
+            Release();
+            Z = data.ToArray();
+        }
+        else
+        {
+            data.CopyTo(Z);
+        }
+        N = data.Length;
+        Flags = MemFlags.Blob;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Release()
     {
         const MemFlags BufferMask = MemFlags.Str | MemFlags.Blob | MemFlags.Dyn;

@@ -423,11 +423,10 @@ public static class VdbeMem
         int len = SerialTypeLen(serialType);
         if (len > 0)
         {
-            byte[] data = buf[..len].ToArray();
             if ((serialType & 1) != 0)
-                m.SetString(data, len);
+                m.SetStringSpan(buf[..len]);
             else
-                m.SetBlob(data, len);
+                m.SetBlobSpan(buf[..len]);
         }
         else
         {
