@@ -749,8 +749,9 @@ public static class ExprCompiler
                 EmitIsComparison(true, lReg, rReg, targetReg, ctx); break;
 
             case "->":
+                b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract_json");
+                break;
             case "->>":
-
                 b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract");
                 break;
 

@@ -82,6 +82,143 @@ public class JsonFunctionTests
     [Fact] public void JsonObject() => Assert.Equal("7", DbHelper.Scalar(_conn, "SELECT json_extract(json_object('k',7),'$.k')"));
     [Fact] public void JsonArray() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT json_array_length(json_array(1,2,3))"));
     [Fact] public void JsonKeys() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_keys('{\"x\":1,\"y\":2}') IS NOT NULL"));
+
+    [Fact]
+    public void JsonPretty_Object()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT json_pretty('{\"a\":1,\"b\":2}')");
+        Assert.NotNull(r);
+        Assert.Contains("\n", r);
+        Assert.Contains("\"a\"", r);
+    }
+
+    [Fact]
+    public void JsonPretty_CustomIndent()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT json_pretty('[1,2]', '  ')");
+        Assert.NotNull(r);
+        Assert.Contains("  1", r);
+    }
+
+    [Fact]
+    public void JsonPretty_Null_ReturnsNull()
+        => Assert.Null(DbHelper.Scalar(_conn, "SELECT json_pretty(NULL)"));
+
+    [Fact]
+    public void JsonErrorPosition_ValidJson_ReturnsZero()
+        => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT json_error_position('{\"a\":1}')"));
+
+    [Fact]
+    public void JsonErrorPosition_InvalidJson_ReturnsPosition()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT json_error_position('{bad}')");
+        Assert.NotNull(r);
+        Assert.NotEqual("0", r);
+    }
+
+    [Fact]
+    public void JsonErrorPosition_Null_ReturnsZero()
+        => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT json_error_position(NULL)"));
+
+    // json_array_insert
+    [Fact]
+    public void JsonArrayInsert_BeforeFirst()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT json_array_insert('[1,2,3]','$[0]',99)");
+        Assert.Equal("[99,1,2,3]", r);
+    }
+
+    [Fact]
+    public void JsonArrayInsert_Middle()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT json_array_insert('[1,2,3]','$[1]',99)");
+        Assert.Equal("[1,99,2,3]", r);
+    }
+
+    [Fact]
+    public void JsonArrayInsert_BeyondEnd_AppendsAtEnd()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT json_array_insert('[1,2,3]','$[99]',99)");
+        Assert.Equal("[1,2,3,99]", r);
+    }
+
+    // -> operator (returns JSON form — strings stay quoted)
+    [Fact]
+    public void ArrowOp_ExtractsString_ReturnsJsonQuoted()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT '{\"name\":\"Alice\"}' -> '$.name'");
+        Assert.Equal("\"Alice\"", r);
+    }
+
+    [Fact]
+    public void ArrowOp_ExtractsInteger_ReturnsInteger()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT '{\"x\":42}' -> '$.x'");
+        Assert.Equal("42", r);
+    }
+
+    // ->> operator (returns SQL form — strings unquoted)
+    [Fact]
+    public void ArrowArrowOp_ExtractsString_ReturnsSqlValue()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT '{\"name\":\"Alice\"}' ->> '$.name'");
+        Assert.Equal("Alice", r);
+    }
+
+    [Fact]
+    public void ArrowArrowOp_ExtractsInteger_ReturnsInteger()
+    {
+        var r = DbHelper.Scalar(_conn, "SELECT '{\"x\":42}' ->> '$.x'");
+        Assert.Equal("42", r);
+    }
+
+    // jsonb_* aliases (return same text JSON)
+    [Fact]
+    public void Jsonb_SameAsJson()
+        => Assert.Equal(
+            DbHelper.Scalar(_conn, "SELECT json('{\"a\":1}')"),
+            DbHelper.Scalar(_conn, "SELECT jsonb('{\"a\":1}')"));
+
+    [Fact]
+    public void JsonbArray_SameAsJsonArray()
+        => Assert.Equal(
+            DbHelper.Scalar(_conn, "SELECT json_array(1,2,3)"),
+            DbHelper.Scalar(_conn, "SELECT jsonb_array(1,2,3)"));
+
+    [Fact]
+    public void JsonbObject_SameAsJsonObject()
+        => Assert.Equal(
+            DbHelper.Scalar(_conn, "SELECT json_object('k',99)"),
+            DbHelper.Scalar(_conn, "SELECT jsonb_object('k',99)"));
+
+    [Fact]
+    public void JsonbExtract_SameAsJsonExtract()
+        => Assert.Equal(
+            DbHelper.Scalar(_conn, "SELECT json_extract('{\"a\":5}','$.a')"),
+            DbHelper.Scalar(_conn, "SELECT jsonb_extract('{\"a\":5}','$.a')"));
+
+    [Fact]
+    public void JsonbRemove_SameAsJsonRemove()
+        => Assert.Equal(
+            DbHelper.Scalar(_conn, "SELECT json_remove('{\"a\":1,\"b\":2}','$.a')"),
+            DbHelper.Scalar(_conn, "SELECT jsonb_remove('{\"a\":1,\"b\":2}','$.a')"));
+
+    [Fact]
+    public void JsonbSet_SameAsJsonSet()
+        => Assert.Equal(
+            DbHelper.Scalar(_conn, "SELECT json_set('{\"a\":1}','$.a',99)"),
+            DbHelper.Scalar(_conn, "SELECT jsonb_set('{\"a\":1}','$.a',99)"));
+
+    [Fact]
+    public void JsonbPatch_SameAsJsonPatch()
+        => Assert.Equal(
+            DbHelper.Scalar(_conn, "SELECT json_patch('{\"a\":1}','{\"b\":2}')"),
+            DbHelper.Scalar(_conn, "SELECT jsonb_patch('{\"a\":1}','{\"b\":2}')"));
+
+    // json_valid with 2 args (flags — we accept but ignore flags)
+    [Fact]
+    public void JsonValid_TwoArgs()
+        => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));
 }
 
 public class Base64FunctionTests

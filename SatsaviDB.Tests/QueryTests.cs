@@ -145,7 +145,7 @@ public sealed class AdvancedQueryTests : IDisposable
     public void JsonArrow_ExtractsValue()
     {
         var result = DbHelper.Scalar(_conn, "SELECT data -> '$.name' FROM jdoc WHERE id = 1");
-        Assert.Equal("Alice", result);
+        Assert.Equal("\"Alice\"", result); // -> returns JSON form: strings stay quoted
     }
 
     [Fact]

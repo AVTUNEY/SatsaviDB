@@ -13,18 +13,35 @@ internal static class JsonFunctions
     {
         R("json", 1, JsonValidate);
         R("json_valid", 1, JsonValid);
+        R("json_valid", 2, JsonValid);
         R("json_quote", 1, JsonQuote);
         R("json_type", -1, JsonType);
         R("json_extract", -1, JsonExtract);
+        R("json_extract_json", -1, JsonExtractJson);
         R("json_object", -1, JsonObject);
         R("json_array", -1, JsonArray);
         R("json_array_length", -1, JsonArrayLength);
+        R("json_array_insert", -1, JsonArrayInsert);
         R("json_keys", -1, JsonKeys);
         R("json_remove", -1, JsonRemove);
         R("json_set", -1, JsonSet);
         R("json_insert", -1, JsonInsert);
         R("json_replace", -1, JsonReplace);
         R("json_patch", 2, JsonPatch);
+        R("json_pretty", 1, JsonPretty);
+        R("json_pretty", 2, JsonPretty);
+        R("json_error_position", 1, JsonErrorPosition);
+        R("jsonb", 1, JsonValidate);
+        R("jsonb_array", -1, JsonArray);
+        R("jsonb_object", -1, JsonObject);
+        R("jsonb_insert", -1, JsonInsert);
+        R("jsonb_patch", 2, JsonPatch);
+        R("jsonb_remove", -1, JsonRemove);
+        R("jsonb_replace", -1, JsonReplace);
+        R("jsonb_set", -1, JsonSet);
+        R("jsonb_extract", -1, JsonExtract);
+        R("jsonb_each", -1, JsonbEachStub);
+        R("jsonb_tree", -1, JsonbEachStub);
     }
 
     private static void R(string name, int nArg, SatsaviScalarFunc fn)
@@ -481,4 +498,171 @@ internal static class JsonFunctions
         foreach (var item in src) list.Add(item);
         return list;
     }
+
+    private static void SetFromJsonElementAsJson(SatsaviContext ctx, JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Null:   ctx.SetNull(); break;
+            case JsonValueKind.True:   ctx.SetText("true"); break;
+            case JsonValueKind.False:  ctx.SetText("false"); break;
+            case JsonValueKind.Number:
+                if (el.TryGetInt64(out long lv)) ctx.SetInt64(lv);
+                else ctx.SetDouble(el.GetDouble());
+                break;
+            case JsonValueKind.String:
+                ctx.SetText(JsonSerializer.Serialize(el.GetString()));
+                break;
+            default:
+                ctx.SetText(el.GetRawText());
+                break;
+        }
+    }
+
+    private static void JsonExtractJson(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 2) { ctx.SetNull(); return; }
+        string? text = MemStr(args[0]);
+        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
+        using (doc)
+        {
+            if (args.Length == 2)
+            {
+                string? path = MemStr(args[1]);
+                var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
+                if (el == null) ctx.SetNull();
+                else SetFromJsonElementAsJson(ctx, el.Value);
+            }
+            else
+            {
+                var sb = new StringBuilder("[");
+                for (int i = 1; i < args.Length; i++)
+                {
+                    if (i > 1) sb.Append(',');
+                    string? path = MemStr(args[i]);
+                    var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
+                    sb.Append(el.HasValue ? el.Value.GetRawText() : "null");
+                }
+                sb.Append(']');
+                ctx.SetText(sb.ToString());
+            }
+        }
+    }
+
+    private static void JsonPretty(SatsaviContext ctx, Mem[] args)
+    {
+        string? text = MemStr(args[0]);
+        if (text == null) { ctx.SetNull(); return; }
+        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
+        using (doc)
+        {
+            string indent = args.Length > 1 ? (MemStr(args[1]) ?? "    ") : "    ";
+            ctx.SetText(PrettyPrint(doc!.RootElement, indent, 0));
+        }
+    }
+
+    private static string PrettyPrint(JsonElement el, string indent, int depth)
+    {
+        string pad      = string.Concat(Enumerable.Repeat(indent, depth));
+        string padInner = string.Concat(Enumerable.Repeat(indent, depth + 1));
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var props = el.EnumerateObject().ToList();
+                if (props.Count == 0) return "{}";
+                var sb = new StringBuilder("{\n");
+                for (int i = 0; i < props.Count; i++)
+                {
+                    sb.Append(padInner)
+                      .Append(JsonSerializer.Serialize(props[i].Name))
+                      .Append(": ")
+                      .Append(PrettyPrint(props[i].Value, indent, depth + 1));
+                    if (i < props.Count - 1) sb.Append(',');
+                    sb.Append('\n');
+                }
+                return sb.Append(pad).Append('}').ToString();
+            }
+            case JsonValueKind.Array:
+            {
+                var items = el.EnumerateArray().ToList();
+                if (items.Count == 0) return "[]";
+                var sb = new StringBuilder("[\n");
+                for (int i = 0; i < items.Count; i++)
+                {
+                    sb.Append(padInner)
+                      .Append(PrettyPrint(items[i], indent, depth + 1));
+                    if (i < items.Count - 1) sb.Append(',');
+                    sb.Append('\n');
+                }
+                return sb.Append(pad).Append(']').ToString();
+            }
+            default:
+                return el.GetRawText();
+        }
+    }
+
+    private static void JsonErrorPosition(SatsaviContext ctx, Mem[] args)
+    {
+        if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetInt64(0); return; }
+        string? text = MemStr(args[0]);
+        if (text == null) { ctx.SetInt64(0); return; }
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { AllowTrailingCommas = false });
+            while (reader.Read()) { }
+            ctx.SetInt64(0);
+        }
+        catch (JsonException ex)
+        {
+            ctx.SetInt64(ex.BytePositionInLine.HasValue ? ex.BytePositionInLine.Value + 1 : 1);
+        }
+    }
+
+    private static void JsonArrayInsert(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 3 || args.Length % 2 == 0) { ctx.SetNull(); return; }
+        string? text = MemStr(args[0]);
+        if (text == null) { ctx.SetNull(); return; }
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            var node = CloneElement(doc.RootElement);
+            for (int i = 1; i + 1 < args.Length; i += 2)
+            {
+                string? path = MemStr(args[i]);
+                if (path == null) continue;
+                string valJson = MemToJsonValue(args[i + 1]);
+                using var vdoc = JsonDocument.Parse(valJson);
+                var parts = ParsePath(path.Length > 1 ? path[1..] : "");
+                node = ArrayInsertAtPath(node, parts, CloneElement(vdoc.RootElement));
+            }
+            ctx.SetText(SerializeNode(node));
+        }
+        catch { ctx.SetNull(); }
+    }
+
+    private static object? ArrayInsertAtPath(object? root,
+        List<(bool isIndex, string? key, int index)> parts, object? value)
+    {
+        if (parts.Count == 0) return root;
+        var head = parts[0];
+        if (parts.Count == 1)
+        {
+            if (head.isIndex && root is List<object?> arr)
+            {
+                int idx = Math.Min(head.index, arr.Count);
+                arr.Insert(idx, value);
+            }
+            return root;
+        }
+        if (!head.isIndex && root is Dictionary<string, object?> obj && obj.TryGetValue(head.key!, out var child))
+            obj[head.key!] = ArrayInsertAtPath(child, parts.GetRange(1, parts.Count - 1), value);
+        else if (head.isIndex && root is List<object?> arr2 && head.index < arr2.Count)
+            arr2[head.index] = ArrayInsertAtPath(arr2[head.index], parts.GetRange(1, parts.Count - 1), value);
+        return root;
+    }
+
+    private static void JsonbEachStub(SatsaviContext ctx, Mem[] args) => ctx.SetNull();
 }

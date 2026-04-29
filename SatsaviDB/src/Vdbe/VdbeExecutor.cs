@@ -1958,7 +1958,7 @@ public sealed class VdbeExecutor
                         int csr = op.P1;
                         int argR = op.P2;
                         int nArgsJ = op.P3;
-                        bool isTree = string.Equals(op.P4.Z, "json_tree", StringComparison.OrdinalIgnoreCase);
+                        bool isTree = op.P4.Z != null && op.P4.Z.EndsWith("_tree", StringComparison.OrdinalIgnoreCase);
 
                         EnsureCursor(csr);
                         var cur = _v.ApCsr[csr];
@@ -2020,9 +2020,11 @@ public sealed class VdbeExecutor
                         tvfCur.EphReadIdx = -1;
 
                         if (string.Equals(tvfName, "json_each", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(tvfName, "json_tree", StringComparison.OrdinalIgnoreCase))
+                            string.Equals(tvfName, "json_tree", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(tvfName, "jsonb_each", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(tvfName, "jsonb_tree", StringComparison.OrdinalIgnoreCase))
                         {
-                            bool isTree2 = tvfName.Equals("json_tree", StringComparison.OrdinalIgnoreCase);
+                            bool isTree2 = tvfName.EndsWith("_tree", StringComparison.OrdinalIgnoreCase);
                             string? jsonText2 = null;
                             var jm2 = _v.AMem[arg0Reg];
                             if ((jm2.Flags & MemFlags.Str) != 0 && jm2.Z != null)

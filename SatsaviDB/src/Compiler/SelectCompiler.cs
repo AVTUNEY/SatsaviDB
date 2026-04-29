@@ -5270,7 +5270,7 @@ public static class SelectCompiler
             case "module_list":
                 {
                     b.SetNumCols(1); b.SetColName(0, 0, "name");
-                    foreach (var mn in new[] { "json_each", "json_tree" })
+                    foreach (var mn in new[] { "json_each", "json_tree", "jsonb_each", "jsonb_tree" })
                     {
                         int mr = b.AllocReg(1);
                         b.AddOp4Str(Opcode.String8, 0, mr, 0, mn);
