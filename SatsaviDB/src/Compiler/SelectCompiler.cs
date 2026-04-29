@@ -396,7 +396,9 @@ public static class SelectCompiler
             int nPartitionBy = partitionBy.Count;
             int nSortKey = nPartitionBy + nWinOrderBy;
 
-            var nonWinCols = resultExprs.Where(re => !HasWindowFunc(re.Expression)).ToList();
+            var nonWinCols = new List<ResultColumn>(resultExprs.Count);
+            foreach (var re in resultExprs)
+                if (!HasWindowFunc(re.Expression)) nonWinCols.Add(re);
             int nNonWin = nonWinCols.Count;
 
             var lagLeadArgExprs = new List<Expr>();
@@ -408,16 +410,29 @@ public static class SelectCompiler
             var winAggNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 { "SUM", "AVG", "COUNT", "MIN", "MAX", "TOTAL" };
 
+            var tempWinExprs = new List<Expr>(8);
+            bool needsTotalRowsFromExprs = false, needsCumeDist = false;
+
             foreach (var re in resultExprs)
             {
-                var allWinExprs = new List<Expr>();
-                CollectWindowFuncExprs(re.Expression, allWinExprs);
-                foreach (var e in allWinExprs)
+                tempWinExprs.Clear();
+                CollectWindowFuncExprs(re.Expression, tempWinExprs);
+                foreach (var e in tempWinExprs)
                 {
-                    if (e.Over == null || !winAggNames.Contains(e.Name ?? "")) continue;
+                    var eName = e.Name;
+                    if (eName != null)
+                    {
+                        if (eName.Equals("NTILE", StringComparison.OrdinalIgnoreCase) ||
+                            eName.Equals("PERCENT_RANK", StringComparison.OrdinalIgnoreCase))
+                            needsTotalRowsFromExprs = true;
+                        if (eName.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase))
+                        { needsTotalRowsFromExprs = true; needsCumeDist = true; }
+                    }
+
+                    if (e.Over == null || !winAggNames.Contains(eName ?? "")) continue;
                     if (aggWinArgCols.ContainsKey(e)) continue;
                     Expr? argExpr = (e.Args?.Count >= 1
-                        && !(string.Equals(e.Name, "COUNT", StringComparison.OrdinalIgnoreCase)
+                        && !(string.Equals(eName, "COUNT", StringComparison.OrdinalIgnoreCase)
                              && e.Args[0].Kind == ExprKind.Star))
                         ? e.Args[0] : null;
                     int dataCol;
@@ -435,15 +450,15 @@ public static class SelectCompiler
                         dataCol = -1;
                     }
                     aggWinArgCols[e] = dataCol;
-                    aggWinFuncs.Add((e, e.Name!, dataCol));
+                    aggWinFuncs.Add((e, eName!, dataCol));
                 }
             }
 
             foreach (var re in resultExprs)
             {
-                var allWinExprs2 = new List<Expr>();
-                CollectWindowFuncExprs(re.Expression, allWinExprs2);
-                foreach (var e in allWinExprs2)
+                tempWinExprs.Clear();
+                CollectWindowFuncExprs(re.Expression, tempWinExprs);
+                foreach (var e in tempWinExprs)
                 {
                     if (e.Args?.Count >= 1 &&
                         (string.Equals(e.Name, "LAG", StringComparison.OrdinalIgnoreCase) ||
@@ -465,9 +480,9 @@ public static class SelectCompiler
                 { "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE" };
             foreach (var re in resultExprs)
             {
-                var allWinExprs3 = new List<Expr>();
-                CollectWindowFuncExprs(re.Expression, allWinExprs3);
-                foreach (var e in allWinExprs3)
+                tempWinExprs.Clear();
+                CollectWindowFuncExprs(re.Expression, tempWinExprs);
+                foreach (var e in tempWinExprs)
                 {
                     if (!flnNames.Contains(e.Name ?? "") || e.Args?.Count < 1) continue;
                     if (!firstLastNthSorterCols.ContainsKey(e))
@@ -489,25 +504,13 @@ public static class SelectCompiler
                 nStoredData += outerOBStoredExprs.Count;
             }
 
-            bool needsTotalRows = resultExprs.Any(re => {
-                var winExprs = new List<Expr>();
-                CollectWindowFuncExprs(re.Expression, winExprs);
-                return winExprs.Any(e =>
-                    e.Name?.Equals("NTILE", StringComparison.OrdinalIgnoreCase) == true ||
-                    e.Name?.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase) == true ||
-                    e.Name?.Equals("PERCENT_RANK", StringComparison.OrdinalIgnoreCase) == true);
-            })
-            || aggWinFuncs.Any(f =>
-                f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
-                f.expr.Over?.FrameStart == WindowFrameBound.UnboundedFollowing ||
-                f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
-                f.expr.Over?.FrameStart == WindowFrameBound.Following);
-
-            bool needsCumeDist = resultExprs.Any(re => {
-                var winExprs = new List<Expr>();
-                CollectWindowFuncExprs(re.Expression, winExprs);
-                return winExprs.Any(e => e.Name?.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase) == true);
-            });
+            // Flags already computed during loop #1 above; only the aggWinFuncs frame check is new
+            bool needsTotalRows = needsTotalRowsFromExprs
+                || aggWinFuncs.Any(f =>
+                    f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
+                    f.expr.Over?.FrameStart == WindowFrameBound.UnboundedFollowing ||
+                    f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
+                    f.expr.Over?.FrameStart == WindowFrameBound.Following);
 
             int wSorterCur = cursorCount++;
             b.AllocCursor(wSorterCur + 1);
@@ -716,8 +719,13 @@ public static class SelectCompiler
             {
                 outerSortCur = cursorCount++;
                 b.AllocCursor(outerSortCur + 1);
-                var outerDescFlags = sel.OrderBy!.Select(o => o.Desc ? 1 : 0).ToArray();
-                string?[] outerCollFlags = sel.OrderBy!.Select(o => ExprCompiler.GetOrderByCollation(o.Expr, ctx)).ToArray();
+                var outerDescFlags = new int[nOuterOB];
+                var outerCollFlags = new string?[nOuterOB];
+                for (int k = 0; k < nOuterOB; k++)
+                {
+                    outerDescFlags[k] = sel.OrderBy![k].Desc ? 1 : 0;
+                    outerCollFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy[k].Expr, ctx);
+                }
                 b.AddOp4(Opcode.SorterOpen, outerSortCur, nOuterOB, 0,
                          new P4Union { Ai = outerDescFlags, P = outerCollFlags }, P4Type.IntArray);
                 outerSortBase = ctx.AllocTemp(nOuterOB + nCols);
@@ -1665,7 +1673,9 @@ public static class SelectCompiler
             {
                 aggOutSorterCur = cursorCount++;
                 b.AllocCursor(aggOutSorterCur + 1);
-                var descFlagsOut = sel.OrderBy!.Select(o => o.Desc ? 1 : 0).ToArray();
+                var descFlagsOut = new int[nAggOrderBy];
+                for (int k = 0; k < nAggOrderBy; k++)
+                    descFlagsOut[k] = sel.OrderBy![k].Desc ? 1 : 0;
                 b.AddOp4(Opcode.SorterOpen, aggOutSorterCur, nAggOrderBy, 0,
                          new P4Union { Ai = descFlagsOut }, P4Type.IntArray);
                 aggOutSortBase = ctx.AllocTemp(nAggOrderBy + nCols);
@@ -1700,9 +1710,14 @@ public static class SelectCompiler
             var wrappedAggColSet = new HashSet<int>();
             int hiddenWrappedArgSlots = 0;
 
+            var aggExprKeySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (ci, _, _, _, _) in aggInfoList)
+                aggExprKeySet.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression).ToUpperInvariant());
+
+            var nestedAggExprs = new List<Expr>();
             foreach (var (ciW, _) in nonAggInfoList)
             {
-                var nestedAggExprs = new List<Expr>();
+                nestedAggExprs.Clear();
                 CollectAggCalls(resultExprs[ciW].Expression, nestedAggExprs);
                 if (nestedAggExprs.Count == 0) continue;
                 wrappedAggColSet.Add(ciW);
@@ -1710,7 +1725,7 @@ public static class SelectCompiler
                 {
                     string naKey = StatementSerializer.ExprToSql(na).ToUpperInvariant();
                     if (hiddenWrappedAggKeyMap.ContainsKey(naKey)) continue;
-                    if (aggInfoList.Any(a => StatementSerializer.ExprToSql(resultExprs[a.ci].Expression).ToUpperInvariant() == naKey))
+                    if (aggExprKeySet.Contains(naKey))
                     {
                         hiddenWrappedAggKeyMap[naKey] = -1;
                         continue;
@@ -3187,7 +3202,9 @@ public static class SelectCompiler
 
             int sorterCur = 200;
             int nSortKeys = upd.OrderBy!.Count;
-            int[] updDescFlags = upd.OrderBy.Select(o => o.Desc ? 1 : 0).ToArray();
+            var updDescFlags = new int[nSortKeys];
+            for (int k = 0; k < nSortKeys; k++)
+                updDescFlags[k] = upd.OrderBy[k].Desc ? 1 : 0;
             b.AddOp4(Opcode.SorterOpen, sorterCur, nSortKeys, 0,
                      new P4Union { Ai = updDescFlags }, P4Type.IntArray);
 
@@ -3665,7 +3682,9 @@ public static class SelectCompiler
         {
             int delSorterCur = 201;
             int nDelSortKeys = del.OrderBy!.Count;
-            int[] delDescFlags = del.OrderBy.Select(o => o.Desc ? 1 : 0).ToArray();
+            var delDescFlags = new int[nDelSortKeys];
+            for (int k = 0; k < nDelSortKeys; k++)
+                delDescFlags[k] = del.OrderBy[k].Desc ? 1 : 0;
             b.AddOp4(Opcode.SorterOpen, delSorterCur, nDelSortKeys, 0,
                      new P4Union { Ai = delDescFlags }, P4Type.IntArray);
 
