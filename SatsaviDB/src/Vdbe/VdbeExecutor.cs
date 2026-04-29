@@ -104,6 +104,12 @@ public sealed class VdbeExecutor
 
                 case Opcode.Halt:
                     _v.Pc = pc;
+                    if (op.P1 != 0 && (op.P4.Z?.Contains("FOREIGN KEY") == true) &&
+                        _v.Db is global::SatsaviDB.SatsaviConnection hfkConn && hfkConn.DeferForeignKeys)
+                    {
+                        hfkConn.DeferredFkViolations += 1;
+                        break;
+                    }
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = op.P1;
                     if (!string.IsNullOrEmpty(op.P4.Z)) _v.ZErrMsg = op.P4.Z;
@@ -2363,8 +2369,10 @@ public sealed class VdbeExecutor
 
                 case Opcode.FkCounter:
                     {
-                        // P1=0 means deferred, P2 = delta
-                        if (op.P1 == 0 && _v.Db is global::SatsaviDB.SatsaviConnection fkConn)
+                        // P1=0 means deferred, P1=1 means immediate, P2 = delta
+                        bool treatAsDeferred = op.P1 == 0 ||
+                            (_v.Db is global::SatsaviDB.SatsaviConnection fkDfConn0 && fkDfConn0.DeferForeignKeys);
+                        if (treatAsDeferred && _v.Db is global::SatsaviDB.SatsaviConnection fkConn)
                             fkConn.DeferredFkViolations += op.P2;
                         else
                             _v.FkViolations += op.P2;
@@ -2520,6 +2528,10 @@ public sealed class VdbeExecutor
                                 case "query_only": flagConn.QueryOnly = flagVal; break;
                                 case "parser_trace": flagConn.ParserTrace = flagVal; break;
                                 case "case_sensitive_like": flagConn.CaseSensitiveLike = flagVal; break;
+                                case "writable_schema": flagConn.WritableSchema = flagVal; break;
+                                case "recursive_triggers": flagConn.RecursiveTriggers = flagVal; break;
+                                case "read_uncommitted": flagConn.ReadUncommitted = flagVal; break;
+                                case "defer_foreign_keys": flagConn.DeferForeignKeys = flagVal; break;
                             }
                         }
                         break;
@@ -2537,9 +2549,76 @@ public sealed class VdbeExecutor
                                 "query_only" => flagConn2.QueryOnly,
                                 "parser_trace" => flagConn2.ParserTrace,
                                 "case_sensitive_like" => flagConn2.CaseSensitiveLike,
+                                "writable_schema" => flagConn2.WritableSchema,
+                                "recursive_triggers" => flagConn2.RecursiveTriggers,
+                                "read_uncommitted" => flagConn2.ReadUncommitted,
+                                "defer_foreign_keys" => flagConn2.DeferForeignKeys,
                                 _ => false,
                             };
                             aMem[op.P2].SetInt64(flagVal2 ? 1 : 0);
+                        }
+                        break;
+                    }
+
+                case Opcode.SetDbInt:
+                    {
+                        if (_v.Db is SatsaviConnection siConn)
+                        {
+                            var siName = op.P4.Z ?? "";
+                            var siVal = op.P1;
+                            switch (siName)
+                            {
+                                case "auto_vacuum": siConn.AutoVacuum = siVal; break;
+                            }
+                        }
+                        break;
+                    }
+
+                case Opcode.GetDbInt:
+                    {
+                        if (_v.Db is SatsaviConnection giConn)
+                        {
+                            var giName = op.P4.Z ?? "";
+                            int giVal = giName switch
+                            {
+                                "auto_vacuum" => giConn.AutoVacuum,
+                                _ => 0,
+                            };
+                            aMem[op.P2].SetInt64(giVal);
+                        }
+                        break;
+                    }
+
+                case Opcode.SetDbStr:
+                    {
+                        if (_v.Db is SatsaviConnection ssConn)
+                        {
+                            // P4.Z encodes "pragmaName|||value"
+                            var ssParts = (op.P4.Z ?? "").Split("|||", 2);
+                            var ssName = ssParts[0];
+                            var ssVal = ssParts.Length > 1 ? ssParts[1] : "";
+                            switch (ssName)
+                            {
+                                case "locking_mode": ssConn.LockingMode = ssVal.ToLowerInvariant(); break;
+                                case "encoding": ssConn.Encoding = ssVal.ToUpperInvariant(); break;
+                            }
+                        }
+                        break;
+                    }
+
+                case Opcode.GetDbStr:
+                    {
+                        if (_v.Db is SatsaviConnection gsConn)
+                        {
+                            var gsName = op.P4.Z ?? "";
+                            string gsVal = gsName switch
+                            {
+                                "locking_mode" => gsConn.LockingMode,
+                                "encoding" => gsConn.Encoding,
+                                _ => "",
+                            };
+                            var gsBytes = System.Text.Encoding.UTF8.GetBytes(gsVal);
+                            aMem[op.P2].SetString(gsBytes, gsBytes.Length);
                         }
                         break;
                     }

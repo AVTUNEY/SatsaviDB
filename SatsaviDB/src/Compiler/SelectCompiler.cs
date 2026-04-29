@@ -4875,23 +4875,6 @@ public static class SelectCompiler
                     return;
                 }
 
-            case "temp_store":
-            case "locking_mode":
-            case "auto_vacuum":
-            case "encoding":
-            case "writable_schema":
-            case "recursive_triggers":
-            case "read_uncommitted":
-                {
-                    if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
-                    int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, 0, r);
-                    b.AddOp2(Opcode.ResultRow, r, 1);
-                    b.AddOp0(Opcode.Halt);
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, pr.Name);
-                    return;
-                }
 
             case "index_info":
             case "index_xinfo":
@@ -5051,16 +5034,6 @@ public static class SelectCompiler
                     return;
                 }
 
-            case "defer_foreign_keys":
-                {
-                    if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
-                    b.SetNumCols(1); b.SetColName(0, 0, "defer_foreign_keys");
-                    int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, 0, r);
-                    b.AddOp2(Opcode.ResultRow, r, 1);
-                    b.AddOp0(Opcode.Halt);
-                    return;
-                }
 
             case "ignore_check_constraints":
                 {
@@ -5233,11 +5206,14 @@ public static class SelectCompiler
             case "vdbe_listing":
             case "vdbe_trace":
             case "case_sensitive_like":
+            case "writable_schema":
+            case "recursive_triggers":
+            case "read_uncommitted":
+            case "defer_foreign_keys":
                 {
                     int r = b.AllocReg();
                     if (pr.Value != null)
                     {
-                        b.AddOp4Str(Opcode.SetDbFlag, 0, r, 0, pr.Name);
                         int vv = 0;
                         if (pr.Value is Expr valE)
                         {
@@ -5258,6 +5234,80 @@ public static class SelectCompiler
                     }
                     return;
                 }
+
+            case "auto_vacuum":
+                {
+                    int r = b.AllocReg();
+                    if (pr.Value != null)
+                    {
+                        int vv = 0;
+                        if (pr.Value is Expr avE)
+                        {
+                            if (avE.Kind == ExprKind.Lit_Int) vv = (int)avE.IntVal;
+                            else if (avE.Kind == ExprKind.Lit_String && avE.StrVal != null)
+                                vv = avE.StrVal.ToLowerInvariant() switch { "none" => 0, "full" => 1, "incremental" => 2, _ => int.TryParse(avE.StrVal, out var pi) ? pi : 0 };
+                        }
+                        b.AddOp2(Opcode.Integer, vv, r);
+                        b.AddOp4Str(Opcode.SetDbInt, vv, r, 0, "auto_vacuum");
+                        b.AddOp0(Opcode.Halt); b.SetNumCols(0);
+                    }
+                    else
+                    {
+                        b.SetNumCols(1); b.SetColName(0, 0, "auto_vacuum");
+                        b.AddOp4Str(Opcode.GetDbInt, 0, r, 0, "auto_vacuum");
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.AddOp0(Opcode.Halt);
+                    }
+                    return;
+                }
+
+            case "locking_mode":
+                {
+                    int r = b.AllocReg();
+                    if (pr.Value != null)
+                    {
+                        string lmVal = "normal";
+                        if (pr.Value is Expr lmE && lmE.Kind == ExprKind.Lit_String && lmE.StrVal != null)
+                            lmVal = lmE.StrVal.ToLowerInvariant() is "exclusive" ? "exclusive" : "normal";
+                        b.AddOp4Str(Opcode.SetDbStr, 0, r, 0, $"locking_mode|||{lmVal}");
+                        b.AddOp4Str(Opcode.String8, 0, r, 0, lmVal);
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.SetNumCols(1); b.SetColName(0, 0, "locking_mode");
+                        b.AddOp0(Opcode.Halt);
+                    }
+                    else
+                    {
+                        b.SetNumCols(1); b.SetColName(0, 0, "locking_mode");
+                        b.AddOp4Str(Opcode.GetDbStr, 0, r, 0, "locking_mode");
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.AddOp0(Opcode.Halt);
+                    }
+                    return;
+                }
+
+            case "encoding":
+                {
+                    int r = b.AllocReg();
+                    if (pr.Value != null)
+                    {
+                        string encVal = "UTF-8";
+                        if (pr.Value is Expr encE && encE.Kind == ExprKind.Lit_String && encE.StrVal != null)
+                            encVal = encE.StrVal.ToUpperInvariant() is "UTF-16" or "UTF-16LE" or "UTF-16BE" ? encE.StrVal.ToUpper() : "UTF-8";
+                        b.AddOp4Str(Opcode.SetDbStr, 0, r, 0, $"encoding|||{encVal}");
+                        b.AddOp0(Opcode.Halt); b.SetNumCols(0);
+                    }
+                    else
+                    {
+                        b.SetNumCols(1); b.SetColName(0, 0, "encoding");
+                        b.AddOp4Str(Opcode.GetDbStr, 0, r, 0, "encoding");
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.AddOp0(Opcode.Halt);
+                    }
+                    return;
+                }
+
+            case "temp_store":
+                b.AddOp0(Opcode.Halt); b.SetNumCols(0); return;
 
             case "data_store_directory":
                 b.AddOp0(Opcode.Halt); b.SetNumCols(0); return;

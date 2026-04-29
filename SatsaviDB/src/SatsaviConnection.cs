@@ -26,6 +26,13 @@ public sealed class SatsaviConnection : IDisposable
     public bool QueryOnly { get; internal set; }
     public bool ParserTrace { get; internal set; }
     public bool CaseSensitiveLike { get; internal set; }
+    public bool RecursiveTriggers { get; internal set; } = true;
+    public bool WritableSchema { get; internal set; }
+    public bool ReadUncommitted { get; internal set; }
+    public bool DeferForeignKeys { get; internal set; }
+    public int AutoVacuum { get; internal set; } 
+    public string LockingMode { get; internal set; } = "normal";
+    public string Encoding { get; internal set; } = "UTF-8";
 
     public string? LastFtsQuery { get; internal set; }
     public long? LastFtsRowid { get; internal set; }

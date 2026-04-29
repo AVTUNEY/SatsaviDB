@@ -316,3 +316,87 @@ public class WithoutRowidTests
         Assert.Equal("new", r);
     }
 }
+
+public class StatefulPragmaTests
+{
+    [Fact]
+    public void WritableSchema_GetAndSet()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var before = DbHelper.Scalar(conn, "PRAGMA writable_schema");
+        Assert.Equal(0L, Convert.ToInt64(before));
+        DbHelper.Exec(conn, "PRAGMA writable_schema = ON");
+        var after = DbHelper.Scalar(conn, "PRAGMA writable_schema");
+        Assert.Equal(1L, Convert.ToInt64(after));
+    }
+
+    [Fact]
+    public void RecursiveTriggers_GetAndSet()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "PRAGMA recursive_triggers = OFF");
+        var val = DbHelper.Scalar(conn, "PRAGMA recursive_triggers");
+        Assert.Equal(0L, Convert.ToInt64(val));
+        DbHelper.Exec(conn, "PRAGMA recursive_triggers = ON");
+        var val2 = DbHelper.Scalar(conn, "PRAGMA recursive_triggers");
+        Assert.Equal(1L, Convert.ToInt64(val2));
+    }
+
+    [Fact]
+    public void ReadUncommitted_GetAndSet()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var before = DbHelper.Scalar(conn, "PRAGMA read_uncommitted");
+        Assert.Equal(0L, Convert.ToInt64(before));
+        DbHelper.Exec(conn, "PRAGMA read_uncommitted = 1");
+        var after = DbHelper.Scalar(conn, "PRAGMA read_uncommitted");
+        Assert.Equal(1L, Convert.ToInt64(after));
+    }
+
+    [Fact]
+    public void AutoVacuum_GetAndSet()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var before = DbHelper.Scalar(conn, "PRAGMA auto_vacuum");
+        Assert.Equal(0L, Convert.ToInt64(before));
+        DbHelper.Exec(conn, "PRAGMA auto_vacuum = FULL");
+        var after = DbHelper.Scalar(conn, "PRAGMA auto_vacuum");
+        Assert.Equal(1L, Convert.ToInt64(after));
+        DbHelper.Exec(conn, "PRAGMA auto_vacuum = 0");
+        var after2 = DbHelper.Scalar(conn, "PRAGMA auto_vacuum");
+        Assert.Equal(0L, Convert.ToInt64(after2));
+    }
+
+    [Fact]
+    public void LockingMode_GetAndSet()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var before = DbHelper.Scalar(conn, "PRAGMA locking_mode");
+        Assert.Equal("normal", before?.ToString()?.ToLowerInvariant());
+        DbHelper.Exec(conn, "PRAGMA locking_mode = exclusive");
+        var after = DbHelper.Scalar(conn, "PRAGMA locking_mode");
+        Assert.Equal("exclusive", after?.ToString()?.ToLowerInvariant());
+    }
+
+    [Fact]
+    public void Encoding_GetAndSet()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var before = DbHelper.Scalar(conn, "PRAGMA encoding");
+        Assert.Contains("UTF", before?.ToString()?.ToUpperInvariant() ?? "");
+        DbHelper.Exec(conn, "PRAGMA encoding = 'UTF-16'");
+        var after = DbHelper.Scalar(conn, "PRAGMA encoding");
+        Assert.Equal("UTF-16", after?.ToString()?.ToUpperInvariant());
+    }
+
+    [Fact]
+    public void DeferForeignKeys_GetAndSet()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var before = DbHelper.Scalar(conn, "PRAGMA defer_foreign_keys");
+        Assert.Equal(0L, Convert.ToInt64(before));
+        DbHelper.Exec(conn, "PRAGMA defer_foreign_keys = ON");
+        var after = DbHelper.Scalar(conn, "PRAGMA defer_foreign_keys");
+        Assert.Equal(1L, Convert.ToInt64(after));
+    }
+}
