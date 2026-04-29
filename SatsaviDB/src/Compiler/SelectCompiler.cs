@@ -3035,6 +3035,8 @@ public static class SelectCompiler
             }
             b.AddOp3(Opcode.MakeRecord, newRowBase2, nUpdCols2, recReg2);
                 EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
+                if (table != null && table.IsStrict)
+                    EmitStrictTypeChecks(table, newRowBase2, b);
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                 {
                     var idx2 = updIndexes[ii];
@@ -3119,6 +3121,8 @@ public static class SelectCompiler
                 }
                 b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
                 EmitCheckConstraints(table, newRowBase, upd.Table, ctx, b, schema);
+                if (table != null && table.IsStrict)
+                    EmitStrictTypeChecks(table, newRowBase, b);
                 EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase);
                 b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
@@ -3619,6 +3623,25 @@ public static class SelectCompiler
 
             ti.WithoutRowid = ct.WithoutRowId;
             ti.IsStrict = ct.Strict;
+
+            if (ct.Strict)
+            {
+                static bool IsStrictType(string? typeName)
+                {
+                    if (typeName == null) return false;
+                    string t = typeName.ToUpperInvariant().Trim();
+                    int p = t.IndexOf('('); if (p >= 0) t = t[..p].Trim();
+                    return t is "INT" or "INTEGER" or "REAL" or "TEXT" or "BLOB" or "ANY";
+                }
+                foreach (var cd in ct.Columns)
+                {
+                    if (cd.IsGenerated) continue;
+                    if (!IsStrictType(cd.TypeName))
+                        throw new SatsaviException(
+                            $"unknown datatype for {ti.Name}.{cd.Name}: \"{cd.TypeName ?? ""}\"");
+                }
+            }
+
             if (ti.WithoutRowid)
             {
                 for (int i2 = 0; i2 < ti.Columns.Count; i2++)
@@ -3737,7 +3760,6 @@ public static class SelectCompiler
             b.AddOp3(Opcode.Insert,    0, recReg, rowidReg);
             b.AddOp1(Opcode.Close,     0);
 
-            // CTAS: populate the new table by executing the SELECT and inserting rows
             if (!ct.IsView && ct.AsSelect != null)
             {
                 var ctasCtx = new CompileContext { Builder = b, Schema = schema };
@@ -4003,14 +4025,57 @@ public static class SelectCompiler
                 }
             case AlterAction.DropColumn:
                 {
-                    int dropIdx = table.ColumnIndex(alt.DropColumnName!);
-                    if (dropIdx < 0) break;
+                    string dropColName = alt.DropColumnName!;
+                    int dropIdx = table.ColumnIndex(dropColName);
+                    if (dropIdx < 0)
+                        throw new SatsaviException($"no such column: \"{dropColName}\"");
+
+                    if (table.Columns.Count == 1)
+                        throw new SatsaviException($"cannot drop column \"{dropColName}\": it is the only column");
+
+                    var dropCol = table.Columns[dropIdx];
+                    if (dropCol.PrimaryKey || table.PkColumnIndex == dropIdx)
+                        throw new SatsaviException($"cannot drop column \"{dropColName}\": it is part of the PRIMARY KEY");
+
+                    var referencingIndexes = schema.IndexesForTable(alt.Table!)
+                        .Where(ix => ix.Columns.Any(c =>
+                            string.Equals(c, dropColName, StringComparison.OrdinalIgnoreCase)))
+                        .ToList();
+                    if (referencingIndexes.Count > 0)
+                        throw new SatsaviException(
+                            $"cannot drop column \"{dropColName}\": used in index \"{referencingIndexes[0].Name}\"");
+
+                    bool usedInFk = table.ForeignKeys.Any(fk =>
+                        fk.LocalColIndex == dropIdx);
+                    if (!usedInFk)
+                        usedInFk = schema.AllTables().Any(t2 =>
+                            t2.ForeignKeys.Any(fk2 =>
+                                string.Equals(fk2.ParentTable, alt.Table, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(fk2.ParentColName, dropColName, StringComparison.OrdinalIgnoreCase)));
+                    if (usedInFk)
+                        throw new SatsaviException(
+                            $"cannot drop column \"{dropColName}\": used in a foreign key constraint");
+
+                    bool usedInGenerated = table.Columns.Any(c =>
+                        c.IsGenerated && c.GeneratedExpr != null &&
+                        ExprReferencesColumn(c.GeneratedExpr, dropColName));
+                    if (usedInGenerated)
+                        throw new SatsaviException(
+                            $"cannot drop column \"{dropColName}\": used in a generated column expression");
+
+                    bool usedInCheck = table.CheckExprs.Any(ce =>
+                        ExprReferencesColumn(ce, dropColName));
+                    if (usedInCheck)
+                        throw new SatsaviException(
+                            $"cannot drop column \"{dropColName}\": used in a CHECK constraint");
+
                     int oldColCount = table.Columns.Count;
                     int rootPage = table.RootPage > 0 ? table.RootPage : 1;
                     int newColCount = oldColCount - 1;
 
                     int initAddr2 = b.AddOp1(Opcode.Init, 0);
                     b.JumpHere(initAddr2);
+                    b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
                     int rdCur = 0, wrCur = 1;
                     b.AllocCursor(2);
@@ -4038,9 +4103,20 @@ public static class SelectCompiler
 
                     b.AddOp2(Opcode.Next, rdCur, loopTop);
                     b.ResolveLabel(endLbl);
+                    b.AddOp1(Opcode.Close, rdCur);
+                    b.AddOp1(Opcode.Close, wrCur);
 
                     table.Columns.RemoveAt(dropIdx);
                     for (int i = 0; i < table.Columns.Count; i++) table.Columns[i].Index = i;
+                    if (table.PkColumnIndex > dropIdx) table.PkColumnIndex--;
+
+                    foreach (var ix in schema.IndexesForTable(alt.Table!).ToList())
+                    {
+                        for (int ki = 0; ki < ix.ColumnIndexes.Count; ki++)
+                            if (ix.ColumnIndexes[ki] > dropIdx) ix.ColumnIndexes[ki]--;
+                    }
+
+                    b.AddOp0(Opcode.Halt);
                     break;
                 }
             case AlterAction.DropConstraint:
@@ -5644,6 +5720,19 @@ public static class SelectCompiler
         b.AddOp2(Opcode.AddImm, loopIdxReg, 1);
         b.AddOp2(Opcode.Goto, 0, innerLoopTop);
         b.ResolveLabel(innerEnd);
+    }
+
+    private static bool ExprReferencesColumn(Expr? e, string colName)
+    {
+        if (e == null) return false;
+        if (e.Kind == ExprKind.Column &&
+            string.Equals(e.Name, colName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (e.LeftExpr != null && ExprReferencesColumn(e.LeftExpr, colName)) return true;
+        if (e.Args != null)
+            foreach (var a in e.Args)
+                if (ExprReferencesColumn(a, colName)) return true;
+        return false;
     }
 
     private static void EmitStrictTypeChecks(TableInfo table, int baseReg, VdbeBuilder b)

@@ -215,3 +215,148 @@ public sealed class ViewTests : IDisposable
     }
 }
 
+public sealed class StrictTableTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public StrictTableTests() { _conn = DbHelper.OpenMemory(); }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void StrictTable_InsertValidInteger()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, name TEXT) STRICT");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1, 'hello')");
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT id FROM t"));
+    }
+
+    [Fact]
+    public void StrictTable_InsertInvalidType_Throws()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, name TEXT) STRICT");
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "INSERT INTO t VALUES('not_int', 'hello')"));
+    }
+
+    [Fact]
+    public void StrictTable_UpdateInvalidType_Throws()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, score REAL) STRICT");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1, 3.14)");
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "UPDATE t SET score = 'bad' WHERE id = 1"));
+    }
+
+    [Fact]
+    public void StrictTable_AnyColumnAcceptsAnything()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, val ANY) STRICT");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1, 42)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(2, 'text')");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(3, 3.14)");
+        Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM t"));
+    }
+
+    [Fact]
+    public void StrictTable_NullAllowedInNonNotNull()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, val TEXT) STRICT");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1, NULL)");
+        Assert.Null(DbHelper.Scalar(_conn, "SELECT val FROM t"));
+    }
+
+    [Fact]
+    public void StrictTable_InvalidColumnType_ThrowsAtCreate()
+    {
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, val VARCHAR(100)) STRICT"));
+    }
+
+    [Fact]
+    public void StrictTable_WithoutRowidStrict()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val TEXT) WITHOUT ROWID, STRICT");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1, 'ok')");
+        Assert.Equal("ok", DbHelper.Scalar(_conn, "SELECT val FROM t WHERE id = 1"));
+    }
+}
+
+public sealed class AlterDropColumnTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public AlterDropColumnTests() { _conn = DbHelper.OpenMemory(); }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void DropColumn_RemovesColumnFromSchema()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, name TEXT, extra TEXT)");
+        DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN extra");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1, 'alice')");
+        Assert.Equal("alice", DbHelper.Scalar(_conn, "SELECT name FROM t WHERE id = 1"));
+    }
+
+    [Fact]
+    public void DropColumn_DataIntegrity()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(a INTEGER, b TEXT, c REAL)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1, 'hello', 3.14)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(2, 'world', 2.71)");
+        DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN b");
+        var c1 = DbHelper.Scalar(_conn, "SELECT c FROM t WHERE a = 1");
+        var c2 = DbHelper.Scalar(_conn, "SELECT c FROM t WHERE a = 2");
+        Assert.NotNull(c1); Assert.NotNull(c2);
+        Assert.Equal(3.14, double.Parse(c1!), 2);
+        Assert.Equal(2.71, double.Parse(c2!), 2);
+    }
+
+    [Fact]
+    public void DropColumn_OnlyColumn_Throws()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER)");
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN id"));
+    }
+
+    [Fact]
+    public void DropColumn_PrimaryKey_Throws()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)");
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN id"));
+    }
+
+    [Fact]
+    public void DropColumn_IndexedColumn_Throws()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, name TEXT, age INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_name ON t(name)");
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN name"));
+    }
+
+    [Fact]
+    public void DropColumn_NonExistent_Throws()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER, name TEXT)");
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN bogus"));
+    }
+
+    [Fact]
+    public void DropColumn_UsedInGeneratedCol_Throws()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(a INTEGER, b INTEGER, c INTEGER GENERATED ALWAYS AS (a + b) STORED)");
+        Assert.ThrowsAny<Exception>(() =>
+            DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN a"));
+    }
+
+    [Fact]
+    public void DropColumn_MiddleColumn_RemainingQueryable()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t(a INTEGER, b TEXT, c INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(10, 'mid', 30)");
+        DbHelper.Exec(_conn, "ALTER TABLE t DROP COLUMN b");
+        Assert.Equal("10", DbHelper.Scalar(_conn, "SELECT a FROM t"));
+        Assert.Equal("30", DbHelper.Scalar(_conn, "SELECT c FROM t"));
+    }
+}
