@@ -1720,7 +1720,13 @@ public static class SelectCompiler
                 }
             }
 
-            int totalDataCols = totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
+            var filterSlotMap = new Dictionary<int, int>();
+            int totalFilterSlots = 0;
+            foreach (var (ci, _, _, _, _) in aggInfoList)
+                if (resultExprs[ci].Expression?.Filter != null)
+                    filterSlotMap[ci] = totalFilterSlots++;
+
+            int totalDataCols = totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots + totalFilterSlots;
             int totalSorterCols = nGroupBy + totalDataCols;
 
             var joinOnCondsA = new Expr?[cursorMap.Count];
@@ -1805,6 +1811,12 @@ public static class SelectCompiler
                             ExprCompiler.Compile(wAggExprPh1.Args[j],
                                 grpSortBase + nGroupBy + totalAggSlots + totalNonAggSlots + wArgSlotPh1 + j, ctx);
                 }
+
+                // Evaluate FILTER booleans while table cursors are open; store in sorter row
+                int filterBaseOffset = nGroupBy + totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
+                foreach (var (ciF, fSlotF) in filterSlotMap)
+                    ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
+                        grpSortBase + filterBaseOffset + fSlotF, ctx);
 
                 b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
                 b.ResolveLabel(grpSkipLabel);
@@ -1952,12 +1964,12 @@ public static class SelectCompiler
                 {
                     int actualNA = star4 ? 0 : na4;
                     int? fSkip = null;
-                    if (resultExprs[ci4].Expression?.Filter != null)
+                    if (filterSlotMap.TryGetValue(ci4, out int fSlot4))
                     {
-                        int fReg = ctx.AllocTemp();
-                        ExprCompiler.Compile(resultExprs[ci4].Expression!.Filter!, fReg, ctx);
+                        // Read pre-evaluated filter boolean from sorter data
+                        int fBoolReg = dataRegBase + totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots + fSlot4;
                         fSkip = b.MakeLabel();
-                        b.AddOp2(Opcode.IfNot, fReg, fSkip.Value);
+                        b.AddOp2(Opcode.IfNot, fBoolReg, fSkip.Value);
                     }
                     b.AddOp4Str(Opcode.AggStep, actualNA,
                                  actualNA > 0 ? dataRegBase + slot4 : 0,

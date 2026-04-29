@@ -71,6 +71,32 @@ public class InsertSelectTests : IDisposable
     }
 
     [Fact]
+    public void AggFilterWithGroupBy()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE scores (team TEXT, pts INT)");
+        DbHelper.Exec(_conn, "INSERT INTO scores VALUES ('A',10),('A',20),('A',5),('B',15),('B',30)");
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT team, sum(pts), sum(pts) FILTER (WHERE pts >= 15) FROM scores GROUP BY team ORDER BY team";
+        using var rdr = cmd.ExecuteReader();
+        Assert.True(rdr.Read());
+        Assert.Equal("A", rdr.GetValue(0)?.ToString());
+        Assert.Equal("35", rdr.GetValue(1)?.ToString());
+        Assert.Equal("20", rdr.GetValue(2)?.ToString());
+        Assert.True(rdr.Read());
+        Assert.Equal("B", rdr.GetValue(0)?.ToString());
+        Assert.Equal("45", rdr.GetValue(1)?.ToString());
+        Assert.Equal("45", rdr.GetValue(2)?.ToString());
+    }
+
+    [Fact]
+    public void AggFilterNoneMatch_ReturnsZeroOrNull()
+    {
+        Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT count(*) FILTER (WHERE age > 1000) FROM users"));
+        var sumVal = DbHelper.Scalar(_conn, "SELECT sum(age) FILTER (WHERE age > 1000) FROM users");
+        Assert.True(sumVal == null || sumVal == "" || sumVal == "0");
+    }
+
+    [Fact]
     public void WhereEquality()
         => Assert.Equal(["Charlie"], DbHelper.Column(_conn, "SELECT name FROM users WHERE id = 3"));
 
