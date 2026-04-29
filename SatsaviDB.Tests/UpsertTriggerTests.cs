@@ -161,3 +161,177 @@ public sealed class RaiseFunctionTests : IDisposable
         Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT val FROM items WHERE id=2"));
     }
 }
+
+public sealed class TriggerWhenClauseTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public TriggerWhenClauseTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE items (id INTEGER PRIMARY KEY, val INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE log (msg TEXT)");
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_when
+            AFTER INSERT ON items FOR EACH ROW
+            WHEN NEW.val > 10
+            BEGIN INSERT INTO log VALUES ('big'); END");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void WhenTrue_TriggerFires()
+    {
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (1, 20)");
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM log WHERE msg='big'"));
+    }
+
+    [Fact]
+    public void WhenFalse_TriggerSkipped()
+    {
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (1, 5)");
+        Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM log WHERE msg='big'"));
+    }
+
+    [Fact]
+    public void WhenMixed_OnlyMatchingRowsLog()
+    {
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (1, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (2, 15)");
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (3, 3)");
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM log WHERE msg='big'"));
+    }
+}
+public sealed class TriggerUpdateOfTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public TriggerUpdateOfTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'x', 'y')");
+        DbHelper.Exec(_conn, "CREATE TABLE log (msg TEXT)");
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_col_a
+            AFTER UPDATE OF a ON t FOR EACH ROW
+            BEGIN INSERT INTO log VALUES ('a_changed'); END");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void UpdateTrackedColumn_TriggerFires()
+    {
+        DbHelper.Exec(_conn, "UPDATE t SET a = 'new' WHERE id = 1");
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM log WHERE msg='a_changed'"));
+    }
+
+    [Fact]
+    public void UpdateUntrackedColumn_TriggerSkipped()
+    {
+        DbHelper.Exec(_conn, "UPDATE t SET b = 'new' WHERE id = 1");
+        Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM log WHERE msg='a_changed'"));
+    }
+}
+
+public sealed class TriggerNewOldTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public TriggerNewOldTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'orig')");
+        DbHelper.Exec(_conn, "CREATE TABLE log (old_val TEXT, new_val TEXT)");
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_upd
+            AFTER UPDATE ON t FOR EACH ROW
+            BEGIN INSERT INTO log VALUES (OLD.val, NEW.val); END");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void OldAndNew_CapturedCorrectly()
+    {
+        DbHelper.Exec(_conn, "UPDATE t SET val = 'updated' WHERE id = 1");
+        Assert.Equal("orig", DbHelper.Scalar(_conn, "SELECT old_val FROM log LIMIT 1"));
+        Assert.Equal("updated", DbHelper.Scalar(_conn, "SELECT new_val FROM log LIMIT 1"));
+    }
+
+    [Fact]
+    public void DeleteTrigger_OldRowAvailable()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE del_log (old_val TEXT)");
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_del
+            AFTER DELETE ON t FOR EACH ROW
+            BEGIN INSERT INTO del_log VALUES (OLD.val); END");
+        DbHelper.Exec(_conn, "DELETE FROM t WHERE id = 1");
+        Assert.Equal("orig", DbHelper.Scalar(_conn, "SELECT old_val FROM del_log LIMIT 1"));
+    }
+}
+
+public sealed class InsteadOfTriggerTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public InsteadOfTriggerTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE real_t (id INTEGER PRIMARY KEY, val TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO real_t VALUES (1, 'a'), (2, 'b')");
+        DbHelper.Exec(_conn, "CREATE VIEW v AS SELECT id, val FROM real_t");
+        DbHelper.Exec(_conn, "CREATE TABLE log (msg TEXT)");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void InsteadOfInsert_FiresAndInsertsToRealTable()
+    {
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_ins INSTEAD OF INSERT ON v FOR EACH ROW
+            BEGIN INSERT INTO real_t VALUES (NEW.id, NEW.val); END");
+        DbHelper.Exec(_conn, "INSERT INTO v VALUES (3, 'c')");
+        Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM real_t"));
+        Assert.Equal("c", DbHelper.Scalar(_conn, "SELECT val FROM real_t WHERE id=3"));
+    }
+
+    [Fact]
+    public void InsteadOfDelete_FiresAndDeletesFromRealTable()
+    {
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_del INSTEAD OF DELETE ON v FOR EACH ROW
+            BEGIN DELETE FROM real_t WHERE id = OLD.id; END");
+        DbHelper.Exec(_conn, "DELETE FROM v WHERE id = 1");
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM real_t"));
+        Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT id FROM real_t LIMIT 1"));
+    }
+
+    [Fact]
+    public void InsteadOfUpdate_FiresAndUpdatesRealTable()
+    {
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_upd INSTEAD OF UPDATE ON v FOR EACH ROW
+            BEGIN UPDATE real_t SET val = NEW.val WHERE id = OLD.id; END");
+        DbHelper.Exec(_conn, "UPDATE v SET val = 'changed' WHERE id = 1");
+        Assert.Equal("changed", DbHelper.Scalar(_conn, "SELECT val FROM real_t WHERE id=1"));
+        Assert.Equal("b", DbHelper.Scalar(_conn, "SELECT val FROM real_t WHERE id=2"));
+    }
+}
+
+public sealed class TriggerWhenRaiseTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public TriggerWhenRaiseTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+        DbHelper.Exec(_conn, @"CREATE TRIGGER trg_guard BEFORE INSERT ON t FOR EACH ROW
+            WHEN NEW.val < 0
+            BEGIN SELECT RAISE(ABORT, 'negative not allowed'); END");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void NegativeValue_Raises()
+    {
+        Assert.ThrowsAny<Exception>(() => DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, -5)"));
+    }
+
+    [Fact]
+    public void PositiveValue_Inserts()
+    {
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 5)");
+        Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT val FROM t WHERE id=1"));
+    }
+}

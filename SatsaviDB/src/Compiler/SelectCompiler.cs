@@ -2514,6 +2514,32 @@ public static class SelectCompiler
         var table = schema.FindTable(ins.Table, ins.Schema ?? "main");
         int rootPage = table?.RootPage > 0 ? table.RootPage : 1;
         int cursor = 0;
+
+        if (table?.IsView == true)
+        {
+            var ioTriggers = schema.TriggersForTable(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf).ToList();
+            if (ioTriggers.Count > 0)
+            {
+                var ctx2 = new CompileContext { Builder = b, Schema = schema };
+                int nViewCols = table.Columns.Count > 0 ? table.Columns.Count
+                    : (ins.Columns?.Count > 0 ? ins.Columns.Count : ins.Values?.FirstOrDefault()?.Count ?? 0);
+                if (ins.Values != null && ins.Values.Count > 0)
+                {
+                    foreach (var row in ins.Values)
+                    {
+                        int newReg = ctx2.AllocTemp(Math.Max(nViewCols, row.Count));
+                        for (int ci = 0; ci < row.Count; ci++)
+                            ExprCompiler.Compile(row[ci], newReg + ci, ctx2);
+                        EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b,
+                            newRowBase: newReg, nCols: Math.Max(nViewCols, row.Count));
+                    }
+                }
+                b.AddOp0(Opcode.Halt);
+                b.SetNumCols(0);
+                return;
+            }
+        }
+
         if (table?.IsFts5 == true || table?.IsRTree == true)
             b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, ins.Table);
         else
@@ -2944,6 +2970,61 @@ public static class SelectCompiler
         var table = schema.FindTable(upd.Table, upd.Schema ?? "main");
         int rootPage = table?.RootPage > 0 ? table.RootPage : 1;
         int cursor = 0;
+
+        if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
+        {
+            var ioTriggers = schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf,
+                upd.Sets.Select(s => s.Col)).ToList();
+            if (ioTriggers.Count > 0)
+            {
+                var ctx2 = new CompileContext { Builder = b, Schema = schema };
+                int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : upd.Sets.Count;
+                int viewCur = 50;
+                b.AllocCursor(viewCur + 1);
+                b.AddOp2(Opcode.OpenEphemeral, viewCur, 0);
+                b.AddOp4Str(Opcode.SubQueryEval, viewCur, 0, 0, table.ViewSql);
+                b.AddOp2(Opcode.Rewind, viewCur, b.MakeLabel());
+                int viewLoopTop = b.Vdbe.NOp;
+                int oldReg = ctx2.AllocTemp(nCols2);
+                int newReg = ctx2.AllocTemp(nCols2);
+                var updColToIdx = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int ci = 0; ci < table.Columns.Count; ci++)
+                    updColToIdx[table.Columns[ci].Name] = ci;
+                for (int ci = 0; ci < nCols2; ci++)
+                    b.AddOp3(Opcode.Column, viewCur, ci, oldReg + ci);
+                ctx2.Tables.Add((upd.Alias ?? upd.Table, table, viewCur));
+                for (int ci = 0; ci < nCols2; ci++)
+                    b.AddOp2(Opcode.SCopy, oldReg + ci, newReg + ci);
+                for (int si = 0; si < upd.Sets.Count; si++)
+                {
+                    ExprCompiler.Compile(upd.Sets[si].Val, newReg + si, ctx2);
+                    if (updColToIdx.TryGetValue(upd.Sets[si].Col, out int ci2) && ci2 < nCols2)
+                        b.AddOp2(Opcode.SCopy, newReg + si, newReg + ci2);
+                }
+                if (upd.Where != null)
+                {
+                    int condReg = ctx2.AllocTemp();
+                    ExprCompiler.Compile(upd.Where, condReg, ctx2);
+                    int skipLbl = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, condReg, skipLbl);
+                    EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                        newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
+                        updatedCols: upd.Sets.Select(s => s.Col));
+                    b.ResolveLabel(skipLbl);
+                }
+                else
+                {
+                    EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                        newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
+                        updatedCols: upd.Sets.Select(s => s.Col));
+                }
+                b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
+                b.AddOp0(Opcode.Halt);
+                b.SetNumCols(0);
+                return;
+            }
+        }
+
         b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
 
         var updIndexes = schema.IndexesForTable(upd.Table).ToList();
@@ -3073,6 +3154,9 @@ public static class SelectCompiler
                 EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
                 if (table != null && table.IsStrict)
                     EmitStrictTypeChecks(table, newRowBase2, b);
+                EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
+                    newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
+                    updatedCols: upd.Sets.Select(s => s.Col));
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                 {
                     var idx2 = updIndexes[ii];
@@ -3102,6 +3186,9 @@ public static class SelectCompiler
                     b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
                     b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
                 }
+                EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
+                    newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
+                    updatedCols: upd.Sets.Select(s => s.Col));
 
             if (upd.Returning != null && upd.Returning.Count > 0)
                 EmitReturningFromRegs(upd.Returning, newRowBase2, nUpdCols2, rowidReg, table, ctx, b);
@@ -3160,7 +3247,8 @@ public static class SelectCompiler
                 if (table != null && table.IsStrict)
                     EmitStrictTypeChecks(table, newRowBase, b);
                 EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
-                    newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase);
+                    newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
+                    updatedCols: upd.Sets.Select(s => s.Col));
                 b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                 {
@@ -3185,7 +3273,8 @@ public static class SelectCompiler
                 }
                 EmitForeignKeyUpdateCheck(upd.Table, rowidReg, rowidReg, ctx, b, schema);
                 EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
-                    newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase);
+                    newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
+                    updatedCols: upd.Sets.Select(s => s.Col));
                 if (upd.Returning != null && upd.Returning.Count > 0)
                     EmitReturningFromRegs(upd.Returning, newRowBase, nUpdCols, rowidReg, table, ctx, b);
             }
@@ -3335,6 +3424,48 @@ public static class SelectCompiler
         var table = schema.FindTable(del.Table, del.Schema ?? "main");
         int rootPage = table?.RootPage > 0 ? table.RootPage : 1;
         int cursor = 0;
+
+        if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
+        {
+            var ioTriggers = schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf).ToList();
+            if (ioTriggers.Count > 0)
+            {
+                var ctx2 = new CompileContext { Builder = b, Schema = schema };
+                int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : 1;
+                int viewCur = 50;
+                b.AllocCursor(viewCur + 1);
+                b.AddOp2(Opcode.OpenEphemeral, viewCur, 0);
+                b.AddOp4Str(Opcode.SubQueryEval, viewCur, 0, 0, table.ViewSql);
+                int viewEnd = b.MakeLabel();
+                b.AddOp2(Opcode.Rewind, viewCur, viewEnd);
+                int viewLoopTop = b.Vdbe.NOp;
+                int oldReg = ctx2.AllocTemp(nCols2);
+                for (int ci = 0; ci < nCols2; ci++)
+                    b.AddOp3(Opcode.Column, viewCur, ci, oldReg + ci);
+                ctx2.Tables.Add((del.Table, table, viewCur));
+                if (del.Where != null)
+                {
+                    int condReg = ctx2.AllocTemp();
+                    ExprCompiler.Compile(del.Where, condReg, ctx2);
+                    int skipLbl = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, condReg, skipLbl);
+                    EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
+                        oldRowBase: oldReg, nCols: nCols2);
+                    b.ResolveLabel(skipLbl);
+                }
+                else
+                {
+                    EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
+                        oldRowBase: oldReg, nCols: nCols2);
+                }
+                b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
+                b.ResolveLabel(viewEnd);
+                b.AddOp0(Opcode.Halt);
+                b.SetNumCols(0);
+                return;
+            }
+        }
+
         if (table?.IsFts5 == true || table?.IsRTree == true)
             b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, del.Table);
         else
@@ -3601,7 +3732,7 @@ public static class SelectCompiler
             if (ct.IsView && ct.AsSelect != null)
                 ti.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
 
-            if (!ct.IsView && ct.AsSelect != null && ct.Columns.Count == 0)
+            if (ct.AsSelect != null && ct.Columns.Count == 0)
             {
                 int colIdx = 0;
                 foreach (var rc in ct.AsSelect.Columns)
@@ -5168,17 +5299,20 @@ public static class SelectCompiler
 
     private static void EmitTriggers(string table, TriggerEvent evt, TriggerTiming timing,
         DatabaseSchema schema, VdbeBuilder b,
-        int newRowBase = 0, int nCols = 0, int oldRowBase = 0)
+        int newRowBase = 0, int nCols = 0, int oldRowBase = 0,
+        IEnumerable<string>? updatedCols = null)
     {
-        foreach (var trig in schema.TriggersForTable(table, evt, timing))
+        foreach (var trig in schema.TriggersForTable(table, evt, timing, updatedCols))
         {
+            string whenSql = trig.When != null ? StatementSerializer.ExprToSql(trig.When) : "";
             foreach (var bodyStmt in trig.Body)
             {
                 string sql;
                 try { sql = StatementSerializer.ToSql(bodyStmt); }
                 catch { continue; }
 
-                string encoded = table + "\x01" + sql;
+                // Encoding: tableName\x01whenSql\x02bodySql
+                string encoded = table + "\x01" + whenSql + "\x02" + sql;
                 b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
             }
         }

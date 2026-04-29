@@ -130,9 +130,12 @@ public sealed class VdbeExecutor
                         if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
                         {
 
-                            int sepIdx = encoded.IndexOf('\x01');
-                            string tableName = sepIdx >= 0 ? encoded[..sepIdx] : "";
-                            string sql = sepIdx >= 0 ? encoded[(sepIdx + 1)..] : encoded;
+                            int sep1 = encoded.IndexOf('\x01');
+                            string tableName = sep1 >= 0 ? encoded[..sep1] : "";
+                            string rest = sep1 >= 0 ? encoded[(sep1 + 1)..] : encoded;
+                            int sep2 = rest.IndexOf('\x02');
+                            string whenSql = sep2 >= 0 ? rest[..sep2] : "";
+                            string sql = sep2 >= 0 ? rest[(sep2 + 1)..] : rest;
 
                             int newBase = op.P1;
                             int nCols2 = op.P2;
@@ -167,9 +170,25 @@ public sealed class VdbeExecutor
                                 }
                             }
 
+                            bool shouldFire = true;
+                            if (!string.IsNullOrEmpty(whenSql))
+                            {
+                                try
+                                {
+                                    using var whenCmd = trigConn.CreateCommand();
+                                    whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
+                                    var whenResult = whenCmd.ExecuteScalar();
+                                    shouldFire = whenResult != null && whenResult.ToString() != "0";
+                                }
+                                catch
+                                {
+                                    shouldFire = false;
+                                }
+                            }
+
                             try
                             {
-                                if (!string.IsNullOrEmpty(sql))
+                                if (shouldFire && !string.IsNullOrEmpty(sql))
                                 {
                                     using var trigCmd = trigConn.CreateCommand();
                                     trigCmd.CommandText = sql;

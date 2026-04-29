@@ -349,12 +349,22 @@ public class DatabaseSchema
     public void DropTrigger(string name, string schema = "main")
         => _triggers.Remove(name);
 
-    public IEnumerable<TriggerInfo> TriggersForTable(string table, TriggerEvent evt, TriggerTiming timing)
+    public IEnumerable<TriggerInfo> TriggersForTable(string table, TriggerEvent evt, TriggerTiming timing,
+        IEnumerable<string>? updatedCols = null)
     {
+        var updatedColSet = updatedCols != null
+            ? new System.Collections.Generic.HashSet<string>(updatedCols, StringComparer.OrdinalIgnoreCase)
+            : null;
         foreach (var tr in _triggers.Values)
-            if (string.Equals(tr.Table, table, StringComparison.OrdinalIgnoreCase)
-                && tr.Event == evt && tr.Timing == timing)
-                yield return tr;
+        {
+            if (!string.Equals(tr.Table, table, StringComparison.OrdinalIgnoreCase)) continue;
+            if (tr.Event != evt || tr.Timing != timing) continue;
+            if (evt == TriggerEvent.Update && tr.UpdateCols != null && tr.UpdateCols.Count > 0
+                && updatedColSet != null
+                && !tr.UpdateCols.Any(c => updatedColSet.Contains(c)))
+                continue;
+            yield return tr;
+        }
     }
 }
 
