@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Compiler;
 
@@ -625,9 +626,12 @@ public class IndexInfo
         return lo;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
     {
-        int n = Math.Min(nCols, Math.Min(a.Length, b.Length));
+        int an = a.Length, bn = b.Length;
+        int n = nCols < an ? nCols : an;
+        if (bn < n) n = bn;
         for (int i = 0; i < n; i++)
         {
             int cmp = CompareMemVal(a[i], b[i]);
@@ -636,18 +640,43 @@ public class IndexInfo
         return 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareMemVal(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
     {
-        int ta = MemTypeOrder(a), tb = MemTypeOrder(b);
-        if (ta != tb) return ta.CompareTo(tb);
-        return ta switch
+        var fa = a.Flags;
+        var fb = b.Flags;
+
+        bool aNull = (fa & SatsaviDB.Vdbe.MemFlags.Null) != 0;
+        bool bNull = (fb & SatsaviDB.Vdbe.MemFlags.Null) != 0;
+        if (aNull | bNull)
         {
-            0 => 0,
-            1 => CompareNumeric(a, b),
-            2 => CompareText(a, b),
-            3 => CompareBlob(a, b),
-            _ => 0,
-        };
+            if (aNull && bNull) return 0;
+            return aNull ? -1 : 1;
+        }
+
+        const SatsaviDB.Vdbe.MemFlags numMask = SatsaviDB.Vdbe.MemFlags.Int | SatsaviDB.Vdbe.MemFlags.Real;
+        bool aNum = (fa & numMask) != 0;
+        bool bNum = (fb & numMask) != 0;
+
+        if (aNum & bNum)
+        {
+            if ((fa & SatsaviDB.Vdbe.MemFlags.Int) != 0 && (fb & SatsaviDB.Vdbe.MemFlags.Int) != 0)
+                return a.I < b.I ? -1 : (a.I > b.I ? 1 : 0);
+            return CompareNumeric(a, b);
+        }
+        if (aNum) return -1;
+        if (bNum) return 1;
+
+        bool aStr = (fa & SatsaviDB.Vdbe.MemFlags.Str) != 0;
+        bool bStr = (fb & SatsaviDB.Vdbe.MemFlags.Str) != 0;
+        if (aStr & bStr) return CompareText(a, b);
+        if (aStr) return -1;
+        if (bStr) return 1;
+
+        bool aBlob = (fa & SatsaviDB.Vdbe.MemFlags.Blob) != 0;
+        bool bBlob = (fb & SatsaviDB.Vdbe.MemFlags.Blob) != 0;
+        if (aBlob & bBlob) return CompareBlob(a, b);
+        return 0;
     }
 
     private static int MemTypeOrder(SatsaviDB.Vdbe.Mem m)
@@ -668,24 +697,24 @@ public class IndexInfo
         return da.CompareTo(db);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int CompareText(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
     {
-        string sa = a.Z != null ? System.Text.Encoding.UTF8.GetString(a.Z, 0, a.N) : "";
-        string sb = b.Z != null ? System.Text.Encoding.UTF8.GetString(b.Z, 0, b.N) : "";
-        return string.Compare(sa, sb, StringComparison.Ordinal);
+        int an = a.Z != null ? a.N : 0;
+        int bn = b.Z != null ? b.N : 0;
+        if (an == 0) return bn == 0 ? 0 : -1;
+        if (bn == 0) return 1;
+        return a.Z!.AsSpan(0, an).SequenceCompareTo(b.Z!.AsSpan(0, bn));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int CompareBlob(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
     {
         int na = a.Z != null ? a.N : 0;
         int nb = b.Z != null ? b.N : 0;
-        int n = Math.Min(na, nb);
-        for (int i = 0; i < n; i++)
-        {
-            int c = a.Z![i].CompareTo(b.Z![i]);
-            if (c != 0) return c;
-        }
-        return na.CompareTo(nb);
+        if (na == 0) return nb == 0 ? 0 : -1;
+        if (nb == 0) return 1;
+        return a.Z!.AsSpan(0, na).SequenceCompareTo(b.Z!.AsSpan(0, nb));
     }
 }
 

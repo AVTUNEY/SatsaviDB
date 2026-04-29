@@ -28,7 +28,6 @@ public sealed class SatsaviStatement : IDisposable
         _v.Rc = 0;
         _v.NChange = 0;
         _v.EVdbeState = VdbeState.Init;
-        _v.PResultRow = null;
         _v.ZErrMsg = null;
 
         if (_v.Db is SatsaviConnection conn) conn.Changes = 0;

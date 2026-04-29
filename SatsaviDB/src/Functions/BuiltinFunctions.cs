@@ -152,9 +152,11 @@ internal static class BuiltinFunctions
     {
         if ((m.Flags & MemFlags.Real) != 0) return m.R;
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
-        var s = Str(m);
-        if (s != null && double.TryParse(s, NumberStyles.Float,
-            CultureInfo.InvariantCulture, out double v)) return v;
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+        {
+            if (System.Buffers.Text.Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out double v, out _))
+                return v;
+        }
         return 0.0;
     }
 
@@ -162,8 +164,11 @@ internal static class BuiltinFunctions
     {
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
         if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
-        var s = Str(m);
-        if (s != null && long.TryParse(s, out long v)) return v;
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+        {
+            if (System.Buffers.Text.Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long v, out _))
+                return v;
+        }
         return 0;
     }
 
@@ -522,9 +527,22 @@ internal static class BuiltinFunctions
 
     private static void GlobFunc(SatsaviContext ctx, Mem[] args)
     {
+        var pa = args[0];
+        var sa = args[1];
+        if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
+            && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null)
+        {
+            var pSpan = pa.Z.AsSpan(0, pa.N);
+            var sSpan = sa.Z.AsSpan(0, sa.N);
+            if (IsAscii(pSpan) && IsAscii(sSpan))
+            {
+                ctx.SetInt64(SatsaviUtil.Glob(pSpan, sSpan) ? 1 : 0);
+                return;
+            }
+        }
 
-        string pattern = Str(args[0]) ?? "";
-        string str = Str(args[1]) ?? "";
+        string pattern = Str(pa) ?? "";
+        string str = Str(sa) ?? "";
         ctx.SetInt64(GlobMatch(pattern, str) ? 1 : 0);
     }
 
@@ -551,11 +569,44 @@ internal static class BuiltinFunctions
 
     private static void LikeFunc(SatsaviContext ctx, Mem[] args)
     {
-        string pattern = Str(args[0]) ?? "";
-        string str = Str(args[1]) ?? "";
-        char? esc = args.Length >= 3 && !IsNull(args[2]) ? (Str(args[2]) ?? " ")[0] : (char?)null;
+        var pa = args[0];
+        var sa = args[1];
         bool caseSensitive = ctx.Db is global::SatsaviDB.SatsaviConnection conn && conn.CaseSensitiveLike;
+
+        byte escByte = 0;
+        bool hasEsc = args.Length >= 3 && !IsNull(args[2]);
+        char? esc = null;
+        if (hasEsc)
+        {
+            var es = Str(args[2]) ?? " ";
+            esc = es.Length > 0 ? es[0] : (char?)null;
+            if (esc.HasValue && esc.Value < 0x80) escByte = (byte)esc.Value;
+        }
+
+        if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
+            && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null
+            && (!hasEsc || escByte != 0))
+        {
+            var pSpan = pa.Z.AsSpan(0, pa.N);
+            var sSpan = sa.Z.AsSpan(0, sa.N);
+            if (caseSensitive || (IsAscii(pSpan) && IsAscii(sSpan)))
+            {
+                ctx.SetInt64(SatsaviUtil.Like(pSpan, sSpan, escByte, caseSensitive) ? 1 : 0);
+                return;
+            }
+        }
+
+        string pattern = Str(pa) ?? "";
+        string str = Str(sa) ?? "";
         ctx.SetInt64(LikeMatch(pattern, str, esc, caseSensitive) ? 1 : 0);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsAscii(ReadOnlySpan<byte> s)
+    {
+        for (int i = 0; i < s.Length; i++)
+            if (s[i] >= 0x80) return false;
+        return true;
     }
 
     internal static bool LikeMatch(string pattern, string text, char? escape, bool caseSensitive = false)
