@@ -27,20 +27,65 @@ public enum MemFlags : ushort
     Agg = 0x8000,
 }
 
+public sealed class MemAux
+{
+    public int NZero;
+    public object? Obj;
+    public Action<object?>? XDel;
+    public SortedSet<long>? RowSet;
+    public HashSet<long>? BloomFilter;
+}
+
 public sealed class Mem
 {
     public long I;
     public double R;
-    public int NZero;
     public byte[]? Z;
     public int N;
     public MemFlags Flags = MemFlags.Null;
     public byte Enc;
     public byte ESubtype;
-    public object? Obj;
-    public Action<object?>? XDel;
-    public SortedSet<long>? RowSet;
-    public HashSet<long>? BloomFilter;
+
+    private MemAux? _aux;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private MemAux EnsureAux() => _aux ??= new MemAux();
+
+    public int NZero
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _aux is null ? 0 : _aux.NZero;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value != 0 || _aux is not null) EnsureAux().NZero = value; }
+    }
+    public object? Obj
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _aux?.Obj;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null || _aux is not null) EnsureAux().Obj = value; }
+    }
+    public Action<object?>? XDel
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _aux?.XDel;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null || _aux is not null) EnsureAux().XDel = value; }
+    }
+    public SortedSet<long>? RowSet
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _aux?.RowSet;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null || _aux is not null) EnsureAux().RowSet = value; }
+    }
+    public HashSet<long>? BloomFilter
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _aux?.BloomFilter;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set { if (value is not null || _aux is not null) EnsureAux().BloomFilter = value; }
+    }
 
     public object? ToObject()
     {
@@ -109,6 +154,8 @@ public sealed class Mem
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Release()
     {
+        const MemFlags BufferMask = MemFlags.Str | MemFlags.Blob | MemFlags.Dyn;
+        if ((Flags & BufferMask) == 0) return;
         if ((Flags & MemFlags.Dyn) != 0 && XDel != null)
         {
             XDel(Z);
@@ -175,6 +222,7 @@ public struct P4Union
     public int[]? Ai;
     public SubProgram? PProgram;
     public object? PKeyInfo;
+    public SatsaviDB.Functions.FuncDef? FuncCache;
 }
 
 public enum CursorType : byte

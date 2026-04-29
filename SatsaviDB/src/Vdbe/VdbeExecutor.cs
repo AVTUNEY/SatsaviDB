@@ -104,7 +104,6 @@ public sealed class VdbeExecutor
         int pc = _v.Pc;
         int nOp = _v.NOp;
         int _safeCtr = 0;
-        int _lastPc = -1;
         System.Collections.Generic.Queue<int>? _pcTrace = null;
 
         bool traceEnabled = _v.Db is SatsaviConnection __tc && __tc.VdbeTrace;
@@ -131,7 +130,6 @@ public sealed class VdbeExecutor
                 if (_pcTrace.Count >= 30) _pcTrace.Dequeue();
                 _pcTrace.Enqueue(pc);
             }
-            _lastPc = pc;
             ref VdbeOp op = ref aOp[pc];
             int nextPc = pc + 1;
 
@@ -1812,9 +1810,13 @@ public sealed class VdbeExecutor
                         int nArgs = op.P1;
                         int baseArg = op.P2;
                         int resReg = op.P3;
-                        string? fnName = op.P4.Z;
 
-                        var func = FunctionRegistry.Lookup(fnName);
+                        var func = op.P4.FuncCache;
+                        if (func == null)
+                        {
+                            func = FunctionRegistry.Lookup(op.P4.Z);
+                            op.P4.FuncCache = func;
+                        }
                         if (func?.Scalar == null)
                         {
                             aMem[resReg].SetNull();
@@ -1836,9 +1838,13 @@ public sealed class VdbeExecutor
                         int nArgs = op.P1;
                         int baseArg = op.P2;
                         int accReg = op.P3;
-                        string? fnName = op.P4.Z;
 
-                        var func = FunctionRegistry.Lookup(fnName);
+                        var func = op.P4.FuncCache;
+                        if (func == null)
+                        {
+                            func = FunctionRegistry.Lookup(op.P4.Z);
+                            op.P4.FuncCache = func;
+                        }
                         if (func?.Step == null) break;
 
                         if (!TryGetAgg(accReg, out var agg))
@@ -1860,9 +1866,13 @@ public sealed class VdbeExecutor
                     {
                         int accReg = op.P1;
                         int resReg = op.P2 != 0 ? op.P2 : op.P1;
-                        string? fnName = op.P4.Z;
 
-                        var func = FunctionRegistry.Lookup(fnName);
+                        var func = op.P4.FuncCache;
+                        if (func == null)
+                        {
+                            func = FunctionRegistry.Lookup(op.P4.Z);
+                            op.P4.FuncCache = func;
+                        }
                         if (func?.Final == null)
                         {
                             aMem[resReg].SetNull();
@@ -2911,7 +2921,7 @@ public sealed class VdbeExecutor
                 case Opcode.Offset:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.AOffset == null || op.P2 >= cur.AOffset.Length)
+                        if (cur?.AOffset == null || op.P2 >= cur.NField)
                         { aMem[op.P3].SetNull(); break; }
                         aMem[op.P3].SetInt64((long)cur.AOffset[op.P2]);
                         break;
@@ -3193,9 +3203,13 @@ public sealed class VdbeExecutor
                         var nArgs = op.P1;
                         var baseArg = op.P2;
                         var accReg = op.P3;
-                        var fnName = op.P4.Z;
 
-                        var func = FunctionRegistry.Lookup(fnName);
+                        var func = op.P4.FuncCache;
+                        if (func == null)
+                        {
+                            func = FunctionRegistry.Lookup(op.P4.Z);
+                            op.P4.FuncCache = func;
+                        }
                         if (func?.Inverse == null) break;
 
                         if (!TryGetAgg(accReg, out var agg))
@@ -3514,59 +3528,47 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
     {
         cur.ARow = data;
 
-        var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
+        ReadOnlySpan<byte> span = data;
+        int pos = BTree.ReadVarInt(span, 0, out uint hdrSize);
         int headerEnd = (int)hdrSize;
 
-        const int StackMax = 128;
-        Span<uint> typesSpan   = stackalloc uint[StackMax];
-        Span<uint> offsetsSpan = stackalloc uint[StackMax];
+        var aType = cur.AType;
+        var aOffset = cur.AOffset;
+        if (aType == null || aType.Length < 8)
+        {
+            aType = new uint[16];
+            cur.AType = aType;
+        }
+        if (aOffset == null || aOffset.Length < 8)
+        {
+            aOffset = new uint[16];
+            cur.AOffset = aOffset;
+        }
+
         uint dataOff = (uint)headerEnd;
         int fieldCount = 0;
 
         while (pos < headerEnd)
         {
-            var (st, nb) = BTree.ReadVarInt(data, pos);
+            int nb = BTree.ReadVarInt(span, pos, out uint st);
             pos += nb;
 
-            if (fieldCount == StackMax)
+            if (fieldCount >= aType.Length)
             {
-                var typeHeap   = new uint[StackMax * 2];
-                var offsetHeap = new uint[StackMax * 2];
-                typesSpan.CopyTo(typeHeap);
-                offsetsSpan.CopyTo(offsetHeap);
-                typeHeap[fieldCount]   = st;
-                offsetHeap[fieldCount] = dataOff;
-                dataOff += (uint)VdbeMem.SerialTypeLen(st);
-                fieldCount++;
-                while (pos < headerEnd)
-                {
-                    var (st2, nb2) = BTree.ReadVarInt(data, pos);
-                    pos += nb2;
-                    if (fieldCount == typeHeap.Length)
-                    {
-                        Array.Resize(ref typeHeap, fieldCount * 2);
-                        Array.Resize(ref offsetHeap, fieldCount * 2);
-                    }
-                    offsetHeap[fieldCount] = dataOff;
-                    typeHeap[fieldCount]   = st2;
-                    dataOff += (uint)VdbeMem.SerialTypeLen(st2);
-                    fieldCount++;
-                }
-                cur.AType   = typeHeap[..fieldCount];
-                cur.AOffset = offsetHeap[..fieldCount];
-                cur.NField  = (short)fieldCount;
-                return;
+                int newLen = aType.Length * 2;
+                Array.Resize(ref aType, newLen);
+                Array.Resize(ref aOffset, newLen);
+                cur.AType = aType;
+                cur.AOffset = aOffset;
             }
 
-            offsetsSpan[fieldCount] = dataOff;
-            typesSpan[fieldCount]   = st;
+            aOffset[fieldCount] = dataOff;
+            aType[fieldCount] = st;
             dataOff += (uint)VdbeMem.SerialTypeLen(st);
             fieldCount++;
         }
 
-        cur.AType   = typesSpan.Slice(0, fieldCount).ToArray();
-        cur.AOffset = offsetsSpan.Slice(0, fieldCount).ToArray();
-        cur.NField  = (short)fieldCount;
+        cur.NField = (short)fieldCount;
     }
 
     private static Mem[] DeserializeEphRow(byte[] data)

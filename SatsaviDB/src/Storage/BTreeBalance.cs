@@ -1,0 +1,423 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+
+namespace SatsaviDB.Storage;
+
+internal sealed partial class BTree
+{
+    internal ResultCode BalanceAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx)
+    {
+        var page = cur.PPage!;
+        var wasLeaf = page.Leaf;
+
+        if (cur.IPage == 0)
+        {
+            var grc = GrowRoot(cur);
+            if (grc != ResultCode.OK) return grc;
+            page = cur.PPage!;
+
+            int rootIdx = (newCellIdx >= page.NCell) ? page.NCell : newCellIdx;
+            if (rootIdx > page.NCell) rootIdx = page.NCell;
+            newCellIdx = (ushort)rootIdx;
+        }
+
+        return SplitAndInsert(cur, newCell, newCellLen, newCellIdx);
+    }
+
+    private ResultCode GrowRoot(BtCursor cur)
+    {
+        var root = cur.PPage!;
+        bool wasLeaf = root.Leaf;
+
+        var rc = AllocatePage(out var child, out uint childPgno);
+        if (rc != ResultCode.OK) return rc;
+
+        var rootData = root.Data!;
+        var childData = child!.Data!;
+        int rootHdr = root.HdrOffset;
+        int childHdrSize = wasLeaf ? 8 : 12;
+        int rootCellCount = root.NCell;
+        var oldFlags = root.Flags;
+
+        rc = Bt!.Pager!.Write(root.DbPage!);
+        if (rc != ResultCode.OK) { Bt.Pager.Unref(child.DbPage!); return rc; }
+
+        Array.Copy(rootData, 0, childData, 0, rootData.Length);
+
+        if (rootHdr > 0)
+        {
+            int oldCellPtrStart = rootHdr + childHdrSize;
+            int cellPtrLen = rootCellCount * 2;
+            if (cellPtrLen > 0)
+                Array.Copy(childData, oldCellPtrStart, childData, childHdrSize, cellPtrLen);
+            Array.Copy(rootData, rootHdr, childData, 0, childHdrSize);
+            if (cellPtrLen > 0 && oldCellPtrStart > childHdrSize + cellPtrLen)
+                Array.Clear(childData, oldCellPtrStart, cellPtrLen);
+        }
+
+        child.HdrOffset = 0;
+        child.IsInit = false;
+        ParsePage(child);
+
+        byte interiorFlags;
+        if (wasLeaf)
+            interiorFlags = (byte)(oldFlags & ~PageTypeFlags.Leaf);
+        else
+            interiorFlags = (byte)oldFlags;
+
+        InitPage(root, interiorFlags);
+        BinaryPrimitives.WriteUInt32BigEndian(rootData.AsSpan(root.HdrOffset + 8), childPgno);
+
+        cur.ApPage[0] = root;
+        cur.AiIdx[0] = 0;
+        cur.ApPage[1] = child;  // Set ApPage[1] to maintain the page stack
+        cur.IPage = 1;
+        cur.PPage = child;
+        cur.Ix = (ushort)Math.Min(cur.Ix, child.NCell);
+
+        return ResultCode.OK;
+    }
+
+    private ResultCode SplitAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx)
+    {
+        var page = cur.PPage!;
+        var oldFlags = page.Flags;
+        bool isLeaf = page.Leaf;
+        bool isIntKey = page.IntKey;
+
+        var allCells = new List<byte[]>(page.NCell + 1);
+        for (int i = 0; i <= page.NCell; i++)
+        {
+            if (i == newCellIdx)
+                allCells.Add(newCell.AsSpan(0, newCellLen).ToArray());
+            if (i < page.NCell)
+            {
+                int co = GetCellOffsetStatic(page, i);
+                var ci = ParseCell(page, co);
+                var buf = new byte[ci.NSize];
+                Array.Copy(page.Data!, co, buf, 0, ci.NSize);
+                allCells.Add(buf);
+            }
+        }
+
+        uint oldRightPtr = 0;
+        if (!isLeaf)
+            oldRightPtr = BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8));
+
+        int total = allCells.Count;
+        int splitAt = total / 2;
+        if (splitAt < 1) splitAt = 1;
+        if (splitAt >= total) splitAt = total - 1;
+
+        var leftCells = allCells.GetRange(0, splitAt);
+        var rightCells = allCells.GetRange(splitAt, total - splitAt);
+
+        long dividerKey;
+        byte[] dividerKeyBytes;
+        uint promotedRightChild = 0;
+
+        if (isLeaf)
+        {
+            dividerKey = ParseCellKey(rightCells[0], isLeaf: true, isIntKey);
+            dividerKeyBytes = isIntKey ? Array.Empty<byte>() : rightCells[0];
+        }
+        else
+        {
+            var lastLeftCell = leftCells[leftCells.Count - 1];
+            dividerKey = ParseCellKey(lastLeftCell, isLeaf: false, isIntKey);
+            dividerKeyBytes = lastLeftCell;
+            promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(lastLeftCell.AsSpan(0, 4));
+            leftCells.RemoveAt(leftCells.Count - 1);
+        }
+
+        var rcAlloc = AllocatePage(out var rightSibling, out uint rightPgno);
+        if (rcAlloc != ResultCode.OK) return rcAlloc;
+        InitPage(rightSibling!, (byte)oldFlags);
+
+        var rcW = Bt!.Pager!.Write(page.DbPage!);
+        if (rcW != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcW; }
+
+        InitPage(page, (byte)oldFlags);
+
+        var rcLeft = WriteCellsToPage(page, leftCells);
+        if (rcLeft != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcLeft; }
+
+        var rcRight = WriteCellsToPage(rightSibling!, rightCells);
+        if (rcRight != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcRight; }
+
+        if (!isLeaf)
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8), promotedRightChild);
+            BinaryPrimitives.WriteUInt32BigEndian(rightSibling!.Data!.AsSpan(rightSibling.HdrOffset + 8), oldRightPtr);
+        }
+
+        byte[] dividerCell = BuildInteriorDividerCell(page.Pgno, dividerKey, dividerKeyBytes, isIntKey);
+
+        var rcWriteRight = Bt.Pager.Write(rightSibling!.DbPage!);
+        Bt.Pager.Unref(rightSibling!.DbPage!);
+        if (rcWriteRight != ResultCode.OK) return rcWriteRight;
+
+        var parent = cur.ApPage[cur.IPage - 1]!;
+        ushort idxInParent = cur.AiIdx[cur.IPage - 1];
+
+        var rcParent = InsertIntoInteriorPage(cur, parent, idxInParent, dividerCell, rightPgno, isInsertedLeftChild: true);
+        if (rcParent != ResultCode.OK) return rcParent;
+
+        cur.EState = CursorState.Invalid;
+        return ResultCode.OK;
+    }
+
+    private ResultCode InsertIntoInteriorPage(BtCursor cur, MemPage parent, ushort idxInParent,
+        byte[] dividerCell, uint newRightSiblingPgno, bool isInsertedLeftChild)
+    {
+        var rcW = Bt!.Pager!.Write(parent.DbPage!);
+        if (rcW != ResultCode.OK) return rcW;
+
+        ushort ncellBefore = parent.NCell;
+
+        var rcIns = TryInsertInteriorCell(parent, idxInParent, dividerCell);
+
+        if (rcIns == ResultCode.OK)
+        {
+            if (idxInParent < ncellBefore)
+            {
+
+                int newCo = GetCellOffsetStatic(parent, idxInParent + 1);
+                BinaryPrimitives.WriteUInt32BigEndian(parent.Data!.AsSpan(newCo, 4), newRightSiblingPgno);
+            }
+            else
+            {
+
+                BinaryPrimitives.WriteUInt32BigEndian(parent.Data!.AsSpan(parent.HdrOffset + 8), newRightSiblingPgno);
+            }
+            var rcWAfter = Bt!.Pager!.Write(parent.DbPage!);
+            return rcWAfter;
+        }
+
+        if (rcIns != ResultCode.Full) return rcIns;
+
+        ushort savedIx = cur.Ix;
+        var savedPage = cur.PPage;
+        sbyte savedIPage = cur.IPage;
+
+        cur.IPage = (sbyte)(cur.IPage - 1);
+        cur.PPage = parent;
+        cur.Ix = idxInParent;
+
+        var rcSplit = SplitAndInsertInterior(cur, dividerCell, idxInParent, newRightSiblingPgno);
+
+        cur.IPage = savedIPage;
+        cur.PPage = savedPage;
+        cur.Ix = savedIx;
+
+        return rcSplit;
+    }
+
+    private ResultCode SplitAndInsertInterior(BtCursor cur, byte[] dividerCell, ushort newCellIdx, uint newRightSiblingPgno)
+    {
+        var page = cur.PPage!;
+
+        if (cur.IPage == 0)
+        {
+            var grc = GrowRoot(cur);
+            if (grc != ResultCode.OK) return grc;
+            page = cur.PPage!;
+            if (newCellIdx > page.NCell) newCellIdx = (ushort)page.NCell;
+        }
+
+        uint oldRightPtr = BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8));
+        uint postInsertRightPtr = newCellIdx == page.NCell ? newRightSiblingPgno : oldRightPtr;
+
+        var allCells = new List<byte[]>(page.NCell + 1);
+
+        for (int i = 0; i <= page.NCell; i++)
+        {
+            if (i == newCellIdx)
+            {
+                allCells.Add(dividerCell);
+
+                if (i < page.NCell)
+                {
+                    int co = GetCellOffsetStatic(page, i);
+                    var ci = ParseCell(page, co);
+                    var buf = new byte[ci.NSize];
+                    Array.Copy(page.Data!, co, buf, 0, ci.NSize);
+                    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), newRightSiblingPgno);
+                    allCells.Add(buf);
+                }
+            }
+            else if (i < page.NCell)
+            {
+                int co = GetCellOffsetStatic(page, i);
+                var ci = ParseCell(page, co);
+                var buf = new byte[ci.NSize];
+                Array.Copy(page.Data!, co, buf, 0, ci.NSize);
+                allCells.Add(buf);
+            }
+        }
+
+        var oldFlags = page.Flags;
+        int total = allCells.Count;
+        int splitAt = total / 2;
+        if (splitAt < 1) splitAt = 1;
+        if (splitAt >= total) splitAt = total - 1;
+
+        var leftCells = allCells.GetRange(0, splitAt);
+        var rightCells = allCells.GetRange(splitAt, total - splitAt);
+
+        var promotedDivider = rightCells[0];
+        uint promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(promotedDivider.AsSpan(0, 4));
+        rightCells.RemoveAt(0);
+
+        var rcAlloc = AllocatePage(out var rightSibling, out uint rightPgno);
+        if (rcAlloc != ResultCode.OK) return rcAlloc;
+        InitPage(rightSibling!, (byte)oldFlags);
+
+        var rcW = Bt!.Pager!.Write(page.DbPage!);
+        if (rcW != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcW; }
+
+        InitPage(page, (byte)oldFlags);
+
+        var rcLeft = WriteCellsToPage(page, leftCells);
+        if (rcLeft != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcLeft; }
+
+        BinaryPrimitives.WriteUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8), promotedRightChild);
+
+        var rcRight = WriteCellsToPage(rightSibling!, rightCells);
+        if (rcRight != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcRight; }
+
+        BinaryPrimitives.WriteUInt32BigEndian(rightSibling!.Data!.AsSpan(rightSibling.HdrOffset + 8), postInsertRightPtr);
+
+        long dividerKey = ParseCellKey(promotedDivider, isLeaf: false, isIntKey: page.IntKey);
+        byte[] keyBytes = page.IntKey ? Array.Empty<byte>() : promotedDivider;
+        byte[] newDivider = BuildInteriorDividerCell(page.Pgno, dividerKey, keyBytes, page.IntKey);
+
+        var rcWriteRight = Bt.Pager.Write(rightSibling!.DbPage!);
+        Bt.Pager.Unref(rightSibling!.DbPage!);
+        if (rcWriteRight != ResultCode.OK) return rcWriteRight;
+
+        var parent = cur.ApPage[cur.IPage - 1]!;
+        ushort idxInParent = cur.AiIdx[cur.IPage - 1];
+
+        return InsertIntoInteriorPage(cur, parent, idxInParent, newDivider, rightPgno, isInsertedLeftChild: true);
+    }
+
+    private static long ParseCellKey(byte[] cell, bool isLeaf, bool isIntKey)
+    {
+        int pos = 0;
+        if (!isLeaf) pos = 4;
+        if (isIntKey)
+        {
+            if (isLeaf)
+            {
+                var (_, nb1) = ReadVarInt(cell, pos);
+                pos += nb1;
+                var (key, _) = ReadVarInt(cell, pos);
+                return key;
+            }
+            else
+            {
+                var (key, _) = ReadVarInt(cell, pos);
+                return key;
+            }
+        }
+        return 0;
+    }
+
+    private static byte[] BuildInteriorDividerCell(uint leftChildPgno, long key, byte[] keyBytesForIndex, bool isIntKey)
+    {
+        if (isIntKey)
+        {
+
+            Span<byte> tmp = stackalloc byte[13];
+            BinaryPrimitives.WriteUInt32BigEndian(tmp, leftChildPgno);
+            int n = WriteVarInt(tmp.Slice(4), (ulong)key);
+            return tmp.Slice(0, 4 + n).ToArray();
+        }
+        else
+        {
+
+            int payloadSize = keyBytesForIndex.Length;
+            int pos = 0;
+            int prefix = 0;
+            var (existingPayload, prefBytes) = ReadVarInt(keyBytesForIndex, 0);
+            prefix = prefBytes;
+            int actualPayload = (int)existingPayload;
+
+            byte[] result = new byte[4 + 9 + actualPayload];
+            BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(0, 4), leftChildPgno);
+            int wn = WriteVarInt(result.AsSpan(4), (ulong)actualPayload);
+            Array.Copy(keyBytesForIndex, prefix, result, 4 + wn, actualPayload);
+            byte[] trimmed = new byte[4 + wn + actualPayload];
+            Array.Copy(result, 0, trimmed, 0, trimmed.Length);
+            return trimmed;
+        }
+    }
+
+    private static ResultCode WriteCellsToPage(MemPage page, List<byte[]> cells)
+    {
+        var data = page.Data!;
+        int hdr = page.HdrOffset;
+        uint usable = page.Bt!.UsableSize;
+        int count = cells.Count;
+        int ptrAreaEnd = page.CellOffset + count * 2;
+
+        int totalContent = 0;
+        for (int i = 0; i < count; i++) totalContent += cells[i].Length;
+
+        int contentStart = (int)usable - totalContent;
+        if (contentStart < ptrAreaEnd) 
+        { 
+            return ResultCode.Full; 
+        }
+
+        int cur = (int)usable;
+        for (int i = count - 1; i >= 0; i--)
+        {
+            var cell = cells[i];
+            cur -= cell.Length;
+            cell.AsSpan().CopyTo(data.AsSpan(cur));
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2), (ushort)cur);
+        }
+
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 3), (ushort)count);
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), (ushort)contentStart);
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 1), 0);
+        data[hdr + 7] = 0;
+        page.NCell = (ushort)count;
+        page.IsInit = true;
+        return ResultCode.OK;
+    }
+
+    private static ResultCode TryInsertInteriorCell(MemPage page, ushort idx, byte[] cell)
+    {
+        var data = page.Data!;
+        int hdr = page.HdrOffset;
+        int ptr = page.CellOffset + idx * 2;
+        uint usable = page.Bt!.UsableSize;
+        int cellLen = cell.Length;
+
+        ushort contentStart = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 5));
+        if (contentStart == 0) contentStart = (ushort)usable;
+
+        int ptrAreaEnd = page.CellOffset + (page.NCell + 1) * 2;
+        if (contentStart - cellLen < ptrAreaEnd) return ResultCode.Full;
+
+        var newContent = (ushort)(contentStart - cellLen);
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), newContent);
+        cell.AsSpan().CopyTo(data.AsSpan(newContent));
+
+        int nAfter = (page.NCell - idx) * 2;
+        if (nAfter > 0)
+            Array.Copy(data, ptr, data, ptr + 2, nAfter);
+
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(ptr), newContent);
+        page.NCell++;
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 3), page.NCell);
+        return ResultCode.OK;
+    }
+
+    internal ResultCode BalanceAndInsertPub(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx)
+        => BalanceAndInsert(cur, newCell, newCellLen, newCellIdx);
+}
