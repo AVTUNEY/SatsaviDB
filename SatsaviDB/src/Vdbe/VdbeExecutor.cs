@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 using SatsaviDB.Compiler;
@@ -20,6 +21,10 @@ public sealed class VdbeExecutor
     private readonly Vdbe _v;
 
     private readonly Dictionary<int, SatsaviAggContext> _aggCtx = new();
+
+    private readonly SatsaviContext _funcCtx = new();
+    private Mem[] _funcArgsBuf = new Mem[8];
+    private Mem[] _searchKeyBuf = new Mem[16];
 
     public VdbeExecutor(Vdbe v) => _v = v;
 
@@ -657,12 +662,12 @@ public sealed class VdbeExecutor
 
                 case Opcode.ResultRow:
                     {
-
                         int n = op.P2;
-                        var row = new Mem[n];
+                        if (_v.PResultRow == null || _v.PResultRow.Length != n)
+                            _v.PResultRow = new Mem[n];
+                        var row = _v.PResultRow;
                         for (int i = 0; i < n; i++)
-                            row[i] = aMem[op.P1 + i].ShallowCopy();
-                        _v.PResultRow = row;
+                            row[i] = aMem[op.P1 + i];
                         _v.Pc = nextPc;
                         return StepResult.Row;
                     }
@@ -1135,7 +1140,10 @@ public sealed class VdbeExecutor
                         int nField = op.P2;
                         int regBase = op.P1;
 
-                        var types = new uint[nField];
+                        Span<uint> types = nField <= 64
+                            ? stackalloc uint[64]
+                            : new uint[nField];
+
                         int total = 0;
                         for (int i = 0; i < nField; i++)
                         {
@@ -1143,14 +1151,27 @@ public sealed class VdbeExecutor
                             total += VdbeMem.SerialTypeLen(types[i]);
                         }
 
-                        var hdr = new byte[nField + 4];
+                        int maxHdrBytes = nField * 9 + 9;
+                        Span<byte> hdrSpan = maxHdrBytes <= 256
+                            ? stackalloc byte[256]
+                            : new byte[maxHdrBytes];
+
                         int hdrLen = 0;
-                        foreach (var t in types) hdrLen += WriteVarint(hdr.AsSpan(hdrLen), t);
+                        for (int i = 0; i < nField; i++)
+                            hdrLen += WriteVarint(hdrSpan.Slice(hdrLen), types[i]);
+
                         int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
-                        var record = new byte[hdrTotal + total];
-                        int pos = WriteVarint(record, (ulong)(hdrTotal));
-                        for (int i = 0; i < nField; i++) pos += WriteVarint(record.AsSpan(pos), types[i]);
-                        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(record.AsSpan(pos), aMem[regBase + i], types[i]);
+                        int recordSize = hdrTotal + total;
+
+                        var recordBuf = ArrayPool<byte>.Shared.Rent(recordSize);
+                        int pos = WriteVarint(recordBuf.AsSpan(), (ulong)hdrTotal);
+                        for (int i = 0; i < nField; i++) pos += WriteVarint(recordBuf.AsSpan(pos), types[i]);
+                        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(recordBuf.AsSpan(pos), aMem[regBase + i], types[i]);
+
+                        var record = new byte[pos];
+                        recordBuf.AsSpan(0, pos).CopyTo(record);
+                        ArrayPool<byte>.Shared.Return(recordBuf);
+
                         aMem[op.P3].SetBlob(record, pos);
                         break;
                     }
@@ -1613,7 +1634,6 @@ public sealed class VdbeExecutor
                                 }
                                 else
                                 {
-                                    // Committing — check for deferred FK violations
                                     if (acConn.DeferredFkViolations > 0)
                                     {
                                         acConn.DeferredFkViolations = 0;
@@ -1645,7 +1665,6 @@ public sealed class VdbeExecutor
                                 var attachedBtreeCb = sconnCb.GetAttachedBtree(schemaCb);
                                 if (attachedBtreeCb != null)
                                 {
-                                    // Ensure the attached btree is initialized before creating tables
                                     attachedBtreeCb.BeginTrans(1, out _);
                                     targetBtree = attachedBtreeCb;
                                     tblTag = tableOnlyCb;
@@ -1740,12 +1759,12 @@ public sealed class VdbeExecutor
                             break;
                         }
 
-                        var args = new Mem[nArgs];
+                        if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
                         for (int ai = 0; ai < nArgs; ai++)
-                            args[ai] = aMem[baseArg + ai];
+                            _funcArgsBuf[ai] = aMem[baseArg + ai];
 
-                        var fctx = new SatsaviContext(aMem[resReg], _v.Db);
-                        func.Scalar(fctx, args);
+                        _funcCtx.Reset(aMem[resReg], _v.Db);
+                        func.Scalar(_funcCtx, _funcArgsBuf);
                         break;
                     }
 
@@ -1763,11 +1782,11 @@ public sealed class VdbeExecutor
                         if (!_aggCtx.TryGetValue(accReg, out var agg))
                             _aggCtx[accReg] = agg = new SatsaviAggContext();
 
-                        var args = new Mem[nArgs];
+                        if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
                         for (int ai = 0; ai < nArgs; ai++)
-                            args[ai] = aMem[baseArg + ai];
+                            _funcArgsBuf[ai] = aMem[baseArg + ai];
 
-                        func.Step(agg, args);
+                        func.Step(agg, _funcArgsBuf);
                         break;
                     }
 
@@ -1788,8 +1807,8 @@ public sealed class VdbeExecutor
                         if (!_aggCtx.TryGetValue(accReg, out var agg))
                             agg = new SatsaviAggContext();
 
-                        var fctx = new SatsaviContext(aMem[resReg]);
-                        func.Final(agg, fctx);
+                        _funcCtx.Reset(aMem[resReg]);
+                        func.Final(agg, _funcCtx);
 
                         _aggCtx.Remove(accReg);
                         break;
@@ -2369,7 +2388,6 @@ public sealed class VdbeExecutor
 
                 case Opcode.FkCounter:
                     {
-                        // P1=0 means deferred, P1=1 means immediate, P2 = delta
                         bool treatAsDeferred = op.P1 == 0 ||
                             (_v.Db is global::SatsaviDB.SatsaviConnection fkDfConn0 && fkDfConn0.DeferForeignKeys);
                         if (treatAsDeferred && _v.Db is global::SatsaviDB.SatsaviConnection fkConn)
@@ -2593,7 +2611,6 @@ public sealed class VdbeExecutor
                     {
                         if (_v.Db is SatsaviConnection ssConn)
                         {
-                            // P4.Z encodes "pragmaName|||value"
                             var ssParts = (op.P4.Z ?? "").Split("|||", 2);
                             var ssName = ssParts[0];
                             var ssVal = ssParts.Length > 1 ? ssParts[1] : "";
@@ -3119,11 +3136,11 @@ public sealed class VdbeExecutor
                         if (!_aggCtx.TryGetValue(accReg, out var agg))
                             _aggCtx[accReg] = agg = new SatsaviAggContext();
 
-                        var args = new Mem[nArgs];
+                        if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
                         for (var ai = 0; ai < nArgs; ai++)
-                            args[ai] = aMem[baseArg + ai];
+                            _funcArgsBuf[ai] = aMem[baseArg + ai];
 
-                        func.Inverse(agg, args);
+                        func.Inverse(agg, _funcArgsBuf);
                         break;
                     }
 
@@ -3142,7 +3159,6 @@ public sealed class VdbeExecutor
 
                 case Opcode.RTreeFilter:
                     {
-                        // P1=cursor, P2=numDims, P3=firstReg (2*numDims values: min0,max0,min1,max1,...)
                         var cur = _v.Cursor(op.P1);
                         if (cur?.RTreeTable != null)
                         {
@@ -3409,22 +3425,33 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
         var headerEnd = (int)hdrSize;
 
-        var types = new System.Collections.Generic.List<uint>();
-        var offsets = new System.Collections.Generic.List<uint>();
-        var dataOff = (uint)headerEnd;
+        int fieldCount = 0;
+        int scanPos = pos;
+        while (scanPos < headerEnd)
+        {
+            var (_, nb) = BTree.ReadVarInt(data, scanPos);
+            scanPos += nb;
+            fieldCount++;
+        }
 
+        Span<uint> typesSpan = fieldCount <= 64 ? stackalloc uint[64] : new uint[fieldCount];
+        Span<uint> offsetsSpan = fieldCount <= 64 ? stackalloc uint[64] : new uint[fieldCount];
+        uint dataOff = (uint)headerEnd;
+
+        int fi = 0;
         while (pos < headerEnd)
         {
             var (st, nb) = BTree.ReadVarInt(data, pos);
             pos += nb;
-            offsets.Add(dataOff);
-            types.Add(st);
+            offsetsSpan[fi] = dataOff;
+            typesSpan[fi] = st;
             dataOff += (uint)VdbeMem.SerialTypeLen(st);
+            fi++;
         }
 
-        cur.AType = types.ToArray();
-        cur.AOffset = offsets.ToArray();
-        cur.NField = (short)types.Count;
+        cur.AType = typesSpan.Slice(0, fieldCount).ToArray();
+        cur.AOffset = offsetsSpan.Slice(0, fieldCount).ToArray();
+        cur.NField = (short)fieldCount;
     }
 
     private static Mem[] DeserializeEphRow(byte[] data)
@@ -3466,7 +3493,7 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
     private static byte[] SerializeMemRow(Mem[] row)
     {
         int nField = row.Length;
-        var types = new uint[nField];
+        Span<uint> types = nField <= 64 ? stackalloc uint[64] : new uint[nField];
         int dataLen = 0;
         for (int i = 0; i < nField; i++)
         {
@@ -3474,15 +3501,26 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
             dataLen += VdbeMem.SerialTypeLen(types[i]);
         }
 
-        var hdrBuf = new byte[nField * 5 + 5];
+        int maxHdrBytes = nField * 5 + 5;
+        int maxRecordSize = maxHdrBytes + dataLen;
+
+        var rentedBuf = ArrayPool<byte>.Shared.Rent(maxRecordSize);
         int hdrLen = 0;
-        foreach (var t in types) hdrLen += WriteVarint(hdrBuf.AsSpan(hdrLen), t);
+        for (int i = 0; i < nField; i++)
+            hdrLen += WriteVarint(rentedBuf.AsSpan(hdrLen), types[i]);
         int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
-        var record = new byte[hdrTotal + dataLen];
-        int pos = WriteVarint(record, (ulong)hdrTotal);
-        for (int i = 0; i < nField; i++) pos += WriteVarint(record.AsSpan(pos), types[i]);
-        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(record.AsSpan(pos), row[i], types[i]);
-        return record[..pos];
+
+        int pos = WriteVarint(rentedBuf.AsSpan(hdrLen, maxRecordSize - hdrLen), (ulong)hdrTotal);
+        int totalSize = hdrTotal + dataLen;
+        var finalBuf = ArrayPool<byte>.Shared.Rent(totalSize);
+        pos = WriteVarint(finalBuf.AsSpan(), (ulong)hdrTotal);
+        for (int i = 0; i < nField; i++) pos += WriteVarint(finalBuf.AsSpan(pos), types[i]);
+        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(finalBuf.AsSpan(pos), row[i], types[i]);
+        ArrayPool<byte>.Shared.Return(rentedBuf);
+
+        var record = finalBuf.AsSpan(0, pos).ToArray();
+        ArrayPool<byte>.Shared.Return(finalBuf);
+        return record;
     }
 
     private static string MemToString(Mem m)

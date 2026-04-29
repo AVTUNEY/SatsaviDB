@@ -48,7 +48,7 @@ public class Expr
     public Expr? Filter;
     public RaiseType RaiseHow;
     public Expr? LeftExpr;
-    public string? Alias; // used to store constraint name on check exprs
+    public string? Alias;
 }
 
 public enum RaiseType { Abort, Fail, Ignore, Rollback }
