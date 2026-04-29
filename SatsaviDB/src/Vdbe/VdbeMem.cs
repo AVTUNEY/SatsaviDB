@@ -1,5 +1,7 @@
 using System;
 using System.Buffers.Binary;
+using System.Buffers.Text;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace SatsaviDB.Vdbe;
@@ -44,13 +46,12 @@ public static class VdbeMem
         }
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
         {
-            var s = Encoding.UTF8.GetString(m.Z, 0, m.N).Trim();
-            if (long.TryParse(s, out val)) return true;
-            if (double.TryParse(s, System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture, out double d))
+            var span = m.Z.AsSpan(0, m.N).Trim((byte)' ');
+            if (Utf8Parser.TryParse(span, out long lv, out _)) { val = lv; return true; }
+            if (Utf8Parser.TryParse(span, out double dv, out _))
             {
-                val = (long)d;
-                return (double)val == d;
+                val = (long)dv;
+                return (double)val == dv;
             }
         }
         val = 0;
@@ -70,10 +71,8 @@ public static class VdbeMem
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { val = (double)m.I; return true; }
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
         {
-            var s = Encoding.UTF8.GetString(m.Z, 0, m.N).Trim();
-            if (double.TryParse(s, System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture, out val))
-                return true;
+            var span = m.Z.AsSpan(0, m.N).Trim((byte)' ');
+            if (Utf8Parser.TryParse(span, out val, out _)) return true;
         }
         val = 0.0;
         return false;
@@ -107,7 +106,18 @@ public static class VdbeMem
 
     private static void SetStringFromSystemString(Mem m, string s)
     {
-        var bytes = Encoding.UTF8.GetBytes(s);
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(s.Length);
+        byte[] bytes;
+        if (maxBytes <= 256)
+        {
+            Span<byte> tmp = stackalloc byte[256];
+            int written = Encoding.UTF8.GetBytes(s, tmp);
+            bytes = tmp.Slice(0, written).ToArray();
+        }
+        else
+        {
+            bytes = Encoding.UTF8.GetBytes(s);
+        }
         m.Z = bytes;
         m.N = bytes.Length;
         m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
@@ -203,17 +213,13 @@ public static class VdbeMem
 
             if (string.Equals(pColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
             {
-
-                string ls = System.Text.Encoding.UTF8.GetString(lhs.Z, 0, lhs.N);
-                string rs = System.Text.Encoding.UTF8.GetString(rhs.Z, 0, rhs.N);
-                return string.Compare(ls, rs, StringComparison.OrdinalIgnoreCase);
+                return NoCaseCompare(lhs.Z.AsSpan(0, lhs.N), rhs.Z.AsSpan(0, rhs.N));
             }
             if (string.Equals(pColl, "RTRIM", StringComparison.OrdinalIgnoreCase))
             {
-
-                string ls = System.Text.Encoding.UTF8.GetString(lhs.Z, 0, lhs.N).TrimEnd(' ');
-                string rs = System.Text.Encoding.UTF8.GetString(rhs.Z, 0, rhs.N).TrimEnd(' ');
-                int cmpR = CompareString(ls, rs);
+                var ls = lhs.Z.AsSpan(0, lhs.N).TrimEnd((byte)' ');
+                var rs = rhs.Z.AsSpan(0, rhs.N).TrimEnd((byte)' ');
+                int cmpR = ls.SequenceCompareTo(rs);
                 return cmpR;
             }
 
@@ -233,17 +239,22 @@ public static class VdbeMem
         return 0;
     }
 
-    private static int CompareString(string a, string b)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int NoCaseCompare(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
     {
         int len = Math.Min(a.Length, b.Length);
         for (int i = 0; i < len; i++)
         {
-            int d = a[i] - b[i];
+            byte ab = a[i], bb = b[i];
+            if (ab >= (byte)'A' && ab <= (byte)'Z') ab |= 0x20;
+            if (bb >= (byte)'A' && bb <= (byte)'Z') bb |= 0x20;
+            int d = ab - bb;
             if (d != 0) return d;
         }
         return a.Length - b.Length;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int CompareBytes(byte[] a, int aOff, int aLen,
                                     byte[] b, int bOff, int bLen)
     {

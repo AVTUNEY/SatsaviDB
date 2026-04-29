@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SatsaviDB.IO;
 using SatsaviDB.Types;
@@ -760,6 +761,7 @@ internal sealed partial class BTree
         return BinaryPrimitives.ReadUInt16BigEndian(page.Data!.AsSpan(idx));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static (uint value, int bytesConsumed) ReadVarInt(byte[] data, int pos)
     {
         ulong v = 0;
@@ -788,6 +790,7 @@ internal sealed partial class BTree
         return ((long)uv, n);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int WriteVarInt(Span<byte> buf, ulong v)
     {
         if (v <= 0x7f) { buf[0] = (byte)v; return 1; }
@@ -1310,6 +1313,7 @@ internal sealed partial class BTree
     internal static CellInfo ParseCellStatic(MemPage page, int cellOffset)
         => ParseCell(page, cellOffset);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int WriteVarIntStatic(Span<byte> buf, ulong v)
         => WriteVarInt(buf, v);
 

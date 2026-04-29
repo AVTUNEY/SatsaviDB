@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text;
 using SatsaviDB.Compiler;
 using SatsaviDB.Functions;
@@ -20,7 +21,42 @@ public sealed class VdbeExecutor
 {
     private readonly Vdbe _v;
 
-    private readonly Dictionary<int, SatsaviAggContext> _aggCtx = new();
+    private struct AggSlot { public int Key; public SatsaviAggContext? Val; }
+    private AggSlot[] _aggSlots = new AggSlot[4];
+    private int _aggCount = 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryGetAgg(int key, out SatsaviAggContext? agg)
+    {
+        for (int i = 0; i < _aggCount; i++)
+            if (_aggSlots[i].Key == key) { agg = _aggSlots[i].Val; return true; }
+        agg = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void SetAgg(int key, SatsaviAggContext val)
+    {
+        for (int i = 0; i < _aggCount; i++)
+            if (_aggSlots[i].Key == key) { _aggSlots[i].Val = val; return; }
+        if (_aggCount == _aggSlots.Length)
+            Array.Resize(ref _aggSlots, _aggSlots.Length * 2);
+        _aggSlots[_aggCount++] = new AggSlot { Key = key, Val = val };
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RemoveAgg(int key)
+    {
+        for (int i = 0; i < _aggCount; i++)
+        {
+            if (_aggSlots[i].Key == key)
+            {
+                _aggSlots[i] = _aggSlots[--_aggCount];
+                _aggSlots[_aggCount] = default;
+                return;
+            }
+        }
+    }
 
     private readonly SatsaviContext _funcCtx = new();
     private Mem[] _funcArgsBuf = new Mem[8];
@@ -1779,8 +1815,11 @@ public sealed class VdbeExecutor
                         var func = FunctionRegistry.Lookup(fnName);
                         if (func?.Step == null) break;
 
-                        if (!_aggCtx.TryGetValue(accReg, out var agg))
-                            _aggCtx[accReg] = agg = new SatsaviAggContext();
+                        if (!TryGetAgg(accReg, out var agg))
+                        {
+                            agg = new SatsaviAggContext();
+                            SetAgg(accReg, agg);
+                        }
 
                         if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
                         for (int ai = 0; ai < nArgs; ai++)
@@ -1804,13 +1843,13 @@ public sealed class VdbeExecutor
                             break;
                         }
 
-                        if (!_aggCtx.TryGetValue(accReg, out var agg))
+                        if (!TryGetAgg(accReg, out var agg))
                             agg = new SatsaviAggContext();
 
                         _funcCtx.Reset(aMem[resReg]);
                         func.Final(agg, _funcCtx);
 
-                        _aggCtx.Remove(accReg);
+                        RemoveAgg(accReg);
                         break;
                     }
 
@@ -3133,8 +3172,11 @@ public sealed class VdbeExecutor
                         var func = FunctionRegistry.Lookup(fnName);
                         if (func?.Inverse == null) break;
 
-                        if (!_aggCtx.TryGetValue(accReg, out var agg))
-                            _aggCtx[accReg] = agg = new SatsaviAggContext();
+                        if (!TryGetAgg(accReg, out var agg))
+                        {
+                            agg = new SatsaviAggContext();
+                            SetAgg(accReg, agg);
+                        }
 
                         if (_funcArgsBuf.Length != nArgs) _funcArgsBuf = new Mem[nArgs];
                         for (var ai = 0; ai < nArgs; ai++)
@@ -3423,35 +3465,60 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         cur.ARow = data;
 
         var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
-        var headerEnd = (int)hdrSize;
+        int headerEnd = (int)hdrSize;
 
-        int fieldCount = 0;
-        int scanPos = pos;
-        while (scanPos < headerEnd)
-        {
-            var (_, nb) = BTree.ReadVarInt(data, scanPos);
-            scanPos += nb;
-            fieldCount++;
-        }
-
-        Span<uint> typesSpan = fieldCount <= 64 ? stackalloc uint[64] : new uint[fieldCount];
-        Span<uint> offsetsSpan = fieldCount <= 64 ? stackalloc uint[64] : new uint[fieldCount];
+        // Single-pass with stackalloc — no pre-count needed, spills to heap only for >128 cols
+        const int StackMax = 128;
+        Span<uint> typesSpan   = stackalloc uint[StackMax];
+        Span<uint> offsetsSpan = stackalloc uint[StackMax];
         uint dataOff = (uint)headerEnd;
+        int fieldCount = 0;
 
-        int fi = 0;
         while (pos < headerEnd)
         {
             var (st, nb) = BTree.ReadVarInt(data, pos);
             pos += nb;
-            offsetsSpan[fi] = dataOff;
-            typesSpan[fi] = st;
+
+            if (fieldCount == StackMax)
+            {
+                // Rare: >128 columns — spill to heap, copy what we have
+                var typeHeap   = new uint[StackMax * 2];
+                var offsetHeap = new uint[StackMax * 2];
+                typesSpan.CopyTo(typeHeap);
+                offsetsSpan.CopyTo(offsetHeap);
+                typeHeap[fieldCount]   = st;
+                offsetHeap[fieldCount] = dataOff;
+                dataOff += (uint)VdbeMem.SerialTypeLen(st);
+                fieldCount++;
+                while (pos < headerEnd)
+                {
+                    var (st2, nb2) = BTree.ReadVarInt(data, pos);
+                    pos += nb2;
+                    if (fieldCount == typeHeap.Length)
+                    {
+                        Array.Resize(ref typeHeap, fieldCount * 2);
+                        Array.Resize(ref offsetHeap, fieldCount * 2);
+                    }
+                    offsetHeap[fieldCount] = dataOff;
+                    typeHeap[fieldCount]   = st2;
+                    dataOff += (uint)VdbeMem.SerialTypeLen(st2);
+                    fieldCount++;
+                }
+                cur.AType   = typeHeap[..fieldCount];
+                cur.AOffset = offsetHeap[..fieldCount];
+                cur.NField  = (short)fieldCount;
+                return;
+            }
+
+            offsetsSpan[fieldCount] = dataOff;
+            typesSpan[fieldCount]   = st;
             dataOff += (uint)VdbeMem.SerialTypeLen(st);
-            fi++;
+            fieldCount++;
         }
 
-        cur.AType = typesSpan.Slice(0, fieldCount).ToArray();
+        cur.AType   = typesSpan.Slice(0, fieldCount).ToArray();
         cur.AOffset = offsetsSpan.Slice(0, fieldCount).ToArray();
-        cur.NField = (short)fieldCount;
+        cur.NField  = (short)fieldCount;
     }
 
     private static Mem[] DeserializeEphRow(byte[] data)
