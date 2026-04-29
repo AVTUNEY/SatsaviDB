@@ -36,6 +36,8 @@ public delegate void SatsaviAggStepFunc(SatsaviAggContext agg, Mem[] args);
 
 public delegate void SatsaviAggFinalFunc(SatsaviAggContext agg, SatsaviContext result);
 
+public delegate void SatsaviAggInverseFunc(SatsaviAggContext agg, Mem[] args);
+
 public sealed class FuncDef
 {
     public string Name;
@@ -44,14 +46,15 @@ public sealed class FuncDef
     public SatsaviScalarFunc? Scalar;
     public SatsaviAggStepFunc? Step;
     public SatsaviAggFinalFunc? Final;
+    public SatsaviAggInverseFunc? Inverse;
 
     public FuncDef(string name, int nArg, SatsaviScalarFunc scalar)
     {
         Name = name; NArg = nArg; Scalar = scalar;
     }
-    public FuncDef(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final)
+    public FuncDef(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
     {
-        Name = name; NArg = nArg; Step = step; Final = final;
+        Name = name; NArg = nArg; Step = step; Final = final; Inverse = inverse;
     }
 }
 

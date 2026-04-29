@@ -387,7 +387,9 @@ public static class SelectCompiler
                 {
                     if (e.Over == null || !winAggNames.Contains(e.Name ?? "")) continue;
                     if (aggWinArgCols.ContainsKey(e)) continue;
-                    Expr? argExpr = (e.Args?.Count >= 1 && !string.Equals(e.Name, "COUNT", StringComparison.OrdinalIgnoreCase))
+                    Expr? argExpr = (e.Args?.Count >= 1
+                        && !(string.Equals(e.Name, "COUNT", StringComparison.OrdinalIgnoreCase)
+                             && e.Args[0].Kind == ExprKind.Star))
                         ? e.Args[0] : null;
                     int dataCol;
                     if (argExpr != null)
@@ -574,6 +576,12 @@ public static class SelectCompiler
             int wRowIdxReg = ctx.AllocTemp();
             b.AddOp2(Opcode.Integer, -1, wRowIdxReg);
 
+            int wAbsRowIdxReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.Integer, -1, wAbsRowIdxReg);
+
+            int wPartStartReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.Integer, 0, wPartStartReg);
+
             int wRankReg = ctx.AllocTemp();
             int wDenseRankReg = ctx.AllocTemp();
             int isFirstRowReg = ctx.AllocTemp();
@@ -638,6 +646,7 @@ public static class SelectCompiler
 
             b.AddOp2(Opcode.AddImm, wCounterReg, 1);
             b.AddOp2(Opcode.AddImm, wRowIdxReg, 1);
+            b.AddOp2(Opcode.AddImm, wAbsRowIdxReg, 1);
 
             if (nSortKey > 0)
             {
@@ -678,6 +687,7 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.Integer, 1, wRankReg);
                 b.AddOp2(Opcode.Integer, 1, wDenseRankReg);
                 b.AddOp2(Opcode.Integer, 0, wRowIdxReg);
+                b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, wPartStartReg);
 
                 foreach (var (wAggExpr, wAggFn, _) in aggWinFuncs)
                 {
@@ -801,7 +811,7 @@ public static class SelectCompiler
                 if (IsDefaultFrame(aggExpr.Over)) continue;
                 var spec = aggExpr.Over!;
                 EmitFrameWindowAgg(
-                    wSorterCur, wRowIdxReg, wTotalRowsReg,
+                    wSorterCur, wAbsRowIdxReg, wPartStartReg, wTotalRowsReg,
                     aggFn, argDataCol,
                     spec.FrameStartOffset, spec.FrameEndOffset,
                     spec.FrameStart, spec.FrameEnd,
@@ -5058,7 +5068,8 @@ public static class SelectCompiler
 
     private static void EmitFrameWindowAgg(
         int wSorterCur,
-        int wRowIdxReg,
+        int wAbsRowIdxReg,
+        int wPartStartReg,
         int wTotalRowsReg,
         string aggFn,
         int argDataCol,
@@ -5070,17 +5081,15 @@ public static class SelectCompiler
         CompileContext ctx,
         VdbeBuilder b)
     {
-        string fn = aggFn.ToUpperInvariant();
+        var fn = aggFn.ToUpperInvariant();
 
         int frameStartReg = ctx.AllocTemp();
         int frameEndReg = ctx.AllocTemp();
-        int zeroReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.Integer, 0, zeroReg);
 
         switch (frameStartBound)
         {
             case WindowFrameBound.UnboundedPreceding:
-                b.AddOp2(Opcode.Integer, 0, frameStartReg);
+                b.AddOp2(Opcode.SCopy, wPartStartReg, frameStartReg);
                 break;
 
             case WindowFrameBound.Preceding:
@@ -5091,17 +5100,17 @@ public static class SelectCompiler
                     else
                         b.AddOp2(Opcode.Integer, 1, offR);
 
-                    b.AddOp3(Opcode.Subtract, wRowIdxReg, offR, frameStartReg);
+                    b.AddOp3(Opcode.Subtract, wAbsRowIdxReg, offR, frameStartReg);
 
                     int clampL = b.MakeLabel();
-                    b.AddOp3(Opcode.Ge, frameStartReg, clampL, zeroReg);
-                    b.AddOp2(Opcode.Integer, 0, frameStartReg);
+                    b.AddOp3(Opcode.Ge, frameStartReg, clampL, wPartStartReg);
+                    b.AddOp2(Opcode.SCopy, wPartStartReg, frameStartReg);
                     b.ResolveLabel(clampL);
                     break;
                 }
 
             case WindowFrameBound.CurrentRow:
-                b.AddOp2(Opcode.SCopy, wRowIdxReg, frameStartReg);
+                b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameStartReg);
                 break;
 
             case WindowFrameBound.Following:
@@ -5111,7 +5120,7 @@ public static class SelectCompiler
                         ExprCompiler.Compile(frameStartOffsetExpr, offR, ctx);
                     else
                         b.AddOp2(Opcode.Integer, 1, offR);
-                    b.AddOp3(Opcode.Add, wRowIdxReg, offR, frameStartReg);
+                    b.AddOp3(Opcode.Add, wAbsRowIdxReg, offR, frameStartReg);
                     break;
                 }
 
@@ -5136,7 +5145,7 @@ public static class SelectCompiler
         switch (frameEndBound)
         {
             case WindowFrameBound.UnboundedPreceding:
-                b.AddOp2(Opcode.Integer, 0, frameEndReg);
+                b.AddOp2(Opcode.SCopy, wPartStartReg, frameEndReg);
                 break;
 
             case WindowFrameBound.Preceding:
@@ -5146,16 +5155,16 @@ public static class SelectCompiler
                         ExprCompiler.Compile(frameEndOffsetExpr, offR, ctx);
                     else
                         b.AddOp2(Opcode.Integer, 1, offR);
-                    b.AddOp3(Opcode.Subtract, wRowIdxReg, offR, frameEndReg);
+                    b.AddOp3(Opcode.Subtract, wAbsRowIdxReg, offR, frameEndReg);
                     int clampL = b.MakeLabel();
-                    b.AddOp3(Opcode.Ge, frameEndReg, clampL, zeroReg);
-                    b.AddOp2(Opcode.Integer, 0, frameEndReg);
+                    b.AddOp3(Opcode.Ge, frameEndReg, clampL, wPartStartReg);
+                    b.AddOp2(Opcode.SCopy, wPartStartReg, frameEndReg);
                     b.ResolveLabel(clampL);
                     break;
                 }
 
             case WindowFrameBound.CurrentRow:
-                b.AddOp2(Opcode.SCopy, wRowIdxReg, frameEndReg);
+                b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameEndReg);
                 break;
 
             case WindowFrameBound.Following:
@@ -5165,7 +5174,7 @@ public static class SelectCompiler
                         ExprCompiler.Compile(frameEndOffsetExpr, offR, ctx);
                     else
                         b.AddOp2(Opcode.Integer, 1, offR);
-                    b.AddOp3(Opcode.Add, wRowIdxReg, offR, frameEndReg);
+                    b.AddOp3(Opcode.Add, wAbsRowIdxReg, offR, frameEndReg);
 
                     int clampL = b.MakeLabel();
                     b.AddOp3(Opcode.Le, frameEndReg, clampL, maxEndReg);
@@ -5212,7 +5221,15 @@ public static class SelectCompiler
         switch (fn)
         {
             case "COUNT":
-                b.AddOp2(Opcode.AddImm, aggResultReg, 1);
+                if (argDataCol >= 0)
+                {
+                    int skipNullL = b.MakeLabel();
+                    b.AddOp2(Opcode.IsNull, tempValReg, skipNullL);
+                    b.AddOp2(Opcode.AddImm, aggResultReg, 1);
+                    b.ResolveLabel(skipNullL);
+                }
+                else
+                    b.AddOp2(Opcode.AddImm, aggResultReg, 1);
                 break;
 
             case "SUM":

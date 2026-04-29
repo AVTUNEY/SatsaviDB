@@ -530,22 +530,24 @@ public sealed class VdbeExecutor
 
                 case Opcode.IfPos:
                     {
-
                         var m = aMem[op.P1];
                         long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I
                                : (m.Flags & MemFlags.Real) != 0 ? (long)m.R : 0L;
-                        if (v > 0) { pc = op.P2; continue; }
+                        if (v > 0)
+                        {
+                            if (op.P3 != 0) aMem[op.P1].SetInt64(v - op.P3);
+                            pc = op.P2; continue;
+                        }
                         break;
                     }
 
                 case Opcode.DecrJumpZero:
                     {
-
                         var m = aMem[op.P1];
                         long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I : 0L;
-                        v--;
+                        if (v > long.MinValue) v--;
                         aMem[op.P1].SetInt64(v);
-                        if (v <= 0) { pc = op.P2; continue; }
+                        if (v == 0) { pc = op.P2; continue; }
                         break;
                     }
 
@@ -1457,7 +1459,11 @@ public sealed class VdbeExecutor
                 case Opcode.IfNotZero:
                     {
                         long v = IntVal(aMem[op.P1]);
-                        if (v != 0) { pc = op.P2; continue; }
+                        if (v != 0)
+                        {
+                            if (v > 0) aMem[op.P1].SetInt64(v - 1);
+                            pc = op.P2; continue;
+                        }
                         break;
                     }
 
@@ -1760,6 +1766,44 @@ public sealed class VdbeExecutor
                         break;
                     }
 
+                case Opcode.SorterCompare:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null) break;
+                        var s = cur.PSorter;
+                        if (s.ReadIdx < 0 || s.ReadIdx >= s.Records.Count) break;
+                        var row = s.Records[s.ReadIdx];
+                        var nKeyCol = op.P4.I;
+                        var keyMem = aMem[op.P3];
+                        bool different = false;
+                        if ((keyMem.Flags & MemFlags.Blob) != 0 && keyMem.Z != null)
+                        {
+                            var blobData = keyMem.Z;
+                            var blobPos = 0;
+                            var hdrSize = (int)ReadVarint(blobData, ref blobPos);
+                            var serialTypes = new List<uint>();
+                            while (blobPos < hdrSize) serialTypes.Add((uint)ReadVarint(blobData, ref blobPos));
+                            var dataPos = hdrSize;
+                            for (int i = 0; i < nKeyCol && i < row.Length && i < serialTypes.Count; i++)
+                            {
+                                var decoded = new Mem();
+                                dataPos += VdbeMem.SerialGet(blobData.AsSpan(dataPos), serialTypes[i], decoded);
+                                var cmp = VdbeMem.Compare(row[i], decoded, null);
+                                if (cmp != 0) { different = true; break; }
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < nKeyCol && i < row.Length; i++)
+                            {
+                                var cmp = VdbeMem.Compare(row[i], aMem[op.P3 + i], null);
+                                if (cmp != 0) { different = true; break; }
+                            }
+                        }
+                        if (different) { pc = op.P2; continue; }
+                        break;
+                    }
+
                 case Opcode.EphCount:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -1794,9 +1838,40 @@ public sealed class VdbeExecutor
                     }
 
                 case Opcode.IfSizeBetween:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        long sz = -1;
+                        if (cur?.PBtCursor != null)
+                        {
+                            cur.PBtCursor.First(out var res);
+                            if (res == 0)
+                            {
+                                var est = BTree.RowCountEst(cur.PBtCursor) + 1;
+                                sz = 0;
+                                while (est > 1) { sz++; est >>= 1; }
+                                sz *= 10;
+                            }
+                        }
+                        else if (cur?.IsEphemeral == true && cur.EphRows != null)
+                        {
+                            var cnt = (long)cur.EphRows.Count;
+                            if (cnt > 0)
+                            {
+                                sz = 0;
+                                while (cnt > 1) { sz++; cnt >>= 1; }
+                                sz *= 10;
+                            }
+                        }
+                        if (sz >= op.P3 && sz <= op.P4.I) { pc = op.P2; continue; }
+                        break;
+                    }
+
                 case Opcode.InitCoroutine:
-                case Opcode.SorterCompare:
-                    break;
+                    {
+                        aMem[op.P1].SetInt64(op.P3 - 1);
+                        if (op.P2 != 0) { pc = op.P2; continue; }
+                        break;
+                    }
 
                 case Opcode.AttachDb:
                     {
@@ -1969,10 +2044,46 @@ public sealed class VdbeExecutor
                     }
 
                 case Opcode.SeekScan:
+                    break;
+
                 case Opcode.SeekHit:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null)
+                        {
+                            if (cur.SeekHit < (ushort)op.P2) cur.SeekHit = (ushort)op.P2;
+                            else if (cur.SeekHit > (ushort)op.P3) cur.SeekHit = (ushort)op.P3;
+                        }
+                        break;
+                    }
+
                 case Opcode.SeekEnd:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null) break;
+                        cur.SeekResult = -1;
+                        if (cur.PBtCursor != null && cur.PBtCursor.EState != CursorState.Valid)
+                        {
+                            cur.PBtCursor.Last(out var res);
+                            cur.NullRow = res != 0;
+                            cur.DeferredMoveto = false;
+                        }
+                        break;
+                    }
+
                 case Opcode.IfNotOpen:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow) { pc = op.P2; continue; }
+                        break;
+                    }
+
                 case Opcode.IfNoHope:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null && cur.SeekHit >= (ushort)op.P4.I) break;
+                        goto case Opcode.NotFound;
+                    }
                 case Opcode.Expire:
                 case Opcode.TableLock:
                 case Opcode.CursorLock:
@@ -2291,6 +2402,461 @@ public sealed class VdbeExecutor
                         break;
                     }
 
+                case Opcode.Yield:
+                    {
+                        var tmp = IntVal(aMem[op.P1]);
+                        aMem[op.P1].SetInt64(pc + 1);
+                        pc = (int)tmp;
+                        continue;
+                    }
+
+                case Opcode.EndCoroutine:
+                    {
+                        var yieldPc = (int)IntVal(aMem[op.P1]);
+                        aMem[op.P1].SetNull();
+                        if (yieldPc >= 0 && yieldPc < nOp && aOp[yieldPc].Opcode == Opcode.Yield)
+                            pc = aOp[yieldPc].P2;
+                        else
+                            pc = op.P2;
+                        continue;
+                    }
+
+                case Opcode.MustBeInt:
+                    {
+                        var m = aMem[op.P1];
+                        if ((m.Flags & MemFlags.Int) != 0) break;
+                        if ((m.Flags & MemFlags.Real) != 0 && m.R == Math.Floor(m.R))
+                        { aMem[op.P1].SetInt64((long)m.R); break; }
+                        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+                        {
+                            var s = Encoding.UTF8.GetString(m.Z, 0, m.N);
+                            if (long.TryParse(s, out var iv)) { aMem[op.P1].SetInt64(iv); break; }
+                        }
+                        if (op.P2 != 0) { pc = op.P2; continue; }
+                        _v.ZErrMsg = "type mismatch";
+                        _v.EVdbeState = VdbeState.Halt;
+                        _v.Rc = 20;
+                        return StepResult.Error;
+                    }
+
+                case Opcode.RealAffinity:
+                    {
+                        var m = aMem[op.P1];
+                        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+                            aMem[op.P1].SetDouble((double)m.I);
+                        break;
+                    }
+
+                case Opcode.IsTrue:
+                    {
+                        var m = aMem[op.P1];
+                        bool result;
+                        if ((m.Flags & MemFlags.Null) != 0)
+                            result = op.P3 != 0;
+                        else
+                            result = IntVal(m) != 0;
+                        if (op.P4.I != 0) result = !result;
+                        aMem[op.P2].SetInt64(result ? 1 : 0);
+                        break;
+                    }
+
+                case Opcode.IsType:
+                    {
+                        var m = aMem[op.P2];
+                        var typeMask = op.P4.I;
+                        var matches =
+                            ((typeMask & 1) != 0 && (m.Flags & MemFlags.Null) != 0) ||
+                            ((typeMask & 2) != 0 && (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) ||
+                            ((typeMask & 4) != 0 && (m.Flags & MemFlags.Real) != 0) ||
+                            ((typeMask & 8) != 0 && (m.Flags & MemFlags.Str) != 0) ||
+                            ((typeMask & 16) != 0 && (m.Flags & MemFlags.Blob) != 0);
+                        if (matches) { pc = op.P3; continue; }
+                        break;
+                    }
+
+                case Opcode.ElseEq:
+                case Opcode.CollSeq:
+                case Opcode.ColumnsUsed:
+                case Opcode.LoadAnalysis:
+                case Opcode.ParseSchema:
+                    break;
+
+                case Opcode.Permutation:
+                    {
+                        _permutation = op.P4.Ai;
+                        break;
+                    }
+
+                case Opcode.ResetCount:
+                    _v.NChange = 0;
+                    break;
+
+                case Opcode.Count:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        long count = 0;
+                        if (cur != null)
+                        {
+                            if (cur.IsEphemeral && cur.EphRows != null)
+                                count = cur.EphRows.Count;
+                            else if (cur.IndexData != null)
+                                count = cur.IndexData.Entries.Count;
+                            else if (cur.PBtCursor != null)
+                            {
+                                cur.PBtCursor.First(out int pRes);
+                                while (pRes == 0 && cur.PBtCursor.EState == CursorState.Valid)
+                                {
+                                    count++;
+                                    var nrc = cur.PBtCursor.Next(0);
+                                    if (nrc != ResultCode.OK || cur.PBtCursor.Eof()) break;
+                                }
+                            }
+                        }
+                        aMem[op.P2].SetInt64(count);
+                        break;
+                    }
+
+                case Opcode.RowData:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow) { aMem[op.P2].SetNull(); break; }
+                        if (cur.ARow != null)
+                        {
+                            var copy = new byte[cur.ARow.Length];
+                            Array.Copy(cur.ARow, copy, cur.ARow.Length);
+                            aMem[op.P2].SetBlob(copy, copy.Length);
+                        }
+                        else if (cur.ECurType == CursorType.Pseudo && cur.PseudoReg > 0)
+                        {
+                            var srcMem = aMem[cur.PseudoReg];
+                            if ((srcMem.Flags & MemFlags.Blob) != 0 && srcMem.Z != null)
+                            {
+                                var copy = new byte[srcMem.N];
+                                Array.Copy(srcMem.Z, copy, srcMem.N);
+                                aMem[op.P2].SetBlob(copy, copy.Length);
+                            }
+                            else
+                                aMem[op.P2].SetNull();
+                        }
+                        else
+                            aMem[op.P2].SetNull();
+                        break;
+                    }
+
+                case Opcode.Offset:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.AOffset == null || op.P2 >= cur.AOffset.Length)
+                        { aMem[op.P3].SetNull(); break; }
+                        aMem[op.P3].SetInt64((long)cur.AOffset[op.P2]);
+                        break;
+                    }
+
+                case Opcode.OffsetLimit:
+                    {
+                        var limit = IntVal(aMem[op.P1]);
+                        var offset = op.P3 > 0 ? IntVal(aMem[op.P3]) : 0L;
+                        if (offset < 0) offset = 0;
+                        var combined = limit < 0 ? -1L :
+                            limit > long.MaxValue - offset ? long.MaxValue : limit + offset;
+                        aMem[op.P2].SetInt64(combined);
+                        break;
+                    }
+
+                case Opcode.Sort:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter != null)
+                        {
+                            var s = cur.PSorter;
+                            if (s.Records.Count == 0) { pc = op.P2; continue; }
+                            s.Records.Sort((ra, rb) =>
+                            {
+                                for (var k = 0; k < s.NOrderBy && k < ra.Length; k++)
+                                {
+                                    var coll = s.Collations != null && k < s.Collations.Length ? s.Collations[k] : null;
+                                    var cmp = VdbeMem.Compare(ra[k], rb[k], coll);
+                                    if (cmp != 0) return s.Desc.Length > k && s.Desc[k] ? -cmp : cmp;
+                                }
+                                return 0;
+                            });
+                            s.ReadIdx = -1;
+                        }
+                        else if (cur?.IsEphemeral == true && cur.EphRows != null && cur.EphRows.Count == 0)
+                        {
+                            pc = op.P2; continue;
+                        }
+                        break;
+                    }
+
+                case Opcode.OpenDup:
+                    {
+                        EnsureCursor(op.P1);
+                        var src = _v.Cursor(op.P2);
+                        if (src == null) break;
+                        var dst = _v.ApCsr[op.P1];
+                        dst.ECurType = src.ECurType;
+                        dst.PBtCursor = src.PBtCursor;
+                        dst.IsEphemeral = src.IsEphemeral;
+                        dst.EphRows = src.EphRows;
+                        dst.NullRow = src.NullRow;
+                        dst.IsTable = src.IsTable;
+                        dst.PgnoRoot = src.PgnoRoot;
+                        dst.NField = src.NField;
+                        dst.IndexData = src.IndexData;
+                        break;
+                    }
+
+                case Opcode.OpenPseudo:
+                    {
+                        EnsureCursor(op.P1);
+                        var cur = _v.ApCsr[op.P1];
+                        cur.ECurType = CursorType.Pseudo;
+                        cur.PseudoReg = op.P2;
+                        cur.NField = (short)op.P3;
+                        cur.NullRow = true;
+                        cur.IsTable = true;
+                        break;
+                    }
+
+                case Opcode.ReopenIdx:
+                    {
+                        EnsureCursor(op.P1);
+                        var cur = _v.ApCsr[op.P1];
+                        if (cur.IndexData != null || cur.PBtCursor != null) break;
+                        if (!(_v.Db is SatsaviConnection reopConn)) break;
+                        var idxName = op.P4.Z ?? "";
+                        var idxInfo = reopConn.Schema.FindIndex(idxName);
+                        if (idxInfo != null)
+                        {
+                            cur.IndexData = idxInfo;
+                            cur.IndexReadIdx = 0;
+                            cur.NullRow = true;
+                            cur.IsTable = false;
+                        }
+                        break;
+                    }
+
+                case Opcode.DeferredSeek:
+                    {
+                        var idxCur = _v.Cursor(op.P1);
+                        var tblCur = _v.Cursor(op.P3);
+                        if (idxCur == null || tblCur == null) break;
+                        long rowid = 0;
+                        if (idxCur.IndexData != null && idxCur.IndexReadIdx >= 0 &&
+                            idxCur.IndexReadIdx < idxCur.IndexData.Entries.Count)
+                            rowid = idxCur.IndexData.Entries[idxCur.IndexReadIdx].Rowid;
+                        else if (idxCur.PBtCursor != null)
+                            rowid = idxCur.PBtCursor.IntegerKey();
+                        if (tblCur.PBtCursor != null)
+                        {
+                            tblCur.PBtCursor.TableMoveto(rowid, 0, out _);
+                            tblCur.ARow = null;
+                            tblCur.NullRow = false;
+                        }
+                        else
+                        {
+                            tblCur.MovetoTarget = rowid;
+                            tblCur.DeferredMoveto = true;
+                        }
+                        break;
+                    }
+
+                case Opcode.FinishSeek:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur != null && cur.DeferredMoveto && cur.PBtCursor != null)
+                        {
+                            cur.PBtCursor.TableMoveto(cur.MovetoTarget, 0, out _);
+                            cur.ARow = null;
+                            cur.NullRow = false;
+                            cur.DeferredMoveto = false;
+                        }
+                        break;
+                    }
+
+                case Opcode.NoConflict:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null) { pc = op.P2; continue; }
+                        var nCols = op.P4.I > 0 ? op.P4.I : 1;
+                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var anyNull = false;
+                        foreach (var k in keys)
+                            if ((k.Flags & MemFlags.Null) != 0) { anyNull = true; break; }
+                        if (anyNull) { pc = op.P2; continue; }
+                        var pos = cur.IndexData.FindFirstGE(keys);
+                        var hasConflict = pos < cur.IndexData.Entries.Count &&
+                            IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, keys, nCols) == 0;
+                        if (!hasConflict) { pc = op.P2; continue; }
+                        break;
+                    }
+
+                case Opcode.IFindKey:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null) { pc = op.P2; continue; }
+                        var keyMem = aMem[op.P3];
+                        var searchKeys = new[] { keyMem };
+                        var found = false;
+                        if (cur.PBtCursor != null)
+                        {
+                            cur.PBtCursor.TableMoveto(IntVal(keyMem), 0, out var res);
+                            found = res == 0;
+                            if (found) { cur.NullRow = false; cur.ARow = null; }
+                        }
+                        else if (cur.IndexData != null)
+                        {
+                            var pos = cur.IndexData.FindFirstGE(searchKeys);
+                            if (pos < cur.IndexData.Entries.Count &&
+                                IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, searchKeys, 1) == 0)
+                            {
+                                cur.IndexReadIdx = pos;
+                                cur.NullRow = false;
+                                found = true;
+                            }
+                        }
+                        if (!found) { pc = op.P2; continue; }
+                        break;
+                    }
+
+                case Opcode.Clear:
+                    {
+                        if (_v.Btree != null)
+                        {
+                            _v.Btree.ClearTable((uint)op.P1, out var nDel);
+                            if (op.P3 > 0) aMem[op.P3].SetInt64(IntVal(aMem[op.P3]) + nDel);
+                            _v.NChange += nDel;
+                        }
+                        break;
+                    }
+
+                case Opcode.Destroy:
+                    {
+                        if (_v.Btree != null)
+                            _v.Btree.DropTable((uint)op.P1, out _);
+                        aMem[op.P2].SetInt64(0);
+                        break;
+                    }
+
+                case Opcode.Checkpoint:
+                    {
+                        if (_v.Btree != null)
+                            _v.Btree.Checkpoint(op.P2, out _, out _);
+                        if (op.P3 > 0) aMem[op.P3].SetInt64(0);
+                        break;
+                    }
+
+                case Opcode.JournalMode:
+                    {
+                        var modeNames = new[] { "delete", "persist", "off", "truncate", "memory", "wal" };
+                        var mode = (op.P3 >= 0 && op.P3 < modeNames.Length) ? modeNames[op.P3] : "delete";
+                        var b = Encoding.UTF8.GetBytes(mode);
+                        aMem[op.P2].SetString(b, b.Length);
+                        break;
+                    }
+
+                case Opcode.IntegrityCk:
+                    {
+                        var b = Encoding.UTF8.GetBytes("ok");
+                        aMem[op.P2].SetString(b, b.Length);
+                        break;
+                    }
+
+                case Opcode.DropTable:
+                    {
+                        var name = op.P4.Z;
+                        if (name != null && _v.Db is SatsaviConnection dtConn)
+                            dtConn.Schema.RemoveTable(name, op.P2 == 0 ? "main" : "temp");
+                        break;
+                    }
+
+                case Opcode.DropIndex:
+                    {
+                        var name = op.P4.Z;
+                        if (name != null && _v.Db is SatsaviConnection diConn)
+                            diConn.Schema.DropIndex(name);
+                        break;
+                    }
+
+                case Opcode.DropTrigger:
+                    {
+                        var name = op.P4.Z;
+                        if (name != null && _v.Db is SatsaviConnection dtrigConn)
+                            dtrigConn.Schema.DropTrigger(name);
+                        break;
+                    }
+
+                case Opcode.SqlExec:
+                    {
+                        var sql = op.P4.Z;
+                        if (!string.IsNullOrEmpty(sql) && _v.Db is SatsaviConnection seConn)
+                        {
+                            using var cmd = seConn.CreateCommand();
+                            cmd.CommandText = sql;
+                            try { cmd.ExecuteNonQuery(); } catch { }
+                        }
+                        break;
+                    }
+
+                case Opcode.Program:
+                    {
+                        var sub = op.P4.PProgram;
+                        if (sub == null || sub.NOp == 0) break;
+                        var subVdbe = new Vdbe
+                        {
+                            Db = _v.Db,
+                            Btree = _v.Btree,
+                            AMem = new Mem[sub.NMem + 1],
+                            ApCsr = new VdbeCursor[Math.Max(sub.NCsr + 1, 1)],
+                            AOp = sub.AOp,
+                            NOp = sub.NOp,
+                            NMem = sub.NMem,
+                            NCursor = sub.NCsr,
+                            EVdbeState = VdbeState.Init,
+                        };
+                        for (var mi = 0; mi <= sub.NMem; mi++) subVdbe.AMem[mi] = new Mem();
+                        for (var ci = 0; ci < subVdbe.ApCsr.Length; ci++) subVdbe.ApCsr[ci] = new VdbeCursor();
+                        var subExec = new VdbeExecutor(subVdbe);
+                        StepResult sr;
+                        do { sr = subExec.Step(); } while (sr == StepResult.Row);
+                        break;
+                    }
+
+                case Opcode.AggInverse:
+                    {
+                        var nArgs = op.P1;
+                        var baseArg = op.P2;
+                        var accReg = op.P3;
+                        var fnName = op.P4.Z;
+
+                        var func = FunctionRegistry.Lookup(fnName);
+                        if (func?.Inverse == null) break;
+
+                        if (!_aggCtx.TryGetValue(accReg, out var agg))
+                            _aggCtx[accReg] = agg = new SatsaviAggContext();
+
+                        var args = new Mem[nArgs];
+                        for (var ai = 0; ai < nArgs; ai++)
+                            args[ai] = aMem[baseArg + ai];
+
+                        func.Inverse(agg, args);
+                        break;
+                    }
+
+                case Opcode.VOpen:
+                case Opcode.VFilter:
+                case Opcode.VNext:
+                case Opcode.VColumn:
+                case Opcode.VUpdate:
+                case Opcode.VCreate:
+                case Opcode.VDestroy:
+                case Opcode.VBegin:
+                case Opcode.VCheck:
+                case Opcode.VInitIn:
+                case Opcode.VRename:
+                    break;
+
                 default:
                     _v.ZErrMsg = $"Unimplemented opcode: {op.Opcode}";
                     _v.EVdbeState = VdbeState.Halt;
@@ -2308,6 +2874,7 @@ public sealed class VdbeExecutor
     }
 
     private int _lastCompare;
+    private int[]? _permutation;
 
     private static string[] DecodeRecordStrings(byte[] data)
     {

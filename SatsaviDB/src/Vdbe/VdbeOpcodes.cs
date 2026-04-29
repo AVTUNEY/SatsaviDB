@@ -239,6 +239,18 @@ public enum Opcode : int
     RTreeScan = 316,
     IdxConflict = 317,
     TvfOpen = 318,
+
+    VOpen = 320,
+    VFilter = 321,
+    VNext = 322,
+    VColumn = 323,
+    VUpdate = 324,
+    VCreate = 325,
+    VDestroy = 326,
+    VBegin = 327,
+    VCheck = 328,
+    VInitIn = 329,
+    VRename = 330,
 }
 
 public enum P4Type : sbyte

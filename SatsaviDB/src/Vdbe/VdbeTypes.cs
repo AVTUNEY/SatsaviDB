@@ -209,6 +209,7 @@ public sealed class VdbeCursor
     public uint PayloadSize;
     public uint SzRow;
     public uint[]? AType;
+    public int PseudoReg;
 }
 
 public sealed class SorterState

@@ -32,6 +32,22 @@ internal static class DbHelper
         return rdr.IsDBNull(0) ? null : rdr.GetValue(0)?.ToString();
     }
 
+    public static List<string[]> Query(SatsaviConnection conn, string sql)
+    {
+        var rows = new List<string[]>();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        using var rdr = cmd.ExecuteReader();
+        while (rdr.Read())
+        {
+            var cols = new string[rdr.FieldCount];
+            for (var i = 0; i < rdr.FieldCount; i++)
+                cols[i] = rdr.IsDBNull(i) ? "null" : (rdr.GetValue(i)?.ToString() ?? "null");
+            rows.Add(cols);
+        }
+        return rows;
+    }
+
     public static List<string> Column(SatsaviConnection conn, string sql, int col = 0)
     {
         var rows = new List<string>();
