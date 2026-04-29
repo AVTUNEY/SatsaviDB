@@ -41,18 +41,18 @@ public class MathFunctionTests
 {
     private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
 
-    [Fact] public void Ceil() => Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT ceil(1.2)"));
-    [Fact] public void Floor() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT floor(1.9)"));
-    [Fact] public void Sqrt() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT sqrt(9)"));
-    [Fact] public void Pow() => Assert.Equal("1024", DbHelper.Scalar(_conn, "SELECT pow(2,10)"));
+    [Fact] public void Ceil() => Assert.Equal("2.0", DbHelper.Scalar(_conn, "SELECT ceil(1.2)"));
+    [Fact] public void Floor() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT floor(1.9)"));
+    [Fact] public void Sqrt() => Assert.Equal("3.0", DbHelper.Scalar(_conn, "SELECT sqrt(9)"));
+    [Fact] public void Pow() => Assert.Equal("1024.0", DbHelper.Scalar(_conn, "SELECT pow(2,10)"));
     [Fact] public void AbsNeg() => Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT abs(-5)"));
     [Fact] public void Round2() => Assert.Equal("3.46", DbHelper.Scalar(_conn, "SELECT round(3.456,2)"));
     [Fact] public void Pi() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT pi() > 3.14"));
-    [Fact] public void Log10() => Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT log10(100)"));
-    [Fact] public void Log2() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT log2(8)"));
-    [Fact] public void Exp0() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT exp(0)"));
-    [Fact] public void Sin0() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT sin(0)"));
-    [Fact] public void Cos0() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT cos(0)"));
+    [Fact] public void Log10() => Assert.Equal("2.0", DbHelper.Scalar(_conn, "SELECT log10(100)"));
+    [Fact] public void Log2() => Assert.Equal("3.0", DbHelper.Scalar(_conn, "SELECT log2(8)"));
+    [Fact] public void Exp0() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT exp(0)"));
+    [Fact] public void Sin0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT sin(0)"));
+    [Fact] public void Cos0() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT cos(0)"));
     [Fact] public void Mod() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT mod(10,3)"));
 }
 

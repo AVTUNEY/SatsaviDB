@@ -1,4 +1,5 @@
 using SatsaviDB.Storage;
+using System.Globalization;
 
 namespace SatsaviDB.Vdbe;
 
@@ -48,10 +49,21 @@ public sealed class Mem
         if ((Flags & MemFlags.Null) != 0) return null;
         if ((Flags & MemFlags.Int) != 0) return I;
         if ((Flags & MemFlags.IntReal) != 0) return (double)I;
-        if ((Flags & MemFlags.Real) != 0) return R;
+        if ((Flags & MemFlags.Real) != 0) return FormatDouble(R);
         if ((Flags & MemFlags.Str) != 0) return Z != null ? System.Text.Encoding.UTF8.GetString(Z, 0, N) : string.Empty;
         if ((Flags & MemFlags.Blob) != 0) return Z != null ? Z[..N] : Array.Empty<byte>();
         return null;
+    }
+
+    private static string FormatDouble(double v)
+    {
+        if (double.IsInfinity(v)) return v > 0 ? "Inf" : "-Inf";
+        if (double.IsNaN(v)) return "NaN";
+        var s = v.ToString("G15", CultureInfo.InvariantCulture);
+        if (!s.Contains('.') && !s.Contains('E') && !s.Contains('e') &&
+            !s.Contains('N') && !s.Contains('I'))
+            s += ".0";
+        return s;
     }
 
     public void SetNull()

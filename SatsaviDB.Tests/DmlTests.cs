@@ -50,7 +50,7 @@ public class InsertSelectTests : IDisposable
 
     [Fact] public void AggCount() => Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT count(*) FROM users"));
     [Fact] public void AggSum() => Assert.Equal("140", DbHelper.Scalar(_conn, "SELECT sum(age) FROM users"));
-    [Fact] public void AggAvg() => Assert.Equal("28", DbHelper.Scalar(_conn, "SELECT avg(age) FROM users"));
+    [Fact] public void AggAvg() => Assert.Equal("28.0", DbHelper.Scalar(_conn, "SELECT avg(age) FROM users"));
     [Fact] public void AggMin() => Assert.Equal("22", DbHelper.Scalar(_conn, "SELECT min(age) FROM users"));
     [Fact] public void AggMax() => Assert.Equal("35", DbHelper.Scalar(_conn, "SELECT max(age) FROM users"));
     [Fact]
@@ -236,7 +236,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
         var rows = DbHelper.Query(_conn, "SELECT name, score FROM defaults");
         Assert.Single(rows);
         Assert.Equal("anon", rows[0][0]);
-        Assert.Equal("0", rows[0][1]);
+        Assert.Equal("0.0", rows[0][1]);
     }
 
     [Fact]
@@ -309,7 +309,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
         using var rdr = cmd.ExecuteReader();
         Assert.True(rdr.Read());
         Assert.Equal("1", rdr.GetValue(0)?.ToString());
-        Assert.Equal("10", rdr.GetValue(1)?.ToString());
+        Assert.Equal("10.0", rdr.GetValue(1)?.ToString());
     }
 
     [Fact]
@@ -329,6 +329,6 @@ public sealed class DmlEdgeCaseTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO bonus VALUES (1, 1.0),(2, 2.0)");
         DbHelper.Exec(_conn, "UPDATE t SET score = t.score + bonus.extra FROM bonus WHERE t.id = bonus.id");
         Assert.Equal("10.5", DbHelper.Scalar(_conn, "SELECT score FROM t WHERE id=1"));
-        Assert.Equal("9", DbHelper.Scalar(_conn, "SELECT score FROM t WHERE id=2"));
+        Assert.Equal("9.0", DbHelper.Scalar(_conn, "SELECT score FROM t WHERE id=2"));
     }
 }

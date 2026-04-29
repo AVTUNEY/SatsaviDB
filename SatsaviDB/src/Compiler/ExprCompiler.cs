@@ -60,6 +60,8 @@ public class CompileContext
     public Dictionary<Expr, int>? WindowLagLeadSorterCols;
     public Dictionary<Expr, int>? WindowFirstLastNthSorterCols;
     public int WindowTotalRowsReg = -1;
+    public int WindowPartStartReg = -1;
+    public int WindowCumeDistNumReg = -1;
 
     public Dictionary<Expr, int>? WindowAggRegs;
 
@@ -88,6 +90,8 @@ public class CompileContext
         WindowLagLeadSorterCols = parent.WindowLagLeadSorterCols;
         WindowFirstLastNthSorterCols = parent.WindowFirstLastNthSorterCols;
         WindowTotalRowsReg = parent.WindowTotalRowsReg;
+        WindowPartStartReg = parent.WindowPartStartReg;
+        WindowCumeDistNumReg = parent.WindowCumeDistNumReg;
         WindowAggRegs = parent.WindowAggRegs;
     }
     public CompileContext() { }
@@ -384,6 +388,13 @@ public static class ExprCompiler
 
                         b.AddOp2(Opcode.AddImm, idxReg, -(offset + 1));
                         b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, lagColOff);
+                        if (expr.Args?.Count >= 3)
+                        {
+                            int skipLag = b.MakeLabel();
+                            b.AddOp2(Opcode.NotNull, targetReg, skipLag);
+                            Compile(expr.Args[2], targetReg, ctx);
+                            b.ResolveLabel(skipLag);
+                        }
                         break;
                     }
 
@@ -399,6 +410,13 @@ public static class ExprCompiler
 
                         b.AddOp2(Opcode.AddImm, idxReg, offset - 1);
                         b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, leadColOff);
+                        if (expr.Args?.Count >= 3)
+                        {
+                            int skipLead = b.MakeLabel();
+                            b.AddOp2(Opcode.NotNull, targetReg, skipLead);
+                            Compile(expr.Args[2], targetReg, ctx);
+                            b.ResolveLabel(skipLead);
+                        }
                         break;
                     }
 
@@ -431,7 +449,10 @@ public static class ExprCompiler
                         ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int fvColOff) == true)
                     {
                         int idxReg = ctx.AllocTemp();
-                        b.AddOp2(Opcode.Integer, 0, idxReg);
+                        if (ctx.WindowPartStartReg >= 0)
+                            b.AddOp2(Opcode.SCopy, ctx.WindowPartStartReg, idxReg);
+                        else
+                            b.AddOp2(Opcode.Integer, 0, idxReg);
                         b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, fvColOff);
                         break;
                     }
@@ -472,38 +493,70 @@ public static class ExprCompiler
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
                         string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
                     {
+                        // SQLite NTILE algorithm: nSize=N/k; if nSize==0 result=counter;
+                        // else nLarge=N-k*nSize; iSmall=nLarge*(nSize+1);
+                        // if iRow<iSmall: bucket=iRow/(nSize+1) else: bucket=nLarge+(iRow-iSmall)/nSize
+                        // result = bucket + 1
+                        int nTileReg  = ctx.AllocTemp();
+                        int iRowReg   = ctx.AllocTemp(); // 0-based counter
+                        int nSizeReg  = ctx.AllocTemp(); // N/k
+                        int nLargeReg = ctx.AllocTemp(); // N - k*nSize
+                        int iSmallReg = ctx.AllocTemp(); // nLarge*(nSize+1)
+                        int tReg      = ctx.AllocTemp(); // scratch
+                        int zeroReg   = ctx.AllocTemp(); // constant 0 for compare
 
-                        int nTileReg = ctx.AllocTemp();
-                        int t1 = ctx.AllocTemp();
-                        int t2 = ctx.AllocTemp();
                         if (expr.Args?.Count >= 1 && expr.Args[0].Kind == ExprKind.Lit_Int)
                             b.AddOp2(Opcode.Integer, (int)expr.Args[0].IntVal, nTileReg);
                         else
                             Compile(expr.Args![0], nTileReg, ctx);
 
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, t1);
-                        b.AddOp2(Opcode.AddImm, t1, -1);
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, iRowReg);
+                        b.AddOp2(Opcode.AddImm, iRowReg, -1);
 
-                        b.AddOp3(Opcode.Multiply, t1, nTileReg, t2);
+                        b.AddOp3(Opcode.Divide, ctx.WindowTotalRowsReg, nTileReg, nSizeReg);
 
-                        b.AddOp3(Opcode.Divide, t2, ctx.WindowTotalRowsReg, targetReg);
+                        int ntileDoneLabel  = b.MakeLabel();
+                        int ntileSmallLabel = b.MakeLabel();
+                        b.AddOp2(Opcode.Integer, 0, zeroReg);
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg); // pre-fill for nSize==0 case
+                        b.AddOp3(Opcode.Eq, nSizeReg, ntileDoneLabel, zeroReg); // if nSize==0, done
 
-                        b.AddOp4Str(Opcode.Cast, targetReg, targetReg, 0, "I");
+                        b.AddOp3(Opcode.Multiply, nTileReg, nSizeReg, tReg);           // tReg = k*nSize
+                        b.AddOp3(Opcode.Subtract, ctx.WindowTotalRowsReg, tReg, nLargeReg); // nLarge = N - k*nSize
 
+                        b.AddOp2(Opcode.SCopy, nSizeReg, tReg);
+                        b.AddOp2(Opcode.AddImm, tReg, 1);                               // tReg = nSize+1
+                        b.AddOp3(Opcode.Multiply, nLargeReg, tReg, iSmallReg);          // iSmall = nLarge*(nSize+1)
+
+                        b.AddOp3(Opcode.Lt, iRowReg, ntileSmallLabel, iSmallReg);
+
+                        b.AddOp3(Opcode.Subtract, iRowReg, iSmallReg, tReg);            // tReg = iRow-iSmall
+                        b.AddOp3(Opcode.Divide, tReg, nSizeReg, tReg);                  // tReg = (iRow-iSmall)/nSize
+                        b.AddOp3(Opcode.Add, nLargeReg, tReg, targetReg);               // targetReg = nLarge + ...
                         b.AddOp2(Opcode.AddImm, targetReg, 1);
+                        b.AddOp2(Opcode.Goto, 0, ntileDoneLabel);
+
+                        b.ResolveLabel(ntileSmallLabel);
+                        b.AddOp2(Opcode.SCopy, nSizeReg, tReg);
+                        b.AddOp2(Opcode.AddImm, tReg, 1);                               // tReg = nSize+1
+                        b.AddOp3(Opcode.Divide, iRowReg, tReg, targetReg);              // targetReg = iRow/(nSize+1)
+                        b.AddOp2(Opcode.AddImm, targetReg, 1);
+
+                        b.ResolveLabel(ntileDoneLabel);
                         break;
                     }
 
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
                         string.Equals(expr.Name, "CUME_DIST", StringComparison.OrdinalIgnoreCase))
                     {
-
-                        int oneRealR = ctx.AllocTemp();
+                        int oneRealR   = ctx.AllocTemp();
                         int realCntReg = ctx.AllocTemp();
                         b.AddOp4(Opcode.Real, 0, oneRealR, 0, new P4Union { R = 1.0 }, P4Type.Real);
 
-                        b.AddOp3(Opcode.Multiply, ctx.WindowCounterReg, oneRealR, realCntReg);
-
+                        int numeratorReg = ctx.WindowCumeDistNumReg >= 0
+                            ? ctx.WindowCumeDistNumReg
+                            : ctx.WindowCounterReg;
+                        b.AddOp3(Opcode.Multiply, numeratorReg, oneRealR, realCntReg);
                         b.AddOp3(Opcode.Divide, realCntReg, ctx.WindowTotalRowsReg, targetReg);
                         break;
                     }

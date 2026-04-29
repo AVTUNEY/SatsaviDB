@@ -498,6 +498,12 @@ public static class SelectCompiler
                 f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
                 f.expr.Over?.FrameStart == WindowFrameBound.Following);
 
+            bool needsCumeDist = resultExprs.Any(re => {
+                var winExprs = new List<Expr>();
+                CollectWindowFuncExprs(re.Expression, winExprs);
+                return winExprs.Any(e => e.Name?.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase) == true);
+            });
+
             int wSorterCur = cursorCount++;
             b.AllocCursor(wSorterCur + 1);
             var wDescFlags = new int[Math.Max(nSortKey, 1)];
@@ -640,6 +646,7 @@ public static class SelectCompiler
             }
 
             ctx.WindowSorterCur = wSorterCur;
+            ctx.WindowPartStartReg = wPartStartReg;
             ctx.WindowLagLeadSorterCols = lagLeadSorterCols;
             ctx.WindowFirstLastNthSorterCols = firstLastNthSorterCols.Count > 0
                                                 ? firstLastNthSorterCols : null;
@@ -656,6 +663,25 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.SorterNext, wSorterCur, preScanTop);
                 b.ResolveLabel(preScanEndLabel);
                 ctx.WindowTotalRowsReg = wTotalRowsReg;
+            }
+
+            // Per-partition total rows (for NTILE/CUME_DIST/PERCENT_RANK with PARTITION BY)
+            bool needsPerPartitionTotal = needsTotalRows && nPartitionBy > 0;
+            int wPartTotalRowsReg = -1;
+            if (needsPerPartitionTotal)
+            {
+                wPartTotalRowsReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Integer, 1, wPartTotalRowsReg);
+                ctx.WindowTotalRowsReg = wPartTotalRowsReg; // override; emitter uses this for N
+            }
+
+            // CUME_DIST peer-group end numerator
+            int wCumeDistNumReg = -1;
+            if (needsCumeDist)
+            {
+                wCumeDistNumReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Integer, 1, wCumeDistNumReg);
+                ctx.WindowCumeDistNumReg = wCumeDistNumReg;
             }
 
             bool needsPartEnd = nPartitionBy > 0 && wTotalRowsReg >= 0 && aggWinFuncs.Any(f =>
@@ -732,6 +758,9 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.AddImm, wDenseRankReg, 1);
                 for (int k = 0; k < nSortKey; k++)
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
+                if (needsCumeDist && wCumeDistNumReg >= 0)
+                    EmitCumeDistScan(wSorterCur, wAbsRowIdxReg, wPartStartReg,
+                        wTotalRowsReg, curKeyBase, nPartitionBy, nWinOrderBy, wCumeDistNumReg, ctx, b);
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
 
@@ -759,6 +788,12 @@ public static class SelectCompiler
                 if (needsPartEnd)
                     EmitPartitionEndScan(wSorterCur, wAbsRowIdxReg, wPartEndReg,
                         wTotalRowsReg, curKeyBase, nPartitionBy, ctx, b);
+                if (needsPerPartitionTotal && wPartTotalRowsReg >= 0)
+                    EmitPartitionRowCountScan(wSorterCur, wAbsRowIdxReg, wTotalRowsReg,
+                        curKeyBase, nPartitionBy, wPartTotalRowsReg, ctx, b);
+                if (needsCumeDist && wCumeDistNumReg >= 0)
+                    EmitCumeDistScan(wSorterCur, wAbsRowIdxReg, wPartStartReg,
+                        wTotalRowsReg, curKeyBase, nPartitionBy, nWinOrderBy, wCumeDistNumReg, ctx, b);
                 b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 
 
@@ -769,6 +804,12 @@ public static class SelectCompiler
                 if (needsPartEnd)
                     EmitPartitionEndScan(wSorterCur, wAbsRowIdxReg, wPartEndReg,
                         wTotalRowsReg, curKeyBase, nPartitionBy, ctx, b);
+                if (needsPerPartitionTotal && wPartTotalRowsReg >= 0)
+                    EmitPartitionRowCountScan(wSorterCur, wAbsRowIdxReg, wTotalRowsReg,
+                        curKeyBase, nPartitionBy, wPartTotalRowsReg, ctx, b);
+                if (needsCumeDist && wCumeDistNumReg >= 0)
+                    EmitCumeDistScan(wSorterCur, wAbsRowIdxReg, wPartStartReg,
+                        wTotalRowsReg, curKeyBase, nPartitionBy, nWinOrderBy, wCumeDistNumReg, ctx, b);
 
                 b.ResolveLabel(notChangedLabel);
             }
@@ -5599,6 +5640,64 @@ public static class SelectCompiler
         b.AddOp2(Opcode.SCopy, scanNextReg, wPartEndReg);
         b.AddOp2(Opcode.Goto, 0, scanTop);
         b.ResolveLabel(scanDone);
+    }
+
+    private static void EmitPartitionRowCountScan(
+        int wSorterCur, int wAbsRowIdxReg, int wGlobalTotalReg,
+        int curKeyBase, int nPartitionBy, int wPartRowsReg,
+        CompileContext ctx, VdbeBuilder b)
+    {
+        b.AddOp2(Opcode.Integer, 1, wPartRowsReg);
+        int scanPosReg  = ctx.AllocTemp();
+        int nextPosReg  = ctx.AllocTemp();
+        int tempKeyReg  = ctx.AllocTemp();
+        b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanPosReg);
+        int scanTop  = b.Vdbe.NOp;
+        int scanDone = b.MakeLabel();
+        b.AddOp2(Opcode.SCopy, scanPosReg, nextPosReg);
+        b.AddOp2(Opcode.AddImm, nextPosReg, 1);
+        b.AddOp3(Opcode.Ge, nextPosReg, scanDone, wGlobalTotalReg);
+        for (int k = 0; k < nPartitionBy; k++)
+        {
+            b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextPosReg, tempKeyReg, -(k + 1));
+            b.AddOp3(Opcode.Ne, curKeyBase + k, scanDone, tempKeyReg);
+        }
+        b.AddOp2(Opcode.AddImm, wPartRowsReg, 1);
+        b.AddOp2(Opcode.SCopy, nextPosReg, scanPosReg);
+        b.AddOp2(Opcode.Goto, 0, scanTop);
+        b.ResolveLabel(scanDone);
+    }
+
+    private static void EmitCumeDistScan(
+        int wSorterCur, int wAbsRowIdxReg, int wPartStartReg,
+        int wGlobalTotalReg, int curKeyBase, int nPartitionBy, int nWinOrderBy,
+        int wCumeDistNumReg, CompileContext ctx, VdbeBuilder b)
+    {
+        int scanPosReg = ctx.AllocTemp();
+        int nextPosReg = ctx.AllocTemp();
+        int tempKeyReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanPosReg);
+        int scanTop  = b.Vdbe.NOp;
+        int scanDone = b.MakeLabel();
+        b.AddOp2(Opcode.SCopy, scanPosReg, nextPosReg);
+        b.AddOp2(Opcode.AddImm, nextPosReg, 1);
+        b.AddOp3(Opcode.Ge, nextPosReg, scanDone, wGlobalTotalReg);
+        for (int k = 0; k < nPartitionBy; k++)
+        {
+            b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextPosReg, tempKeyReg, -(k + 1));
+            b.AddOp3(Opcode.Ne, curKeyBase + k, scanDone, tempKeyReg);
+        }
+        for (int k = 0; k < nWinOrderBy; k++)
+        {
+            b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextPosReg, tempKeyReg, -(nPartitionBy + k + 1));
+            b.AddOp3(Opcode.Ne, curKeyBase + nPartitionBy + k, scanDone, tempKeyReg);
+        }
+        b.AddOp2(Opcode.SCopy, nextPosReg, scanPosReg);
+        b.AddOp2(Opcode.Goto, 0, scanTop);
+        b.ResolveLabel(scanDone);
+        // wCumeDistNumReg = scanPos - wPartStartReg + 1  (1-based partition-relative position of last peer)
+        b.AddOp3(Opcode.Subtract, scanPosReg, wPartStartReg, wCumeDistNumReg);
+        b.AddOp2(Opcode.AddImm, wCumeDistNumReg, 1);
     }
 
     private static void EmitFrameWindowAgg(

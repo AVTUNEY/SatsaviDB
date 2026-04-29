@@ -47,9 +47,9 @@ public sealed class SorterCompareTests : IDisposable
         var rows = DbHelper.Query(_conn,
             "SELECT grp, AVG(val) FROM t GROUP BY grp ORDER BY grp");
         Assert.Equal(3, rows.Count);
-        Assert.Equal("15", rows[0][1]);
-        Assert.Equal("35", rows[1][1]);
-        Assert.Equal("50", rows[2][1]);
+        Assert.Equal("15.0", rows[0][1]);
+        Assert.Equal("35.0", rows[1][1]);
+        Assert.Equal("50.0", rows[2][1]);
     }
 
     [Fact]
