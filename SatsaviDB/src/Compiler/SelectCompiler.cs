@@ -942,19 +942,19 @@ public static class SelectCompiler
             var winResultMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int k = 0; k < nNonWin; k++)
             {
-                string key = StatementSerializer.ExprToSql(nonWinCols[k].Expression).ToUpperInvariant();
+                string key = StatementSerializer.ExprToSql(nonWinCols[k].Expression);
                 winResultMap[key] = wDataBase + k;
             }
 
             for (int k = 0; k < aggWinArgExprs.Count; k++)
             {
-                string key = StatementSerializer.ExprToSql(aggWinArgExprs[k]).ToUpperInvariant();
+                string key = StatementSerializer.ExprToSql(aggWinArgExprs[k]);
                 winResultMap[key] = wDataBase + nNonWin + k;
             }
 
             for (int k = 0; k < lagLeadArgExprs.Count; k++)
             {
-                string key = StatementSerializer.ExprToSql(lagLeadArgExprs[k]).ToUpperInvariant();
+                string key = StatementSerializer.ExprToSql(lagLeadArgExprs[k]);
                 winResultMap[key] = wDataBase + nNonWin + aggWinArgExprs.Count + k;
             }
 
@@ -978,8 +978,8 @@ public static class SelectCompiler
             for (int k = 0; k < nCols; k++)
             {
                 if (resultExprs[k].Alias != null)
-                    winResultMap[resultExprs[k].Alias!.ToUpperInvariant()] = wResultBase + k;
-                string eKey = StatementSerializer.ExprToSql(resultExprs[k].Expression).ToUpperInvariant();
+                    winResultMap[resultExprs[k].Alias!] = wResultBase + k;
+                string eKey = StatementSerializer.ExprToSql(resultExprs[k].Expression);
                 winResultMap[eKey] = wResultBase + k;
             }
             ctx.HavingResultMap = winResultMap.Count > 0 ? winResultMap : null;
@@ -1712,7 +1712,7 @@ public static class SelectCompiler
 
             var aggExprKeySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (ci, _, _, _, _) in aggInfoList)
-                aggExprKeySet.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression).ToUpperInvariant());
+                aggExprKeySet.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
 
             var nestedAggExprs = new List<Expr>();
             foreach (var (ciW, _) in nonAggInfoList)
@@ -1723,7 +1723,7 @@ public static class SelectCompiler
                 wrappedAggColSet.Add(ciW);
                 foreach (var na in nestedAggExprs)
                 {
-                    string naKey = StatementSerializer.ExprToSql(na).ToUpperInvariant();
+                    string naKey = StatementSerializer.ExprToSql(na);
                     if (hiddenWrappedAggKeyMap.ContainsKey(naKey)) continue;
                     if (aggExprKeySet.Contains(naKey))
                     {
@@ -1871,23 +1871,23 @@ public static class SelectCompiler
                 var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (ciH, _, _, _, _) in aggInfoList)
                 {
-                    string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression).ToUpperInvariant();
+                    string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
                     havingMap[k2] = resultBase + ciH;
 
                     string? alias2 = resultExprs[ciH].Alias;
                     if (!string.IsNullOrEmpty(alias2))
-                        havingMap[alias2.ToUpperInvariant()] = resultBase + ciH;
+                        havingMap[alias2] = resultBase + ciH;
                 }
                 for (int k = 0; k < nGroupBy; k++)
                 {
-                    string k2 = StatementSerializer.ExprToSql(sel.GroupBy![k]).ToUpperInvariant();
+                    string k2 = StatementSerializer.ExprToSql(sel.GroupBy![k]);
                     havingMap[k2] = prevKeyBase + k;
                 }
 
 
                 foreach (var (fn, nA, star, argSlot, hidReg, aggExpr) in hiddenWrappedAggs)
                 {
-                    string hKey = StatementSerializer.ExprToSql(aggExpr).ToUpperInvariant();
+                    string hKey = StatementSerializer.ExprToSql(aggExpr);
                     havingMap[hKey] = hidReg;
                 }
 
@@ -1896,7 +1896,7 @@ public static class SelectCompiler
                     if (idx != -1) continue;
                     foreach (var (ci, _, _, _, _) in aggInfoList)
                     {
-                        if (StatementSerializer.ExprToSql(resultExprs[ci].Expression).ToUpperInvariant() == naKey)
+                        if (string.Equals(StatementSerializer.ExprToSql(resultExprs[ci].Expression), naKey, StringComparison.OrdinalIgnoreCase))
                         {
                             havingMap[naKey] = resultBase + ci;
                             break;
@@ -1909,7 +1909,7 @@ public static class SelectCompiler
                     if (!wrappedAggColSet.Contains(ci2)) continue;
                     string? wAlias = resultExprs[ci2].Alias;
                     if (!string.IsNullOrEmpty(wAlias))
-                        havingMap[wAlias.ToUpperInvariant()] = resultBase + ci2;
+                        havingMap[wAlias] = resultBase + ci2;
                 }
 
                 var hiddenHavingAggs = new List<(string fn, int hidReg)>();
@@ -1917,12 +1917,12 @@ public static class SelectCompiler
                 {
                     var havingAggExprs = new List<Expr>();
                     CollectAggCalls(sel.Having, havingAggExprs);
-                    var inSelectKeys = new HashSet<string>(
-                        aggInfoList.Select(a => StatementSerializer.ExprToSql(resultExprs[a.ci].Expression).ToUpperInvariant()),
-                        StringComparer.Ordinal);
+                    var inSelectKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (ci, _, _, _, _) in aggInfoList)
+                        inSelectKeys.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
                     foreach (var aggExpr in havingAggExprs)
                     {
-                        string hKey = StatementSerializer.ExprToSql(aggExpr).ToUpperInvariant();
+                        string hKey = StatementSerializer.ExprToSql(aggExpr);
                         if (!inSelectKeys.Contains(hKey))
                         {
                             string hFn = aggExpr.Name ?? "count";
@@ -2231,7 +2231,7 @@ public static class SelectCompiler
                     {
                         var (wfn6, _, _, _, _, wAggExpr6) = hiddenWrappedAggs[wh];
                         b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn6);
-                        string hKey6 = StatementSerializer.ExprToSql(wAggExpr6).ToUpperInvariant();
+                        string hKey6 = StatementSerializer.ExprToSql(wAggExpr6);
                         noGrpHavingMap[hKey6] = noGrpHidRegs[wh];
                     }
                     var savedMap6 = ctx.HavingResultMap;
@@ -2256,18 +2256,18 @@ public static class SelectCompiler
                     var noGrpObMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                     foreach (var (ciH, _, _, _, _) in aggInfoList)
                     {
-                        string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression).ToUpperInvariant();
+                        string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
                         noGrpObMap[k2] = resultBase + ciH;
                         string? alias2 = resultExprs[ciH].Alias;
                         if (!string.IsNullOrEmpty(alias2))
-                            noGrpObMap[alias2.ToUpperInvariant()] = resultBase + ciH;
+                            noGrpObMap[alias2] = resultBase + ciH;
                     }
 
                     foreach (var (ciN, _) in nonAggInfoList)
                     {
                         string? alias3 = resultExprs[ciN].Alias;
                         if (!string.IsNullOrEmpty(alias3))
-                            noGrpObMap[alias3.ToUpperInvariant()] = resultBase + ciN;
+                            noGrpObMap[alias3] = resultBase + ciN;
                     }
                     var savedMapOb = ctx.HavingResultMap;
                     ctx.HavingResultMap = noGrpObMap;

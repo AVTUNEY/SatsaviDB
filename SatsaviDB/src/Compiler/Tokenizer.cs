@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace SatsaviDB.Compiler;
@@ -231,6 +232,7 @@ public sealed class Tokenizer
         return new Token(isFloat ? TokenType.Float : TokenType.Integer, text, start);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsHexDigit(char c) =>
         (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 
@@ -243,9 +245,11 @@ public sealed class Tokenizer
         return new Token(tt, text, start);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsIdStart(char c) =>
         char.IsLetter(c) || c == '_' || c > '\x7F';
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsIdContinue(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c > '\x7F';
 

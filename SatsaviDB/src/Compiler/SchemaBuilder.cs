@@ -248,14 +248,18 @@ public class FtsIndex
         }
         if (candidates == null) yield break;
 
+        var stemmedPhraseTerms = new List<string>(terms.Count);
+        for (int t = 0; t < terms.Count; t++)
+            stemmedPhraseTerms.Add(PorterStem(terms[t].ToLowerInvariant()));
+
         foreach (var rowid in candidates)
         {
             if (!Docs.TryGetValue(rowid, out var vals)) continue;
             foreach (var val in vals)
             {
                 if (val == null) continue;
-                var tokens = Tokenize(val).Select(t => PorterStem(t)).ToList();
-                var stemmedPhraseTerms = terms.Select(t => PorterStem(t.ToLowerInvariant())).ToList();
+                var tokens = new List<string>();
+                foreach (var tk in Tokenize(val)) tokens.Add(tk);
                 for (int i = 0; i <= tokens.Count - stemmedPhraseTerms.Count; i++)
                 {
                     bool match = true;

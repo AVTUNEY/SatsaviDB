@@ -574,39 +574,56 @@ internal static class JsonFunctions
         }
     }
 
+    private static string RepeatString(string s, int n)
+    {
+        if (n <= 0) return "";
+        if (n == 1) return s;
+        if (s.Length == 1) return new string(s[0], n);
+        var sb = new StringBuilder(s.Length * n);
+        for (int i = 0; i < n; i++) sb.Append(s);
+        return sb.ToString();
+    }
+
     private static string PrettyPrint(JsonElement el, string indent, int depth)
     {
-        string pad      = string.Concat(Enumerable.Repeat(indent, depth));
-        string padInner = string.Concat(Enumerable.Repeat(indent, depth + 1));
         switch (el.ValueKind)
         {
             case JsonValueKind.Object:
             {
-                var props = el.EnumerateObject().ToList();
-                if (props.Count == 0) return "{}";
+                int count = 0;
+                foreach (var _ in el.EnumerateObject()) count++;
+                if (count == 0) return "{}";
+                string padInner = RepeatString(indent, depth + 1);
+                string pad = RepeatString(indent, depth);
                 var sb = new StringBuilder("{\n");
-                for (int i = 0; i < props.Count; i++)
+                int idx = 0;
+                foreach (var prop in el.EnumerateObject())
                 {
                     sb.Append(padInner)
-                      .Append(JsonSerializer.Serialize(props[i].Name))
+                      .Append(JsonSerializer.Serialize(prop.Name))
                       .Append(": ")
-                      .Append(PrettyPrint(props[i].Value, indent, depth + 1));
-                    if (i < props.Count - 1) sb.Append(',');
+                      .Append(PrettyPrint(prop.Value, indent, depth + 1));
+                    if (idx < count - 1) sb.Append(',');
                     sb.Append('\n');
+                    idx++;
                 }
                 return sb.Append(pad).Append('}').ToString();
             }
             case JsonValueKind.Array:
             {
-                var items = el.EnumerateArray().ToList();
-                if (items.Count == 0) return "[]";
+                int count = el.GetArrayLength();
+                if (count == 0) return "[]";
+                string padInner = RepeatString(indent, depth + 1);
+                string pad = RepeatString(indent, depth);
                 var sb = new StringBuilder("[\n");
-                for (int i = 0; i < items.Count; i++)
+                int idx = 0;
+                foreach (var item in el.EnumerateArray())
                 {
                     sb.Append(padInner)
-                      .Append(PrettyPrint(items[i], indent, depth + 1));
-                    if (i < items.Count - 1) sb.Append(',');
+                      .Append(PrettyPrint(item, indent, depth + 1));
+                    if (idx < count - 1) sb.Append(',');
                     sb.Append('\n');
+                    idx++;
                 }
                 return sb.Append(pad).Append(']').ToString();
             }

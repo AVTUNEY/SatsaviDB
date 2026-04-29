@@ -20,22 +20,10 @@ public sealed class SatsaviContext
     public void SetDouble(double v) => Result.SetDouble(v);
     public void SetText(string s)
     {
-        int maxBytes = System.Text.Encoding.UTF8.GetMaxByteCount(s.Length);
-        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(maxBytes);
-        int written = System.Text.Encoding.UTF8.GetBytes(s, 0, s.Length, bytes, 0);
-        if (written < maxBytes / 2)
-        {
-            var exact = new byte[written];
-            System.Array.Copy(bytes, exact, written);
-            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
-            Result.SetString(exact, written);
-        }
-        else
-        {
-            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
-            var exact2 = System.Text.Encoding.UTF8.GetBytes(s);
-            Result.SetString(exact2, exact2.Length);
-        }
+        int byteLen = System.Text.Encoding.UTF8.GetByteCount(s);
+        var bytes = new byte[byteLen];
+        System.Text.Encoding.UTF8.GetBytes(s, 0, s.Length, bytes, 0);
+        Result.SetString(bytes, byteLen);
     }
     public void SetBlob(byte[] b) => Result.SetBlob(b, b.Length);
     public void SetError(string msg) => SetNull();
