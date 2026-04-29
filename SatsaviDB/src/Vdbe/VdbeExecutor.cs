@@ -1386,8 +1386,8 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) break;
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
-                        cur.IndexReadIdx = cur.IndexData.FindFirstGE(keys);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                        cur.IndexReadIdx = cur.IndexData.FindFirstGE(keys, nCols);
                         if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { cur.NullRow = true; pc = op.P2; continue; }
                         cur.NullRow = false;
                         break;
@@ -1398,8 +1398,8 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) break;
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
-                        cur.IndexReadIdx = cur.IndexData.FindFirstGT(keys);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                        cur.IndexReadIdx = cur.IndexData.FindFirstGT(keys, nCols);
                         if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { cur.NullRow = true; pc = op.P2; continue; }
                         cur.NullRow = false;
                         break;
@@ -1411,7 +1411,7 @@ public sealed class VdbeExecutor
                         if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
                         if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
                         int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
                         if (cmp > 0) { pc = op.P2; continue; }
                         break;
@@ -1423,7 +1423,7 @@ public sealed class VdbeExecutor
                         if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
                         if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
                         int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
                         if (cmp >= 0) { pc = op.P2; continue; }
                         break;
@@ -1435,7 +1435,7 @@ public sealed class VdbeExecutor
                         if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
                         if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
                         int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
                         if (cmp < 0) { pc = op.P2; continue; }
                         break;
@@ -1447,7 +1447,7 @@ public sealed class VdbeExecutor
                         if (cur?.IndexData == null || cur.NullRow) { pc = op.P2; continue; }
                         if (cur.IndexReadIdx >= cur.IndexData.Entries.Count) { pc = op.P2; continue; }
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
                         int cmp = IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, keys, nCols);
                         if (cmp <= 0) { pc = op.P2; continue; }
                         break;
@@ -1481,7 +1481,7 @@ public sealed class VdbeExecutor
                                 if ((keys[i].Flags & MemFlags.Null) != 0) { anyNull = true; break; }
                             if (!anyNull)
                             {
-                                int chkPos = cur.IndexData.FindFirstGE(keys);
+                                int chkPos = cur.IndexData.FindFirstGE(keys, nCols);
                                 if (chkPos < cur.IndexData.Entries.Count)
                                 {
                                     var existing = cur.IndexData.Entries[chkPos];
@@ -1497,7 +1497,7 @@ public sealed class VdbeExecutor
                             }
                         }
 
-                        int pos = cur.IndexData.FindInsertPos(keys, rowid);
+                        int pos = cur.IndexData.FindInsertPos(keys, rowid, nCols);
                         cur.IndexData.Entries.Insert(pos, new IndexEntry(keys, rowid));
                         break;
                     }
@@ -1507,9 +1507,9 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) break;
                         int nCols = op.P3;
-                        var keys = ExtractSearchKeys(aMem, op.P2, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P2, nCols);
                         long rowid = IntVal(aMem[op.P2 + nCols]);
-                        int pos = cur.IndexData.FindFirstGE(keys);
+                        int pos = cur.IndexData.FindFirstGE(keys, nCols);
                         while (pos < cur.IndexData.Entries.Count)
                         {
                             var e = cur.IndexData.Entries[pos];
@@ -1535,12 +1535,12 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null || !cur.IndexData.Unique) break;
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
                         bool anyNull = false;
                         for (int i = 0; i < nCols; i++)
                             if ((keys[i].Flags & MemFlags.Null) != 0) { anyNull = true; break; }
                         if (anyNull) break;
-                        int chkPos = cur.IndexData.FindFirstGE(keys);
+                        int chkPos = cur.IndexData.FindFirstGE(keys, nCols);
                         if (chkPos < cur.IndexData.Entries.Count)
                         {
                             var existing = cur.IndexData.Entries[chkPos];
@@ -1557,9 +1557,9 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) break;
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
 
-                        int pos = cur.IndexData.FindFirstGT(keys) - 1;
+                        int pos = cur.IndexData.FindFirstGT(keys, nCols) - 1;
                         if (pos < 0) { cur.NullRow = true; pc = op.P2; continue; }
                         cur.IndexReadIdx = pos;
                         cur.NullRow = false;
@@ -1571,8 +1571,8 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) break;
                         int nCols = op.P4.I;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
-                        int pos = cur.IndexData.FindFirstGE(keys) - 1;
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                        int pos = cur.IndexData.FindFirstGE(keys, nCols) - 1;
                         if (pos < 0) { cur.NullRow = true; pc = op.P2; continue; }
                         cur.IndexReadIdx = pos;
                         cur.NullRow = false;
@@ -3019,12 +3019,12 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) { pc = op.P2; continue; }
                         var nCols = op.P4.I > 0 ? op.P4.I : 1;
-                        var keys = ExtractSearchKeys(aMem, op.P3, nCols);
+                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
                         var anyNull = false;
-                        foreach (var k in keys)
-                            if ((k.Flags & MemFlags.Null) != 0) { anyNull = true; break; }
+                        for (int i = 0; i < nCols; i++)
+                            if ((keys[i].Flags & MemFlags.Null) != 0) { anyNull = true; break; }
                         if (anyNull) { pc = op.P2; continue; }
-                        var pos = cur.IndexData.FindFirstGE(keys);
+                        var pos = cur.IndexData.FindFirstGE(keys, nCols);
                         var hasConflict = pos < cur.IndexData.Entries.Count &&
                             IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, keys, nCols) == 0;
                         if (!hasConflict) { pc = op.P2; continue; }
@@ -3036,7 +3036,6 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur == null) { pc = op.P2; continue; }
                         var keyMem = aMem[op.P3];
-                        var searchKeys = new[] { keyMem };
                         var found = false;
                         if (cur.PBtCursor != null)
                         {
@@ -3046,9 +3045,10 @@ public sealed class VdbeExecutor
                         }
                         else if (cur.IndexData != null)
                         {
-                            var pos = cur.IndexData.FindFirstGE(searchKeys);
+                            _searchKeyBuf[0] = keyMem;
+                            var pos = cur.IndexData.FindFirstGE(_searchKeyBuf, 1);
                             if (pos < cur.IndexData.Entries.Count &&
-                                IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, searchKeys, 1) == 0)
+                                IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, _searchKeyBuf, 1) == 0)
                             {
                                 cur.IndexReadIdx = pos;
                                 cur.NullRow = false;
@@ -3452,12 +3452,13 @@ public sealed class VdbeExecutor
         _v.NCursor = Math.Max(_v.NCursor, idx + 1);
     }
 
-    private static Mem[] ExtractSearchKeys(Mem[] aMem, int keyBase, int nCols)
+    private Mem[] FillSearchKeyBuf(Mem[] aMem, int keyBase, int nCols)
     {
-        var keys = new Mem[nCols];
+        if (_searchKeyBuf.Length < nCols)
+            _searchKeyBuf = new Mem[nCols * 2];
         for (int i = 0; i < nCols; i++)
-            keys[i] = aMem[keyBase + i];
-        return keys;
+            _searchKeyBuf[i] = aMem[keyBase + i];
+        return _searchKeyBuf;
     }
 
 private static void ParseRowHeader(VdbeCursor cur, byte[] data)
@@ -3467,7 +3468,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
         int headerEnd = (int)hdrSize;
 
-        // Single-pass with stackalloc — no pre-count needed, spills to heap only for >128 cols
         const int StackMax = 128;
         Span<uint> typesSpan   = stackalloc uint[StackMax];
         Span<uint> offsetsSpan = stackalloc uint[StackMax];
@@ -3481,7 +3481,6 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
 
             if (fieldCount == StackMax)
             {
-                // Rare: >128 columns — spill to heap, copy what we have
                 var typeHeap   = new uint[StackMax * 2];
                 var offsetHeap = new uint[StackMax * 2];
                 typesSpan.CopyTo(typeHeap);

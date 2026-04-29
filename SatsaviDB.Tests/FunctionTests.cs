@@ -175,7 +175,6 @@ public class JsonFunctionTests
         Assert.Equal("42", r);
     }
 
-    // ->> operator (returns SQL form — strings unquoted)
     [Fact]
     public void ArrowArrowOp_ExtractsString_ReturnsSqlValue()
     {
@@ -190,7 +189,6 @@ public class JsonFunctionTests
         Assert.Equal("42", r);
     }
 
-    // jsonb_* aliases (return same text JSON)
     [Fact]
     public void Jsonb_SameAsJson()
         => Assert.Equal(
@@ -304,9 +302,7 @@ public class NewGapFunctionTests
     [Fact] public void UnistrQuote_NullReturnsNULL() => Assert.Equal("NULL", DbHelper.Scalar(_conn, "SELECT unistr_quote(NULL)"));
     [Fact] public void UnistrQuote_SingleQuoteEscaped() => Assert.Equal("'it''s'", DbHelper.Scalar(_conn, "SELECT unistr_quote('it''s')"));
 
-    // highlight(table, colNum, open, close) — returns NULL when no FTS context (no active match)
     [Fact] public void Highlight_ReturnsNullWithoutContext() { var r = DbHelper.Scalar(_conn, "SELECT highlight('x', 0, '<b>', '</b>')"); Assert.Null(r); }
-    // snippet(table, colNum, open, close, ellipsis, tokenCount) — returns NULL when no FTS context
     [Fact] public void Snippet_ReturnsNullWithoutContext() { var r = DbHelper.Scalar(_conn, "SELECT snippet('x', 0, '<b>', '</b>', '...', 10)"); Assert.Null(r); }
     [Fact] public void Bm25_ReturnsNumber() { var r = DbHelper.Scalar(_conn, "SELECT bm25('x')"); Assert.NotNull(r); Assert.StartsWith("0", r!); }
 

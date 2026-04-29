@@ -578,13 +578,13 @@ public class IndexInfo
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
 
-    public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys)
+    public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
         {
             int mid = (lo + hi) >> 1;
-            if (CompareKeys(Entries[mid].Keys, searchKeys, searchKeys.Length) < 0)
+            if (CompareKeys(Entries[mid].Keys, searchKeys, nSearch) < 0)
                 lo = mid + 1;
             else
                 hi = mid;
@@ -592,13 +592,13 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindFirstGT(SatsaviDB.Vdbe.Mem[] searchKeys)
+    public int FindFirstGT(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
         {
             int mid = (lo + hi) >> 1;
-            if (CompareKeys(Entries[mid].Keys, searchKeys, searchKeys.Length) <= 0)
+            if (CompareKeys(Entries[mid].Keys, searchKeys, nSearch) <= 0)
                 lo = mid + 1;
             else
                 hi = mid;
@@ -606,13 +606,13 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindInsertPos(SatsaviDB.Vdbe.Mem[] keys, long rowid)
+    public int FindInsertPos(SatsaviDB.Vdbe.Mem[] keys, long rowid, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
         {
             int mid = (lo + hi) >> 1;
-            int cmp = CompareKeys(Entries[mid].Keys, keys, keys.Length);
+            int cmp = CompareKeys(Entries[mid].Keys, keys, nSearch);
             if (cmp < 0 || (cmp == 0 && Entries[mid].Rowid < rowid))
                 lo = mid + 1;
             else

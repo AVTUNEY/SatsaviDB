@@ -111,16 +111,7 @@ public sealed class VdbeBuilder
     public void ResolveLabel(int label)
     {
         int idx = ~label;
-        int addr = _v.NOp;
-        _aLabel[idx] = addr;
-
-        for (int i = 0; i < _v.NOp; i++)
-        {
-            ref VdbeOp op = ref _v.AOp[i];
-            if (!IsJumpOp(op.Opcode)) continue;
-            if (op.P2 == label) op.P2 = addr;
-            if (op.P3 == label) op.P3 = addr;
-        }
+        _aLabel[idx] = _v.NOp;
     }
 
     public void FixupLabels()
