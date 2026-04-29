@@ -91,4 +91,61 @@ public sealed class ViewTests : IDisposable
         Assert.Equal("2", rows[0][1]);
         Assert.Equal("2", rows[1][1]);
     }
+
+    [Fact]
+    public void AlterTable_DropConstraint_RemovesCheck()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER, price REAL)");
+        DbHelper.Exec(_conn, "ALTER TABLE products ADD CONSTRAINT chk_price CHECK (price > 0)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 10.0)");
+        Assert.ThrowsAny<Exception>(() => DbHelper.Exec(_conn, "INSERT INTO products VALUES (2, -1.0)"));
+        DbHelper.Exec(_conn, "ALTER TABLE products DROP CONSTRAINT chk_price");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (3, -5.0)");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM products");
+        Assert.Equal("2", count);
+    }
+
+    [Fact]
+    public void AlterTable_AlterColumn_SetNotNull()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE items (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (1, NULL)");
+        DbHelper.Exec(_conn, "ALTER TABLE items ALTER COLUMN name SET NOT NULL");
+        Assert.ThrowsAny<Exception>(() => DbHelper.Exec(_conn, "INSERT INTO items VALUES (2, NULL)"));
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (3, 'valid')");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM items");
+        Assert.Equal("2", count);
+    }
+
+    [Fact]
+    public void AlterTable_AlterColumn_DropNotNull()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE tasks (id INTEGER, title TEXT NOT NULL)");
+        Assert.ThrowsAny<Exception>(() => DbHelper.Exec(_conn, "INSERT INTO tasks VALUES (1, NULL)"));
+        DbHelper.Exec(_conn, "ALTER TABLE tasks ALTER COLUMN title DROP NOT NULL");
+        DbHelper.Exec(_conn, "INSERT INTO tasks VALUES (2, NULL)");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM tasks");
+        Assert.Equal("1", count);
+    }
+
+    [Fact]
+    public void AlterTable_AddConstraintCheck_EnforcedOnInsert()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE scores (id INTEGER, val INTEGER)");
+        DbHelper.Exec(_conn, "ALTER TABLE scores ADD CHECK (val >= 0)");
+        DbHelper.Exec(_conn, "INSERT INTO scores VALUES (1, 5)");
+        Assert.ThrowsAny<Exception>(() => DbHelper.Exec(_conn, "INSERT INTO scores VALUES (2, -1)"));
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM scores");
+        Assert.Equal("1", count);
+    }
+
+    [Fact]
+    public void AlterTable_AddConstraintCheck_WithConstraintName()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE ages (id INTEGER, age INTEGER)");
+        DbHelper.Exec(_conn, "ALTER TABLE ages ADD CONSTRAINT chk_age CHECK (age BETWEEN 0 AND 150)");
+        DbHelper.Exec(_conn, "INSERT INTO ages VALUES (1, 25)");
+        Assert.ThrowsAny<Exception>(() => DbHelper.Exec(_conn, "INSERT INTO ages VALUES (2, 200)"));
+    }
 }
+

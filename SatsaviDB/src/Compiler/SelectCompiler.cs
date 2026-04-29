@@ -3881,7 +3881,6 @@ public static class SelectCompiler
                 {
                     int dropIdx = table.ColumnIndex(alt.DropColumnName!);
                     if (dropIdx < 0) break;
-
                     int oldColCount = table.Columns.Count;
                     int rootPage = table.RootPage > 0 ? table.RootPage : 1;
                     int newColCount = oldColCount - 1;
@@ -3918,6 +3917,33 @@ public static class SelectCompiler
 
                     table.Columns.RemoveAt(dropIdx);
                     for (int i = 0; i < table.Columns.Count; i++) table.Columns[i].Index = i;
+                    break;
+                }
+            case AlterAction.DropConstraint:
+                {
+                    if (alt.ConstraintName != null)
+                        table.CheckExprs.RemoveAll(e => string.Equals(e.Alias, alt.ConstraintName, StringComparison.OrdinalIgnoreCase));
+                    break;
+                }
+            case AlterAction.AlterColumnDropNotNull:
+                {
+                    var col = table.FindColumn(alt.AlterColumnName!);
+                    if (col == null) throw new SatsaviException($"no such column: {alt.AlterColumnName}");
+                    col.NotNull = false;
+                    break;
+                }
+            case AlterAction.AlterColumnSetNotNull:
+                {
+                    var col = table.FindColumn(alt.AlterColumnName!);
+                    if (col == null) throw new SatsaviException($"no such column: {alt.AlterColumnName}");
+                    col.NotNull = true;
+                    break;
+                }
+            case AlterAction.AddConstraintCheck:
+                {
+                    var expr = alt.AddCheckExpr!;
+                    expr.Alias = alt.ConstraintName;
+                    table.CheckExprs.Add(expr);
                     break;
                 }
         }
@@ -5561,7 +5587,8 @@ public static class SelectCompiler
 
             b.AddOp2(Opcode.IsNull, condReg, okLabel);
             b.AddOp2(Opcode.If, condReg, okLabel);
-            b.AddOp4Str(Opcode.Halt, 1, 0, 0, $"CHECK constraint failed: {tableName}");
+            var cname = checkExpr.Alias != null ? $"{tableName}.{checkExpr.Alias}" : tableName;
+            b.AddOp4Str(Opcode.Halt, 1, 0, 0, $"CHECK constraint failed: {cname}");
             b.ResolveLabel(okLabel);
         }
     }
@@ -6409,15 +6436,7 @@ public static class SelectCompiler
 
         b.AddOp0(Opcode.Halt);
     }
-
-
-
-
-
-
-
-
-
+    
     private static string ReconstructCreateTableSql(CreateTableStmt ct)
     {
         var sb = new System.Text.StringBuilder();

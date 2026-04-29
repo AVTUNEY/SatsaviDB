@@ -48,6 +48,7 @@ public class Expr
     public Expr? Filter;
     public RaiseType RaiseHow;
     public Expr? LeftExpr;
+    public string? Alias; // used to store constraint name on check exprs
 }
 
 public enum RaiseType { Abort, Fail, Ignore, Rollback }
@@ -297,7 +298,7 @@ public class CteDefinition
     public Select Body = null!;
 }
 
-public enum AlterAction { Rename, RenameColumn, AddColumn, DropColumn }
+public enum AlterAction { Rename, RenameColumn, AddColumn, DropColumn, DropConstraint, AlterColumnDropNotNull, AlterColumnSetNotNull, AddConstraintCheck }
 
 public class AlterTableStmt : Statement
 {
@@ -309,6 +310,9 @@ public class AlterTableStmt : Statement
     public string? NewColumnName;
     public ColumnDef? NewColumn;
     public string? DropColumnName;
+    public string? ConstraintName;
+    public string? AlterColumnName;
+    public Expr? AddCheckExpr;
 }
 
 public enum TriggerTiming { Before, After, InsteadOf }

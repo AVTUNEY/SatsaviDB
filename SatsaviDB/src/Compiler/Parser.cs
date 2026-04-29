@@ -1222,25 +1222,117 @@ public sealed class Parser
         {
             _tok.Next();
             var pk2 = _tok.Peek();
-            if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
-                _tok.Next();
-            stmt.NewColumn = ParseColumnDef();
-            stmt.Action = AlterAction.AddColumn;
+            if (pk2.Type == TokenType.Constraint || pk2.Type == TokenType.Check)
+            {
+                string? cname = null;
+                if (pk2.Type == TokenType.Constraint)
+                {
+                    _tok.Next();
+                    cname = ExpectName();
+                    pk2 = _tok.Peek();
+                }
+                if (pk2.Type == TokenType.Check)
+                {
+                    _tok.Next();
+                    _tok.Expect(TokenType.LParen);
+                    stmt.AddCheckExpr = ParseExpr();
+                    _tok.Expect(TokenType.RParen);
+                    ConsumeOptionalConflictClause();
+                    stmt.ConstraintName = cname;
+                    stmt.Action = AlterAction.AddConstraintCheck;
+                }
+                else
+                    throw new SatsaviParseException($"Expected CHECK after ADD CONSTRAINT", _tok.Peek().Pos);
+            }
+            else
+            {
+                if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
+                    _tok.Next();
+                stmt.NewColumn = ParseColumnDef();
+                stmt.Action = AlterAction.AddColumn;
+            }
         }
         else if (pk.Type == TokenType.Drop)
         {
             _tok.Next();
             var pk2 = _tok.Peek();
+            var pk2Val = pk2.Type == TokenType.Id ? pk2.Value.ToUpperInvariant() : "";
+            if (pk2.Type == TokenType.Column || pk2Val == "COLUMN")
+            {
+                _tok.Next();
+                stmt.DropColumnName = ExpectName();
+                stmt.Action = AlterAction.DropColumn;
+            }
+            else if (pk2.Type == TokenType.Constraint)
+            {
+                _tok.Next();
+                stmt.ConstraintName = ExpectName();
+                stmt.Action = AlterAction.DropConstraint;
+            }
+            else
+            {
+                stmt.DropColumnName = ExpectName();
+                stmt.Action = AlterAction.DropColumn;
+            }
+        }
+        else if (pk.Type == TokenType.Alter)
+        {
+            _tok.Next();
+            var pk2 = _tok.Peek();
             if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
                 _tok.Next();
-            stmt.DropColumnName = ExpectName();
-            stmt.Action = AlterAction.DropColumn;
+            stmt.AlterColumnName = ExpectName();
+            var pk3 = _tok.Peek();
+            if (pk3.Type == TokenType.Drop)
+            {
+                _tok.Next();
+                var pk4 = _tok.Peek();
+                if (pk4.Type == TokenType.Not)
+                {
+                    _tok.Next();
+                    _tok.Expect(TokenType.Null);
+                    stmt.Action = AlterAction.AlterColumnDropNotNull;
+                }
+                else
+                    throw new SatsaviParseException("Expected NOT NULL after ALTER COLUMN name DROP", pk4.Pos);
+            }
+            else if (pk3.Type == TokenType.Set)
+            {
+                _tok.Next();
+                var pk4 = _tok.Peek();
+                if (pk4.Type == TokenType.Not)
+                {
+                    _tok.Next();
+                    _tok.Expect(TokenType.Null);
+                    ConsumeOptionalConflictClause();
+                    stmt.Action = AlterAction.AlterColumnSetNotNull;
+                }
+                else
+                    throw new SatsaviParseException("Expected NOT NULL after ALTER COLUMN name SET", pk4.Pos);
+            }
+            else
+                throw new SatsaviParseException("Expected DROP or SET after ALTER COLUMN name", pk3.Pos);
         }
         else
         {
-            throw new SatsaviParseException($"Expected RENAME/ADD/DROP after ALTER TABLE tablename", pk.Pos);
+            throw new SatsaviParseException($"Expected RENAME/ADD/DROP/ALTER after ALTER TABLE tablename", pk.Pos);
         }
         return stmt;
+    }
+
+    private void ConsumeOptionalConflictClause()
+    {
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.On || (pk.Type == TokenType.Id && string.Equals(pk.Value, "ON", StringComparison.OrdinalIgnoreCase)))
+        {
+            _tok.Next();
+            var pk2 = _tok.Peek();
+            if (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "CONFLICT", StringComparison.OrdinalIgnoreCase))
+            {
+                _tok.Next();
+                _tok.Next();
+            }
+        }
     }
 
     private FkAction ParseFkActionKind()
