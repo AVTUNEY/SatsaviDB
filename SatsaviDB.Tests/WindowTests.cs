@@ -430,3 +430,154 @@ public sealed class RangeFrameTests : IDisposable
     }
 }
 
+
+public sealed class RangeFrameExtendedTests : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public RangeFrameExtendedTests()
+    {
+        _conn = DbHelper.OpenMemory();
+        // id, grp, val: peers at val=10 (rows 5,6), val=30 (rows 1,2)
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INT, grp TEXT, val INT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'A',30),(2,'A',30),(3,'A',35),(4,'A',40),(5,'B',10),(6,'B',10),(7,'B',15)");
+    }
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void Range_CurrentRow_PeerGroup_BothPeersGetSameSum()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (ORDER BY val RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t ORDER BY id");
+        Assert.Equal(["95", "95", "130", "170", "20", "20", "35"], rows);
+    }
+
+    [Fact]
+    public void Range_ValuePreceding_Clamps_To_PartitionStart()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (PARTITION BY grp ORDER BY val RANGE BETWEEN 100 PRECEDING AND CURRENT ROW) FROM t ORDER BY id");
+        Assert.Equal("60", rows[0]);
+        Assert.Equal("60", rows[1]);
+        Assert.Equal("95", rows[2]);
+        Assert.Equal("135", rows[3]);
+    }
+
+    [Fact]
+    public void Range_NFollowing_Advances_End_By_Value()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (PARTITION BY grp ORDER BY val RANGE BETWEEN CURRENT ROW AND 5 FOLLOWING) FROM t ORDER BY id");
+        Assert.Equal("95", rows[0]);
+        Assert.Equal("95", rows[1]);
+        Assert.Equal("75", rows[2]);
+        Assert.Equal("40", rows[3]);
+    }
+
+    [Fact]
+    public void Range_UnboundedPreceding_UnboundedFollowing_WithPartition_GivesGroupTotal()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (PARTITION BY grp RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM t ORDER BY id");
+        Assert.Equal(["135", "135", "135", "135", "35", "35", "35"], rows);
+    }
+
+    [Fact]
+    public void Range_UnboundedFollowing_Partitioned_Ordered()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT SUM(val) OVER (PARTITION BY grp ORDER BY val RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t ORDER BY id");
+        Assert.Equal(["135", "135", "75", "40", "35", "35", "15"], rows);
+    }
+}
+
+public sealed class VdbeOpcodeSmoke : IDisposable
+{
+    private readonly SatsaviConnection _conn;
+    public VdbeOpcodeSmoke() => _conn = DbHelper.OpenMemory();
+    public void Dispose() => _conn.Dispose();
+
+    [Fact]
+    public void DropTable_Removes_Table()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE tmp (id INT)");
+        DbHelper.Exec(_conn, "DROP TABLE tmp");
+        Assert.ThrowsAny<Exception>(() => DbHelper.Scalar(_conn, "SELECT * FROM tmp"));
+    }
+
+    [Fact]
+    public void DropIndex_Removes_Index()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE ti (id INT, val INT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_ti ON ti(val)");
+        DbHelper.Exec(_conn, "DROP INDEX idx_ti");
+        Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM ti"));
+    }
+
+    [Fact]
+    public void DropTrigger_Removes_Trigger()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE tt (id INT)");
+        DbHelper.Exec(_conn, "CREATE TABLE tlog (x INT)");
+        DbHelper.Exec(_conn, "CREATE TRIGGER trg AFTER INSERT ON tt FOR EACH ROW BEGIN INSERT INTO tlog VALUES(1); END");
+        DbHelper.Exec(_conn, "DROP TRIGGER trg");
+        DbHelper.Exec(_conn, "INSERT INTO tt VALUES(1)");
+        Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM tlog"));
+    }
+
+    [Fact]
+    public void MustBeInt_Cast_Valid()
+    {
+        Assert.Equal("42", DbHelper.Scalar(_conn, "SELECT CAST('42' AS INTEGER)"));
+    }
+
+    [Fact]
+    public void RealAffinity_Float_Result()
+    {
+        Assert.Equal("3.14", DbHelper.Scalar(_conn, "SELECT CAST(3.14 AS REAL)"));
+    }
+
+    [Fact]
+    public void IsNull_And_NotNull()
+    {
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT CASE WHEN NULL IS NULL THEN 1 ELSE 0 END"));
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT CASE WHEN 1 IS NOT NULL THEN 1 ELSE 0 END"));
+    }
+
+    [Fact]
+    public void OffsetLimit_Clause()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE nums (n INT)");
+        DbHelper.Exec(_conn, "INSERT INTO nums VALUES(1),(2),(3),(4),(5)");
+        var rows = DbHelper.Column(_conn, "SELECT n FROM nums ORDER BY n LIMIT 3 OFFSET 1");
+        Assert.Equal(["2", "3", "4"], rows);
+    }
+
+    [Fact]
+    public void Coroutine_Recursive_CTE_Uses_Yield()
+    {
+        var rows = DbHelper.Column(_conn,
+            "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<5) SELECT n FROM cnt");
+        Assert.Equal(["1", "2", "3", "4", "5"], rows);
+    }
+
+    [Fact]
+    public void AggInverse_SlidingWindow_Count()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sv (v INT)");
+        DbHelper.Exec(_conn, "INSERT INTO sv VALUES (1),(2),(3),(4),(5)");
+        var rows = DbHelper.Column(_conn,
+            "SELECT COUNT(v) OVER (ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM sv ORDER BY v");
+        Assert.Equal(["2", "3", "3", "3", "2"], rows);
+    }
+
+    [Fact]
+    public void SeekScan_Range_Scan()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sr (id INT PRIMARY KEY, val INT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sr_val ON sr(val)");
+        for (int i = 1; i <= 10; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO sr VALUES ({i}, {i * 10})");
+        var rows = DbHelper.Column(_conn, "SELECT id FROM sr WHERE val >= 30 AND val <= 60 ORDER BY id");
+        Assert.Equal(["3", "4", "5", "6"], rows);
+    }
+}

@@ -650,7 +650,12 @@ public static class SelectCompiler
             }
 
             bool needsPartEnd = nPartitionBy > 0 && wTotalRowsReg >= 0 && aggWinFuncs.Any(f =>
-                f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing);
+                f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
+                ((f.expr.Over?.FrameType ?? WindowFrameType.Rows) == WindowFrameType.Range &&
+                 (f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
+                  f.expr.Over?.FrameEnd == WindowFrameBound.CurrentRow ||
+                  f.expr.Over?.FrameStart == WindowFrameBound.Preceding ||
+                  f.expr.Over?.FrameStart == WindowFrameBound.Following)));
             int wPartEndReg = -1;
             if (needsPartEnd)
             {
@@ -5311,7 +5316,6 @@ public static class SelectCompiler
                 try { sql = StatementSerializer.ToSql(bodyStmt); }
                 catch { continue; }
 
-                // Encoding: tableName\x01whenSql\x02bodySql
                 string encoded = table + "\x01" + whenSql + "\x02" + sql;
                 b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
             }

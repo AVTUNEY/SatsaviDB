@@ -111,8 +111,6 @@ public sealed class PragmaExtrasTests : IDisposable
     public void IsNotDistinctFrom_Differ()
         => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT 1 IS NOT DISTINCT FROM 2"));
 
-
-
     [Fact]
     public void JsonGroupArray_Basic()
     {
@@ -131,8 +129,6 @@ public sealed class PragmaExtrasTests : IDisposable
         Assert.Contains("\"a\"", r!);
         Assert.Contains("\"b\"", r!);
     }
-
-
 
     [Fact]
     public void OrderByCollateNocase()

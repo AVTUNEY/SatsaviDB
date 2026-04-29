@@ -1588,8 +1588,26 @@ public sealed class VdbeExecutor
                     }
 
                 case Opcode.Cast:
-                    VdbeMem.ApplyAffinity(aMem[op.P1], (Affinity)op.P2, TextEncoding.Utf8);
-                    break;
+                    {
+                        int srcReg = op.P1;
+                        int dstReg = op.P2;
+                        string? affStr = op.P4.Z;
+                        if (srcReg != dstReg)
+                            ShallowCopy(aMem[srcReg], aMem[dstReg]);
+                        if (!string.IsNullOrEmpty(affStr))
+                        {
+                            var aff = affStr[0] switch
+                            {
+                                'I' or 'D' or 'd' => Affinity.Integer,
+                                'R' or 'E' or 'e' => Affinity.Real,
+                                'N' or 'C' or 'c' => Affinity.Numeric,
+                                'T' or 'B' or 'b' => Affinity.Text,
+                                _ => Affinity.Blob,
+                            };
+                            VdbeMem.ApplyAffinity(aMem[dstReg], aff, TextEncoding.Utf8);
+                        }
+                        break;
+                    }
 
                 case Opcode.Function:
                 case Opcode.Function0:
