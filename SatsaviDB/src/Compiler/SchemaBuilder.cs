@@ -14,6 +14,8 @@ public class ColumnInfo
     public Expr? GeneratedExpr;
     public bool IsStored;
     public bool IsGenerated;
+    public Expr? DefaultExpr;       
+    public string? DefaultValue;
 }
 
 public class ForeignKeyInfo

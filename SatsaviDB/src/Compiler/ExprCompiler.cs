@@ -26,6 +26,22 @@ public class CompileContext
         return (0, 0);
     }
 
+    public (int cursor, int col, ColumnInfo? colInfo) ResolveColumnFull(string? tbl, string colName)
+    {
+        foreach (var (alias, table, cursor) in Tables)
+        {
+            if (tbl != null)
+            {
+                bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
+                bool matchName = string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase);
+                if (!matchAlias && !matchName) continue;
+            }
+            int col = table.ColumnIndex(colName);
+            if (col >= 0) return (cursor, col, table.Columns[col]);
+        }
+        return (0, 0, null);
+    }
+
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
     public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
@@ -166,8 +182,14 @@ public static class ExprCompiler
                             }
                         }
                     }
-                    var (cursor, col) = ctx.ResolveColumn(expr.TableName, expr.Name ?? "");
+                    var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
                     b.AddOp3(Opcode.Column, cursor, col, targetReg);
+                    if (colInfo?.DefaultExpr != null)
+                    {
+                        int skipDefault = b.AddOp2(Opcode.NotNull, targetReg, 0);
+                        Compile(colInfo.DefaultExpr, targetReg, ctx);
+                        b.JumpHere(skipDefault);
+                    }
                     break;
                 }
 

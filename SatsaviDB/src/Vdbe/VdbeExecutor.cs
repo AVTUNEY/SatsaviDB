@@ -687,6 +687,9 @@ public sealed class VdbeExecutor
                                     cur.RTreeTable = vtTbl.RTreeIndex;
                                     break;
                                 }
+
+                                if (cur.PgnoRoot == 0 && vtTbl != null && vtTbl.RootPage > 0)
+                                    cur.PgnoRoot = (uint)vtTbl.RootPage;
                             }
                         }
 

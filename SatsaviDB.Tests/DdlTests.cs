@@ -147,5 +147,71 @@ public sealed class ViewTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO ages VALUES (1, 25)");
         Assert.ThrowsAny<Exception>(() => DbHelper.Exec(_conn, "INSERT INTO ages VALUES (2, 200)"));
     }
+
+    [Fact]
+    public void CreateTable_AsSelect_CopiesSchema()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE src (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO src VALUES (1, 'alice'), (2, 'bob')");
+        DbHelper.Exec(_conn, "CREATE TABLE dst AS SELECT * FROM src");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM dst");
+        Assert.Equal("2", count);
+    }
+
+    [Fact]
+    public void CreateTable_AsSelect_DataIsCorrect()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER, price REAL)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 9.99), (2, 4.99)");
+        DbHelper.Exec(_conn, "CREATE TABLE cheap AS SELECT * FROM products WHERE price < 5");
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM cheap");
+        Assert.Equal("1", count);
+        var price = DbHelper.Scalar(_conn, "SELECT price FROM cheap");
+        Assert.Equal("4.99", price);
+    }
+
+    [Fact]
+    public void AlterTable_AddColumn_Default_NewRowsGetDefault()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "ALTER TABLE emp ADD COLUMN bonus INTEGER DEFAULT 100");
+        DbHelper.Exec(_conn, "INSERT INTO emp (id, name) VALUES (1, 'alice')");
+        var bonus = DbHelper.Scalar(_conn, "SELECT bonus FROM emp WHERE id = 1");
+        Assert.Equal("100", bonus);
+    }
+
+    [Fact]
+    public void AlterTable_AddColumn_Default_ExistingRowsGetDefault()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'alice')");
+        DbHelper.Exec(_conn, "ALTER TABLE users ADD COLUMN active INTEGER DEFAULT 1");
+        var active = DbHelper.Scalar(_conn, "SELECT active FROM users WHERE id = 1");
+        Assert.Equal("1", active);
+    }
+
+    [Fact]
+    public void AlterTable_RenameTable_UpdatesViewReferences()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE employees (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO employees VALUES (1, 'alice')");
+        DbHelper.Exec(_conn, "CREATE VIEW emp_view AS SELECT * FROM employees");
+        DbHelper.Exec(_conn, "ALTER TABLE employees RENAME TO staff");
+        // After rename the view should still work via its updated SQL
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM emp_view");
+        Assert.Equal("1", count);
+    }
+
+    [Fact]
+    public void CreateIndex_OnExpression_BuildsWithoutError()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE contacts (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO contacts VALUES (1, 'Alice'), (2, 'BOB')");
+        // Index on lower(name) expression — should build without throwing
+        DbHelper.Exec(_conn, "CREATE INDEX idx_lower_name ON contacts(lower(name))");
+        // Data still queryable via full table scan
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM contacts");
+        Assert.Equal("2", count);
+    }
 }
 

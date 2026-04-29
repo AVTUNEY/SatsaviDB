@@ -2656,6 +2656,16 @@ public static class SelectCompiler
                         RowTableName = ins.Table
                     };
                     genCtx.Tables.Add((ins.Table, table, cursor));
+
+                    for (int ci = 0; ci < table.Columns.Count; ci++)
+                    {
+                        var col = table.Columns[ci];
+                        if (col.DefaultExpr == null || col.IsGenerated) continue;
+                        int skipDefault = b.AddOp2(Opcode.NotNull, baseReg + ci, 0);
+                        ExprCompiler.Compile(col.DefaultExpr, baseReg + ci, genCtx);
+                        b.JumpHere(skipDefault);
+                    }
+
                     for (int ci = 0; ci < table.Columns.Count; ci++)
                     {
                         var col = table.Columns[ci];
@@ -3552,6 +3562,43 @@ public static class SelectCompiler
             if (ct.IsView && ct.AsSelect != null)
                 ti.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
 
+            // CTAS: derive columns from SELECT result columns
+            if (!ct.IsView && ct.AsSelect != null && ct.Columns.Count == 0)
+            {
+                int colIdx = 0;
+                foreach (var rc in ct.AsSelect.Columns)
+                {
+                    if (rc.IsStar || rc.Expression?.Kind == ExprKind.Star)
+                    {
+                        // Expand * from source table(s)
+                        foreach (var fi in ct.AsSelect.From)
+                        {
+                            if (fi.TableName != null)
+                            {
+                                var srcTbl = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
+                                if (srcTbl != null)
+                                {
+                                    foreach (var srcCol in srcTbl.Columns)
+                                    {
+                                        ti.Columns.Add(new ColumnInfo
+                                        {
+                                            Name = srcCol.Name,
+                                            TypeName = srcCol.TypeName,
+                                            Index = colIdx++
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        string colName = rc.Alias ?? (rc.Expression?.Name) ?? $"col{colIdx}";
+                        ti.Columns.Add(new ColumnInfo { Name = colName, Index = colIdx++ });
+                    }
+                }
+            }
+
             for (int i = 0; i < ct.Columns.Count; i++)
             {
                 var cd = ct.Columns[i];
@@ -3689,6 +3736,73 @@ public static class SelectCompiler
             b.AddOp3(Opcode.MakeRecord, baseReg, 5, recReg);
             b.AddOp3(Opcode.Insert,    0, recReg, rowidReg);
             b.AddOp1(Opcode.Close,     0);
+
+            // CTAS: populate the new table by executing the SELECT and inserting rows
+            if (!ct.IsView && ct.AsSelect != null)
+            {
+                var ctasCtx = new CompileContext { Builder = b, Schema = schema };
+                int tgtCursor = ctasCtx.NextCursor++;
+                var tgtTable = schema.FindTable(ct.Table, ct.Schema ?? "main")!;
+                b.AllocCursor(Math.Max(ctasCtx.NextCursor + ct.AsSelect.From.Count + 2, 4));
+                b.AddOp4Str(Opcode.OpenWrite, tgtCursor, 0, 0, ct.Table);
+
+                int nextSrcCursor = ctasCtx.NextCursor;
+                var srcLoopEndLabels = new List<(int cursor, int endLabel)>();
+                foreach (var fi in ct.AsSelect.From)
+                {
+                    if (fi.TableName != null)
+                    {
+                        var srcTable = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
+                        int srcCursor = nextSrcCursor++;
+                        int srcRoot = srcTable?.RootPage > 0 ? srcTable.RootPage : 1;
+                        var srcTi = srcTable ?? MakeStubTable(fi.TableName);
+                        ctasCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCursor));
+                        b.AddOp3(Opcode.OpenRead, srcCursor, srcRoot, 0);
+                        int endLbl = b.MakeLabel();
+                        srcLoopEndLabels.Add((srcCursor, endLbl));
+                    }
+                }
+
+                var ctasResultExprs = ExpandResultColumns(ct.AsSelect.Columns, ctasCtx);
+                int nCtasCols = ctasResultExprs.Count;
+                int ctasBase = ctasCtx.AllocTemp(nCtasCols);
+                int ctasRowid = ctasCtx.AllocTemp();
+                int ctasRec = ctasCtx.AllocTemp();
+
+                var ctasLoopTops = new List<int>();
+                foreach (var (srcCursor, endLabel) in srcLoopEndLabels)
+                {
+                    b.AddOp2(Opcode.Rewind, srcCursor, endLabel);
+                    ctasLoopTops.Add(b.Vdbe.NOp);
+                }
+
+                int ctasSkipRowLabel = 0;
+                if (ct.AsSelect.Where != null)
+                {
+                    int condReg = ctasCtx.AllocTemp();
+                    ExprCompiler.Compile(ct.AsSelect.Where, condReg, ctasCtx);
+                    ctasSkipRowLabel = b.MakeLabel();
+                    b.AddOp3(Opcode.IfNot, condReg, ctasSkipRowLabel, 1);
+                }
+
+                for (int i = 0; i < nCtasCols; i++)
+                    ExprCompiler.Compile(ctasResultExprs[i].Expression!, ctasBase + i, ctasCtx);
+
+                b.AddOp3(Opcode.NewRowid, tgtCursor, ctasRowid, 0);
+                b.AddOp3(Opcode.MakeRecord, ctasBase, nCtasCols, ctasRec);
+                b.AddOp3(Opcode.Insert, tgtCursor, ctasRec, ctasRowid);
+
+                if (ct.AsSelect.Where != null)
+                    b.ResolveLabel(ctasSkipRowLabel);
+
+                for (int i = ctasLoopTops.Count - 1; i >= 0; i--)
+                {
+                    var (srcCursor2, endLabel2) = srcLoopEndLabels[i];
+                    b.AddOp2(Opcode.Next, srcCursor2, ctasLoopTops[i]);
+                    b.ResolveLabel(endLabel2);
+                }
+                b.AddOp1(Opcode.Close, tgtCursor);
+            }
         }
 
         b.AddOp0(Opcode.Halt);
@@ -3855,10 +3969,19 @@ public static class SelectCompiler
         switch (alt.Action)
         {
             case AlterAction.Rename:
-                schema.RemoveTable(table.Name, table.Schema);
-                table.Name = alt.NewTableName!;
+            {
+                string oldName = table.Name;
+                string newName = alt.NewTableName!;
+                schema.RemoveTable(oldName, table.Schema);
+                table.Name = newName;
                 schema.AddTable(table);
+                // Update any views that reference the old table name in their SQL
+                foreach (var v in schema.AllTables().Where(t => t.IsView && t.ViewSql != null).ToList())
+                {
+                    v.ViewSql = ReplaceTableNameInSql(v.ViewSql!, oldName, newName);
+                }
                 break;
+            }
             case AlterAction.RenameColumn:
                 {
                     var col = table.FindColumn(alt.OldColumnName!);
@@ -3874,6 +3997,7 @@ public static class SelectCompiler
                         TypeName = cd.TypeName,
                         Index = table.Columns.Count,
                         NotNull = cd.NotNull,
+                        DefaultExpr = cd.DefaultExpr,
                     });
                     break;
                 }
@@ -6498,6 +6622,18 @@ public static class SelectCompiler
     }
 
     private static string EscapeIdent(string name) => name.Replace("\"", "\"\"");
+
+    // Replace bare occurrences of oldTable with newTable in a SQL string (for view SQL update on RENAME).
+    private static string ReplaceTableNameInSql(string sql, string oldName, string newName)
+    {
+        // Tokenize-level replacement: replace word-boundary occurrences case-insensitively.
+        var result = System.Text.RegularExpressions.Regex.Replace(
+            sql,
+            @"(?<![A-Za-z0-9_$""'`\[])(" + System.Text.RegularExpressions.Regex.Escape(oldName) + @")(?![A-Za-z0-9_$""'`\]])",
+            newName,
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return result;
+    }
 
     private static string ReconstructCreateIndexSql(CreateIndexStmt ci)
     {
