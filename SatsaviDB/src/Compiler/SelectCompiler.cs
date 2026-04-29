@@ -335,18 +335,27 @@ public static class SelectCompiler
             }
         }
 
+        var tvfJoinInfo = new Dictionary<int, (string funcName, List<Expr> args, int argReg)>();
         foreach (var (tvfCur, funcName, args, tvfAlias, _) in pendingTvfs)
         {
             b.AllocCursor(tvfCur + 1);
             b.AddOp2(Opcode.OpenEphemeral, tvfCur, 0);
 
             int arg0Reg = ctx.AllocTemp(Math.Max(args.Count, 1));
-            for (int ai = 0; ai < args.Count; ai++)
-                ExprCompiler.Compile(args[ai], arg0Reg + ai, ctx);
-            if (args.Count == 0)
-                b.AddOp2(Opcode.Null, 0, arg0Reg);
-
-            b.AddOp4Str(Opcode.TvfOpen, tvfCur, arg0Reg, args.Count, funcName);
+            int tvfPos = cursorMap.FindIndex(c => c.cursor == tvfCur);
+            if (tvfPos > 0)
+            {
+                // Correlated join TVF — defer TvfOpen to the per-row join loop
+                tvfJoinInfo[tvfCur] = (funcName, args, arg0Reg);
+            }
+            else
+            {
+                for (int ai = 0; ai < args.Count; ai++)
+                    ExprCompiler.Compile(args[ai], arg0Reg + ai, ctx);
+                if (args.Count == 0)
+                    b.AddOp2(Opcode.Null, 0, arg0Reg);
+                b.AddOp4Str(Opcode.TvfOpen, tvfCur, arg0Reg, args.Count, funcName);
+            }
         }
 
         foreach (var (subCur, subSel) in pendingSubSelects)
@@ -1277,6 +1286,15 @@ public static class SelectCompiler
                 {
                     if (matchedRegs[i] >= 0)
                         b.AddOp2(Opcode.Integer, 0, matchedRegs[i]);
+                    // Re-populate correlated TVF cursors on each outer-loop iteration
+                    if (tvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvfJ))
+                    {
+                        for (int ai = 0; ai < tvfJ.args.Count; ai++)
+                            ExprCompiler.Compile(tvfJ.args[ai], tvfJ.argReg + ai, ctx);
+                        if (tvfJ.args.Count == 0)
+                            b.AddOp2(Opcode.Null, 0, tvfJ.argReg);
+                        b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJ.argReg, tvfJ.args.Count, tvfJ.funcName);
+                    }
                     b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
                     loopTops.Add(b.Vdbe.NOp);
                 }
@@ -1694,13 +1712,19 @@ public static class SelectCompiler
                     for (int i = 1; i < cursorMap.Count; i++)
                     {
                         if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 0, matchedRegsA[i]);
+                        if (tvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvfJG))
+                        {
+                            for (int ai = 0; ai < tvfJG.args.Count; ai++)
+                                ExprCompiler.Compile(tvfJG.args[ai], tvfJG.argReg + ai, ctx);
+                            if (tvfJG.args.Count == 0) b.AddOp2(Opcode.Null, 0, tvfJG.argReg);
+                            b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJG.argReg, tvfJG.args.Count, tvfJG.funcName);
+                        }
                         b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
                         grpLoopTops.Add(b.Vdbe.NOp);
                     }
                 }
 
                 int grpSkipLabel = b.MakeLabel();
-
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     if (joinOnCondsA[i] == null)
@@ -1953,6 +1977,13 @@ public static class SelectCompiler
                     for (int i = 1; i < cursorMap.Count; i++)
                     {
                         if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 0, matchedRegsA[i]);
+                        if (tvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvfJN))
+                        {
+                            for (int ai = 0; ai < tvfJN.args.Count; ai++)
+                                ExprCompiler.Compile(tvfJN.args[ai], tvfJN.argReg + ai, ctx);
+                            if (tvfJN.args.Count == 0) b.AddOp2(Opcode.Null, 0, tvfJN.argReg);
+                            b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJN.argReg, tvfJN.args.Count, tvfJN.funcName);
+                        }
                         b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
                         loopTops.Add(b.Vdbe.NOp);
                     }

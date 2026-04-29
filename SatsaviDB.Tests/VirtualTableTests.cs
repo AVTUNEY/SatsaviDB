@@ -150,3 +150,189 @@ public class VirtualTableTests
         Assert.Equal("Alice", results[0]);
     }
 }
+
+public class JsonEachTests
+{
+    [Fact] public void Array_Keys()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var keys = DbHelper.Column(conn, "SELECT key FROM json_each('[10,20,30]')", col: 0);
+        Assert.Equal(new[] { "0", "1", "2" }, keys);
+    }
+
+    [Fact] public void Array_Values()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var vals = DbHelper.Column(conn, "SELECT value FROM json_each('[10,20,30]')", col: 0);
+        Assert.Equal(new[] { "10", "20", "30" }, vals);
+    }
+
+    [Fact] public void Array_Types()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var types = DbHelper.Column(conn, "SELECT type FROM json_each('[1,\"a\",true,false,null,[],{}]')", col: 0);
+        Assert.Equal(new[] { "integer", "text", "true", "false", "null", "array", "object" }, types);
+    }
+
+    [Fact] public void Array_Atom_NullForContainers()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var atoms = DbHelper.Column(conn, "SELECT atom FROM json_each('[1,null,[1,2]]')", col: 0);
+        Assert.Equal("1",    atoms[0]);
+        Assert.Equal("null", atoms[1]);
+        Assert.Equal("null", atoms[2]);
+    }
+
+    [Fact] public void Array_Fullkey()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var fk = DbHelper.Column(conn, "SELECT fullkey FROM json_each('[10,20]')", col: 0);
+        Assert.Equal(new[] { "$[0]", "$[1]" }, fk);
+    }
+
+    [Fact] public void Array_Path_IsRoot()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var p = DbHelper.Column(conn, "SELECT path FROM json_each('[1,2,3]')", col: 0);
+        Assert.All(p, v => Assert.Equal("$", v));
+    }
+
+    [Fact] public void Object_Keys()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var keys = DbHelper.Column(conn, "SELECT key FROM json_each('{\"a\":1,\"b\":2}')", col: 0);
+        Assert.Equal(new[] { "a", "b" }, keys);
+    }
+
+    [Fact] public void Object_Values()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var vals = DbHelper.Column(conn, "SELECT value FROM json_each('{\"x\":42,\"y\":\"hi\"}')", col: 0);
+        Assert.Equal(new[] { "42", "hi" }, vals);
+    }
+
+    [Fact] public void Object_Fullkey()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var fk = DbHelper.Column(conn, "SELECT fullkey FROM json_each('{\"a\":1,\"b\":2}')", col: 0);
+        Assert.Equal(new[] { "$.a", "$.b" }, fk);
+    }
+
+    [Fact] public void Object_NestedValue_IsRawJson()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var vals = DbHelper.Column(conn, "SELECT value FROM json_each('{\"x\":{\"y\":1}}')", col: 0);
+        Assert.Single(vals);
+        Assert.Contains("y", vals[0] ?? "");
+    }
+
+    [Fact] public void Array_Parent_IsNull()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var par = DbHelper.Column(conn, "SELECT parent FROM json_each('[1,2]')", col: 0);
+        Assert.All(par, v => Assert.Equal("null", v));
+    }
+
+    [Fact] public void WhereKey_FiltersRows()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var vals = DbHelper.Column(conn, "SELECT value FROM json_each('{\"a\":1,\"b\":2,\"c\":3}') WHERE key='b'", col: 0);
+        Assert.Single(vals);
+        Assert.Equal("2", vals[0]);
+    }
+
+    [Fact] public void PathArg_IntoObject()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var keys = DbHelper.Column(conn,
+            "SELECT key FROM json_each('{\"x\":{\"a\":1,\"b\":2}}', '$.x')", col: 0);
+        Assert.Equal(new[] { "a", "b" }, keys);
+    }
+
+    [Fact] public void PathArg_IntoArray()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var vals = DbHelper.Column(conn,
+            "SELECT value FROM json_each('{\"arr\":[10,20,30]}', '$.arr')", col: 0);
+        Assert.Equal(new[] { "10", "20", "30" }, vals);
+    }
+
+    [Fact] public void PathArg_FullkeyUsesFullPath()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var fk = DbHelper.Column(conn,
+            "SELECT fullkey FROM json_each('{\"x\":{\"a\":1,\"b\":2}}', '$.x')", col: 0);
+        Assert.Equal(new[] { "$.x.a", "$.x.b" }, fk);
+    }
+
+    [Fact] public void PathArg_PathColumnIsParentPath()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var p = DbHelper.Column(conn,
+            "SELECT path FROM json_each('{\"x\":{\"a\":1}}', '$.x')", col: 0);
+        Assert.All(p, v => Assert.Equal("$.x", v));
+    }
+
+    [Fact] public void PathArg_ArrayIndex()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var vals = DbHelper.Column(conn,
+            "SELECT value FROM json_each('[[1,2],[3,4]]', '$[1]')", col: 0);
+        Assert.Equal(new[] { "3", "4" }, vals);
+    }
+
+    [Fact] public void Tree_RecursesIntoNested()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var cnt = DbHelper.Column(conn,
+            "SELECT count(*) FROM json_tree('{\"a\":[1,2],\"b\":3}')", col: 0);
+        Assert.Equal("4", cnt[0]);
+    }
+
+    [Fact] public void Tree_Types()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var types = DbHelper.Column(conn,
+            "SELECT type FROM json_tree('[1,\"x\"]')", col: 0);
+        Assert.Equal(new[] { "integer", "text" }, types);
+    }
+
+    [Fact] public void Tree_FullkeyDeepNested()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var fk = DbHelper.Column(conn,
+            "SELECT fullkey FROM json_tree('{\"a\":{\"b\":1}}')", col: 0);
+        Assert.Contains("$.a", fk);
+        Assert.Contains("$.a.b", fk);
+    }
+
+    [Fact] public void Tree_ParentLinks()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var par = DbHelper.Column(conn,
+            "SELECT parent FROM json_tree('{\"a\":[1]}')", col: 0);
+        Assert.Contains("null", par);
+        Assert.Contains("1",   par);
+    }
+
+    [Fact] public void Tree_PathArg()
+    {
+        using var conn = DbHelper.OpenMemory();
+        var keys = DbHelper.Column(conn,
+            "SELECT key FROM json_tree('{\"x\":{\"a\":1,\"b\":{\"c\":2}}}', '$.x')", col: 0);
+        Assert.Contains("a", keys);
+        Assert.Contains("b", keys);
+        Assert.Contains("c", keys);
+    }
+
+    [Fact] public void FromJoin_WithTable()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE docs (id INTEGER, data TEXT)");
+        DbHelper.Exec(conn, "INSERT INTO docs VALUES (1, '[\"a\",\"b\"]')");
+        DbHelper.Exec(conn, "INSERT INTO docs VALUES (2, '[\"c\"]')");
+        var vals = DbHelper.Column(conn,
+            "SELECT j.value FROM docs d, json_each(d.data) j ORDER BY d.id, j.key", col: 0);
+        Assert.Equal(new[] { "a", "b", "c" }, vals);
+    }
+}

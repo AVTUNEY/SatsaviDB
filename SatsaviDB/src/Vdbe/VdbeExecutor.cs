@@ -1,6 +1,4 @@
-using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.Text;
 using SatsaviDB.Compiler;
 using SatsaviDB.Functions;
@@ -1939,6 +1937,7 @@ public sealed class VdbeExecutor
 
                         int csr = op.P1;
                         int argR = op.P2;
+                        int nArgsJ = op.P3;
                         bool isTree = string.Equals(op.P4.Z, "json_tree", StringComparison.OrdinalIgnoreCase);
 
                         EnsureCursor(csr);
@@ -1958,13 +1957,27 @@ public sealed class VdbeExecutor
                         else if ((jm.Flags & MemFlags.Real) != 0)
                             jsonText = jm.R.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+                        string basePath = "$";
+                        if (nArgsJ >= 2)
+                        {
+                            var pm = _v.AMem[argR + 1];
+                            if ((pm.Flags & MemFlags.Str) != 0 && pm.Z != null)
+                                basePath = Encoding.UTF8.GetString(pm.Z, 0, pm.N);
+                        }
+
                         if (jsonText != null)
                         {
                             try
                             {
                                 using var jdoc = System.Text.Json.JsonDocument.Parse(jsonText);
-                                int idCtr = 0;
-                                JsonEachPopulate(jdoc.RootElement, cur.EphRows, ref idCtr, 0, "$", isTree);
+                                var startEl = basePath == "$"
+                                    ? jdoc.RootElement
+                                    : NavigateJsonPath(jdoc.RootElement, basePath);
+                                if (startEl.HasValue)
+                                {
+                                    int idCtr = 0;
+                                    JsonEachPopulate(startEl.Value, cur.EphRows, ref idCtr, 0, basePath, isTree);
+                                }
                             }
                             catch { }
                         }
@@ -1994,13 +2007,32 @@ public sealed class VdbeExecutor
                             var jm2 = _v.AMem[arg0Reg];
                             if ((jm2.Flags & MemFlags.Str) != 0 && jm2.Z != null)
                                 jsonText2 = Encoding.UTF8.GetString(jm2.Z, 0, jm2.N);
+                            else if ((jm2.Flags & MemFlags.Int) != 0)
+                                jsonText2 = jm2.I.ToString();
+                            else if ((jm2.Flags & MemFlags.Real) != 0)
+                                jsonText2 = jm2.R.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                            string basePath2 = "$";
+                            if (nArgs >= 2)
+                            {
+                                var pm2 = _v.AMem[arg0Reg + 1];
+                                if ((pm2.Flags & MemFlags.Str) != 0 && pm2.Z != null)
+                                    basePath2 = Encoding.UTF8.GetString(pm2.Z, 0, pm2.N);
+                            }
+
                             if (jsonText2 != null)
                             {
                                 try
                                 {
                                     using var jdoc2 = System.Text.Json.JsonDocument.Parse(jsonText2);
-                                    int idCtr2 = 0;
-                                    JsonEachPopulate(jdoc2.RootElement, tvfCur.EphRows, ref idCtr2, 0, "$", isTree2);
+                                    var startEl2 = basePath2 == "$"
+                                        ? jdoc2.RootElement
+                                        : NavigateJsonPath(jdoc2.RootElement, basePath2);
+                                    if (startEl2.HasValue)
+                                    {
+                                        int idCtr2 = 0;
+                                        JsonEachPopulate(startEl2.Value, tvfCur.EphRows, ref idCtr2, 0, basePath2, isTree2);
+                                    }
                                 }
                                 catch { }
                             }
@@ -3359,6 +3391,44 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
     {
         byte[] bytes = Encoding.UTF8.GetBytes(s);
         return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
+    }
+    
+    private static System.Text.Json.JsonElement? NavigateJsonPath(
+        System.Text.Json.JsonElement root, string path)
+    {
+        if (string.IsNullOrEmpty(path) || path == "$")
+            return root;
+
+        var current = root;
+        int i = 0;
+        if (i < path.Length && path[i] == '$') i++;
+
+        while (i < path.Length)
+        {
+            if (path[i] == '.')
+            {
+                i++;
+                int start = i;
+                while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
+                string key = path[start..i];
+                if (current.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+                if (!current.TryGetProperty(key, out current)) return null;
+            }
+            else if (path[i] == '[')
+            {
+                i++;
+                int start = i;
+                while (i < path.Length && path[i] != ']') i++;
+                string idxStr = path[start..i];
+                if (i < path.Length) i++;
+                if (!int.TryParse(idxStr, out int idx)) return null;
+                if (current.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
+                if (idx < 0 || idx >= current.GetArrayLength()) return null;
+                current = current[idx];
+            }
+            else return null;
+        }
+        return current;
     }
 
     private static long HashMem(Mem m, long seed)
