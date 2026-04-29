@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Threading.Tasks;
-using SatsaviDB;
-using SatsaviDB.Compiler;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -54,6 +49,29 @@ public class MathFunctionTests
     [Fact] public void Sin0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT sin(0)"));
     [Fact] public void Cos0() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT cos(0)"));
     [Fact] public void Mod() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT mod(10,3)"));
+    [Fact] public void Sinh0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT sinh(0)"));
+    [Fact] public void Cosh0() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT cosh(0)"));
+    [Fact] public void Tanh0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT tanh(0)"));
+    [Fact] public void Asinh0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT asinh(0)"));
+    [Fact] public void Acosh1() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT acosh(1)"));
+    [Fact] public void Atanh0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT atanh(0)"));
+    [Fact] public void Sinh_NonZero() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT abs(sinh(1) - 1.1752) < 0.001"));
+    [Fact] public void Cosh_NonZero() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT abs(cosh(1) - 1.5430) < 0.001"));
+    [Fact] public void Tanh_NonZero() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT abs(tanh(1) - 0.7616) < 0.001"));
+    [Fact] public void Sinh_Null() => Assert.Null(DbHelper.Scalar(_conn, "SELECT sinh(NULL)"));
+    [Fact] public void Cosh_Null() => Assert.Null(DbHelper.Scalar(_conn, "SELECT cosh(NULL)"));
+    [Fact] public void Tanh_Null() => Assert.Null(DbHelper.Scalar(_conn, "SELECT tanh(NULL)"));
+    [Fact] public void Unistr_Ascii() => Assert.Equal("hello", DbHelper.Scalar(_conn, "SELECT unistr('hello')"));
+    [Fact] public void Unistr_EscapeU() => Assert.Equal("A", DbHelper.Scalar(_conn, "SELECT unistr('\\u0041')"));
+    [Fact] public void Unistr_EscapeBackslash() => Assert.Equal("a\\b", DbHelper.Scalar(_conn, "SELECT unistr('a\\\\b')"));
+    [Fact] public void Unistr_Null() => Assert.Null(DbHelper.Scalar(_conn, "SELECT unistr(NULL)"));
+    [Fact] public void Unistr_Mixed() => Assert.Equal("A!", DbHelper.Scalar(_conn, "SELECT unistr('\\u0041!')"));
+    [Fact] public void Subtype_Integer() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT subtype(42)"));
+    [Fact] public void Subtype_Text() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT subtype('hello')"));
+    [Fact] public void SqliteOffset_ReturnsNull() => Assert.Null(DbHelper.Scalar(_conn, "SELECT sqlite_offset(42)"));
+    [Fact] public void If_TrueBranch() => Assert.Equal("yes", DbHelper.Scalar(_conn, "SELECT if(1,'yes','no')"));
+    [Fact] public void If_FalseBranch() => Assert.Equal("no", DbHelper.Scalar(_conn, "SELECT if(0,'yes','no')"));
+    [Fact] public void If_NullCondition() => Assert.Equal("no", DbHelper.Scalar(_conn, "SELECT if(NULL,'yes','no')"));
 }
 
 public class StringFunctionTests
@@ -215,7 +233,6 @@ public class JsonFunctionTests
             DbHelper.Scalar(_conn, "SELECT json_patch('{\"a\":1}','{\"b\":2}')"),
             DbHelper.Scalar(_conn, "SELECT jsonb_patch('{\"a\":1}','{\"b\":2}')"));
 
-    // json_valid with 2 args (flags — we accept but ignore flags)
     [Fact]
     public void JsonValid_TwoArgs()
         => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));

@@ -76,6 +76,18 @@ internal static class BuiltinFunctions
         R("hypot", 2, MathHypot);
         R("sign", 1, Sign);
 
+        R("sinh", 1, MathSinh);
+        R("cosh", 1, MathCosh);
+        R("tanh", 1, MathTanh);
+        R("asinh", 1, MathAsinh);
+        R("acosh", 1, MathAcosh);
+        R("atanh", 1, MathAtanh);
+
+        R("unistr", 1, Unistr);
+        R("subtype", 1, Subtype);
+        R("sqlite_offset", 1, SqliteOffset);
+        R("if", 3, Iif);
+
         R("lpad", 3, LPad);
         R("rpad", 3, RPad);
         R("repeat", 2, Repeat);
@@ -977,6 +989,62 @@ internal static class BuiltinFunctions
         try { ctx.SetBlob(Convert.FromBase64String(Str(args[0]) ?? "")); }
         catch { ctx.SetNull(); }
     }
+
+    private static void MathSinh(SatsaviContext ctx, Mem[] args)
+    { if (IsNull(args[0])) ctx.SetNull(); else ctx.SetDouble(Math.Sinh(Dbl(args[0]))); }
+    private static void MathCosh(SatsaviContext ctx, Mem[] args)
+    { if (IsNull(args[0])) ctx.SetNull(); else ctx.SetDouble(Math.Cosh(Dbl(args[0]))); }
+    private static void MathTanh(SatsaviContext ctx, Mem[] args)
+    { if (IsNull(args[0])) ctx.SetNull(); else ctx.SetDouble(Math.Tanh(Dbl(args[0]))); }
+    private static void MathAsinh(SatsaviContext ctx, Mem[] args)
+    { if (IsNull(args[0])) ctx.SetNull(); else ctx.SetDouble(Math.Asinh(Dbl(args[0]))); }
+    private static void MathAcosh(SatsaviContext ctx, Mem[] args)
+    { if (IsNull(args[0])) ctx.SetNull(); else ctx.SetDouble(Math.Acosh(Dbl(args[0]))); }
+    private static void MathAtanh(SatsaviContext ctx, Mem[] args)
+    { if (IsNull(args[0])) ctx.SetNull(); else ctx.SetDouble(Math.Atanh(Dbl(args[0]))); }
+
+    private static void Unistr(SatsaviContext ctx, Mem[] args)
+    {
+        if (IsNull(args[0])) { ctx.SetNull(); return; }
+        var s = Str(args[0]) ?? "";
+        var sb = new System.Text.StringBuilder(s.Length);
+        int i = 0;
+        while (i < s.Length)
+        {
+            if (s[i] == '\\' && i + 1 < s.Length)
+            {
+                char next = s[i + 1];
+                if (next == '\\') { sb.Append('\\'); i += 2; continue; }
+                if (next == 'u' && i + 5 < s.Length + 1 && TryParseHex4(s, i + 2, out int cp4))
+                { sb.Append(char.ConvertFromUtf32(cp4)); i += 6; continue; }
+                if (next == 'U' && i + 9 < s.Length + 1 && TryParseHex8(s, i + 2, out int cp8))
+                { sb.Append(char.ConvertFromUtf32(cp8)); i += 10; continue; }
+                if (next == '+' && i + 6 < s.Length + 1 && TryParseHex4(s, i + 2, out int cpPlus))
+                { sb.Append(char.ConvertFromUtf32(cpPlus)); i += 6; continue; }
+            }
+            sb.Append(s[i++]);
+        }
+        ctx.SetText(sb.ToString());
+    }
+    private static bool TryParseHex4(string s, int pos, out int cp)
+    {
+        cp = 0;
+        if (pos + 4 > s.Length) return false;
+        return int.TryParse(s.Substring(pos, 4), System.Globalization.NumberStyles.HexNumber, null, out cp);
+    }
+    private static bool TryParseHex8(string s, int pos, out int cp)
+    {
+        cp = 0;
+        if (pos + 8 > s.Length) return false;
+        return int.TryParse(s.Substring(pos, 8), System.Globalization.NumberStyles.HexNumber, null, out cp)
+               && cp <= 0x10FFFF;
+    }
+
+    private static void Subtype(SatsaviContext ctx, Mem[] args)
+        => ctx.SetInt64(0);
+
+    private static void SqliteOffset(SatsaviContext ctx, Mem[] args)
+        => ctx.SetNull();
 
     private static void FtsMatch(SatsaviContext ctx, Mem[] args)
     {

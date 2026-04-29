@@ -2224,5 +2224,6 @@ public sealed class Parser
         t == TokenType.Cross || t == TokenType.Attach || t == TokenType.Detach ||
         t == TokenType.Analyze || t == TokenType.Reindex || t == TokenType.Vacuum ||
         t == TokenType.Strict || t == TokenType.Nulls ||
-        t == TokenType.CurrentDate || t == TokenType.CurrentTime || t == TokenType.CurrentTimestamp;
+        t == TokenType.CurrentDate || t == TokenType.CurrentTime || t == TokenType.CurrentTimestamp ||
+        t == TokenType.If;
 }
