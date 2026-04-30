@@ -62,7 +62,8 @@ internal sealed partial class BTree
             cur.SkipNext = (int)ResultCode.Error;
             cur = next;
         }
-        Bt?.Page1?.DbPage.Let(p => Bt?.Pager?.Unref(p));
+        if (Bt?.Page1 != null)
+            Bt.Page1.DbPage?.Let(p => Bt.Pager?.Unref(p));
         Bt?.Pager?.Close();
         return ResultCode.OK;
     }

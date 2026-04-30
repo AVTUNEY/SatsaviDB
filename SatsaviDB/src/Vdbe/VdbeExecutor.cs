@@ -258,7 +258,7 @@ public sealed class VdbeExecutor
                             if (aMem[op.P1].Obj != null) break;
                             var inSet = new System.Collections.Generic.HashSet<string>(
                                 System.StringComparer.Ordinal);
-                            using var inSub = sqConn.Prepare(sqSql);
+                            var inSub = sqConn.GetOrPrepareSubquery(sqSql);
                             inSub.Vdbe.NoAutoCommit = true;
                             while (inSub.Step() == StepResult.Row)
                             {
@@ -270,7 +270,7 @@ public sealed class VdbeExecutor
                             break;
                         }
 
-                        using var sub = sqConn.Prepare(sqSql);
+                        var sub = sqConn.GetOrPrepareSubquery(sqSql);
                         sub.Vdbe.NoAutoCommit = true;
 
                         if (mode == 2)

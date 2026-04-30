@@ -3394,8 +3394,13 @@ public static class SelectCompiler
             else
                 b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
         }
-
-        var updIndexes = schema.IndexesForTable(upd.Table).ToList();
+        
+        var updatedColSet = new HashSet<string>(
+            upd.Sets.Select(s => s.Col), StringComparer.OrdinalIgnoreCase);
+        var updIndexes = schema.IndexesForTable(upd.Table)
+            .Where(idx => idx.ColumnExprs.Any(e => e != null) ||
+                          idx.Columns.Any(c => updatedColSet.Contains(c)))
+            .ToList();
         const int updIdxBase = 100;
         for (int ii = 0; ii < updIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, updIdxBase + ii, 0, 0, updIndexes[ii].Name);

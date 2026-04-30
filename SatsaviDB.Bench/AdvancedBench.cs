@@ -541,6 +541,26 @@ internal static class AdvancedBench
             using var rdr = cmd.ExecuteReader();
             while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); }
         });
+
+        Profile("insert_10k_typed_params", 10_000,
+            c => Exec(c, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)"),
+            c =>
+            {
+                Exec(c, "BEGIN");
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "INSERT INTO t(id,v) VALUES (?,?)";
+                var p1 = new SatsaviParameter { ParameterIndex = 1 };
+                var p2 = new SatsaviParameter { ParameterIndex = 2 };
+                cmd.Parameters.Add(p1);
+                cmd.Parameters.Add(p2);
+                for (int i = 0; i < 10_000; i++)
+                {
+                    p1.SetInt32(i);
+                    p2.SetInt32(i);
+                    cmd.ExecuteNonQuery();
+                }
+                Exec(c, "COMMIT");
+            });
     }
 
     private static void Profile(string name, int rows, Action<SatsaviConnection> setup, Action<SatsaviConnection> body)
