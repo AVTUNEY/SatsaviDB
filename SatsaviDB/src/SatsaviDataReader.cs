@@ -9,6 +9,8 @@ public sealed class SatsaviDataReader : IDisposable
     private bool _open;
     private bool _hasRow;
     private bool _done;
+    private string?[]? _stringCache;
+    private int _cachedRowId = -1;
 
     internal SatsaviDataReader(SatsaviStatement stmt)
     {
@@ -23,6 +25,8 @@ public sealed class SatsaviDataReader : IDisposable
         _open = true;
         _hasRow = false;
         _done = false;
+        _cachedRowId = -1;
+        _stringCache = null;
         Advance();
     }
 
@@ -33,11 +37,16 @@ public sealed class SatsaviDataReader : IDisposable
         if (_hasRow)
         {
             _hasRow = false;
+            _cachedRowId = -1;  // Invalidate cache on row change
             return true;
         }
 
         var result = _stmt.Step();
-        if (result == StepResult.Row) return true;
+        if (result == StepResult.Row)
+        {
+            _cachedRowId = -1;  // Invalidate cache on new row
+            return true;
+        }
         _done = true;
         return false;
     }
@@ -52,6 +61,7 @@ public sealed class SatsaviDataReader : IDisposable
         }
         _hasRow = result == StepResult.Row;
         if (!_hasRow) _done = true;
+        else _cachedRowId = 0;  // Mark as new row
     }
 
     public int FieldCount => _stmt.ColumnCount;
@@ -84,7 +94,20 @@ public sealed class SatsaviDataReader : IDisposable
     public long GetInt64(int ordinal) => _stmt.ColumnInt64(ordinal);
     public int GetInt32(int ordinal) => _stmt.ColumnInt(ordinal);
     public double GetDouble(int ordinal) => _stmt.ColumnDouble(ordinal);
-    public string? GetString(int ordinal) => _stmt.ColumnText(ordinal);
+    public string? GetString(int ordinal)
+    {
+        if (_stringCache == null)
+            _stringCache = new string?[_stmt.ColumnCount];
+        
+        if (_cachedRowId == 0 && ordinal < _stringCache.Length)
+            return _stringCache[ordinal];
+        
+        var result = _stmt.ColumnText(ordinal);
+        if (_cachedRowId == 0 && ordinal < _stringCache.Length)
+            _stringCache[ordinal] = result;
+        
+        return result;
+    }
     public byte[]? GetBlob(int ordinal) => _stmt.ColumnBlob(ordinal);
     public bool GetBoolean(int ordinal) => _stmt.ColumnInt64(ordinal) != 0;
     public float GetFloat(int ordinal) => (float)_stmt.ColumnDouble(ordinal);

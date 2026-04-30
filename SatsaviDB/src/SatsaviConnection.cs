@@ -1,6 +1,7 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.IO;
 using SatsaviDB.Storage;
+using SatsaviDB.Utils;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB;
@@ -191,13 +192,18 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviCommand CreateCommand()
     {
         EnsureOpen();
-        return new SatsaviCommand { Connection = this };
+        var cmd = SatsaviCommandPool.Rent();
+        cmd.Connection = this;
+        return cmd;
     }
 
     public SatsaviCommand CreateCommand(string sql)
     {
         EnsureOpen();
-        return new SatsaviCommand(sql, this);
+        var cmd = SatsaviCommandPool.Rent();
+        cmd.CommandText = sql;
+        cmd.Connection = this;
+        return cmd;
     }
 
     public SatsaviTransaction BeginTransaction(
@@ -223,6 +229,15 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviStatement Prepare(string sql)
     {
         EnsureOpen();
+        
+        // Check statement cache first (Phase 4 optimization)
+        _preparedCache ??= new(StringComparer.Ordinal);
+        if (_preparedCache.TryGetValue(sql, out var cached))
+        {
+            cached.Reset();
+            return cached;
+        }
+        
         Statement ast;
         try
         {
@@ -239,6 +254,8 @@ public sealed class SatsaviConnection : IDisposable
         stmt.Vdbe.ZSql = sql;
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
+        
+        _preparedCache[sql] = stmt;
         return stmt;
     }
 

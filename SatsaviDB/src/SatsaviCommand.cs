@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Compiler;
+using SatsaviDB.Utils;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB;
@@ -156,8 +157,9 @@ public sealed class SatsaviCommand : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
         _compiled?.Dispose();
         _compiled = null;
+        _disposed = false; 
+        SatsaviCommandPool.Return(this);
     }
 }

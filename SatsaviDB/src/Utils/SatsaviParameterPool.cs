@@ -5,6 +5,8 @@ namespace SatsaviDB.Utils
 {
     public sealed class SatsaviParameterPool : IDisposable
     {
+        private static readonly SatsaviParameterPool _instance = new(32, 128);
+        
         private readonly Stack<SatsaviParameter> _available = new();
         private readonly HashSet<SatsaviParameter> _rented = new();
         private readonly int _maxPoolSize;
@@ -20,7 +22,10 @@ namespace SatsaviDB.Utils
             }
         }
         
-        public SatsaviParameter Rent()
+        public static SatsaviParameter Rent() => _instance.RentInternal();
+        public static void Return(SatsaviParameter param) => _instance.ReturnInternal(param);
+        
+        private SatsaviParameter RentInternal()
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(SatsaviParameterPool));
@@ -45,7 +50,7 @@ namespace SatsaviDB.Utils
             return param;
         }
 
-        public void Return(SatsaviParameter param)
+        public void ReturnInternal(SatsaviParameter param)
         {
             if (_disposed || param == null)
                 return;
@@ -145,7 +150,7 @@ namespace SatsaviDB.Utils
             {
                 if (_param != null && _pool != null)
                 {
-                    _pool.Return(_param);
+                    _pool.ReturnInternal(_param);
                     _param = null;
                 }
             }

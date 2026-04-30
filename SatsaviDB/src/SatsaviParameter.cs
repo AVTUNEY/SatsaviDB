@@ -1,5 +1,7 @@
 namespace SatsaviDB;
 
+using SatsaviDB.Utils;
+
 public sealed class SatsaviParameter
 {
     public string ParameterName { get; set; } = string.Empty;
@@ -59,12 +61,19 @@ public sealed class SatsaviParameterCollection
 
     public SatsaviParameter AddWithValue(string name, object? value)
     {
-        var p = new SatsaviParameter(name, value);
+        var p = SatsaviParameterPool.Rent();
+        p.ParameterName = name;
+        p.Value = value;
         _list.Add(p);
         return p;
     }
 
-    public void Clear() => _list.Clear();
+    public void Clear()
+    {
+        foreach (var p in _list)
+            SatsaviParameterPool.Return(p);
+        _list.Clear();
+    }
 
     public bool Contains(string name)
         => _list.Exists(p => string.Equals(p.ParameterName, name,

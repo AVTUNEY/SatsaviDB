@@ -6,6 +6,7 @@ using System.Text;
 using SatsaviDB.Compiler;
 using SatsaviDB.Functions;
 using SatsaviDB.Storage;
+using SatsaviDB.Utils;
 
 namespace SatsaviDB.Vdbe;
 
@@ -186,7 +187,7 @@ public sealed class VdbeExecutor
                                     trigConn.Schema.TriggerTableInfo = trigTable;
                                     if (newBase > 0)
                                     {
-                                        var newRow = new Mem[nCols2];
+                                        var newRow = MemArrayPool.Rent(nCols2);
                                         for (int ni = 0; ni < nCols2; ni++)
                                         {
                                             int ri = newBase + ni;
@@ -196,7 +197,7 @@ public sealed class VdbeExecutor
                                     }
                                     if (oldBase > 0)
                                     {
-                                        var oldRow = new Mem[nCols2];
+                                        var oldRow = MemArrayPool.Rent(nCols2);
                                         for (int oi = 0; oi < nCols2; oi++)
                                         {
                                             int ri = oldBase + oi;
@@ -692,7 +693,7 @@ public sealed class VdbeExecutor
                     {
                         int n = op.P2;
                         if (_v.PResultRow == null || _v.PResultRow.Length != n)
-                            _v.PResultRow = new Mem[n];
+                            _v.PResultRow = MemArrayPool.Rent(n);
                         var row = _v.PResultRow;
                         for (int i = 0; i < n; i++)
                             row[i] = aMem[op.P1 + i];
@@ -1923,24 +1924,12 @@ public sealed class VdbeExecutor
                         s.EnsureSortedIdx();
                         var idx = s.SortedIdx;
                         int rowCount = s.RowCount;
-                        var buf = s.Buf;
-                        int stride = s.Stride;
-                        int nOrderBy = s.NOrderBy;
-                        var desc = s.Desc;
-                        var colls = s.Collations;
-                        Array.Sort(idx, 0, rowCount, Comparer<int>.Create((a, b) =>
-                        {
-                            int aBase = a * stride;
-                            int bBase = b * stride;
-                            for (int k = 0; k < nOrderBy && k < stride; k++)
-                            {
-                                string? coll = colls != null && k < colls.Length ? colls[k] : null;
-                                int cmp = VdbeMem.Compare(buf[aBase + k], buf[bBase + k], coll);
-                                if (cmp != 0)
-                                    return (desc.Length > k && desc[k]) ? -cmp : cmp;
-                            }
-                            return 0;
-                        }));
+                        
+                        var comparer = SorterComparer.Shared;
+                        comparer.Configure(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
+                        Array.Sort(idx, 0, rowCount, comparer);
+                        comparer.Reset();
+                        
                         s.ReadIdx = -1;
                         break;
                     }
@@ -2947,25 +2936,12 @@ public sealed class VdbeExecutor
                             var s = cur.PSorter;
                             if (s.RowCount == 0) { pc = op.P2; continue; }
                             s.EnsureSortedIdx();
-                            var idx2 = s.SortedIdx;
-                            int rc2 = s.RowCount;
-                            var buf2 = s.Buf;
-                            int stride2 = s.Stride;
-                            int nOb2 = s.NOrderBy;
-                            var desc2 = s.Desc;
-                            var colls2 = s.Collations;
-                            Array.Sort(idx2, 0, rc2, Comparer<int>.Create((a, b) =>
-                            {
-                                int aB = a * stride2;
-                                int bB = b * stride2;
-                                for (var k = 0; k < nOb2 && k < stride2; k++)
-                                {
-                                    var coll = colls2 != null && k < colls2.Length ? colls2[k] : null;
-                                    var cmp = VdbeMem.Compare(buf2[aB + k], buf2[bB + k], coll);
-                                    if (cmp != 0) return desc2.Length > k && desc2[k] ? -cmp : cmp;
-                                }
-                                return 0;
-                            }));
+                            
+                            var comparer = SorterComparer.Shared;
+                            comparer.Configure(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
+                            Array.Sort(s.SortedIdx, 0, s.RowCount, comparer);
+                            comparer.Reset();
+                            
                             s.ReadIdx = -1;
                         }
                         else if (cur?.IsEphemeral == true && cur.EphRows != null && cur.EphRows.Count == 0)
@@ -3529,7 +3505,7 @@ public sealed class VdbeExecutor
     private Mem[] FillSearchKeyBuf(Mem[] aMem, int keyBase, int nCols)
     {
         if (_searchKeyBuf.Length < nCols)
-            _searchKeyBuf = new Mem[nCols * 2];
+            _searchKeyBuf = MemArrayPool.Rent(nCols * 2);
         for (int i = 0; i < nCols; i++)
             _searchKeyBuf[i] = aMem[keyBase + i];
         return _searchKeyBuf;
@@ -3623,7 +3599,7 @@ public sealed class VdbeExecutor
             dataOff += (uint)VdbeMem.SerialTypeLen(st);
             count++;
         }
-        var mems = new Mem[count];
+        var mems = MemArrayPool.Rent(count);
         if (typesHeap == null)
         {
             for (int i = 0; i < count; i++)
@@ -3752,7 +3728,7 @@ public sealed class VdbeExecutor
         System.Text.Json.JsonElement value, int id, int parentId,
         string fullkey, string path)
     {
-        var row = new Mem[8];
+        var row = MemArrayPool.Rent(8);
 
         if (key is int ik) { row[0] = new Mem(); row[0].Flags = MemFlags.Int; row[0].I = ik; }
         else if (key is string sk) { row[0] = MakeStrMem(sk); }
