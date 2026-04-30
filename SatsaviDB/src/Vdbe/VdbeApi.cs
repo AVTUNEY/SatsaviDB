@@ -50,6 +50,7 @@ public sealed class SatsaviStatement : IDisposable
                 if (c?.PSorter != null) { c.PSorter.ReleaseBuffers(); c.PSorter = null; }
             }
         }
+        _v.ReturnRegistersToPool();
         _v.EVdbeState = VdbeState.Halt;
     }
 

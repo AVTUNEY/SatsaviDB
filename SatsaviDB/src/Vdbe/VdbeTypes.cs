@@ -509,9 +509,18 @@ public sealed class Vdbe
 
     public Mem[]? TriggerParams;
     internal BtCursorPool CursorPool = new(capacity: 64);
+    internal VdbeRegisterPool RegPool = new();
     public Mem Reg(int idx) => AMem[idx];
 
     public VdbeCursor? Cursor(int i)
         => (i >= 0 && i < ApCsr.Length) ? ApCsr[i] : null;
+
+    public void ReturnRegistersToPool()
+    {
+        if (AMem.Length > 0)
+        {
+            RegPool.Return(AMem);
+        }
+    }
 }
 

@@ -4,13 +4,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using SatsaviDB.IO;
+using SatsaviDB.Utils.Memory;
 using static SatsaviDB.ExtendedResultCode;
 
 namespace SatsaviDB.Storage;
 
 internal sealed class Pager : IDisposable
 {
-
     private string _filename;
     private string _journalPath;
     private IVirtualFile? _fd;
@@ -38,6 +38,7 @@ internal sealed class Pager : IDisposable
 
     private IPagerCache _pcache;
     private bool _useUnmanagedCache;
+    private UnmanagedMemoryPool? _unmanagedPool;
 
     private long _journalOff;
     private long _journalHdr;

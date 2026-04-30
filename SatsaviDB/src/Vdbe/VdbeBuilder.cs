@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
 public sealed class VdbeBuilder
 {
     private readonly Vdbe _v;
+    private readonly VdbeRegisterPool _regPool;
+    private Mem[]? _rentedRegs;
     private int _nReg;
     private readonly List<int> _fixup = new();
 
@@ -13,7 +16,11 @@ public sealed class VdbeBuilder
     private int _nLabel;
     private int _labelBase;
 
-    public VdbeBuilder(Vdbe v) => _v = v;
+    public VdbeBuilder(Vdbe v, VdbeRegisterPool? regPool = null)
+    {
+        _v = v;
+        _regPool = regPool ?? v.RegPool ?? new VdbeRegisterPool();
+    }
 
     public Vdbe Vdbe => _v;
 
@@ -29,13 +36,24 @@ public sealed class VdbeBuilder
 
     private void EnsureRegCapacity(int needed)
     {
-        if (_v.AMem.Length < needed + 1)
+        int requiredSize = needed + 1 + 32;
+        if (_v.AMem.Length < requiredSize)
         {
-            var newArr = new Mem[needed + 1 + 32];
-            _v.AMem.CopyTo(newArr, 0);
-            for (int i = _v.AMem.Length; i < newArr.Length; i++)
-                newArr[i] = new Mem();
-            _v.AMem = newArr;
+            // Rent pooled array if possible
+            var pooledArr = _regPool.Rent(requiredSize);
+            if (_v.AMem.Length > 0)
+                _v.AMem.CopyTo(pooledArr, 0);
+            
+            // Initialize new slots
+            for (int i = _v.AMem.Length; i < pooledArr.Length; i++)
+                pooledArr[i] = new Mem();
+            
+            // Return old array to pool if it was rented
+            if (_rentedRegs != null && _rentedRegs.Length > 0)
+                _regPool.Return(_rentedRegs);
+            
+            _rentedRegs = pooledArr;
+            _v.AMem = pooledArr;
         }
         _v.NMem = needed;
     }
