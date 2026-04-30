@@ -27,15 +27,6 @@ public enum MemFlags : ushort
     Agg = 0x8000,
 }
 
-public sealed class MemAux
-{
-    public int NZero;
-    public object? Obj;
-    public Action<object?>? XDel;
-    public SortedSet<long>? RowSet;
-    public HashSet<long>? BloomFilter;
-}
-
 public struct Mem
 {
     public long I;
@@ -46,48 +37,13 @@ public struct Mem
     public byte Enc;
     public byte ESubtype;
 
-    private MemAux? _aux;
+    public int NZero;
+    public object? Obj;
+    public Action<object?>? XDel;
+    public SortedSet<long>? RowSet;
+    public HashSet<long>? BloomFilter;
 
     public Mem() { Flags = MemFlags.Null; }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private MemAux EnsureAux() => _aux ??= new MemAux();
-
-    public int NZero
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _aux is null ? 0 : _aux.NZero;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set { if (value != 0 || _aux is not null) EnsureAux().NZero = value; }
-    }
-    public object? Obj
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _aux?.Obj;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set { if (value is not null || _aux is not null) EnsureAux().Obj = value; }
-    }
-    public Action<object?>? XDel
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _aux?.XDel;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set { if (value is not null || _aux is not null) EnsureAux().XDel = value; }
-    }
-    public SortedSet<long>? RowSet
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _aux?.RowSet;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set { if (value is not null || _aux is not null) EnsureAux().RowSet = value; }
-    }
-    public HashSet<long>? BloomFilter
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _aux?.BloomFilter;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set { if (value is not null || _aux is not null) EnsureAux().BloomFilter = value; }
-    }
 
     public object? ToObject()
     {
@@ -214,6 +170,10 @@ public struct Mem
             Flags = Flags & ~MemFlags.Dyn,
             Enc = Enc,
             ESubtype = ESubtype,
+            Obj = Obj,
+            XDel = XDel,
+            RowSet = RowSet,
+            BloomFilter = BloomFilter,
         };
 
         if ((m.Flags & MemFlags.Ephem) != 0 || (m.Flags & MemFlags.Static) != 0) { }
@@ -224,7 +184,19 @@ public struct Mem
 
     public static Mem CloneMem(Mem src)
     {
-        var dst = new Mem { I = src.I, R = src.R, NZero = src.NZero, Flags = src.Flags & ~MemFlags.Dyn, Enc = src.Enc, ESubtype = src.ESubtype };
+        var dst = new Mem
+        {
+            I = src.I,
+            R = src.R,
+            NZero = src.NZero,
+            Flags = src.Flags & ~MemFlags.Dyn,
+            Enc = src.Enc,
+            ESubtype = src.ESubtype,
+            Obj = src.Obj,
+            XDel = src.XDel,
+            RowSet = src.RowSet,
+            BloomFilter = src.BloomFilter,
+        };
         if (src.Z != null && src.N > 0)
         {
             dst.Z = new byte[src.N];
