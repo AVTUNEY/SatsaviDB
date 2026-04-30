@@ -75,6 +75,11 @@ public unsafe class MemoryPerformanceBench
         Console.WriteLine("═══════════════════════════════════════════════════════════════════════");
         BenchmarkHybridPageCache();
 
+        Console.WriteLine("\n═══════════════════════════════════════════════════════════════════════");
+        Console.WriteLine("11. STRING INTERNING POOL (PHASE 6)");
+        Console.WriteLine("═══════════════════════════════════════════════════════════════════════");
+        BenchmarkStringInterning();
+
         Console.WriteLine();
     }
 
@@ -609,5 +614,53 @@ public unsafe class MemoryPerformanceBench
         Console.WriteLine($"  Throughput: {pageAccesses / sw.Elapsed.TotalSeconds:F0} ops/sec");
         Console.WriteLine($"  Memory delta: {(memAfter - memBefore) / 1024}KB");
         Console.WriteLine($"  ✓ HybridPageCache - Lazy unmanaged upgrade enabled");
+    }
+
+    private static void BenchmarkStringInterning()
+    {
+        var sw = Stopwatch.StartNew();
+        long memBefore = GC.GetTotalMemory(true);
+
+        var pool = new Utils.Caching.StringInterningPool();
+        const int interningCycles = 10_000;
+        const int stringsPerCycle = 50;
+
+        for (int cycle = 0; cycle < interningCycles; cycle++)
+        {
+            // Simulate repeated query patterns with common identifiers
+            for (int i = 0; i < stringsPerCycle; i++)
+            {
+                // Pre-warmed keywords (most repeated)
+                pool.Intern("SELECT");
+                pool.Intern("FROM");
+                pool.Intern("WHERE");
+                pool.Intern("AND");
+                pool.Intern("OR");
+                pool.Intern("ORDER");
+                pool.Intern("BY");
+
+                // User identifiers (mix of repeated and unique)
+                pool.Intern("user_id");
+                pool.Intern("created_at");
+                pool.Intern("updated_at");
+                pool.Intern($"col_{cycle % 10}"); // Some unique per cycle
+            }
+        }
+
+        sw.Stop();
+        long memAfter = GC.GetTotalMemory(false);
+
+        var (poolSize, poolBytes) = pool.GetStats();
+        double throughput = (interningCycles * stringsPerCycle) / sw.Elapsed.TotalSeconds;
+
+        Console.WriteLine($"  Intern cycles: {interningCycles:N0}");
+        Console.WriteLine($"  Strings per cycle: {stringsPerCycle}");
+        Console.WriteLine($"  Total intern ops: {interningCycles * stringsPerCycle:N0}");
+        Console.WriteLine($"  Time: {sw.ElapsedMilliseconds}ms");
+        Console.WriteLine($"  Throughput: {throughput:F0} ops/sec");
+        Console.WriteLine($"  Pool size: {poolSize} unique strings");
+        Console.WriteLine($"  Pool memory: ~{poolBytes / 1024}KB");
+        Console.WriteLine($"  Memory delta: {(memAfter - memBefore) / 1024}KB");
+        Console.WriteLine($"  ✓ StringInterningPool - Deduplicates repeated identifiers");
     }
 }

@@ -244,7 +244,26 @@ public sealed class SatsaviConnection : IDisposable
 
     internal SatsaviStatement GetOrPrepareSubquery(string sql)
     {
-        return Prepare(sql);
+        EnsureOpen();
+
+        Statement ast;
+        try
+        {
+            var parser = new Parser(sql);
+            ast = parser.ParseOne();
+        }
+        catch (SatsaviParseException ex)
+        {
+            throw new SatsaviException($"Parse error: {ex.Message}");
+        }
+
+        ast.OriginalSql = sql;
+        var stmt = SelectCompiler.Compile(ast, Schema);
+        stmt.Vdbe.ZSql = sql;
+        stmt.Vdbe.Btree = _btree;
+        stmt.Vdbe.Db = this;
+
+        return stmt;
     }
 
     public int ExecuteNonQuery(string sql)

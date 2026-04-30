@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
+using SatsaviDB.Utils.Caching;
 
 namespace SatsaviDB.Compiler;
 
@@ -19,11 +20,13 @@ public sealed class Tokenizer
     private Token? _peeked;
     private Token? _peeked2;
     private int _varCounter;
+    private readonly StringInterningPool? _pool;
 
-    public Tokenizer(string sql)
+    public Tokenizer(string sql, StringInterningPool? pool = null)
     {
         _sql = sql ?? "";
         _pos = 0;
+        _pool = pool;
     }
 
     public Token Peek()
@@ -241,6 +244,13 @@ public sealed class Tokenizer
         while (_pos < _sql.Length && IsIdContinue(_sql[_pos]))
             _pos++;
         string text = _sql[start.._pos];
+        
+        // Try to intern identifier if pool is available
+        if (_pool != null)
+        {
+            text = _pool.Intern(text);
+        }
+        
         var tt = MapKeyword(text);
         return new Token(tt, text, start);
     }
