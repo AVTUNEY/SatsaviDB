@@ -355,11 +355,12 @@ public static class SelectCompiler
 
         if (sel.WindowDefs != null && sel.WindowDefs.Count > 0)
         {
-            var namedWindows = new Dictionary<string, WindowSpec>(StringComparer.OrdinalIgnoreCase);
+            var namedWindows = WindowDictionaryPool.Rent();
             foreach (var (wname, wspec) in sel.WindowDefs)
                 namedWindows[wname] = wspec;
             foreach (var re in resultExprs)
                 ResolveWindowNames(re.Expression, namedWindows);
+            WindowDictionaryPool.Return(namedWindows);
         }
 
         bool isAgg = resultExprs.Exists(re => ContainsAggCall(re.Expression))
@@ -379,11 +380,11 @@ public static class SelectCompiler
                 if (!HasWindowFunc(re.Expression)) nonWinCols.Add(re);
             int nNonWin = nonWinCols.Count;
 
-            var lagLeadArgExprs = new List<Expr>();
+            var lagLeadArgExprs = new List<Expr>(8);
             var lagLeadSorterCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
 
-            var aggWinFuncs = new List<(Expr expr, string name, int argDataCol)>();
-            var aggWinArgExprs = new List<Expr>();
+            var aggWinFuncs = new List<(Expr expr, string name, int argDataCol)>(8);
+            var aggWinArgExprs = new List<Expr>(8);
             var aggWinArgCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
             var winAggNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 { "SUM", "AVG", "COUNT", "MIN", "MAX", "TOTAL" };
@@ -1741,8 +1742,8 @@ public static class SelectCompiler
             bool hasGroupBy = sel.GroupBy != null && sel.GroupBy.Count > 0;
             int nGroupBy = hasGroupBy ? sel.GroupBy!.Count : 0;
 
-            var aggInfoList = new List<(int ci, string fn, int na, bool star, int slot)>();
-            var nonAggInfoList = new List<(int ci, int slot)>();
+            var aggInfoList = new List<(int ci, string fn, int na, bool star, int slot)>(nCols);
+            var nonAggInfoList = new List<(int ci, int slot)>(nCols);
             int totalAggSlots = 0, totalNonAggSlots = 0;
             for (int i = 0; i < nCols; i++)
             {
@@ -3764,13 +3765,22 @@ public static class SelectCompiler
         var plan = new QueryPlan();
         plan.RemainingTerms.AddRange(terms);
 
-        var pkCol = ti.Columns.FirstOrDefault(c => IsIntegerPrimaryKey(c));
+        ColumnInfo? pkCol = null;
+        foreach (var col in ti.Columns)
+        {
+            if (IsIntegerPrimaryKey(col)) { pkCol = col; break; }
+        }
+        
         if (pkCol != null)
         {
-            var eqTerm = terms.FirstOrDefault(t =>
-                string.Equals(t.ColName, pkCol.Name, StringComparison.OrdinalIgnoreCase)
-                && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
-                && t.Op == "=");
+            WhereTerm? eqTerm = null;
+            foreach (var t in terms)
+            {
+                if (string.Equals(t.ColName, pkCol.Name, StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                    && t.Op == "=") { eqTerm = t; break; }
+            }
+            
             if (eqTerm != null)
             {
                 plan.Type = QueryPlan.PlanType.RowidEquality;
@@ -3790,12 +3800,24 @@ public static class SelectCompiler
             bool isExprIdx = firstExpr != null;
             string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr).ToLowerInvariant() : "";
 
-            var eqTerm = terms.FirstOrDefault(t =>
-                (isExprIdx
+            WhereTerm? eqTerm = null;
+            WhereTerm? lbTerm = null;
+            WhereTerm? ubTerm = null;
+            
+            foreach (var t in terms)
+            {
+                bool colMatch = isExprIdx
                     ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
-                    : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase))
-                && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
-                && t.Op == "=");
+                    : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
+                    
+                if (!colMatch || (string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                    
+                if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
+                else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) { lbTerm = t; }
+                else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
+            }
+            
             if (eqTerm != null)
             {
                 plan.Type = QueryPlan.PlanType.IndexEquality;
@@ -3805,19 +3827,6 @@ public static class SelectCompiler
                 plan.RemainingTerms.Remove(eqTerm);
                 return plan;
             }
-
-            var lbTerm = terms.FirstOrDefault(t =>
-                (isExprIdx
-                    ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
-                    : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase))
-                && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
-                && (t.Op == ">=" || t.Op == ">"));
-            var ubTerm = terms.FirstOrDefault(t =>
-                (isExprIdx
-                    ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
-                    : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase))
-                && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
-                && (t.Op == "<=" || t.Op == "<"));
 
             if (lbTerm != null || ubTerm != null)
             {
