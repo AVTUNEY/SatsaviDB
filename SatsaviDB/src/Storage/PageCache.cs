@@ -31,6 +31,7 @@ internal sealed class PgHdr
 
     internal PCache? Cache;
     internal Pager? Pager;
+    internal object? BtPageHelper;
 
     public PgHdr(int pageSize, int extraSize)
     {

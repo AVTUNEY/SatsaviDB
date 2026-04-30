@@ -81,10 +81,28 @@ public sealed class SatsaviCommand : IDisposable
     private void BindParameters(SatsaviStatement stmt)
     {
         int positional = 1;
-        foreach (var p in Parameters.All)
+        var list = Parameters.InternalList;
+        for (int i = 0; i < list.Count; i++)
         {
+            var p = list[i];
             int idx = p.ParameterIndex > 0 ? p.ParameterIndex : positional++;
-            BindValue(stmt, idx, p.Value);
+            if (p.HasTypedValue)
+                BindTypedValue(stmt, idx, p);
+            else
+                BindValue(stmt, idx, p.Value);
+        }
+    }
+
+    private static void BindTypedValue(SatsaviStatement stmt, int idx, SatsaviParameter p)
+    {
+        switch (p.TypedKind)
+        {
+            case SatsaviParameter.TypeKind.Null: stmt.BindNull(idx); break;
+            case SatsaviParameter.TypeKind.Int64: stmt.BindInt64(idx, p.TypedI64); break;
+            case SatsaviParameter.TypeKind.Double: stmt.BindDouble(idx, p.TypedR8); break;
+            case SatsaviParameter.TypeKind.Text: stmt.BindText(idx, p.TypedStr); break;
+            case SatsaviParameter.TypeKind.Blob: stmt.BindBlob(idx, p.TypedBlob); break;
+            default: BindValue(stmt, idx, p.Value); break;
         }
     }
 

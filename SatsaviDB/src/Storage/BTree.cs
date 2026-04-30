@@ -636,15 +636,15 @@ internal sealed partial class BTree
         var rc = bt.Pager!.Get(pgno, out var dbPage, flags);
         if (rc != ResultCode.OK) return rc;
 
-        var mp = new MemPage
-        {
-            Bt = bt,
-            Data = Pager.GetData(dbPage!),
-            DbPage = dbPage,
-            Pgno = pgno,
-            HdrOffset = pgno == 1 ? (byte)DbHeader.HeaderSize : (byte)0,
-        };
+        var mp = dbPage!.BtPageHelper as MemPage ?? new MemPage();
+        mp.Bt = bt;
+        mp.Data = Pager.GetData(dbPage);
+        mp.DbPage = dbPage;
+        mp.Pgno = pgno;
+        mp.HdrOffset = pgno == 1 ? (byte)DbHeader.HeaderSize : (byte)0;
+        mp.IsInit = false;
         ParsePage(mp);
+        dbPage.BtPageHelper = mp;
         page = mp;
         return ResultCode.OK;
     }
