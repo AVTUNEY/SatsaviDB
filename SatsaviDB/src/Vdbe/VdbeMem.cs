@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
+using SatsaviDB.Utils;
 
 namespace SatsaviDB.Vdbe;
 
@@ -149,18 +150,7 @@ public static class VdbeMem
 
     private static void SetStringFromSystemString(ref Mem m, string s)
     {
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(s.Length);
-        byte[] bytes;
-        if (maxBytes <= 256)
-        {
-            Span<byte> tmp = stackalloc byte[256];
-            int written = Encoding.UTF8.GetBytes(s, tmp);
-            bytes = tmp.Slice(0, written).ToArray();
-        }
-        else
-        {
-            bytes = Encoding.UTF8.GetBytes(s);
-        }
+        byte[] bytes = Utf8BufferPool.EncodeToHybrid(s);
         m.Z = bytes;
         m.N = bytes.Length;
         m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
