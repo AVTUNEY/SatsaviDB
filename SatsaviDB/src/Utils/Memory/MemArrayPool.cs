@@ -2,7 +2,7 @@ using System;
 using System.Buffers;
 using SatsaviDB.Vdbe;
 
-namespace SatsaviDB.Utils
+namespace SatsaviDB.Utils.Memory
 {
     public static class MemArrayPool
     {

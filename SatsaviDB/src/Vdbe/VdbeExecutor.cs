@@ -7,6 +7,8 @@ using SatsaviDB.Compiler;
 using SatsaviDB.Functions;
 using SatsaviDB.Storage;
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Common;
+using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 

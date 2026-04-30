@@ -1,7 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
-namespace SatsaviDB.Utils;
+namespace SatsaviDB.Utils.Common;
 
 public sealed class SatsaviHash
 {

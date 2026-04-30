@@ -1,6 +1,7 @@
 using Xunit;
 using SatsaviDB;
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Memory;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Tests

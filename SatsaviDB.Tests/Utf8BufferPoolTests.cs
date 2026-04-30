@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using Xunit;
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Memory;
 using static SatsaviDB.Tests.AllocationBench;
 
 namespace SatsaviDB.Tests

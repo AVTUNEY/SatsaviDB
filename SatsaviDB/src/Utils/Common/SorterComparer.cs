@@ -2,8 +2,9 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Vdbe;
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Caching;
 
-namespace SatsaviDB.Utils
+namespace SatsaviDB.Utils.Common
 {
     public sealed class SorterComparer : IComparer<int>
     {

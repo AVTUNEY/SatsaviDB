@@ -1,6 +1,7 @@
 namespace SatsaviDB;
 
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Memory;
 
 public sealed class SatsaviParameter
 {

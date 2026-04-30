@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Text;
 
-namespace SatsaviDB.Utils;
+namespace SatsaviDB.Utils.Codecs;
 
 public static class Utf8Codec
 {

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using SatsaviDB.Compiler;
 using SatsaviDB.Vdbe;
 
-namespace SatsaviDB.Utils
+namespace SatsaviDB.Utils.Caching
 {
     public sealed class StatementCache
     {

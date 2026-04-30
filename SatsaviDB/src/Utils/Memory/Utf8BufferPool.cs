@@ -1,7 +1,8 @@
 using System;
 using System.Buffers;
+using SatsaviDB.Utils.Codecs;
 
-namespace SatsaviDB.Utils
+namespace SatsaviDB.Utils.Memory
 {
     public static class Utf8BufferPool
     {

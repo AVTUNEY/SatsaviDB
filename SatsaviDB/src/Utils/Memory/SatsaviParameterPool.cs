@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace SatsaviDB.Utils
+namespace SatsaviDB.Utils.Memory
 {
     public sealed class SatsaviParameterPool : IDisposable
     {
