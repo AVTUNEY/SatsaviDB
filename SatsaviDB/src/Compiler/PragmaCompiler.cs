@@ -776,7 +776,6 @@ internal static class PragmaCompiler
         }
     }
 
-    // Forwarding to SelectCompiler's internal helpers
     private static string? ExprLiteralString(Expr e)
         => SelectCompiler.ExprLiteralString(e);
 

@@ -78,7 +78,6 @@ internal static class AdvancedBench
             }
         });
 
-        // join_5k_x_5k - the smell test
         Profile("join_5k_x_5k", 5_000, c =>
         {
             Exec(c, "CREATE TABLE a(id INTEGER PRIMARY KEY, v INTEGER)");
@@ -565,7 +564,6 @@ internal static class AdvancedBench
 
     private static void Profile(string name, int rows, Action<SatsaviConnection> setup, Action<SatsaviConnection> body)
     {
-        // Warmup
         for (int w = 0; w < 2; w++)
         {
             using var c = Open();

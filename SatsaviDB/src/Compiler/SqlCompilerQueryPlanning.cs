@@ -34,7 +34,6 @@ public sealed class IndexJoinProbe
     public Expr? Residual;
 }
 
-// Query planning helper methods
 public static class QueryPlanningHelpers
 {
     public static string FlipOp(string op) => op switch

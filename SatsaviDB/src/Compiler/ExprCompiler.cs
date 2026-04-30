@@ -555,12 +555,12 @@ public static class ExprCompiler
                         string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
                     {
                         int nTileReg  = ctx.AllocTemp();
-                        int iRowReg   = ctx.AllocTemp(); // 0-based counter
-                        int nSizeReg  = ctx.AllocTemp(); // N/k
-                        int nLargeReg = ctx.AllocTemp(); // N - k*nSize
-                        int iSmallReg = ctx.AllocTemp(); // nLarge*(nSize+1)
-                        int tReg      = ctx.AllocTemp(); // scratch
-                        int zeroReg   = ctx.AllocTemp(); // constant 0 for compare
+                        int iRowReg   = ctx.AllocTemp();
+                        int nSizeReg  = ctx.AllocTemp();
+                        int nLargeReg = ctx.AllocTemp(); 
+                        int iSmallReg = ctx.AllocTemp();
+                        int tReg      = ctx.AllocTemp();
+                        int zeroReg   = ctx.AllocTemp();
 
                         if (expr.Args?.Count >= 1 && expr.Args[0].Kind == ExprKind.Lit_Int)
                             b.AddOp2(Opcode.Integer, (int)expr.Args[0].IntVal, nTileReg);
@@ -575,15 +575,15 @@ public static class ExprCompiler
                         int ntileDoneLabel  = b.MakeLabel();
                         int ntileSmallLabel = b.MakeLabel();
                         b.AddOp2(Opcode.Integer, 0, zeroReg);
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg); // pre-fill for nSize==0 case
-                        b.AddOp3(Opcode.Eq, nSizeReg, ntileDoneLabel, zeroReg); // if nSize==0, done
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg); 
+                        b.AddOp3(Opcode.Eq, nSizeReg, ntileDoneLabel, zeroReg); 
 
-                        b.AddOp3(Opcode.Multiply, nTileReg, nSizeReg, tReg);           // tReg = k*nSize
-                        b.AddOp3(Opcode.Subtract, ctx.WindowTotalRowsReg, tReg, nLargeReg); // nLarge = N - k*nSize
+                        b.AddOp3(Opcode.Multiply, nTileReg, nSizeReg, tReg);        
+                        b.AddOp3(Opcode.Subtract, ctx.WindowTotalRowsReg, tReg, nLargeReg); 
 
                         b.AddOp2(Opcode.SCopy, nSizeReg, tReg);
-                        b.AddOp2(Opcode.AddImm, tReg, 1);                               // tReg = nSize+1
-                        b.AddOp3(Opcode.Multiply, nLargeReg, tReg, iSmallReg);          // iSmall = nLarge*(nSize+1)
+                        b.AddOp2(Opcode.AddImm, tReg, 1);                               
+                        b.AddOp3(Opcode.Multiply, nLargeReg, tReg, iSmallReg);         
 
                         b.AddOp3(Opcode.Lt, iRowReg, ntileSmallLabel, iSmallReg);
 

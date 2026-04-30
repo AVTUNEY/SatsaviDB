@@ -3652,7 +3652,6 @@ public sealed class VdbeExecutor
             dataLen += VdbeMem.SerialTypeLen(t);
             hdrLen += VarIntLen(t);
         }
-        // hdrTotal includes the size-of-header varint; iteratively converge
         int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
         int hdrSizeVarintLen = VarIntLen((ulong)hdrTotal);
         if (hdrSizeVarintLen != hdrTotal - hdrLen)

@@ -630,7 +630,6 @@ internal static class DdlCompiler
         b.SetNumCols(0);
     }
 
-    // Forwarding to SelectCompiler's internal helpers
     private static bool ExprReferencesColumn(Expr? e, string colName)
         => SelectCompiler.ExprReferencesColumn(e, colName);
 

@@ -1262,7 +1262,6 @@ internal static class DmlCompiler
         b.SetNumCols(del.Returning != null ? del.Returning.Count : 0);
     }
 
-    // Forwarding to SelectCompiler's internal helpers
     private static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
         => SelectCompiler.SetupDmlCtes(ctes, ctx, b, schema, cteCursorBase);
 
