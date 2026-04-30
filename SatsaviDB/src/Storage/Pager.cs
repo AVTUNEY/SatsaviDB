@@ -300,7 +300,10 @@ internal sealed class Pager : IDisposable
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
         _changeCountDone = false;
-        _pInJournal = new Bitvec(_dbSize);
+        if (_pInJournal == null)
+            _pInJournal = new Bitvec(_dbSize);
+        else
+            _pInJournal.ResetTo(_dbSize);
 
         if (exclusive)
         {
@@ -366,7 +369,6 @@ internal sealed class Pager : IDisposable
         }
 
         UnlockDb(LockType.None);
-        _pInJournal = null;
         _savepoints.Clear();
         _state = PagerState.Reader;
         return ResultCode.OK;
@@ -382,7 +384,6 @@ internal sealed class Pager : IDisposable
         _dbSize = _dbOrigSize;
         DeleteJournal();
         UnlockDb(LockType.None);
-        _pInJournal = null;
         _savepoints.Clear();
         _state = _state == PagerState.Error ? PagerState.Error : PagerState.Reader;
         return ResultCode.OK;

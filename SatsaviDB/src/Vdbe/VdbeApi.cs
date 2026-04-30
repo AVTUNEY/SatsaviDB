@@ -66,8 +66,18 @@ public sealed class SatsaviStatement : IDisposable
     {
         if (!TryVarSlot(index, out int s)) return;
         if (value == null) { _v.AVar[s].SetNull(); return; }
-        var b = Encoding.UTF8.GetBytes(value);
-        _v.AVar[s].SetString(b, b.Length);
+        ref var mem = ref _v.AVar[s];
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
+        if (mem.Z == null || mem.Z.Length < maxBytes || (mem.Flags & NotOwnedMask) != 0)
+        {
+            mem.Release();
+            mem.Z = new byte[Math.Max(maxBytes, 16)];
+        }
+        int n = Encoding.UTF8.GetBytes(value, 0, value.Length, mem.Z, 0);
+        mem.N = n;
+        mem.Flags = MemFlags.Str | MemFlags.Term;
+        mem.Enc = 1;
     }
 
     public void BindBlob(int index, byte[]? value)

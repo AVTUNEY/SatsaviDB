@@ -10,7 +10,7 @@ internal sealed class Bitvec
     private const int MXHASH = NINT / 2;
     private const int NPTR = USIZE / 8;
 
-    private readonly uint _iSize;
+    private uint _iSize;
     private uint _nSet;
     private uint _iDivisor;
 
@@ -116,6 +116,17 @@ internal sealed class Bitvec
     }
 
     public uint Size => _iSize;
+
+    public void ResetTo(uint newSize)
+    {
+        _iSize = newSize;
+        _nSet = 0;
+        _iDivisor = 0;
+        Array.Clear(_aBitmap, 0, _aBitmap.Length);
+        Array.Clear(_aHash, 0, _aHash.Length);
+        for (int i = 0; i < _apSub.Length; i++)
+            _apSub[i] = null;
+    }
 
     private static uint Hash(uint x) => (x * 1) % NINT;
 }
