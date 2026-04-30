@@ -20,7 +20,7 @@ public sealed class Parser
 
     public List<Statement> ParseAll()
     {
-        var list = new List<Statement>();
+        var list = new List<Statement>(2);
         while (!_tok.Check(TokenType.Eof))
         {
             _tok.TryConsume(TokenType.Semi);
@@ -188,11 +188,11 @@ public sealed class Parser
         if (_tok.Check(TokenType.Values))
         {
             _tok.Next();
-            sel.Columns = new List<ResultColumn>();
-            sel.From = new List<FromItem>();
+            sel.Columns = new List<ResultColumn>(8);
+            sel.From = new List<FromItem>(2);
 
             _tok.Expect(TokenType.LParen);
-            var vals = new List<Expr>();
+            var vals = new List<Expr>(8);
             do { vals.Add(ParseExpr()); } while (_tok.TryConsume(TokenType.Comma));
             _tok.Expect(TokenType.RParen);
             for (int i = 0; i < vals.Count; i++)
@@ -242,7 +242,7 @@ public sealed class Parser
         if (_tok.Check(TokenType.Window))
         {
             _tok.Next();
-            sel.WindowDefs = new List<(string Name, WindowSpec Spec)>();
+            sel.WindowDefs = new List<(string Name, WindowSpec Spec)>(4);
             do
             {
                 string wname = ExpectName();
@@ -259,7 +259,7 @@ public sealed class Parser
 
     private List<ResultColumn> ParseResultColumns()
     {
-        var cols = new List<ResultColumn>();
+        var cols = new List<ResultColumn>(8);
         do
         {
             cols.Add(ParseResultColumn());
@@ -297,7 +297,7 @@ public sealed class Parser
 
     private List<FromItem> ParseFrom()
     {
-        var items = new List<FromItem>();
+        var items = new List<FromItem>(2);
         items.Add(ParseFromItem());
         while (true)
         {
@@ -348,7 +348,7 @@ public sealed class Parser
             {
 
                 _tok.Next();
-                item.ValuesList = new List<List<Expr>>();
+                item.ValuesList = new List<List<Expr>>(10);
                 do
                 {
                     _tok.Expect(TokenType.LParen);
@@ -366,7 +366,7 @@ public sealed class Parser
         else if (_tok.Check(TokenType.Values))
         {
             _tok.Next();
-            item.ValuesList = new List<List<Expr>>();
+            item.ValuesList = new List<List<Expr>>(10);
             do
             {
                 _tok.Expect(TokenType.LParen);
@@ -381,7 +381,7 @@ public sealed class Parser
             {
 
                 item.FuncName = firstName;
-                item.FuncArgs = new List<Expr>();
+                item.FuncArgs = new List<Expr>(4);
                 if (!_tok.Check(TokenType.RParen))
                 {
                     do { item.FuncArgs.Add(ParseExpr()); }
@@ -420,7 +420,7 @@ public sealed class Parser
         else if (_tok.TryConsume(TokenType.Using))
         {
             _tok.Expect(TokenType.LParen);
-            item.JoinUsing = new List<string>();
+            item.JoinUsing = new List<string>(4);
             do { item.JoinUsing.Add(ExpectName()); }
             while (_tok.TryConsume(TokenType.Comma));
             _tok.Expect(TokenType.RParen);
@@ -454,7 +454,7 @@ public sealed class Parser
 
     private List<OrderByItem> ParseOrderByList()
     {
-        var list = new List<OrderByItem>();
+        var list = new List<OrderByItem>(2);
         do
         {
             var item = new OrderByItem { Expr = ParseExpr() };
