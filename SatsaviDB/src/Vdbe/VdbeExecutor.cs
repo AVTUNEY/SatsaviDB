@@ -259,8 +259,7 @@ public sealed class VdbeExecutor
                         {
 
                             if (aMem[op.P1].Obj != null) break;
-                            var inSet = new System.Collections.Generic.HashSet<string>(
-                                System.StringComparer.Ordinal);
+                            var inSet = EphemeralSetPool.Rent();
                             var inSub = sqConn.GetOrPrepareSubquery(sqSql);
                             inSub.Vdbe.NoAutoCommit = true;
                             while (inSub.Step() == StepResult.Row)
@@ -295,8 +294,7 @@ public sealed class VdbeExecutor
 
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
-                            var subSet = new System.Collections.Generic.HashSet<string>(
-                                System.StringComparer.Ordinal);
+                            var subSet = EphemeralSetPool.Rent();
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
@@ -308,17 +306,21 @@ public sealed class VdbeExecutor
                                 var desRow = DeserializeEphRow(r);
                                 return !subSet.Contains(MakeRowHash(desRow));
                             });
-                            eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
-                                eph.EphRows.Select(r => MakeRowHash(DeserializeEphRow(r))),
-                                System.StringComparer.Ordinal);
+                            var ephValueSet = EphemeralSetPool.Rent();
+                            foreach (var r in eph.EphRows)
+                            {
+                                ephValueSet.Add(MakeRowHash(DeserializeEphRow(r)));
+                            }
+                            EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                            eph.EphValueSet = ephValueSet;
+                            EphemeralSetPool.Return(subSet);
                         }
                         else if (mode == 6)
                         {
 
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
-                            var subSet = new System.Collections.Generic.HashSet<string>(
-                                System.StringComparer.Ordinal);
+                            var subSet = EphemeralSetPool.Rent();
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
@@ -330,9 +332,14 @@ public sealed class VdbeExecutor
                                 var desRow = DeserializeEphRow(r);
                                 return subSet.Contains(MakeRowHash(desRow));
                             });
-                            eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
-                                eph.EphRows.Select(r => MakeRowHash(DeserializeEphRow(r))),
-                                System.StringComparer.Ordinal);
+                            var ephValueSet = EphemeralSetPool.Rent();
+                            foreach (var r in eph.EphRows)
+                            {
+                                ephValueSet.Add(MakeRowHash(DeserializeEphRow(r)));
+                            }
+                            EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                            eph.EphValueSet = ephValueSet;
+                            EphemeralSetPool.Return(subSet);
                         }
                         else if (mode == 7)
                         {
@@ -341,16 +348,17 @@ public sealed class VdbeExecutor
                             if (eph?.EphRows == null) break;
 
 
-                            var mergeSet = new System.Collections.Generic.HashSet<string>(
-                                System.StringComparer.Ordinal);
-                            var dedupedRows = new System.Collections.Generic.List<byte[]>(eph.EphRows.Count);
+                            var mergeSet = EphemeralSetPool.Rent();
+                            var dedupedRows = EphemeralRowListPool.Rent();
                             foreach (var existRow in eph.EphRows)
                             {
                                 var desRow = DeserializeEphRow(existRow);
                                 if (mergeSet.Add(MakeRowHash(desRow)))
                                     dedupedRows.Add(existRow);
                             }
+                            EphemeralRowListPool.Return(eph.EphRows);
                             eph.EphRows = dedupedRows;
+                            EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
                             eph.EphValueSet = mergeSet;
 
 
@@ -369,8 +377,7 @@ public sealed class VdbeExecutor
                             if (eph?.EphRows == null) break;
                             bool dedup = mode == 1;
                             if (dedup && eph.EphValueSet == null)
-                                eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
-                                    System.StringComparer.Ordinal);
+                                eph.EphValueSet = EphemeralSetPool.Rent();
 
                             while (sub.Step() == StepResult.Row)
                             {
@@ -389,8 +396,7 @@ public sealed class VdbeExecutor
                                 if (!dedup)
                                 {
                                     if (eph.EphValueSet == null)
-                                        eph.EphValueSet = new System.Collections.Generic.HashSet<string>(
-                                            System.StringComparer.Ordinal);
+                                        eph.EphValueSet = EphemeralSetPool.Rent();
                                     eph.EphValueSet.Add(MemToString(row[0]));
                                 }
                             }
@@ -402,7 +408,7 @@ public sealed class VdbeExecutor
                     {
 
                         if (aMem[op.P1].Obj == null)
-                            aMem[op.P1].Obj = new System.Collections.Generic.HashSet<string>();
+                            aMem[op.P1].Obj = EphemeralSetPool.Rent();
                         var setObj = (System.Collections.Generic.HashSet<string>)aMem[op.P1].Obj!;
                         string key = MemToString(aMem[op.P3]);
                         if (setObj.Contains(key)) { pc = op.P2; continue; }
@@ -413,7 +419,7 @@ public sealed class VdbeExecutor
                     {
 
                         if (aMem[op.P1].Obj == null)
-                            aMem[op.P1].Obj = new System.Collections.Generic.HashSet<string>();
+                            aMem[op.P1].Obj = EphemeralSetPool.Rent();
                         var addSet = (System.Collections.Generic.HashSet<string>)aMem[op.P1].Obj!;
                         addSet.Add(MemToString(aMem[op.P3]));
                         break;
@@ -798,7 +804,7 @@ public sealed class VdbeExecutor
                         _v.ApCsr[csr].ECurType = CursorType.BTree;
                         _v.ApCsr[csr].IsEphemeral = true;
                         _v.ApCsr[csr].NullRow = true;
-                        _v.ApCsr[csr].EphRows = new List<byte[]>();
+                        _v.ApCsr[csr].EphRows = EphemeralRowListPool.Rent();
                         _v.ApCsr[csr].EphReadIdx = -1;
                         break;
                     }
@@ -1842,7 +1848,7 @@ public sealed class VdbeExecutor
 
                         if (!TryGetAgg(accReg, out var agg))
                         {
-                            agg = new SatsaviAggContext();
+                            agg = AggregateContextPool.Rent();
                             SetAgg(accReg, agg);
                         }
 
@@ -1873,7 +1879,7 @@ public sealed class VdbeExecutor
                         }
 
                         if (!TryGetAgg(accReg, out var agg))
-                            agg = new SatsaviAggContext();
+                            agg = AggregateContextPool.Rent();
 
                         _funcCtx.Reset(aMem, resReg);
                         func.Final(agg, _funcCtx);
@@ -2144,7 +2150,8 @@ public sealed class VdbeExecutor
                         var cur = _v.ApCsr[csr];
                         cur.IsEphemeral = true;
                         cur.NullRow = false;
-                        cur.EphRows ??= new List<byte[]>();
+                        if (cur.EphRows == null)
+                            cur.EphRows = EphemeralRowListPool.Rent();
                         cur.EphRows.Clear();
                         cur.EphReadIdx = -1;
 
@@ -2195,7 +2202,8 @@ public sealed class VdbeExecutor
                         var tvfCur = _v.ApCsr[csr];
                         tvfCur.IsEphemeral = true;
                         tvfCur.NullRow = false;
-                        tvfCur.EphRows ??= new List<byte[]>();
+                        if (tvfCur.EphRows == null)
+                            tvfCur.EphRows = EphemeralRowListPool.Rent();
                         tvfCur.EphRows.Clear();
                         tvfCur.EphReadIdx = -1;
 
