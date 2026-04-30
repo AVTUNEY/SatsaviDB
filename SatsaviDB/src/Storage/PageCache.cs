@@ -46,7 +46,7 @@ internal sealed class PgHdr
     }
 }
 
-internal sealed class PCache
+internal sealed class PCache : IPagerCache
 {
 
     private int _szPage;
@@ -216,11 +216,14 @@ internal sealed class PCache
         }
     }
 
-    public void Move(PgHdr pg, uint newPgno)
+    public void Move(uint oldPageNo, uint newPageNo)
     {
-        _pages.Remove(pg.Pgno);
-        pg.Pgno = newPgno;
-        _pages[newPgno] = pg;
+        if (_pages.TryGetValue(oldPageNo, out var pg))
+        {
+            _pages.Remove(oldPageNo);
+            pg.Pgno = newPageNo;
+            _pages[newPageNo] = pg;
+        }
     }
 
     public void Clear()
@@ -235,7 +238,7 @@ internal sealed class PCache
 
     public void Close() => Clear();
 
-    public Dictionary<uint, byte[]> TakeSnapshot()
+    public object? TakeSnapshot()
     {
         var snap = new Dictionary<uint, byte[]>(_pages.Count);
         foreach (var kv in _pages)
@@ -248,8 +251,10 @@ internal sealed class PCache
         return snap;
     }
 
-    public void RestoreSnapshot(Dictionary<uint, byte[]> snap)
+    public void RestoreSnapshot(object? snapshotObj)
     {
+        if (snapshotObj is not Dictionary<uint, byte[]> snap)
+            return;
 
         var toRemove = new List<uint>();
         foreach (var pgno in _pages.Keys)
@@ -323,12 +328,32 @@ internal sealed class PCache
             EvictLast();
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Pin(PgHdr pg)
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Pin(PgHdr pg)
     {
         pg.RefCount++;
         RemoveFromLru(pg);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Unpin(PgHdr pg)
+    {
+        if (pg.RefCount > 0)
+            pg.RefCount--;
+        if (pg.RefCount == 0)
+            AddToLru(pg);
+    }
+
+    public (long Hits, long Misses, long Writes) GetStats() => (NHit, NMiss, NWrite);
+
+    public void ResetStats()
+    {
+        NHit = 0;
+        NMiss = 0;
+        NWrite = 0;
+    }
+
+    public void IncrementWriteCount() => NWrite++;
 
     private void AddToLru(PgHdr pg)
     {

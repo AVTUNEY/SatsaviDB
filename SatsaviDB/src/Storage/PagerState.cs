@@ -71,7 +71,7 @@ internal sealed class PagerSavepoint
     public Bitvec InSavepoint;
     public int NSubRec;
     public string? Name;
-    public Dictionary<uint, byte[]>? PageSnapshot;
+    public object? PageSnapshot;
     public long MemSize;
 
     public PagerSavepoint(uint nPage, long journalOffset)

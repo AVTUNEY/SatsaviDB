@@ -1,0 +1,31 @@
+namespace SatsaviDB.Storage;
+
+internal interface IPagerCache
+{
+    void Open(int szPage, int szExtra, bool purgeable, Func<PgHdr, bool>? xStress);
+    void Close();
+    PgHdr? Fetch(uint pgno, bool create);
+    void Release(PgHdr pg);
+    void Drop(PgHdr pg);
+    void MakeDirty(PgHdr pg);
+    void MakeClean(PgHdr pg);
+    void Pin(PgHdr pg);
+    void Unpin(PgHdr pg);
+    int PageCount();
+    PgHdr? DirtyList();
+    void CleanAll();
+    void ClearWritable();
+    void Truncate(uint pgno);
+    void SetCacheSize(int n);
+    int GetCacheSize();
+    void SetSpillSize(int n);
+    void SetPageSize(int sz);
+    void Shrink();
+    void Clear();
+    void Move(uint oldPageNo, uint newPageNo);
+    object? TakeSnapshot();
+    void RestoreSnapshot(object? snapshot);
+    (long Hits, long Misses, long Writes) GetStats();
+    void ResetStats();
+    void IncrementWriteCount();
+}

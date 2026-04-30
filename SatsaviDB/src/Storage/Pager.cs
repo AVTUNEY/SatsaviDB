@@ -36,7 +36,8 @@ internal sealed class Pager : IDisposable
     private uint _dbOrigSize;
     private uint _dbFileSize;
 
-    private readonly PCache _pcache = new();
+    private IPagerCache _pcache;
+    private bool _useUnmanagedCache;
 
     private long _journalOff;
     private long _journalHdr;
@@ -55,7 +56,7 @@ internal sealed class Pager : IDisposable
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
 
-    private Pager() { _filename = ""; _journalPath = ""; _vfs = null!; }
+    private Pager() { _filename = ""; _journalPath = ""; _vfs = null!; _useUnmanagedCache = false; _pcache = null!; }
 
     public static ResultCode Open(
         IVirtualFileSystem vfs,
@@ -63,7 +64,8 @@ internal sealed class Pager : IDisposable
         int extraBytes,
         OpenFlags flags,
         Func<PgHdr, bool>? xStress,
-        out Pager? pager)
+        out Pager? pager,
+        bool useUnmanagedCache = false)
     {
         pager = null;
         var p = new Pager
@@ -74,8 +76,11 @@ internal sealed class Pager : IDisposable
             _memDb = (flags & OpenFlags.Memory) != 0,
             _readOnly = (flags & OpenFlags.ReadOnly) != 0,
             _tempFile = (flags & OpenFlags.DeleteOnClose) != 0,
+            _useUnmanagedCache = useUnmanagedCache && !((flags & OpenFlags.Memory) != 0),
         };
         p._journalPath = filename + "-journal";
+
+        p._pcache = new PCache();
 
         if (p._memDb)
         {
@@ -529,14 +534,15 @@ internal sealed class Pager : IDisposable
 
     public void CacheStat(int pageStat, bool reset, out ulong pnVal)
     {
+        var (hits, misses, writes) = _pcache.GetStats();
         pnVal = pageStat switch
         {
-            0 => (ulong)_pcache.NHit,
-            1 => (ulong)_pcache.NMiss,
-            2 => (ulong)_pcache.NWrite,
+            0 => (ulong)hits,
+            1 => (ulong)misses,
+            2 => (ulong)writes,
             _ => 0,
         };
-        if (reset) { _pcache.NHit = _pcache.NMiss = _pcache.NWrite = 0; }
+        if (reset) { _pcache.ResetStats(); }
     }
 
     public void ClearCache() => _pcache.Clear();
@@ -577,7 +583,7 @@ internal sealed class Pager : IDisposable
 
     public ResultCode MovePage(PgHdr pg, uint newPgno, bool isCommit)
     {
-        _pcache.Move(pg, newPgno);
+        _pcache.Move(pg.Pgno, newPgno);
         return ResultCode.OK;
     }
 
@@ -683,7 +689,7 @@ internal sealed class Pager : IDisposable
             long offset = ((long)pg.Pgno - 1) * _pageSize;
             var rc = _fd!.Write(pg.Data.AsSpan(0, (int)_pageSize), (int)_pageSize, offset);
             if (rc != ResultCode.OK) return rc;
-            _pcache.NWrite++;
+            _pcache.IncrementWriteCount();
         }
         if (_dbSize > _dbFileSize)
         {
