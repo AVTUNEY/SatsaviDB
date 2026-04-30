@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using SatsaviDB.IO;
@@ -128,25 +129,32 @@ internal sealed class Wal
         nLog = (int)_nFrames;
         nCkpt = 0;
 
-        var buf = new byte[_pageSize];
-        foreach (var (frameNo, pgno) in _frames)
+        byte[] buf = ArrayPool<byte>.Shared.Rent(_pageSize);
+        try
         {
-            long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
-            var rc = _fd!.Read(buf, _pageSize, walOffset);
-            if (rc != ResultCode.OK) return rc;
+            foreach (var (frameNo, pgno) in _frames)
+            {
+                long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
+                var rc = _fd!.Read(buf, _pageSize, walOffset);
+                if (rc != ResultCode.OK) return rc;
 
-            long dbOffset = ((long)pgno - 1) * _pageSize;
-            rc = dbFile.Write(buf, _pageSize, dbOffset);
-            if (rc != ResultCode.OK) return rc;
-            nCkpt++;
+                long dbOffset = ((long)pgno - 1) * _pageSize;
+                rc = dbFile.Write(buf, _pageSize, dbOffset);
+                if (rc != ResultCode.OK) return rc;
+                nCkpt++;
+            }
+
+            _index.Clear();
+            _frames.Clear();
+            _nFrames = 0;
+            WriteWalHeader();
+
+            return ResultCode.OK;
         }
-
-        _index.Clear();
-        _frames.Clear();
-        _nFrames = 0;
-        WriteWalHeader();
-
-        return ResultCode.OK;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf, false);
+        }
     }
 
     private long FrameOffset(uint frameNo)
@@ -165,21 +173,28 @@ internal sealed class Wal
 
         uint frameNo = 0;
         Span<byte> fhdr = stackalloc byte[FrameHeaderSize];
-        var data = new byte[_pageSize];
-        while (true)
+        byte[] data = ArrayPool<byte>.Shared.Rent(_pageSize);
+        try
         {
-            frameNo++;
-            long off = FrameOffset(frameNo);
-            if (_fd!.Read(fhdr, FrameHeaderSize, off) != ResultCode.OK) break;
-            uint pgno = BinaryPrimitives.ReadUInt32BigEndian(fhdr);
-            if (pgno == 0) break;
+            while (true)
+            {
+                frameNo++;
+                long off = FrameOffset(frameNo);
+                if (_fd!.Read(fhdr, FrameHeaderSize, off) != ResultCode.OK) break;
+                uint pgno = BinaryPrimitives.ReadUInt32BigEndian(fhdr);
+                if (pgno == 0) break;
 
-            if (_fd.Read(data, _pageSize, off + FrameHeaderSize) != ResultCode.OK) break;
+                if (_fd.Read(data, _pageSize, off + FrameHeaderSize) != ResultCode.OK) break;
 
-            _index[pgno] = frameNo;
-            _frames.Add((frameNo, pgno));
+                _index[pgno] = frameNo;
+                _frames.Add((frameNo, pgno));
+            }
+            _nFrames = frameNo - 1;
         }
-        _nFrames = frameNo - 1;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(data, false);
+        }
     }
 
     private void WriteWalHeader()

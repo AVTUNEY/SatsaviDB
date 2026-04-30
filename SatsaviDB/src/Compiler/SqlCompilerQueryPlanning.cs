@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public sealed class WhereTerm
+public struct WhereTerm
 {
     public string ColName = "";
     public string TableAlias = "";
@@ -11,6 +11,8 @@ public sealed class WhereTerm
     public Expr ValueExpr = null!;
     public bool Reversed;
     public string? ExprSql;
+
+    public WhereTerm() { }
 }
 
 public sealed class QueryPlan
@@ -27,11 +29,13 @@ public sealed class QueryPlan
     public List<WhereTerm> RemainingTerms = new();
 }
 
-public sealed class IndexJoinProbe
+public struct IndexJoinProbe
 {
     public string IndexName = "";
     public Expr OuterKeyExpr = null!;
     public Expr? Residual;
+
+    public IndexJoinProbe() { }
 }
 
 public static class QueryPlanningHelpers
@@ -63,7 +67,7 @@ public static class QueryPlanningHelpers
             return;
         }
         var term = TryExtractColTerm(e);
-        if (term != null) result.Add(term);
+        if (term != null) result.Add(term.Value);
     }
 
     private static WhereTerm? TryExtractColTerm(Expr e)

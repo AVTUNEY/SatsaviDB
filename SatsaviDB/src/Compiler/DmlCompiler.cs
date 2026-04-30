@@ -823,7 +823,7 @@ internal static class DmlCompiler
             {
 
                 int rowidRegU = ctx.AllocTemp();
-                ExprCompiler.Compile(updQPlan.EqualityTerm!.ValueExpr, rowidRegU, ctx);
+                ExprCompiler.Compile(updQPlan.EqualityTerm!.Value.ValueExpr, rowidRegU, ctx);
                 int exitLU = b.MakeLabel();
                 b.AddOp3(Opcode.NotExists, cursor, exitLU, rowidRegU);
                 if (updQPlan.RemainingTerms.Count > 0 && upd.Where != null)
@@ -849,14 +849,14 @@ internal static class DmlCompiler
 
                 if (updQPlan.Type == QueryPlan.PlanType.IndexEquality)
                 {
-                    ExprCompiler.Compile(updQPlan.EqualityTerm!.ValueExpr, keyRegU, ctx);
+                    ExprCompiler.Compile(updQPlan.EqualityTerm!.Value.ValueExpr, keyRegU, ctx);
                     b.AddOp4Int(Opcode.SeekGE, seekIdxCsrU, exitLU2, keyRegU, 1);
                 }
                 else
                 {
                     if (updQPlan.LowerBound != null)
                     {
-                        ExprCompiler.Compile(updQPlan.LowerBound.ValueExpr, keyRegU, ctx);
+                        ExprCompiler.Compile(updQPlan.LowerBound.Value.ValueExpr, keyRegU, ctx);
                         var seekOpU = updQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
                         b.AddOp4Int(seekOpU, seekIdxCsrU, exitLU2, keyRegU, 1);
                     }
@@ -870,7 +870,7 @@ internal static class DmlCompiler
                 else if (updQPlan.UpperBound != null)
                 {
                     int ubRegU = ctx.AllocTemp();
-                    ExprCompiler.Compile(updQPlan.UpperBound.ValueExpr, ubRegU, ctx);
+                    ExprCompiler.Compile(updQPlan.UpperBound.Value.ValueExpr, ubRegU, ctx);
                     var stopOpU = updQPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
                     b.AddOp4Int(stopOpU, seekIdxCsrU, exitLU2, ubRegU, 1);
                 }
@@ -1155,7 +1155,7 @@ internal static class DmlCompiler
             {
 
                 int rowidRegD = ctx.AllocTemp();
-                ExprCompiler.Compile(delQPlan.EqualityTerm!.ValueExpr, rowidRegD, ctx);
+                ExprCompiler.Compile(delQPlan.EqualityTerm!.Value.ValueExpr, rowidRegD, ctx);
                 int exitLD = b.MakeLabel();
                 b.AddOp3(Opcode.NotExists, cursor, exitLD, rowidRegD);
                 if (delQPlan.RemainingTerms.Count > 0 && del.Where != null)
@@ -1181,14 +1181,14 @@ internal static class DmlCompiler
 
                 if (delQPlan.Type == QueryPlan.PlanType.IndexEquality)
                 {
-                    ExprCompiler.Compile(delQPlan.EqualityTerm!.ValueExpr, keyRegD, ctx);
+                    ExprCompiler.Compile(delQPlan.EqualityTerm!.Value.ValueExpr, keyRegD, ctx);
                     b.AddOp4Int(Opcode.SeekGE, seekIdxCsrD, exitLD2, keyRegD, 1);
                 }
                 else
                 {
                     if (delQPlan.LowerBound != null)
                     {
-                        ExprCompiler.Compile(delQPlan.LowerBound.ValueExpr, keyRegD, ctx);
+                        ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, keyRegD, ctx);
                         var seekOpD = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
                         b.AddOp4Int(seekOpD, seekIdxCsrD, exitLD2, keyRegD, 1);
                     }
@@ -1202,7 +1202,7 @@ internal static class DmlCompiler
                 else if (delQPlan.UpperBound != null)
                 {
                     int ubRegD = ctx.AllocTemp();
-                    ExprCompiler.Compile(delQPlan.UpperBound.ValueExpr, ubRegD, ctx);
+                    ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, ubRegD, ctx);
                     var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
                     b.AddOp4Int(stopOpD, seekIdxCsrD, exitLD2, ubRegD, 1);
                 }

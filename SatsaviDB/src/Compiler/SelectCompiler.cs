@@ -1059,7 +1059,7 @@ public static class SelectCompiler
                 {
 
                     int rowidReg3 = ctx.AllocTemp();
-                    ExprCompiler.Compile(qplan.EqualityTerm!.ValueExpr, rowidReg3, ctx);
+                    ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, rowidReg3, ctx);
                     int exitLbl2 = b.MakeLabel();
                     b.AddOp3(Opcode.NotExists, tCursor, exitLbl2, rowidReg3);
 
@@ -1113,7 +1113,7 @@ public static class SelectCompiler
 
                         if (qplan.Type == QueryPlan.PlanType.IndexEquality)
                         {
-                            ExprCompiler.Compile(qplan.EqualityTerm!.ValueExpr, keyReg3, ctx);
+                            ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, keyReg3, ctx);
                             b.AddOp4Int(Opcode.SeekGE, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);
                         }
                         else
@@ -1121,7 +1121,7 @@ public static class SelectCompiler
 
                             if (qplan.LowerBound != null)
                             {
-                                ExprCompiler.Compile(qplan.LowerBound.ValueExpr, keyReg3, ctx);
+                                ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, keyReg3, ctx);
                                 var seekOp = qplan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
                                 b.AddOp4Int(seekOp, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);
                             }
@@ -1143,7 +1143,7 @@ public static class SelectCompiler
                         else if (qplan.UpperBound != null)
                         {
                             ubKeyReg = ctx.AllocTemp(nIdxKeyCols);
-                            ExprCompiler.Compile(qplan.UpperBound.ValueExpr, ubKeyReg, ctx);
+                            ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, ubKeyReg, ctx);
                             var stopOp = qplan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
                             b.AddOp4Int(stopOp, idxCsr3, idxExitL, ubKeyReg, nIdxKeyCols);
                         }
@@ -1334,7 +1334,7 @@ public static class SelectCompiler
                     {
                         idxProbeCursor[i] = cursorCount++;
                         b.AllocCursor(idxProbeCursor[i] + 1);
-                        b.AddOp4Str(Opcode.OpenIndex, idxProbeCursor[i], 0, 0, indexProbe[i]!.IndexName);
+                        b.AddOp4Str(Opcode.OpenIndex, idxProbeCursor[i], 0, 0, indexProbe[i]!.Value.IndexName);
                         idxProbeKeyReg[i] = ctx.AllocTemp();
                     }
                 }
@@ -1361,7 +1361,7 @@ public static class SelectCompiler
                     }
                     else if (indexProbe[i] != null)
                     {
-                        ExprCompiler.Compile(indexProbe[i]!.OuterKeyExpr, idxProbeKeyReg[i], ctx);
+                        ExprCompiler.Compile(indexProbe[i]!.Value.OuterKeyExpr, idxProbeKeyReg[i], ctx);
                         if (matchedRegs[i] >= 0)
                             b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i], cursorMap[i].endLabel);
                         b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], 1);
@@ -1399,10 +1399,10 @@ public static class SelectCompiler
                     int rowidR2 = ctx.AllocTemp();
                     b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
                     b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR2);
-                    if (indexProbe[i]!.Residual != null)
+                    if (indexProbe[i]!.Value.Residual != null)
                     {
                         int condRr = ctx.AllocTemp();
-                        ExprCompiler.Compile(indexProbe[i]!.Residual!, condRr, ctx);
+                        ExprCompiler.Compile(indexProbe[i]!.Value.Residual!, condRr, ctx);
                         b.AddOp2(Opcode.IfNot, condRr, skipLabel);
                     }
                     if (matchedRegs[i] >= 0)
@@ -1855,7 +1855,7 @@ public static class SelectCompiler
                         {
                             idxProbeCursorA[i] = cursorCount++;
                             b.AllocCursor(idxProbeCursorA[i] + 1);
-                            b.AddOp4Str(Opcode.OpenIndex, idxProbeCursorA[i], 0, 0, indexProbeA[i]!.IndexName);
+                            b.AddOp4Str(Opcode.OpenIndex, idxProbeCursorA[i], 0, 0, indexProbeA[i]!.Value.IndexName);
                             idxProbeKeyRegA[i] = ctx.AllocTemp();
                         }
                     }
@@ -1877,7 +1877,7 @@ public static class SelectCompiler
                         }
                         else if (indexProbeA[i] != null)
                         {
-                            ExprCompiler.Compile(indexProbeA[i]!.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
+                            ExprCompiler.Compile(indexProbeA[i]!.Value.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
                             if (matchedRegsA[i] >= 0)
                                 b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i], cursorMap[i].endLabel);
                             b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
@@ -1913,10 +1913,10 @@ public static class SelectCompiler
                         int rowidR3 = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
                         b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
-                        if (indexProbeA[i]!.Residual != null)
+                        if (indexProbeA[i]!.Value.Residual != null)
                         {
                             int cRr = ctx.AllocTemp();
-                            ExprCompiler.Compile(indexProbeA[i]!.Residual!, cRr, ctx);
+                            ExprCompiler.Compile(indexProbeA[i]!.Value.Residual!, cRr, ctx);
                             b.AddOp2(Opcode.IfNot, cRr, grpSkipLabel);
                         }
                         if (matchedRegsA[i] >= 0)
@@ -2218,7 +2218,7 @@ public static class SelectCompiler
                         {
                             idxProbeCursorA[i] = cursorCount++;
                             b.AllocCursor(idxProbeCursorA[i] + 1);
-                            b.AddOp4Str(Opcode.OpenIndex, idxProbeCursorA[i], 0, 0, indexProbeA[i]!.IndexName);
+                            b.AddOp4Str(Opcode.OpenIndex, idxProbeCursorA[i], 0, 0, indexProbeA[i]!.Value.IndexName);
                             idxProbeKeyRegA[i] = ctx.AllocTemp();
                         }
                     }
@@ -2240,7 +2240,7 @@ public static class SelectCompiler
                         }
                         else if (indexProbeA[i] != null)
                         {
-                            ExprCompiler.Compile(indexProbeA[i]!.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
+                            ExprCompiler.Compile(indexProbeA[i]!.Value.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
                             if (matchedRegsA[i] >= 0)
                                 b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i], cursorMap[i].endLabel);
                             b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
@@ -2276,10 +2276,10 @@ public static class SelectCompiler
                         int rowidR4 = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR4);
                         b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR4);
-                        if (indexProbeA[i]!.Residual != null)
+                        if (indexProbeA[i]!.Value.Residual != null)
                         {
                             int cRr = ctx.AllocTemp();
-                            ExprCompiler.Compile(indexProbeA[i]!.Residual!, cRr, ctx);
+                            ExprCompiler.Compile(indexProbeA[i]!.Value.Residual!, cRr, ctx);
                             b.AddOp2(Opcode.IfNot, cRr, skipLabel);
                         }
                         if (matchedRegsA[i] >= 0)
@@ -3785,8 +3785,8 @@ public static class SelectCompiler
             {
                 plan.Type = QueryPlan.PlanType.RowidEquality;
                 plan.EqualityTerm = eqTerm;
-                plan.UsedTerms.Add(eqTerm);
-                plan.RemainingTerms.Remove(eqTerm);
+                plan.UsedTerms.Add(eqTerm.Value);
+                plan.RemainingTerms.Remove(eqTerm.Value);
                 return plan;
             }
         }
@@ -3823,8 +3823,8 @@ public static class SelectCompiler
                 plan.Type = QueryPlan.PlanType.IndexEquality;
                 plan.IndexName = idx.Name;
                 plan.EqualityTerm = eqTerm;
-                plan.UsedTerms.Add(eqTerm);
-                plan.RemainingTerms.Remove(eqTerm);
+                plan.UsedTerms.Add(eqTerm.Value);
+                plan.RemainingTerms.Remove(eqTerm.Value);
                 return plan;
             }
 
@@ -3836,8 +3836,8 @@ public static class SelectCompiler
                 plan.UpperBound = ubTerm;
                 plan.LowerOp = lbTerm?.Op;
                 plan.UpperOp = ubTerm?.Op;
-                if (lbTerm != null) { plan.UsedTerms.Add(lbTerm); plan.RemainingTerms.Remove(lbTerm); }
-                if (ubTerm != null) { plan.UsedTerms.Add(ubTerm); plan.RemainingTerms.Remove(ubTerm); }
+                if (lbTerm != null) { plan.UsedTerms.Add(lbTerm.Value); plan.RemainingTerms.Remove(lbTerm.Value); }
+                if (ubTerm != null) { plan.UsedTerms.Add(ubTerm.Value); plan.RemainingTerms.Remove(ubTerm.Value); }
                 return plan;
             }
         }
