@@ -319,6 +319,7 @@ public static class VdbeMem
         return aLen - bLen;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint SerialType(Mem m, int fileFormat)
     {
         if ((m.Flags & MemFlags.Null) != 0) return 0;
@@ -357,6 +358,7 @@ public static class VdbeMem
         return SerialTypeLenTable[(int)st];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int SerialPut(Span<byte> buf, Mem m, uint serialType)
     {
         if (serialType == 0 || serialType == 8 || serialType == 9) return 0;
@@ -389,6 +391,7 @@ public static class VdbeMem
         return len;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int SerialGet(ReadOnlySpan<byte> buf, uint serialType, ref Mem m)
     {
         switch (serialType)

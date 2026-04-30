@@ -840,6 +840,24 @@ internal sealed partial class BTree
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static long ReadCellIntKey(MemPage page, int cellOffset)
+    {
+        var data = page.Data!;
+        int pos = cellOffset;
+        if (!page.Leaf) pos += 4;
+        if (page.Leaf)
+        {
+            byte b0 = data[pos];
+            if (b0 < 0x80) { pos += 1; }
+            else { var (_, nb) = ReadVarIntSlow(data, pos); pos += nb; }
+        }
+        byte k0 = data[pos];
+        if (k0 < 0x80) return k0;
+        var (uv, n) = ReadVarIntSlow(data, pos);
+        return (long)uv;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int WriteVarInt(Span<byte> buf, ulong v)
     {
         if (v <= 0x7f) { buf[0] = (byte)v; return 1; }
@@ -1048,9 +1066,9 @@ internal static class BtCursorExt
             {
                 mid = (lo + hi) >> 1;
                 int cellOff = BTree.GetCellOffsetStatic(page, mid);
-                var ci = BTree.ParseCellStatic(page, cellOff);
-                if (ci.NKey == intKey) { cmp = 0; break; }
-                if (ci.NKey < intKey) { cmp = 1; lo = mid + 1; }
+                long cellKey = BTree.ReadCellIntKey(page, cellOff);
+                if (cellKey == intKey) { cmp = 0; break; }
+                if (cellKey < intKey) { cmp = 1; lo = mid + 1; }
                 else { cmp = -1; hi = mid - 1; }
             }
 
@@ -1144,6 +1162,7 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint PayloadSize(this BtCursor cur)
     {
         if (cur.EState != CursorState.Valid) return 0;
@@ -1153,6 +1172,7 @@ internal static class BtCursorExt
         return ci.NPayload;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long IntegerKey(this BtCursor cur)
     {
         if (cur.EState != CursorState.Valid) return 0;

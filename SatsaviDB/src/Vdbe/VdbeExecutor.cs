@@ -1228,11 +1228,8 @@ public sealed class VdbeExecutor
                         for (int i = 0; i < nField; i++) pos += WriteVarint(recordBuf.AsSpan(pos), types[i]);
                         for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(recordBuf.AsSpan(pos), aMem[regBase + i], types[i]);
 
-                        var record = new byte[pos];
-                        recordBuf.AsSpan(0, pos).CopyTo(record);
+                        aMem[op.P3].SetBlobSpan(recordBuf.AsSpan(0, pos));
                         ArrayPool<byte>.Shared.Return(recordBuf);
-
-                        aMem[op.P3].SetBlob(record, pos);
                         break;
                     }
 
@@ -1248,12 +1245,14 @@ public sealed class VdbeExecutor
                             ? (long)op.P3
                             : aMem[op.P3].I;
                         ref var recMem = ref aMem[op.P2];
-                        byte[]? recData = recMem.Z != null ? recMem.Z[..recMem.N] : null;
-                        if (recData == null) { _v.NChange++; break; }
+                        byte[]? recDataBuf = recMem.Z;
+                        int recDataLen = recMem.N;
+                        if (recDataBuf == null) { _v.NChange++; break; }
 
                         if (cur.FtsTable != null)
                         {
-                            var vals = DecodeRecordStrings(recData);
+                            byte[] recDataFts = (recDataBuf.Length == recDataLen) ? recDataBuf : recDataBuf[..recDataLen];
+                            var vals = DecodeRecordStrings(recDataFts);
                             cur.FtsTable.Remove(rowid);
                             cur.FtsTable.Index(rowid, vals);
                             _v.NChange++;
@@ -1264,7 +1263,8 @@ public sealed class VdbeExecutor
 
                         if (cur.RTreeTable != null)
                         {
-                            var vals = DecodeRecordDoubles(recData);
+                            byte[] recDataRt = (recDataBuf.Length == recDataLen) ? recDataBuf : recDataBuf[..recDataLen];
+                            var vals = DecodeRecordDoubles(recDataRt);
                             if (vals.Length > 0)
                             {
                                 var coords = vals.Length > 1 ? vals[1..] : vals;
@@ -1278,7 +1278,8 @@ public sealed class VdbeExecutor
 
                         if (cur.IsEphemeral && cur.EphRows != null)
                         {
-                            cur.EphRows.Add(recData);
+                            byte[] recDataEph = recDataBuf.AsSpan(0, recDataLen).ToArray();
+                            cur.EphRows.Add(recDataEph);
                             _v.NChange++;
                             break;
                         }
@@ -1288,8 +1289,8 @@ public sealed class VdbeExecutor
                             var payload = new BtreePayload
                             {
                                 NKey = rowid,
-                                PData = recData,
-                                NData = recData.Length,
+                                PData = recDataBuf,
+                                NData = recDataLen,
                             };
                             var irc = cur.PBtCursor.Insert(payload, 0, 0);
                             if (irc != ResultCode.OK)
@@ -3524,7 +3525,8 @@ public sealed class VdbeExecutor
         return _searchKeyBuf;
     }
 
-private static void ParseRowHeader(VdbeCursor cur, byte[] data)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ParseRowHeader(VdbeCursor cur, byte[] data)
     {
         cur.ARow = data;
 
@@ -3631,9 +3633,11 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         return mems;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int WriteVarint(Span<byte> buf, ulong v)
         => BTree.WriteVarIntStatic(buf, v);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int WriteVarint(byte[] buf, ulong v)
         => BTree.WriteVarIntStatic(buf.AsSpan(), v);
 
@@ -3656,31 +3660,26 @@ private static void ParseRowHeader(VdbeCursor cur, byte[] data)
         int nField = row.Length;
         Span<uint> types = nField <= 64 ? stackalloc uint[64] : new uint[nField];
         int dataLen = 0;
-        for (int i = 0; i < nField; i++)
-        {
-            types[i] = VdbeMem.SerialType(row[i], 4);
-            dataLen += VdbeMem.SerialTypeLen(types[i]);
-        }
-
-        int maxHdrBytes = nField * 5 + 5;
-        int maxRecordSize = maxHdrBytes + dataLen;
-
-        var rentedBuf = ArrayPool<byte>.Shared.Rent(maxRecordSize);
         int hdrLen = 0;
         for (int i = 0; i < nField; i++)
-            hdrLen += WriteVarint(rentedBuf.AsSpan(hdrLen), types[i]);
+        {
+            uint t = VdbeMem.SerialType(row[i], 4);
+            types[i] = t;
+            dataLen += VdbeMem.SerialTypeLen(t);
+            hdrLen += VarIntLen(t);
+        }
+        // hdrTotal includes the size-of-header varint; iteratively converge
         int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
+        int hdrSizeVarintLen = VarIntLen((ulong)hdrTotal);
+        if (hdrSizeVarintLen != hdrTotal - hdrLen)
+            hdrTotal = hdrLen + hdrSizeVarintLen;
 
-        int pos = WriteVarint(rentedBuf.AsSpan(hdrLen, maxRecordSize - hdrLen), (ulong)hdrTotal);
         int totalSize = hdrTotal + dataLen;
-        var finalBuf = ArrayPool<byte>.Shared.Rent(totalSize);
-        pos = WriteVarint(finalBuf.AsSpan(), (ulong)hdrTotal);
-        for (int i = 0; i < nField; i++) pos += WriteVarint(finalBuf.AsSpan(pos), types[i]);
-        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(finalBuf.AsSpan(pos), row[i], types[i]);
-        ArrayPool<byte>.Shared.Return(rentedBuf);
-
-        var record = finalBuf.AsSpan(0, pos).ToArray();
-        ArrayPool<byte>.Shared.Return(finalBuf);
+        var record = new byte[totalSize];
+        var span = record.AsSpan();
+        int pos = WriteVarint(span, (ulong)hdrTotal);
+        for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);
+        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(span.Slice(pos), row[i], types[i]);
         return record;
     }
 

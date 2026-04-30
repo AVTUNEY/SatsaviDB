@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace SatsaviDB.Storage;
 
@@ -320,6 +322,7 @@ internal sealed class PCache
             EvictLast();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Pin(PgHdr pg)
     {
         pg.RefCount++;
@@ -328,18 +331,16 @@ internal sealed class PCache
 
     private void AddToLru(PgHdr pg)
     {
-        if (_lruNodes.ContainsKey(pg)) return;
-        var node = _lruClean.AddFirst(pg);
-        _lruNodes[pg] = node;
+        ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_lruNodes, pg, out bool existed);
+        if (existed) return;
+        slot = _lruClean.AddFirst(pg);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RemoveFromLru(PgHdr pg)
     {
-        if (_lruNodes.TryGetValue(pg, out var node))
-        {
+        if (_lruNodes.Remove(pg, out var node))
             _lruClean.Remove(node);
-            _lruNodes.Remove(pg);
-        }
     }
 
     private void Evict()
