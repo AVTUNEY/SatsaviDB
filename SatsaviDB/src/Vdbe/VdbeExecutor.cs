@@ -1191,9 +1191,7 @@ public sealed class VdbeExecutor
                         int nField = op.P2;
                         int regBase = op.P1;
 
-                        Span<uint> types = nField <= 64
-                            ? stackalloc uint[64]
-                            : new uint[nField];
+                        uint[] types = ArrayPool<uint>.Shared.Rent(nField);
 
                         int total = 0;
                         for (int i = 0; i < nField; i++)
@@ -1203,13 +1201,11 @@ public sealed class VdbeExecutor
                         }
 
                         int maxHdrBytes = nField * 9 + 9;
-                        Span<byte> hdrSpan = maxHdrBytes <= 256
-                            ? stackalloc byte[256]
-                            : new byte[maxHdrBytes];
+                        byte[] hdrBuf = ArrayPool<byte>.Shared.Rent(maxHdrBytes);
 
                         int hdrLen = 0;
                         for (int i = 0; i < nField; i++)
-                            hdrLen += WriteVarint(hdrSpan.Slice(hdrLen), types[i]);
+                            hdrLen += WriteVarint(hdrBuf.AsSpan(hdrLen), types[i]);
 
                         int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
                         int recordSize = hdrTotal + total;
@@ -1221,6 +1217,8 @@ public sealed class VdbeExecutor
 
                         aMem[op.P3].SetBlobSpan(recordBuf.AsSpan(0, pos));
                         ArrayPool<byte>.Shared.Return(recordBuf);
+                        ArrayPool<byte>.Shared.Return(hdrBuf);
+                        ArrayPool<uint>.Shared.Return(types);
                         break;
                     }
 

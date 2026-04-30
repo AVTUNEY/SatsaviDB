@@ -1324,13 +1324,13 @@ public static class SelectCompiler
 
             for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
             {
-                if (matchedRegs[i] >= 0) continue;
                 if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
                 if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
                 TableInfo? innerTi = null;
                 int innerCur = cursorMap[i].cursor;
                 foreach (var (_, t, c) in ctx.Tables) if (c == innerCur) { innerTi = t; break; }
-                rowidProbeExpr[i] = TryGetRowidJoinProbe(joinOnConds[i], innerCur, innerTi, ctx);
+                if (matchedRegs[i] < 0)
+                    rowidProbeExpr[i] = TryGetRowidJoinProbe(joinOnConds[i], innerCur, innerTi, ctx);
                 if (rowidProbeExpr[i] == null)
                     indexProbe[i] = TryGetIndexJoinProbe(joinOnConds[i], innerCur, innerTi, ctx, schema);
             }
@@ -1383,6 +1383,8 @@ public static class SelectCompiler
                     else if (indexProbe[i] != null)
                     {
                         ExprCompiler.Compile(indexProbe[i]!.OuterKeyExpr, idxProbeKeyReg[i], ctx);
+                        if (matchedRegs[i] >= 0)
+                            b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i], cursorMap[i].endLabel);
                         b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], 1);
                         loopTops.Add(b.Vdbe.NOp);
                     }
@@ -1424,6 +1426,8 @@ public static class SelectCompiler
                         ExprCompiler.Compile(indexProbe[i]!.Residual!, condRr, ctx);
                         b.AddOp2(Opcode.IfNot, condRr, skipLabel);
                     }
+                    if (matchedRegs[i] >= 0)
+                        b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
                     continue;
                 }
                 int condR = ctx.AllocTemp();
@@ -1842,13 +1846,13 @@ public static class SelectCompiler
             for (int i = 0; i < cursorMap.Count; i++) { idxProbeCursorA[i] = -1; idxProbeKeyRegA[i] = -1; }
             for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
             {
-                if (matchedRegsA[i] >= 0) continue;
                 if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
                 if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
                 TableInfo? innerTiA = null;
                 int innerCurA = cursorMap[i].cursor;
                 foreach (var (_, t, c) in ctx.Tables) if (c == innerCurA) { innerTiA = t; break; }
-                rowidProbeExprA[i] = TryGetRowidJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx);
+                if (matchedRegsA[i] < 0)
+                    rowidProbeExprA[i] = TryGetRowidJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx);
                 if (rowidProbeExprA[i] == null)
                     indexProbeA[i] = TryGetIndexJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx, schema);
             }
@@ -1895,6 +1899,8 @@ public static class SelectCompiler
                         else if (indexProbeA[i] != null)
                         {
                             ExprCompiler.Compile(indexProbeA[i]!.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
+                            if (matchedRegsA[i] >= 0)
+                                b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i], cursorMap[i].endLabel);
                             b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
                             grpLoopTops.Add(b.Vdbe.NOp);
                         }
@@ -1934,6 +1940,8 @@ public static class SelectCompiler
                             ExprCompiler.Compile(indexProbeA[i]!.Residual!, cRr, ctx);
                             b.AddOp2(Opcode.IfNot, cRr, grpSkipLabel);
                         }
+                        if (matchedRegsA[i] >= 0)
+                            b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
                         continue;
                     }
                     int cR = ctx.AllocTemp();
@@ -1989,6 +1997,44 @@ public static class SelectCompiler
                     int nextCursorG = (i > 0 && indexProbeA[i] != null) ? idxProbeCursorA[i] : cur;
                     b.AddOp2(Opcode.Next, nextCursorG, grpLoopTops[i]);
                     b.ResolveLabel(endLbl);
+
+                    if (i > 0 && matchedRegsA[i] >= 0)
+                    {
+                        int afterNullL = b.MakeLabel();
+                        b.AddOp2(Opcode.If, matchedRegsA[i], afterNullL);
+                        b.AddOp2(Opcode.NullRow, cur, 0);
+                        if (sel.Where != null)
+                        {
+                            int nullCondR = ctx.AllocTemp();
+                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
+                        }
+                        for (int k = 0; k < nGroupBy; k++)
+                            ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
+                        foreach (var (ci, fn, na, star, slot) in aggInfoList)
+                        {
+                            int actualNA = star ? 0 : na;
+                            for (int j = 0; j < actualNA; j++)
+                                ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
+                                                     grpSortBase + nGroupBy + slot + j, ctx);
+                        }
+                        foreach (var (ci2, slot2) in nonAggInfoList)
+                            ExprCompiler.Compile(resultExprs[ci2].Expression!,
+                                                 grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
+                        foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
+                        {
+                            if (!wStarPh1 && wAggExprPh1.Args != null)
+                                for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
+                                    ExprCompiler.Compile(wAggExprPh1.Args[j],
+                                        grpSortBase + nGroupBy + totalAggSlots + totalNonAggSlots + wArgSlotPh1 + j, ctx);
+                        }
+                        int filterBaseOffsetN = nGroupBy + totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
+                        foreach (var (ciF, fSlotF) in filterSlotMap)
+                            ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
+                                grpSortBase + filterBaseOffsetN + fSlotF, ctx);
+                        b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
+                        b.ResolveLabel(afterNullL);
+                    }
                 }
 
                 b.AddOp1(Opcode.SorterSort, groupSorterCur);
@@ -2216,6 +2262,8 @@ public static class SelectCompiler
                         else if (indexProbeA[i] != null)
                         {
                             ExprCompiler.Compile(indexProbeA[i]!.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
+                            if (matchedRegsA[i] >= 0)
+                                b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i], cursorMap[i].endLabel);
                             b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
                             loopTops.Add(b.Vdbe.NOp);
                         }
@@ -2255,6 +2303,8 @@ public static class SelectCompiler
                             ExprCompiler.Compile(indexProbeA[i]!.Residual!, cRr, ctx);
                             b.AddOp2(Opcode.IfNot, cRr, skipLabel);
                         }
+                        if (matchedRegsA[i] >= 0)
+                            b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
                         continue;
                     }
                     int condR = ctx.AllocTemp();

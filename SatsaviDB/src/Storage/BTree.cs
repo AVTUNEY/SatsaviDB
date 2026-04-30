@@ -1089,9 +1089,8 @@ internal static class BtCursorExt
                 return ResultCode.OK;
             }
 
-            uint childPgno = lo <= 0 ? GetLeftChild(page, 0)
-                           : lo > page.NCell ? GetRightChild(page)
-                           : GetChildPgno(page, cmp == 0 ? mid + 1 : lo);
+            int childIdx = cmp == 0 ? mid + 1 : lo;
+            uint childPgno = childIdx >= page.NCell ? GetRightChild(page) : GetChildPgno(page, childIdx);
 
             cur.Ix = (ushort)(cmp == 0 ? mid : lo);
             rc = owner.MoveToChildPub(cur, childPgno);

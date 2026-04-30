@@ -100,6 +100,23 @@ public class CompileContext
 public static class ExprCompiler
 {
 
+    private static bool IsCompileTimeConst(Expr e)
+    {
+        switch (e.Kind)
+        {
+            case ExprKind.Lit_Null:
+            case ExprKind.Lit_Int:
+            case ExprKind.Lit_Float:
+            case ExprKind.Lit_String:
+            case ExprKind.Lit_Blob:
+                return true;
+            case ExprKind.Unary:
+                return e.Args != null && e.Args.Count == 1 && IsCompileTimeConst(e.Args[0]);
+            default:
+                return false;
+        }
+    }
+
     public static int Compile(Expr expr, int targetReg, CompileContext ctx)
     {
         var b = ctx.Builder;
@@ -270,24 +287,61 @@ public static class ExprCompiler
             case ExprKind.In_List:
                 {
 
-                    int lhsReg = ctx.AllocTemp();
-                    Compile(expr.Args![0], lhsReg, ctx);
+                    int nVals = expr.Args!.Count - 1;
+                    bool allConst = nVals >= 4;
+                    if (allConst)
+                    {
+                        for (int i = 1; i <= nVals; i++)
+                        {
+                            if (!IsCompileTimeConst(expr.Args[i])) { allConst = false; break; }
+                        }
+                    }
 
-                    int foundLabel = b.MakeLabel();
-                    int endLabel = b.MakeLabel();
+                    if (allConst)
+                    {
+                        int setReg = ctx.AllocTemp();
+                        int valReg = ctx.AllocTemp();
+                        int skipBuild = b.MakeLabel();
+                        b.AddOp2(Opcode.NotNull, setReg, skipBuild);
+                        for (int i = 1; i <= nVals; i++)
+                        {
+                            Compile(expr.Args[i], valReg, ctx);
+                            b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
+                        }
+                        b.AddOp2(Opcode.Integer, 1, setReg);
+                        b.ResolveLabel(skipBuild);
+
+                        int lhsReg = ctx.AllocTemp();
+                        Compile(expr.Args[0], lhsReg, ctx);
+                        int foundLabel = b.MakeLabel();
+                        int endLabel = b.MakeLabel();
+                        b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                        b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+                        b.AddOp2(Opcode.Goto, 0, endLabel);
+                        b.ResolveLabel(foundLabel);
+                        b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+                        b.ResolveLabel(endLabel);
+                        break;
+                    }
+
+                    int lhsReg2 = ctx.AllocTemp();
+                    Compile(expr.Args[0], lhsReg2, ctx);
+
+                    int foundLabel2 = b.MakeLabel();
+                    int endLabel2 = b.MakeLabel();
 
                     for (int i = 1; i < expr.Args.Count; i++)
                     {
                         int valReg = ctx.AllocTemp();
                         Compile(expr.Args[i], valReg, ctx);
-                        b.AddOp3(Opcode.Eq, lhsReg, foundLabel, valReg);
+                        b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
                     }
 
                     b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
-                    b.AddOp2(Opcode.Goto, 0, endLabel);
-                    b.ResolveLabel(foundLabel);
+                    b.AddOp2(Opcode.Goto, 0, endLabel2);
+                    b.ResolveLabel(foundLabel2);
                     b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
-                    b.ResolveLabel(endLabel);
+                    b.ResolveLabel(endLabel2);
                     break;
                 }
 
