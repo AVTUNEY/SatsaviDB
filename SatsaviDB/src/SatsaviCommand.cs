@@ -8,6 +8,7 @@ namespace SatsaviDB;
 public sealed class SatsaviCommand : IDisposable
 {
     private SatsaviStatement? _compiled;
+    private SatsaviDataReader? _cachedReader;
     private bool _disposed;
 
     public SatsaviCommand() { }
@@ -51,7 +52,15 @@ public sealed class SatsaviCommand : IDisposable
     {
         EnsureCompiled();
         BindParameters(_compiled!);
-        return new SatsaviDataReader(_compiled!);
+        if (_cachedReader == null)
+        {
+            _cachedReader = new SatsaviDataReader(_compiled!);
+        }
+        else
+        {
+            _cachedReader.Rebind(_compiled!);
+        }
+        return _cachedReader;
     }
 
     public int ExecuteNonQuery()

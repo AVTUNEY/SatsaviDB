@@ -5,14 +5,24 @@ namespace SatsaviDB;
 
 public sealed class SatsaviDataReader : IDisposable
 {
-    private readonly SatsaviStatement _stmt;
-    private bool _open = true;
-    private bool _hasRow = false;
-    private bool _done = false;
+    private SatsaviStatement _stmt;
+    private bool _open;
+    private bool _hasRow;
+    private bool _done;
 
     internal SatsaviDataReader(SatsaviStatement stmt)
     {
         _stmt = stmt;
+        _open = true;
+        Advance();
+    }
+
+    internal void Rebind(SatsaviStatement stmt)
+    {
+        _stmt = stmt;
+        _open = true;
+        _hasRow = false;
+        _done = false;
         Advance();
     }
 

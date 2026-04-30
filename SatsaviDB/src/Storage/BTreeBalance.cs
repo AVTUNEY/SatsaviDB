@@ -345,12 +345,11 @@ internal sealed partial class BTree
             prefix = prefBytes;
             int actualPayload = (int)existingPayload;
 
-            byte[] result = new byte[4 + 9 + actualPayload];
-            BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(0, 4), leftChildPgno);
-            int wn = WriteVarInt(result.AsSpan(4), (ulong)actualPayload);
-            Array.Copy(keyBytesForIndex, prefix, result, 4 + wn, actualPayload);
+            int wn = VarIntLen((ulong)actualPayload);
             byte[] trimmed = new byte[4 + wn + actualPayload];
-            Array.Copy(result, 0, trimmed, 0, trimmed.Length);
+            BinaryPrimitives.WriteUInt32BigEndian(trimmed.AsSpan(0, 4), leftChildPgno);
+            WriteVarInt(trimmed.AsSpan(4), (ulong)actualPayload);
+            Array.Copy(keyBytesForIndex, prefix, trimmed, 4 + wn, actualPayload);
             return trimmed;
         }
     }
@@ -420,4 +419,14 @@ internal sealed partial class BTree
 
     internal ResultCode BalanceAndInsertPub(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx)
         => BalanceAndInsert(cur, newCell, newCellLen, newCellIdx);
+
+    private static int VarIntLen(ulong v)
+    {
+        if (v <= 0x7f) return 1;
+        if (v <= 0x3fff) return 2;
+        int n = 0;
+        ulong x = v;
+        while (x > 0 && n < 9) { n++; x >>= 7; }
+        return n;
+    }
 }

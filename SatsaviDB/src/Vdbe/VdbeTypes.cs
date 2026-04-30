@@ -358,20 +358,51 @@ public sealed class SorterState
         EnsureCapacity(RowCount + 1, n);
         int dst = RowCount * n;
         for (int k = 0; k < n; k++)
-            Buf[dst + k] = Mem.CloneMem(aMem[srcBase + k]);
+            SorterCloneInto(ref Buf[dst + k], aMem[srcBase + k]);
         RowCount++;
+    }
+
+    private static void SorterCloneInto(ref Mem dst, Mem src)
+    {
+        var prev = dst.Z;
+        var prevFlags = dst.Flags;
+        dst = new Mem
+        {
+            I = src.I,
+            R = src.R,
+            NZero = src.NZero,
+            Flags = src.Flags & ~MemFlags.Dyn,
+            Enc = src.Enc,
+            ESubtype = src.ESubtype,
+        };
+        if (src.Z != null && src.N > 0)
+        {
+            var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(src.N);
+            Array.Copy(src.Z, 0, buf, 0, src.N);
+            dst.Z = buf;
+            dst.N = src.N;
+        }
+        if (prev != null && (prevFlags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(prev, clearArray: false);
+        }
+    }
+
+    private static void SorterReleaseMem(ref Mem m)
+    {
+        if (m.Z != null && (m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(m.Z, clearArray: false);
+        }
+        m = default;
     }
 
     public Span<Mem> Row(int idx) => Buf.AsSpan(idx * Stride, Stride);
 
     public void Reset()
     {
-        for (int i = 0; i < RowCount * Stride; i++)
-        {
-            ref var m = ref Buf[i];
-            m.Release();
-            m = default;
-        }
+        int n = RowCount * Stride;
+        for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
         RowCount = 0;
         ReadIdx = -1;
     }
@@ -392,12 +423,7 @@ public sealed class SorterState
         if (Buf.Length > 0)
         {
             int n = RowCount * Stride;
-            for (int i = 0; i < n; i++)
-            {
-                ref var m = ref Buf[i];
-                m.Release();
-                m = default;
-            }
+            for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
             System.Buffers.ArrayPool<Mem>.Shared.Return(Buf, clearArray: false);
             Buf = Array.Empty<Mem>();
         }
