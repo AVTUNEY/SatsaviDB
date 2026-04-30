@@ -105,32 +105,10 @@ public static class SelectCompiler
         return new SatsaviStatement(vdbe);
     }
 
-    private static readonly System.Collections.Generic.HashSet<string> _aggNames =
-        new(System.StringComparer.OrdinalIgnoreCase)
-        { "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg",
-          "json_group_array", "json_group_object",
-          "median", "percentile", "percentile_cont", "percentile_disc",
-          "first", "last" };
-
-    private static bool IsAggCall(Expr? e)
-        => e != null && e.Kind == ExprKind.Function && e.Over == null && _aggNames.Contains(e.Name ?? "");
-
-    private static bool ContainsAggCall(Expr? e)
-    {
-        if (e == null) return false;
-        if (IsAggCall(e)) return true;
-        if (e.Args != null) foreach (var a in e.Args) if (ContainsAggCall(a)) return true;
-        return false;
-    }
-
-    private static void CollectAggCalls(Expr? expr, List<Expr> result)
-    {
-        if (expr == null) return;
-        if (IsAggCall(expr)) { result.Add(expr); return; }
-        if (expr.Args != null)
-            foreach (var arg in expr.Args)
-                CollectAggCalls(arg, result);
-    }
+    // Aggregate helper methods have been moved to SqlCompilerUtilities
+    private static bool IsAggCall(Expr? e) => SqlCompilerUtilities.IsAggCall(e);
+    private static bool ContainsAggCall(Expr? e) => SqlCompilerUtilities.ContainsAggCall(e);
+    private static void CollectAggCalls(Expr? expr, List<Expr> result) => SqlCompilerUtilities.CollectAggCalls(expr, result);
 
     private static void CompileSelect(Select sel, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -6730,29 +6708,7 @@ public static class SelectCompiler
         }
     }
 
-    private sealed class WhereTerm
-    {
-        public string ColName = "";
-        public string TableAlias = "";
-        public string Op = "";
-        public Expr ValueExpr = null!;
-        public bool Reversed;
-        public string? ExprSql;
-    }
-
-    private sealed class QueryPlan
-    {
-        public enum PlanType { FullScan, RowidEquality, IndexEquality, IndexRange }
-        public PlanType Type = PlanType.FullScan;
-        public WhereTerm? EqualityTerm;
-        public WhereTerm? LowerBound;
-        public WhereTerm? UpperBound;
-        public string? LowerOp;
-        public string? UpperOp;
-        public string? IndexName;
-        public List<WhereTerm> UsedTerms = new();
-        public List<WhereTerm> RemainingTerms = new();
-    }
+    // Nested query planning classes have been moved to SqlCompilerQueryPlanning.cs
 
     private static void EmitRTreeFilterIfNeeded(
         int cursor,
@@ -6837,158 +6793,16 @@ public static class SelectCompiler
         }
         return result;
     }
-    private static string FlipOp(string op) => op switch
-    {
-        "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op
-    };
+    // Query planning helper methods have been moved to SqlCompilerQueryPlanning.cs (QueryPlanningHelpers class)
+    private static string FlipOp(string op) => QueryPlanningHelpers.FlipOp(op);
+    private static List<WhereTerm> CollectWhereTerms(Expr? where) => QueryPlanningHelpers.CollectWhereTerms(where);
+    private static bool IsLiteralOrParam(Expr e) => QueryPlanningHelpers.IsLiteralOrParam(e);
+    private static bool IsIntegerPrimaryKey(ColumnInfo col) => QueryPlanningHelpers.IsIntegerPrimaryKey(col);
+    private static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx) => QueryPlanningHelpers.ExprRefsOnlyOuterCursors(e, innerCursor, ctx);
+    private static Expr? TryGetRowidJoinProbe(Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx) => QueryPlanningHelpers.TryGetRowidJoinProbe(joinOn, innerCursor, innerTable, ctx);
 
-    private static List<WhereTerm> CollectWhereTerms(Expr? where)
-    {
-        var result = new List<WhereTerm>();
-        if (where == null) return result;
-        CollectWhereTermsRec(where, result);
-        return result;
-    }
+    // IndexJoinProbe class has been moved to SqlCompilerQueryPlanning.cs
 
-    private static void CollectWhereTermsRec(Expr e, List<WhereTerm> result)
-    {
-        if (e.Kind == ExprKind.Binary &&
-            string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase))
-        {
-            if (e.Args?.Count > 0 && e.Args[0] != null) CollectWhereTermsRec(e.Args[0], result);
-            if (e.Args?.Count > 1 && e.Args[1] != null) CollectWhereTermsRec(e.Args[1], result);
-            return;
-        }
-        var term = TryExtractColTerm(e);
-        if (term != null) result.Add(term);
-    }
-
-    private static WhereTerm? TryExtractColTerm(Expr e)
-    {
-        if (e.Kind != ExprKind.Binary) return null;
-        string? op = e.Name switch
-        {
-            "=" => "=",
-            "<" => "<",
-            "<=" => "<=",
-            ">" => ">",
-            ">=" => ">=",
-            _ => null,
-        };
-        if (op == null) return null;
-
-        var lhs = e.Args?.Count > 0 ? e.Args[0] : null;
-        var rhs = e.Args?.Count > 1 ? e.Args[1] : null;
-        if (lhs == null || rhs == null) return null;
-
-        if (lhs.Kind == ExprKind.Column && IsLiteralOrParam(rhs))
-        {
-            string name = lhs.Name ?? "";
-            string alias = lhs.TableName ?? "";
-            return new WhereTerm { ColName = name, TableAlias = alias, Op = op, ValueExpr = rhs };
-        }
-
-        if (rhs.Kind == ExprKind.Column && IsLiteralOrParam(lhs))
-        {
-            string name = rhs.Name ?? "";
-            string alias = rhs.TableName ?? "";
-
-            string flippedOp = op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
-            return new WhereTerm { ColName = name, TableAlias = alias, Op = flippedOp, ValueExpr = lhs, Reversed = true };
-        }
-
-        if (lhs.Kind == ExprKind.Function && IsLiteralOrParam(rhs))
-        {
-            string exprSql = StatementSerializer.ExprToSql(lhs).ToLowerInvariant();
-            return new WhereTerm { ColName = "", TableAlias = "", Op = op, ValueExpr = rhs, ExprSql = exprSql };
-        }
-
-        if (rhs.Kind == ExprKind.Function && IsLiteralOrParam(lhs))
-        {
-            string exprSql = StatementSerializer.ExprToSql(rhs).ToLowerInvariant();
-            string flippedOp = op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
-            return new WhereTerm { ColName = "", TableAlias = "", Op = flippedOp, ValueExpr = lhs, Reversed = true, ExprSql = exprSql };
-        }
-
-        return null;
-    }
-
-    private static bool IsLiteralOrParam(Expr e)
-        => e.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String
-                  or ExprKind.Lit_Blob or ExprKind.Lit_Null or ExprKind.Variable;
-
-    private static bool IsIntegerPrimaryKey(ColumnInfo col)
-        => col.PrimaryKey &&
-           (col.TypeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
-
-    private static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx)
-    {
-        if (e == null) return true;
-        switch (e.Kind)
-        {
-            case ExprKind.Column:
-            {
-                var (cur, _) = ctx.ResolveColumn(e.TableName, e.Name ?? "");
-                if (cur >= innerCursor) return false;
-                break;
-            }
-            case ExprKind.Rowid:
-            {
-                if (e.TableName == null) return false;
-                var (cur, _) = ctx.ResolveColumn(e.TableName, "rowid");
-                if (cur >= innerCursor) return false;
-                break;
-            }
-            case ExprKind.Subquery:
-            case ExprKind.In_Select:
-            case ExprKind.Exists:
-                return false;
-        }
-        if (e.Args != null)
-            foreach (var a in e.Args)
-                if (!ExprRefsOnlyOuterCursors(a, innerCursor, ctx)) return false;
-        return true;
-    }
-
-    private static Expr? TryGetRowidJoinProbe(
-        Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx)
-    {
-        if (joinOn == null) return null;
-        if (innerTable == null || innerTable.WithoutRowid) return null;
-        if (innerTable.RootPage <= 0) return null;
-        if (joinOn.Kind != ExprKind.Binary || joinOn.Name != "="
-            || joinOn.Args == null || joinOn.Args.Count != 2) return null;
-
-        bool IsInnerIpk(Expr e)
-        {
-            if (e.Kind == ExprKind.Rowid)
-            {
-                if (e.TableName == null) return false;
-                var (cur, _) = ctx.ResolveColumn(e.TableName, "rowid");
-                return cur == innerCursor;
-            }
-            if (e.Kind == ExprKind.Column)
-            {
-                var (cur, _, ci) = ctx.ResolveColumnFull(e.TableName, e.Name ?? "");
-                if (cur != innerCursor) return false;
-                return ci != null && IsIntegerPrimaryKey(ci);
-            }
-            return false;
-        }
-
-        var L = joinOn.Args[0];
-        var R = joinOn.Args[1];
-        if (IsInnerIpk(L) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx)) return R;
-        if (IsInnerIpk(R) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx)) return L;
-        return null;
-    }
-
-    private sealed class IndexJoinProbe
-    {
-        public string IndexName = "";
-        public Expr OuterKeyExpr = null!;
-        public Expr? Residual;
-    }
 
     private static IndexJoinProbe? TryGetIndexJoinProbe(
         Expr? joinOn, int innerCursor, TableInfo? innerTable,
