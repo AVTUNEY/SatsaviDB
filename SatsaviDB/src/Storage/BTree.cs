@@ -1182,7 +1182,7 @@ internal static class BtCursorExt
         return ci.NKey;
     }
 
-    public static ResultCode Insert(this BtCursor cur, BtreePayload payload, int flags, int seekResult)
+    public static ResultCode Insert(this BtCursor cur, in BtreePayload payload, int flags, int seekResult)
     {
         if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
         if ((cur.CurFlags & CursorFlags.Write) == 0) return ResultCode.ReadOnly;
@@ -1211,14 +1211,19 @@ internal static class BtCursorExt
             BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdrOff + 3), page.NCell);
         }
 
-        byte[] cell = BuildCell(cur, payload, out int cellLen);
-        if (cell.Length == 0) return ResultCode.NoMem;
+        byte[]? rentedCell = null;
+        var cellSpan = BuildCellInto(cur, payload, out int cellLen, out rentedCell);
 
-        var rcInsert = InsertCell(cur, page, cur.Ix, cell, cellLen, seekResult);
+        var rcInsert = InsertCellSpan(cur, page, cur.Ix, cellSpan, cellLen, seekResult);
         if (rcInsert != ResultCode.Full)
+        {
+            if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
             return rcInsert;
+        }
 
-        return owner.BalanceAndInsertPub(cur, cell, cellLen, cur.Ix);
+        byte[] cellOwned = cellSpan.Slice(0, cellLen).ToArray();
+        if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
+        return owner.BalanceAndInsertPub(cur, cellOwned, cellLen, cur.Ix);
     }
 
     public static ResultCode Delete(this BtCursor cur, int flags)
@@ -1302,22 +1307,22 @@ internal static class BtCursorExt
         return BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(hdr + 8));
     }
 
-    private static ResultCode InsertCell(BtCursor cur, MemPage page,
-        ushort idx, byte[] cell, int cellLen, int seekResult)
+    private static ResultCode InsertCellSpan(BtCursor cur, MemPage page,
+        ushort idx, ReadOnlySpan<byte> cell, int cellLen, int seekResult)
     {
         var data = page.Data!;
         int hdr = page.HdrOffset;
         int ptr = page.CellOffset + idx * 2;
         uint usable = page.Bt?.UsableSize ?? (uint)data.Length;
         int ptrAreaEnd = page.CellOffset + (page.NCell + 1) * 2;
- 
+
         ushort contentStart = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 5));
         if (contentStart == 0) contentStart = (ushort)usable;
         if (contentStart - cellLen < ptrAreaEnd) return ResultCode.Full;
 
         var newContent = (ushort)(contentStart - cellLen);
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), newContent);
-        cell.AsSpan(0, cellLen).CopyTo(data.AsSpan(newContent));
+        cell.Slice(0, cellLen).CopyTo(data.AsSpan(newContent));
 
         int nAfter = (page.NCell - idx) * 2;
         if (nAfter > 0)
@@ -1329,6 +1334,10 @@ internal static class BtCursorExt
         cur.EState = CursorState.Valid;
         return ResultCode.OK;
     }
+
+    private static ResultCode InsertCell(BtCursor cur, MemPage page,
+        ushort idx, byte[] cell, int cellLen, int seekResult)
+        => InsertCellSpan(cur, page, idx, cell.AsSpan(), cellLen, seekResult);
 
     private static void DropCell(MemPage page, int idx)
     {
@@ -1348,9 +1357,17 @@ internal static class BtCursorExt
         data[hdr + 7] += (byte)Math.Min((int)ci.NSize, 255);
     }
 
-    private static byte[] BuildCell(BtCursor cur, BtreePayload p, out int cellLen)
+    private static byte[] BuildCell(BtCursor cur, in BtreePayload p, out int cellLen)
     {
+        byte[]? rented = null;
+        var span = BuildCellInto(cur, p, out cellLen, out rented);
+        var result = span.Slice(0, cellLen).ToArray();
+        if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+        return result;
+    }
 
+    private static Span<byte> BuildCellInto(BtCursor cur, in BtreePayload p, out int cellLen, out byte[]? rented)
+    {
         var page = cur.PPage!;
 
         int dataLen = p.NData;
@@ -1358,11 +1375,8 @@ internal static class BtCursorExt
         int keyLen = p.PKey?.Length ?? 0;
         int maxSize = (page.Leaf ? 0 : 4) + 9 + 9 + dataLen + zeroLen + keyLen + 16;
 
-        Span<byte> stackBuf = stackalloc byte[256];
-        byte[]? rented = null;
-        Span<byte> buf = maxSize <= 256
-            ? stackBuf
-            : (rented = ArrayPool<byte>.Shared.Rent(maxSize)).AsSpan(0, maxSize);
+        rented = ArrayPool<byte>.Shared.Rent(maxSize);
+        var buf = rented.AsSpan(0, maxSize);
 
         int pos = 0;
         if (!page.Leaf)
@@ -1397,9 +1411,7 @@ internal static class BtCursorExt
         }
 
         cellLen = pos;
-        var result = buf.Slice(0, pos).ToArray();
-        if (rented != null) ArrayPool<byte>.Shared.Return(rented);
-        return result;
+        return buf;
     }
 }
 

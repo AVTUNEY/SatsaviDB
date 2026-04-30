@@ -103,33 +103,11 @@ public sealed class VdbeExecutor
         VdbeOp[] aOp = _v.AOp;
         int pc = _v.Pc;
         int nOp = _v.NOp;
-        int _safeCtr = 0;
-        System.Collections.Generic.Queue<int>? _pcTrace = null;
 
         bool traceEnabled = _v.Db is SatsaviConnection __tc && __tc.VdbeTrace;
 
         while (pc < nOp)
         {
-            if (++_safeCtr > 500_000)
-            {
-
-                var sb = new System.Text.StringBuilder();
-                sb.AppendLine($"INFINITE_LOOP at pc={pc} op={aOp[pc].Opcode} nOp={nOp}");
-                for (int di = 0; di < nOp; di++)
-                    sb.AppendLine($"  [{di:D2}] {aOp[di].Opcode} P1={aOp[di].P1} P2={aOp[di].P2} P3={aOp[di].P3} P4={aOp[di].P4.Z ?? aOp[di].P4.I.ToString()}");
-                string trace = _pcTrace != null ? string.Join(",", _pcTrace) : "";
-                sb.Append($"  recent=[{trace}]");
-                _v.ZErrMsg = sb.ToString();
-                _v.EVdbeState = VdbeState.Halt;
-                _v.Rc = 1;
-                return StepResult.Error;
-            }
-            if (_safeCtr > 499_970)
-            {
-                if (_pcTrace == null) _pcTrace = new System.Collections.Generic.Queue<int>(32);
-                if (_pcTrace.Count >= 30) _pcTrace.Dequeue();
-                _pcTrace.Enqueue(pc);
-            }
             ref VdbeOp op = ref aOp[pc];
             int nextPc = pc + 1;
 
@@ -791,9 +769,20 @@ public sealed class VdbeExecutor
                         if (_v.Btree != null)
                         {
                             bool wrFlag = op.Opcode == Opcode.OpenWrite;
-                            var rc2 = _v.Btree.OpenCursor(out BtCursor? btc, cur.PgnoRoot, wrFlag, null);
-                            if (rc2 == ResultCode.OK && btc != null)
-                                cur.PBtCursor = btc;
+                            var existing = cur.PBtCursor;
+                            if (existing != null && existing.PgnoRoot == cur.PgnoRoot
+                                && (((existing.CurFlags & CursorFlags.Write) != 0) == wrFlag)
+                                && existing.EState != CursorState.Fault)
+                            {
+                                _v.Btree.MoveToRootPub(existing);
+                            }
+                            else
+                            {
+                                existing?.Close();
+                                var rc2 = _v.Btree.OpenCursor(out BtCursor? btc, cur.PgnoRoot, wrFlag, null);
+                                if (rc2 == ResultCode.OK && btc != null)
+                                    cur.PBtCursor = btc;
+                            }
                         }
                         break;
                     }

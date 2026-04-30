@@ -207,7 +207,7 @@ internal sealed class KeyInfo
     public byte[]? SortFlags;
 }
 
-internal sealed class BtreePayload
+internal struct BtreePayload
 {
 
     public byte[]? PKey;
