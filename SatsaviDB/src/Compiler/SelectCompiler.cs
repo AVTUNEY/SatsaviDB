@@ -88,13 +88,13 @@ public static class SelectCompiler
                 b.SetNumCols(0);
                 break;
             case AnalyzeStmt ana:
-                CompileAnalyze(ana, b, schema);
+                MetadataCompiler.Compile(ana, b, schema);
                 break;
             case ReindexStmt rei:
-                CompileReindex(rei, b, schema);
+                MetadataCompiler.Compile(rei, b, schema);
                 break;
             case CreateVirtualTableStmt cvt:
-                CompileCreateVirtualTable(cvt, b, schema);
+                MetadataCompiler.Compile(cvt, b, schema);
                 break;
             default:
                 b.AddOp0(Opcode.Halt);
@@ -169,7 +169,7 @@ public static class SelectCompiler
                 if (!isCte && table != null && table.IsView && !string.IsNullOrEmpty(table.ViewSql))
                 {
                     var viewSelect = new Parser(table.ViewSql).ParseSelect();
-                    var subTi = MakeSubSelectTableInfo(alias, viewSelect);
+                    var subTi = MetadataCompiler.MakeSubSelectTableInfo(alias, viewSelect);
                     ctx.Tables.Add((alias, subTi, cursor));
                     int endLabel = b.MakeLabel();
                     cursorMap.Add((cursor, endLabel));
@@ -181,7 +181,7 @@ public static class SelectCompiler
                     if (!isCte && table == null)
                         throw new SatsaviException($"no such table: {fromItem.TableName}");
                     int rootPage = table?.RootPage > 0 ? table.RootPage : 1;
-                    var ti = table ?? MakeStubTable(fromItem.TableName);
+                    var ti = table ?? MetadataCompiler.MakeStubTable(fromItem.TableName);
                     ctx.Tables.Add((alias, ti, cursor));
                     int endLabel = b.MakeLabel();
                     cursorMap.Add((cursor, endLabel));
@@ -194,7 +194,7 @@ public static class SelectCompiler
             {
                 int cursor = cursorCount++;
 
-                var subTi = MakeSubSelectTableInfo(fromItem.Alias ?? "__sub", fromItem.SubSelect);
+                var subTi = MetadataCompiler.MakeSubSelectTableInfo(fromItem.Alias ?? "__sub", fromItem.SubSelect);
                 ctx.Tables.Add((fromItem.Alias, subTi, cursor));
                 int endLabel = b.MakeLabel();
                 cursorMap.Add((cursor, endLabel));
@@ -206,7 +206,7 @@ public static class SelectCompiler
 
                 int cursor = cursorCount++;
                 string tvfAlias = fromItem.Alias ?? fromItem.FuncName;
-                var tvfTi = MakeTvfTableInfo(fromItem.FuncName, tvfAlias);
+                var tvfTi = MetadataCompiler.MakeTvfTableInfo(fromItem.FuncName, tvfAlias);
                 ctx.Tables.Add((tvfAlias, tvfTi, cursor));
                 int endLabel = b.MakeLabel();
                 cursorMap.Add((cursor, endLabel));
@@ -242,7 +242,7 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
 
-                var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
+                var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
 
 
 
@@ -3210,7 +3210,7 @@ public static class SelectCompiler
                         var srcTable = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
                         int srcCursor = nextCursor++;
                         int srcRoot = srcTable?.RootPage > 0 ? srcTable.RootPage : 1;
-                        var srcTi = srcTable ?? MakeStubTable(fi.TableName);
+                        var srcTi = srcTable ?? MetadataCompiler.MakeStubTable(fi.TableName);
                         selCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCursor));
                         int endLabel = b.MakeLabel();
                         srcCursorMap.Add((srcCursor, endLabel));
@@ -3384,7 +3384,7 @@ public static class SelectCompiler
             b.AddOp4Str(Opcode.OpenIndex, updIdxBase + ii, 0, 0, updIndexes[ii].Name);
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
-        var ti = table ?? MakeStubTable(upd.Table);
+        var ti = table ?? MetadataCompiler.MakeStubTable(upd.Table);
         ctx.Tables.Add((upd.Alias ?? upd.Table, ti, cursor));
 
         if (upd.Ctes != null && upd.Ctes.Count > 0)
@@ -3404,7 +3404,7 @@ public static class SelectCompiler
                     fromActualCursors.Add(cteDef.cursor);
                     continue;
                 }
-                var fromTi = schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") ?? MakeStubTable(fromItem.TableName);
+                var fromTi = schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") ?? MetadataCompiler.MakeStubTable(fromItem.TableName);
                 int fromRp = fromTi.RootPage > 0 ? fromTi.RootPage : 1;
                 int fCur = fromCursorBase + fi;
                 b.AddOp3(Opcode.OpenRead, fCur, fromRp, 0);
@@ -3635,7 +3635,7 @@ public static class SelectCompiler
             bool hasFrom = upd.From != null && upd.From.Count > 0;
             var updTerms = CollectWhereTerms(upd.Where);
             var updQPlan = (!hasFrom && upd.Where != null)
-                ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table ?? MakeStubTable(upd.Table), schema)
+                ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table ?? MetadataCompiler.MakeStubTable(upd.Table), schema)
                 : new QueryPlan();
 
             if (updQPlan.Type == QueryPlan.PlanType.RowidEquality)
@@ -3833,7 +3833,7 @@ public static class SelectCompiler
         }
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
-        var ti = table ?? MakeStubTable(del.Table);
+        var ti = table ?? MetadataCompiler.MakeStubTable(del.Table);
         ctx.Tables.Add((del.Table, ti, cursor));
 
         if (del.Ctes != null && del.Ctes.Count > 0)
@@ -3967,7 +3967,7 @@ public static class SelectCompiler
 
             var delTerms2 = CollectWhereTerms(del.Where);
             var delQPlan = del.Where != null
-                ? SelectQueryPlan(delTerms2, del.Table, table ?? MakeStubTable(del.Table), schema)
+                ? SelectQueryPlan(delTerms2, del.Table, table ?? MetadataCompiler.MakeStubTable(del.Table), schema)
                 : new QueryPlan();
 
             if (delQPlan.Type == QueryPlan.PlanType.RowidEquality)
@@ -4315,7 +4315,7 @@ public static class SelectCompiler
                         var srcTable = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
                         int srcCursor = nextSrcCursor++;
                         int srcRoot = srcTable?.RootPage > 0 ? srcTable.RootPage : 1;
-                        var srcTi = srcTable ?? MakeStubTable(fi.TableName);
+                        var srcTi = srcTable ?? MetadataCompiler.MakeStubTable(fi.TableName);
                         ctasCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCursor));
                         b.AddOp3(Opcode.OpenRead, srcCursor, srcRoot, 0);
                         int endLbl = b.MakeLabel();
@@ -4685,94 +4685,6 @@ public static class SelectCompiler
                     break;
                 }
         }
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileAnalyze(AnalyzeStmt ana, VdbeBuilder b, DatabaseSchema schema)
-    {
-
-        b.AddOp3(Opcode.Transaction, 0, 1, 0);
-        b.AddOp4Str(Opcode.Analyze, 0, 0, 0, ana.Schema ?? "main");
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileCreateVirtualTable(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
-    {
-        b.AddOp4Str(Opcode.CreateVirtualTable, 0, 0, 0,
-            $"{cvt.Name}|||{cvt.ModuleName}|||{string.Join("|||", cvt.ModuleArgs)}");
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileReindex(ReindexStmt rei, VdbeBuilder b, DatabaseSchema schema)
-    {
-        b.AddOp3(Opcode.Transaction, 0, 1, 0);
-
-        var targets = new List<(TableInfo table, IndexInfo idx)>();
-        if (rei.Target != null)
-        {
-
-            var tbl = schema.FindTable(rei.Target, rei.Schema ?? "main");
-            if (tbl != null)
-            {
-                foreach (var idx in schema.IndexesForTable(tbl.Name))
-                    targets.Add((tbl, idx));
-            }
-            else
-            {
-                var ix = schema.FindIndex(rei.Target);
-                if (ix != null)
-                {
-                    var t2 = schema.FindTable(ix.TableName, rei.Schema ?? "main");
-                    if (t2 != null) targets.Add((t2, ix));
-                }
-            }
-        }
-        else
-        {
-
-            foreach (var tbl in schema.Tables)
-                foreach (var idx in schema.IndexesForTable(tbl.Name))
-                    targets.Add((tbl, idx));
-        }
-
-        foreach (var (table, idx) in targets)
-        {
-            int tblCsr2 = 0, idxCsr2 = 1;
-            b.AllocCursor(2);
-            b.AddOp3(Opcode.OpenRead, tblCsr2, table.RootPage > 0 ? table.RootPage : 1, 0);
-            b.AddOp4Str(Opcode.OpenIndex, idxCsr2, 0, 0, idx.Name);
-
-            b.AddOp2(Opcode.EphClear, idxCsr2, 0);
-
-            var rctx = new CompileContext { Builder = b, Schema = schema };
-            rctx.Tables.Add((table.Name, table, tblCsr2));
-
-            int endLbl2 = b.MakeLabel();
-            b.AddOp2(Opcode.Rewind, tblCsr2, endLbl2);
-            int loopTop2 = b.Vdbe.NOp;
-
-            int nIdxCols = idx.Columns.Count;
-            int keysBase = rctx.AllocTemp(nIdxCols + 1);
-            int idxRreg = keysBase + nIdxCols;
-
-            for (int ci3 = 0; ci3 < nIdxCols; ci3++)
-            {
-                int colPos = idx.ColumnIndexes.Count > ci3 ? idx.ColumnIndexes[ci3] : ci3;
-                b.AddOp3(Opcode.Column, tblCsr2, colPos, keysBase + ci3);
-            }
-            b.AddOp2(Opcode.Rowid, tblCsr2, idxRreg);
-
-            int keyRec2 = rctx.AllocTemp();
-            b.AddOp3(Opcode.MakeRecord, keysBase, nIdxCols + 1, keyRec2);
-            b.AddOp4Str(Opcode.IdxInsert, idxCsr2, keyRec2, 0, idx.Name);
-
-            b.AddOp2(Opcode.Next, tblCsr2, loopTop2);
-            b.ResolveLabel(endLbl2);
-        }
-
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -5640,26 +5552,7 @@ public static class SelectCompiler
         }
     }
 
-    private static TableInfo MakeStubTable(string name)
-        => new TableInfo { Name = name, Schema = "main" };
 
-    private static TableInfo MakeSubSelectTableInfo(string alias, Select subSel, List<string>? columnNames = null)
-    {
-        var ti = new TableInfo { Name = alias, Schema = "main" };
-
-        var branch = subSel;
-        while (branch.Prior != null) branch = branch.Prior;
-        int idx = 0;
-        foreach (var col in branch.Columns)
-        {
-            string colName = (columnNames != null && idx < columnNames.Count)
-                ? columnNames[idx]
-                : col.Alias ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name ?? $"col{idx}" : $"col{idx}");
-            ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx++ });
-        }
-        return ti;
-    }
-    
     private static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
     {
         var processedCtes = new List<CteDefinition>();
@@ -5670,7 +5563,7 @@ public static class SelectCompiler
             int cteCur = cteCursorBase + ci;
             b.AllocCursor(cteCur + 1);
             b.AddOp2(Opcode.OpenEphemeral, cteCur, 0);
-            var cteTi = MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
+            var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
             string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
             if (processedCtes.Count > 0)
             {
@@ -5685,43 +5578,6 @@ public static class SelectCompiler
         }
         if (prefixParts.Count > 0)
             ctx.CtePrefix = "WITH " + string.Join(", ", prefixParts) + " ";
-    }
-
-    private static TableInfo MakeTvfTableInfo(string funcName, string alias)
-    {
-        string fn = funcName.ToLowerInvariant();
-        if (fn == "pragma_table_info" || fn == "pragma_table_xinfo")
-        {
-            var ti2 = new TableInfo { Name = alias, Schema = "main" };
-            string[] cols2 = { "cid", "name", "type", "notnull", "dflt_value", "pk" };
-            for (int i = 0; i < cols2.Length; i++)
-                ti2.Columns.Add(new ColumnInfo { Name = cols2[i], Index = i });
-            return ti2;
-        }
-        if (fn == "generate_series")
-        {
-            var ti3 = new TableInfo { Name = alias, Schema = "main" };
-            ti3.Columns.Add(new ColumnInfo { Name = "value", Index = 0 });
-            return ti3;
-        }
-        if (fn == "pragma_index_list")
-        {
-            var ti4 = new TableInfo { Name = alias, Schema = "main" };
-            string[] cols4 = { "seq", "name", "unique", "origin", "partial" };
-            for (int i = 0; i < cols4.Length; i++)
-                ti4.Columns.Add(new ColumnInfo { Name = cols4[i], Index = i });
-            return ti4;
-        }
-        return MakeJsonEachTableInfo(alias);
-    }
-
-    private static TableInfo MakeJsonEachTableInfo(string alias)
-    {
-        var ti = new TableInfo { Name = alias, Schema = "main" };
-        string[] cols = { "key", "value", "type", "atom", "id", "parent", "fullkey", "path" };
-        for (int i = 0; i < cols.Length; i++)
-            ti.Columns.Add(new ColumnInfo { Name = cols[i], Index = i });
-        return ti;
     }
 
     private static void EmitReturningFromRegs(
@@ -6935,7 +6791,7 @@ public static class SelectCompiler
             int srcCur = cursorCount++;
             b.AllocCursor(srcCur + 1);
             int srcRoot = srcTbl?.RootPage > 0 ? srcTbl.RootPage : 1;
-            var srcTi = srcTbl ?? MakeStubTable(fi.TableName);
+            var srcTi = srcTbl ?? MetadataCompiler.MakeStubTable(fi.TableName);
             seedCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCur));
             seedOpens.Add((srcCur, srcRoot));
         }
@@ -7058,7 +6914,7 @@ public static class SelectCompiler
             int rCur = cursorCount++;
             b.AllocCursor(rCur + 1);
             int rRoot = rTbl?.RootPage > 0 ? rTbl.RootPage : 1;
-            var rTi = rTbl ?? MakeStubTable(rfi.TableName);
+            var rTi = rTbl ?? MetadataCompiler.MakeStubTable(rfi.TableName);
             recCtx.Tables.Add((rfi.Alias ?? rfi.TableName, rTi, rCur));
             b.AddOp3(Opcode.OpenRead, rCur, rRoot, 0);
             recExtraOpens.Add((rCur, rRoot));
