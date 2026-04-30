@@ -39,19 +39,19 @@ public static class SelectCompiler
                 CompileDropIndex(di, b, schema);
                 break;
             case BeginStmt beg:
-                CompileBegin(beg, b);
+                TclCompiler.Compile(beg, b);
                 break;
-            case CommitStmt:
-                CompileCommit(b);
+            case CommitStmt cs:
+                TclCompiler.Compile(cs, b);
                 break;
             case RollbackStmt rb:
-                CompileRollback(rb, b);
+                TclCompiler.Compile(rb, b);
                 break;
             case SavepointStmt sp:
-                CompileSavepoint(sp, b);
+                TclCompiler.Compile(sp, b);
                 break;
             case ReleaseStmt rel:
-                CompileRelease(rel, b);
+                TclCompiler.Compile(rel, b);
                 break;
             case PragmaStmt pr:
                 CompilePragma(pr, b, schema);
@@ -62,10 +62,10 @@ public static class SelectCompiler
                 CompileAlterTable(alt, b, schema);
                 break;
             case CreateTriggerStmt ct2:
-                CompileCreateTrigger(ct2, b, schema);
+                TriggerCompiler.Compile(ct2, b, schema);
                 break;
             case DropTriggerStmt dt2:
-                CompileDropTrigger(dt2, b, schema);
+                TriggerCompiler.Compile(dt2, b, schema);
                 break;
             case AttachStmt att:
                 {
@@ -2860,7 +2860,7 @@ public static class SelectCompiler
                         int newReg = ctx2.AllocTemp(Math.Max(nViewCols, row.Count));
                         for (int ci = 0; ci < row.Count; ci++)
                             ExprCompiler.Compile(row[ci], newReg + ci, ctx2);
-                        EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b,
+                        TriggerCompiler.EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b,
                             newRowBase: newReg, nCols: Math.Max(nViewCols, row.Count));
                     }
                 }
@@ -3071,14 +3071,14 @@ public static class SelectCompiler
                     b.AddOp3(Opcode.Found, cursor, skipLabel, rowidReg);
 
                     EmitIdxConflictChecks(baseReg, nFullCols, skipLabel);
-                    EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.Before, schema, b,
+                    TriggerCompiler.EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.Before, schema, b,
                         newRowBase: baseReg, nCols: nFullCols);
                     b.AddOp3(Opcode.MakeRecord, baseReg, nFullCols, recReg);
                     b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
                     EmitIdxInserts(baseReg, nFullCols, rowidReg);
                     if (ins.Returning != null && ins.Returning.Count > 0)
                         EmitReturningFromRegs(ins.Returning, baseReg, nFullCols, rowidReg, table, ctx, b);
-                    EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.After, schema, b,
+                    TriggerCompiler.EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.After, schema, b,
                         newRowBase: baseReg, nCols: nFullCols);
                     b.ResolveLabel(skipLabel);
                 }
@@ -3171,14 +3171,14 @@ public static class SelectCompiler
                         EmitIdxConflictChecks(baseReg, nFullCols, ignoreSkipLabel);
                     }
 
-                    EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.Before, schema, b,
+                    TriggerCompiler.EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.Before, schema, b,
                         newRowBase: baseReg, nCols: nFullCols);
                     b.AddOp3(Opcode.MakeRecord, baseReg, nFullCols, recReg);
                     b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
                     EmitIdxInserts(baseReg, nFullCols, rowidReg);
                     if (ins.Returning != null && ins.Returning.Count > 0)
                         EmitReturningFromRegs(ins.Returning, baseReg, nFullCols, rowidReg, table, ctx, b);
-                    EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.After, schema, b,
+                    TriggerCompiler.EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.After, schema, b,
                         newRowBase: baseReg, nCols: nFullCols);
                     if (hasIgnoreSkip) b.ResolveLabel(ignoreSkipLabel);
                 }
@@ -3345,14 +3345,14 @@ public static class SelectCompiler
                     ExprCompiler.Compile(upd.Where, condReg, ctx2);
                     int skipLbl = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: upd.Sets.Select(s => s.Col));
                     b.ResolveLabel(skipLbl);
                 }
                 else
                 {
-                    EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: upd.Sets.Select(s => s.Col));
                 }
@@ -3507,7 +3507,7 @@ public static class SelectCompiler
                 EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
                 if (table != null && table.IsStrict)
                     EmitStrictTypeChecks(table, newRowBase2, b);
-                EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
+                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                     newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                     updatedCols: upd.Sets.Select(s => s.Col));
                 for (int ii = 0; ii < updIndexes.Count; ii++)
@@ -3539,7 +3539,7 @@ public static class SelectCompiler
                     b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
                     b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
                 }
-                EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
+                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                     newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                     updatedCols: upd.Sets.Select(s => s.Col));
 
@@ -3599,7 +3599,7 @@ public static class SelectCompiler
                 EmitCheckConstraints(table, newRowBase, upd.Table, ctx, b, schema);
                 if (table != null && table.IsStrict)
                     EmitStrictTypeChecks(table, newRowBase, b);
-                EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
+                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
                     updatedCols: upd.Sets.Select(s => s.Col));
                 b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
@@ -3625,7 +3625,7 @@ public static class SelectCompiler
                     b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
                 }
                 EmitForeignKeyUpdateCheck(upd.Table, rowidReg, rowidReg, ctx, b, schema);
-                EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
+                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
                     updatedCols: upd.Sets.Select(s => s.Col));
                 if (upd.Returning != null && upd.Returning.Count > 0)
@@ -3802,13 +3802,13 @@ public static class SelectCompiler
                     ExprCompiler.Compile(del.Where, condReg, ctx2);
                     int skipLbl = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
                         oldRowBase: oldReg, nCols: nCols2);
                     b.ResolveLabel(skipLbl);
                 }
                 else
                 {
-                    EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
                         oldRowBase: oldReg, nCols: nCols2);
                 }
                 b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
@@ -3874,7 +3874,7 @@ public static class SelectCompiler
                 b.AddOp3(Opcode.Column, rowCursor, ci2, delOldBase + ci2);
             int rowidForFk2 = ctx.AllocTemp();
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
-            EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
+            TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
             EmitForeignKeyDeleteCheck(del.Table, rowidForFk2, ctx, b, schema);
             if (delIndexes.Count > 0)
@@ -3901,7 +3901,7 @@ public static class SelectCompiler
                 }
             }
             b.AddOp1(Opcode.Delete, rowCursor);
-            EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.After, schema, b,
+            TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.After, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
         }
 
@@ -4777,89 +4777,6 @@ public static class SelectCompiler
         b.SetNumCols(0);
     }
 
-    private static void CompileCreateTrigger(CreateTriggerStmt ct, VdbeBuilder b, DatabaseSchema schema)
-    {
-
-        if (!ct.IfNotExists || !schema.TriggerExists(ct.Name, ct.Schema ?? "main"))
-        {
-            var trig = new TriggerInfo
-            {
-                Name = ct.Name,
-                Schema = ct.Schema ?? "main",
-                Timing = ct.Timing,
-                Event = ct.Event,
-                Table = ct.Table,
-                When = ct.When,
-                Body = ct.Body,
-                UpdateCols = ct.UpdateCols,
-            };
-            schema.AddTrigger(trig);
-        }
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileDropTrigger(DropTriggerStmt dt, VdbeBuilder b, DatabaseSchema schema)
-    {
-        if (!dt.IfExists || schema.TriggerExists(dt.Name, dt.Schema ?? "main"))
-            schema.DropTrigger(dt.Name, dt.Schema ?? "main");
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileBegin(BeginStmt beg, VdbeBuilder b)
-    {
-        int mode = beg.Mode switch
-        {
-            TransactionMode.Immediate => 1,
-            TransactionMode.Exclusive => 2,
-            _ => 0,
-        };
-        b.AddOp3(Opcode.Transaction, 0, mode, 0);
-
-        b.AddOp1(Opcode.AutoCommit, 0);
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileCommit(VdbeBuilder b)
-    {
-
-        b.AddOp1(Opcode.AutoCommit, 1);
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileRollback(RollbackStmt rb, VdbeBuilder b)
-    {
-        if (rb.Savepoint != null)
-        {
-
-            b.AddOp4Str(Opcode.Savepoint, 2, 0, 0, rb.Savepoint);
-        }
-        else
-        {
-
-            b.AddOp2(Opcode.AutoCommit, 1, 1);
-        }
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileSavepoint(SavepointStmt sp, VdbeBuilder b)
-    {
-        b.AddOp4Str(Opcode.Savepoint, 0, 0, 0, sp.Name);
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
-    private static void CompileRelease(ReleaseStmt rel, VdbeBuilder b)
-    {
-        b.AddOp4Str(Opcode.Savepoint, 1, 0, 0, rel.Name);
-        b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
-    }
-
     private static void CompilePragma(PragmaStmt pr, VdbeBuilder b, DatabaseSchema schema)
     {
         string name = pr.Name.ToLowerInvariant();
@@ -5719,26 +5636,6 @@ public static class SelectCompiler
                     oi.Expr = rc.Expression;
                     break;
                 }
-            }
-        }
-    }
-
-    private static void EmitTriggers(string table, TriggerEvent evt, TriggerTiming timing,
-        DatabaseSchema schema, VdbeBuilder b,
-        int newRowBase = 0, int nCols = 0, int oldRowBase = 0,
-        IEnumerable<string>? updatedCols = null)
-    {
-        foreach (var trig in schema.TriggersForTable(table, evt, timing, updatedCols))
-        {
-            string whenSql = trig.When != null ? StatementSerializer.ExprToSql(trig.When) : "";
-            foreach (var bodyStmt in trig.Body)
-            {
-                string sql;
-                try { sql = StatementSerializer.ToSql(bodyStmt); }
-                catch { continue; }
-
-                string encoded = table + "\x01" + whenSql + "\x02" + sql;
-                b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
             }
         }
     }
