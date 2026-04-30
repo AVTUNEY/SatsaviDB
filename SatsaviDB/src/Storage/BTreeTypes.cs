@@ -256,3 +256,68 @@ internal static class BTreeConstants
     public const int Unordered = 8;
 }
 
+internal class BtCursorPool
+{
+    private readonly Stack<BtCursor> _available = new();
+    private readonly int _capacity;
+    private int _allocCount;
+    private int _reuseCount;
+
+    internal BtCursorPool(int capacity = 64) => _capacity = capacity;
+    
+    internal BtCursor Rent()
+    {
+        if (_available.Count > 0)
+        {
+            _reuseCount++;
+            return _available.Pop();
+        }
+
+        _allocCount++;
+        return new BtCursor();
+    }
+
+    internal void Return(BtCursor cursor)
+    {
+        if (_available.Count >= _capacity)
+            return;
+
+        Reset(cursor);
+        _available.Push(cursor);
+    }
+
+    private static void Reset(BtCursor cursor)
+    {
+        cursor.EState = CursorState.Invalid;
+        cursor.CurFlags = CursorFlags.None;
+        cursor.CurPagerFlags = 0;
+        cursor.Hints = 0;
+        cursor.SkipNext = 0;
+        cursor.Pbtree = null;
+        cursor.AOverflow = null;
+        cursor.SavedKey = null;
+        cursor.NKey = 0;
+        cursor.Bt = null;
+        cursor.Next = null;
+        cursor.Info = default;
+        cursor.PgnoRoot = 0;
+        cursor.IPage = 0;
+        cursor.CurIntKey = false;
+        cursor.Ix = 0;
+        cursor.PKeyInfo = null;
+        cursor.PPage = null;
+
+        Array.Clear(cursor.AiIdx, 0, cursor.AiIdx.Length);
+        Array.Clear(cursor.ApPage, 0, cursor.ApPage.Length);
+    }
+    
+    internal (int Available, int Allocations, int Reuses) GetStats()
+        => (_available.Count, _allocCount, _reuseCount);
+
+    internal void ResetStats()
+    {
+        _allocCount = 0;
+        _reuseCount = 0;
+    }
+}
+

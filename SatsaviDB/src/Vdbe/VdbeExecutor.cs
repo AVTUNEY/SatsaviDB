@@ -734,7 +734,7 @@ public sealed class VdbeExecutor
                                     if (attachedBtree != null)
                                     {
                                         bool wrFlag2 = op.Opcode == Opcode.OpenWrite;
-                                        var rc3 = attachedBtree.OpenCursor(out BtCursor? btc2, cur.PgnoRoot, wrFlag2, null);
+                                        var rc3 = attachedBtree.OpenCursor(out BtCursor? btc2, cur.PgnoRoot, wrFlag2, null, _v.CursorPool);
                                         if (rc3 == ResultCode.OK && btc2 != null)
                                             cur.PBtCursor = btc2;
                                         break;
@@ -787,8 +787,8 @@ public sealed class VdbeExecutor
                             }
                             else
                             {
-                                existing?.Close();
-                                var rc2 = _v.Btree.OpenCursor(out BtCursor? btc, cur.PgnoRoot, wrFlag, null);
+                                existing?.Close(_v.CursorPool);
+                                var rc2 = _v.Btree.OpenCursor(out BtCursor? btc, cur.PgnoRoot, wrFlag, null, _v.CursorPool);
                                 if (rc2 == ResultCode.OK && btc != null)
                                     cur.PBtCursor = btc;
                             }
@@ -832,7 +832,7 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur != null)
                         {
-                            cur.PBtCursor?.Close();
+                            cur.PBtCursor?.Close(_v.CursorPool);
                             cur.PBtCursor = null;
                             cur.PSorter?.ReleaseBuffers();
                             cur.PSorter = null;

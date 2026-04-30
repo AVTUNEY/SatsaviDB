@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using SatsaviDB;
+using SatsaviDB.Bench.Memory;
 
 namespace SatsaviDB.Bench;
 
@@ -299,6 +300,7 @@ internal static class Program
         }
 
         if (args.Contains("--advanced")) AdvancedBench.Run();
+        if (args.Contains("--memory")) MemoryPerformanceBench.Run();
 
         return 0;
     }

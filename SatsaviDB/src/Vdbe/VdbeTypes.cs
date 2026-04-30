@@ -508,6 +508,7 @@ public sealed class Vdbe
     public int FkImmViolations;
 
     public Mem[]? TriggerParams;
+    internal BtCursorPool CursorPool = new(capacity: 64);
     public Mem Reg(int idx) => AMem[idx];
 
     public VdbeCursor? Cursor(int i)

@@ -351,7 +351,7 @@ internal sealed partial class BTree
         return InitDatabasePage();
     }
 
-    public ResultCode OpenCursor(out BtCursor? cursor, uint rootPage, bool wrFlag, KeyInfo? keyInfo)
+    public ResultCode OpenCursor(out BtCursor? cursor, uint rootPage, bool wrFlag, KeyInfo? keyInfo, BtCursorPool? pool = null)
     {
         cursor = null;
         var bt = Bt!;
@@ -361,14 +361,12 @@ internal sealed partial class BTree
 
         if (bt.Pager == null) return ResultCode.Error;
 
-        var cur = new BtCursor
-        {
-            Pbtree = this,
-            Bt = bt,
-            PgnoRoot = rootPage,
-            PKeyInfo = keyInfo,
-            CurIntKey = false,
-        };
+        var cur = pool?.Rent() ?? new BtCursor();
+        cur.Pbtree = this;
+        cur.Bt = bt;
+        cur.PgnoRoot = rootPage;
+        cur.PKeyInfo = keyInfo;
+        cur.CurIntKey = false;
         if (wrFlag) cur.CurFlags |= CursorFlags.Write;
 
         cur.Next = bt.Cursors;
@@ -1266,6 +1264,26 @@ internal static class BtCursorExt
         owner.ReleasePage(cur.PPage);
         for (int i = 0; i < cur.IPage; i++) owner.ReleasePage(cur.ApPage[i]);
         cur.EState = CursorState.Fault;
+    }
+
+    public static void Close(this BtCursor cur, BtCursorPool pool)
+    {
+        var bt = cur.Bt;
+        if (bt == null) return;
+
+        if (bt.Cursors == cur) bt.Cursors = cur.Next;
+        else
+        {
+            var p = bt.Cursors;
+            while (p != null && p.Next != cur) p = p.Next;
+            if (p != null) p.Next = cur.Next;
+        }
+
+        var owner = cur.Pbtree!;
+        owner.ReleasePage(cur.PPage);
+        for (int i = 0; i < cur.IPage; i++) owner.ReleasePage(cur.ApPage[i]);
+
+        pool.Return(cur);
     }
 
     public static bool HasMoved(this BtCursor cur)
