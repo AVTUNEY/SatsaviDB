@@ -321,6 +321,11 @@ public sealed class VdbeCursor
 
 public sealed class SorterState
 {
+    private static readonly System.Buffers.ArrayPool<Mem> s_memPool =
+        System.Buffers.ArrayPool<Mem>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 4);
+    private static readonly System.Buffers.ArrayPool<int> s_intPool =
+        System.Buffers.ArrayPool<int>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 4);
+
     public Mem[] Buf = Array.Empty<Mem>();
     public int[] SortedIdx = Array.Empty<int>();
     public int RowCount = 0;
@@ -341,13 +346,13 @@ public sealed class SorterState
         if (Buf.Length < needed)
         {
             int newLen = Math.Max(needed, Buf.Length == 0 ? Math.Max(64, stride * 16) : Buf.Length * 2);
-            var fresh = System.Buffers.ArrayPool<Mem>.Shared.Rent(newLen);
+            var fresh = s_memPool.Rent(newLen);
             int copyLen = RowCount * stride;
             if (copyLen > 0) Array.Copy(Buf, 0, fresh, 0, copyLen);
             if (Buf.Length > 0)
             {
                 Array.Clear(Buf, 0, copyLen);
-                System.Buffers.ArrayPool<Mem>.Shared.Return(Buf, clearArray: false);
+                s_memPool.Return(Buf, clearArray: false);
             }
             Buf = fresh;
         }
@@ -412,8 +417,8 @@ public sealed class SorterState
         if (SortedIdx.Length < RowCount)
         {
             if (SortedIdx.Length > 0)
-                System.Buffers.ArrayPool<int>.Shared.Return(SortedIdx);
-            SortedIdx = System.Buffers.ArrayPool<int>.Shared.Rent(Math.Max(RowCount, 16));
+                s_intPool.Return(SortedIdx);
+            SortedIdx = s_intPool.Rent(Math.Max(RowCount, 16));
         }
         for (int i = 0; i < RowCount; i++) SortedIdx[i] = i;
     }
@@ -424,7 +429,7 @@ public sealed class SorterState
         {
             int n = RowCount * Stride;
             for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
-            System.Buffers.ArrayPool<Mem>.Shared.Return(Buf, clearArray: false);
+            s_memPool.Return(Buf, clearArray: false);
             Buf = Array.Empty<Mem>();
         }
         RowCount = 0;
@@ -435,7 +440,7 @@ public sealed class SorterState
         ReturnBuf();
         if (SortedIdx.Length > 0)
         {
-            System.Buffers.ArrayPool<int>.Shared.Return(SortedIdx);
+            s_intPool.Return(SortedIdx);
             SortedIdx = Array.Empty<int>();
         }
         Stride = 0;
