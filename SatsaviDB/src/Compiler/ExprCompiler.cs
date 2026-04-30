@@ -956,6 +956,7 @@ public static class ExprCompiler
 
         var innerTable = ctx.Schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main");
         if (innerTable == null || innerTable.RootPage <= 0) return false;
+        if (innerTable.IsView || innerTable.IsFts5 || innerTable.IsRTree) return false;
 
         var b = ctx.Builder;
         string innerAlias = fromItem.Alias ?? fromItem.TableName;
@@ -969,24 +970,88 @@ public static class ExprCompiler
         int foundLabel = b.MakeLabel();
         int notFoundLabel = b.MakeLabel();
         int endLabel = b.MakeLabel();
-
-        b.AddOp2(Opcode.Rewind, innerCursor, notFoundLabel);
-        int loopTop = b.Vdbe.NOp;
-
+        
         if (innerSel.Where != null)
         {
-            int condReg = ctx.AllocTemp();
-            Compile(innerSel.Where, condReg, ctx);
-            b.AddOp3(Opcode.If, condReg, foundLabel, 0);
+            var conjuncts = new List<Expr>();
+            CollectAndConjuncts(innerSel.Where, conjuncts);
+
+            foreach (var conj in conjuncts)
+            {
+                if (TryExtractInnerEqOuter(conj, innerAlias, innerTable, ctx, out var innerCol, out var outerExpr)
+                    && innerCol == innerTable.PkColumnIndex
+                    && innerTable.PkColumnIndex >= 0
+                    && !innerTable.WithoutRowid)
+                {
+                    int keyReg = ctx.AllocTemp();
+                    Compile(outerExpr!, keyReg, ctx);
+                    b.AddOp2(Opcode.MustBeInt, keyReg, notFoundLabel);
+                    b.AddOp3(Opcode.NotExists, innerCursor, notFoundLabel, keyReg);
+                    EmitResidualWhereCheck(conjuncts, conj, notFoundLabel, ctx);
+                    b.AddOp2(Opcode.Goto, 0, foundLabel);
+                    goto emitTail;
+                }
+            }
+
+            foreach (var conj in conjuncts)
+            {
+                if (!TryExtractInnerEqOuter(conj, innerAlias, innerTable, ctx, out var innerCol, out var outerExpr))
+                    continue;
+
+                IndexInfo? matchIdx = null;
+                foreach (var idx in ctx.Schema.IndexesForTable(innerTable.Name))
+                {
+                    if (idx.WhereExpr != null) continue;
+                    if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
+                    {
+                        matchIdx = idx; break;
+                    }
+                }
+                if (matchIdx == null) continue;
+
+                int idxCsr = b.NextCursorSlot;
+                b.AllocCursor(idxCsr + 1);
+                b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, matchIdx.Name);
+
+                int keyReg = ctx.AllocTemp(1);
+                Compile(outerExpr!, keyReg, ctx);
+                b.AddOp4Int(Opcode.SeekGE, idxCsr, notFoundLabel, keyReg, 1);
+
+                int idxLoopTop = b.Vdbe.NOp;
+                int idxSkipL = b.MakeLabel();
+                b.AddOp4Int(Opcode.IdxGT, idxCsr, notFoundLabel, keyReg, 1);
+
+                int rowidReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.IdxRowid, idxCsr, rowidReg);
+                b.AddOp3(Opcode.NotExists, innerCursor, idxSkipL, rowidReg);
+
+                EmitResidualWhereCheck(conjuncts, conj, idxSkipL, ctx);
+                b.AddOp2(Opcode.Goto, 0, foundLabel);
+
+                b.ResolveLabel(idxSkipL);
+                b.AddOp2(Opcode.Next, idxCsr, idxLoopTop);
+                b.AddOp2(Opcode.Goto, 0, notFoundLabel);
+                goto emitTail;
+            }
         }
-        else
+
+        b.AddOp2(Opcode.Rewind, innerCursor, notFoundLabel);
         {
-
-            b.AddOp2(Opcode.Goto, 0, foundLabel);
+            int loopTop = b.Vdbe.NOp;
+            if (innerSel.Where != null)
+            {
+                int condReg = ctx.AllocTemp();
+                Compile(innerSel.Where, condReg, ctx);
+                b.AddOp3(Opcode.If, condReg, foundLabel, 0);
+            }
+            else
+            {
+                b.AddOp2(Opcode.Goto, 0, foundLabel);
+            }
+            b.AddOp2(Opcode.Next, innerCursor, loopTop);
         }
 
-        b.AddOp2(Opcode.Next, innerCursor, loopTop);
-
+emitTail:
         b.ResolveLabel(notFoundLabel);
         b.AddOp2(Opcode.Integer, negated ? 1 : 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, endLabel);
@@ -998,5 +1063,81 @@ public static class ExprCompiler
 
         ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
         return true;
+    }
+
+    private static int endLabelDispatch(int foundLabel) => foundLabel;
+
+    private static void CollectAndConjuncts(Expr e, List<Expr> sink)
+    {
+        if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+            && e.Args != null && e.Args.Count == 2)
+        {
+            CollectAndConjuncts(e.Args[0], sink);
+            CollectAndConjuncts(e.Args[1], sink);
+        }
+        else
+        {
+            sink.Add(e);
+        }
+    }
+
+    private static bool TryExtractInnerEqOuter(Expr conj, string innerAlias, TableInfo innerTable,
+        CompileContext ctx, out int innerCol, out Expr? outerExpr)
+    {
+        innerCol = -1; outerExpr = null;
+        if (conj.Kind != ExprKind.Binary || conj.Name != "=" || conj.Args == null || conj.Args.Count != 2)
+            return false;
+        var lhs = conj.Args[0];
+        var rhs = conj.Args[1];
+        if (TryAsInnerCol(lhs, innerAlias, innerTable, out var col1) && !ReferencesInner(rhs, innerAlias, innerTable))
+        { innerCol = col1; outerExpr = rhs; return true; }
+        if (TryAsInnerCol(rhs, innerAlias, innerTable, out var col2) && !ReferencesInner(lhs, innerAlias, innerTable))
+        { innerCol = col2; outerExpr = lhs; return true; }
+        return false;
+    }
+
+    private static bool TryAsInnerCol(Expr e, string innerAlias, TableInfo innerTable, out int colIdx)
+    {
+        colIdx = -1;
+        if (e.Kind != ExprKind.Column) return false;
+        if (e.TableName != null
+            && !string.Equals(e.TableName, innerAlias, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(e.TableName, innerTable.Name, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (e.Name == null) return false;
+        int idx = innerTable.ColumnIndex(e.Name);
+        if (idx < 0) return false;
+        colIdx = idx;
+        return true;
+    }
+
+    private static bool ReferencesInner(Expr e, string innerAlias, TableInfo innerTable)
+    {
+        if (e.Kind == ExprKind.Column)
+        {
+            if (e.TableName == null)
+            {
+                if (innerTable.ColumnIndex(e.Name ?? "") >= 0) return true;
+                return false;
+            }
+            return string.Equals(e.TableName, innerAlias, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(e.TableName, innerTable.Name, StringComparison.OrdinalIgnoreCase);
+        }
+        if (e.Args != null) foreach (var a in e.Args) if (ReferencesInner(a, innerAlias, innerTable)) return true;
+        if (e.LeftExpr != null && ReferencesInner(e.LeftExpr, innerAlias, innerTable)) return true;
+        if (e.SubSelect != null) return true; // be conservative
+        return false;
+    }
+
+    private static void EmitResidualWhereCheck(List<Expr> conjuncts, Expr consumed, int failLabel, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        foreach (var c in conjuncts)
+        {
+            if (ReferenceEquals(c, consumed)) continue;
+            int r = ctx.AllocTemp();
+            Compile(c, r, ctx);
+            b.AddOp2(Opcode.IfNot, r, failLabel);
+        }
     }
 }
