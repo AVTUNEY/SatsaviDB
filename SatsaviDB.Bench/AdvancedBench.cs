@@ -394,6 +394,153 @@ internal static class AdvancedBench
             using var rdr = cmd.ExecuteReader();
             while (rdr.Read()) { _ = rdr.GetInt64(0); }
         });
+
+        Console.WriteLine($"\n=== Heavy / complex query suite ===");
+
+        Profile("heavy_multi_col_groupby", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT c.region, o.status, COUNT(*), SUM(o.amount), AVG(o.amount) " +
+                "FROM orders o JOIN customers c ON c.id=o.cust_id " +
+                "GROUP BY c.region, o.status " +
+                "ORDER BY c.region, o.status";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); _ = rdr.GetInt64(3); _ = rdr.GetDouble(4); }
+        });
+
+        Profile("heavy_count_distinct", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT status, COUNT(DISTINCT cust_id) FROM orders GROUP BY status";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); }
+        });
+
+        Profile("heavy_orderby_text", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT id, name FROM customers ORDER BY name DESC LIMIT 100";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetString(1); }
+        });
+
+        Profile("heavy_like_middle_wildcard", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT id, name FROM customers WHERE name LIKE '%cust_5%'";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetString(1); }
+        });
+
+        Profile("heavy_not_in_subquery", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT id, name FROM customers " +
+                "WHERE id NOT IN (SELECT cust_id FROM orders WHERE status = 3)";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetString(1); }
+        });
+
+        Profile("heavy_left_join_agg", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT c.id, c.name, COUNT(o.id) AS norders, COALESCE(SUM(o.amount),0) AS total " +
+                "FROM customers c LEFT JOIN orders o ON o.cust_id = c.id " +
+                "GROUP BY c.id, c.name " +
+                "ORDER BY total DESC LIMIT 50";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetString(1); _ = rdr.GetInt64(2); _ = rdr.GetInt64(3); }
+        });
+
+        Profile("heavy_self_join", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT a.cust_id, COUNT(*) FROM orders a JOIN orders b " +
+                "ON a.cust_id = b.cust_id AND a.id < b.id AND a.amount > b.amount " +
+                "WHERE a.status = 1 GROUP BY a.cust_id LIMIT 100";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); }
+        });
+
+        Profile("heavy_case_expr_sum", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT cust_id, " +
+                "  SUM(CASE WHEN status=0 THEN amount ELSE 0 END) AS pending, " +
+                "  SUM(CASE WHEN status=1 THEN amount ELSE 0 END) AS shipped, " +
+                "  SUM(CASE WHEN status=2 THEN amount ELSE 0 END) AS delivered " +
+                "FROM orders GROUP BY cust_id ORDER BY cust_id LIMIT 200";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); _ = rdr.GetInt64(3); }
+        });
+
+        Profile("heavy_union_all", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT cust_id, amount FROM orders WHERE status=0 " +
+                "UNION ALL " +
+                "SELECT cust_id, amount FROM orders WHERE status=2 " +
+                "ORDER BY amount DESC LIMIT 200";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); }
+        });
+
+        Profile("heavy_cte_recursive", 1000, c => { }, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000) " +
+                "SELECT SUM(n*n) FROM seq";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); }
+        });
+
+        Profile("heavy_group_concat", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT cust_id, GROUP_CONCAT(amount) FROM orders " +
+                "WHERE status=1 GROUP BY cust_id ORDER BY cust_id LIMIT 50";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetString(1); }
+        });
+
+        Profile("heavy_min_max_per_group", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT status, MIN(amount), MAX(amount), AVG(amount) " +
+                "FROM orders GROUP BY status";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); _ = rdr.GetDouble(3); }
+        });
+
+        Profile("heavy_in_large_literal", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT COUNT(*) FROM orders WHERE cust_id IN (" +
+                string.Join(",", Enumerable.Range(0, 200)) + ")";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); }
+        });
+
+        Profile("heavy_arithmetic_filter", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT id, cust_id, amount FROM orders " +
+                "WHERE (amount * 2 + status) > 1500 AND amount % 7 = 0 " +
+                "ORDER BY id LIMIT 200";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); }
+        });
     }
 
     private static void Profile(string name, int rows, Action<SatsaviConnection> setup, Action<SatsaviConnection> body)
