@@ -7,7 +7,7 @@ namespace SatsaviDB.Utils.Memory
     public static class Utf8BufferPool
     {
         private static readonly ArrayPool<byte> _pool = ArrayPool<byte>.Shared;
-        
+
         public static byte[] EncodeToPooled(string str)
         {
             if (string.IsNullOrEmpty(str))
@@ -81,7 +81,7 @@ namespace SatsaviDB.Utils.Memory
                     _position = 0;
                     _disposed = false;
                 }
-                
+
                 public bool Append(string str)
                 {
                     if (_disposed)
@@ -114,7 +114,7 @@ namespace SatsaviDB.Utils.Memory
                     _position += bytes.Length;
                     return true;
                 }
-                
+
                 public byte[] GetResult()
                 {
                     if (_disposed)
@@ -146,7 +146,7 @@ namespace SatsaviDB.Utils.Memory
                     _disposed = true;
                 }
             }
-            
+
             public static ConcatenationBuffer Create(int estimatedSize = 512)
                 => new ConcatenationBuffer(estimatedSize);
         }

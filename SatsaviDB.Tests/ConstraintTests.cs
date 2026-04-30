@@ -301,7 +301,7 @@ public class DeferredForeignKeyTests
             id INTEGER PRIMARY KEY,
             pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
         )");
-        
+
     }
 
     [Fact]

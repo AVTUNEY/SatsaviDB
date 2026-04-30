@@ -17,7 +17,7 @@ public class BulkInsertTests
         Exec(c, "COMMIT");
         Assert.Equal("5000", Scalar(c, "SELECT COUNT(*) FROM t"));
         Assert.Equal("4999", Scalar(c, "SELECT MAX(id) FROM t"));
-        Assert.Equal("0",    Scalar(c, "SELECT MIN(id) FROM t"));
+        Assert.Equal("0", Scalar(c, "SELECT MIN(id) FROM t"));
     }
 
     [Fact]
@@ -26,7 +26,7 @@ public class BulkInsertTests
         using var c = OpenMemory();
         Exec(c, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
         for (int i = 0; i < 2000; i++)
-            Exec(c, $"INSERT INTO t(id,v) VALUES ({i}, {i*2})");
+            Exec(c, $"INSERT INTO t(id,v) VALUES ({i}, {i * 2})");
 
         long sum = 0;
         var col = Column(c, "SELECT v FROM t ORDER BY id");

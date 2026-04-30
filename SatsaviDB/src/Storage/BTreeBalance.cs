@@ -366,9 +366,9 @@ internal sealed partial class BTree
         for (int i = 0; i < count; i++) totalContent += cells[i].Length;
 
         int contentStart = (int)usable - totalContent;
-        if (contentStart < ptrAreaEnd) 
-        { 
-            return ResultCode.Full; 
+        if (contentStart < ptrAreaEnd)
+        {
+            return ResultCode.Full;
         }
 
         int cur = (int)usable;

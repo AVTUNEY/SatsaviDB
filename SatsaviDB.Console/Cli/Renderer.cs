@@ -22,13 +22,13 @@ public static class Renderer
     {
         switch (mode)
         {
-            case OutputMode.Csv:    RenderCsv(rdr, showHeaders, nullValue, w);                     break;
-            case OutputMode.Json:   RenderJson(rdr, nullValue, w);                                 break;
-            case OutputMode.List:   RenderList(rdr, separator, showHeaders, nullValue, w);         break;
-            case OutputMode.Line:   RenderLine(rdr, nullValue, w);                                 break;
-            case OutputMode.Column: RenderColumn(rdr, showHeaders, nullValue, colWidths, w);       break;
-            case OutputMode.Table:  RenderAsciiTable(rdr, showHeaders, nullValue, w);              break;
-            default:                RenderBox(rdr, showHeaders, nullValue, w);                     break;
+            case OutputMode.Csv: RenderCsv(rdr, showHeaders, nullValue, w); break;
+            case OutputMode.Json: RenderJson(rdr, nullValue, w); break;
+            case OutputMode.List: RenderList(rdr, separator, showHeaders, nullValue, w); break;
+            case OutputMode.Line: RenderLine(rdr, nullValue, w); break;
+            case OutputMode.Column: RenderColumn(rdr, showHeaders, nullValue, colWidths, w); break;
+            case OutputMode.Table: RenderAsciiTable(rdr, showHeaders, nullValue, w); break;
+            default: RenderBox(rdr, showHeaders, nullValue, w); break;
         }
     }
 
@@ -39,11 +39,11 @@ public static class Renderer
         int n = rdr.FieldCount;
         if (n == 0) return;
         var headers = ColNames(rdr, n);
-        var rows    = BufferRows(rdr, n, nullValue);
-        var widths  = ComputeWidths(headers, rows, showHeaders, Array.Empty<int>());
+        var rows = BufferRows(rdr, n, nullValue);
+        var widths = ComputeWidths(headers, rows, showHeaders, Array.Empty<int>());
 
-        string top    = "┌" + Bar(widths, '─', '┬') + "┐";
-        string div    = "├" + Bar(widths, '─', '┼') + "┤";
+        string top = "┌" + Bar(widths, '─', '┬') + "┐";
+        string div = "├" + Bar(widths, '─', '┼') + "┤";
         string bottom = "└" + Bar(widths, '─', '┴') + "┘";
 
         w.WriteLine(top);
@@ -65,8 +65,8 @@ public static class Renderer
         int n = rdr.FieldCount;
         if (n == 0) return;
         var headers = ColNames(rdr, n);
-        var rows    = BufferRows(rdr, n, nullValue);
-        var widths  = ComputeWidths(headers, rows, showHeaders, Array.Empty<int>());
+        var rows = BufferRows(rdr, n, nullValue);
+        var widths = ComputeWidths(headers, rows, showHeaders, Array.Empty<int>());
 
         string sep = "+" + Bar(widths, '-', '+') + "+";
         w.WriteLine(sep);
@@ -89,8 +89,8 @@ public static class Renderer
         int n = rdr.FieldCount;
         if (n == 0) return;
         var headers = ColNames(rdr, n);
-        var rows    = BufferRows(rdr, n, nullValue);
-        var widths  = ComputeWidths(headers, rows, showHeaders, hints);
+        var rows = BufferRows(rdr, n, nullValue);
+        var widths = ComputeWidths(headers, rows, showHeaders, hints);
 
         if (showHeaders)
         {
@@ -157,8 +157,8 @@ public static class Renderer
                     var val = rdr.GetValue(i);
                     switch (val)
                     {
-                        case long   lv: w.Write(lv); break;
-                        case int    iv: w.Write(iv); break;
+                        case long lv: w.Write(lv); break;
+                        case int iv: w.Write(iv); break;
                         case double dv:
                             w.Write(dv.ToString("G17", System.Globalization.CultureInfo.InvariantCulture));
                             break;
@@ -252,12 +252,12 @@ public static class Renderer
         foreach (var c in s)
             sb.Append(c switch
             {
-                '"'  => "\\\"",
+                '"' => "\\\"",
                 '\\' => "\\\\",
                 '\n' => "\\n",
                 '\r' => "\\r",
                 '\t' => "\\t",
-                _    => c < 0x20 ? $"\\u{(int)c:x4}" : c.ToString()
+                _ => c < 0x20 ? $"\\u{(int)c:x4}" : c.ToString()
             });
         sb.Append('"');
         return sb.ToString();

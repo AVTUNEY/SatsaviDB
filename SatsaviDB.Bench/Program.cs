@@ -271,7 +271,8 @@ internal static class Program
                 b.Body(c);
                 sw.Stop();
                 times[i] = sw.Elapsed.TotalMilliseconds;
-            }            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            }
+            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
             double allocMB = (allocAfter - allocBefore) / (double)iters / (1024.0 * 1024.0);
 
             Array.Sort(times);

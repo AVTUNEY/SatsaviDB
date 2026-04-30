@@ -16,12 +16,12 @@ public class WindowSpecDictionary : Dictionary<string, WindowSpec>, IPoolable
 public static class WindowDictionaryPool
 {
     private static readonly ObjectPool<WindowSpecDictionary> _pool = new(maxPoolSize: 128);
-    
+
     public static Dictionary<string, WindowSpec> Rent()
     {
         return _pool.Rent();
     }
-    
+
     public static void Return(Dictionary<string, WindowSpec> dict)
     {
         if (dict is WindowSpecDictionary poolable)
@@ -31,7 +31,7 @@ public static class WindowDictionaryPool
     }
 
     public static int PooledCount => _pool.PooledCount;
-    
+
     public static void Clear()
     {
         _pool.Clear();

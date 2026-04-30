@@ -13,28 +13,28 @@ public sealed class Shell : IDisposable
 
 
     private SatsaviConnection? _conn;
-    private string            _dbPath    = ":memory:";
-    private OutputMode        _mode      = OutputMode.Box;
-    private bool              _headers   = true;
-    private string            _separator = "|";
-    private string            _nullValue = "NULL";
-    private int[]             _colWidths = Array.Empty<int>();
-    private bool              _timer     = false;
-    private bool              _echo      = false;
-    private bool              _bail      = false;
-    private TextWriter        _out       = Console.Out;
-    private TextWriter?       _fileOut;
-    private bool              _onceOut   = false;
-    private bool              _color     = true;
-    private bool              _interactive = false;
+    private string _dbPath = ":memory:";
+    private OutputMode _mode = OutputMode.Box;
+    private bool _headers = true;
+    private string _separator = "|";
+    private string _nullValue = "NULL";
+    private int[] _colWidths = Array.Empty<int>();
+    private bool _timer = false;
+    private bool _echo = false;
+    private bool _bail = false;
+    private TextWriter _out = Console.Out;
+    private TextWriter? _fileOut;
+    private bool _onceOut = false;
+    private bool _color = true;
+    private bool _interactive = false;
 
 
-    private string Dim(string s)    => _color ? $"\x1b[2m{s}\x1b[0m"   : s;
-    private string Bold(string s)   => _color ? $"\x1b[1m{s}\x1b[0m"   : s;
-    private string Green(string s)  => _color ? $"\x1b[32m{s}\x1b[0m"  : s;
-    private string Yellow(string s) => _color ? $"\x1b[33m{s}\x1b[0m"  : s;
-    private string Red(string s)    => _color ? $"\x1b[31m{s}\x1b[0m"  : s;
-    private string Cyan(string s)   => _color ? $"\x1b[36m{s}\x1b[0m"  : s;
+    private string Dim(string s) => _color ? $"\x1b[2m{s}\x1b[0m" : s;
+    private string Bold(string s) => _color ? $"\x1b[1m{s}\x1b[0m" : s;
+    private string Green(string s) => _color ? $"\x1b[32m{s}\x1b[0m" : s;
+    private string Yellow(string s) => _color ? $"\x1b[33m{s}\x1b[0m" : s;
+    private string Red(string s) => _color ? $"\x1b[31m{s}\x1b[0m" : s;
+    private string Cyan(string s) => _color ? $"\x1b[36m{s}\x1b[0m" : s;
 
 
 
@@ -54,8 +54,8 @@ public sealed class Shell : IDisposable
 
         var initCmds = new List<string>();
         var execSqls = new List<string>();
-        var files    = new List<string>();
-        bool batch   = false;
+        var files = new List<string>();
+        bool batch = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -90,13 +90,13 @@ public sealed class Shell : IDisposable
                 case "--header":
                     _headers = true;
                     break;
-                case "--box":     _mode = OutputMode.Box;    break;
-                case "--table":   _mode = OutputMode.Table;  break;
-                case "--csv":     _mode = OutputMode.Csv;    break;
-                case "--json":    _mode = OutputMode.Json;   break;
-                case "--list":    _mode = OutputMode.List;   break;
-                case "--column":  _mode = OutputMode.Column; break;
-                case "--line":    _mode = OutputMode.Line;   break;
+                case "--box": _mode = OutputMode.Box; break;
+                case "--table": _mode = OutputMode.Table; break;
+                case "--csv": _mode = OutputMode.Csv; break;
+                case "--json": _mode = OutputMode.Json; break;
+                case "--list": _mode = OutputMode.List; break;
+                case "--column": _mode = OutputMode.Column; break;
+                case "--line": _mode = OutputMode.Line; break;
                 case "--separator":
                     if (++i < args.Length) _separator = args[i];
                     break;
@@ -164,7 +164,7 @@ public sealed class Shell : IDisposable
     private void OpenDatabase(string path)
     {
         _conn?.Dispose();
-        _conn   = new SatsaviConnection(path == ":memory:" ? path : path);
+        _conn = new SatsaviConnection(path == ":memory:" ? path : path);
         _dbPath = path;
         _conn.Open();
     }
@@ -177,8 +177,8 @@ public sealed class Shell : IDisposable
         Console.WriteLine(Bold($"satsavi 1.0.0") + Dim($"  •  {dbLabel}  •  .help for help  •  .quit to exit"));
         Console.WriteLine();
 
-        var sb      = new StringBuilder();
-        bool inSql  = false;
+        var sb = new StringBuilder();
+        bool inSql = false;
 
         while (true)
         {
@@ -311,8 +311,8 @@ public sealed class Shell : IDisposable
         {
             _fileOut.Flush();
             _fileOut.Dispose();
-            _fileOut  = null;
-            _onceOut  = false;
+            _fileOut = null;
+            _onceOut = false;
         }
     }
 
@@ -389,43 +389,43 @@ public sealed class Shell : IDisposable
                 break;
 
             case ".tables":
-            {
-                var filter = parts.Length > 1 ? parts[1] : "%";
-                RunStatement($"SELECT name FROM satsavi_master WHERE type='table' AND name LIKE '{filter}' ORDER BY name;");
-                break;
-            }
+                {
+                    var filter = parts.Length > 1 ? parts[1] : "%";
+                    RunStatement($"SELECT name FROM satsavi_master WHERE type='table' AND name LIKE '{filter}' ORDER BY name;");
+                    break;
+                }
 
             case ".schema":
-            {
-                if (parts.Length > 1)
-                    RunStatement($"SELECT sql FROM satsavi_master WHERE name='{parts[1]}' AND sql IS NOT NULL;");
-                else
-                    RunStatement("SELECT sql FROM satsavi_master WHERE sql IS NOT NULL ORDER BY type DESC, name;");
-                break;
-            }
+                {
+                    if (parts.Length > 1)
+                        RunStatement($"SELECT sql FROM satsavi_master WHERE name='{parts[1]}' AND sql IS NOT NULL;");
+                    else
+                        RunStatement("SELECT sql FROM satsavi_master WHERE sql IS NOT NULL ORDER BY type DESC, name;");
+                    break;
+                }
 
             case ".indexes":
-            {
-                if (parts.Length > 1)
-                    RunStatement($"SELECT name FROM satsavi_master WHERE type='index' AND tbl_name='{parts[1]}' ORDER BY name;");
-                else
-                    RunStatement("SELECT name FROM satsavi_master WHERE type='index' ORDER BY name;");
-                break;
-            }
+                {
+                    if (parts.Length > 1)
+                        RunStatement($"SELECT name FROM satsavi_master WHERE type='index' AND tbl_name='{parts[1]}' ORDER BY name;");
+                    else
+                        RunStatement("SELECT name FROM satsavi_master WHERE type='index' ORDER BY name;");
+                    break;
+                }
 
             case ".mode":
                 if (parts.Length < 2) { _out.WriteLine($"Current mode: {_mode}"); break; }
                 _mode = parts[1].ToLowerInvariant() switch
                 {
-                    "box"    => OutputMode.Box,
-                    "table"  => OutputMode.Table,
-                    "ascii"  => OutputMode.Table,
+                    "box" => OutputMode.Box,
+                    "table" => OutputMode.Table,
+                    "ascii" => OutputMode.Table,
                     "column" => OutputMode.Column,
-                    "csv"    => OutputMode.Csv,
-                    "json"   => OutputMode.Json,
-                    "list"   => OutputMode.List,
-                    "line"   => OutputMode.Line,
-                    _        => _mode
+                    "csv" => OutputMode.Csv,
+                    "json" => OutputMode.Json,
+                    "list" => OutputMode.List,
+                    "line" => OutputMode.Line,
+                    _ => _mode
                 };
                 break;
 
@@ -583,10 +583,10 @@ public sealed class Shell : IDisposable
 
         foreach (var tbl in tables)
         {
-            using var cmd  = _conn.CreateCommand($"SELECT * FROM \"{tbl}\";");
-            using var rdr  = cmd.ExecuteReader();
-            int       n    = rdr.FieldCount;
-            string    tEsc = tbl.Replace("\"", "\"\"");
+            using var cmd = _conn.CreateCommand($"SELECT * FROM \"{tbl}\";");
+            using var rdr = cmd.ExecuteReader();
+            int n = rdr.FieldCount;
+            string tEsc = tbl.Replace("\"", "\"\"");
             while (rdr.Read())
             {
                 var vals = new string[n];
@@ -596,11 +596,11 @@ public sealed class Shell : IDisposable
                     var v = rdr.GetValue(i);
                     vals[i] = v switch
                     {
-                        long   lv => lv.ToString(),
-                        int    iv => iv.ToString(),
+                        long lv => lv.ToString(),
+                        int iv => iv.ToString(),
                         double dv => dv.ToString("G17", System.Globalization.CultureInfo.InvariantCulture),
                         byte[] bv => $"X'{Convert.ToHexString(bv)}'",
-                        _         => $"'{(v?.ToString() ?? "").Replace("'", "''")}'"
+                        _ => $"'{(v?.ToString() ?? "").Replace("'", "''")}'"
                     };
                 }
                 wr.WriteLine($"INSERT INTO \"{tEsc}\" VALUES({string.Join(",", vals)});");
@@ -618,12 +618,12 @@ public sealed class Shell : IDisposable
         if (_conn == null) return;
         try
         {
-            using var sr  = new StreamReader(path, Encoding.UTF8);
+            using var sr = new StreamReader(path, Encoding.UTF8);
             string? header = sr.ReadLine();
             if (header == null) { _out.WriteLine("Empty file."); return; }
 
             var cols = ParseCsvLine(header);
-            int n    = cols.Count;
+            int n = cols.Count;
 
 
             var colDefs = string.Join(", ", cols.Select(c => $"\"{c.Replace("\"", "\"\"")}\" TEXT"));
@@ -652,9 +652,9 @@ public sealed class Shell : IDisposable
     private static IEnumerable<string> SplitStatements(string sql)
     {
 
-        var  sb     = new StringBuilder();
-        bool inStr  = false;
-        char strCh  = '\0';
+        var sb = new StringBuilder();
+        bool inStr = false;
+        char strCh = '\0';
         bool inLine = false;
 
         for (int i = 0; i < sql.Length; i++)
@@ -710,10 +710,10 @@ public sealed class Shell : IDisposable
 
     private static string[] SplitArgs(string line)
     {
-        var parts  = new List<string>();
-        var cur    = new StringBuilder();
-        bool inQ   = false;
-        char qch   = '\0';
+        var parts = new List<string>();
+        var cur = new StringBuilder();
+        bool inQ = false;
+        char qch = '\0';
 
         foreach (var c in line)
         {
@@ -739,8 +739,8 @@ public sealed class Shell : IDisposable
     private static List<string> ParseCsvLine(string line)
     {
         var fields = new List<string>();
-        var cur    = new StringBuilder();
-        bool inQ   = false;
+        var cur = new StringBuilder();
+        bool inQ = false;
 
         for (int i = 0; i < line.Length; i++)
         {

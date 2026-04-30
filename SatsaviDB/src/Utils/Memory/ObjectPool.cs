@@ -50,9 +50,9 @@ public class ObjectPool<T> where T : class, IPoolable, new()
     public void Return(T item)
     {
         if (item == null) return;
-        
+
         item.Reset();
-        
+
         if (_poolCount < _maxPoolSize)
         {
             _pool.Add(item);

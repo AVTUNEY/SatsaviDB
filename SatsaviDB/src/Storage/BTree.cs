@@ -589,7 +589,7 @@ internal sealed partial class BTree
         page.Data[hdr + 7] = 0;
         if (!page.Leaf)
             BinaryPrimitives.WriteUInt32BigEndian(page.Data.AsSpan(hdr + 8), 0);
-        
+
         page.CellOffset = (ushort)(hdr + (page.Leaf ? 8 : 12));
         page.ChildPtrSize = page.Leaf ? (byte)0 : (byte)4;
     }
@@ -714,7 +714,7 @@ internal sealed partial class BTree
         var data = page.Data!;
         var ci = new CellInfo();
         int pos = cellOffset;
- 
+
         if (!page.Leaf)
         {
             pos += 4;
@@ -917,7 +917,7 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
- 
+
     public static ResultCode First(this BtCursor cur, out int pRes)
     {
         pRes = 1;
@@ -1001,8 +1001,8 @@ internal static class BtCursorExt
             var rc = DescendToLeftmost(owner, cur, cur.Ix + 1);
             if (rc != ResultCode.OK) return rc;
         }
- 
-        found:
+
+    found:
         cur.EState = CursorState.Valid;
         return ResultCode.OK;
     }
@@ -1038,7 +1038,7 @@ internal static class BtCursorExt
             var rc = DescendToRightmost(owner, cur, cur.Ix);
             if (rc != ResultCode.OK) return rc;
         }
- 
+
     found:
         cur.EState = cur.PPage!.NCell > 0 ? CursorState.Valid : CursorState.Invalid;
         return ResultCode.OK;

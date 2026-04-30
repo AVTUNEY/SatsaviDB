@@ -2877,11 +2877,11 @@ public static class SelectCompiler
         CompileContext ctx, VdbeBuilder b)
     {
         b.AddOp2(Opcode.Integer, 1, wPartRowsReg);
-        int scanPosReg  = ctx.AllocTemp();
-        int nextPosReg  = ctx.AllocTemp();
-        int tempKeyReg  = ctx.AllocTemp();
+        int scanPosReg = ctx.AllocTemp();
+        int nextPosReg = ctx.AllocTemp();
+        int tempKeyReg = ctx.AllocTemp();
         b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanPosReg);
-        int scanTop  = b.Vdbe.NOp;
+        int scanTop = b.Vdbe.NOp;
         int scanDone = b.MakeLabel();
         b.AddOp2(Opcode.SCopy, scanPosReg, nextPosReg);
         b.AddOp2(Opcode.AddImm, nextPosReg, 1);
@@ -2906,7 +2906,7 @@ public static class SelectCompiler
         int nextPosReg = ctx.AllocTemp();
         int tempKeyReg = ctx.AllocTemp();
         b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanPosReg);
-        int scanTop  = b.Vdbe.NOp;
+        int scanTop = b.Vdbe.NOp;
         int scanDone = b.MakeLabel();
         b.AddOp2(Opcode.SCopy, scanPosReg, nextPosReg);
         b.AddOp2(Opcode.AddImm, nextPosReg, 1);
@@ -3619,7 +3619,7 @@ public static class SelectCompiler
         }
         b.AddOp3(Opcode.RTreeFilter, cursor, numDims, firstReg);
     }
-    
+
     private static Dictionary<int, (double? min, double? max)> ExtractRTreeBounds(
         Expr? where, TableInfo ti, string alias)
     {
@@ -3770,7 +3770,7 @@ public static class SelectCompiler
         {
             if (IsIntegerPrimaryKey(col)) { pkCol = col; break; }
         }
-        
+
         if (pkCol != null)
         {
             WhereTerm? eqTerm = null;
@@ -3780,7 +3780,7 @@ public static class SelectCompiler
                     && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
                     && t.Op == "=") { eqTerm = t; break; }
             }
-            
+
             if (eqTerm != null)
             {
                 plan.Type = QueryPlan.PlanType.RowidEquality;
@@ -3803,21 +3803,21 @@ public static class SelectCompiler
             WhereTerm? eqTerm = null;
             WhereTerm? lbTerm = null;
             WhereTerm? ubTerm = null;
-            
+
             foreach (var t in terms)
             {
                 bool colMatch = isExprIdx
                     ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
                     : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
-                    
+
                 if (!colMatch || (string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
                     continue;
-                    
+
                 if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
                 else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) { lbTerm = t; }
                 else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
             }
-            
+
             if (eqTerm != null)
             {
                 plan.Type = QueryPlan.PlanType.IndexEquality;
@@ -4291,7 +4291,7 @@ public static class SelectCompiler
 
         b.AddOp0(Opcode.Halt);
     }
-    
+
     internal static string ReconstructCreateTableSql(CreateTableStmt ct)
     {
         var sb = new System.Text.StringBuilder();

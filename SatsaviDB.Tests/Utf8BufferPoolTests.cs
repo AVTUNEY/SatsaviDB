@@ -15,7 +15,7 @@ namespace SatsaviDB.Tests
         {
             string input = "Hello, World!";
             byte[] result = Utf8BufferPool.EncodeToPooled(input);
-            
+
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
             Assert.Equal(expected, result);
         }
@@ -39,7 +39,7 @@ namespace SatsaviDB.Tests
         {
             string input = "Hello, 世界! 🌍"; // Mix of ASCII, CJK, emoji
             byte[] result = Utf8BufferPool.EncodeToPooled(input);
-            
+
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
             Assert.Equal(expected, result);
         }
@@ -49,7 +49,7 @@ namespace SatsaviDB.Tests
         {
             string input = "Small"; // 5 bytes
             byte[] result = Utf8BufferPool.EncodeToHybrid(input);
-            
+
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
             Assert.Equal(expected, result);
         }
@@ -59,7 +59,7 @@ namespace SatsaviDB.Tests
         {
             string input = new string('A', 300);
             byte[] result = Utf8BufferPool.EncodeToHybrid(input);
-            
+
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
             Assert.Equal(expected, result);
         }
@@ -69,9 +69,9 @@ namespace SatsaviDB.Tests
         {
             string input = "Hello";
             byte[] buffer = new byte[100];
-            
+
             int written = Utf8BufferPool.EncodeDirectToBuffer(input, buffer);
-            
+
             Assert.Equal(5, written);
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
             Assert.Equal(expected, buffer.AsSpan(0, written).ToArray());
@@ -85,9 +85,9 @@ namespace SatsaviDB.Tests
                 bool ok1 = buf.Append("Hello");
                 bool ok2 = buf.Append(", ");
                 bool ok3 = buf.Append("World");
-                
+
                 Assert.True(ok1 && ok2 && ok3);
-                
+
                 byte[] result = buf.GetResult();
                 byte[] expected = System.Text.Encoding.UTF8.GetBytes("Hello, World");
                 Assert.Equal(expected, result);
@@ -101,12 +101,12 @@ namespace SatsaviDB.Tests
             {
                 byte[] bytes1 = System.Text.Encoding.UTF8.GetBytes("Hello");
                 byte[] bytes2 = System.Text.Encoding.UTF8.GetBytes(" bytes");
-                
+
                 bool ok1 = buf.Append(bytes1);
                 bool ok2 = buf.Append(bytes2);
-                
+
                 Assert.True(ok1 && ok2);
-                
+
                 byte[] result = buf.GetResult();
                 byte[] expected = System.Text.Encoding.UTF8.GetBytes("Hello bytes");
                 Assert.Equal(expected, result);
@@ -124,7 +124,7 @@ namespace SatsaviDB.Tests
             }, verbose: true);
 
             Console.WriteLine($"   ✓ Pooled allocation: {result.BytesPerOp} B/op");
-            Assert.True(result.BytesPerOp < 5_000, 
+            Assert.True(result.BytesPerOp < 5_000,
                 $"Expected < 5 KB/op, got {result.BytesPerOp / 1000.0:F1} KB/op");
         }
 
@@ -188,11 +188,11 @@ namespace SatsaviDB.Tests
                     {
                         string input = $"Thread_Data_{i}_Very_Long_String_To_Ensure_Pool_Usage_{i * 23}";
                         byte[] result = Utf8BufferPool.EncodeToPooled(input);
-                        
+
                         byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
                         if (result.Length != expected.Length)
                             throw new Exception("Concurrent encoding corruption detected");
-                        
+
                         lock (lockObj)
                             successCount++;
                     }

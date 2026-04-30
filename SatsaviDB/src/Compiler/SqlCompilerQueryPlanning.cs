@@ -38,7 +38,11 @@ public static class QueryPlanningHelpers
 {
     public static string FlipOp(string op) => op switch
     {
-        "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op
+        "<" => ">",
+        "<=" => ">=",
+        ">" => "<",
+        ">=" => "<=",
+        _ => op
     };
 
     public static List<WhereTerm> CollectWhereTerms(Expr? where)
@@ -126,18 +130,18 @@ public static class QueryPlanningHelpers
         switch (e.Kind)
         {
             case ExprKind.Column:
-            {
-                var (cur, _) = ctx.ResolveColumn(e.TableName, e.Name ?? "");
-                if (cur >= innerCursor) return false;
-                break;
-            }
+                {
+                    var (cur, _) = ctx.ResolveColumn(e.TableName, e.Name ?? "");
+                    if (cur >= innerCursor) return false;
+                    break;
+                }
             case ExprKind.Rowid:
-            {
-                if (e.TableName == null) return false;
-                var (cur, _) = ctx.ResolveColumn(e.TableName, "rowid");
-                if (cur >= innerCursor) return false;
-                break;
-            }
+                {
+                    if (e.TableName == null) return false;
+                    var (cur, _) = ctx.ResolveColumn(e.TableName, "rowid");
+                    if (cur >= innerCursor) return false;
+                    break;
+                }
             case ExprKind.Subquery:
             case ExprKind.In_Select:
             case ExprKind.Exists:

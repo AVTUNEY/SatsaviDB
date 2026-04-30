@@ -199,14 +199,14 @@ public sealed class WithCteUpdateDeleteTests : IDisposable
     public void WithDeleteInSubquery()
     {
         DbHelper.Exec(_conn, "WITH to_del AS (SELECT id FROM ids) DELETE FROM t WHERE id IN (SELECT id FROM to_del)");
-        Assert.Equal(["1","3"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
+        Assert.Equal(["1", "3"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
     }
 
     [Fact]
     public void WithUpdateInSubquery()
     {
         DbHelper.Exec(_conn, "WITH targets AS (SELECT id FROM ids) UPDATE t SET val = 'X' WHERE id IN (SELECT id FROM targets)");
-        Assert.Equal(["a","X","c","X"], DbHelper.Column(_conn, "SELECT val FROM t ORDER BY id"));
+        Assert.Equal(["a", "X", "c", "X"], DbHelper.Column(_conn, "SELECT val FROM t ORDER BY id"));
     }
 
     [Fact]
@@ -216,14 +216,14 @@ public sealed class WithCteUpdateDeleteTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO extras VALUES (1,'one'),(2,'two')");
         // Use UPDATE...FROM (JOIN-style) with CTE as the FROM source
         DbHelper.Exec(_conn, "WITH src AS (SELECT id, label FROM extras) UPDATE t SET val = src.label FROM src WHERE src.id = t.id AND t.id <= 2");
-        Assert.Equal(["one","two","c","d"], DbHelper.Column(_conn, "SELECT val FROM t ORDER BY id"));
+        Assert.Equal(["one", "two", "c", "d"], DbHelper.Column(_conn, "SELECT val FROM t ORDER BY id"));
     }
 
     [Fact]
     public void WithMultipleCtes()
     {
         DbHelper.Exec(_conn, "WITH a AS (SELECT id FROM t WHERE id <= 2), b AS (SELECT id FROM a WHERE id = 1) DELETE FROM t WHERE id IN (SELECT id FROM b)");
-        Assert.Equal(["2","3","4"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
+        Assert.Equal(["2", "3", "4"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
     }
 
     [Fact]
@@ -231,7 +231,7 @@ public sealed class WithCteUpdateDeleteTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE copy (id INTEGER, val TEXT)");
         DbHelper.Exec(_conn, "WITH src AS (SELECT id, val FROM t WHERE id <= 2) INSERT INTO copy SELECT id, val FROM src");
-        Assert.Equal(["1","2"], DbHelper.Column(_conn, "SELECT id FROM copy ORDER BY id"));
+        Assert.Equal(["1", "2"], DbHelper.Column(_conn, "SELECT id FROM copy ORDER BY id"));
     }
 }
 
@@ -251,7 +251,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE nums (v INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO nums VALUES (10),(20),(30)");
-        Assert.Equal(["10","20","30"], DbHelper.Column(_conn, "SELECT v FROM nums ORDER BY v"));
+        Assert.Equal(["10", "20", "30"], DbHelper.Column(_conn, "SELECT v FROM nums ORDER BY v"));
     }
 
     [Fact]
@@ -312,7 +312,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
     public void DeleteOrderByLimit()
     {
         DbHelper.Exec(_conn, "DELETE FROM t WHERE id IN (SELECT id FROM t ORDER BY score DESC LIMIT 2)");
-        Assert.Equal(["2","4"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
+        Assert.Equal(["2", "4"], DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id"));
     }
 
     [Fact]

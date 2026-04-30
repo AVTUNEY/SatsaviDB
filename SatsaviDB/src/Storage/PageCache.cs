@@ -187,7 +187,7 @@ internal sealed class PCache
         {
             PgHdr chosen;
             if (a.Pgno <= b.Pgno) { chosen = a; a = a.DirtyNext; }
-            else                  { chosen = b; b = b.DirtyNext; }
+            else { chosen = b; b = b.DirtyNext; }
             if (tail == null) head = tail = chosen;
             else { tail.DirtyNext = chosen; tail = chosen; }
         }

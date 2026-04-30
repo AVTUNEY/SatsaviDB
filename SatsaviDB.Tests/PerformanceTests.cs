@@ -12,7 +12,7 @@ public class PerformanceTests
 {
     private readonly ITestOutputHelper _out;
     public PerformanceTests(ITestOutputHelper output) { _out = output; }
-    
+
     private long BestOfMs(int runs, Action body)
     {
         body();
@@ -92,7 +92,7 @@ public class PerformanceTests
         });
         AssertUnder(nameof(Perf_HeavySelfJoin_Under200ms), ms, 200);
     }
-    
+
     [Fact]
     public void Perf_HeavyLeftJoinAgg_Under80ms()
     {
@@ -118,7 +118,7 @@ public class PerformanceTests
         });
         AssertUnder(nameof(Perf_ComplexNestedSubquery_Under50ms), ms, 50);
     }
-    
+
     [Fact]
     public void Perf_LeftJoinAgg_UnmatchedRowsAppear()
     {
@@ -136,7 +136,7 @@ public class PerformanceTests
         Assert.Equal("2", rows[1][0]); Assert.Equal("0", rows[1][1]);
         Assert.Equal("3", rows[2][0]); Assert.Equal("1", rows[2][1]);
     }
-    
+
     [Fact]
     public void Perf_IndexedLookup100k_Under1500ms()
     {
@@ -198,7 +198,7 @@ public class PerformanceTests
             DbHelper.Exec(conn, sb.ToString());
         }
         DbHelper.Exec(conn, "COMMIT");
-        
+
         long ms = BestOfMs(2, () =>
         {
             var rows = DbHelper.Query(conn, "SELECT id, v, s FROM t;");
@@ -217,14 +217,14 @@ public class PerformanceTests
         DbHelper.Exec(conn, "BEGIN");
         for (int i = 0; i < 5000; i++)
         {
-            DbHelper.Exec(conn, $"INSERT INTO a(id,b_id,va) VALUES({i},{i%5000},{i});");
+            DbHelper.Exec(conn, $"INSERT INTO a(id,b_id,va) VALUES({i},{i % 5000},{i});");
             DbHelper.Exec(conn, $"INSERT INTO b(id,vb) VALUES({i},'row_{i}');");
         }
         DbHelper.Exec(conn, "COMMIT");
-        
+
         long ms = BestOfMs(2, () =>
         {
-            var rows = DbHelper.Query(conn, 
+            var rows = DbHelper.Query(conn,
                 "SELECT a.id, b.id FROM a JOIN b ON a.b_id = b.id WHERE a.id < 100 LIMIT 50;");
             Assert.True(rows.Count > 0);
         });
@@ -245,10 +245,10 @@ public class PerformanceTests
             DbHelper.Exec(conn, sb.ToString());
         }
         DbHelper.Exec(conn, "COMMIT");
-        
+
         long ms = BestOfMs(2, () =>
         {
-            var rows = DbHelper.Query(conn, 
+            var rows = DbHelper.Query(conn,
                 "SELECT g, SUM(v), COUNT(*), AVG(v) FROM t GROUP BY g;");
             Assert.Equal(32, rows.Count);
         });
@@ -269,10 +269,10 @@ public class PerformanceTests
             DbHelper.Exec(conn, sb.ToString());
         }
         DbHelper.Exec(conn, "COMMIT");
-        
+
         long ms = BestOfMs(2, () =>
         {
-            var rows = DbHelper.Query(conn, 
+            var rows = DbHelper.Query(conn,
                 "SELECT length(upper(substr(s,1,8))) FROM t;");
             Assert.Equal(10000, rows.Count);
         });

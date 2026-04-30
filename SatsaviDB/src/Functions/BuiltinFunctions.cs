@@ -1204,7 +1204,7 @@ internal static class BuiltinFunctions
         sb.Append('\'');
         ctx.SetText(sb.ToString());
     }
-    
+
     private static void FtsHighlight(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length < 4) { ctx.SetNull(); return; }

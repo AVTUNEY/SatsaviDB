@@ -31,7 +31,7 @@ public sealed class SatsaviConnection : IDisposable
     public bool WritableSchema { get; internal set; }
     public bool ReadUncommitted { get; internal set; }
     public bool DeferForeignKeys { get; internal set; }
-    public int AutoVacuum { get; internal set; } 
+    public int AutoVacuum { get; internal set; }
     public string LockingMode { get; internal set; } = "normal";
     public string Encoding { get; internal set; } = "UTF-8";
 
@@ -221,7 +221,7 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviStatement Prepare(string sql)
     {
         EnsureOpen();
-        
+
         Statement ast;
         try
         {
@@ -238,7 +238,7 @@ public sealed class SatsaviConnection : IDisposable
         stmt.Vdbe.ZSql = sql;
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
-        
+
         return stmt;
     }
 

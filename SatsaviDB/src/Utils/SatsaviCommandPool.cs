@@ -6,7 +6,7 @@ namespace SatsaviDB.Utils
     public sealed class SatsaviCommandPool : IDisposable
     {
         private static readonly SatsaviCommandPool _instance = new(16, 32);
-        
+
         private readonly Stack<SatsaviCommand> _available = new();
         private readonly HashSet<SatsaviCommand> _rented = new();
         private readonly int _maxPoolSize;
@@ -15,23 +15,23 @@ namespace SatsaviDB.Utils
         public SatsaviCommandPool(int initialSize = 16, int maxPoolSize = 32)
         {
             _maxPoolSize = maxPoolSize;
-            
+
             for (int i = 0; i < initialSize; i++)
             {
                 _available.Push(new SatsaviCommand());
             }
         }
-        
+
         public static SatsaviCommand Rent() => _instance.RentInternal();
         public static void Return(SatsaviCommand cmd) => _instance.ReturnInternal(cmd);
-        
+
         private SatsaviCommand RentInternal()
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(SatsaviCommandPool));
 
             SatsaviCommand cmd;
-            
+
             lock (_available)
             {
                 if (_available.Count > 0)
@@ -42,7 +42,7 @@ namespace SatsaviDB.Utils
                 {
                     cmd = new SatsaviCommand();
                 }
-                
+
                 _rented.Add(cmd);
             }
 
@@ -67,7 +67,7 @@ namespace SatsaviDB.Utils
                 }
             }
         }
-        
+
         private static void ResetCommand(SatsaviCommand cmd)
         {
             cmd.CommandText = string.Empty;
@@ -86,7 +86,7 @@ namespace SatsaviDB.Utils
                 _available.Clear();
                 _rented.Clear();
             }
-            
+
             _disposed = true;
         }
     }

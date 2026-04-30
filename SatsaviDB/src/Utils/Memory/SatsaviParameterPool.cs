@@ -6,7 +6,7 @@ namespace SatsaviDB.Utils.Memory
     public sealed class SatsaviParameterPool : IDisposable
     {
         private static readonly SatsaviParameterPool _instance = new(32, 128);
-        
+
         private readonly Stack<SatsaviParameter> _available = new();
         private readonly HashSet<SatsaviParameter> _rented = new();
         private readonly int _maxPoolSize;
@@ -15,23 +15,23 @@ namespace SatsaviDB.Utils.Memory
         public SatsaviParameterPool(int initialSize = 16, int maxPoolSize = 64)
         {
             _maxPoolSize = maxPoolSize;
-            
+
             for (int i = 0; i < initialSize; i++)
             {
                 _available.Push(new SatsaviParameter());
             }
         }
-        
+
         public static SatsaviParameter Rent() => _instance.RentInternal();
         public static void Return(SatsaviParameter param) => _instance.ReturnInternal(param);
-        
+
         private SatsaviParameter RentInternal()
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(SatsaviParameterPool));
 
             SatsaviParameter param;
-            
+
             lock (_available)
             {
                 if (_available.Count > 0)
@@ -42,7 +42,7 @@ namespace SatsaviDB.Utils.Memory
                 {
                     param = new SatsaviParameter();
                 }
-                
+
                 _rented.Add(param);
             }
 
@@ -67,7 +67,7 @@ namespace SatsaviDB.Utils.Memory
                 }
             }
         }
-        
+
         private static void ResetParameter(SatsaviParameter param)
         {
             param.ParameterName = string.Empty;
@@ -110,7 +110,7 @@ namespace SatsaviDB.Utils.Memory
             param.SetBlob(value);
             return new PooledParameter(param, this);
         }
-        
+
         public (int Available, int Rented, int MaxSize) GetStats()
         {
             lock (_available)
@@ -129,10 +129,10 @@ namespace SatsaviDB.Utils.Memory
                 _available.Clear();
                 _rented.Clear();
             }
-            
+
             _disposed = true;
         }
-        
+
         public struct PooledParameter : IDisposable
         {
             private SatsaviParameter? _param;

@@ -18,7 +18,7 @@ public class PoolingTests
         var set1 = EphemeralSetPool.Rent();
         Assert.NotNull(set1);
         set1.Add("test");
-        Assert.True(set1.Contains("test"));
+        Assert.Contains("test", set1);
 
         // Return it to pool
         EphemeralSetPool.Return(set1);
@@ -27,7 +27,7 @@ public class PoolingTests
         // Rent again - should be cleared
         var set2 = EphemeralSetPool.Rent();
         Assert.NotNull(set2);
-        Assert.False(set2.Contains("test")); // Should be cleared
+        Assert.DoesNotContain("test", set2); // Should be cleared
         Assert.Equal(0, EphemeralSetPool.PooledCount); // Taken from pool
     }
 
@@ -43,7 +43,7 @@ public class PoolingTests
         var list1 = EphemeralRowListPool.Rent();
         Assert.NotNull(list1);
         list1.Add(new byte[] { 1, 2, 3 });
-        Assert.Equal(1, list1.Count);
+        Assert.Single(list1);
 
         // Return it to pool
         EphemeralRowListPool.Return(list1);
@@ -52,7 +52,7 @@ public class PoolingTests
         // Rent again - should be cleared
         var list2 = EphemeralRowListPool.Rent();
         Assert.NotNull(list2);
-        Assert.Equal(0, list2.Count); // Should be cleared
+        Assert.Empty(list2); // Should be cleared
         Assert.Equal(0, EphemeralRowListPool.PooledCount); // Taken from pool
     }
 
@@ -70,7 +70,7 @@ public class PoolingTests
     {
         var ctx1 = AggregateContextPool.Rent();
         Assert.NotNull(ctx1);
-        
+
         // Set user data
         ctx1.UserData = "test";
         Assert.Equal("test", ctx1.UserData);

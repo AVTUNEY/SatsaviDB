@@ -595,13 +595,13 @@ public sealed class WindowNavFuncTests : IDisposable
     }
 
     public void Dispose() => _conn.Dispose();
-    
+
     [Fact]
     public void Ntile_2_EvenSplit()
     {
         var r = DbHelper.Column(_conn,
             "SELECT NTILE(2) OVER (ORDER BY id) FROM t ORDER BY id");
-        Assert.Equal(["1","1","1","1","2","2","2"], r);
+        Assert.Equal(["1", "1", "1", "1", "2", "2", "2"], r);
     }
 
     [Fact]
@@ -609,7 +609,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var r = DbHelper.Column(_conn,
             "SELECT NTILE(2) OVER (PARTITION BY grp ORDER BY id) FROM t ORDER BY id");
-        Assert.Equal(["1","1","2","2","1","1","2"], r);
+        Assert.Equal(["1", "1", "2", "2", "1", "1", "2"], r);
     }
 
     [Fact]
@@ -619,9 +619,9 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "CREATE TABLE s (v INT)");
         DbHelper.Exec(c, "INSERT INTO s VALUES (1),(2),(3)");
         var r = DbHelper.Column(c, "SELECT NTILE(5) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1","2","3"], r);
+        Assert.Equal(["1", "2", "3"], r);
     }
-    
+
     [Fact]
     public void CumeDist_Basic()
     {
@@ -630,7 +630,7 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40),(50)");
         var r = DbHelper.Column(c,
             "SELECT CAST(CUME_DIST() OVER (ORDER BY v) * 100 AS INTEGER) FROM s ORDER BY v");
-        Assert.Equal(["20","40","60","80","100"], r);
+        Assert.Equal(["20", "40", "60", "80", "100"], r);
     }
 
     [Fact]
@@ -641,9 +641,9 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (10),(10),(30)");
         var r = DbHelper.Column(c,
             "SELECT ROUND(CUME_DIST() OVER (ORDER BY v), 4) FROM s ORDER BY v");
-        Assert.Equal(["0.6667","0.6667","1.0"], r);
+        Assert.Equal(["0.6667", "0.6667", "1.0"], r);
     }
-    
+
     [Fact]
     public void PercentRank_Basic()
     {
@@ -652,7 +652,7 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40),(50)");
         var r = DbHelper.Column(c,
             "SELECT ROUND(PERCENT_RANK() OVER (ORDER BY v), 2) FROM s ORDER BY v");
-        Assert.Equal(["0.0","0.25","0.5","0.75","1.0"], r);
+        Assert.Equal(["0.0", "0.25", "0.5", "0.75", "1.0"], r);
     }
 
     [Fact]
@@ -665,13 +665,13 @@ public sealed class WindowNavFuncTests : IDisposable
             "SELECT PERCENT_RANK() OVER (ORDER BY v) FROM s");
         Assert.Equal(["0.0"], r);
     }
-    
+
     [Fact]
     public void FirstValue_Basic()
     {
         var r = DbHelper.Column(_conn,
             "SELECT FIRST_VALUE(val) OVER (PARTITION BY grp ORDER BY id) FROM t ORDER BY id");
-        Assert.Equal(["10","10","10","10","5","5","5"], r);
+        Assert.Equal(["10", "10", "10", "10", "5", "5", "5"], r);
     }
 
     [Fact]
@@ -682,9 +682,9 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (3),(1),(2)");
         var r = DbHelper.Column(c,
             "SELECT FIRST_VALUE(v) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1","1","1"], r);
+        Assert.Equal(["1", "1", "1"], r);
     }
-    
+
     [Fact]
     public void LastValue_DefaultFrame_IsCurrentRow()
     {
@@ -693,9 +693,9 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (1),(2),(3)");
         var r = DbHelper.Column(c,
             "SELECT LAST_VALUE(v) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1","2","3"], r);
+        Assert.Equal(["1", "2", "3"], r);
     }
-    
+
     [Fact]
     public void NthValue_Second()
     {
@@ -704,7 +704,7 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40)");
         var r = DbHelper.Column(c,
             "SELECT NTH_VALUE(v, 2) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM s ORDER BY v");
-        Assert.Equal(["20","20","20","20"], r);
+        Assert.Equal(["20", "20", "20", "20"], r);
     }
 
     [Fact]
@@ -715,9 +715,9 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (5),(10),(15)");
         var r = DbHelper.Column(c,
             "SELECT NTH_VALUE(v, 1) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM s ORDER BY v");
-        Assert.Equal(["5","5","5"], r);
+        Assert.Equal(["5", "5", "5"], r);
     }
-    
+
     [Fact]
     public void Lag_DefaultValue_UsedWhenNoPriorRow()
     {
@@ -726,9 +726,9 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30)");
         var r = DbHelper.Column(c,
             "SELECT LAG(v, 1, 0) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["0","10","20"], r);
+        Assert.Equal(["0", "10", "20"], r);
     }
-    
+
     [Fact]
     public void Lead_DefaultValue_UsedWhenNoNextRow()
     {
@@ -737,17 +737,17 @@ public sealed class WindowNavFuncTests : IDisposable
         DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30)");
         var r = DbHelper.Column(c,
             "SELECT LEAD(v, 1, 0) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["20","30","0"], r);
+        Assert.Equal(["20", "30", "0"], r);
     }
-    
+
     [Fact]
     public void RowNumber_PartitionBy_ResetsPerPartition()
     {
         var r = DbHelper.Column(_conn,
             "SELECT ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) FROM t ORDER BY id");
-        Assert.Equal(["1","2","3","4","1","2","3"], r);
+        Assert.Equal(["1", "2", "3", "4", "1", "2", "3"], r);
     }
-    
+
     [Fact]
     public void Rank_DenseRank_WithTies()
     {
@@ -758,7 +758,7 @@ public sealed class WindowNavFuncTests : IDisposable
             "SELECT RANK() OVER (ORDER BY v) FROM s ORDER BY v");
         var drank = DbHelper.Column(c,
             "SELECT DENSE_RANK() OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1","1","3","4","4"], rank);
-        Assert.Equal(["1","1","2","3","3"], drank);
+        Assert.Equal(["1", "1", "3", "4", "4"], rank);
+        Assert.Equal(["1", "1", "2", "3", "3"], drank);
     }
 }

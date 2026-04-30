@@ -34,14 +34,14 @@ namespace SatsaviDB.Tests
         public void RentRaii_AutomaticallyReturns()
         {
             var initialMem = GC.GetTotalMemory(true);
-            
+
             using (var rented = MemArrayPool.RentRaii(20))
             {
                 var arr = rented.Array;
                 Assert.NotNull(arr);
                 Assert.True(arr.Length >= 20);
             }
-            
+
             GC.Collect();
             var finalMem = GC.GetTotalMemory(false);
             Assert.True(finalMem <= initialMem + 1_000_000, "Should have cleaned up");
@@ -56,13 +56,13 @@ namespace SatsaviDB.Tests
             source[2].SetNull();
 
             var copy = MemArrayPool.CreateCopy(source);
-            
+
             Assert.True(VdbeMem.IsInt(copy[0]));
             Assert.Equal(42L, copy[0].I);
-            
+
             Assert.True(VdbeMem.IsReal(copy[1]));
             Assert.Equal(3.14, copy[1].R);
-            
+
             Assert.True(VdbeMem.IsNull(copy[2]));
 
             MemArrayPool.Return(copy);
@@ -72,7 +72,7 @@ namespace SatsaviDB.Tests
         public void CreateInitialized_AllElementsClean()
         {
             var arr = MemArrayPool.CreateInitialized(5);
-            
+
             for (int i = 0; i < 5; i++)
             {
                 Assert.True(VdbeMem.IsNull(arr[i]));
@@ -85,7 +85,7 @@ namespace SatsaviDB.Tests
         public void MultipleRents_WorkCorrectly()
         {
             var arrays = new Mem[3][];
-            
+
             for (int i = 0; i < 3; i++)
             {
                 arrays[i] = MemArrayPool.Rent(10 + i);
@@ -218,7 +218,7 @@ namespace SatsaviDB.Tests
             }
 
             var copy = MemArrayPool.CreateCopy(source);
-            
+
             for (int i = 0; i < source.Length; i++)
             {
                 if (i % 3 == 0)

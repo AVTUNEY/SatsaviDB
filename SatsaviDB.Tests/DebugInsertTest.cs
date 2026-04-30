@@ -12,7 +12,7 @@ public class DebugInsertTest
     {
         using var c = OpenMemory();
         Exec(c, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
-        
+
         for (int i = 0; i < 370; i++)
             Exec(c, $"INSERT INTO t(id,v) VALUES ({i},{i})");
 
@@ -25,7 +25,7 @@ public class DebugInsertTest
     {
         using var c = OpenMemory();
         Exec(c, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
-        
+
         for (int i = 0; i < 373; i++)
             Exec(c, $"INSERT INTO t(id,v) VALUES ({i},{i})");
 
@@ -38,7 +38,7 @@ public class DebugInsertTest
     {
         using var c = OpenMemory();
         Exec(c, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
-        
+
         for (int i = 0; i < 374; i++)
             Exec(c, $"INSERT INTO t(id,v) VALUES ({i},{i})");
 
@@ -51,7 +51,7 @@ public class DebugInsertTest
     {
         using var c = OpenMemory();
         Exec(c, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
-        
+
         for (int i = 0; i < 374; i++)
             Exec(c, $"INSERT INTO t(id,v) VALUES ({i},{i})");
 

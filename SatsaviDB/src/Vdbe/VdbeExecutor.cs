@@ -1932,10 +1932,10 @@ public sealed class VdbeExecutor
                         s.EnsureSortedIdx();
                         var idx = s.SortedIdx;
                         int rowCount = s.RowCount;
-                        
+
                         var comparer = new SorterComparer(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
                         Array.Sort(idx, 0, rowCount, comparer);
-                        
+
                         s.ReadIdx = -1;
                         break;
                     }
@@ -2559,7 +2559,7 @@ public sealed class VdbeExecutor
                             if (fkRow == null || fkRow.Length < 4) continue;
                             for (var ri = 0; ri < 4 && ri < fkRow.Length; ri++)
                                 Copy(fkRow[ri], ref aMem[fkBase + ri]);
-                            _v.PResultRow = new Mem[] { aMem[fkBase], aMem[fkBase+1], aMem[fkBase+2], aMem[fkBase+3] };
+                            _v.PResultRow = new Mem[] { aMem[fkBase], aMem[fkBase + 1], aMem[fkBase + 2], aMem[fkBase + 3] };
                             _v.Pc = nextPc;
                             pc = nextPc;
                             return StepResult.Row;
@@ -2728,49 +2728,49 @@ public sealed class VdbeExecutor
                         switch (moduleName)
                         {
                             case "fts5":
-                            {
-                                var cols = moduleArgs
-                                    .Where(a => !a.Contains('='))
-                                    .Select(a => a.Trim().Trim('\'', '"'))
-                                    .Where(a => a.Length > 0)
-                                    .ToList();
-                                var ti = new TableInfo { Name = vtName, IsFts5 = true };
-                                ti.Columns.Add(new ColumnInfo { Name = vtName, TypeName = "TEXT" });
-                                foreach (var col in cols)
-                                    ti.Columns.Add(new ColumnInfo { Name = col, TypeName = "TEXT" });
-                                ti.FtsIndex = new FtsIndex { ContentColumns = cols };
-                                vtSchema.AddTable(ti);
-                                break;
-                            }
+                                {
+                                    var cols = moduleArgs
+                                        .Where(a => !a.Contains('='))
+                                        .Select(a => a.Trim().Trim('\'', '"'))
+                                        .Where(a => a.Length > 0)
+                                        .ToList();
+                                    var ti = new TableInfo { Name = vtName, IsFts5 = true };
+                                    ti.Columns.Add(new ColumnInfo { Name = vtName, TypeName = "TEXT" });
+                                    foreach (var col in cols)
+                                        ti.Columns.Add(new ColumnInfo { Name = col, TypeName = "TEXT" });
+                                    ti.FtsIndex = new FtsIndex { ContentColumns = cols };
+                                    vtSchema.AddTable(ti);
+                                    break;
+                                }
                             case "fts5vocab":
-                            {
-                                var src = moduleArgs.Count > 0 ? moduleArgs[0].Trim().Trim('\'', '"') : "";
-                                var ti = new TableInfo { Name = vtName, IsFts5Vocab = true, Fts5VocabSource = src };
-                                ti.Columns.Add(new ColumnInfo { Name = "term", TypeName = "TEXT" });
-                                ti.Columns.Add(new ColumnInfo { Name = "doc", TypeName = "INTEGER" });
-                                ti.Columns.Add(new ColumnInfo { Name = "cnt", TypeName = "INTEGER" });
-                                vtSchema.AddTable(ti);
-                                break;
-                            }
+                                {
+                                    var src = moduleArgs.Count > 0 ? moduleArgs[0].Trim().Trim('\'', '"') : "";
+                                    var ti = new TableInfo { Name = vtName, IsFts5Vocab = true, Fts5VocabSource = src };
+                                    ti.Columns.Add(new ColumnInfo { Name = "term", TypeName = "TEXT" });
+                                    ti.Columns.Add(new ColumnInfo { Name = "doc", TypeName = "INTEGER" });
+                                    ti.Columns.Add(new ColumnInfo { Name = "cnt", TypeName = "INTEGER" });
+                                    vtSchema.AddTable(ti);
+                                    break;
+                                }
                             case "rtree":
                             case "rtree_i32":
-                            {
-                                var colNames = moduleArgs.Select(a => a.Trim().Trim('\'', '"')).ToList();
-                                var ti = new TableInfo { Name = vtName, IsRTree = true };
-                                for (var ci = 0; ci < colNames.Count; ci++)
                                 {
-                                    var colType = ci == 0 ? "INTEGER" : "REAL";
-                                    var isPk = ci == 0;
-                                    ti.Columns.Add(new ColumnInfo { Name = colNames[ci], TypeName = colType, PrimaryKey = isPk });
+                                    var colNames = moduleArgs.Select(a => a.Trim().Trim('\'', '"')).ToList();
+                                    var ti = new TableInfo { Name = vtName, IsRTree = true };
+                                    for (var ci = 0; ci < colNames.Count; ci++)
+                                    {
+                                        var colType = ci == 0 ? "INTEGER" : "REAL";
+                                        var isPk = ci == 0;
+                                        ti.Columns.Add(new ColumnInfo { Name = colNames[ci], TypeName = colType, PrimaryKey = isPk });
+                                    }
+                                    var rtIdx = new RTreeIndex();
+                                    if (colNames.Count > 0) rtIdx.IdColumn = colNames[0];
+                                    rtIdx.CoordColumns = colNames.Skip(1).ToList();
+                                    ti.RTreeIndex = rtIdx;
+                                    ti.PkColumnIndex = 0;
+                                    vtSchema.AddTable(ti);
+                                    break;
                                 }
-                                var rtIdx = new RTreeIndex();
-                                if (colNames.Count > 0) rtIdx.IdColumn = colNames[0];
-                                rtIdx.CoordColumns = colNames.Skip(1).ToList();
-                                ti.RTreeIndex = rtIdx;
-                                ti.PkColumnIndex = 0;
-                                vtSchema.AddTable(ti);
-                                break;
-                            }
                         }
                         break;
                     }
@@ -2944,10 +2944,10 @@ public sealed class VdbeExecutor
                             var s = cur.PSorter;
                             if (s.RowCount == 0) { pc = op.P2; continue; }
                             s.EnsureSortedIdx();
-                            
+
                             var comparer = new SorterComparer(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
                             Array.Sort(s.SortedIdx, 0, s.RowCount, comparer);
-                            
+
                             s.ReadIdx = -1;
                         }
                         else if (cur?.IsEphemeral == true && cur.EphRows != null && cur.EphRows.Count == 0)
@@ -3811,7 +3811,7 @@ public sealed class VdbeExecutor
         byte[] bytes = Encoding.UTF8.GetBytes(s);
         return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
     }
-    
+
     private static System.Text.Json.JsonElement? NavigateJsonPath(
         System.Text.Json.JsonElement root, string path)
     {

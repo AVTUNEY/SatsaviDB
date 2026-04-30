@@ -554,13 +554,13 @@ public static class ExprCompiler
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
                         string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
                     {
-                        int nTileReg  = ctx.AllocTemp();
-                        int iRowReg   = ctx.AllocTemp();
-                        int nSizeReg  = ctx.AllocTemp();
-                        int nLargeReg = ctx.AllocTemp(); 
+                        int nTileReg = ctx.AllocTemp();
+                        int iRowReg = ctx.AllocTemp();
+                        int nSizeReg = ctx.AllocTemp();
+                        int nLargeReg = ctx.AllocTemp();
                         int iSmallReg = ctx.AllocTemp();
-                        int tReg      = ctx.AllocTemp();
-                        int zeroReg   = ctx.AllocTemp();
+                        int tReg = ctx.AllocTemp();
+                        int zeroReg = ctx.AllocTemp();
 
                         if (expr.Args?.Count >= 1 && expr.Args[0].Kind == ExprKind.Lit_Int)
                             b.AddOp2(Opcode.Integer, (int)expr.Args[0].IntVal, nTileReg);
@@ -572,18 +572,18 @@ public static class ExprCompiler
 
                         b.AddOp3(Opcode.Divide, ctx.WindowTotalRowsReg, nTileReg, nSizeReg);
 
-                        int ntileDoneLabel  = b.MakeLabel();
+                        int ntileDoneLabel = b.MakeLabel();
                         int ntileSmallLabel = b.MakeLabel();
                         b.AddOp2(Opcode.Integer, 0, zeroReg);
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg); 
-                        b.AddOp3(Opcode.Eq, nSizeReg, ntileDoneLabel, zeroReg); 
+                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg);
+                        b.AddOp3(Opcode.Eq, nSizeReg, ntileDoneLabel, zeroReg);
 
-                        b.AddOp3(Opcode.Multiply, nTileReg, nSizeReg, tReg);        
-                        b.AddOp3(Opcode.Subtract, ctx.WindowTotalRowsReg, tReg, nLargeReg); 
+                        b.AddOp3(Opcode.Multiply, nTileReg, nSizeReg, tReg);
+                        b.AddOp3(Opcode.Subtract, ctx.WindowTotalRowsReg, tReg, nLargeReg);
 
                         b.AddOp2(Opcode.SCopy, nSizeReg, tReg);
-                        b.AddOp2(Opcode.AddImm, tReg, 1);                               
-                        b.AddOp3(Opcode.Multiply, nLargeReg, tReg, iSmallReg);         
+                        b.AddOp2(Opcode.AddImm, tReg, 1);
+                        b.AddOp3(Opcode.Multiply, nLargeReg, tReg, iSmallReg);
 
                         b.AddOp3(Opcode.Lt, iRowReg, ntileSmallLabel, iSmallReg);
 
@@ -606,7 +606,7 @@ public static class ExprCompiler
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
                         string.Equals(expr.Name, "CUME_DIST", StringComparison.OrdinalIgnoreCase))
                     {
-                        int oneRealR   = ctx.AllocTemp();
+                        int oneRealR = ctx.AllocTemp();
                         int realCntReg = ctx.AllocTemp();
                         b.AddOp4(Opcode.Real, 0, oneRealR, 0, new P4Union { R = 1.0 }, P4Type.Real);
 
@@ -1024,7 +1024,7 @@ public static class ExprCompiler
         int foundLabel = b.MakeLabel();
         int notFoundLabel = b.MakeLabel();
         int endLabel = b.MakeLabel();
-        
+
         if (innerSel.Where != null)
         {
             var conjuncts = new List<Expr>();
@@ -1105,7 +1105,7 @@ public static class ExprCompiler
             b.AddOp2(Opcode.Next, innerCursor, loopTop);
         }
 
-emitTail:
+    emitTail:
         b.ResolveLabel(notFoundLabel);
         b.AddOp2(Opcode.Integer, negated ? 1 : 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, endLabel);

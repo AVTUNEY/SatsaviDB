@@ -35,7 +35,7 @@ namespace SatsaviDB.Utils.Caching
             stmt = null!;
             return false;
         }
-        
+
         public void Add(string sql, SatsaviStatement stmt)
         {
             if (sql == null || sql.Length == 0) return;
@@ -53,7 +53,7 @@ namespace SatsaviDB.Utils.Caching
         private void EvictLRU()
         {
             if (_cache.Count == 0) return;
-            
+
             string? lruKey = null;
             long oldestTicks = long.MaxValue;
 

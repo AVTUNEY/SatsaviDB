@@ -98,14 +98,14 @@ public sealed class SatsaviDataReader : IDisposable
     {
         if (_stringCache == null)
             _stringCache = new string?[_stmt.ColumnCount];
-        
+
         if (_cachedRowId == 0 && ordinal < _stringCache.Length)
             return _stringCache[ordinal];
-        
+
         var result = _stmt.ColumnText(ordinal);
         if (_cachedRowId == 0 && ordinal < _stringCache.Length)
             _stringCache[ordinal] = result;
-        
+
         return result;
     }
     public byte[]? GetBlob(int ordinal) => _stmt.ColumnBlob(ordinal);

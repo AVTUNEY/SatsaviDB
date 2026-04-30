@@ -1412,7 +1412,7 @@ public sealed class Parser
         }
         return FkAction.NoAction;
     }
-    
+
     private bool ParseFkInitialConstraint()
     {
         var pk = _tok.Peek();

@@ -224,20 +224,20 @@ internal static class DdlCompiler
 
 
             string sqlText = ct.OriginalSql ?? ReconstructCreateTableSql(ct);
-            int recReg    = b.AllocReg(1);
-            int rowidReg  = b.AllocReg(1);
+            int recReg = b.AllocReg(1);
+            int rowidReg = b.AllocReg(1);
 
-            b.AddOp4Str(Opcode.String8, 0, baseReg,     0, ct.IsView ? "view" : "table");
+            b.AddOp4Str(Opcode.String8, 0, baseReg, 0, ct.IsView ? "view" : "table");
             b.AddOp4Str(Opcode.String8, 0, baseReg + 1, 0, ct.Table);
             b.AddOp4Str(Opcode.String8, 0, baseReg + 2, 0, ct.Table);
 
             b.AddOp4Str(Opcode.String8, 0, baseReg + 4, 0, sqlText);
 
             b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, satsaviMasterTag);
-            b.AddOp3(Opcode.NewRowid,  0, rowidReg, 0);
+            b.AddOp3(Opcode.NewRowid, 0, rowidReg, 0);
             b.AddOp3(Opcode.MakeRecord, baseReg, 5, recReg);
-            b.AddOp3(Opcode.Insert,    0, recReg, rowidReg);
-            b.AddOp1(Opcode.Close,     0);
+            b.AddOp3(Opcode.Insert, 0, recReg, rowidReg);
+            b.AddOp1(Opcode.Close, 0);
 
             if (!ct.IsView && ct.AsSelect != null)
             {
@@ -324,7 +324,7 @@ internal static class DdlCompiler
             int nameReg = b.AllocReg(3);
             b.AllocCursor(1);
             b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, "satsavi_master");
-            int endLbl  = b.MakeLabel();
+            int endLbl = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, 0, endLbl);
             int loopTop = b.Vdbe.NOp;
             b.AddOp4Str(Opcode.String8, 0, nameReg, 0, dt.Table);
@@ -433,19 +433,19 @@ internal static class DdlCompiler
 
         {
             string idxSql = ci.OriginalSql ?? ReconstructCreateIndexSql(ci);
-            int mBaseReg  = b.AllocReg(5);
-            int mRecReg   = b.AllocReg(1);
+            int mBaseReg = b.AllocReg(5);
+            int mRecReg = b.AllocReg(1);
             int mRowidReg = b.AllocReg(1);
-            b.AddOp4Str(Opcode.String8, 0, mBaseReg,     0, "index");
+            b.AddOp4Str(Opcode.String8, 0, mBaseReg, 0, "index");
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 1, 0, ci.Index);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 2, 0, ci.Table);
-            b.AddOp2(Opcode.Integer,    0, mBaseReg + 3);
+            b.AddOp2(Opcode.Integer, 0, mBaseReg + 3);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 4, 0, idxSql);
             b.AddOp4Str(Opcode.OpenWrite, 2, 1, 0, "satsavi_master");
-            b.AddOp3(Opcode.NewRowid,   2, mRowidReg, 0);
+            b.AddOp3(Opcode.NewRowid, 2, mRowidReg, 0);
             b.AddOp3(Opcode.MakeRecord, mBaseReg, 5, mRecReg);
-            b.AddOp3(Opcode.Insert,     2, mRecReg, mRowidReg);
-            b.AddOp1(Opcode.Close,      2);
+            b.AddOp3(Opcode.Insert, 2, mRecReg, mRowidReg);
+            b.AddOp1(Opcode.Close, 2);
         }
 
         b.AddOp0(Opcode.Halt);
@@ -470,19 +470,19 @@ internal static class DdlCompiler
         switch (alt.Action)
         {
             case AlterAction.Rename:
-            {
-                string oldName = table.Name;
-                string newName = alt.NewTableName!;
-                schema.RemoveTable(oldName, table.Schema);
-                table.Name = newName;
-                schema.AddTable(table);
-
-                foreach (var v in schema.AllTables().Where(t => t.IsView && t.ViewSql != null).ToList())
                 {
-                    v.ViewSql = ReplaceTableNameInSql(v.ViewSql!, oldName, newName);
+                    string oldName = table.Name;
+                    string newName = alt.NewTableName!;
+                    schema.RemoveTable(oldName, table.Schema);
+                    table.Name = newName;
+                    schema.AddTable(table);
+
+                    foreach (var v in schema.AllTables().Where(t => t.IsView && t.ViewSql != null).ToList())
+                    {
+                        v.ViewSql = ReplaceTableNameInSql(v.ViewSql!, oldName, newName);
+                    }
+                    break;
                 }
-                break;
-            }
             case AlterAction.RenameColumn:
                 {
                     var col = table.FindColumn(alt.OldColumnName!);

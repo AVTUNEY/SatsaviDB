@@ -159,7 +159,7 @@ public sealed class SatsaviCommand : IDisposable
         if (_disposed) return;
         _compiled?.Dispose();
         _compiled = null;
-        _disposed = false; 
+        _disposed = false;
         SatsaviCommandPool.Return(this);
     }
 }

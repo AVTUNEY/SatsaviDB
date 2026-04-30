@@ -35,9 +35,9 @@ namespace SatsaviDB.Tests
                 try { operation(); } catch { }
             }
 
-            var result = MeasureAllocations(operationName, iterations, _ => 
+            var result = MeasureAllocations(operationName, iterations, _ =>
             {
-                try { operation(); } 
+                try { operation(); }
                 catch { /* ignore errors in measurement loop */ }
             }, verbose: true);
 

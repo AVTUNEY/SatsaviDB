@@ -42,11 +42,11 @@ internal static class CompoundSelectCompiler
 
 
         var savedOrderBy = rightmost.OrderBy;
-        var savedLimit   = rightmost.Limit;
-        var savedOffset  = rightmost.Offset;
+        var savedLimit = rightmost.Limit;
+        var savedOffset = rightmost.Offset;
         rightmost.OrderBy = null;
-        rightmost.Limit   = null;
-        rightmost.Offset  = null;
+        rightmost.Limit = null;
+        rightmost.Offset = null;
 
         if (!hasIntersectOrExcept)
         {
@@ -71,8 +71,8 @@ internal static class CompoundSelectCompiler
             {
                 string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel);
                 int mode = branches[i].Op == CompoundOp.Intersect ? 5
-                         : branches[i].Op == CompoundOp.Except    ? 6
-                         : branches[i].Op == CompoundOp.Union     ? 7
+                         : branches[i].Op == CompoundOp.Except ? 6
+                         : branches[i].Op == CompoundOp.Union ? 7
                          : 0;
                 b.AddOp4Str(Opcode.SubQueryEval, outCsr, mode, 0, branchSql);
             }
@@ -80,8 +80,8 @@ internal static class CompoundSelectCompiler
 
 
         rightmost.OrderBy = savedOrderBy;
-        rightmost.Limit   = savedLimit;
-        rightmost.Offset  = savedOffset;
+        rightmost.Limit = savedLimit;
+        rightmost.Offset = savedOffset;
 
 
         int limitReg = -1, offsetReg = -1;

@@ -26,13 +26,13 @@ namespace SatsaviDB.Tests
         {
             var param1 = SatsaviParameterPool.Rent();
             var id1 = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(param1);
-            
+
             param1.ParameterName = "test";
             SatsaviParameterPool.Return(param1);
 
             var param2 = SatsaviParameterPool.Rent();
             var id2 = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(param2);
-            
+
             Assert.Equal(id1, id2);
             Assert.Equal(string.Empty, param2.ParameterName);
             SatsaviParameterPool.Return(param2);
@@ -45,9 +45,9 @@ namespace SatsaviDB.Tests
             p1.ParameterName = "TestParam";
             p1.SetInt64(42);
             Assert.Equal("TestParam", p1.ParameterName);
-            
+
             SatsaviParameterPool.Return(p1);
-            
+
             var p2 = SatsaviParameterPool.Rent();
             // Should be reset
             Assert.Equal(string.Empty, p2.ParameterName);
@@ -61,15 +61,15 @@ namespace SatsaviDB.Tests
             var p1 = SatsaviParameterPool.Rent();
             var p2 = SatsaviParameterPool.Rent();
             var p3 = SatsaviParameterPool.Rent();
-            
+
             p1.ParameterName = "P1";
             p2.ParameterName = "P2";
             p3.ParameterName = "P3";
-            
+
             Assert.Equal("P1", p1.ParameterName);
             Assert.Equal("P2", p2.ParameterName);
             Assert.Equal("P3", p3.ParameterName);
-            
+
             SatsaviParameterPool.Return(p1);
             SatsaviParameterPool.Return(p2);
             SatsaviParameterPool.Return(p3);
@@ -120,7 +120,7 @@ namespace SatsaviDB.Tests
         public void ThreadSafe_ConcurrentRentReturn()
         {
             var tasks = new Task[10];
-            
+
             for (int t = 0; t < 10; t++)
             {
                 tasks[t] = Task.Run(() =>
@@ -133,7 +133,7 @@ namespace SatsaviDB.Tests
                     }
                 });
             }
-            
+
             Task.WaitAll(tasks);
             Assert.True(true);
         }
@@ -143,11 +143,11 @@ namespace SatsaviDB.Tests
         {
             long pool_alloc = 0;
             long new_alloc = 0;
-            
+
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
-            
+
             var mem1 = GC.GetTotalMemory(true);
             for (int i = 0; i < 1000; i++)
             {
@@ -157,11 +157,11 @@ namespace SatsaviDB.Tests
             }
             var mem2 = GC.GetTotalMemory(false);
             pool_alloc = mem2 - mem1;
-            
+
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
-            
+
             mem1 = GC.GetTotalMemory(true);
             for (int i = 0; i < 1000; i++)
             {
@@ -170,8 +170,8 @@ namespace SatsaviDB.Tests
             }
             mem2 = GC.GetTotalMemory(false);
             new_alloc = mem2 - mem1;
-            
-            Assert.True(pool_alloc < new_alloc, 
+
+            Assert.True(pool_alloc < new_alloc,
                 $"Pool allocations ({pool_alloc}B) should be < new allocations ({new_alloc}B)");
         }
 
@@ -179,15 +179,15 @@ namespace SatsaviDB.Tests
         public void RentedParameter_CanBeModified()
         {
             var p = SatsaviParameterPool.Rent();
-            
+
             p.ParameterName = "MyParam";
             p.SetInt64(100);
             p.ParameterIndex = 1;
-            
+
             Assert.Equal("MyParam", p.ParameterName);
             Assert.Equal(100L, p.TypedI64);
             Assert.Equal(1, p.ParameterIndex);
-            
+
             SatsaviParameterPool.Return(p);
         }
 
@@ -197,10 +197,10 @@ namespace SatsaviDB.Tests
             var p = SatsaviParameterPool.Rent();
             p.ParameterName = "NullParam";
             p.SetNull();
-            
+
             Assert.Equal(SatsaviParameter.TypeKind.Null, p.TypedKind);
             Assert.Null(p.Value);
-            
+
             SatsaviParameterPool.Return(p);
         }
     }

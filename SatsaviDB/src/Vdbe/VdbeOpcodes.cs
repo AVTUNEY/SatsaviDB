@@ -253,10 +253,10 @@ public enum Opcode : int
     VInitIn = 329,
     VRename = 330,
     RTreeFilter = 331,
-    SetDbInt = 332,   
-    GetDbInt = 333,   
-    SetDbStr = 334,  
-    GetDbStr = 335,   
+    SetDbInt = 332,
+    GetDbInt = 333,
+    SetDbStr = 334,
+    GetDbStr = 335,
 }
 
 public enum P4Type : sbyte

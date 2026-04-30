@@ -516,9 +516,9 @@ internal static class JsonFunctions
     {
         switch (el.ValueKind)
         {
-            case JsonValueKind.Null:   ctx.SetNull(); break;
-            case JsonValueKind.True:   ctx.SetText("true"); break;
-            case JsonValueKind.False:  ctx.SetText("false"); break;
+            case JsonValueKind.Null: ctx.SetNull(); break;
+            case JsonValueKind.True: ctx.SetText("true"); break;
+            case JsonValueKind.False: ctx.SetText("false"); break;
             case JsonValueKind.Number:
                 if (el.TryGetInt64(out long lv)) ctx.SetInt64(lv);
                 else ctx.SetDouble(el.GetDouble());
@@ -589,44 +589,44 @@ internal static class JsonFunctions
         switch (el.ValueKind)
         {
             case JsonValueKind.Object:
-            {
-                int count = 0;
-                foreach (var _ in el.EnumerateObject()) count++;
-                if (count == 0) return "{}";
-                string padInner = RepeatString(indent, depth + 1);
-                string pad = RepeatString(indent, depth);
-                var sb = new StringBuilder("{\n");
-                int idx = 0;
-                foreach (var prop in el.EnumerateObject())
                 {
-                    sb.Append(padInner)
-                      .Append(JsonSerializer.Serialize(prop.Name))
-                      .Append(": ")
-                      .Append(PrettyPrint(prop.Value, indent, depth + 1));
-                    if (idx < count - 1) sb.Append(',');
-                    sb.Append('\n');
-                    idx++;
+                    int count = 0;
+                    foreach (var _ in el.EnumerateObject()) count++;
+                    if (count == 0) return "{}";
+                    string padInner = RepeatString(indent, depth + 1);
+                    string pad = RepeatString(indent, depth);
+                    var sb = new StringBuilder("{\n");
+                    int idx = 0;
+                    foreach (var prop in el.EnumerateObject())
+                    {
+                        sb.Append(padInner)
+                          .Append(JsonSerializer.Serialize(prop.Name))
+                          .Append(": ")
+                          .Append(PrettyPrint(prop.Value, indent, depth + 1));
+                        if (idx < count - 1) sb.Append(',');
+                        sb.Append('\n');
+                        idx++;
+                    }
+                    return sb.Append(pad).Append('}').ToString();
                 }
-                return sb.Append(pad).Append('}').ToString();
-            }
             case JsonValueKind.Array:
-            {
-                int count = el.GetArrayLength();
-                if (count == 0) return "[]";
-                string padInner = RepeatString(indent, depth + 1);
-                string pad = RepeatString(indent, depth);
-                var sb = new StringBuilder("[\n");
-                int idx = 0;
-                foreach (var item in el.EnumerateArray())
                 {
-                    sb.Append(padInner)
-                      .Append(PrettyPrint(item, indent, depth + 1));
-                    if (idx < count - 1) sb.Append(',');
-                    sb.Append('\n');
-                    idx++;
+                    int count = el.GetArrayLength();
+                    if (count == 0) return "[]";
+                    string padInner = RepeatString(indent, depth + 1);
+                    string pad = RepeatString(indent, depth);
+                    var sb = new StringBuilder("[\n");
+                    int idx = 0;
+                    foreach (var item in el.EnumerateArray())
+                    {
+                        sb.Append(padInner)
+                          .Append(PrettyPrint(item, indent, depth + 1));
+                        if (idx < count - 1) sb.Append(',');
+                        sb.Append('\n');
+                        idx++;
+                    }
+                    return sb.Append(pad).Append(']').ToString();
                 }
-                return sb.Append(pad).Append(']').ToString();
-            }
             default:
                 return el.GetRawText();
         }

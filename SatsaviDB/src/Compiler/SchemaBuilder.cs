@@ -15,7 +15,7 @@ public class ColumnInfo
     public Expr? GeneratedExpr;
     public bool IsStored;
     public bool IsGenerated;
-    public Expr? DefaultExpr;       
+    public Expr? DefaultExpr;
     public string? DefaultValue;
 }
 
@@ -270,7 +270,7 @@ public class FtsIndex
                     if (match) { yield return rowid; goto nextDoc; }
                 }
             }
-            nextDoc:;
+        nextDoc:;
         }
     }
 
@@ -323,15 +323,23 @@ public class FtsIndex
         {
             pos++;
             var sub = ParseAtom(toks, ref pos);
-            return new QueryNode { Kind = QueryNodeKind.Not,
-                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" }, Right = sub };
+            return new QueryNode
+            {
+                Kind = QueryNodeKind.Not,
+                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" },
+                Right = sub
+            };
         }
         if (pos < toks.Count && toks[pos] == "-")
         {
             pos++;
             var sub = ParseAtom(toks, ref pos);
-            return new QueryNode { Kind = QueryNodeKind.Not,
-                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" }, Right = sub };
+            return new QueryNode
+            {
+                Kind = QueryNodeKind.Not,
+                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" },
+                Right = sub
+            };
         }
         return ParseAtom(toks, ref pos);
     }

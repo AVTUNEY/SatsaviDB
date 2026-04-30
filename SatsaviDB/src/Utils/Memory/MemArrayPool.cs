@@ -7,7 +7,7 @@ namespace SatsaviDB.Utils.Memory
     public static class MemArrayPool
     {
         private static readonly ArrayPool<Mem> _pool = ArrayPool<Mem>.Shared;
-        
+
         public static Mem[] Rent(int minimumLength)
         {
             return _pool.Rent(minimumLength);
@@ -38,7 +38,7 @@ namespace SatsaviDB.Utils.Memory
             }
             return array;
         }
-        
+
         public static Mem[] CreateInitialized(int size)
         {
             Mem[] array = Rent(size);

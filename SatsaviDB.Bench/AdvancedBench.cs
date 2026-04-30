@@ -597,7 +597,7 @@ internal static class AdvancedBench
         }
 
         Array.Sort(times);
-        double med = times[iters/2];
+        double med = times[iters / 2];
         double allocMB = allocSum / (double)iters / (1024.0 * 1024.0);
         double bytesPerRow = allocSum / (double)iters / (double)rows;
         double nsPerRow = med * 1_000_000.0 / rows;

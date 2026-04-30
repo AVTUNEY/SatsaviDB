@@ -371,7 +371,7 @@ internal static class DmlCompiler
             int nextCursor = 1;
             var srcCursorMap = new List<(int cursor, int endLabel)>();
             var srcOpens = new List<(int cursor, int rootPage)>();
-            
+
             var selCtx = new CompileContext { Builder = b, Schema = schema };
             selCtx.CteDefs = ctx.CteDefs;
             selCtx.CtePrefix = ctx.CtePrefix;
@@ -553,7 +553,7 @@ internal static class DmlCompiler
             else
                 b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
         }
-        
+
         var updatedColSet = new HashSet<string>(
             upd.Sets.Select(s => s.Col), StringComparer.OrdinalIgnoreCase);
         var updIndexes = schema.IndexesForTable(upd.Table)
@@ -685,44 +685,44 @@ internal static class DmlCompiler
                     b.AddOp2(Opcode.SCopy, baseReg2 + si, newRowBase2 + colIdx3);
             }
             b.AddOp3(Opcode.MakeRecord, newRowBase2, nUpdCols2, recReg2);
-                EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
-                if (table != null && table.IsStrict)
-                    EmitStrictTypeChecks(table, newRowBase2, b);
-                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
-                    newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
-                    updatedCols: upd.Sets.Select(s => s.Col));
-                for (int ii = 0; ii < updIndexes.Count; ii++)
+            EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
+            if (table != null && table.IsStrict)
+                EmitStrictTypeChecks(table, newRowBase2, b);
+            TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
+                newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
+                updatedCols: upd.Sets.Select(s => s.Col));
+            for (int ii = 0; ii < updIndexes.Count; ii++)
+            {
+                var idx2 = updIndexes[ii];
+                int nKeyCols = idx2.Columns.Count;
+                int oldKeyReg = ctx.AllocTemp(nKeyCols + 1);
+                for (int ki = 0; ki < nKeyCols; ki++)
                 {
-                    var idx2 = updIndexes[ii];
-                    int nKeyCols = idx2.Columns.Count;
-                    int oldKeyReg = ctx.AllocTemp(nKeyCols + 1);
-                    for (int ki = 0; ki < nKeyCols; ki++)
-                    {
-                        int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
-                        if (colIdx2 < 0 || colIdx2 >= nUpdCols2) colIdx2 = 0;
-                        b.AddOp2(Opcode.SCopy, oldRowBase2 + colIdx2, oldKeyReg + ki);
-                    }
-                    b.AddOp2(Opcode.SCopy, rowidReg, oldKeyReg + nKeyCols);
-                    b.AddOp3(Opcode.IdxDelete, updIdxBase + ii, oldKeyReg, nKeyCols);
+                    int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
+                    if (colIdx2 < 0 || colIdx2 >= nUpdCols2) colIdx2 = 0;
+                    b.AddOp2(Opcode.SCopy, oldRowBase2 + colIdx2, oldKeyReg + ki);
                 }
-                b.AddOp3(Opcode.Insert, cursor, recReg2, rowidReg);
-                for (int ii = 0; ii < updIndexes.Count; ii++)
+                b.AddOp2(Opcode.SCopy, rowidReg, oldKeyReg + nKeyCols);
+                b.AddOp3(Opcode.IdxDelete, updIdxBase + ii, oldKeyReg, nKeyCols);
+            }
+            b.AddOp3(Opcode.Insert, cursor, recReg2, rowidReg);
+            for (int ii = 0; ii < updIndexes.Count; ii++)
+            {
+                var idx2 = updIndexes[ii];
+                int nKeyCols = idx2.Columns.Count;
+                int newKeyReg = ctx.AllocTemp(nKeyCols + 1);
+                for (int ki = 0; ki < nKeyCols; ki++)
                 {
-                    var idx2 = updIndexes[ii];
-                    int nKeyCols = idx2.Columns.Count;
-                    int newKeyReg = ctx.AllocTemp(nKeyCols + 1);
-                    for (int ki = 0; ki < nKeyCols; ki++)
-                    {
-                        int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
-                        if (colIdx2 < 0 || colIdx2 >= nUpdCols2) colIdx2 = 0;
-                        b.AddOp2(Opcode.SCopy, newRowBase2 + colIdx2, newKeyReg + ki);
-                    }
-                    b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
-                    b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
+                    int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
+                    if (colIdx2 < 0 || colIdx2 >= nUpdCols2) colIdx2 = 0;
+                    b.AddOp2(Opcode.SCopy, newRowBase2 + colIdx2, newKeyReg + ki);
                 }
-                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
-                    newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
-                    updatedCols: upd.Sets.Select(s => s.Col));
+                b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
+                b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
+            }
+            TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
+                newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
+                updatedCols: upd.Sets.Select(s => s.Col));
 
             if (upd.Returning != null && upd.Returning.Count > 0)
                 EmitReturningFromRegs(upd.Returning, newRowBase2, nUpdCols2, rowidReg, table, ctx, b);

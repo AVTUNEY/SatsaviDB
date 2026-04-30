@@ -59,7 +59,7 @@ namespace SatsaviDB.Tests
         {
             var current = GC.GetTotalMemory(false);
             var delta = current - _currentTotal;
-            
+
             if (!_stats.ContainsKey(label))
                 _stats[label] = new();
 
@@ -112,7 +112,7 @@ namespace SatsaviDB.Tests
             {
                 var stat = kvp.Value;
                 var avgDelta = stat.CountOperations > 0 ? stat.SnapshotHistory.Average() : 0;
-                var variance = stat.CountOperations > 1 
+                var variance = stat.CountOperations > 1
                     ? Math.Sqrt(stat.SnapshotHistory.Sum(x => Math.Pow(x - avgDelta, 2)) / (stat.CountOperations - 1))
                     : 0;
 
@@ -126,7 +126,7 @@ namespace SatsaviDB.Tests
             }
 
             var totalAllocs = _stats.Values.Sum(x => x.TotalBytes);
-            var percentages = sorted.Take(5).Select(x => 
+            var percentages = sorted.Take(5).Select(x =>
                 $"{x.Key}: {(x.Value.TotalBytes * 100.0 / totalAllocs):F1}%");
 
             lines.Add($"🎯 Top 5 Allocation Sources:");
@@ -160,7 +160,7 @@ namespace SatsaviDB.Tests
             public long BytesPerOp;
             public int GC0Count;
 
-            public override string ToString() => 
+            public override string ToString() =>
                 $"{ElapsedMs} ms | {FormatBytes(AllocatedBytes)} alloc | {BytesPerOp} B/op | GC0: {GC0Count}";
 
             private static string FormatBytes(long bytes) =>

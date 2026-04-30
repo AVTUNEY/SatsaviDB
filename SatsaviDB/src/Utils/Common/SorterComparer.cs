@@ -30,13 +30,13 @@ namespace SatsaviDB.Utils.Common
             for (int k = 0; k < _nOrderBy && k < _stride; k++)
             {
                 string? coll = _collations != null && k < _collations.Length ? _collations[k] : null;
-                
+
                 if (coll != null)
                 {
                     coll = CollationCache.Intern(coll);
                     _collations![k] = coll;
                 }
-                
+
                 int cmp = VdbeMem.Compare(_buf[aBase + k], _buf[bBase + k], coll);
                 if (cmp != 0)
                     return (_desc.Length > k && _desc[k]) ? -cmp : cmp;

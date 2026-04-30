@@ -18,7 +18,7 @@ public class Phase2OptimizationTests
 
         var dict1 = WindowDictionaryPool.Rent();
         Assert.NotNull(dict1);
-        
+
         var spec = new WindowSpec();
         dict1["w1"] = spec;
         Assert.Single(dict1);
@@ -40,7 +40,7 @@ public class Phase2OptimizationTests
 
         var dict1 = WindowDictionaryPool.Rent();
         var dict2 = WindowDictionaryPool.Rent();
-        
+
         dict1["w1"] = new WindowSpec();
         dict2["w2"] = new WindowSpec();
 
@@ -65,7 +65,7 @@ public class Phase2OptimizationTests
         WindowDictionaryPool.Clear();
 
         var dicts = new List<Dictionary<string, WindowSpec>>();
-        
+
         for (int i = 0; i < 150; i++)
         {
             var dict = WindowDictionaryPool.Rent();
@@ -88,12 +88,12 @@ public class Phase2OptimizationTests
     public void WindowDictionaryPool_InvalidTypeIgnored()
     {
         WindowDictionaryPool.Clear();
-        
+
         var regularDict = new Dictionary<string, WindowSpec>();
         regularDict["w1"] = new WindowSpec();
 
         WindowDictionaryPool.Return(regularDict);
-        
+
         Assert.Equal(0, WindowDictionaryPool.PooledCount);
     }
 
@@ -109,7 +109,7 @@ public class Phase2OptimizationTests
 
             // Execute window function query
             var rows = DbHelper.Query(conn, "SELECT id, amount, SUM(amount) OVER (PARTITION BY year) as yearly_total FROM sales ORDER BY id");
-            
+
             Assert.NotNull(rows);
             Assert.Equal(3, rows.Count);
         }
@@ -213,7 +213,7 @@ public class Phase2OptimizationTests
 
             // Large IN clause
             var inList = "('status_0', 'status_1', 'status_2', 'status_3', 'status_4')";
-            
+
             var result = DbHelper.Scalar(conn, $"SELECT COUNT(*) FROM data WHERE status IN {inList}");
             Assert.Equal("100", result);
         }
@@ -238,7 +238,7 @@ public class Phase2OptimizationTests
                 "  amount REAL" +
                 ")"
             );
-            
+
             // Insert data
             for (int i = 1; i <= 20; i++)
             {
@@ -263,7 +263,7 @@ public class Phase2OptimizationTests
                 "GROUP BY region " +
                 "ORDER BY regional_total DESC"
             );
-            
+
             Assert.True(rows.Count > 0, "Query should return results");
             Assert.Equal(2, rows.Count); // North and South
         }
