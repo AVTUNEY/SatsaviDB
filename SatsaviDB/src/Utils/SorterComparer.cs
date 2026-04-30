@@ -7,11 +7,20 @@ namespace SatsaviDB.Utils
 {
     public sealed class SorterComparer : IComparer<int>
     {
-        private Mem[] _buf = Array.Empty<Mem>();
+        private Mem[] _buf;
         private int _stride;
         private int _nOrderBy;
-        private bool[] _desc = Array.Empty<bool>();
+        private bool[] _desc;
         private string?[]? _collations;
+
+        public SorterComparer(Mem[] buf, int stride, int nOrderBy, bool[] desc, string?[]? collations)
+        {
+            _buf = buf;
+            _stride = stride;
+            _nOrderBy = nOrderBy;
+            _desc = desc;
+            _collations = collations;
+        }
 
         public int Compare(int a, int b)
         {
@@ -33,30 +42,5 @@ namespace SatsaviDB.Utils
             }
             return 0;
         }
-
-        /// <summary>
-        /// Configure comparer for a sort operation.
-        /// </summary>
-        public void Configure(Mem[] buf, int stride, int nOrderBy, bool[] desc, string?[]? collations)
-        {
-            _buf = buf;
-            _stride = stride;
-            _nOrderBy = nOrderBy;
-            _desc = desc;
-            _collations = collations;
-        }
-        
-        public void Reset()
-        {
-            _buf = Array.Empty<Mem>();
-            _stride = 0;
-            _nOrderBy = 0;
-            _desc = Array.Empty<bool>();
-            _collations = null;
-        }
-
-        private static readonly SorterComparer s_instance = new();
-
-        public static SorterComparer Shared => s_instance;
     }
 }

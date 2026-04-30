@@ -1925,10 +1925,8 @@ public sealed class VdbeExecutor
                         var idx = s.SortedIdx;
                         int rowCount = s.RowCount;
                         
-                        var comparer = SorterComparer.Shared;
-                        comparer.Configure(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
+                        var comparer = new SorterComparer(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
                         Array.Sort(idx, 0, rowCount, comparer);
-                        comparer.Reset();
                         
                         s.ReadIdx = -1;
                         break;
@@ -2937,10 +2935,8 @@ public sealed class VdbeExecutor
                             if (s.RowCount == 0) { pc = op.P2; continue; }
                             s.EnsureSortedIdx();
                             
-                            var comparer = SorterComparer.Shared;
-                            comparer.Configure(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
+                            var comparer = new SorterComparer(s.Buf, s.Stride, s.NOrderBy, s.Desc, s.Collations);
                             Array.Sort(s.SortedIdx, 0, s.RowCount, comparer);
-                            comparer.Reset();
                             
                             s.ReadIdx = -1;
                         }

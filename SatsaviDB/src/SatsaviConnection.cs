@@ -12,7 +12,6 @@ public sealed class SatsaviConnection : IDisposable
     private bool _disposed;
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
-    private Dictionary<string, SatsaviStatement>? _preparedCache;
 
     public DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
@@ -101,13 +100,6 @@ public sealed class SatsaviConnection : IDisposable
         _currentTransaction?.Rollback();
         _btree?.Close();
         _btree = null;
-        if (_preparedCache != null)
-        {
-            foreach (var stmt in _preparedCache.Values)
-                stmt.Dispose();
-            _preparedCache.Clear();
-            _preparedCache = null;
-        }
         _open = false;
     }
 
@@ -230,14 +222,6 @@ public sealed class SatsaviConnection : IDisposable
     {
         EnsureOpen();
         
-        // Check statement cache first (Phase 4 optimization)
-        _preparedCache ??= new(StringComparer.Ordinal);
-        if (_preparedCache.TryGetValue(sql, out var cached))
-        {
-            cached.Reset();
-            return cached;
-        }
-        
         Statement ast;
         try
         {
@@ -255,22 +239,12 @@ public sealed class SatsaviConnection : IDisposable
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
         
-        _preparedCache[sql] = stmt;
         return stmt;
     }
 
     internal SatsaviStatement GetOrPrepareSubquery(string sql)
     {
-        _preparedCache ??= new(StringComparer.Ordinal);
-        if (_preparedCache.TryGetValue(sql, out var cached))
-        {
-            cached.Reset();
-            return cached;
-        }
-        
-        var stmt = Prepare(sql);
-        _preparedCache[sql] = stmt;
-        return stmt;
+        return Prepare(sql);
     }
 
     public int ExecuteNonQuery(string sql)
