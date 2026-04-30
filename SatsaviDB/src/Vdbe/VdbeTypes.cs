@@ -321,11 +321,99 @@ public sealed class VdbeCursor
 
 public sealed class SorterState
 {
-    public List<Mem[]> Records = new();
+    public Mem[] Buf = Array.Empty<Mem>();
+    public int[] SortedIdx = Array.Empty<int>();
+    public int RowCount = 0;
+    public int Stride = 0;
     public int NOrderBy = 0;
     public bool[] Desc = Array.Empty<bool>();
     public string?[]? Collations = null;
     public int ReadIdx = -1;
+
+    public void EnsureCapacity(int rowsNeeded, int stride)
+    {
+        if (Stride != 0 && Stride != stride)
+        {
+            ReleaseBuffers();
+        }
+        Stride = stride;
+        int needed = checked(rowsNeeded * stride);
+        if (Buf.Length < needed)
+        {
+            int newLen = Math.Max(needed, Buf.Length == 0 ? Math.Max(64, stride * 16) : Buf.Length * 2);
+            var fresh = System.Buffers.ArrayPool<Mem>.Shared.Rent(newLen);
+            int copyLen = RowCount * stride;
+            if (copyLen > 0) Array.Copy(Buf, 0, fresh, 0, copyLen);
+            if (Buf.Length > 0)
+            {
+                Array.Clear(Buf, 0, copyLen);
+                System.Buffers.ArrayPool<Mem>.Shared.Return(Buf, clearArray: false);
+            }
+            Buf = fresh;
+        }
+    }
+
+    public void AddRow(Mem[] aMem, int srcBase, int n)
+    {
+        EnsureCapacity(RowCount + 1, n);
+        int dst = RowCount * n;
+        for (int k = 0; k < n; k++)
+            Buf[dst + k] = Mem.CloneMem(aMem[srcBase + k]);
+        RowCount++;
+    }
+
+    public Span<Mem> Row(int idx) => Buf.AsSpan(idx * Stride, Stride);
+
+    public void Reset()
+    {
+        for (int i = 0; i < RowCount * Stride; i++)
+        {
+            ref var m = ref Buf[i];
+            m.Release();
+            m = default;
+        }
+        RowCount = 0;
+        ReadIdx = -1;
+    }
+
+    public void EnsureSortedIdx()
+    {
+        if (SortedIdx.Length < RowCount)
+        {
+            if (SortedIdx.Length > 0)
+                System.Buffers.ArrayPool<int>.Shared.Return(SortedIdx);
+            SortedIdx = System.Buffers.ArrayPool<int>.Shared.Rent(Math.Max(RowCount, 16));
+        }
+        for (int i = 0; i < RowCount; i++) SortedIdx[i] = i;
+    }
+
+    private void ReturnBuf()
+    {
+        if (Buf.Length > 0)
+        {
+            int n = RowCount * Stride;
+            for (int i = 0; i < n; i++)
+            {
+                ref var m = ref Buf[i];
+                m.Release();
+                m = default;
+            }
+            System.Buffers.ArrayPool<Mem>.Shared.Return(Buf, clearArray: false);
+            Buf = Array.Empty<Mem>();
+        }
+        RowCount = 0;
+    }
+
+    public void ReleaseBuffers()
+    {
+        ReturnBuf();
+        if (SortedIdx.Length > 0)
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(SortedIdx);
+            SortedIdx = Array.Empty<int>();
+        }
+        Stride = 0;
+    }
 }
 
 public sealed class VdbeFrame

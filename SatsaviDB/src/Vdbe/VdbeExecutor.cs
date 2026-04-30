@@ -825,6 +825,8 @@ public sealed class VdbeExecutor
                         {
                             cur.PBtCursor?.Close();
                             cur.PBtCursor = null;
+                            cur.PSorter?.ReleaseBuffers();
+                            cur.PSorter = null;
                             cur.NullRow = true;
                         }
                         break;
@@ -874,7 +876,7 @@ public sealed class VdbeExecutor
                         if (cur.ECurType == CursorType.Sorter)
                         {
                             var s = cur.PSorter;
-                            if (s == null || s.Records.Count == 0) { cur.NullRow = true; pc = op.P2; continue; }
+                            if (s == null || s.RowCount == 0) { cur.NullRow = true; pc = op.P2; continue; }
                             s.ReadIdx = 0;
                             cur.NullRow = false;
                             break;
@@ -1626,7 +1628,7 @@ public sealed class VdbeExecutor
                     {
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter != null)
-                        { cur.PSorter.Records.Clear(); cur.PSorter.ReadIdx = -1; }
+                        { cur.PSorter.Reset(); }
                         break;
                     }
 
@@ -1910,10 +1912,7 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter == null) break;
                         int nCols2 = op.P3;
-                        var row = new Mem[nCols2];
-                        for (int k = 0; k < nCols2; k++)
-                            row[k] = Mem.CloneMem(aMem[op.P2 + k]);
-                        cur.PSorter.Records.Add(row);
+                        cur.PSorter.AddRow(aMem, op.P2, nCols2);
                         break;
                     }
 
@@ -1923,17 +1922,27 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter == null) break;
                         var s = cur.PSorter;
-                        s.Records.Sort((ra, rb) =>
+                        s.EnsureSortedIdx();
+                        var idx = s.SortedIdx;
+                        int rowCount = s.RowCount;
+                        var buf = s.Buf;
+                        int stride = s.Stride;
+                        int nOrderBy = s.NOrderBy;
+                        var desc = s.Desc;
+                        var colls = s.Collations;
+                        Array.Sort(idx, 0, rowCount, Comparer<int>.Create((a, b) =>
                         {
-                            for (int k = 0; k < s.NOrderBy && k < ra.Length; k++)
+                            int aBase = a * stride;
+                            int bBase = b * stride;
+                            for (int k = 0; k < nOrderBy && k < stride; k++)
                             {
-                                string? coll = s.Collations != null && k < s.Collations.Length ? s.Collations[k] : null;
-                                int cmp = VdbeMem.Compare(ra[k], rb[k], coll);
+                                string? coll = colls != null && k < colls.Length ? colls[k] : null;
+                                int cmp = VdbeMem.Compare(buf[aBase + k], buf[bBase + k], coll);
                                 if (cmp != 0)
-                                    return (s.Desc.Length > k && s.Desc[k]) ? -cmp : cmp;
+                                    return (desc.Length > k && desc[k]) ? -cmp : cmp;
                             }
                             return 0;
-                        });
+                        }));
                         s.ReadIdx = -1;
                         break;
                     }
@@ -1944,8 +1953,9 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter == null) break;
                         var s = cur.PSorter;
-                        if (s.ReadIdx < 0 || s.ReadIdx >= s.Records.Count) break;
-                        var row = s.Records[s.ReadIdx];
+                        if (s.ReadIdx < 0 || s.ReadIdx >= s.RowCount) break;
+                        int physIdx = s.SortedIdx.Length >= s.RowCount ? s.SortedIdx[s.ReadIdx] : s.ReadIdx;
+                        var row = s.Row(physIdx);
                         int dataStart = s.NOrderBy;
                         int nData2 = op.P3;
                         for (int k = 0; k < nData2 && (dataStart + k) < row.Length; k++)
@@ -1960,7 +1970,7 @@ public sealed class VdbeExecutor
                         if (cur?.PSorter == null) break;
                         var s = cur.PSorter;
                         s.ReadIdx++;
-                        if (s.ReadIdx < s.Records.Count)
+                        if (s.ReadIdx < s.RowCount)
                         {
                             cur.NullRow = false;
                             pc = op.P2; continue;
@@ -1975,8 +1985,9 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter == null) break;
                         var s = cur.PSorter;
-                        if (s.ReadIdx < 0 || s.ReadIdx >= s.Records.Count) break;
-                        var row = s.Records[s.ReadIdx];
+                        if (s.ReadIdx < 0 || s.ReadIdx >= s.RowCount) break;
+                        int physIdx = s.SortedIdx.Length >= s.RowCount ? s.SortedIdx[s.ReadIdx] : s.ReadIdx;
+                        var row = s.Row(physIdx);
                         int nKeys = op.P3;
                         for (int k = 0; k < nKeys && k < row.Length; k++)
                             Copy(row[k], ref aMem[op.P2 + k]);
@@ -1989,13 +2000,14 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter == null) break;
                         var s = cur.PSorter;
-                        var idx = (int)IntVal(aMem[op.P2]);
-                        if (idx < 0 || idx >= s.Records.Count)
+                        var requestedIdx = (int)IntVal(aMem[op.P2]);
+                        if (requestedIdx < 0 || requestedIdx >= s.RowCount)
                         {
                             aMem[op.P3].SetNull();
                             break;
                         }
-                        var row = s.Records[idx];
+                        int physIdx = s.SortedIdx.Length >= s.RowCount ? s.SortedIdx[requestedIdx] : requestedIdx;
+                        var row = s.Row(physIdx);
                         int pos = op.P4.I >= 0
                             ? s.NOrderBy + op.P4.I
                             : -(op.P4.I + 1);
@@ -2011,8 +2023,9 @@ public sealed class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.PSorter == null) break;
                         var s = cur.PSorter;
-                        if (s.ReadIdx < 0 || s.ReadIdx >= s.Records.Count) break;
-                        var row = s.Records[s.ReadIdx];
+                        if (s.ReadIdx < 0 || s.ReadIdx >= s.RowCount) break;
+                        int physIdx = s.SortedIdx.Length >= s.RowCount ? s.SortedIdx[s.ReadIdx] : s.ReadIdx;
+                        var row = s.Row(physIdx);
                         var nKeyCol = op.P4.I;
                         ref var keyMem = ref aMem[op.P3];
                         bool different = false;
@@ -2934,17 +2947,27 @@ public sealed class VdbeExecutor
                         if (cur?.PSorter != null)
                         {
                             var s = cur.PSorter;
-                            if (s.Records.Count == 0) { pc = op.P2; continue; }
-                            s.Records.Sort((ra, rb) =>
+                            if (s.RowCount == 0) { pc = op.P2; continue; }
+                            s.EnsureSortedIdx();
+                            var idx2 = s.SortedIdx;
+                            int rc2 = s.RowCount;
+                            var buf2 = s.Buf;
+                            int stride2 = s.Stride;
+                            int nOb2 = s.NOrderBy;
+                            var desc2 = s.Desc;
+                            var colls2 = s.Collations;
+                            Array.Sort(idx2, 0, rc2, Comparer<int>.Create((a, b) =>
                             {
-                                for (var k = 0; k < s.NOrderBy && k < ra.Length; k++)
+                                int aB = a * stride2;
+                                int bB = b * stride2;
+                                for (var k = 0; k < nOb2 && k < stride2; k++)
                                 {
-                                    var coll = s.Collations != null && k < s.Collations.Length ? s.Collations[k] : null;
-                                    var cmp = VdbeMem.Compare(ra[k], rb[k], coll);
-                                    if (cmp != 0) return s.Desc.Length > k && s.Desc[k] ? -cmp : cmp;
+                                    var coll = colls2 != null && k < colls2.Length ? colls2[k] : null;
+                                    var cmp = VdbeMem.Compare(buf2[aB + k], buf2[bB + k], coll);
+                                    if (cmp != 0) return desc2.Length > k && desc2[k] ? -cmp : cmp;
                                 }
                                 return 0;
-                            });
+                            }));
                             s.ReadIdx = -1;
                         }
                         else if (cur?.IsEphemeral == true && cur.EphRows != null && cur.EphRows.Count == 0)

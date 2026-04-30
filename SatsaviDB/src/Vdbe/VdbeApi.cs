@@ -42,6 +42,14 @@ public sealed class SatsaviStatement : IDisposable
 
         foreach (var m in _v.AMem) m.Release();
         foreach (var m in _v.AVar) m.Release();
+        if (_v.ApCsr != null)
+        {
+            for (int i = 0; i < _v.ApCsr.Length; i++)
+            {
+                var c = _v.ApCsr[i];
+                if (c?.PSorter != null) { c.PSorter.ReleaseBuffers(); c.PSorter = null; }
+            }
+        }
         _v.EVdbeState = VdbeState.Halt;
     }
 
