@@ -117,6 +117,71 @@ public unsafe class UnmanagedPageCache : IDisposable
             entry->RefCount--;
     }
 
+    public void Pin(uint pageNumber)
+    {
+        var entry = FindEntryByPageNo(pageNumber);
+        if (entry != null)
+            entry->RefCount++;
+    }
+
+    public void Unpin(uint pageNumber)
+    {
+        var entry = FindEntryByPageNo(pageNumber);
+        if (entry != null && entry->RefCount > 0)
+            entry->RefCount--;
+    }
+
+    public void Unref(uint pageNumber)
+    {
+        var entry = FindEntryByPageNo(pageNumber);
+        if (entry != null && entry->RefCount > 0)
+            entry->RefCount--;
+    }
+
+    public void MarkDirty(uint pageNumber)
+    {
+        var entry = FindEntryByPageNo(pageNumber);
+        if (entry != null)
+            entry->Flags |= 0x01; // Dirty flag
+    }
+
+    public void MarkClean(uint pageNumber)
+    {
+        var entry = FindEntryByPageNo(pageNumber);
+        if (entry != null)
+            entry->Flags &= ~0x01u; // Clear dirty flag
+    }
+
+    public void Drop(uint pageNumber)
+    {
+        var entry = FindEntryByPageNo(pageNumber);
+        if (entry != null && entry->RefCount == 0)
+        {
+            _pool.Free(entry->PageData);
+            entry->PageNumber = 0;
+            entry->PageData = null;
+        }
+    }
+
+    private CacheEntry* FindEntryByPageNo(uint pageNumber)
+    {
+        int bucket = (int)(pageNumber % BUCKET_COUNT);
+        var entry = &_buckets[bucket];
+        
+        while (entry->PageData != null)
+        {
+            if (entry->PageNumber == pageNumber)
+                return entry;
+            
+            if (entry->NextInBucket == null)
+                break;
+            
+            entry = entry->NextInBucket;
+        }
+        
+        return null;
+    }
+
     private CacheEntry* FindEntryByData(byte* pageData)
     {
         for (int i = 0; i < _entryCount; i++)
@@ -202,11 +267,9 @@ public unsafe class UnmanagedPageCache : IDisposable
         _entryCount--;
     }
 
-    public (int PageCount, int Hits, int Misses, double HitRate) GetStats()
+    public (long Hits, long Misses, long Writes) GetStats()
     {
-        int total = _hits + _misses;
-        double hitRate = total > 0 ? (double)_hits / total : 0.0;
-        return (_entryCount, _hits, _misses, hitRate);
+        return (_hits, _misses, 0);
     }
     
     public void Clear()

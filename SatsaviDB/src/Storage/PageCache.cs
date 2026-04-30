@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 namespace SatsaviDB.Storage;
 
 [Flags]
-internal enum PageFlags : ushort
+public enum PageFlags : ushort
 {
     Clean = 0x001,
     Dirty = 0x002,
@@ -18,7 +18,7 @@ internal enum PageFlags : ushort
     WalAppend = 0x040,
 }
 
-internal sealed class PgHdr
+public sealed class PgHdr
 {
     public uint Pgno;
     public byte[] Data;

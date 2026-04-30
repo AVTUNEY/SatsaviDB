@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Threading;
 using SatsaviDB.IO;
 
 namespace SatsaviDB.Storage;
@@ -23,6 +24,7 @@ internal sealed class Wal
     private bool _readLock;
 
     private readonly Dictionary<uint, uint> _index = new();
+    private readonly ReaderWriterLockSlim _indexLock = new();
 
     private readonly List<(uint FrameNo, uint Pgno)> _frames = new();
 
@@ -47,6 +49,7 @@ internal sealed class Wal
 
     public ResultCode Close()
     {
+        _indexLock.Dispose();
         _fd?.Dispose();
         _fd = null;
         return ResultCode.OK;
@@ -55,43 +58,59 @@ internal sealed class Wal
     public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)
     {
         hit = false;
-        if (!_index.TryGetValue(pgno, out uint frameNo)) return ResultCode.OK;
+        _indexLock.EnterReadLock();
+        try
+        {
+            if (!_index.TryGetValue(pgno, out uint frameNo)) return ResultCode.OK;
 
-        long offset = FrameOffset(frameNo);
-        var rc = _fd!.Read(buf, _pageSize, offset + FrameHeaderSize);
-        if (rc != ResultCode.OK) return rc;
+            long offset = FrameOffset(frameNo);
+            var rc = _fd!.Read(buf, _pageSize, offset + FrameHeaderSize);
+            if (rc != ResultCode.OK) return rc;
 
-        hit = true;
-        return ResultCode.OK;
+            hit = true;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _indexLock.ExitReadLock();
+        }
     }
 
     public ResultCode Write(uint pgno, ReadOnlySpan<byte> data)
     {
         if (_fd == null) return ResultCode.IoErr;
 
-        _nFrames++;
-        uint frameNo = _nFrames;
-        long offset = FrameOffset(frameNo);
+        _indexLock.EnterWriteLock();
+        try
+        {
+            _nFrames++;
+            uint frameNo = _nFrames;
+            long offset = FrameOffset(frameNo);
 
-        Span<byte> hdr = stackalloc byte[FrameHeaderSize];
-        BinaryPrimitives.WriteUInt32BigEndian(hdr, pgno);
-        BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], 0);
-        BinaryPrimitives.WriteUInt32BigEndian(hdr[8..], _salt1);
-        BinaryPrimitives.WriteUInt32BigEndian(hdr[12..], _salt2);
+            Span<byte> hdr = stackalloc byte[FrameHeaderSize];
+            BinaryPrimitives.WriteUInt32BigEndian(hdr, pgno);
+            BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], 0);
+            BinaryPrimitives.WriteUInt32BigEndian(hdr[8..], _salt1);
+            BinaryPrimitives.WriteUInt32BigEndian(hdr[12..], _salt2);
 
-        (uint c1, uint c2) = WalChecksum(hdr[..8], data, _salt1, _salt2);
-        BinaryPrimitives.WriteUInt32BigEndian(hdr[16..], c1);
-        BinaryPrimitives.WriteUInt32BigEndian(hdr[20..], c2);
+            (uint c1, uint c2) = WalChecksum(hdr[..8], data, _salt1, _salt2);
+            BinaryPrimitives.WriteUInt32BigEndian(hdr[16..], c1);
+            BinaryPrimitives.WriteUInt32BigEndian(hdr[20..], c2);
 
-        var rc = _fd.Write(hdr, FrameHeaderSize, offset);
-        if (rc != ResultCode.OK) { _nFrames--; return rc; }
+            var rc = _fd.Write(hdr, FrameHeaderSize, offset);
+            if (rc != ResultCode.OK) { _nFrames--; return rc; }
 
-        rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
-        if (rc != ResultCode.OK) { _nFrames--; return rc; }
+            rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
+            if (rc != ResultCode.OK) { _nFrames--; return rc; }
 
-        _index[pgno] = frameNo;
-        _frames.Add((frameNo, pgno));
-        return ResultCode.OK;
+            _index[pgno] = frameNo;
+            _frames.Add((frameNo, pgno));
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _indexLock.ExitWriteLock();
+        }
     }
 
     public ResultCode SavePoint(out uint walData)
@@ -103,23 +122,30 @@ internal sealed class Wal
 
     public void SavePointUndo(uint walData)
     {
-
-        while (_frames.Count > 0 && _frames[^1].FrameNo > walData)
+        _indexLock.EnterWriteLock();
+        try
         {
-            var (fno, pgno) = _frames[^1];
-            _frames.RemoveAt(_frames.Count - 1);
-
-            _index.Remove(pgno);
-            for (int i = _frames.Count - 1; i >= 0; i--)
+            while (_frames.Count > 0 && _frames[^1].FrameNo > walData)
             {
-                if (_frames[i].Pgno == pgno)
+                var (fno, pgno) = _frames[^1];
+                _frames.RemoveAt(_frames.Count - 1);
+
+                _index.Remove(pgno);
+                for (int i = _frames.Count - 1; i >= 0; i--)
                 {
-                    _index[pgno] = _frames[i].FrameNo;
-                    break;
+                    if (_frames[i].Pgno == pgno)
+                    {
+                        _index[pgno] = _frames[i].FrameNo;
+                        break;
+                    }
                 }
             }
+            _nFrames = walData;
         }
-        _nFrames = walData;
+        finally
+        {
+            _indexLock.ExitWriteLock();
+        }
     }
 
     public int Callback() => (int)_nFrames;
@@ -129,31 +155,39 @@ internal sealed class Wal
         nLog = (int)_nFrames;
         nCkpt = 0;
 
-        byte[] buf = ArrayPool<byte>.Shared.Rent(_pageSize);
+        _indexLock.EnterWriteLock();
         try
         {
-            foreach (var (frameNo, pgno) in _frames)
+            byte[] buf = ArrayPool<byte>.Shared.Rent(_pageSize);
+            try
             {
-                long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
-                var rc = _fd!.Read(buf, _pageSize, walOffset);
-                if (rc != ResultCode.OK) return rc;
+                foreach (var (frameNo, pgno) in _frames)
+                {
+                    long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
+                    var rc = _fd!.Read(buf, _pageSize, walOffset);
+                    if (rc != ResultCode.OK) return rc;
 
-                long dbOffset = ((long)pgno - 1) * _pageSize;
-                rc = dbFile.Write(buf, _pageSize, dbOffset);
-                if (rc != ResultCode.OK) return rc;
-                nCkpt++;
+                    long dbOffset = ((long)pgno - 1) * _pageSize;
+                    rc = dbFile.Write(buf, _pageSize, dbOffset);
+                    if (rc != ResultCode.OK) return rc;
+                    nCkpt++;
+                }
+
+                _index.Clear();
+                _frames.Clear();
+                _nFrames = 0;
+                WriteWalHeader();
+
+                return ResultCode.OK;
             }
-
-            _index.Clear();
-            _frames.Clear();
-            _nFrames = 0;
-            WriteWalHeader();
-
-            return ResultCode.OK;
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buf, false);
+            }
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buf, false);
+            _indexLock.ExitWriteLock();
         }
     }
 

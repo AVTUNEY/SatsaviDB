@@ -32,7 +32,7 @@ public sealed class VdbeRegisterPool
     private readonly Dictionary<int, RegisterArrayPool> _pools = new();
     private readonly object _lock = new();
 
-    internal Mem[] Rent(int size)
+    public Mem[] Rent(int size)
     {
         lock (_lock)
         {
@@ -45,7 +45,7 @@ public sealed class VdbeRegisterPool
         }
     }
 
-    internal void Return(Mem[] arr)
+    public void Return(Mem[] arr)
     {
         if (arr == null || arr.Length == 0)
             return;
@@ -57,7 +57,7 @@ public sealed class VdbeRegisterPool
         }
     }
 
-    internal Dictionary<int, (int Rents, int Pooled)> GetStats()
+    public Dictionary<int, (int Rents, int Pooled)> GetStats()
     {
         lock (_lock)
         {
@@ -68,7 +68,7 @@ public sealed class VdbeRegisterPool
         }
     }
 
-    internal void Clear()
+    public void Clear()
     {
         lock (_lock)
         {
