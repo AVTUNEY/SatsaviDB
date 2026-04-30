@@ -266,6 +266,134 @@ internal static class AdvancedBench
         {
             Exec(c, "UPDATE t SET v = v + 1");
         });
+
+        const int CUST = 1_000;
+        const int ORDERS = 10_000;
+        Action<SatsaviConnection> setupOrders = c =>
+        {
+            Exec(c, "CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT, region INTEGER)");
+            Exec(c, "CREATE TABLE orders(id INTEGER PRIMARY KEY, cust_id INTEGER, amount INTEGER, status INTEGER)");
+            Exec(c, "CREATE INDEX ix_orders_cust ON orders(cust_id)");
+            Exec(c, "CREATE INDEX ix_orders_status ON orders(status)");
+            Exec(c, "BEGIN");
+            using (var cmd = c.CreateCommand())
+            {
+                cmd.CommandText = "INSERT INTO customers(id,name,region) VALUES (?,?,?)";
+                var pa = new SatsaviParameter { ParameterIndex = 1, Value = 0 };
+                var pb = new SatsaviParameter { ParameterIndex = 2, Value = "" };
+                var pc = new SatsaviParameter { ParameterIndex = 3, Value = 0 };
+                cmd.Parameters.Add(pa); cmd.Parameters.Add(pb); cmd.Parameters.Add(pc);
+                for (int i = 0; i < CUST; i++)
+                {
+                    pa.Value = i; pb.Value = "cust_" + i; pc.Value = i % 10;
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            using (var cmd = c.CreateCommand())
+            {
+                cmd.CommandText = "INSERT INTO orders(id,cust_id,amount,status) VALUES (?,?,?,?)";
+                var pa = new SatsaviParameter { ParameterIndex = 1, Value = 0 };
+                var pb = new SatsaviParameter { ParameterIndex = 2, Value = 0 };
+                var pc = new SatsaviParameter { ParameterIndex = 3, Value = 0 };
+                var pd = new SatsaviParameter { ParameterIndex = 4, Value = 0 };
+                cmd.Parameters.Add(pa); cmd.Parameters.Add(pb); cmd.Parameters.Add(pc); cmd.Parameters.Add(pd);
+                for (int i = 0; i < ORDERS; i++)
+                {
+                    pa.Value = i; pb.Value = i % CUST; pc.Value = (i * 37) % 1000; pd.Value = i % 4;
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            Exec(c, "COMMIT");
+        };
+
+        Profile("complex_join_3way", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT c.region, COUNT(*), SUM(o.amount) " +
+                "FROM orders o " +
+                "INNER JOIN customers c ON c.id = o.cust_id " +
+                "WHERE o.status = 1 " +
+                "GROUP BY c.region";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); }
+        });
+
+        Profile("complex_subquery_in", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT id, name FROM customers " +
+                "WHERE id IN (SELECT cust_id FROM orders WHERE amount > 800)";
+            using var rdr = cmd.ExecuteReader();
+            int n = 0; while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetString(1); n++; }
+        });
+
+        Profile("complex_correlated_exists", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT id, name FROM customers c " +
+                "WHERE EXISTS (SELECT 1 FROM orders o WHERE o.cust_id = c.id AND o.status = 2)";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetString(1); }
+        });
+
+        Profile("complex_groupby_having", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT cust_id, COUNT(*) AS n, SUM(amount) AS total " +
+                "FROM orders " +
+                "GROUP BY cust_id " +
+                "HAVING SUM(amount) > 5000 " +
+                "ORDER BY total DESC " +
+                "LIMIT 20";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); }
+        });
+
+        Profile("complex_range_scan", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT id, cust_id, amount FROM orders " +
+                "WHERE amount BETWEEN 200 AND 800 AND status IN (0,1,2) " +
+                "ORDER BY amount DESC LIMIT 100";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetInt64(1); _ = rdr.GetInt64(2); }
+        });
+
+        Profile("complex_nested_subquery", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT region, AVG(per_cust) FROM (" +
+                "  SELECT c.region AS region, c.id AS cid, SUM(o.amount) AS per_cust " +
+                "  FROM customers c LEFT JOIN orders o ON o.cust_id = c.id " +
+                "  GROUP BY c.region, c.id" +
+                ") GROUP BY region";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); _ = rdr.GetDouble(1); }
+        });
+
+        Profile("complex_string_like", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT COUNT(*) FROM customers WHERE name LIKE 'cust_1%'";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); }
+        });
+
+        Profile("complex_distinct_orderby", ORDERS, setupOrders, c =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText =
+                "SELECT DISTINCT cust_id FROM orders WHERE status = 0 ORDER BY cust_id LIMIT 500";
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { _ = rdr.GetInt64(0); }
+        });
     }
 
     private static void Profile(string name, int rows, Action<SatsaviConnection> setup, Action<SatsaviConnection> body)
