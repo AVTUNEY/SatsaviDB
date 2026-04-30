@@ -69,3 +69,4 @@ internal sealed class RowSet
         _sorted = true;
     }
 }
+

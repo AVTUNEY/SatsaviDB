@@ -7,7 +7,7 @@ namespace SatsaviDB.Utils.Memory;
 /// Poolable HashSet<string> for ephemeral IN/EXCEPT/INTERSECT set operations.
 /// This is a critical optimization point: each IN/EXCEPT/INTERSECT operation would normally
 /// allocate a new HashSet. By pooling them, we reduce GC pressure significantly.
-/// 
+///
 /// Expected impact: 40-60% Gen0 allocation reduction in query execution.
 /// </summary>
 public class EphemeralStringSet : HashSet<string>, IPoolable
@@ -58,3 +58,4 @@ public static class EphemeralSetPool
         _pool.Clear();
     }
 }
+

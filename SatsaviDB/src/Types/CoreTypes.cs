@@ -189,3 +189,4 @@ public sealed class FuncDefHash
         return (int)(h % Size);
     }
 }
+

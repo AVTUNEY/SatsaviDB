@@ -131,14 +131,14 @@ public sealed class Tokenizer
         char q = _sql[_pos++];
         int contentStart = _pos;
 
-        // Fast path: scan for close quote; if no doubled-quote escape found, return span slice directly
+
         while (_pos < _sql.Length)
         {
             char c = _sql[_pos];
             if (c == q)
             {
                 if (_pos + 1 < _sql.Length && _sql[_pos + 1] == q)
-                    break; // escape found — fall through to slow path
+                    break;
                 string val = _sql[contentStart.._pos];
                 _pos++;
                 return new Token(TokenType.String, val, start);
@@ -146,7 +146,7 @@ public sealed class Tokenizer
             _pos++;
         }
 
-        // Slow path: string contains escaped quotes (doubled)
+
         _pos = contentStart;
         var sb = new StringBuilder(_pos - contentStart + 16);
         while (_pos < _sql.Length)
@@ -523,3 +523,4 @@ public sealed class Tokenizer
     private static TokenType MapKeyword(string text)
         => Keywords.TryGetValue(text, out var tt) ? tt : TokenType.Id;
 }
+

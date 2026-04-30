@@ -322,3 +322,4 @@ internal static class FileLockTable
     private static bool TakePending(Entry e) { e.HasPending = true; return true; }
     private static bool TakeExclusive(Entry e) { e.HasExclusive = true; return true; }
 }
+

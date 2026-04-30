@@ -400,3 +400,4 @@ public class StatefulPragmaTests
         Assert.Equal(1L, Convert.ToInt64(after));
     }
 }
+

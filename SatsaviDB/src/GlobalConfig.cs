@@ -78,3 +78,4 @@ public sealed class GlobalConfig
     public void Log(int errCode, string message) => LogCallback?.Invoke(errCode, message);
     public void Log(ResultCode rc, string message) => Log((int)rc, message);
 }
+

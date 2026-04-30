@@ -143,3 +143,4 @@ public class CoreGapProbeTests : IDisposable
         Assert.Equal("99", DbHelper.Scalar(_conn, "SELECT v FROM base WHERE id=1"));
     }
 }
+

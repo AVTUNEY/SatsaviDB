@@ -335,3 +335,4 @@ public sealed class TriggerWhenRaiseTests : IDisposable
         Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT val FROM t WHERE id=1"));
     }
 }
+

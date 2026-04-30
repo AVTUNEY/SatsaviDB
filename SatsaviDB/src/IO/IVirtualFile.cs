@@ -46,3 +46,4 @@ public enum ShmLockFlags : int
     Exclusive = 4,
     NoBlock = 8,
 }
+

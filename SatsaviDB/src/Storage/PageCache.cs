@@ -157,9 +157,9 @@ internal sealed class PCache
     public PgHdr? DirtyList()
     {
         if (_pDirty == null) return null;
-        // In-place merge sort — zero allocation
+
         _pDirty = MergeSortDirty(_pDirty);
-        // Rebuild DirtyPrev links
+
         PgHdr? prev = null;
         for (var p = _pDirty; p != null; p = p.DirtyNext)
         {
@@ -172,7 +172,7 @@ internal sealed class PCache
     private static PgHdr? MergeSortDirty(PgHdr? list)
     {
         if (list?.DirtyNext == null) return list;
-        // Split into two halves via slow/fast pointers
+
         PgHdr? slow = list, fast = list.DirtyNext;
         while (fast?.DirtyNext != null) { slow = slow!.DirtyNext; fast = fast.DirtyNext!.DirtyNext; }
         PgHdr? second = slow!.DirtyNext;
@@ -365,3 +365,4 @@ internal sealed class PCache
         Drop(pg);
     }
 }
+

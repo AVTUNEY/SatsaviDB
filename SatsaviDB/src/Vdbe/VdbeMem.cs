@@ -430,3 +430,4 @@ public static class VdbeMem
         return len;
     }
 }
+

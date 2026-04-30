@@ -147,3 +147,4 @@ internal static class MetadataCompiler
         return ti;
     }
 }
+

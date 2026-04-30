@@ -163,3 +163,4 @@ public sealed class SatsaviCommand : IDisposable
         SatsaviCommandPool.Return(this);
     }
 }
+

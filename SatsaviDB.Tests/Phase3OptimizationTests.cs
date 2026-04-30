@@ -190,16 +190,16 @@ public class Phase3OptimizationTests
     [Fact]
     public void Mem_StructSize_IsOptimized()
     {
-        // Mem struct contains reference types (object, Action, SortedSet, HashSet)
-        // so it cannot be marshaled. We verify this is acceptable.
-        // The struct flattening eliminates MemAux allocations while accepting
-        // the larger struct size (48 bytes → ~80 bytes for aux fields).
-        
+
+
+
+
+
         var m1 = new Mem();
         var m2 = new Mem { NZero = 10, Obj = new object() };
         var m3 = new Mem { BloomFilter = new HashSet<long> { 1, 2, 3 } };
-        
-        // Just verify that instances can be created and used
+
+
         Assert.Equal(0, m1.NZero);
         Assert.Equal(10, m2.NZero);
         Assert.Equal(3, m3.BloomFilter.Count);
@@ -258,3 +258,4 @@ public class Phase3OptimizationTests
         Assert.Equal(2, rows.Count);
     }
 }
+

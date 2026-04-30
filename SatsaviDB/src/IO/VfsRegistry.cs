@@ -51,3 +51,4 @@ public static class VfsRegistry
         Register(MemoryVfs.Instance, makeDefault: false);
     }
 }
+

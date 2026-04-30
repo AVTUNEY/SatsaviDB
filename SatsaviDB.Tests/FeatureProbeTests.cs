@@ -100,3 +100,4 @@ public class FeatureProbeTests
         Assert.Equal("42", DbHelper.Scalar(c, "SELECT x FROM t"));
     }
 }
+

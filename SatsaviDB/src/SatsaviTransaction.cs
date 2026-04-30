@@ -75,3 +75,4 @@ public enum TransactionIsolationLevel
     Immediate,
     Exclusive,
 }
+

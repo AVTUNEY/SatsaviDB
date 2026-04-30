@@ -559,7 +559,7 @@ public sealed class Shell : IDisposable
             ? $"AND name = '{tableName.Replace("'", "''")}'"
             : "";
 
-        // DDL
+
         using (var cmd = _conn.CreateCommand(
             $"SELECT sql FROM satsavi_master WHERE sql IS NOT NULL AND type IN ('table','index','view','trigger') {tableFilter} ORDER BY type DESC, name;"))
         using (var rdr = cmd.ExecuteReader())
@@ -571,7 +571,7 @@ public sealed class Shell : IDisposable
             }
         }
 
-        // Data
+
         string tableQuery = tableName != null
             ? $"SELECT name FROM satsavi_master WHERE type='table' AND name='{tableName.Replace("'", "''")}'"
             : "SELECT name FROM satsavi_master WHERE type='table' ORDER BY name";
@@ -842,3 +842,4 @@ Dot commands (start with '.', one per line):
         _conn?.Dispose();
     }
 }
+

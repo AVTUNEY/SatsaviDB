@@ -37,3 +37,4 @@ public static class WindowDictionaryPool
         _pool.Clear();
     }
 }
+

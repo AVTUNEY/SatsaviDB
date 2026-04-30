@@ -192,7 +192,7 @@ internal static class BuiltinFunctions
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         var a = args[0];
         if ((a.Flags & MemFlags.Blob) != 0) { ctx.SetInt64(a.N); return; }
-        // Count Unicode codepoints directly from UTF-8 bytes — no string allocation
+
         if ((a.Flags & MemFlags.Str) != 0 && a.Z != null)
         {
             ctx.SetInt64(CountUtf8CodePoints(a.Z.AsSpan(0, a.N)));
@@ -222,7 +222,7 @@ internal static class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         var a = args[0];
-        // For Str and Blob, m.N is already the byte count — no string allocation needed
+
         if ((a.Flags & (MemFlags.Str | MemFlags.Blob)) != 0) { ctx.SetInt64(a.N); return; }
         string s = Str(a) ?? "";
         ctx.SetInt64(Encoding.UTF8.GetByteCount(s));
@@ -368,7 +368,7 @@ internal static class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         var a = args[0];
-        // Read first UTF-8 codepoint directly from bytes — no string allocation
+
         if ((a.Flags & MemFlags.Str) != 0 && a.Z != null && a.N > 0)
         {
             int off = 0;
@@ -504,7 +504,7 @@ internal static class BuiltinFunctions
                 case 'f':
                     ai++;
                     int prec = 6;
-                    // Parse precision directly from fmt span — no alloc
+
                     int dotIdx = fmt.IndexOf('.', specStart, i - specStart);
                     if (dotIdx >= 0 && int.TryParse(fmt.AsSpan(dotIdx + 1, i - dotIdx - 1), out int p2)) prec = p2;
                     sb.Append(Dbl(a).ToString("F" + prec, CultureInfo.InvariantCulture)); break;
@@ -1177,17 +1177,17 @@ internal static class BuiltinFunctions
         if (ti?.FtsIndex == null) { ctx.SetInt64(1); return; }
         var matches = ti.FtsIndex.Match(query);
         bool matched = matches.Any(r => r == rowid.Value);
-        // Store context so highlight/snippet/bm25 can access current row
+
         conn.LastFtsQuery = query;
         conn.LastFtsRowid = rowid.Value;
         ctx.SetInt64(matched ? 1 : 0);
     }
 
-    // sqlite_log(errcode, msg) — accepted silently; SatsaviDB has no error log callback
+
     private static void FnSqliteLog(SatsaviContext ctx, Mem[] args)
         => ctx.SetNull();
 
-    // unistr_quote(x) — like quote() but escapes non-ASCII chars as \uXXXX / \UXXXXXXXX
+
     private static void UnistrQuote(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetText("NULL"); return; }
@@ -1234,7 +1234,7 @@ internal static class BuiltinFunctions
         int pos = 0;
         foreach (var (_, start, end) in positions)
         {
-            if (start < pos) continue; // overlap
+            if (start < pos) continue;
             sb.Append(text[pos..start]);
             sb.Append(open);
             sb.Append(text[start..end]);
@@ -1338,3 +1338,4 @@ internal static class BuiltinFunctions
         ctx.SetText(string.Join(" ", tokens));
     }
 }
+

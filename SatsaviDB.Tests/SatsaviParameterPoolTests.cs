@@ -49,7 +49,7 @@ namespace SatsaviDB.Tests
             SatsaviParameterPool.Return(p1);
 
             var p2 = SatsaviParameterPool.Rent();
-            // Should be reset
+
             Assert.Equal(string.Empty, p2.ParameterName);
             Assert.Equal(SatsaviParameter.TypeKind.None, p2.TypedKind);
             SatsaviParameterPool.Return(p2);
@@ -205,3 +205,4 @@ namespace SatsaviDB.Tests
         }
     }
 }
+

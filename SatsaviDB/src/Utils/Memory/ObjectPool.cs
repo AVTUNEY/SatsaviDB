@@ -106,3 +106,4 @@ public struct PooledObjectRental<T> : IDisposable where T : class, IPoolable, ne
         }
     }
 }
+

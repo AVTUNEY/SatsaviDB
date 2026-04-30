@@ -69,3 +69,4 @@ public struct Token
 
     public override string ToString() => $"{Type}({Value}) @{Pos}";
 }
+

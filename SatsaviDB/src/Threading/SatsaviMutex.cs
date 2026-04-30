@@ -79,3 +79,4 @@ public static class MutexFactory
     public static SatsaviMutex CreateRecursive() => _isMultiThreaded ? new ObjectMutex() : NoMutex.Instance;
     public static SatsaviMutex CreateStatic() => CreateRecursive();
 }
+

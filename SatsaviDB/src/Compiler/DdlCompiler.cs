@@ -646,3 +646,4 @@ internal static class DdlCompiler
         => SelectCompiler.ExpandResultColumns(cols, ctx);
 
 }
+

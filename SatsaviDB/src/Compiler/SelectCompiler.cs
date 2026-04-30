@@ -105,7 +105,7 @@ public static class SelectCompiler
         return new SatsaviStatement(vdbe);
     }
 
-    // Aggregate helper methods have been moved to SqlCompilerUtilities
+
     private static bool IsAggCall(Expr? e) => SqlCompilerUtilities.IsAggCall(e);
     private static bool ContainsAggCall(Expr? e) => SqlCompilerUtilities.ContainsAggCall(e);
     private static void CollectAggCalls(Expr? expr, List<Expr> result) => SqlCompilerUtilities.CollectAggCalls(expr, result);
@@ -483,7 +483,7 @@ public static class SelectCompiler
                 nStoredData += outerOBStoredExprs.Count;
             }
 
-            // Flags already computed during loop #1 above; only the aggWinFuncs frame check is new
+
             bool needsTotalRows = needsTotalRowsFromExprs
                 || aggWinFuncs.Any(f =>
                     f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
@@ -658,7 +658,7 @@ public static class SelectCompiler
             {
                 wPartTotalRowsReg = ctx.AllocTemp();
                 b.AddOp2(Opcode.Integer, 1, wPartTotalRowsReg);
-                ctx.WindowTotalRowsReg = wPartTotalRowsReg; // override; emitter uses this for N
+                ctx.WindowTotalRowsReg = wPartTotalRowsReg;
             }
 
             int wCumeDistNumReg = -1;
@@ -2154,7 +2154,7 @@ public static class SelectCompiler
                     int? fSkip = null;
                     if (filterSlotMap.TryGetValue(ci4, out int fSlot4))
                     {
-                        // Read pre-evaluated filter boolean from sorter data
+
                         int fBoolReg = dataRegBase + totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots + fSlot4;
                         fSkip = b.MakeLabel();
                         b.AddOp2(Opcode.IfNot, fBoolReg, fSkip.Value);
@@ -2924,7 +2924,7 @@ public static class SelectCompiler
         b.AddOp2(Opcode.SCopy, nextPosReg, scanPosReg);
         b.AddOp2(Opcode.Goto, 0, scanTop);
         b.ResolveLabel(scanDone);
-        // wCumeDistNumReg = scanPos - wPartStartReg + 1  (1-based partition-relative position of last peer)
+
         b.AddOp3(Opcode.Subtract, scanPosReg, wPartStartReg, wCumeDistNumReg);
         b.AddOp2(Opcode.AddImm, wCumeDistNumReg, 1);
     }
@@ -3587,7 +3587,7 @@ public static class SelectCompiler
         }
     }
 
-    // Nested query planning classes have been moved to SqlCompilerQueryPlanning.cs
+
 
     private static void EmitRTreeFilterIfNeeded(
         int cursor,
@@ -3650,7 +3650,7 @@ public static class SelectCompiler
             if (colIdx <= 0) continue;
 
             int dim = (colIdx - 1) / 2;
-            int minOrMax = (colIdx - 1) % 2; // 0=min coord col, 1=max coord col
+            int minOrMax = (colIdx - 1) % 2;
             if (!result.TryGetValue(dim, out var bd)) bd = (null, null);
 
             string effectiveOp = term.Reversed ? FlipOp(op) : op;
@@ -3672,7 +3672,7 @@ public static class SelectCompiler
         }
         return result;
     }
-    // Query planning helper methods have been moved to SqlCompilerQueryPlanning.cs (QueryPlanningHelpers class)
+
     private static string FlipOp(string op) => QueryPlanningHelpers.FlipOp(op);
     internal static List<WhereTerm> CollectWhereTerms(Expr? where) => QueryPlanningHelpers.CollectWhereTerms(where);
     private static bool IsLiteralOrParam(Expr e) => QueryPlanningHelpers.IsLiteralOrParam(e);
@@ -3680,7 +3680,7 @@ public static class SelectCompiler
     private static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx) => QueryPlanningHelpers.ExprRefsOnlyOuterCursors(e, innerCursor, ctx);
     private static Expr? TryGetRowidJoinProbe(Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx) => QueryPlanningHelpers.TryGetRowidJoinProbe(joinOn, innerCursor, innerTable, ctx);
 
-    // IndexJoinProbe class has been moved to SqlCompilerQueryPlanning.cs
+
 
 
     private static IndexJoinProbe? TryGetIndexJoinProbe(
@@ -4410,3 +4410,4 @@ public static class SelectCompiler
         return -1;
     }
 }
+

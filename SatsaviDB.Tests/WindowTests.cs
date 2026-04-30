@@ -437,7 +437,7 @@ public sealed class RangeFrameExtendedTests : IDisposable
     public RangeFrameExtendedTests()
     {
         _conn = DbHelper.OpenMemory();
-        // id, grp, val: peers at val=10 (rows 5,6), val=30 (rows 1,2)
+
         DbHelper.Exec(_conn, "CREATE TABLE t (id INT, grp TEXT, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'A',30),(2,'A',30),(3,'A',35),(4,'A',40),(5,'B',10),(6,'B',10),(7,'B',15)");
     }
@@ -762,3 +762,4 @@ public sealed class WindowNavFuncTests : IDisposable
         Assert.Equal(["1", "1", "2", "3", "3"], drank);
     }
 }
+

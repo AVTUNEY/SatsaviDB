@@ -54,3 +54,4 @@ internal static class TriggerCompiler
         }
     }
 }
+

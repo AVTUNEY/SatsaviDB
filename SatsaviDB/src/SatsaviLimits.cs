@@ -49,3 +49,4 @@ public static class SatsaviLimits
     public const int DefaultLookasideSize = 1_200;
     public const int DefaultLookasideSlots = 40;
 }
+

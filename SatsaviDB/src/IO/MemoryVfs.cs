@@ -281,3 +281,4 @@ internal sealed class MemoryFile : IVirtualFile
         }
     }
 }
+

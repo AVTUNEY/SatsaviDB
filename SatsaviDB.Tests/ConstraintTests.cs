@@ -336,3 +336,4 @@ public class DeferredForeignKeyTests
         Assert.Contains("FOREIGN KEY", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 }
+

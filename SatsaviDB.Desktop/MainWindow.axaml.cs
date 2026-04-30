@@ -231,3 +231,4 @@ public partial class MainWindow : Window
         return result.Trim();
     }
 }
+

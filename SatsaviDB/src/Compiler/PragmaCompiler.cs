@@ -783,3 +783,4 @@ internal static class PragmaCompiler
         => SelectCompiler.ExprLiteralInt(e);
 
 }
+

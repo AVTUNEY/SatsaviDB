@@ -155,9 +155,9 @@ public class VirtualTableTests
     {
         using var conn = DbHelper.OpenMemory();
         DbHelper.Exec(conn, "CREATE VIRTUAL TABLE pts USING rtree(id, minX, maxX, minY, maxY)");
-        DbHelper.Exec(conn, "INSERT INTO pts VALUES (1, 0.0, 2.0, 0.0, 2.0)");   // inside
-        DbHelper.Exec(conn, "INSERT INTO pts VALUES (2, 10.0, 12.0, 10.0, 12.0)"); // outside
-        DbHelper.Exec(conn, "INSERT INTO pts VALUES (3, 1.0, 3.0, 1.0, 3.0)");   // overlaps
+        DbHelper.Exec(conn, "INSERT INTO pts VALUES (1, 0.0, 2.0, 0.0, 2.0)");
+        DbHelper.Exec(conn, "INSERT INTO pts VALUES (2, 10.0, 12.0, 10.0, 12.0)");
+        DbHelper.Exec(conn, "INSERT INTO pts VALUES (3, 1.0, 3.0, 1.0, 3.0)");
 
         var ids = DbHelper.Column(conn, "SELECT id FROM pts WHERE minX >= 0.0 AND maxX <= 5.0", col: 0);
         Assert.DoesNotContain("2", ids);
@@ -411,3 +411,4 @@ public class JsonEachTests
         Assert.Equal(new[] { "a", "b", "c" }, vals);
     }
 }
+

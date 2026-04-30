@@ -24,3 +24,4 @@ public static class ComparerCache
     /// </summary>
     public static readonly StringComparer CurrentCultureIgnoreCase = StringComparer.CurrentCultureIgnoreCase;
 }
+

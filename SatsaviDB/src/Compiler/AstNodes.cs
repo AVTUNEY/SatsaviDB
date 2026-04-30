@@ -593,3 +593,4 @@ public static class StatementSerializer
 
     private static string Q(string name) => name.Contains('.') ? name : name;
 }
+

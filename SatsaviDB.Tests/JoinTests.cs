@@ -104,3 +104,4 @@ public sealed class FullOuterJoinTests : IDisposable
         Assert.Equal("3", r);
     }
 }
+

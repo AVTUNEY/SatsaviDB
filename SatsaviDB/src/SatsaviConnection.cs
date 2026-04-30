@@ -313,3 +313,4 @@ public sealed class SatsaviConnection : IDisposable
         attached.Dispose();
     }
 }
+

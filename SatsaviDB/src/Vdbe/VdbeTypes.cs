@@ -513,3 +513,4 @@ public sealed class Vdbe
     public VdbeCursor? Cursor(int i)
         => (i >= 0 && i < ApCsr.Length) ? ApCsr[i] : null;
 }
+

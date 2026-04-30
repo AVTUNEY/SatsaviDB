@@ -337,3 +337,4 @@ internal sealed class BenchResult
     public BenchResult(string n, double min, double med, double max, double a)
     { Name = n; Min = min; Med = med; Max = max; AllocMB = a; }
 }
+

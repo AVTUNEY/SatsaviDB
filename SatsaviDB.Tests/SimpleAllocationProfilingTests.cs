@@ -217,8 +217,8 @@ namespace SatsaviDB.Tests
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = @"
-                    SELECT category, COUNT(*), SUM(amount), AVG(amount) 
-                    FROM test 
+                    SELECT category, COUNT(*), SUM(amount), AVG(amount)
+                    FROM test
                     GROUP BY category
                 ";
                 using var reader = cmd.ExecuteReader();
@@ -261,9 +261,9 @@ namespace SatsaviDB.Tests
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = @"
-                    SELECT 
-                        UPPER(val), 
-                        LOWER(val), 
+                    SELECT
+                        UPPER(val),
+                        LOWER(val),
                         val || '_suffix'
                     FROM test
                 ";
@@ -400,8 +400,8 @@ namespace SatsaviDB.Tests
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = @"
-                    SELECT t1.id, t1.val, t2.data 
-                    FROM t1 
+                    SELECT t1.id, t1.val, t2.data
+                    FROM t1
                     JOIN t2 ON t1.id = t2.t1_id
                 ";
                 using var reader = cmd.ExecuteReader();
@@ -419,3 +419,4 @@ namespace SatsaviDB.Tests
         }
     }
 }
+

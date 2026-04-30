@@ -71,7 +71,7 @@ internal sealed partial class BTree
 
         cur.ApPage[0] = root;
         cur.AiIdx[0] = 0;
-        cur.ApPage[1] = child;  // Set ApPage[1] to maintain the page stack
+        cur.ApPage[1] = child;
         cur.IPage = 1;
         cur.PPage = child;
         cur.Ix = (ushort)Math.Min(cur.Ix, child.NCell);
@@ -430,3 +430,4 @@ internal sealed partial class BTree
         return n;
     }
 }
+

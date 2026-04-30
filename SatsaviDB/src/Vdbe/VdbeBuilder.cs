@@ -238,3 +238,4 @@ public sealed class VdbeBuilder
         return sb.ToString();
     }
 }
+

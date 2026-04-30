@@ -138,7 +138,7 @@ public class JsonFunctionTests
     public void JsonErrorPosition_Null_ReturnsZero()
         => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT json_error_position(NULL)"));
 
-    // json_array_insert
+
     [Fact]
     public void JsonArrayInsert_BeforeFirst()
     {
@@ -160,7 +160,7 @@ public class JsonFunctionTests
         Assert.Equal("[1,2,3,99]", r);
     }
 
-    // -> operator (returns JSON form — strings stay quoted)
+
     [Fact]
     public void ArrowOp_ExtractsString_ReturnsJsonQuoted()
     {
@@ -373,3 +373,4 @@ public class NewGapFunctionTests
         Assert.Equal("2.0", r);
     }
 }
+

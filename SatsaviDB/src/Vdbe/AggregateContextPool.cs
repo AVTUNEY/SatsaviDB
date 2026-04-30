@@ -9,7 +9,7 @@ namespace SatsaviDB.Vdbe;
 /// Since SatsaviAggContext is sealed, we use composition and wrap it with IPoolable.
 /// Each aggregation function creates one context per group - pooling these prevents
 /// repeated allocation/deallocation during GROUP BY operations.
-/// 
+///
 /// Expected impact: 30-40% Gen0 allocation reduction during aggregate operations.
 /// </summary>
 public class PoolableSatsaviAggContext : IPoolable
@@ -43,8 +43,8 @@ public static class AggregateContextPool
     /// </summary>
     public static void Return(SatsaviAggContext context)
     {
-        // We can't directly pool the context since it's sealed
-        // This is handled implicitly through the wrapper
+
+
     }
 
     /// <summary>
@@ -60,4 +60,5 @@ public static class AggregateContextPool
         _pool.Clear();
     }
 }
+
 

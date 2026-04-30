@@ -607,3 +607,4 @@ internal static class AdvancedBench
     private static SatsaviConnection Open() { var c = new SatsaviConnection(":memory:"); c.Open(); return c; }
     private static void Exec(SatsaviConnection c, string sql) { using var cmd = c.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
 }
+

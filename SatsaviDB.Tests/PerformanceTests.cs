@@ -279,3 +279,4 @@ public class PerformanceTests
         AssertUnder(nameof(Perf_StringFunctionChain_Under100ms), ms, 100);
     }
 }
+

@@ -2264,3 +2264,4 @@ public sealed class Parser
         t == TokenType.CurrentDate || t == TokenType.CurrentTime || t == TokenType.CurrentTimestamp ||
         t == TokenType.If;
 }
+

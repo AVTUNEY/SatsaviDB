@@ -250,3 +250,4 @@ internal static class CompoundSelectCompiler
         => SelectCompiler.ResolveCompoundOrderByCol(obExpr, cols);
 
 }
+

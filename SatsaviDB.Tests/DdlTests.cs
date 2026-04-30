@@ -197,7 +197,7 @@ public sealed class ViewTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO employees VALUES (1, 'alice')");
         DbHelper.Exec(_conn, "CREATE VIEW emp_view AS SELECT * FROM employees");
         DbHelper.Exec(_conn, "ALTER TABLE employees RENAME TO staff");
-        // After rename the view should still work via its updated SQL
+
         var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM emp_view");
         Assert.Equal("1", count);
     }
@@ -207,9 +207,9 @@ public sealed class ViewTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE contacts (id INTEGER, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO contacts VALUES (1, 'Alice'), (2, 'BOB')");
-        // Index on lower(name) expression — should build without throwing
+
         DbHelper.Exec(_conn, "CREATE INDEX idx_lower_name ON contacts(lower(name))");
-        // Data still queryable via full table scan
+
         var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM contacts");
         Assert.Equal("2", count);
     }
@@ -360,3 +360,4 @@ public sealed class AlterDropColumnTests : IDisposable
         Assert.Equal("30", DbHelper.Scalar(_conn, "SELECT c FROM t"));
     }
 }
+

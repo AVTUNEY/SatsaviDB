@@ -49,3 +49,4 @@ public class BulkInsertTests
         Assert.Equal("1500", Scalar(c, "SELECT COUNT(*) FROM t"));
     }
 }
+

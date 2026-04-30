@@ -834,3 +834,4 @@ internal sealed class Pager : IDisposable
 }
 
 internal enum SavepointOp { Begin, Release, Rollback }
+

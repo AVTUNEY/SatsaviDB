@@ -130,3 +130,4 @@ internal sealed class Bitvec
 
     private static uint Hash(uint x) => (x * 1) % NINT;
 }
+

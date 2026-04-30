@@ -136,3 +136,4 @@ internal static class JournalHeader
     public const int SectorSizeOffset = 20;
     public const int PageSizeOffset = 24;
 }
+

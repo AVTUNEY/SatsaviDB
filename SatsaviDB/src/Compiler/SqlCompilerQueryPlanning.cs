@@ -190,3 +190,4 @@ public static class QueryPlanningHelpers
         return null;
     }
 }
+

@@ -49,7 +49,7 @@ public class BTreeSeekTests
         var rng = new Random(0xC0FFEE);
         var ids = new int[20000];
         for (int i = 0; i < ids.Length; i++) ids[i] = i;
-        // Fisher-Yates shuffle.
+
         for (int i = ids.Length - 1; i > 0; i--)
         {
             int j = rng.Next(i + 1);
@@ -93,3 +93,4 @@ public class BTreeSeekTests
         }
     }
 }
+

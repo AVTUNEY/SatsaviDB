@@ -8,7 +8,7 @@ namespace SatsaviDB.Vdbe;
 /// Poolable List<byte[]> for ephemeral cursor row storage.
 /// Ephemeral cursors are temporary in-memory tables created during query execution
 /// (e.g., for DISTINCT, GROUP BY, set operations). Each creates a row list.
-/// 
+///
 /// Expected impact: 20-30% Gen0 allocation reduction for cursor-heavy queries.
 /// </summary>
 public class EphemeralRowList : List<byte[]>, IPoolable
@@ -59,3 +59,4 @@ public static class EphemeralRowListPool
         _pool.Clear();
     }
 }
+

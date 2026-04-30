@@ -214,7 +214,7 @@ public sealed class WithCteUpdateDeleteTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE extras (id INTEGER, label TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO extras VALUES (1,'one'),(2,'two')");
-        // Use UPDATE...FROM (JOIN-style) with CTE as the FROM source
+
         DbHelper.Exec(_conn, "WITH src AS (SELECT id, label FROM extras) UPDATE t SET val = src.label FROM src WHERE src.id = t.id AND t.id <= 2");
         Assert.Equal(["one", "two", "c", "d"], DbHelper.Column(_conn, "SELECT val FROM t ORDER BY id"));
     }
@@ -358,3 +358,4 @@ public sealed class DmlEdgeCaseTests : IDisposable
         Assert.Equal("9.0", DbHelper.Scalar(_conn, "SELECT score FROM t WHERE id=2"));
     }
 }
+

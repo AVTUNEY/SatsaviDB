@@ -84,3 +84,4 @@ public sealed class SatsaviParameterCollection
 
     internal System.Collections.Generic.List<SatsaviParameter> InternalList => _list;
 }
+

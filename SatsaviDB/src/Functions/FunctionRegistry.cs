@@ -101,3 +101,4 @@ public static class FunctionRegistry
         return _funcs.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
     }
 }
+

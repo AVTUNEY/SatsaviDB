@@ -587,16 +587,16 @@ public static class ExprCompiler
 
                         b.AddOp3(Opcode.Lt, iRowReg, ntileSmallLabel, iSmallReg);
 
-                        b.AddOp3(Opcode.Subtract, iRowReg, iSmallReg, tReg);            // tReg = iRow-iSmall
-                        b.AddOp3(Opcode.Divide, tReg, nSizeReg, tReg);                  // tReg = (iRow-iSmall)/nSize
-                        b.AddOp3(Opcode.Add, nLargeReg, tReg, targetReg);               // targetReg = nLarge + ...
+                        b.AddOp3(Opcode.Subtract, iRowReg, iSmallReg, tReg);
+                        b.AddOp3(Opcode.Divide, tReg, nSizeReg, tReg);
+                        b.AddOp3(Opcode.Add, nLargeReg, tReg, targetReg);
                         b.AddOp2(Opcode.AddImm, targetReg, 1);
                         b.AddOp2(Opcode.Goto, 0, ntileDoneLabel);
 
                         b.ResolveLabel(ntileSmallLabel);
                         b.AddOp2(Opcode.SCopy, nSizeReg, tReg);
-                        b.AddOp2(Opcode.AddImm, tReg, 1);                               // tReg = nSize+1
-                        b.AddOp3(Opcode.Divide, iRowReg, tReg, targetReg);              // targetReg = iRow/(nSize+1)
+                        b.AddOp2(Opcode.AddImm, tReg, 1);
+                        b.AddOp3(Opcode.Divide, iRowReg, tReg, targetReg);
                         b.AddOp2(Opcode.AddImm, targetReg, 1);
 
                         b.ResolveLabel(ntileDoneLabel);
@@ -1179,7 +1179,7 @@ public static class ExprCompiler
         }
         if (e.Args != null) foreach (var a in e.Args) if (ReferencesInner(a, innerAlias, innerTable)) return true;
         if (e.LeftExpr != null && ReferencesInner(e.LeftExpr, innerAlias, innerTable)) return true;
-        if (e.SubSelect != null) return true; // be conservative
+        if (e.SubSelect != null) return true;
         return false;
     }
 
@@ -1195,3 +1195,4 @@ public static class ExprCompiler
         }
     }
 }
+

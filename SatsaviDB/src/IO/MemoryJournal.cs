@@ -231,3 +231,4 @@ public sealed class MemoryJournal : IVirtualFile
         _first = _endChunk = null;
     }
 }
+

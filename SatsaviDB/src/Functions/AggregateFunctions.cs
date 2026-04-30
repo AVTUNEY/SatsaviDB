@@ -429,3 +429,4 @@ internal static class AggregateFunctions
         BuiltinFunctions.CopyMemToCtx(st.Value, ctx);
     }
 }
+

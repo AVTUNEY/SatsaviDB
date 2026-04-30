@@ -195,3 +195,4 @@ public enum ColumnType : int
     Blob = 4,
     Null = 5,
 }
+

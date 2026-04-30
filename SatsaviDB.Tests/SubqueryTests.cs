@@ -112,3 +112,4 @@ public sealed class RecursiveCteTests : IDisposable
         Assert.Equal(new[] { "1", "2", "3", "4" }, rows);
     }
 }
+

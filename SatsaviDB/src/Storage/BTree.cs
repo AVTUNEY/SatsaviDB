@@ -1445,3 +1445,4 @@ internal static class NullableExt
 }
 
 internal enum TransactionStatePublic { None = 0, Read = 1, Write = 2 }
+

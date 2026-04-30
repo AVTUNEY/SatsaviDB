@@ -38,7 +38,7 @@ namespace SatsaviDB.Tests
             var result = MeasureAllocations(operationName, iterations, _ =>
             {
                 try { operation(); }
-                catch { /* ignore errors in measurement loop */ }
+                catch {  }
             }, verbose: true);
 
             var recommendation = result.BytesPerOp switch
@@ -223,8 +223,8 @@ namespace SatsaviDB.Tests
                 {
                     using var cmd = _conn.CreateCommand();
                     cmd.CommandText = @"
-                        SELECT t1.id, t1.val, t2.data 
-                        FROM t1 
+                        SELECT t1.id, t1.val, t2.data
+                        FROM t1
                         JOIN t2 ON t1.id = t2.t1_id
                     ";
                     using var reader = cmd.ExecuteReader();
@@ -262,8 +262,8 @@ namespace SatsaviDB.Tests
                 {
                     using var cmd = _conn.CreateCommand();
                     cmd.CommandText = @"
-                        SELECT category, COUNT(*), SUM(amount), AVG(amount) 
-                        FROM test 
+                        SELECT category, COUNT(*), SUM(amount), AVG(amount)
+                        FROM test
                         GROUP BY category
                     ";
                     using var reader = cmd.ExecuteReader();
@@ -301,9 +301,9 @@ namespace SatsaviDB.Tests
                 {
                     using var cmd = _conn.CreateCommand();
                     cmd.CommandText = @"
-                        SELECT 
-                            UPPER(val), 
-                            LOWER(val), 
+                        SELECT
+                            UPPER(val),
+                            LOWER(val),
                             LENGTH(val),
                             SUBSTR(val, 1, 5),
                             val || '_suffix'
@@ -395,10 +395,10 @@ namespace SatsaviDB.Tests
                 {
                     using var cmd = _conn.CreateCommand();
                     cmd.CommandText = @"
-                        SELECT c.name, o.amount 
+                        SELECT c.name, o.amount
                         FROM customers c
                         WHERE EXISTS (
-                            SELECT 1 FROM orders o 
+                            SELECT 1 FROM orders o
                             WHERE o.customer_id = c.id AND o.amount > 100
                         )
                     ";
@@ -511,3 +511,4 @@ namespace SatsaviDB.Tests
         }
     }
 }
+

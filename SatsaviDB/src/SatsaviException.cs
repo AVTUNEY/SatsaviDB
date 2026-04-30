@@ -21,3 +21,4 @@ public sealed class SatsaviException : Exception
         return new SatsaviException(msg, rc);
     }
 }
+

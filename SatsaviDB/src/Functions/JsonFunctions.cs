@@ -696,3 +696,4 @@ internal static class JsonFunctions
 
     private static void JsonbEachStub(SatsaviContext ctx, Mem[] args) => ctx.SetNull();
 }
+

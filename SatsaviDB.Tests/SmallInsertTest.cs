@@ -47,3 +47,4 @@ public class SmallInsertTest
         Assert.Equal("500", Scalar(c, "SELECT COUNT(*) FROM t"));
     }
 }
+

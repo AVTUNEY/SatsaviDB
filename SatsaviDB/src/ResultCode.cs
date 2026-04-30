@@ -128,3 +128,4 @@ public static class ExtendedResultCode
 
     public static ResultCode Primary(int extendedCode) => (ResultCode)(extendedCode & 0xFF);
 }
+

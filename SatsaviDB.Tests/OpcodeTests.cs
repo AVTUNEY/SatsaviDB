@@ -213,3 +213,4 @@ public sealed class AggInverseTests : IDisposable
         Assert.Equal(new[] { "10", "30", "50", "100", "300" }, rows);
     }
 }
+

@@ -123,3 +123,4 @@ public sealed class SatsaviRandom
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Rotl(uint x, int n) => (x << n) | (x >> (32 - n));
 }
+

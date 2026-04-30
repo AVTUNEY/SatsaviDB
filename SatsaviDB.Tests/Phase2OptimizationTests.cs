@@ -100,14 +100,14 @@ public class Phase2OptimizationTests
     [Fact]
     public void SelectCompiler_WindowFunctionQuery_ExecutesCorrectly()
     {
-        // Test that window function queries still work after LINQ optimizations
+
         var conn = DbHelper.OpenMemory();
         try
         {
             DbHelper.Exec(conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, amount REAL, year INTEGER)");
             DbHelper.Exec(conn, "INSERT INTO sales VALUES (1, 100, 2020), (2, 200, 2020), (3, 150, 2021)");
 
-            // Execute window function query
+
             var rows = DbHelper.Query(conn, "SELECT id, amount, SUM(amount) OVER (PARTITION BY year) as yearly_total FROM sales ORDER BY id");
 
             Assert.NotNull(rows);
@@ -122,14 +122,14 @@ public class Phase2OptimizationTests
     [Fact]
     public void SelectCompiler_QueryPlanGeneration_PreallocationWorks()
     {
-        // Test that query plan generation with pre-allocated lists works
+
         var conn = DbHelper.OpenMemory();
         try
         {
             DbHelper.Exec(conn, "CREATE TABLE test (id INTEGER PRIMARY KEY, col1 TEXT, col2 TEXT, col3 TEXT)");
             DbHelper.Exec(conn, "INSERT INTO test VALUES (1, 'a', 'b', 'c')");
 
-            // Multiple aggregates to test pre-allocated lists
+
             var result = DbHelper.Scalar(conn, "SELECT COUNT(*) FROM test");
             Assert.NotNull(result);
             Assert.Equal("1", result);
@@ -143,14 +143,14 @@ public class Phase2OptimizationTests
     [Fact]
     public void SelectCompiler_ComplexWhereClause_LinqOptimizationsWork()
     {
-        // Test LINQ chain optimizations (FirstOrDefault replacements)
+
         var conn = DbHelper.OpenMemory();
         try
         {
             DbHelper.Exec(conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)");
             DbHelper.Exec(conn, "INSERT INTO users VALUES (1, 'Alice', 30), (2, 'Bob', 25), (3, 'Charlie', 35)");
 
-            // Query that triggers FirstOrDefault chains in query planning
+
             var rows = DbHelper.Query(conn, "SELECT * FROM users WHERE id = 2");
             Assert.Single(rows);
         }
@@ -163,7 +163,7 @@ public class Phase2OptimizationTests
     [Fact]
     public void SelectCompiler_InClauseWithPooling_Correct()
     {
-        // Test IN clause still works with window pooling changes
+
         var conn = DbHelper.OpenMemory();
         try
         {
@@ -171,7 +171,7 @@ public class Phase2OptimizationTests
             DbHelper.Exec(conn, "INSERT INTO products VALUES (1, 'A'), (2, 'B'), (3, 'C'), (4, 'A')");
 
             var rows = DbHelper.Query(conn, "SELECT * FROM products WHERE category IN ('A', 'C') ORDER BY id");
-            Assert.Equal(3, rows.Count); // id 1, 3, 4
+            Assert.Equal(3, rows.Count);
         }
         finally
         {
@@ -182,7 +182,7 @@ public class Phase2OptimizationTests
     [Fact]
     public void SelectCompiler_AggregateWithGroupBy_PreallocationCorrect()
     {
-        // Test GROUP BY with aggregates (uses pre-allocated lists)
+
         var conn = DbHelper.OpenMemory();
         try
         {
@@ -201,7 +201,7 @@ public class Phase2OptimizationTests
     [Fact]
     public void SelectCompiler_LargeInClause_WindowPoolDoesNotInterfere()
     {
-        // Test large IN clause doesn't interfere with window dictionary pooling
+
         var conn = DbHelper.OpenMemory();
         try
         {
@@ -211,7 +211,7 @@ public class Phase2OptimizationTests
                 DbHelper.Exec(conn, $"INSERT INTO data VALUES ({i}, 'status_{i % 5}')");
             }
 
-            // Large IN clause
+
             var inList = "('status_0', 'status_1', 'status_2', 'status_3', 'status_4')";
 
             var result = DbHelper.Scalar(conn, $"SELECT COUNT(*) FROM data WHERE status IN {inList}");
@@ -226,7 +226,7 @@ public class Phase2OptimizationTests
     [Fact]
     public void Phase2_AllPoolsIntegrate_Correctly()
     {
-        // Comprehensive test: all Phase 1 + Phase 2 pools working together
+
         var conn = DbHelper.OpenMemory();
         try
         {
@@ -239,7 +239,7 @@ public class Phase2OptimizationTests
                 ")"
             );
 
-            // Insert data
+
             for (int i = 1; i <= 20; i++)
             {
                 string region = i % 3 == 0 ? "North" : (i % 3 == 1 ? "South" : "East");
@@ -248,10 +248,10 @@ public class Phase2OptimizationTests
                 );
             }
 
-            // Complex query with:
-            // - Window functions (uses WindowDictionaryPool)
-            // - GROUP BY (uses pre-allocated lists)
-            // - IN clause (uses EphemeralSetPool from Phase 1)
+
+
+
+
             var rows = DbHelper.Query(conn,
                 "SELECT " +
                 "  region," +
@@ -265,7 +265,7 @@ public class Phase2OptimizationTests
             );
 
             Assert.True(rows.Count > 0, "Query should return results");
-            Assert.Equal(2, rows.Count); // North and South
+            Assert.Equal(2, rows.Count);
         }
         finally
         {
@@ -273,3 +273,4 @@ public class Phase2OptimizationTests
         }
     }
 }
+

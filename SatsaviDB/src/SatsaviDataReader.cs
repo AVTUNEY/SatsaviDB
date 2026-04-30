@@ -37,14 +37,14 @@ public sealed class SatsaviDataReader : IDisposable
         if (_hasRow)
         {
             _hasRow = false;
-            _cachedRowId = -1;  // Invalidate cache on row change
+            _cachedRowId = -1;
             return true;
         }
 
         var result = _stmt.Step();
         if (result == StepResult.Row)
         {
-            _cachedRowId = -1;  // Invalidate cache on new row
+            _cachedRowId = -1;
             return true;
         }
         _done = true;
@@ -61,7 +61,7 @@ public sealed class SatsaviDataReader : IDisposable
         }
         _hasRow = result == StepResult.Row;
         if (!_hasRow) _done = true;
-        else _cachedRowId = 0;  // Mark as new row
+        else _cachedRowId = 0;
     }
 
     public int FieldCount => _stmt.ColumnCount;
@@ -179,3 +179,4 @@ public sealed class SatsaviDataReader : IDisposable
         return dt;
     }
 }
+

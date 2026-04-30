@@ -156,3 +156,4 @@ public class InsertOrIgnoreUniqueTests : IDisposable
         Assert.Equal("2", count);
     }
 }
+

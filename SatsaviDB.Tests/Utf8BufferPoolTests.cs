@@ -37,7 +37,7 @@ namespace SatsaviDB.Tests
         [Fact]
         public void EncodeToPooled_UnicodeString_HandlesMultiByteCharacters()
         {
-            string input = "Hello, 世界! 🌍"; // Mix of ASCII, CJK, emoji
+            string input = "Hello, 世界! 🌍";
             byte[] result = Utf8BufferPool.EncodeToPooled(input);
 
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
@@ -47,7 +47,7 @@ namespace SatsaviDB.Tests
         [Fact]
         public void EncodeToHybrid_SmallString_UsesStackAllocation()
         {
-            string input = "Small"; // 5 bytes
+            string input = "Small";
             byte[] result = Utf8BufferPool.EncodeToHybrid(input);
 
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);
@@ -238,3 +238,4 @@ namespace SatsaviDB.Tests
         }
     }
 }
+
