@@ -1056,8 +1056,8 @@ public static class SelectCompiler
                 if (sel.Limit != null && hasOrderBy)
                 {
                     limitValue = 1000;
-               
-                    useExternalSort = false; // PHASE 3.2c: Top-K heap needs refinement for DESC queries
+                    
+                    useExternalSort = false;
                     
                     if (useExternalSort)
                     {

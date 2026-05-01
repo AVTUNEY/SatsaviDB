@@ -4,7 +4,7 @@ namespace SatsaviDB.Vdbe;
 
 public sealed class TopKHeap
 {
-    private List<int> _heap; 
+    private List<int> _heap;
     private Func<Mem[]> _bufGetter;
     private Func<int> _strideGetter;
     private int _k;
@@ -27,7 +27,7 @@ public sealed class TopKHeap
         _comparer = null;
         _useDescComparison = desc.Length > 0 && desc[0];
     }
-    
+
     private SorterComparer GetComparer()
     {
         if (_comparer == null)
@@ -36,6 +36,7 @@ public sealed class TopKHeap
             var stride = _strideGetter();
             _comparer = new SorterComparer(buf, stride, _nOrderBy, _desc, _collations);
         }
+
         return _comparer;
     }
 
@@ -59,13 +60,12 @@ public sealed class TopKHeap
 
         if (isBetter)
         {
-            // Replace worst item with new row
             _heap[0] = rowIndex;
             SiftDown(0);
             return true;
         }
 
-        return false; // Row not in top-K, discard
+        return false;
     }
 
     public int[] ExtractSorted()
@@ -79,10 +79,7 @@ public sealed class TopKHeap
 
         for (int i = tempHeap.Count - 1; i >= 0; i--)
         {
-            // For DESC queries with min-heap, extraction order is already DESC
-            // We fill from index 0 onward to maintain DESC order in result
-            int resultIdx = _useDescComparison ? (tempHeap.Count - 1 - i) : i;
-            result[resultIdx] = tempHeap[0];
+            result[i] = tempHeap[0];
             tempHeap[0] = tempHeap[i];
             tempHeap.RemoveAt(i);
             if (tempHeap.Count > 0)
@@ -104,8 +101,8 @@ public sealed class TopKHeap
             if (left < size)
             {
                 int cmp = GetComparer().Compare(heap[left], heap[smallest]);
-                if (!_useDescComparison)
-                    cmp = -cmp;
+                // Always flip to properly handle both min-heap (DESC) and max-heap (ASC)
+                cmp = -cmp;
                 if (cmp < 0)
                     smallest = left;
             }
@@ -113,8 +110,7 @@ public sealed class TopKHeap
             if (right < size)
             {
                 int cmp = GetComparer().Compare(heap[right], heap[smallest]);
-                if (!_useDescComparison)
-                    cmp = -cmp;
+                cmp = -cmp;
                 if (cmp < 0)
                     smallest = right;
             }
@@ -147,8 +143,7 @@ public sealed class TopKHeap
             if (left < size)
             {
                 int cmp = GetComparer().Compare(_heap[left], _heap[smallest]);
-                if (!_useDescComparison)
-                    cmp = -cmp; // Flip for max-heap (ASC keeps K smallest)
+                cmp = -cmp;
 
                 if (cmp < 0) smallest = left;
             }
@@ -156,8 +151,7 @@ public sealed class TopKHeap
             if (right < size)
             {
                 int cmp = GetComparer().Compare(_heap[right], _heap[smallest]);
-                if (!_useDescComparison)
-                    cmp = -cmp; // Flip for max-heap (ASC keeps K smallest)
+                cmp = -cmp;
 
                 if (cmp < 0) smallest = right;
             }
