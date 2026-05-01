@@ -99,6 +99,8 @@ public class JoinStrategy
     public JoinType Strategy { get; set; }
     public string? Description { get; set; }
     public long EstimatedCost { get; set; }
+    public string? TableAlias { get; set; }
+    public bool IsSelfJoin { get; set; }
 
-    public override string ToString() => $"{Strategy} (est: {EstimatedCost}ms)";
+    public override string ToString() => $"{Strategy} (est: {EstimatedCost}ms, table: {TableAlias}, self-join: {IsSelfJoin})";
 }
