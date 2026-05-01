@@ -7,6 +7,7 @@ using System.Text;
 using SatsaviDB.Utils;
 using SatsaviDB.Utils.Common;
 using SatsaviDB.Utils.Codecs;
+using SatsaviDB.Utils.Memory;
 using SatsaviDB.Vdbe;
 using SatsaviDB.Compiler;
 
@@ -531,6 +532,18 @@ internal static class BuiltinFunctions
     {
         var pa = args[0];
         var sa = args[1];
+        
+        string pattern = Str(pa) ?? "";
+        string str = Str(sa) ?? "";
+        
+        // Check cache first
+        if (PatternMatchCache.TryGetGlob(pattern, str, out var cached))
+        {
+            ctx.SetInt64(cached ? 1 : 0);
+            return;
+        }
+
+        bool result;
         if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
             && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null)
         {
@@ -538,17 +551,28 @@ internal static class BuiltinFunctions
             var sSpan = sa.Z.AsSpan(0, sa.N);
             if (IsAscii(pSpan) && IsAscii(sSpan))
             {
-                ctx.SetInt64(SatsaviUtil.Glob(pSpan, sSpan) ? 1 : 0);
+                result = SatsaviUtil.Glob(pSpan, sSpan);
+                ctx.SetInt64(result ? 1 : 0);
+                PatternMatchCache.CacheGlob(pattern, str, result);
                 return;
             }
         }
 
-        string pattern = Str(pa) ?? "";
-        string str = Str(sa) ?? "";
-        ctx.SetInt64(GlobMatch(pattern, str) ? 1 : 0);
+        result = GlobMatch(pattern, str);
+        ctx.SetInt64(result ? 1 : 0);
     }
 
     internal static bool GlobMatch(string pattern, string text)
+    {
+        if (PatternMatchCache.TryGetGlob(pattern, text, out var cached))
+            return cached;
+
+        var result = GlobMatchImpl(pattern, text);
+        PatternMatchCache.CacheGlob(pattern, text, result);
+        return result;
+    }
+
+    private static bool GlobMatchImpl(string pattern, string text)
     {
         int pi = 0, ti = 0;
         while (pi < pattern.Length && ti < text.Length)
@@ -559,7 +583,7 @@ internal static class BuiltinFunctions
                 while (pi < pattern.Length && pattern[pi] == '*') pi++;
                 if (pi == pattern.Length) return true;
                 for (int k = ti; k <= text.Length; k++)
-                    if (GlobMatch(pattern[pi..], text[k..])) return true;
+                    if (GlobMatchImpl(pattern[pi..], text[k..])) return true;
                 return false;
             }
             if (pc == '?' || pc == text[ti]) { pi++; ti++; }
@@ -585,6 +609,19 @@ internal static class BuiltinFunctions
             if (esc.HasValue && esc.Value < 0x80) escByte = (byte)esc.Value;
         }
 
+        string pattern = Str(pa) ?? "";
+        string str = Str(sa) ?? "";
+
+        if (!hasEsc && !caseSensitive)
+        {
+            if (PatternMatchCache.TryGetLike(pattern, str, out var cached))
+            {
+                ctx.SetInt64(cached ? 1 : 0);
+                return;
+            }
+        }
+
+        bool result;
         if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
             && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null
             && (!hasEsc || escByte != 0))
@@ -593,14 +630,18 @@ internal static class BuiltinFunctions
             var sSpan = sa.Z.AsSpan(0, sa.N);
             if (caseSensitive || (IsAscii(pSpan) && IsAscii(sSpan)))
             {
-                ctx.SetInt64(SatsaviUtil.Like(pSpan, sSpan, escByte, caseSensitive) ? 1 : 0);
+                result = SatsaviUtil.Like(pSpan, sSpan, escByte, caseSensitive);
+                ctx.SetInt64(result ? 1 : 0);
+                
+                if (!hasEsc && !caseSensitive)
+                    PatternMatchCache.CacheLike(pattern, str, result);
+                
                 return;
             }
         }
 
-        string pattern = Str(pa) ?? "";
-        string str = Str(sa) ?? "";
-        ctx.SetInt64(LikeMatch(pattern, str, esc, caseSensitive) ? 1 : 0);
+        result = LikeMatch(pattern, str, esc, caseSensitive);
+        ctx.SetInt64(result ? 1 : 0);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -612,6 +653,22 @@ internal static class BuiltinFunctions
     }
 
     internal static bool LikeMatch(string pattern, string text, char? escape, bool caseSensitive = false)
+    {
+        if (escape == null && !caseSensitive)
+        {
+            if (PatternMatchCache.TryGetLike(pattern, text, out var cached))
+                return cached;
+        }
+
+        var result = LikeMatchImpl(pattern, text, escape, caseSensitive);
+
+        if (escape == null && !caseSensitive)
+            PatternMatchCache.CacheLike(pattern, text, result);
+
+        return result;
+    }
+
+    private static bool LikeMatchImpl(string pattern, string text, char? escape, bool caseSensitive = false)
     {
         int pi = 0, ti = 0;
         while (pi < pattern.Length)
@@ -633,7 +690,7 @@ internal static class BuiltinFunctions
                 while (pi < pattern.Length && pattern[pi] == '%') pi++;
                 if (pi == pattern.Length) return true;
                 for (int k = ti; k <= text.Length; k++)
-                    if (LikeMatch(pattern[pi..], text[k..], escape, caseSensitive)) return true;
+                    if (LikeMatchImpl(pattern[pi..], text[k..], escape, caseSensitive)) return true;
                 return false;
             }
             if (pc == '_') { pi++; if (ti < text.Length) ti++; else return false; continue; }
