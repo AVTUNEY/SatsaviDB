@@ -27,8 +27,15 @@ namespace SatsaviDB.Utils.Common
         {
             int aBase = a * _stride;
             int bBase = b * _stride;
+            
+            if (aBase >= _buf.Length || bBase >= _buf.Length)
+                return a.CompareTo(b);
+            
             for (int k = 0; k < _nOrderBy && k < _stride; k++)
             {
+                if (aBase + k >= _buf.Length || bBase + k >= _buf.Length)
+                    break;
+                    
                 string? coll = _collations != null && k < _collations.Length ? _collations[k] : null;
 
                 if (coll != null)

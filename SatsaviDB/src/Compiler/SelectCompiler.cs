@@ -120,7 +120,6 @@ public static class SelectCompiler
             return;
         }
 
-        // Apply query optimizations (subquery flattening, hoisting, predicate pushdown)
         sel = QueryOptimizer.Optimize(sel);
 
         NormalizeRightJoins(sel);
@@ -1035,47 +1034,114 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
             }
 
-            int sorterCursor = -1;
-            int sortBase = -1;
-            if (hasOrderBy)
+            IndexInfo? matchingCompositeIndex = null;
+            if (hasOrderBy && cursorMap.Count == 1 && ctx.Tables.Count >= 1)
             {
-                sorterCursor = cursorCount++;
-                b.AllocCursor(sorterCursor + 1);
-                sortBase = ctx.AllocTemp(nOrderBy + nCols);
-
-                var descFlags = new int[nOrderBy];
-                for (int k = 0; k < nOrderBy; k++)
-                    descFlags[k] = sel.OrderBy![k].Desc ? 1 : 0;
-                var collFlags = new string?[nOrderBy];
-                for (int k = 0; k < nOrderBy; k++)
-                    collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
+                var (tAlias, tInfo, tCursor) = ctx.Tables[0];
                 
-                bool useExternalSort = false;
-                int? limitValue = null;
+                List<string> orderByColumns = new();
+                List<bool> orderByDesc = new();
+                bool allColumnsSimple = true;
                 
-                if (sel.Limit != null && hasOrderBy)
+                foreach (var obItem in sel.OrderBy!)
                 {
-                    limitValue = 1000;
-                    
-                    useExternalSort = false;
-                    
-                    if (useExternalSort)
+                    if (obItem.Expr.Kind == ExprKind.Column && obItem.Expr.Name != null)
                     {
-                        var sortMeta = new SortMetadata
-                        {
-                            SorterCursor = sorterCursor,
-                            UseExternalSort = true,
-                            Limit = limitValue,
-                            SortColumnCount = nOrderBy,
-                            SortDescending = descFlags[0] == 1
-                        };
-                        b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
-                        b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
+                        orderByColumns.Add(obItem.Expr.Name);
+                        orderByDesc.Add(obItem.Desc);
+                    }
+                    else
+                    {
+                        allColumnsSimple = false;
+                        break;
                     }
                 }
                 
-                b.AddOp4(Opcode.SorterOpen, sorterCursor, nOrderBy, 0,
-                         new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
+                // Find index matching ALL order by columns in exact order
+                if (allColumnsSimple && orderByColumns.Count > 0)
+                {
+                    var tableIndexes = schema.IndexesForTable(tInfo.Name);
+                    foreach (var idx in tableIndexes)
+                    {
+                        // Index must have at least as many columns as ORDER BY
+                        // Verify all arrays have sufficient elements
+                        if (idx.Columns.Count >= orderByColumns.Count &&
+                            idx.Descending.Count >= orderByColumns.Count)
+                        {
+                            bool matches = true;
+                            for (int i = 0; i < orderByColumns.Count; i++)
+                            {
+                                if (idx.Columns[i] != orderByColumns[i] ||
+                                    idx.Descending[i] != orderByDesc[i])
+                                {
+                                    matches = false;
+                                    break;
+                                }
+                            }
+                            
+                            if (matches)
+                            {
+                                matchingCompositeIndex = idx;
+                                break;  // Use first matching index
+                            }
+                        }
+                    }
+                }
+            }
+
+            int sorterCursor = -1;
+            int sortBase = -1;
+            int indexCursorForOrder = -1;
+            if (hasOrderBy)
+            {
+                if (matchingCompositeIndex == null)
+                {
+                    sorterCursor = cursorCount++;
+                    b.AllocCursor(sorterCursor + 1);
+                    sortBase = ctx.AllocTemp(nOrderBy + nCols);
+
+                    var descFlags = new int[nOrderBy];
+                    for (int k = 0; k < nOrderBy; k++)
+                        descFlags[k] = sel.OrderBy![k].Desc ? 1 : 0;
+                    var collFlags = new string?[nOrderBy];
+                    for (int k = 0; k < nOrderBy; k++)
+                        collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
+                    
+                    bool useExternalSort = false;
+                    int? limitValue = null;
+                    
+                    if (sel.Limit != null && hasOrderBy)
+                    {
+                        if (sel.Limit.Kind == ExprKind.Lit_Int)
+                        {
+                            limitValue = (int)sel.Limit.IntVal;
+                            useExternalSort = true;  // Enable TopKHeap
+                        }
+                        
+                        if (useExternalSort && limitValue.HasValue)
+                        {
+                            var sortMeta = new SortMetadata
+                            {
+                                SorterCursor = sorterCursor,
+                                UseExternalSort = true,
+                                Limit = limitValue,
+                                SortColumnCount = nOrderBy,
+                                SortDescending = descFlags[0] == 1
+                            };
+                            b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+                            b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
+                        }
+                    }
+                    
+                    b.AddOp4(Opcode.SorterOpen, sorterCursor, nOrderBy, 0,
+                             new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
+                }
+                else
+                {
+                    // Composite index-based ORDER BY (no sorter needed)
+                    indexCursorForOrder = cursorCount++;
+                    b.AllocCursor(indexCursorForOrder + 1);
+                }
             }
 
             if (cursorMap.Count == 1 && ctx.Tables.Count >= 1)
@@ -1454,14 +1520,20 @@ public static class SelectCompiler
 
             if (hasOrderBy)
             {
+                if (matchingCompositeIndex != null)
+                {
 
-                for (int k = 0; k < nOrderBy; k++)
-                    ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
+                }
+                else
+                {
+                    for (int k = 0; k < nOrderBy; k++)
+                        ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
 
-                for (int k = 0; k < nCols; k++)
-                    ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
+                    for (int k = 0; k < nCols; k++)
+                        ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
 
-                b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                    b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                }
             }
             else
             {
@@ -1688,9 +1760,18 @@ public static class SelectCompiler
                 b.ResolveLabel(fojEnd2);
             }
 
-            b.AddOp1(Opcode.SorterSort, sorterCursor);
-
             int sortEndLabel = b.MakeLabel();
+
+            if (matchingCompositeIndex != null)
+            {
+                b.AddOp4Str(Opcode.OpenIndex, indexCursorForOrder, 0, 0, matchingCompositeIndex.Name);
+                b.AddOp2(Opcode.Rewind, indexCursorForOrder, sortEndLabel);
+            }
+            else
+            {
+                b.AddOp1(Opcode.SorterSort, sorterCursor);
+                b.AddOp2(Opcode.Rewind, sorterCursor, sortEndLabel);
+            }
 
             int resultBase = ctx.AllocTemp(Math.Max(nCols, 1));
             int obDistSetReg = -1;
@@ -1701,8 +1782,6 @@ public static class SelectCompiler
                 obDistKeyReg = ctx.AllocTemp();
                 b.AddOp2(Opcode.Null, 0, obDistSetReg);
             }
-
-            b.AddOp2(Opcode.Rewind, sorterCursor, sortEndLabel);
 
             int sortLoopTop = b.Vdbe.NOp;
 
@@ -1717,31 +1796,71 @@ public static class SelectCompiler
                 b.ResolveLabel(dontSkipL2);
             }
 
-            b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, nCols);
-
-            int sortDistSkipLabel = -1;
-            if (sel.Distinct)
+            if (matchingCompositeIndex != null)
             {
-                sortDistSkipLabel = b.MakeLabel();
-                b.AddOp3(Opcode.MakeRecord, resultBase, nCols, obDistKeyReg);
-                b.AddOp3(Opcode.EphHas, obDistSetReg, sortDistSkipLabel, obDistKeyReg);
-                b.AddOp3(Opcode.EphAdd, obDistSetReg, 0, obDistKeyReg);
-            }
-            b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+                int rowidReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.IdxRowid, indexCursorForOrder, rowidReg);
+                
+                int idxSkipL = b.MakeLabel();
+                b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, idxSkipL, rowidReg);
+                
+                for (int i = 0; i < nCols; i++)
+                    ExprCompiler.Compile(resultExprs[i].Expression!, resultBase + i, ctx);
+                
+                int sortDistSkipLabel = -1;
+                if (sel.Distinct)
+                {
+                    sortDistSkipLabel = b.MakeLabel();
+                    b.AddOp3(Opcode.MakeRecord, resultBase, nCols, obDistKeyReg);
+                    b.AddOp3(Opcode.EphHas, obDistSetReg, sortDistSkipLabel, obDistKeyReg);
+                    b.AddOp3(Opcode.EphAdd, obDistSetReg, 0, obDistKeyReg);
+                }
+                b.AddOp2(Opcode.ResultRow, resultBase, nCols);
 
-            int sortLimitHitLabel = -1;
-            if (limitReg >= 0)
+                int sortLimitHitLabel = -1;
+                if (limitReg >= 0)
+                {
+                    sortLimitHitLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, sortLimitHitLabel);
+                }
+
+                if (sel.Distinct) b.ResolveLabel(sortDistSkipLabel);
+                if (offsetReg >= 0) b.ResolveLabel(sortSkipLabel);
+                
+                b.ResolveLabel(idxSkipL);
+                b.AddOp2(Opcode.Next, indexCursorForOrder, sortLoopTop);
+                b.ResolveLabel(sortEndLabel);
+                if (limitReg >= 0) b.ResolveLabel(sortLimitHitLabel);
+            }
+            else
             {
-                sortLimitHitLabel = b.MakeLabel();
-                b.AddOp2(Opcode.DecrJumpZero, limitReg, sortLimitHitLabel);
+                // Sorter-based: extract from sorter
+                b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, nCols);
+
+                int sortDistSkipLabel = -1;
+                if (sel.Distinct)
+                {
+                    sortDistSkipLabel = b.MakeLabel();
+                    b.AddOp3(Opcode.MakeRecord, resultBase, nCols, obDistKeyReg);
+                    b.AddOp3(Opcode.EphHas, obDistSetReg, sortDistSkipLabel, obDistKeyReg);
+                    b.AddOp3(Opcode.EphAdd, obDistSetReg, 0, obDistKeyReg);
+                }
+                b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+
+                int sortLimitHitLabel = -1;
+                if (limitReg >= 0)
+                {
+                    sortLimitHitLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, sortLimitHitLabel);
+                }
+
+                if (sel.Distinct) b.ResolveLabel(sortDistSkipLabel);
+                if (offsetReg >= 0) b.ResolveLabel(sortSkipLabel);
+
+                b.AddOp2(Opcode.SorterNext, sorterCursor, sortLoopTop);
+                b.ResolveLabel(sortEndLabel);
+                if (limitReg >= 0) b.ResolveLabel(sortLimitHitLabel);
             }
-
-            if (sel.Distinct) b.ResolveLabel(sortDistSkipLabel);
-            if (offsetReg >= 0) b.ResolveLabel(sortSkipLabel);
-
-            b.AddOp2(Opcode.SorterNext, sorterCursor, sortLoopTop);
-            b.ResolveLabel(sortEndLabel);
-            if (limitReg >= 0) b.ResolveLabel(sortLimitHitLabel);
             if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
         }
         else
@@ -3839,7 +3958,8 @@ public static class SelectCompiler
                     ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
                     : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
 
-                if (!colMatch || (string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
+                // Skip if: no column match OR (alias is specified AND doesn't match our table)
+                if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
                     continue;
 
                 if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
