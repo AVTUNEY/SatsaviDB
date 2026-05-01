@@ -306,6 +306,7 @@ public sealed class SorterState
     public bool[] Desc = Array.Empty<bool>();
     public string?[]? Collations = null;
     public int ReadIdx = -1;
+    private bool _ownDesc = false;
 
     public void EnsureCapacity(int rowsNeeded, int stride)
     {
@@ -415,7 +416,23 @@ public sealed class SorterState
             s_intPool.Return(SortedIdx);
             SortedIdx = Array.Empty<int>();
         }
+        if (Desc.Length > 0 && _ownDesc)
+        {
+            Utils.Memory.SortComparisonBufferPool.ReturnBoolArray(Desc);
+            Desc = Array.Empty<bool>();
+            _ownDesc = false;
+        }
         Stride = 0;
+    }
+
+    public void SetPooledDesc(bool[] pooledDesc)
+    {
+        if (Desc.Length > 0 && _ownDesc)
+        {
+            Utils.Memory.SortComparisonBufferPool.ReturnBoolArray(Desc);
+        }
+        Desc = pooledDesc;
+        _ownDesc = true;
     }
 }
 

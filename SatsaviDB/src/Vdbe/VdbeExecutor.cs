@@ -1949,11 +1949,23 @@ public sealed class VdbeExecutor
                         var cur = _v.ApCsr[csr];
                         cur.ECurType = CursorType.Sorter;
                         cur.NullRow = true;
-                        bool[] desc = op.P4.Ai != null
-                            ? System.Linq.Enumerable.Select(op.P4.Ai, x => x != 0).ToArray()
-                            : new bool[Math.Max(nOrderBy, 0)];
+                        
+                        bool[] desc = null;
+                        if (op.P4.Ai != null)
+                        {
+                            desc = Utils.Memory.SortComparisonBufferPool.RentBoolArray(op.P4.Ai.Length);
+                            for (int i = 0; i < op.P4.Ai.Length; i++)
+                                desc[i] = op.P4.Ai[i] != 0;
+                        }
+                        else
+                        {
+                            desc = Utils.Memory.SortComparisonBufferPool.RentBoolArray(Math.Max(nOrderBy, 0));
+                        }
+                        
                         string?[]? collations = op.P4.P as string?[];
-                        cur.PSorter = new SorterState { NOrderBy = nOrderBy, Desc = desc, Collations = collations };
+                        var sorter = new SorterState { NOrderBy = nOrderBy, Collations = collations };
+                        sorter.SetPooledDesc(desc);
+                        cur.PSorter = sorter;
                         break;
                     }
 
