@@ -2474,7 +2474,7 @@ public sealed class VdbeExecutor
                 case Opcode.RowSetAdd:
                     {
                         ref Mem rsReg = ref aMem[op.P1];
-                        if (rsReg.RowSet == null) rsReg.RowSet = new SortedSet<long>();
+                        if (rsReg.RowSet == null) rsReg.SetPooledRowSet(Utils.Memory.RowSetPool.Rent());
                         rsReg.RowSet.Add(IntVal(aMem[op.P2]));
                         break;
                     }
@@ -2501,7 +2501,7 @@ public sealed class VdbeExecutor
                             nextPc = op.P2;
                         else
                         {
-                            if (rsReg.RowSet == null) rsReg.RowSet = new SortedSet<long>();
+                            if (rsReg.RowSet == null) rsReg.SetPooledRowSet(Utils.Memory.RowSetPool.Rent());
                             rsReg.RowSet.Add(rowid);
                         }
                         break;

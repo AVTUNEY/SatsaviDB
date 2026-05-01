@@ -42,6 +42,7 @@ public struct Mem
     public Action<object?>? XDel;
     public SortedSet<long>? RowSet;
     public HashSet<long>? BloomFilter;
+    private bool _rowSetFromPool;
 
     public Mem() { Flags = MemFlags.Null; }
 
@@ -156,6 +157,23 @@ public struct Mem
         }
         Z = null;
         N = 0;
+    }
+
+    public void ReleaseRowSet()
+    {
+        if (RowSet != null && _rowSetFromPool)
+        {
+            Utils.Memory.RowSetPool.Return(RowSet);
+            RowSet = null;
+            _rowSetFromPool = false;
+        }
+    }
+
+    public void SetPooledRowSet(SortedSet<long> rowSet)
+    {
+        ReleaseRowSet();
+        RowSet = rowSet;
+        _rowSetFromPool = true;
     }
 
     public Mem ShallowCopy()
