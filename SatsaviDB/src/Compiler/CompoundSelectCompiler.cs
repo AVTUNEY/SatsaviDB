@@ -32,11 +32,24 @@ internal static class CompoundSelectCompiler
 
         const int outCsr = 0;
         int sortCsr = hasOrderBy ? 1 : -1;
-        b.AllocCursor(hasOrderBy ? 2 : 1);
-        b.AddOp2(Opcode.OpenEphemeral, outCsr, nCols);
-
+        
         bool hasIntersectOrExcept = branches.Any(br =>
             br.Op == CompoundOp.Intersect || br.Op == CompoundOp.Except);
+        
+        bool canStreamUnion = !hasOrderBy && 
+                             !hasIntersectOrExcept && 
+                             !rightmost.Distinct &&
+                             branches.All(br => br.Op == CompoundOp.UnionAll);
+
+        if (canStreamUnion)
+        {
+            b.AllocCursor(1);
+            CompileStreamingUnion(branches, b, ctx, nCols, limitExpr, offsetExpr);
+            return;
+        }
+
+        b.AllocCursor(hasOrderBy ? 2 : 1);
+        b.AddOp2(Opcode.OpenEphemeral, outCsr, nCols);
 
 
 
@@ -236,6 +249,103 @@ internal static class CompoundSelectCompiler
 
         b.AddOp0(Opcode.Halt);
 
+        b.SetNumCols(nCols);
+
+        for (int i = 0; i < nCols; i++)
+        {
+            var rc = branches[0].Sel.Columns[i];
+            string colName = rc.Alias ?? StatementSerializer.ExprToSql(rc.Expression);
+            b.SetColName(i, 0, colName);
+        }
+    }
+
+    private static void CompileStreamingUnion(
+        List<(Select Sel, CompoundOp Op)> branches,
+        VdbeBuilder b,
+        CompileContext ctx,
+        int nCols,
+        Expr limitExpr,
+        Expr offsetExpr)
+    {
+        int limitReg = -1, offsetReg = -1;
+        if (limitExpr != null)
+        {
+            limitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(limitExpr, limitReg, ctx);
+        }
+        if (offsetExpr != null)
+        {
+            offsetReg = ctx.AllocTemp();
+            ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
+        }
+
+        int haltLabel = b.MakeLabel();
+
+        for (int branchIdx = 0; branchIdx < branches.Count; branchIdx++)
+        {
+            string branchSql = StatementSerializer.SelectBranchToSql(branches[branchIdx].Sel);
+            const int streamCsr = 0;
+            b.AddOp4Str(Opcode.SubQueryEval, streamCsr, 0, 0, branchSql);
+
+            b.AddOp2(Opcode.Rewind, streamCsr, haltLabel);
+            int loopTop = b.Vdbe.NOp;
+
+            int baseReg = ctx.AllocTemp(nCols);
+            
+            if (offsetReg >= 0)
+            {
+                int dontSkip = b.MakeLabel();
+                int skipRow = b.MakeLabel();
+                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
+                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                b.AddOp2(Opcode.Goto, 0, skipRow);
+                b.ResolveLabel(dontSkip);
+                
+                for (int i = 0; i < nCols; i++)
+                    b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
+                b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+                
+                if (limitReg >= 0)
+                {
+                    int limHit = b.MakeLabel();
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
+                    b.ResolveLabel(skipRow);
+                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
+                    b.ResolveLabel(haltLabel);
+                    b.ResolveLabel(limHit);
+                    return; // Stop processing branches after LIMIT hit
+                }
+                else
+                {
+                    b.ResolveLabel(skipRow);
+                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
+                    b.ResolveLabel(haltLabel);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < nCols; i++)
+                    b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
+                b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+                
+                if (limitReg >= 0)
+                {
+                    int limHit = b.MakeLabel();
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
+                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
+                    b.ResolveLabel(haltLabel);
+                    b.ResolveLabel(limHit);
+                    return; // Stop processing branches after LIMIT hit
+                }
+                else
+                {
+                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
+                    b.ResolveLabel(haltLabel);
+                }
+            }
+        }
+
+        b.AddOp0(Opcode.Halt);
         b.SetNumCols(nCols);
 
         for (int i = 0; i < nCols; i++)

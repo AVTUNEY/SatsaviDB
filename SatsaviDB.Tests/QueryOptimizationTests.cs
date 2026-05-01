@@ -216,4 +216,79 @@ public class QueryOptimizationTests
             conn.Dispose();
         }
     }
+
+
+    [Fact]
+    public void UnionAll_Streams_Results_Without_Ephemeral_Table()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE t1 (id INTEGER, value TEXT)");
+        DbHelper.Exec(db, "CREATE TABLE t2 (id INTEGER, value TEXT)");
+
+        DbHelper.Exec(db, "INSERT INTO t1 VALUES (1, 'a'), (2, 'b')");
+        DbHelper.Exec(db, "INSERT INTO t2 VALUES (3, 'c'), (4, 'd')");
+
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT id, value FROM t1 UNION ALL SELECT id, value FROM t2";
+        using var reader = cmd.ExecuteReader();
+
+        var results = new List<(int, string)>();
+        while (reader.Read())
+        {
+            results.Add((reader.GetInt32(0), reader.GetString(1)));
+        }
+
+        Assert.Equal(4, results.Count);
+        Assert.Equal((1, "a"), results[0]);
+        Assert.Equal((2, "b"), results[1]);
+        Assert.Equal((3, "c"), results[2]);
+        Assert.Equal((4, "d"), results[3]);
+    }
+
+    [Fact]
+    public void UnionAll_With_Limit_Streams_Correct_Count()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE a (n INTEGER)");
+        DbHelper.Exec(db, "CREATE TABLE b (n INTEGER)");
+
+        DbHelper.Exec(db, "INSERT INTO a VALUES (1), (2), (3)");
+        DbHelper.Exec(db, "INSERT INTO b VALUES (4), (5), (6)");
+
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT n FROM a UNION ALL SELECT n FROM b LIMIT 4";
+        using var reader = cmd.ExecuteReader();
+
+        var results = new List<int>();
+        while (reader.Read())
+            results.Add(reader.GetInt32(0));
+
+        Assert.Equal(4, results.Count);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, results);
+    }
+
+    [Fact]
+    public void UnionAll_With_Offset_Streams_Correctly()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE x (n INTEGER)");
+        DbHelper.Exec(db, "CREATE TABLE y (n INTEGER)");
+
+        DbHelper.Exec(db, "INSERT INTO x VALUES (10), (20)");
+        DbHelper.Exec(db, "INSERT INTO y VALUES (30), (40), (50)");
+
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT n FROM x UNION ALL SELECT n FROM y LIMIT 3 OFFSET 1";
+        using var reader = cmd.ExecuteReader();
+
+        var results = new List<int>();
+        while (reader.Read())
+            results.Add(reader.GetInt32(0));
+
+        Assert.Equal(3, results.Count);
+        Assert.Equal(new[] { 20, 30, 40 }, results);
+    }
 }
