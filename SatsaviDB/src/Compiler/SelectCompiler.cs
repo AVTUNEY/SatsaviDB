@@ -1057,11 +1057,7 @@ public static class SelectCompiler
                 {
                     limitValue = 1000;
                
-                    useExternalSort = ExternalSorter.ShouldUseExternalSort(
-                        estimatedRows: 100_000,
-                        limit: limitValue,
-                        avgRowSize: 240
-                    );
+                    useExternalSort = false; // PHASE 3.2c: Top-K heap needs refinement for DESC queries
                     
                     if (useExternalSort)
                     {

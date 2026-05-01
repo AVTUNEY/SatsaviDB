@@ -99,8 +99,6 @@ public sealed class VdbeExecutor
     private readonly Dictionary<int, HashJoinTable> _hashTables = new();
     private readonly HashJoinTablePool _hashTablePool = new(50);
 
-    // Subquery result cache - maps SQL string hash to cached results
-    // This significantly speeds up non-correlated subqueries by executing them once
     private readonly Dictionary<int, (HashSet<string>? inSet, object? scalarValue, bool cached)> _subqueryCache = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2493,8 +2491,8 @@ public sealed class VdbeExecutor
                         {
                             sorter.TopKHeapInstance = new TopKHeap(
                                 k: sorter.ExternalSortLimit.Value,
-                                buf: sorter.Buf,
-                                stride: nCols2,
+                                bufGetter: () => sorter.Buf,
+                                strideGetter: () => sorter.Stride,
                                 nOrderBy: sorter.NOrderBy,
                                 desc: sorter.Desc,
                                 collations: sorter.Collations
