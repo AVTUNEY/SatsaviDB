@@ -2,12 +2,15 @@ using SatsaviDB.Compiler;
 using SatsaviDB.IO;
 using SatsaviDB.Storage;
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB;
 
 public sealed class SatsaviConnection : IDisposable
 {
+    private static readonly StringInterningPool _stringPool = new();
+
     private bool _open;
     private bool _disposed;
     private BTree? _btree;
@@ -153,11 +156,11 @@ public sealed class SatsaviConnection : IDisposable
         }
     }
 
-    private static TableInfo? ParseCreateTable(string sql, string name, int rootPage)
+    private TableInfo? ParseCreateTable(string sql, string name, int rootPage)
     {
         try
         {
-            var stmt = new Parser(sql).ParseOne();
+            var stmt = new Parser(sql, _stringPool).ParseOne();
             if (stmt is not CreateTableStmt ct) return null;
 
             var ti = new TableInfo
@@ -225,7 +228,7 @@ public sealed class SatsaviConnection : IDisposable
         Statement ast;
         try
         {
-            var parser = new Parser(sql);
+            var parser = new Parser(sql, _stringPool);
             ast = parser.ParseOne();
         }
         catch (SatsaviParseException ex)
@@ -234,7 +237,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast.OriginalSql = sql;
-        var stmt = SelectCompiler.Compile(ast, Schema);
+        var stmt = SelectCompiler.Compile(ast, Schema, _stringPool);
         stmt.Vdbe.ZSql = sql;
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
@@ -249,7 +252,7 @@ public sealed class SatsaviConnection : IDisposable
         Statement ast;
         try
         {
-            var parser = new Parser(sql);
+            var parser = new Parser(sql, _stringPool);
             ast = parser.ParseOne();
         }
         catch (SatsaviParseException ex)
@@ -258,7 +261,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast.OriginalSql = sql;
-        var stmt = SelectCompiler.Compile(ast, Schema);
+        var stmt = SelectCompiler.Compile(ast, Schema, _stringPool);
         stmt.Vdbe.ZSql = sql;
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;

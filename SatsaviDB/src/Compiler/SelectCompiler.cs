@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
 using VdbeType = SatsaviDB.Vdbe.Vdbe;
 
@@ -7,7 +8,7 @@ namespace SatsaviDB.Compiler;
 
 public static class SelectCompiler
 {
-    public static SatsaviStatement Compile(Statement stmt, DatabaseSchema schema)
+    public static SatsaviStatement Compile(Statement stmt, DatabaseSchema schema, StringInterningPool? pool = null)
     {
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);
@@ -15,7 +16,7 @@ public static class SelectCompiler
         switch (stmt)
         {
             case Select sel:
-                CompileSelect(sel, b, schema);
+                CompileSelect(sel, b, schema, pool);
                 break;
             case InsertStmt ins:
                 DmlCompiler.Compile(ins, b, schema);
@@ -110,7 +111,7 @@ public static class SelectCompiler
     private static bool ContainsAggCall(Expr? e) => SqlCompilerUtilities.ContainsAggCall(e);
     private static void CollectAggCalls(Expr? expr, List<Expr> result) => SqlCompilerUtilities.CollectAggCalls(expr, result);
 
-    private static void CompileSelect(Select sel, VdbeBuilder b, DatabaseSchema schema)
+    private static void CompileSelect(Select sel, VdbeBuilder b, DatabaseSchema schema, StringInterningPool? pool)
     {
 
         if (sel.Prior != null)
@@ -168,7 +169,7 @@ public static class SelectCompiler
 
                 if (!isCte && table != null && table.IsView && !string.IsNullOrEmpty(table.ViewSql))
                 {
-                    var viewSelect = new Parser(table.ViewSql).ParseSelect();
+                    var viewSelect = new Parser(table.ViewSql, pool).ParseSelect();
                     var subTi = MetadataCompiler.MakeSubSelectTableInfo(alias, viewSelect);
                     ctx.Tables.Add((alias, subTi, cursor));
                     int endLabel = b.MakeLabel();

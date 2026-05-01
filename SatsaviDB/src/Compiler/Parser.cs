@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Utils.Caching;
 
 namespace SatsaviDB.Compiler;
 
@@ -8,7 +9,7 @@ public sealed class Parser
     private readonly Tokenizer _tok;
     private int _varCounter;
 
-    public Parser(string sql) => _tok = new Tokenizer(sql);
+    public Parser(string sql, StringInterningPool? pool = null) => _tok = new Tokenizer(sql, pool);
 
     public Statement ParseOne()
     {
