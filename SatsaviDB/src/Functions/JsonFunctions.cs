@@ -212,7 +212,7 @@ internal static class JsonFunctions
         using (doc)
         {
             JsonElement el = doc!.RootElement;
-            if (args.Length > 1)
+            if (ctx.ArgCount > 1)
             {
                 string? path = MemStr(args[1]);
                 var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
@@ -235,12 +235,12 @@ internal static class JsonFunctions
 
     private static void JsonExtract(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 2) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
         if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
         using (doc)
         {
-            if (args.Length == 2)
+            if (ctx.ArgCount == 2)
             {
                 string? path = MemStr(args[1]);
                 var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
@@ -251,7 +251,7 @@ internal static class JsonFunctions
             {
 
                 var sb = new StringBuilder("[");
-                for (int i = 1; i < args.Length; i++)
+                for (int i = 1; i < ctx.ArgCount; i++)
                 {
                     if (i > 1) sb.Append(',');
                     string? path = MemStr(args[i]);
@@ -266,9 +266,9 @@ internal static class JsonFunctions
 
     private static void JsonObject(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length % 2 != 0) { ctx.SetNull(); return; }
+        if (ctx.ArgCount % 2 != 0) { ctx.SetNull(); return; }
         var sb = new StringBuilder("{");
-        for (int i = 0; i < args.Length; i += 2)
+        for (int i = 0; i < ctx.ArgCount; i += 2)
         {
             if (i > 0) sb.Append(',');
             string key = MemStr(args[i]) ?? "";
@@ -283,7 +283,7 @@ internal static class JsonFunctions
     private static void JsonArray(SatsaviContext ctx, Mem[] args)
     {
         var sb = new StringBuilder("[");
-        for (int i = 0; i < args.Length; i++)
+        for (int i = 0; i < ctx.ArgCount; i++)
         {
             if (i > 0) sb.Append(',');
             sb.Append(MemToJsonValue(args[i]));
@@ -299,7 +299,7 @@ internal static class JsonFunctions
         using (doc)
         {
             JsonElement el = doc!.RootElement;
-            if (args.Length > 1)
+            if (ctx.ArgCount > 1)
             {
                 string? path = MemStr(args[1]);
                 var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
@@ -318,7 +318,7 @@ internal static class JsonFunctions
         using (doc)
         {
             JsonElement el = doc!.RootElement;
-            if (args.Length > 1)
+            if (ctx.ArgCount > 1)
             {
                 string? path = MemStr(args[1]);
                 var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
@@ -341,7 +341,7 @@ internal static class JsonFunctions
 
     private static void JsonRemove(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 2) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
         if (text == null) { ctx.SetNull(); return; }
         try
@@ -349,7 +349,7 @@ internal static class JsonFunctions
             using var doc = JsonDocument.Parse(text);
 
             var node = CloneElement(doc.RootElement);
-            for (int i = 1; i < args.Length; i++)
+            for (int i = 1; i < ctx.ArgCount; i++)
             {
                 string? path = MemStr(args[i]);
                 if (path != null) node = RemoveAtPath(node, ParsePath(path.Length > 1 ? path[1..] : ""));
@@ -363,14 +363,14 @@ internal static class JsonFunctions
 
     private static void JsonSetCore(SatsaviContext ctx, Mem[] args, JsonSetMode mode)
     {
-        if (args.Length < 3 || args.Length % 2 == 0) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 3 || ctx.ArgCount % 2 == 0) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
         if (text == null) { ctx.SetNull(); return; }
         try
         {
             using var doc = JsonDocument.Parse(text);
             var node = CloneElement(doc.RootElement);
-            for (int i = 1; i + 1 < args.Length; i += 2)
+            for (int i = 1; i + 1 < ctx.ArgCount; i += 2)
             {
                 string? path = MemStr(args[i]);
                 if (path == null) continue;
@@ -534,12 +534,12 @@ internal static class JsonFunctions
 
     private static void JsonExtractJson(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 2) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
         if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
         using (doc)
         {
-            if (args.Length == 2)
+            if (ctx.ArgCount == 2)
             {
                 string? path = MemStr(args[1]);
                 var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
@@ -549,7 +549,7 @@ internal static class JsonFunctions
             else
             {
                 var sb = new StringBuilder("[");
-                for (int i = 1; i < args.Length; i++)
+                for (int i = 1; i < ctx.ArgCount; i++)
                 {
                     if (i > 1) sb.Append(',');
                     string? path = MemStr(args[i]);
@@ -569,7 +569,7 @@ internal static class JsonFunctions
         if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
         using (doc)
         {
-            string indent = args.Length > 1 ? (MemStr(args[1]) ?? "    ") : "    ";
+            string indent = ctx.ArgCount > 1 ? (MemStr(args[1]) ?? "    ") : "    ";
             ctx.SetText(PrettyPrint(doc!.RootElement, indent, 0));
         }
     }
@@ -652,14 +652,14 @@ internal static class JsonFunctions
 
     private static void JsonArrayInsert(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 3 || args.Length % 2 == 0) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 3 || ctx.ArgCount % 2 == 0) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
         if (text == null) { ctx.SetNull(); return; }
         try
         {
             using var doc = JsonDocument.Parse(text);
             var node = CloneElement(doc.RootElement);
-            for (int i = 1; i + 1 < args.Length; i += 2)
+            for (int i = 1; i + 1 < ctx.ArgCount; i += 2)
             {
                 string? path = MemStr(args[i]);
                 if (path == null) continue;

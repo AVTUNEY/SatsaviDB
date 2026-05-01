@@ -11,6 +11,7 @@ public sealed class SatsaviContext
 {
     private Mem[]? _arr;
     private int _idx;
+    public int ArgCount { get; set; }
 
     public ref Mem Result
     {
@@ -21,7 +22,13 @@ public sealed class SatsaviContext
     public object? Db;
     public SatsaviContext() { }
 
-    public void Reset(Mem[] arr, int idx, object? db = null) { _arr = arr; _idx = idx; Db = db; }
+    public void Reset(Mem[] arr, int idx, int argCount, object? db = null) 
+    { 
+        _arr = arr; 
+        _idx = idx; 
+        ArgCount = argCount;
+        Db = db; 
+    }
 
     public void SetNull() => Result.SetNull();
     public void SetInt64(long v) => Result.SetInt64(v);
@@ -39,8 +46,8 @@ public sealed class SatsaviContext
 
 public sealed class SatsaviAggContext
 {
-
     public object? UserData;
+    public int ArgCount { get; set; }
 }
 
 public delegate void SatsaviScalarFunc(SatsaviContext ctx, Mem[] args);

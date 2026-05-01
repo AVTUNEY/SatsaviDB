@@ -85,14 +85,19 @@ public sealed class VdbeExecutor
 
     private readonly SatsaviContext _funcCtx = new();
     private readonly Mem[]?[] _funcArgsBySize = new Mem[]?[16];
-    private Mem[] _searchKeyBuf = new Mem[16];
+    private Mem[]? _searchKeyBuf = null;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Mem[] RentArgsBuf(int n)
     {
         if ((uint)n < (uint)_funcArgsBySize.Length)
-            return _funcArgsBySize[n] ??= new Mem[n];
-        return new Mem[n];
+        {
+            if (_funcArgsBySize[n] == null)
+                _funcArgsBySize[n] = MemArrayPool.Rent(n);
+            return _funcArgsBySize[n]!;
+        }
+        // For sizes >= 16, rent directly from pool without caching
+        return MemArrayPool.Rent(n);
     }
 
     public VdbeExecutor(Vdbe v) => _v = v;
@@ -128,7 +133,7 @@ public sealed class VdbeExecutor
         }
         finally
         {
-            // Return AggSlot array when execution completes or errors
+            // Only return AggSlot array when execution halts
             if (_v.EVdbeState == VdbeState.Halt && _aggSlots != null)
             {
                 AggSlotArrayPool.Return(_aggSlots);
@@ -1864,7 +1869,7 @@ public sealed class VdbeExecutor
                         for (int ai = 0; ai < nArgs; ai++)
                             argsBuf[ai] = aMem[baseArg + ai];
 
-                        _funcCtx.Reset(aMem, resReg, _v.Db);
+                        _funcCtx.Reset(aMem, resReg, nArgs, _v.Db);
                         func.Scalar(_funcCtx, argsBuf);
                         break;
                     }
@@ -1894,6 +1899,7 @@ public sealed class VdbeExecutor
                         for (int ai = 0; ai < nArgs; ai++)
                             stepArgsBuf[ai] = aMem[baseArg + ai];
 
+                        agg.ArgCount = nArgs;
                         func.Step(agg, stepArgsBuf);
                         break;
                     }
@@ -1919,7 +1925,7 @@ public sealed class VdbeExecutor
                         if (!TryGetAgg(accReg, out var agg))
                             agg = AggregateContextPool.Rent();
 
-                        _funcCtx.Reset(aMem, resReg);
+                        _funcCtx.Reset(aMem, resReg, 0);
                         func.Final(agg, _funcCtx);
 
                         RemoveAgg(accReg);
@@ -2598,7 +2604,14 @@ public sealed class VdbeExecutor
                             if (fkRow == null || fkRow.Length < 4) continue;
                             for (var ri = 0; ri < 4 && ri < fkRow.Length; ri++)
                                 Copy(fkRow[ri], ref aMem[fkBase + ri]);
-                            _v.PResultRow = new Mem[] { aMem[fkBase], aMem[fkBase + 1], aMem[fkBase + 2], aMem[fkBase + 3] };
+                            
+                            var fkResultBuf = MemArrayPool.Rent(4);
+                            fkResultBuf[0] = aMem[fkBase];
+                            fkResultBuf[1] = aMem[fkBase + 1];
+                            fkResultBuf[2] = aMem[fkBase + 2];
+                            fkResultBuf[3] = aMem[fkBase + 3];
+                            _v.PResultRow = fkResultBuf;
+                            
                             _v.Pc = nextPc;
                             pc = nextPc;
                             return StepResult.Row;
@@ -3113,6 +3126,10 @@ public sealed class VdbeExecutor
                         }
                         else if (cur.IndexData != null)
                         {
+                            // Ensure _searchKeyBuf is initialized for index lookup
+                            if (_searchKeyBuf == null)
+                                _searchKeyBuf = MemArrayPool.Rent(16);
+                            
                             _searchKeyBuf[0] = keyMem;
                             var pos = cur.IndexData.FindFirstGE(_searchKeyBuf, 1);
                             if (pos < cur.IndexData.Entries.Count &&
@@ -3254,6 +3271,7 @@ public sealed class VdbeExecutor
                         for (var ai = 0; ai < nArgs; ai++)
                             invArgsBuf[ai] = aMem[baseArg + ai];
 
+                        agg.ArgCount = nArgs;
                         func.Inverse(agg, invArgsBuf);
                         break;
                     }
@@ -3549,8 +3567,11 @@ public sealed class VdbeExecutor
 
     private Mem[] FillSearchKeyBuf(Mem[] aMem, int keyBase, int nCols)
     {
-        if (_searchKeyBuf.Length < nCols)
+        if (_searchKeyBuf == null || _searchKeyBuf.Length < nCols)
+        {
+            // Rent a new buffer from pool (old buffer will be managed by pool)
             _searchKeyBuf = MemArrayPool.Rent(nCols * 2);
+        }
         for (int i = 0; i < nCols; i++)
             _searchKeyBuf[i] = aMem[keyBase + i];
         return _searchKeyBuf;
