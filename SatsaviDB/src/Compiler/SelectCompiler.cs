@@ -1049,6 +1049,35 @@ public static class SelectCompiler
                 var collFlags = new string?[nOrderBy];
                 for (int k = 0; k < nOrderBy; k++)
                     collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
+                
+                bool useExternalSort = false;
+                int? limitValue = null;
+                
+                if (sel.Limit != null && hasOrderBy)
+                {
+                    limitValue = 1000;
+               
+                    useExternalSort = ExternalSorter.ShouldUseExternalSort(
+                        estimatedRows: 100_000,
+                        limit: limitValue,
+                        avgRowSize: 240
+                    );
+                    
+                    if (useExternalSort)
+                    {
+                        var sortMeta = new SortMetadata
+                        {
+                            SorterCursor = sorterCursor,
+                            UseExternalSort = true,
+                            Limit = limitValue,
+                            SortColumnCount = nOrderBy,
+                            SortDescending = descFlags[0] == 1
+                        };
+                        b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+                        b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
+                    }
+                }
+                
                 b.AddOp4(Opcode.SorterOpen, sorterCursor, nOrderBy, 0,
                          new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
             }

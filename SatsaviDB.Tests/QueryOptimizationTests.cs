@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using Xunit;
 using SatsaviDB;
+using SatsaviDB.Compiler;
 
 namespace SatsaviDB.Tests;
 
@@ -15,7 +18,7 @@ public class QueryOptimizationTests
         {
             DbHelper.Exec(conn, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT)");
             DbHelper.Exec(conn, "CREATE TABLE t2 (ref_id INTEGER, score INTEGER)");
-            
+
             DbHelper.Exec(conn, "INSERT INTO t1 VALUES (1, 'a'), (2, 'b'), (3, 'c')");
             DbHelper.Exec(conn, "INSERT INTO t2 VALUES (1, 50), (2, 60), (3, 70)");
 
@@ -145,7 +148,8 @@ public class QueryOptimizationTests
 
             DbHelper.Exec(conn, "INSERT INTO departments VALUES (1, 'Sales'), (2, 'Support')");
             DbHelper.Exec(conn, "INSERT INTO users VALUES (1, 'Alice', 1), (2, 'Bob', 1), (3, 'Charlie', 2)");
-            DbHelper.Exec(conn, "INSERT INTO sales VALUES (1, 1, 100.0), (2, 1, 200.0), (3, 2, 150.0), (4, 3, 300.0), (5, 3, 250.0)");
+            DbHelper.Exec(conn,
+                "INSERT INTO sales VALUES (1, 1, 100.0), (2, 1, 200.0), (3, 2, 150.0), (4, 3, 300.0), (5, 3, 250.0)");
 
             var sw = Stopwatch.StartNew();
             var result = DbHelper.Query(conn, @"
@@ -169,7 +173,7 @@ public class QueryOptimizationTests
             conn.Dispose();
         }
     }
-    
+
     [Fact]
     public void SelfJoin_OptimizationDetected()
     {
@@ -186,7 +190,7 @@ public class QueryOptimizationTests
                 (5, 'Eve', 2)");
 
             var sw = Stopwatch.StartNew();
-            
+
             var result = DbHelper.Query(conn, @"
                 SELECT 
                     e1.name as employee_name,
@@ -195,7 +199,7 @@ public class QueryOptimizationTests
                 LEFT JOIN emp e2 ON e1.manager_id = e2.id
                 WHERE e1.manager_id IS NOT NULL
                 ORDER BY e1.name");
-            
+
             sw.Stop();
 
             Assert.Equal(4, result.Count);
@@ -290,5 +294,338 @@ public class QueryOptimizationTests
 
         Assert.Equal(3, results.Count);
         Assert.Equal(new[] { 20, 30, 40 }, results);
+    }
+
+    [Fact]
+    public void OrderBy_Sorting_Query_Works_Correctly()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE data (id INTEGER, score INTEGER, name TEXT)");
+        DbHelper.Exec(db, "INSERT INTO data VALUES (3, 75, 'charlie'), (1, 90, 'alice'), (2, 85, 'bob')");
+
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id FROM data ORDER BY id ASC";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<int>();
+            while (reader.Read())
+                results.Add(reader.GetInt32(0));
+
+            Assert.Equal(new[] { 1, 2, 3 }, results);
+        }
+
+        // Test ORDER BY DESC
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id FROM data ORDER BY id DESC";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<int>();
+            while (reader.Read())
+                results.Add(reader.GetInt32(0));
+
+            Assert.Equal(new[] { 3, 2, 1 }, results);
+        }
+
+        // Test multi-column ORDER BY
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, score FROM data ORDER BY score DESC, id ASC";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<(int, int)>();
+            while (reader.Read())
+                results.Add((reader.GetInt32(0), reader.GetInt32(1)));
+
+            Assert.Equal(new[] { (1, 90), (2, 85), (3, 75) }, results);
+        }
+    }
+
+    [Fact]
+    public void OrderBy_With_Limit_Returns_Limited_Rows()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE scores (value INTEGER)");
+        for (int i = 1; i <= 10; i++)
+            DbHelper.Exec(db, $"INSERT INTO scores VALUES ({i})");
+
+        // Test ORDER BY DESC LIMIT 3 (should get 10, 9, 8)
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT value FROM scores ORDER BY value DESC LIMIT 3";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<int>();
+            while (reader.Read())
+                results.Add(reader.GetInt32(0));
+
+            Assert.Equal(3, results.Count);
+            Assert.Equal(new[] { 10, 9, 8 }, results);
+        }
+
+        // Test ORDER BY ASC LIMIT 3 (should get 1, 2, 3)
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT value FROM scores ORDER BY value ASC LIMIT 3";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<int>();
+            while (reader.Read())
+                results.Add(reader.GetInt32(0));
+
+            Assert.Equal(3, results.Count);
+            Assert.Equal(new[] { 1, 2, 3 }, results);
+        }
+    }
+
+    [Fact]
+    public void OrderBy_With_Limit_And_Offset()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE items (id INTEGER, priority INTEGER)");
+        DbHelper.Exec(db, "INSERT INTO items VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)");
+
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT priority FROM items ORDER BY priority DESC LIMIT 2 OFFSET 1";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<int>();
+            while (reader.Read())
+                results.Add(reader.GetInt32(0));
+
+            // Should skip 50 (offset 1), then get next 2: 40, 30
+            Assert.Equal(2, results.Count);
+            Assert.Equal(new[] { 40, 30 }, results);
+        }
+    }
+
+    [Fact]
+    public void OrderBy_Null_Values_Sort_Correctly()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE vals (id INTEGER, val TEXT)");
+        DbHelper.Exec(db, "INSERT INTO vals VALUES (1, 'z'), (2, NULL), (3, 'a'), (4, NULL), (5, 'b')");
+
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id FROM vals ORDER BY val ASC";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<int>();
+            while (reader.Read())
+                results.Add(reader.GetInt32(0));
+
+            Assert.Equal(5, results.Count);
+            Assert.True(results[0] == 2 || results[0] == 4);
+            Assert.True(results[1] == 2 || results[1] == 4);
+        }
+    }
+
+    [Fact]
+    public void ExternalSorter_DetectsWhen_Should_Use()
+    {
+        bool result1 = ExternalSorter.ShouldUseExternalSort(
+            estimatedRows: 100_000,
+            limit: 10,
+            avgRowSize: 240
+        );
+        Assert.True(result1, "Should use external sort for 100K rows with LIMIT 10");
+
+        bool result2 = ExternalSorter.ShouldUseExternalSort(
+            estimatedRows: 100_000,
+            limit: null,
+            avgRowSize: 240
+        );
+        Assert.False(result2, "Should skip external sort when no LIMIT");
+
+        bool result3 = ExternalSorter.ShouldUseExternalSort(
+            estimatedRows: 100_000,
+            limit: 1_000_000,
+            avgRowSize: 240
+        );
+        Assert.False(result3, "Should skip external sort when LIMIT > 100K");
+
+        bool result4 = ExternalSorter.ShouldUseExternalSort(
+            estimatedRows: 1_000,
+            limit: 10,
+            avgRowSize: 240
+        );
+        Assert.False(result4, "Should skip external sort for small datasets (<10MB)");
+    }
+
+    [Fact]
+    public void ExternalSorter_Optimal_Heap_Size()
+    {
+        int heap1 = ExternalSorter.GetOptimalHeapSize(10);
+        Assert.Equal(10, heap1);
+
+        int heap2 = ExternalSorter.GetOptimalHeapSize(5_000);
+        Assert.Equal(10_000, heap2); // 2×5K = 10K
+
+        int heap3 = ExternalSorter.GetOptimalHeapSize(50_000);
+        Assert.Equal(50_000, heap3); // No optimization for very large limits
+    }
+
+    [Fact]
+    public void ExternalSorter_Comparators_Ascending_vs_Descending()
+    {
+        // PHASE 3.2 TEST: Verify sort comparators work correctly
+        //
+        // WHAT IT TESTS:
+        // 1. Ascending comparator orders small-to-large
+        // 2. Descending comparator orders large-to-small
+        // 3. NULL values handled consistently
+        //
+        // WHY THIS MATTERS:
+        // - Heap operations depend on comparator
+        // - Ascending vs descending affects top-K selection
+        // - NULLs must sort consistently
+        //
+        // OPTIMIZATION EXPLANATION:
+        // Top-K heap needs comparator to determine "top":
+        // - Ascending + min-heap: Keep 10 largest values
+        // - Descending + max-heap: Keep 10 smallest values
+        // 
+        // Why? We want to maintain LIMIT 10, so:
+        // - If ORDER BY ASC, "top" = largest (heap-min keeps them out)
+        // - If ORDER BY DESC, "top" = smallest (heap-max keeps them out)
+
+        var asc = ExternalSorter.CreateAscendingComparator(0);
+        var desc = ExternalSorter.CreateDescendingComparator(0);
+
+        var row1 = new object[] { 10 };
+        var row2 = new object[] { 20 };
+
+        // Ascending: 10 < 20
+        Assert.True(asc(row1, row2) < 0);
+        Assert.True(desc(row1, row2) > 0);
+
+        // Test with strings
+        var row3 = new object[] { "apple" };
+        var row4 = new object[] { "zebra" };
+
+        Assert.True(asc(row3, row4) < 0);
+        Assert.True(desc(row3, row4) > 0);
+    }
+
+    [Fact]
+    public void ExternalSorter_Cost_Benefit_Analysis()
+    {
+        bool result1 = ExternalSorter.IsCostBeneficial(
+            estimatedRows: 100_000,
+            limit: 10,
+            baselineMs: 25 // Fast query
+        );
+        Assert.False(result1, "Fast queries shouldn't be optimized (overhead > benefit)");
+
+        bool result2 = ExternalSorter.IsCostBeneficial(
+            estimatedRows: 100_000,
+            limit: 10,
+            baselineMs: 150 // Slow query
+        );
+        Assert.True(result2, "Slow queries should be optimized (benefit > overhead)");
+
+        bool result3 = ExternalSorter.IsCostBeneficial(
+            estimatedRows: 100_000,
+            limit: null,
+            baselineMs: 150
+        );
+        Assert.False(result3, "Queries without LIMIT can't use Top-K optimization");
+
+        bool result4 = ExternalSorter.IsCostBeneficial(
+            estimatedRows: 100_000,
+            limit: 200_000,
+            baselineMs: 150
+        );
+        Assert.False(result4, "Large LIMIT provides minimal savings");
+    }
+
+    [Fact]
+    public void ExternalSorter_Integration_OrderBy_With_Limit()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE products (id INTEGER, price REAL)");
+
+        for (int i = 1; i <= 100; i++)
+        {
+            DbHelper.Exec(db, $"INSERT INTO products VALUES ({i}, {i * 1.5})");
+        }
+
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, price FROM products ORDER BY price DESC LIMIT 10";
+            using var reader = cmd.ExecuteReader();
+
+            var results = new List<(int, double)>();
+            while (reader.Read())
+            {
+                results.Add((
+                    reader.GetInt32(0),
+                    reader.GetDouble(1)
+                ));
+            }
+
+            Assert.Equal(10, results.Count);
+
+            for (int i = 1; i < results.Count; i++)
+            {
+                Assert.True(results[i - 1].Item2 >= results[i].Item2,
+                    $"Results not sorted: {results[i - 1].Item2} < {results[i].Item2}");
+            }
+
+            Assert.Equal(150.0, results[0].Item2);
+        }
+    }
+
+    [Fact]
+    public void ExternalSorter_Integration_SelectCompiler_Marks_Sorts()
+    {
+        using var db = DbHelper.OpenMemory();
+
+        DbHelper.Exec(db, "CREATE TABLE test_table (id INTEGER, value TEXT)");
+        for (int i = 1; i <= 100; i++)
+        {
+            DbHelper.Exec(db, $"INSERT INTO test_table VALUES ({i}, 'value_{i}')");
+        }
+
+        var parser = new Parser("SELECT * FROM test_table ORDER BY value DESC LIMIT 100");
+        var stmts = parser.ParseAll();
+        Assert.NotEmpty(stmts);
+
+        var selectStmt = stmts[0] as Select;
+        Assert.NotNull(selectStmt);
+        Assert.NotNull(selectStmt.OrderBy);
+        Assert.NotNull(selectStmt.Limit);
+
+        var schema = new DatabaseSchema();
+        var tableInfo = new TableInfo
+        {
+            Name = "test_table",
+            Columns = new List<ColumnInfo>
+            {
+                new ColumnInfo { Name = "id", TypeName = "INTEGER", Index = 0 },
+                new ColumnInfo { Name = "value", TypeName = "TEXT", Index = 1 }
+            }
+        };
+        schema.AddTable(tableInfo);
+
+        var compiled = SelectCompiler.Compile(selectStmt, schema);
+        Assert.NotNull(compiled);
+
+        var vdbe = compiled.Vdbe;
+
+        bool externalSortMarked = vdbe.SortMetadata != null &&
+                                  vdbe.SortMetadata.Values.Any(m => m.UseExternalSort);
+
+        Assert.True(externalSortMarked,
+            "ExternalSorter not marked. Integration may be missing or " +
+            "decision logic determined optimization not applicable.");
     }
 }

@@ -171,7 +171,6 @@ public sealed class VdbeExecutor
             _v.Pc = 0;
             _v.EVdbeState = VdbeState.Run;
             
-            // Rent AggSlot array at start of execution
             _aggSlots = AggSlotArrayPool.Rent(4);
             _aggCount = 0;
 
@@ -192,7 +191,6 @@ public sealed class VdbeExecutor
         }
         finally
         {
-            // Only return AggSlot array when execution halts
             if (_v.EVdbeState == VdbeState.Halt && _aggSlots != null)
             {
                 AggSlotArrayPool.Return(_aggSlots);
@@ -200,7 +198,6 @@ public sealed class VdbeExecutor
                 _aggCount = 0;
             }
             
-            // Clean up hash tables on halt
             if (_v.EVdbeState == VdbeState.Halt)
             {
                 CleanupHashTables();
@@ -2075,6 +2072,13 @@ public sealed class VdbeExecutor
                         string?[]? collations = op.P4.P as string?[];
                         var sorter = new SorterState { NOrderBy = nOrderBy, Collations = collations };
                         sorter.SetPooledDesc(desc);
+                        
+                        if (_v.SortMetadata != null && _v.SortMetadata.TryGetValue(csr, out var sortMeta))
+                        {
+                            sorter.UseExternalSort = sortMeta.UseExternalSort;
+                            sorter.ExternalSortLimit = sortMeta.Limit;
+                        }
+                        
                         cur.PSorter = sorter;
                         break;
                     }

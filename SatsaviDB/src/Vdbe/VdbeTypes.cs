@@ -325,6 +325,9 @@ public sealed class SorterState
     public string?[]? Collations = null;
     public int ReadIdx = -1;
     private bool _ownDesc = false;
+    
+    public bool UseExternalSort = false;
+    public int? ExternalSortLimit = null;
 
     public void EnsureCapacity(int rowsNeeded, int stride)
     {
@@ -545,6 +548,9 @@ public sealed class Vdbe
     public Mem[]? TriggerParams;
     internal BtCursorPool CursorPool = new(capacity: 64);
     internal VdbeRegisterPool RegPool = new();
+    
+    public Dictionary<int, SatsaviDB.Compiler.SortMetadata>? SortMetadata;
+    
     public Mem Reg(int idx) => AMem[idx];
 
     public VdbeCursor? Cursor(int i)
