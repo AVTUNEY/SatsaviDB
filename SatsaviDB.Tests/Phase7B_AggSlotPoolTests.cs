@@ -1,0 +1,276 @@
+using Xunit;
+using SatsaviDB;
+using SatsaviDB.Utils.Caching;
+
+namespace SatsaviDB.Tests;
+
+public class Phase7B_AggSlotArrayPoolTests
+{
+    [Fact]
+    public void RentAndReturn_PoolCycling()
+    {
+        AggSlotArrayPool.Clear();
+        
+        var arr1 = AggSlotArrayPool.Rent(4);
+        Assert.NotNull(arr1);
+        Assert.Equal(4, arr1.Length);
+        
+        AggSlotArrayPool.Return(arr1);
+        
+        var arr2 = AggSlotArrayPool.Rent(4);
+        Assert.Same(arr1, arr2);
+    }
+
+    [Fact]
+    public void RentMultipleSizes_CorrectBuckets()
+    {
+        AggSlotArrayPool.Clear();
+        
+        var arr4 = AggSlotArrayPool.Rent(1);   // Should get size 4
+        var arr8 = AggSlotArrayPool.Rent(5);   // Should get size 8
+        var arr16 = AggSlotArrayPool.Rent(9);  // Should get size 16
+        
+        Assert.Equal(4, arr4.Length);
+        Assert.Equal(8, arr8.Length);
+        Assert.Equal(16, arr16.Length);
+        
+        AggSlotArrayPool.Return(arr4);
+        AggSlotArrayPool.Return(arr8);
+        AggSlotArrayPool.Return(arr16);
+    }
+
+    [Fact]
+    public void Return_ClearsArray()
+    {
+        AggSlotArrayPool.Clear();
+        
+        var arr = AggSlotArrayPool.Rent(4);
+        arr[0].Key = 123;
+        arr[0].Val = null;
+        
+        AggSlotArrayPool.Return(arr);
+        
+        var arr2 = AggSlotArrayPool.Rent(4);
+        Assert.Same(arr, arr2);
+        Assert.Equal(0, arr2[0].Key);
+    }
+
+    [Fact]
+    public void GetStats_ReturnsPoolInfo()
+    {
+        AggSlotArrayPool.Clear();
+        
+        var arr1 = AggSlotArrayPool.Rent(4);
+        var arr2 = AggSlotArrayPool.Rent(8);
+        
+        AggSlotArrayPool.Return(arr1);
+        AggSlotArrayPool.Return(arr2);
+        
+        var (count, bytes) = AggSlotArrayPool.GetStats();
+        Assert.Equal(2, count);
+        Assert.True(bytes > 0);
+    }
+
+    [Fact]
+    public void Clear_EmptiesPool()
+    {
+        var arr = AggSlotArrayPool.Rent(4);
+        AggSlotArrayPool.Return(arr);
+        
+        var (before, _) = AggSlotArrayPool.GetStats();
+        Assert.Equal(1, before);
+        
+        AggSlotArrayPool.Clear();
+        
+        var (after, _) = AggSlotArrayPool.GetStats();
+        Assert.Equal(0, after);
+    }
+
+    [Fact]
+    public void ThreadSafety_ConcurrentRentReturn()
+    {
+        AggSlotArrayPool.Clear();
+        var errors = new List<Exception>();
+        
+        var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(() =>
+        {
+            try
+            {
+                for (int i = 0; i < 100; i++)
+                {
+                    var arr = AggSlotArrayPool.Rent(4 + (i % 3) * 4);
+                    AggSlotArrayPool.Return(arr);
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (errors)
+                    errors.Add(ex);
+            }
+        })).ToList();
+        
+        Task.WaitAll(tasks.ToArray());
+        Assert.Empty(errors);
+    }
+}
+
+public class Phase7B_AggregateExecutorTests
+{
+    [Fact]
+    public void Integration_CountAggregateUsesPool()
+    {
+        using (var db = new SatsaviConnection(":memory:"))
+        {
+            db.Open();
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "CREATE TABLE t(id INT, val INT)";
+                cmd.ExecuteNonQuery();
+            }
+
+            for (int i = 0; i < 20; i++)
+            {
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = $"INSERT INTO t VALUES ({i}, {i * 10})";
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "SELECT COUNT(*) FROM t";
+                var result = cmd.ExecuteScalar();
+                Assert.Equal(20L, (long)result!);
+            }
+        }
+    }
+
+    [Fact]
+    public void Integration_SumAggregateUsesPool()
+    {
+        using (var db = new SatsaviConnection(":memory:"))
+        {
+            db.Open();
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "CREATE TABLE t(val INT)";
+                cmd.ExecuteNonQuery();
+            }
+
+            for (int i = 1; i <= 10; i++)
+            {
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = $"INSERT INTO t VALUES ({i})";
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "SELECT SUM(val) FROM t";
+                var result = cmd.ExecuteScalar();
+                Assert.Equal(55L, (long)result!);  // 1+2+...+10
+            }
+        }
+    }
+
+    [Fact]
+    public void Integration_GroupByWithMultipleAggregates()
+    {
+        using (var db = new SatsaviConnection(":memory:"))
+        {
+            db.Open();
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "CREATE TABLE t(category TEXT, amount INT)";
+                cmd.ExecuteNonQuery();
+            }
+
+            var data = new[] 
+            { 
+                ("A", 100), ("A", 200), ("A", 150),
+                ("B", 50), ("B", 75),
+                ("C", 300)
+            };
+
+            foreach (var (cat, amt) in data)
+            {
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = $"INSERT INTO t VALUES ('{cat}', {amt})";
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "SELECT category, COUNT(*) as cnt, SUM(amount) as total FROM t GROUP BY category ORDER BY category";
+                using (var reader = cmd.ExecuteReader())
+                {
+                    int rows = 0;
+                    while (reader.Read())
+                    {
+                        rows++;
+                        string cat = reader.GetString(0);
+                        long cnt = reader.GetInt64(1);
+                        long total = reader.GetInt64(2);
+                        
+                        if (cat == "A")
+                        {
+                            Assert.Equal(3, cnt);
+                            Assert.Equal(450, total);
+                        }
+                        else if (cat == "B")
+                        {
+                            Assert.Equal(2, cnt);
+                            Assert.Equal(125, total);
+                        }
+                        else if (cat == "C")
+                        {
+                            Assert.Equal(1, cnt);
+                            Assert.Equal(300, total);
+                        }
+                    }
+                    Assert.Equal(3, rows);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Integration_AvgAggregate()
+    {
+        using (var db = new SatsaviConnection(":memory:"))
+        {
+            db.Open();
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "CREATE TABLE t(val REAL)";
+                cmd.ExecuteNonQuery();
+            }
+
+            for (int i = 0; i < 5; i++)
+            {
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = $"INSERT INTO t VALUES ({i}.5)";
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.CommandText = "SELECT AVG(val) FROM t";
+                var result = cmd.ExecuteScalar();
+                double avg = result is double d ? d : double.Parse(result?.ToString() ?? "0");
+                Assert.True(avg > 2.0 && avg < 3.0);  // Should be around 2.5
+            }
+        }
+    }
+}

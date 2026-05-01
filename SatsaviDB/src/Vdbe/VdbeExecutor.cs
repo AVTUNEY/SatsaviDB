@@ -26,13 +26,18 @@ public sealed class VdbeExecutor
 {
     private readonly Vdbe _v;
 
-    private struct AggSlot { public int Key; public SatsaviAggContext? Val; }
-    private AggSlot[] _aggSlots = new AggSlot[4];
+    private AggSlot[] _aggSlots = null!;
     private int _aggCount = 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetAgg(int key, out SatsaviAggContext? agg)
     {
+        if (_aggSlots == null)
+        {
+            agg = null;
+            return false;
+        }
+        
         for (int i = 0; i < _aggCount; i++)
             if (_aggSlots[i].Key == key) { agg = _aggSlots[i].Val; return true; }
         agg = null;
@@ -42,10 +47,25 @@ public sealed class VdbeExecutor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetAgg(int key, SatsaviAggContext val)
     {
+        // Lazy initialization if not already rented
+        if (_aggSlots == null)
+        {
+            _aggSlots = AggSlotArrayPool.Rent(4);
+            _aggCount = 0;
+        }
+        
         for (int i = 0; i < _aggCount; i++)
             if (_aggSlots[i].Key == key) { _aggSlots[i].Val = val; return; }
+        
         if (_aggCount == _aggSlots.Length)
-            Array.Resize(ref _aggSlots, _aggSlots.Length * 2);
+        {
+            // Need to resize - rent a larger array from pool
+            AggSlot[] newArray = AggSlotArrayPool.Rent(_aggSlots.Length * 2);
+            Array.Copy(_aggSlots, newArray, _aggCount);
+            AggSlotArrayPool.Return(_aggSlots);
+            _aggSlots = newArray;
+        }
+        
         _aggSlots[_aggCount++] = new AggSlot { Key = key, Val = val };
     }
 
@@ -86,6 +106,10 @@ public sealed class VdbeExecutor
         {
             _v.Pc = 0;
             _v.EVdbeState = VdbeState.Run;
+            
+            // Rent AggSlot array at start of execution
+            _aggSlots = AggSlotArrayPool.Rent(4);
+            _aggCount = 0;
 
             if (_v.Db is SatsaviConnection listingConn && listingConn.VdbeListing)
             {
@@ -98,7 +122,20 @@ public sealed class VdbeExecutor
             }
         }
 
-        return ExecuteLoop();
+        try
+        {
+            return ExecuteLoop();
+        }
+        finally
+        {
+            // Return AggSlot array when execution completes or errors
+            if (_v.EVdbeState == VdbeState.Halt && _aggSlots != null)
+            {
+                AggSlotArrayPool.Return(_aggSlots);
+                _aggSlots = null!;
+                _aggCount = 0;
+            }
+        }
     }
 
     private StepResult ExecuteLoop()
