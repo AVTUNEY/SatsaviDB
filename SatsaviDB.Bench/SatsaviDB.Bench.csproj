@@ -18,4 +18,8 @@
     <ProjectReference Include="../SatsaviDB/SatsaviDB.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.13.2" />
+  </ItemGroup>
+
 </Project>
