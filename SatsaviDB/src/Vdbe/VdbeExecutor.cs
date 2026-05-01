@@ -7,6 +7,7 @@ using SatsaviDB.Compiler;
 using SatsaviDB.Functions;
 using SatsaviDB.Storage;
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Caching;
 using SatsaviDB.Utils.Common;
 using SatsaviDB.Utils.Memory;
 
@@ -2032,9 +2033,10 @@ public sealed class VdbeExecutor
                             var dataPos = hdrSize;
                             for (int i = 0; i < nKeyCol && i < row.Length && i < serialTypes.Count; i++)
                             {
-                                var decoded = new Mem();
+                                var decoded = MemValuePool.RentBlob();
                                 dataPos += VdbeMem.SerialGet(blobData.AsSpan(dataPos), serialTypes[i], ref decoded);
                                 var cmp = VdbeMem.Compare(row[i], decoded, null);
+                                MemValuePool.ReturnBlob(decoded);
                                 if (cmp != 0) { different = true; break; }
                             }
                         }
@@ -3610,7 +3612,7 @@ public sealed class VdbeExecutor
         {
             for (int i = 0; i < count; i++)
             {
-                mems[i] = new Mem();
+                mems[i] = MemValuePool.RentBlob();
                 VdbeMem.SerialGet(data.AsSpan((int)offsetsSpan[i]), typesSpan[i], ref mems[i]);
             }
         }
@@ -3618,7 +3620,7 @@ public sealed class VdbeExecutor
         {
             for (int i = 0; i < count; i++)
             {
-                mems[i] = new Mem();
+                mems[i] = MemValuePool.RentBlob();
                 VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], ref mems[i]);
             }
         }
@@ -3735,40 +3737,40 @@ public sealed class VdbeExecutor
     {
         var row = MemArrayPool.Rent(8);
 
-        if (key is int ik) { row[0] = new Mem(); row[0].Flags = MemFlags.Int; row[0].I = ik; }
+        if (key is int ik) { row[0] = MemValuePool.RentInt(); row[0].Flags = MemFlags.Int; row[0].I = ik; }
         else if (key is string sk) { row[0] = MakeStrMem(sk); }
-        else { row[0] = new Mem { Flags = MemFlags.Null }; }
+        else { row[0] = MemValuePool.RentInt(); row[0].Flags = MemFlags.Null; }
 
         switch (value.ValueKind)
         {
             case System.Text.Json.JsonValueKind.Null:
-                row[1] = new Mem { Flags = MemFlags.Null };
+                row[1] = MemValuePool.RentInt(); row[1].Flags = MemFlags.Null;
                 row[2] = MakeStrMem("null");
-                row[3] = new Mem { Flags = MemFlags.Null };
+                row[3] = MemValuePool.RentInt(); row[3].Flags = MemFlags.Null;
                 break;
             case System.Text.Json.JsonValueKind.True:
-                row[1] = new Mem { Flags = MemFlags.Int, I = 1 };
+                row[1] = MemValuePool.RentInt(); row[1].Flags = MemFlags.Int; row[1].I = 1;
                 row[2] = MakeStrMem("true");
-                row[3] = new Mem { Flags = MemFlags.Int, I = 1 };
+                row[3] = MemValuePool.RentInt(); row[3].Flags = MemFlags.Int; row[3].I = 1;
                 break;
             case System.Text.Json.JsonValueKind.False:
-                row[1] = new Mem { Flags = MemFlags.Int, I = 0 };
+                row[1] = MemValuePool.RentInt(); row[1].Flags = MemFlags.Int; row[1].I = 0;
                 row[2] = MakeStrMem("false");
-                row[3] = new Mem { Flags = MemFlags.Int, I = 0 };
+                row[3] = MemValuePool.RentInt(); row[3].Flags = MemFlags.Int; row[3].I = 0;
                 break;
             case System.Text.Json.JsonValueKind.Number:
                 if (value.TryGetInt64(out long lv))
                 {
-                    row[1] = new Mem { Flags = MemFlags.Int, I = lv };
+                    row[1] = MemValuePool.RentInt(); row[1].Flags = MemFlags.Int; row[1].I = lv;
                     row[2] = MakeStrMem("integer");
-                    row[3] = new Mem { Flags = MemFlags.Int, I = lv };
+                    row[3] = MemValuePool.RentInt(); row[3].Flags = MemFlags.Int; row[3].I = lv;
                 }
                 else
                 {
                     double dv = value.GetDouble();
-                    row[1] = new Mem { Flags = MemFlags.Real, R = dv };
+                    row[1] = MemValuePool.RentReal(); row[1].Flags = MemFlags.Real; row[1].R = dv;
                     row[2] = MakeStrMem("real");
-                    row[3] = new Mem { Flags = MemFlags.Real, R = dv };
+                    row[3] = MemValuePool.RentReal(); row[3].Flags = MemFlags.Real; row[3].R = dv;
                 }
                 break;
             case System.Text.Json.JsonValueKind.String:
@@ -3780,24 +3782,25 @@ public sealed class VdbeExecutor
             case System.Text.Json.JsonValueKind.Array:
                 row[1] = MakeStrMem(value.GetRawText());
                 row[2] = MakeStrMem("array");
-                row[3] = new Mem { Flags = MemFlags.Null };
+                row[3] = MemValuePool.RentInt(); row[3].Flags = MemFlags.Null;
                 break;
             case System.Text.Json.JsonValueKind.Object:
                 row[1] = MakeStrMem(value.GetRawText());
                 row[2] = MakeStrMem("object");
-                row[3] = new Mem { Flags = MemFlags.Null };
+                row[3] = MemValuePool.RentInt(); row[3].Flags = MemFlags.Null;
                 break;
             default:
-                row[1] = new Mem { Flags = MemFlags.Null };
+                row[1] = MemValuePool.RentInt(); row[1].Flags = MemFlags.Null;
                 row[2] = MakeStrMem("null");
-                row[3] = new Mem { Flags = MemFlags.Null };
+                row[3] = MemValuePool.RentInt(); row[3].Flags = MemFlags.Null;
                 break;
         }
 
-        row[4] = new Mem { Flags = MemFlags.Int, I = id };
+        row[4] = MemValuePool.RentInt(); row[4].Flags = MemFlags.Int; row[4].I = id;
 
-        row[5] = parentId == 0 ? new Mem { Flags = MemFlags.Null }
-                                : new Mem { Flags = MemFlags.Int, I = parentId };
+        row[5] = parentId == 0 ? MemValuePool.RentInt() : MemValuePool.RentInt();
+        row[5].Flags = parentId == 0 ? MemFlags.Null : MemFlags.Int;
+        if (parentId != 0) row[5].I = parentId;
 
         row[6] = MakeStrMem(fullkey);
 
