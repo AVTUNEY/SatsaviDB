@@ -87,6 +87,9 @@ public sealed class VdbeExecutor
     private readonly Mem[]?[] _funcArgsBySize = new Mem[]?[16];
     private Mem[]? _searchKeyBuf = null;
 
+    private readonly Dictionary<int, HashJoinTable> _hashTables = new();
+    private readonly HashJoinTablePool _hashTablePool = new(50);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Mem[] RentArgsBuf(int n)
     {
@@ -96,11 +99,63 @@ public sealed class VdbeExecutor
                 _funcArgsBySize[n] = MemArrayPool.Rent(n);
             return _funcArgsBySize[n]!;
         }
-        // For sizes >= 16, rent directly from pool without caching
         return MemArrayPool.Rent(n);
     }
 
     public VdbeExecutor(Vdbe v) => _v = v;
+
+    private void CleanupHashTables()
+    {
+        foreach (var hashTable in _hashTables.Values)
+        {
+            _hashTablePool.Return(hashTable);
+        }
+        _hashTables.Clear();
+    }
+
+    private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
+    {
+        if (!_hashTables.ContainsKey(spec.HashTableId))
+        {
+            var hashTable = _hashTablePool.Rent(spec.EstimatedRows);
+            _hashTables[spec.HashTableId] = hashTable;
+        }
+    }
+
+    private void AddRowToHashTable(int hashTableId, ulong hashKey, Mem[] aMem, int firstValReg, int valueCount)
+    {
+        if (!_hashTables.TryGetValue(hashTableId, out var hashTable))
+            return;
+
+        var rowData = new RowData
+        {
+            Values = new object?[valueCount],
+            EstimatedMemoryUsage = 50
+        };
+
+        for (int i = 0; i < valueCount; i++)
+        {
+            var val = aMem[firstValReg + i];
+            object? objVal = null;
+            
+            if ((val.Flags & MemFlags.Int) != 0)
+                objVal = val.I;
+            else if ((val.Flags & MemFlags.Real) != 0)
+                objVal = val.R;
+            else if ((val.Flags & MemFlags.Str) != 0)
+                objVal = val.Z != null ? System.Text.Encoding.UTF8.GetString(val.Z, 0, val.N) : null;
+            else if ((val.Flags & MemFlags.Blob) != 0)
+                objVal = val.Z != null ? val.Z[..val.N] : null;
+            
+            rowData.Values[i] = objVal;
+            if (objVal is string str)
+                rowData.EstimatedMemoryUsage += str.Length;
+            else if (objVal is byte[] bytes)
+                rowData.EstimatedMemoryUsage += bytes.Length;
+        }
+
+        hashTable.Insert(hashKey, rowData);
+    }
 
     public StepResult Step()
     {
@@ -139,6 +194,12 @@ public sealed class VdbeExecutor
                 AggSlotArrayPool.Return(_aggSlots);
                 _aggSlots = null!;
                 _aggCount = 0;
+            }
+            
+            // Clean up hash tables on halt
+            if (_v.EVdbeState == VdbeState.Halt)
+            {
+                CleanupHashTables();
             }
         }
     }
@@ -3322,6 +3383,94 @@ public sealed class VdbeExecutor
                         }
                         break;
                     }
+
+                case Opcode.BuildHashTable:
+                    {
+                        var spec = op.P4.P as HashJoinSpec;
+                        if (spec != null)
+                        {
+                            ExecuteBuildHashTable(spec, aMem);
+                        }
+                        break;
+                    }
+
+                case Opcode.ProbeHashTable:
+                    {
+                        int hashTableId = op.P1;
+                        int keyReg = op.P2;
+                        int resultReg = op.P3;
+                        
+                        if (_hashTables.TryGetValue(hashTableId, out var hashTable))
+                        {
+                            object? keyValue = aMem[keyReg].ToObject();
+                            ulong hashValue = HashJoinTable.Hash(keyValue);
+                            
+                            long firstRowid = hashTable.ProbeFirst(hashValue);
+                            aMem[resultReg].SetInt64(firstRowid);
+                        }
+                        else
+                        {
+                            aMem[resultReg].SetInt64(0);
+                        }
+                        break;
+                    }
+                
+                case Opcode.NextHashMatch:
+                    {
+                        int hashTableId = op.P1;
+                        int resultReg = op.P2;
+                        
+                        if (_hashTables.TryGetValue(hashTableId, out var hashTable))
+                        {
+                            long nextRowid = hashTable.ProbeNext();
+                            aMem[resultReg].SetInt64(nextRowid);
+                        }
+                        else
+                        {
+                            aMem[resultReg].SetInt64(0);
+                        }
+                        break;
+                    }
+                
+                case Opcode.AddRowToHashTable:
+                    {
+                        int hashTableId = op.P1;
+                        int cursorIdx = op.P2;
+                        int keyReg = op.P3;
+                        
+                        if (_hashTables.TryGetValue(hashTableId, out var hashTable))
+                        {
+                            var cursor = _v.Cursor(cursorIdx);
+                            if (cursor != null)
+                            {
+                                object? keyValue = aMem[keyReg].ToObject();
+                                ulong hashValue = HashJoinTable.Hash(keyValue);
+                                
+                                long rowid = 0;
+                                if (!cursor.NullRow)
+                                {
+                                    if (cursor.FtsTable != null)
+                                        rowid = cursor.FtsCurrentRowid;
+                                    else if (cursor.RTreeTable != null)
+                                        rowid = cursor.RTreeCurrentRowid;
+                                    else if (cursor.PBtCursor != null)
+                                        rowid = cursor.PBtCursor.IntegerKey();
+                                }
+                                
+                                var rowData = new RowData
+                                {
+                                    Cursor = cursorIdx,
+                                    RowId = rowid,
+                                    Values = Array.Empty<object>(),
+                                    EstimatedMemoryUsage = 50
+                                };
+                                
+                                hashTable.Insert(hashValue, rowData);
+                            }
+                        }
+                        break;
+                    }
+
                     _v.ZErrMsg = $"Unimplemented opcode: {op.Opcode}";
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = 1;

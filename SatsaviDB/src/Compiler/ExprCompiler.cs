@@ -2,7 +2,7 @@ using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
-public class CompileContext
+public partial class CompileContext
 {
     public VdbeBuilder Builder = null!;
     public DatabaseSchema Schema = null!;
@@ -1194,5 +1194,66 @@ public static class ExprCompiler
             b.AddOp2(Opcode.IfNot, r, failLabel);
         }
     }
+}
+
+public partial class CompileContext
+{
+    public HashJoinCompilationState? HashJoinState { get; set; }
+
+    public void InitializeHashJoinState()
+    {
+        HashJoinState = new HashJoinCompilationState
+        {
+            TablePool = new HashJoinTablePool(50)
+        };
+    }
+
+    public void RegisterHashJoin(
+        int joinIndex,
+        int innerCursor,
+        List<Expr> outerKeys,
+        List<Expr> innerKeys)
+    {
+        HashJoinState ??= new HashJoinCompilationState();
+
+        int hashTableReg = AllocTemp();
+        int keyReg = AllocTemp();
+
+        HashJoinState.HashJoins[joinIndex] = new HashJoinInfo
+        {
+            JoinIndex = joinIndex,
+            InnerCursor = innerCursor,
+            HashTableReg = hashTableReg,
+            KeyReg = keyReg,
+            OuterKeyExprs = outerKeys,
+            InnerKeyExprs = innerKeys
+        };
+    }
+
+    public HashJoinInfo? GetHashJoinInfo(int joinIndex)
+    {
+        return HashJoinState?.HashJoins.TryGetValue(joinIndex, out var info) == true ? info : null;
+    }
+}
+
+
+public class HashJoinCompilationState
+{
+    public Dictionary<int, HashJoinInfo> HashJoins { get; } = new();
+
+    public HashJoinTablePool? TablePool { get; set; }
+}
+
+public class HashJoinInfo
+{
+    public int JoinIndex { get; set; }
+    public int InnerCursor { get; set; }
+    public int HashTableReg { get; set; }
+    public int KeyReg { get; set; }
+    public List<Expr> OuterKeyExprs { get; set; } = new();
+    public List<Expr> InnerKeyExprs { get; set; } = new();
+
+    public override string ToString() =>
+        $"HashJoin(idx={JoinIndex}, keys={OuterKeyExprs.Count}, cursor={InnerCursor})";
 }
 

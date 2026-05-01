@@ -302,6 +302,7 @@ internal static class Program
         if (args.Contains("--advanced")) AdvancedBench.Run();
         if (args.Contains("--memory")) MemoryPerformanceBench.Run();
         if (args.Contains("--comparison")) ComparisonBench.Run();
+        if (args.Contains("--profile-join")) JoinProfiler.Run();
 
         return 0;
     }

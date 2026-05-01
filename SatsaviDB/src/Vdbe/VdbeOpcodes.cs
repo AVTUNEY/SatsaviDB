@@ -257,6 +257,11 @@ public enum Opcode : int
     GetDbInt = 333,
     SetDbStr = 334,
     GetDbStr = 335,
+
+    BuildHashTable = 340,
+    ProbeHashTable = 341,
+    AddRowToHashTable = 342,
+    NextHashMatch = 343,
 }
 
 public enum P4Type : sbyte
@@ -280,5 +285,6 @@ public enum P4Type : sbyte
     Mem = -16,
     SubrtnSig = -17,
     Index = -18,
+    HashTableSpec = -19, // For hash table build specifications
 }
 

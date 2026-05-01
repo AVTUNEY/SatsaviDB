@@ -231,6 +231,37 @@ public class PerformanceTests
         AssertUnder(nameof(Perf_Join5kX5k_Under50ms), ms, 50);
     }
 
+    [Fact]
+    public void Perf_HashJoinFullIteration_ManyMatches()
+    {
+        using var conn = DbHelper.OpenMemory();
+        DbHelper.Exec(conn, "CREATE TABLE outer_table(id INTEGER PRIMARY KEY, key INTEGER);");
+        DbHelper.Exec(conn, "CREATE TABLE inner_table(id INTEGER PRIMARY KEY, key INTEGER, data TEXT);");
+        DbHelper.Exec(conn, "BEGIN");
+        
+        for (int i = 0; i < 100; i++)
+        {
+            DbHelper.Exec(conn, $"INSERT INTO outer_table VALUES({i},{i});");
+        }
+        
+        for (int i = 0; i < 5000; i++)
+        {
+            int key = i / 50;
+            DbHelper.Exec(conn, $"INSERT INTO inner_table VALUES({i},{key},'data_{i}');");
+        }
+        DbHelper.Exec(conn, "COMMIT");
+
+        long ms = BestOfMs(2, () =>
+        {
+            var rows = DbHelper.Query(conn,
+                "SELECT o.id, i.id FROM outer_table o JOIN inner_table i ON o.key = i.key;");
+            Assert.Equal(5000, rows.Count);
+        });
+        
+        _out.WriteLine($"Hash join with iteration: {ms} ms for 5000 matches (100 outer × 50 inner matches)");
+        Assert.True(ms < 1500, $"Hash join too slow: {ms} ms (target < 1500 ms)");
+    }
+
     [Fact(Skip = "Skipped: Performance test with tight timing budget. Run separately or increase timeout for Debug mode")]
     public void Perf_GroupByAgg_Under100ms()
     {
