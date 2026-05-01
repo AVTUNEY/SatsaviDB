@@ -328,6 +328,8 @@ public sealed class SorterState
     
     public bool UseExternalSort = false;
     public int? ExternalSortLimit = null;
+    
+    public TopKHeap? TopKHeapInstance = null;
 
     public void EnsureCapacity(int rowsNeeded, int stride)
     {
