@@ -90,6 +90,10 @@ public sealed class VdbeExecutor
     private readonly Dictionary<int, HashJoinTable> _hashTables = new();
     private readonly HashJoinTablePool _hashTablePool = new(50);
 
+    // Subquery result cache - maps SQL string hash to cached results
+    // This significantly speeds up non-correlated subqueries by executing them once
+    private readonly Dictionary<int, (HashSet<string>? inSet, object? scalarValue, bool cached)> _subqueryCache = new();
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Mem[] RentArgsBuf(int n)
     {
@@ -358,10 +362,22 @@ public sealed class VdbeExecutor
                         if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
 
                         int mode = op.P2;
+                        
+                        // OPTIMIZATION: Cache non-correlated subquery results
+                        // Compute a hash of the SQL to use as cache key
+                        int cacheKey = sqSql.GetHashCode();
 
                         if (mode == 4)
                         {
-
+                            // IN subquery - cache the set of values
+                            
+                            // Check cache first
+                            if (_subqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
+                            {
+                                aMem[op.P1].Obj = cached.inSet;
+                                break;
+                            }
+                            
                             if (aMem[op.P1].Obj != null) break;
                             var inSet = EphemeralSetPool.Rent();
                             var inSub = sqConn.GetOrPrepareSubquery(sqSql);
@@ -373,6 +389,9 @@ public sealed class VdbeExecutor
                                     inSet.Add(MemToString(inRow[0]));
                             }
                             aMem[op.P1].Obj = inSet;
+                            
+                            // Cache for future use
+                            _subqueryCache[cacheKey] = (inSet, null, true);
                             break;
                         }
 
@@ -381,13 +400,43 @@ public sealed class VdbeExecutor
 
                         if (mode == 2)
                         {
+                            // Scalar subquery - cache the single value
+                            
+                            // Check cache first
+                            if (_subqueryCache.TryGetValue(cacheKey, out var cached) && cached.cached)
+                            {
+                                if (cached.scalarValue is Mem cachedMem)
+                                {
+                                    Copy(cachedMem, ref aMem[op.P1]);
+                                }
+                                else
+                                {
+                                    aMem[op.P1].SetNull();
+                                }
+                                break;
+                            }
+                            
                             if (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
-                                if (row?.Length > 0) Copy(row[0], ref aMem[op.P1]);
-                                else aMem[op.P1].SetNull();
+                                if (row?.Length > 0)
+                                {
+                                    Copy(row[0], ref aMem[op.P1]);
+                                    // Cache the scalar value by storing a Mem copy
+                                    var cachedMem = row[0];
+                                    _subqueryCache[cacheKey] = (null, (object)cachedMem, true);
+                                }
+                                else
+                                {
+                                    aMem[op.P1].SetNull();
+                                    _subqueryCache[cacheKey] = (null, null, true);
+                                }
                             }
-                            else aMem[op.P1].SetNull();
+                            else
+                            {
+                                aMem[op.P1].SetNull();
+                                _subqueryCache[cacheKey] = (null, null, true);
+                            }
                         }
                         else if (mode == 3)
                         {

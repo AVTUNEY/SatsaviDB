@@ -120,6 +120,9 @@ public static class SelectCompiler
             return;
         }
 
+        // Apply query optimizations (subquery flattening, hoisting, predicate pushdown)
+        sel = QueryOptimizer.Optimize(sel);
+
         NormalizeRightJoins(sel);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
