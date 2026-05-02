@@ -1,64 +1,47 @@
-using System;
+using System.Collections.Concurrent;
 using SatsaviDB.Functions;
-using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
-/// <summary>
-/// Poolable wrapper for SatsaviAggContext to enable object reuse.
-/// Since SatsaviAggContext is sealed, we use composition and wrap it with IPoolable.
-/// Each aggregation function creates one context per group - pooling these prevents
-/// repeated allocation/deallocation during GROUP BY operations.
-///
-/// Expected impact: 30-40% Gen0 allocation reduction during aggregate operations.
-/// </summary>
-public class PoolableSatsaviAggContext : IPoolable
-{
-    public readonly SatsaviAggContext Context = new();
-
-    public void Reset()
-    {
-        Context.UserData = null;
-    }
-}
-
-/// <summary>
-/// Thread-safe pool for SatsaviAggContext instances.
-/// Used by VdbeExecutor during aggregate function evaluation.
-/// </summary>
 public static class AggregateContextPool
 {
-    private static readonly ObjectPool<PoolableSatsaviAggContext> _pool = new(maxPoolSize: 512);
+    private const int MaxPoolSize = 512;
+    private static readonly ConcurrentStack<SatsaviAggContext> Pool = new();
+    private static int _pooledCount;
 
-    /// <summary>
-    /// Rents a cleared context from the pool.
-    /// </summary>
     public static SatsaviAggContext Rent()
     {
-        return _pool.Rent().Context;
+        if (Pool.TryPop(out var context))
+        {
+            Interlocked.Decrement(ref _pooledCount);
+            context.UserData = null;
+            context.ArgCount = 0;
+            return context;
+        }
+
+        return new SatsaviAggContext();
     }
 
-    /// <summary>
-    /// Returns a context to the pool for reuse.
-    /// </summary>
-    public static void Return(SatsaviAggContext context)
+    public static void Return(SatsaviAggContext? context)
     {
+        if (context == null)
+            return;
 
+        context.UserData = null;
+        context.ArgCount = 0;
 
+        if (Volatile.Read(ref _pooledCount) >= MaxPoolSize)
+            return;
+
+        Pool.Push(context);
+        Interlocked.Increment(ref _pooledCount);
     }
 
-    /// <summary>
-    /// Gets the number of pooled contexts available.
-    /// </summary>
-    public static int PooledCount => _pool.PooledCount;
+    public static int PooledCount => Volatile.Read(ref _pooledCount);
 
-    /// <summary>
-    /// Clears all pooled objects (useful for cleanup/shutdown).
-    /// </summary>
     public static void Clear()
     {
-        _pool.Clear();
+        while (Pool.TryPop(out _)) { }
+        Volatile.Write(ref _pooledCount, 0);
     }
 }
-
-

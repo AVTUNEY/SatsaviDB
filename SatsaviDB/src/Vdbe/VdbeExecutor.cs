@@ -85,8 +85,10 @@ public sealed class VdbeExecutor
         {
             if (_aggSlots[i].Key == key)
             {
+                var agg = _aggSlots[i].Val;
                 _aggSlots[i] = _aggSlots[--_aggCount];
                 _aggSlots[_aggCount] = default;
+                AggregateContextPool.Return(agg);
                 return;
             }
         }
@@ -2422,13 +2424,20 @@ public sealed class VdbeExecutor
                         break;
                     }
 
+                    var rentedForFinalOnly = false;
                     if (!TryGetAgg(accReg, out var agg))
+                    {
                         agg = AggregateContextPool.Rent();
+                        rentedForFinalOnly = true;
+                    }
 
                     _funcCtx.Reset(aMem, resReg, 0);
                     func.Final(agg, _funcCtx);
 
-                    RemoveAgg(accReg);
+                    if (rentedForFinalOnly)
+                        AggregateContextPool.Return(agg);
+                    else
+                        RemoveAgg(accReg);
                     break;
                 }
 
@@ -2500,7 +2509,8 @@ public sealed class VdbeExecutor
                         }
 
                         int rowIndex = sorter.RowCount - 1;
-                        sorter.TopKHeapInstance.TryAddRow(rowIndex);
+                        if (!sorter.TopKHeapInstance.TryAddRow(rowIndex))
+                            sorter.RemoveLastRow();
                     }
                     else
                     {
@@ -4007,7 +4017,7 @@ public sealed class VdbeExecutor
 
                     if (!TryGetAgg(accReg, out var agg))
                     {
-                        agg = new SatsaviAggContext();
+                        agg = AggregateContextPool.Rent();
                         SetAgg(accReg, agg);
                     }
 

@@ -363,6 +363,17 @@ public sealed class SorterState
         RowCount++;
     }
 
+    public void RemoveLastRow()
+    {
+        if (RowCount <= 0 || Stride <= 0)
+            return;
+
+        RowCount--;
+        int start = RowCount * Stride;
+        for (int i = 0; i < Stride; i++)
+            SorterReleaseMem(ref Buf[start + i]);
+    }
+
     private static void SorterCloneInto(ref Mem dst, Mem src)
     {
         var prev = dst.Z;
@@ -566,4 +577,3 @@ public sealed class Vdbe
         }
     }
 }
-
