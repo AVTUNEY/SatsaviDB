@@ -123,32 +123,40 @@ namespace SatsaviDB.Tests
         [Fact]
         public void TriggerNewOldRows_Works()
         {
-            using (var conn = new SatsaviConnection(":memory:"))
+            var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(tempDir);
+            var dbPath = Path.Combine(tempDir, "test.db");
+            using (var conn = OpenFile(dbPath))
             {
-                conn.Open();
-
-                conn.ExecuteNonQuery(@"
-                    CREATE TABLE test_tbl (id INTEGER, val TEXT);
-                ");
-
-                conn.ExecuteNonQuery(@"
-                    CREATE TRIGGER test_trigger AFTER INSERT ON test_tbl
-                    BEGIN
-                        SELECT NEW.id, NEW.val;
-                    END;
-                ");
-
-                conn.ExecuteNonQuery("INSERT INTO test_tbl VALUES (1, 'hello')");
-
-                using (var cmd = conn.CreateCommand())
+                try
                 {
-                    cmd.CommandText = "SELECT * FROM test_tbl";
-                    using (var reader = cmd.ExecuteReader())
+                    conn.ExecuteNonQuery(@"
+                        CREATE TABLE test_tbl (id INTEGER, val TEXT);
+                    ");
+
+                    conn.ExecuteNonQuery(@"
+                        CREATE TRIGGER test_trigger AFTER INSERT ON test_tbl
+                        BEGIN
+                            SELECT NEW.id, NEW.val;
+                        END;
+                    ");
+
+                    conn.ExecuteNonQuery("INSERT INTO test_tbl VALUES (1, 'hello')");
+
+                    using (var cmd = conn.CreateCommand())
                     {
-                        Assert.True(reader.Read());
-                        Assert.Equal(1, reader.GetInt32(0));
-                        Assert.Equal("hello", reader.GetString(1));
+                        cmd.CommandText = "SELECT * FROM test_tbl";
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            Assert.True(reader.Read());
+                            Assert.Equal(1, reader.GetInt32(0));
+                            Assert.Equal("hello", reader.GetString(1));
+                        }
                     }
+                }
+                finally
+                {
+                    DeleteDirectoryRecursive(tempDir);
                 }
             }
         }
@@ -156,27 +164,36 @@ namespace SatsaviDB.Tests
         [Fact]
         public void SimpleForeignKey_Works()
         {
-            using (var conn = new SatsaviConnection(":memory:"))
+            var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(tempDir);
+            var dbPath = Path.Combine(tempDir, "test.db");
+            using (var conn = OpenFile(dbPath))
             {
-                conn.Open();
-                conn.ExecuteNonQuery("PRAGMA foreign_keys = ON");
-
-                conn.ExecuteNonQuery(@"
-                    CREATE TABLE parent (id INTEGER PRIMARY KEY);
-                ");
-
-                conn.ExecuteNonQuery(@"
-                    CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id));
-                ");
-
-                conn.ExecuteNonQuery("INSERT INTO parent VALUES (1)");
-                conn.ExecuteNonQuery("INSERT INTO child VALUES (10, 1)");
-
-                using (var cmd = conn.CreateCommand())
+                try
                 {
-                    cmd.CommandText = "SELECT COUNT(*) FROM child WHERE parent_id = 1";
-                    var result = cmd.ExecuteScalar();
-                    Assert.Equal(1L, result);
+                    conn.ExecuteNonQuery("PRAGMA foreign_keys = ON");
+
+                    conn.ExecuteNonQuery(@"
+                        CREATE TABLE parent (id INTEGER PRIMARY KEY);
+                    ");
+
+                    conn.ExecuteNonQuery(@"
+                        CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id));
+                    ");
+
+                    conn.ExecuteNonQuery("INSERT INTO parent VALUES (1)");
+                    conn.ExecuteNonQuery("INSERT INTO child VALUES (10, 1)");
+
+                    using (var cmd = conn.CreateCommand())
+                    {
+                        cmd.CommandText = "SELECT COUNT(*) FROM child WHERE parent_id = 1";
+                        var result = cmd.ExecuteScalar();
+                        Assert.Equal(1L, result);
+                    }
+                }
+                finally
+                {
+                    DeleteDirectoryRecursive(tempDir);
                 }
             }
         }
@@ -184,32 +201,40 @@ namespace SatsaviDB.Tests
         [Fact]
         public void MultipleTriggers_AllFiring()
         {
-            using (var conn = new SatsaviConnection(":memory:"))
+            var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(tempDir);
+            var dbPath = Path.Combine(tempDir, "test.db");
+            using (var conn = OpenFile(dbPath))
             {
-                conn.Open();
-
-                conn.ExecuteNonQuery(@"
-                    CREATE TABLE tbl (id INTEGER, val TEXT);
-                ");
-
-                for (int i = 0; i < 3; i++)
+                try
                 {
-                    conn.ExecuteNonQuery($@"
-                        CREATE TRIGGER trigger_{i} AFTER INSERT ON tbl
-                        BEGIN
-                            SELECT NEW.id;
-                        END;
+                    conn.ExecuteNonQuery(@"
+                        CREATE TABLE tbl (id INTEGER, val TEXT);
                     ");
+
+                    for (int i = 0; i < 3; i++)
+                    {
+                        conn.ExecuteNonQuery($@"
+                            CREATE TRIGGER trigger_{i} AFTER INSERT ON tbl
+                            BEGIN
+                                SELECT NEW.id;
+                            END;
+                        ");
+                    }
+
+                    for (int i = 0; i < 5; i++)
+                        conn.ExecuteNonQuery($"INSERT INTO tbl VALUES ({i}, 'val{i}')");
+
+                    using (var cmd = conn.CreateCommand())
+                    {
+                        cmd.CommandText = "SELECT COUNT(*) FROM tbl";
+                        var result = cmd.ExecuteScalar();
+                        Assert.Equal(5L, result);
+                    }
                 }
-
-                for (int i = 0; i < 5; i++)
-                    conn.ExecuteNonQuery($"INSERT INTO tbl VALUES ({i}, 'val{i}')");
-
-                using (var cmd = conn.CreateCommand())
+                finally
                 {
-                    cmd.CommandText = "SELECT COUNT(*) FROM tbl";
-                    var result = cmd.ExecuteScalar();
-                    Assert.Equal(5L, result);
+                    DeleteDirectoryRecursive(tempDir);
                 }
             }
         }
@@ -217,31 +242,39 @@ namespace SatsaviDB.Tests
         [Fact]
         public void ComplexSelect_Works()
         {
-            using (var conn = new SatsaviConnection(":memory:"))
+            var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(tempDir);
+            var dbPath = Path.Combine(tempDir, "test.db");
+            using (var conn = OpenFile(dbPath))
             {
-                conn.Open();
-
-                conn.ExecuteNonQuery(@"
-                    CREATE TABLE t1 (id INTEGER, name TEXT);
-                ");
-
-                for (int i = 1; i <= 5; i++)
-                    conn.ExecuteNonQuery($"INSERT INTO t1 VALUES ({i}, 'name{i}')");
-
-                using (var cmd = conn.CreateCommand())
+                try
                 {
-                    cmd.CommandText = @"
-                        SELECT id, name, COUNT(*) as cnt
-                        FROM t1
-                        GROUP BY id
-                    ";
-                    using (var reader = cmd.ExecuteReader())
+                    conn.ExecuteNonQuery(@"
+                        CREATE TABLE t1 (id INTEGER, name TEXT);
+                    ");
+
+                    for (int i = 1; i <= 5; i++)
+                        conn.ExecuteNonQuery($"INSERT INTO t1 VALUES ({i}, 'name{i}')");
+
+                    using (var cmd = conn.CreateCommand())
                     {
-                        int rowCount = 0;
-                        while (reader.Read())
-                            rowCount++;
-                        Assert.Equal(5, rowCount);
+                        cmd.CommandText = @"
+                            SELECT id, name, COUNT(*) as cnt
+                            FROM t1
+                            GROUP BY id
+                        ";
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            int rowCount = 0;
+                            while (reader.Read())
+                                rowCount++;
+                            Assert.Equal(5, rowCount);
+                        }
                     }
+                }
+                finally
+                {
+                    DeleteDirectoryRecursive(tempDir);
                 }
             }
         }

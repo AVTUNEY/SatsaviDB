@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using Xunit;
 using static SatsaviDB.Tests.AllocationBench;
@@ -12,16 +13,21 @@ namespace SatsaviDB.Tests
     {
         private readonly SatsaviConnection _conn;
         private AllocationProfiler _profiler;
+        private string _tempDir;
 
         public AllocationProfilingTests()
         {
-            _conn = new SatsaviConnection(":memory:");
-            _conn.Open();
+            _tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(_tempDir);
+            var dbPath = Path.Combine(_tempDir, "test.db");
+            _conn = DbHelper.OpenFile(dbPath);
         }
 
         public void Dispose()
         {
             _conn?.Dispose();
+            try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+            catch { }
         }
 
         private void Profile(Action setup, Action operation, string operationName, int iterations = 100)
@@ -153,9 +159,21 @@ namespace SatsaviDB.Tests
             Profile(
                 setup: () =>
                 {
-                    using var cmd = _conn.CreateCommand();
-                    cmd.CommandText = "DROP TABLE IF EXISTS test; CREATE TABLE test (id INTEGER PRIMARY KEY, val TEXT)";
-                    cmd.ExecuteNonQuery();
+                    try
+                    {
+                        using var cmd = _conn.CreateCommand();
+                        cmd.CommandText = "DROP TABLE IF EXISTS test";
+                        cmd.ExecuteNonQuery();
+                    }
+                    catch { }
+
+                    using var createCmd = _conn.CreateCommand();
+                    createCmd.CommandText = "CREATE TABLE test (id INTEGER PRIMARY KEY, val TEXT)";
+                    createCmd.ExecuteNonQuery();
+
+                    using var txCmd = _conn.CreateCommand();
+                    txCmd.CommandText = "BEGIN TRANSACTION";
+                    txCmd.ExecuteNonQuery();
 
                     for (int i = 0; i < 1000; i++)
                     {
@@ -165,6 +183,10 @@ namespace SatsaviDB.Tests
                         insCmd.Parameters.AddWithValue("@val", $"value_{i:D5}");
                         insCmd.ExecuteNonQuery();
                     }
+
+                    using var commitCmd = _conn.CreateCommand();
+                    commitCmd.CommandText = "COMMIT";
+                    commitCmd.ExecuteNonQuery();
 
                     using var idxCmd = _conn.CreateCommand();
                     idxCmd.CommandText = "CREATE INDEX idx_val ON test(val)";

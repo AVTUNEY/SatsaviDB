@@ -1,25 +1,31 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using Xunit;
 
 namespace SatsaviDB.Tests;
 
-/// <summary>
-/// Phase 7 Deep Allocation Analysis: Pinpoint exact sources of 18 KB/row in bulk inserts.
-/// </summary>
 [Trait("Category", "Phase7DeepAnalysis")]
 public class Phase7_DeepAllocationAnalysisTests : IDisposable
 {
     private readonly SatsaviConnection _conn;
+    private string _tempDir;
 
     public Phase7_DeepAllocationAnalysisTests()
     {
-        _conn = new SatsaviConnection(":memory:");
-        _conn.Open();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
     }
 
-    public void Dispose() => _conn?.Dispose();
+    public void Dispose()
+    {
+        _conn?.Dispose();
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Analyze_RowSerialization_AllocationSources()
@@ -98,53 +104,61 @@ public class Phase7_DeepAllocationAnalysisTests : IDisposable
         Console.WriteLine("║ Goal: Measure if identical SELECT queries can reuse result sets   ║");
         Console.WriteLine("╚════════════════════════════════════════════════════════════════════╝\n");
 
-        var connLocal = new SatsaviConnection(":memory:");
-        connLocal.Open();
+        var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        var connLocal = DbHelper.OpenFile(dbPath);
 
-        using var cmd = connLocal.CreateCommand();
-        cmd.CommandText = "CREATE TABLE test (id INT, val TEXT)";
-        cmd.ExecuteNonQuery();
-
-        for (int i = 0; i < 100; i++)
+        try
         {
-            using var ins = connLocal.CreateCommand();
-            ins.CommandText = "INSERT INTO test VALUES (@id, @val)";
-            ins.Parameters.AddWithValue("@id", i);
-            ins.Parameters.AddWithValue("@val", $"value_{i:D3}");
-            ins.ExecuteNonQuery();
+            using var cmd = connLocal.CreateCommand();
+            cmd.CommandText = "CREATE TABLE test (id INT, val TEXT)";
+            cmd.ExecuteNonQuery();
+
+            for (int i = 0; i < 100; i++)
+            {
+                using var ins = connLocal.CreateCommand();
+                ins.CommandText = "INSERT INTO test VALUES (@id, @val)";
+                ins.Parameters.AddWithValue("@id", i);
+                ins.Parameters.AddWithValue("@val", $"value_{i:D3}");
+                ins.ExecuteNonQuery();
+            }
+
+            GC.Collect(2, GCCollectionMode.Forced);
+            GC.WaitForPendingFinalizers();
+            long mem1 = GC.GetTotalMemory(true);
+
+            for (int run = 0; run < 10; run++)
+            {
+                using var selCmd = connLocal.CreateCommand();
+                selCmd.CommandText = "SELECT * FROM test WHERE id = @id";
+                selCmd.Parameters.AddWithValue("@id", run * 10);
+                using var reader = selCmd.ExecuteReader();
+                while (reader.Read()) { }
+            }
+
+            GC.Collect(2, GCCollectionMode.Forced);
+            GC.WaitForPendingFinalizers();
+            long mem2 = GC.GetTotalMemory(true);
+
+            Console.WriteLine($"✓ 10 identical SELECTs (different parameters):");
+            Console.WriteLine($"  Total allocation: {(mem2 - mem1) / 1024}KB");
+            Console.WriteLine($"  Per-query allocation: {(mem2 - mem1) / 10 / 1024}KB\n");
+
+            Console.WriteLine("📊 Analysis:");
+            Console.WriteLine("    - If allocation grows with each query: Query plan/result reuse opportunity");
+            Console.WriteLine("    - If allocation is stable: Already optimized or plans don't reuse\n");
+
+            Console.WriteLine("🎯 Phase 7 Candidate: Query Plan Caching");
+            Console.WriteLine("    - IF plans reuse between queries: Implement with invalidation strategy");
+            Console.WriteLine("    - IF plans are cheap: Deprioritize vs. bulk operation optimization\n");
+
+            connLocal.Dispose();
         }
-
-        GC.Collect(2, GCCollectionMode.Forced);
-        GC.WaitForPendingFinalizers();
-        long mem1 = GC.GetTotalMemory(true);
-
-        // Same SELECT query 10 times with DIFFERENT parameters
-        for (int run = 0; run < 10; run++)
+        finally
         {
-            using var selCmd = connLocal.CreateCommand();
-            selCmd.CommandText = "SELECT * FROM test WHERE id = @id";
-            selCmd.Parameters.AddWithValue("@id", run * 10);
-            using var reader = selCmd.ExecuteReader();
-            while (reader.Read()) { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
         }
-
-        GC.Collect(2, GCCollectionMode.Forced);
-        GC.WaitForPendingFinalizers();
-        long mem2 = GC.GetTotalMemory(true);
-
-        Console.WriteLine($"✓ 10 identical SELECTs (different parameters):");
-        Console.WriteLine($"  Total allocation: {(mem2 - mem1) / 1024}KB");
-        Console.WriteLine($"  Per-query allocation: {(mem2 - mem1) / 10 / 1024}KB\n");
-
-        Console.WriteLine("📊 Analysis:");
-        Console.WriteLine("    - If allocation grows with each query: Query plan/result reuse opportunity");
-        Console.WriteLine("    - If allocation is stable: Already optimized or plans don't reuse\n");
-
-        Console.WriteLine("🎯 Phase 7 Candidate: Query Plan Caching");
-        Console.WriteLine("    - IF plans reuse between queries: Implement with invalidation strategy");
-        Console.WriteLine("    - IF plans are cheap: Deprioritize vs. bulk operation optimization\n");
-
-        connLocal.Dispose();
     }
 
     [Fact]

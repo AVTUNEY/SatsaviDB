@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using Xunit;
 using static SatsaviDB.Tests.AllocationBench;
@@ -11,14 +12,22 @@ namespace SatsaviDB.Tests;
 public class Phase7_AllocationHotspotTests : IDisposable
 {
     private readonly SatsaviConnection _conn;
+    private string _tempDir;
 
     public Phase7_AllocationHotspotTests()
     {
-        _conn = new SatsaviConnection(":memory:");
-        _conn.Open();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
     }
 
-    public void Dispose() => _conn?.Dispose();
+    public void Dispose()
+    {
+        _conn?.Dispose();
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     private void ProfileOperation(Action setup, Action operation, string label, int iterations = 100)
     {

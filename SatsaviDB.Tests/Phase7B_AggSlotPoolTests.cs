@@ -137,30 +137,38 @@ public class Phase7B_AggregateExecutorTests
     [Fact]
     public void Integration_CountAggregateUsesPool()
     {
-        using (var db = new SatsaviConnection(":memory:"))
+        var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        using (var db = OpenFile(dbPath))
         {
-            db.Open();
-
-            using (var cmd = db.CreateCommand())
-            {
-                cmd.CommandText = "CREATE TABLE t(id INT, val INT)";
-                cmd.ExecuteNonQuery();
-            }
-
-            for (int i = 0; i < 20; i++)
+            try
             {
                 using (var cmd = db.CreateCommand())
                 {
-                    cmd.CommandText = $"INSERT INTO t VALUES ({i}, {i * 10})";
+                    cmd.CommandText = "CREATE TABLE t(id INT, val INT)";
                     cmd.ExecuteNonQuery();
                 }
-            }
 
-            using (var cmd = db.CreateCommand())
+                for (int i = 0; i < 20; i++)
+                {
+                    using (var cmd = db.CreateCommand())
+                    {
+                        cmd.CommandText = $"INSERT INTO t VALUES ({i}, {i * 10})";
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT COUNT(*) FROM t";
+                    var result = cmd.ExecuteScalar();
+                    Assert.Equal(20L, (long)result!);
+                }
+            }
+            finally
             {
-                cmd.CommandText = "SELECT COUNT(*) FROM t";
-                var result = cmd.ExecuteScalar();
-                Assert.Equal(20L, (long)result!);
+                DeleteDirectoryRecursive(tempDir);
             }
         }
     }
@@ -168,30 +176,38 @@ public class Phase7B_AggregateExecutorTests
     [Fact]
     public void Integration_SumAggregateUsesPool()
     {
-        using (var db = new SatsaviConnection(":memory:"))
+        var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        using (var db = OpenFile(dbPath))
         {
-            db.Open();
-
-            using (var cmd = db.CreateCommand())
-            {
-                cmd.CommandText = "CREATE TABLE t(val INT)";
-                cmd.ExecuteNonQuery();
-            }
-
-            for (int i = 1; i <= 10; i++)
+            try
             {
                 using (var cmd = db.CreateCommand())
                 {
-                    cmd.CommandText = $"INSERT INTO t VALUES ({i})";
+                    cmd.CommandText = "CREATE TABLE t(val INT)";
                     cmd.ExecuteNonQuery();
                 }
-            }
 
-            using (var cmd = db.CreateCommand())
+                for (int i = 1; i <= 10; i++)
+                {
+                    using (var cmd = db.CreateCommand())
+                    {
+                        cmd.CommandText = $"INSERT INTO t VALUES ({i})";
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT SUM(val) FROM t";
+                    var result = cmd.ExecuteScalar();
+                    Assert.Equal(55L, (long)result!);  // 1+2+...+10
+                }
+            }
+            finally
             {
-                cmd.CommandText = "SELECT SUM(val) FROM t";
-                var result = cmd.ExecuteScalar();
-                Assert.Equal(55L, (long)result!);  // 1+2+...+10
+                DeleteDirectoryRecursive(tempDir);
             }
         }
     }
@@ -199,63 +215,71 @@ public class Phase7B_AggregateExecutorTests
     [Fact]
     public void Integration_GroupByWithMultipleAggregates()
     {
-        using (var db = new SatsaviConnection(":memory:"))
+        var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        using (var db = OpenFile(dbPath))
         {
-            db.Open();
-
-            using (var cmd = db.CreateCommand())
-            {
-                cmd.CommandText = "CREATE TABLE t(category TEXT, amount INT)";
-                cmd.ExecuteNonQuery();
-            }
-
-            var data = new[] 
-            { 
-                ("A", 100), ("A", 200), ("A", 150),
-                ("B", 50), ("B", 75),
-                ("C", 300)
-            };
-
-            foreach (var (cat, amt) in data)
+            try
             {
                 using (var cmd = db.CreateCommand())
                 {
-                    cmd.CommandText = $"INSERT INTO t VALUES ('{cat}', {amt})";
+                    cmd.CommandText = "CREATE TABLE t(category TEXT, amount INT)";
                     cmd.ExecuteNonQuery();
                 }
-            }
 
-            using (var cmd = db.CreateCommand())
-            {
-                cmd.CommandText = "SELECT category, COUNT(*) as cnt, SUM(amount) as total FROM t GROUP BY category ORDER BY category";
-                using (var reader = cmd.ExecuteReader())
+                var data = new[] 
+                { 
+                    ("A", 100), ("A", 200), ("A", 150),
+                    ("B", 50), ("B", 75),
+                    ("C", 300)
+                };
+
+                foreach (var (cat, amt) in data)
                 {
-                    int rows = 0;
-                    while (reader.Read())
+                    using (var cmd = db.CreateCommand())
                     {
-                        rows++;
-                        string cat = reader.GetString(0);
-                        long cnt = reader.GetInt64(1);
-                        long total = reader.GetInt64(2);
-                        
-                        if (cat == "A")
-                        {
-                            Assert.Equal(3, cnt);
-                            Assert.Equal(450, total);
-                        }
-                        else if (cat == "B")
-                        {
-                            Assert.Equal(2, cnt);
-                            Assert.Equal(125, total);
-                        }
-                        else if (cat == "C")
-                        {
-                            Assert.Equal(1, cnt);
-                            Assert.Equal(300, total);
-                        }
+                        cmd.CommandText = $"INSERT INTO t VALUES ('{cat}', {amt})";
+                        cmd.ExecuteNonQuery();
                     }
-                    Assert.Equal(3, rows);
                 }
+
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT category, COUNT(*) as cnt, SUM(amount) as total FROM t GROUP BY category ORDER BY category";
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        int rows = 0;
+                        while (reader.Read())
+                        {
+                            rows++;
+                            string cat = reader.GetString(0);
+                            long cnt = reader.GetInt64(1);
+                            long total = reader.GetInt64(2);
+                            
+                            if (cat == "A")
+                            {
+                                Assert.Equal(3, cnt);
+                                Assert.Equal(450, total);
+                            }
+                            else if (cat == "B")
+                            {
+                                Assert.Equal(2, cnt);
+                                Assert.Equal(125, total);
+                            }
+                            else if (cat == "C")
+                            {
+                                Assert.Equal(1, cnt);
+                                Assert.Equal(300, total);
+                            }
+                        }
+                        Assert.Equal(3, rows);
+                    }
+                }
+            }
+            finally
+            {
+                DeleteDirectoryRecursive(tempDir);
             }
         }
     }
@@ -263,31 +287,39 @@ public class Phase7B_AggregateExecutorTests
     [Fact]
     public void Integration_AvgAggregate()
     {
-        using (var db = new SatsaviConnection(":memory:"))
+        var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        using (var db = OpenFile(dbPath))
         {
-            db.Open();
-
-            using (var cmd = db.CreateCommand())
-            {
-                cmd.CommandText = "CREATE TABLE t(val REAL)";
-                cmd.ExecuteNonQuery();
-            }
-
-            for (int i = 0; i < 5; i++)
+            try
             {
                 using (var cmd = db.CreateCommand())
                 {
-                    cmd.CommandText = $"INSERT INTO t VALUES ({i}.5)";
+                    cmd.CommandText = "CREATE TABLE t(val REAL)";
                     cmd.ExecuteNonQuery();
                 }
-            }
 
-            using (var cmd = db.CreateCommand())
+                for (int i = 0; i < 5; i++)
+                {
+                    using (var cmd = db.CreateCommand())
+                    {
+                        cmd.CommandText = $"INSERT INTO t VALUES ({i}.5)";
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT AVG(val) FROM t";
+                    var result = cmd.ExecuteScalar();
+                    double avg = result is double d ? d : double.Parse(result?.ToString() ?? "0");
+                    Assert.True(avg > 2.0 && avg < 3.0);  // Should be around 2.5
+                }
+            }
+            finally
             {
-                cmd.CommandText = "SELECT AVG(val) FROM t";
-                var result = cmd.ExecuteScalar();
-                double avg = result is double d ? d : double.Parse(result?.ToString() ?? "0");
-                Assert.True(avg > 2.0 && avg < 3.0);  // Should be around 2.5
+                DeleteDirectoryRecursive(tempDir);
             }
         }
     }

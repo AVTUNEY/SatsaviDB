@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Xunit;
 using SatsaviDB;
@@ -9,17 +10,22 @@ namespace SatsaviDB.Tests;
 public class Phase12_StatementPoolTests : IDisposable
 {
     private readonly SatsaviConnection _conn;
+    private string _tempDir;
 
     public Phase12_StatementPoolTests()
     {
-        _conn = new SatsaviConnection(":memory:");
-        _conn.Open();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         StatementPool.Clear();
     }
 
     public void Dispose()
     {
         _conn?.Dispose();
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
     }
 
     [Fact]
