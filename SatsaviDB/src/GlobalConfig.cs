@@ -48,7 +48,9 @@ public sealed class GlobalConfig
     public bool EnableIndexSeekBatching { get; set; } = true; // Enable batch seeking
     public int IndexSeekBufferSize { get; set; } = 64; // Buffer size for prefetched entries
 
-    public SatsaviRandom Prng { get; } = SatsaviRandom.Instance;
+    // Query plan caching
+    public QueryPlanCache QueryPlanCache { get; } = new QueryPlanCache(256);
+    public bool EnableQueryPlanCache { get; set; } = true; // Enable plan caching
 
     private volatile bool _initialized;
     private readonly object _initLock = new();
@@ -87,6 +89,8 @@ public sealed class GlobalConfig
             AdaptiveMemoryThresholds = true;
             EnableIndexSeekBatching = true;
             IndexSeekBufferSize = 64;
+            EnableQueryPlanCache = true;
+            QueryPlanCache.Clear();
             LogCallback = null;
             Statistics.Clear();
             _initialized = false;

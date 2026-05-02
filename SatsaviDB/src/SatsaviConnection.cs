@@ -225,6 +225,25 @@ public sealed class SatsaviConnection : IDisposable
     {
         EnsureOpen();
 
+        if (GlobalConfig.Instance.EnableQueryPlanCache)
+        {
+            string normalized = SqlNormalizer.Normalize(sql);
+            string schemaKey = GetSchemaKey();
+            string cacheKey = $"{schemaKey}:{normalized}";
+            
+            if (GlobalConfig.Instance.QueryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
+            {
+                cachedVdbe!.Btree = _btree;
+                cachedVdbe.Db = this;
+                cachedVdbe.Pc = 0;
+                cachedVdbe.Rc = 0;
+                cachedVdbe.NChange = 0;
+                cachedVdbe.EVdbeState = VdbeState.Init;
+                cachedVdbe.ZErrMsg = null;
+                return new SatsaviStatement(cachedVdbe);
+            }
+        }
+
         Statement ast;
         try
         {
@@ -242,7 +261,21 @@ public sealed class SatsaviConnection : IDisposable
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
 
+        if (GlobalConfig.Instance.EnableQueryPlanCache)
+        {
+            string normalized = SqlNormalizer.Normalize(sql);
+            string schemaKey = GetSchemaKey();
+            string cacheKey = $"{schemaKey}:{normalized}";
+            GlobalConfig.Instance.QueryPlanCache.CachePlan(cacheKey, stmt.Vdbe);
+        }
+
         return stmt;
+    }
+
+    private string GetSchemaKey()
+    {
+        var tableNames = Schema.Tables.Select(t => t.Name);
+        return string.Join(",", tableNames.OrderBy(x => x));
     }
 
     internal SatsaviStatement GetOrPrepareSubquery(string sql)
