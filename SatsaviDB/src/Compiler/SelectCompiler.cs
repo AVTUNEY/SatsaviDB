@@ -1035,7 +1035,7 @@ public static class SelectCompiler
             }
 
             IndexInfo? matchingCompositeIndex = null;
-            if (hasOrderBy && cursorMap.Count == 1 && ctx.Tables.Count >= 1)
+            if (hasOrderBy && sel.Where == null && cursorMap.Count == 1 && ctx.Tables.Count >= 1)
             {
                 var (tAlias, tInfo, tCursor) = ctx.Tables[0];
                 
@@ -1182,7 +1182,7 @@ public static class SelectCompiler
                     for (int i = 0; i < nCols; i++)
                         ExprCompiler.Compile(resultExprs[i].Expression!, baseReg3 + i, ctx);
                     b.AddOp2(Opcode.ResultRow, baseReg3, nCols);
-                    if (skipLbl2 >= 0) b.ResolveLabel(skipLbl2);
+                    if (skipLbl2 != -1) b.ResolveLabel(skipLbl2);
                     b.ResolveLabel(exitLbl2);
                     if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
                     b.AddOp0(Opcode.Halt);
@@ -1282,7 +1282,7 @@ public static class SelectCompiler
                             {
                                 int limitHitLabel2 = b.MakeLabel();
                                 b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel2);
-                                if (skipLbl3 >= 0) b.ResolveLabel(skipLbl3);
+                                if (skipLbl3 != -1) b.ResolveLabel(skipLbl3);
                                 b.ResolveLabel(idxSkipL);
                                 b.AddOp2(Opcode.Next, idxCsr3, idxLoopTop);
                                 b.ResolveLabel(idxExitL);
@@ -1290,7 +1290,7 @@ public static class SelectCompiler
                             }
                             else
                             {
-                                if (skipLbl3 >= 0) b.ResolveLabel(skipLbl3);
+                                if (skipLbl3 != -1) b.ResolveLabel(skipLbl3);
                                 b.ResolveLabel(idxSkipL);
                                 b.AddOp2(Opcode.Next, idxCsr3, idxLoopTop);
                                 b.ResolveLabel(idxExitL);
@@ -1315,7 +1315,7 @@ public static class SelectCompiler
                                 ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
                             b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
 
-                            if (skipLbl3 >= 0) b.ResolveLabel(skipLbl3);
+                            if (skipLbl3 != -1) b.ResolveLabel(skipLbl3);
                             b.ResolveLabel(idxSkipL);
                             b.AddOp2(Opcode.Next, idxCsr3, idxLoopTop);
                             b.ResolveLabel(idxExitL);
@@ -2656,7 +2656,7 @@ public static class SelectCompiler
                 {
                     b.AddOp2(Opcode.ResultRow, resultBase, nCols);
                 }
-                if (havSkip >= 0) b.ResolveLabel(havSkip);
+                if (havSkip != -1) b.ResolveLabel(havSkip);
             }
 
 
@@ -4562,4 +4562,3 @@ public static class SelectCompiler
         return -1;
     }
 }
-
