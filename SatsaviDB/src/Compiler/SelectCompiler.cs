@@ -3852,6 +3852,10 @@ public static class SelectCompiler
             return true;
         }
 
+        // Build map of column name -> (conjunct index, outer expr) for all equality predicates
+        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr)>(StringComparer.OrdinalIgnoreCase);
+        var usedConjuncts = new HashSet<int>();
+        
         for (int ci = 0; ci < conjuncts.Count; ci++)
         {
             var cj = conjuncts[ci];
@@ -3869,29 +3873,82 @@ public static class SelectCompiler
             else
                 continue;
 
-            foreach (var idx in schema.IndexesForTable(innerTable.Name))
-            {
-                if (idx.Columns.Count == 0) continue;
-                if (idx.WhereExpr != null) continue;
-                if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null) continue;
-                if (!string.Equals(idx.Columns[0], innerColName, StringComparison.OrdinalIgnoreCase)) continue;
+            eqMap[innerColName!] = (ci, outerExpr);
+        }
 
+        if (eqMap.Count == 0) return null;
+
+        // Try to find matching index (single or composite)
+        IndexJoinProbe? bestProbe = null;
+        int bestMatchCount = 0;
+        
+        foreach (var idx in schema.IndexesForTable(innerTable.Name))
+        {
+            if (idx.Columns.Count == 0) continue;
+            if (idx.WhereExpr != null) continue;
+            if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null) continue;
+            
+            // Try to match as many consecutive index columns as possible
+            int matchCount = 0;
+            var matchedConjuncts = new List<int>();
+            var matchedExprs = new List<Expr>();
+            
+            for (int i = 0; i < idx.Columns.Count; i++)
+            {
+                if (eqMap.TryGetValue(idx.Columns[i], out var entry))
+                {
+                    var (conjIdx, outerExpr) = entry;
+                    matchCount++;
+                    matchedConjuncts.Add(conjIdx);
+                    matchedExprs.Add(outerExpr);
+                }
+                else
+                {
+                    break;  // Stop matching at first unmatched column
+                }
+            }
+
+            if (matchCount > 0 && matchCount > bestMatchCount)
+            {
+                // Build composite outer key expression if multiple columns matched
+                Expr outerKeyExpr = matchedExprs[0];
+                for (int i = 1; i < matchedExprs.Count; i++)
+                {
+                    outerKeyExpr = new Expr
+                    {
+                        Kind = ExprKind.Binary,
+                        Name = ",",
+                        Args = new List<Expr> { outerKeyExpr, matchedExprs[i] }
+                    };
+                }
+
+                // Build residual condition from unmatched conjuncts
                 Expr? residual = null;
                 for (int rj = 0; rj < conjuncts.Count; rj++)
                 {
-                    if (rj == ci) continue;
-                    var cc = conjuncts[rj];
-                    residual = residual == null ? cc : new Expr
+                    if (!matchedConjuncts.Contains(rj))
                     {
-                        Kind = ExprKind.Binary,
-                        Name = "AND",
-                        Args = new List<Expr> { residual, cc }
-                    };
+                        var cc = conjuncts[rj];
+                        residual = residual == null ? cc : new Expr
+                        {
+                            Kind = ExprKind.Binary,
+                            Name = "AND",
+                            Args = new List<Expr> { residual, cc }
+                        };
+                    }
                 }
-                return new IndexJoinProbe { IndexName = idx.Name, OuterKeyExpr = outerExpr!, Residual = residual };
+
+                bestProbe = new IndexJoinProbe 
+                { 
+                    IndexName = idx.Name, 
+                    OuterKeyExpr = outerKeyExpr, 
+                    Residual = residual 
+                };
+                bestMatchCount = matchCount;
             }
         }
-        return null;
+        
+        return bestProbe;
     }
 
     internal static QueryPlan SelectQueryPlan(

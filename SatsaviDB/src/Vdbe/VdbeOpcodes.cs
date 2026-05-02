@@ -262,6 +262,7 @@ public enum Opcode : int
     ProbeHashTable = 341,
     AddRowToHashTable = 342,
     NextHashMatch = 343,
+    GetUnmatchedOuterRow = 344,
 }
 
 public enum P4Type : sbyte

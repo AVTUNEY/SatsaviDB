@@ -31,6 +31,51 @@ public sealed class StringInterningPool
         }
     }
 
+    /// <summary>
+    /// Pre-intern all table and column names from schema to reduce allocations during query execution
+    /// </summary>
+    public void PreloadSchemaNames(IEnumerable<string>? tableNames, IEnumerable<string>? columnNames, IEnumerable<string>? indexNames)
+    {
+        lock (_lock)
+        {
+            if (tableNames != null)
+            {
+                foreach (var name in tableNames)
+                {
+                    if (!string.IsNullOrEmpty(name) && _strings.Count < 512)
+                    {
+                        _strings[name] = name;
+                        _strings[name.ToLower()] = name.ToLower();
+                    }
+                }
+            }
+
+            if (columnNames != null)
+            {
+                foreach (var name in columnNames)
+                {
+                    if (!string.IsNullOrEmpty(name) && _strings.Count < 512)
+                    {
+                        _strings[name] = name;
+                        _strings[name.ToLower()] = name.ToLower();
+                    }
+                }
+            }
+
+            if (indexNames != null)
+            {
+                foreach (var name in indexNames)
+                {
+                    if (!string.IsNullOrEmpty(name) && _strings.Count < 512)
+                    {
+                        _strings[name] = name;
+                        _strings[name.ToLower()] = name.ToLower();
+                    }
+                }
+            }
+        }
+    }
+
     public string Intern(string? str)
     {
         if (str == null) return "";

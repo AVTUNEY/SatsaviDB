@@ -21,6 +21,17 @@ namespace SatsaviDB.Utils.Common
             _nOrderBy = nOrderBy;
             _desc = desc;
             _collations = collations;
+            
+            if (_collations != null)
+            {
+                for (int i = 0; i < _collations.Length; i++)
+                {
+                    if (_collations[i] != null)
+                    {
+                        _collations[i] = CollationCache.Intern(_collations[i]);
+                    }
+                }
+            }
         }
 
         public int Compare(int a, int b)
@@ -37,12 +48,6 @@ namespace SatsaviDB.Utils.Common
                     break;
                     
                 string? coll = _collations != null && k < _collations.Length ? _collations[k] : null;
-
-                if (coll != null)
-                {
-                    coll = CollationCache.Intern(coll);
-                    _collations![k] = coll;
-                }
 
                 int cmp = VdbeMem.Compare(_buf[aBase + k], _buf[bBase + k], coll);
                 if (cmp != 0)

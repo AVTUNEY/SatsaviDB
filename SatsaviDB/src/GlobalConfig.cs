@@ -2,6 +2,7 @@ using SatsaviDB.IO;
 using SatsaviDB.Threading;
 using SatsaviDB.Utils;
 using SatsaviDB.Utils.Common;
+using SatsaviDB.Utils.Statistics;
 
 namespace SatsaviDB;
 
@@ -10,6 +11,8 @@ public sealed class GlobalConfig
 
     private static readonly GlobalConfig _instance = new();
     public static GlobalConfig Instance => _instance;
+
+    public StatisticsRegistry Statistics { get; } = new();
 
     private GlobalConfig() { }
 
@@ -35,6 +38,15 @@ public sealed class GlobalConfig
     public Action<int, string>? LogCallback { get; set; }
 
     public int WalAutoCheckpoint { get; set; } = SatsaviLimits.DefaultWalAutoCheckpoint;
+
+    // Sort and memory thresholds
+    public long ExternalSortThreshold { get; set; } = 10 * 1024 * 1024; // 10MB default
+    public int TopKHeapMaxSize { get; set; } = 20_000; // Cap for TopK optimization
+    public bool AdaptiveMemoryThresholds { get; set; } = true; // Enable dynamic adjustment
+
+    // Batch index seek optimization
+    public bool EnableIndexSeekBatching { get; set; } = true; // Enable batch seeking
+    public int IndexSeekBufferSize { get; set; } = 64; // Buffer size for prefetched entries
 
     public SatsaviRandom Prng { get; } = SatsaviRandom.Instance;
 
@@ -70,7 +82,13 @@ public sealed class GlobalConfig
             DefaultMmapSize = SatsaviLimits.DefaultMmapSize;
             MaxMmapSize = SatsaviLimits.MaxMmapSize;
             WalAutoCheckpoint = SatsaviLimits.DefaultWalAutoCheckpoint;
+            ExternalSortThreshold = 10 * 1024 * 1024;
+            TopKHeapMaxSize = 20_000;
+            AdaptiveMemoryThresholds = true;
+            EnableIndexSeekBatching = true;
+            IndexSeekBufferSize = 64;
             LogCallback = null;
+            Statistics.Clear();
             _initialized = false;
         }
     }

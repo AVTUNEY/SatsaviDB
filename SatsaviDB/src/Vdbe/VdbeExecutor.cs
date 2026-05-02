@@ -10,6 +10,7 @@ using SatsaviDB.Utils;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Utils.Common;
 using SatsaviDB.Utils.Memory;
+using SatsaviDB.Utils.Statistics;
 
 namespace SatsaviDB.Vdbe;
 
@@ -3007,6 +3008,9 @@ public sealed class VdbeExecutor
 
                 case Opcode.Analyze:
                 {
+                    // ANALYZE opcode - currently a no-op
+                    // Statistics collection happens at compile time via GlobalConfig.Statistics
+                    // In a full implementation, this would trigger actual table scans
                     break;
                 }
 

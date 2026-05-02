@@ -15,18 +15,20 @@ public static class ExternalSorter
             return false;
 
         long estimatedMemory = (long)estimatedRows * avgRowSize;
+        long threshold = GlobalConfig.Instance.ExternalSortThreshold;
 
-        const long threshold = 10 * 1024 * 1024; // 10MB
         return estimatedMemory > threshold;
     }
 
     public static int GetOptimalHeapSize(int limit)
     {
+        int maxHeapSize = GlobalConfig.Instance.TopKHeapMaxSize;
+
         if (limit < 1_000)
             return limit;
 
         if (limit < 10_000)
-            return Math.Min(limit * 2, 20_000);
+            return Math.Min(limit * 2, maxHeapSize);
 
         return limit; // No optimization for very large limits
     }
@@ -78,6 +80,7 @@ public static class ExternalSorter
             return false;
 
         long estimatedMemory = (long)estimatedRows * 240;
-        return estimatedMemory > 10 * 1024 * 1024;
+        long threshold = GlobalConfig.Instance.ExternalSortThreshold;
+        return estimatedMemory > threshold;
     }
 }
