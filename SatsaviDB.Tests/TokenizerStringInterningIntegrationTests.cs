@@ -1,12 +1,31 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using Xunit;
+using SatsaviDB;
 using SatsaviDB.Compiler;
 using SatsaviDB.Utils.Caching;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class TokenizerStringInterningIntegrationTests
+public class TokenizerStringInterningIntegrationTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public TokenizerStringInterningIntegrationTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
     [Fact]
     public void Tokenizer_WithoutPool_TokenizesNormally()
     {

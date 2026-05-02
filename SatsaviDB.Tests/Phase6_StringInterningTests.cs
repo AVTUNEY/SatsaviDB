@@ -1,11 +1,29 @@
 using System;
+using System.IO;
 using Xunit;
+using SatsaviDB;
 using SatsaviDB.Utils.Caching;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase6_StringInterningTests
+public class Phase6_StringInterningTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public Phase6_StringInterningTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
     [Fact]
     public void Pool_Initialization_WarmsCommonStrings()
     {

@@ -1,16 +1,31 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using Xunit;
+using SatsaviDB;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-/// <summary>
-/// Phase 7A integration tests: Verify Mem value pooling works in realistic scenarios.
-/// </summary>
-public class Phase7A_IntegrationTests
+public class Phase7A_IntegrationTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public Phase7A_IntegrationTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
     [Fact]
     public void Integration_PoolReuse_AcrossManyOperations()
     {

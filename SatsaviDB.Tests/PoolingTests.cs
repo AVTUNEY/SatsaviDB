@@ -1,11 +1,31 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using SatsaviDB;
 using SatsaviDB.Utils.Memory;
 using SatsaviDB.Vdbe;
 using Xunit;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class PoolingTests
+public class PoolingTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public PoolingTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
     [Fact]
     public void EphemeralSetPool_RentAndReturn()
     {

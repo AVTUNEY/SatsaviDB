@@ -1,15 +1,33 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
+using SatsaviDB;
 using SatsaviDB.Vdbe;
 using SatsaviDB.Utils.Memory;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests
 {
-    public class Phase7C_MemArrayPoolTests
+    public class Phase7C_MemArrayPoolTests : IDisposable
     {
+        private readonly string _tempDir;
+        private SatsaviConnection _db;
+
+        public Phase7C_MemArrayPoolTests()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(_tempDir);
+            _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+        }
+
+        public void Dispose()
+        {
+            try { _db?.Dispose(); } catch { }
+            try { DeleteDirectoryRecursive(_tempDir); } catch { }
+        }
         [Fact]
         public void RentAndReturn_Success()
         {

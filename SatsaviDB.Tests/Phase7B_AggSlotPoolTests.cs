@@ -1,11 +1,29 @@
+using System;
+using System.IO;
 using Xunit;
 using SatsaviDB;
 using SatsaviDB.Utils.Caching;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase7B_AggSlotArrayPoolTests
+public class Phase7B_AggSlotArrayPoolTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public Phase7B_AggSlotArrayPoolTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
     [Fact]
     public void RentAndReturn_PoolCycling()
     {
