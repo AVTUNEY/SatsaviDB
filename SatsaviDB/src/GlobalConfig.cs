@@ -39,18 +39,18 @@ public sealed class GlobalConfig
 
     public int WalAutoCheckpoint { get; set; } = SatsaviLimits.DefaultWalAutoCheckpoint;
 
-    // Sort and memory thresholds
-    public long ExternalSortThreshold { get; set; } = 10 * 1024 * 1024; // 10MB default
-    public int TopKHeapMaxSize { get; set; } = 20_000; // Cap for TopK optimization
-    public bool AdaptiveMemoryThresholds { get; set; } = true; // Enable dynamic adjustment
+    public long ExternalSortThreshold { get; set; } = 10 * 1024 * 1024;
+    public int TopKHeapMaxSize { get; set; } = 20_000;
+    public bool AdaptiveMemoryThresholds { get; set; } = true;
 
-    // Batch index seek optimization
-    public bool EnableIndexSeekBatching { get; set; } = true; // Enable batch seeking
-    public int IndexSeekBufferSize { get; set; } = 64; // Buffer size for prefetched entries
+    public bool EnableIndexSeekBatching { get; set; } = true;
+    public int IndexSeekBufferSize { get; set; } = 64;
 
-    // Query plan caching
     public QueryPlanCache QueryPlanCache { get; } = new QueryPlanCache(256);
-    public bool EnableQueryPlanCache { get; set; } = true; // Enable plan caching
+    public bool EnableQueryPlanCache { get; set; } = true;
+
+    public ResultSetCache ResultSetCache { get; } = new ResultSetCache(128);
+    public bool EnableResultCache { get; set; } = true;
 
     private volatile bool _initialized;
     private readonly object _initLock = new();
@@ -90,7 +90,9 @@ public sealed class GlobalConfig
             EnableIndexSeekBatching = true;
             IndexSeekBufferSize = 64;
             EnableQueryPlanCache = true;
+            EnableResultCache = true;
             QueryPlanCache.Clear();
+            ResultSetCache.Clear();
             LogCallback = null;
             Statistics.Clear();
             _initialized = false;

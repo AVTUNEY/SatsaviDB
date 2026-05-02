@@ -75,9 +75,10 @@ public sealed class SatsaviCommand : IDisposable
         if (result == StepResult.Error)
             throw new SatsaviException(errMsg ?? "Error executing statement.");
         
-        if (IsDdlStatement(_commandText))
+        if (IsDdlStatement(_commandText) || IsDmlStatement(_commandText))
         {
             GlobalConfig.Instance.QueryPlanCache.Clear();
+            GlobalConfig.Instance.ResultSetCache.Clear();
         }
         
         return (int)changes;
@@ -93,6 +94,17 @@ public sealed class SatsaviCommand : IDisposable
         return upper.StartsWith("CREATE") || upper.StartsWith("DROP") || 
                upper.StartsWith("ALTER") || upper.StartsWith("PRAGMA") ||
                upper.StartsWith("ANALYZE");
+    }
+
+    private static bool IsDmlStatement(string sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql)) return false;
+        var trimmed = sql.Trim();
+        if (trimmed.Length < 6) return false;
+        
+        var upper = trimmed.ToUpperInvariant();
+        return upper.StartsWith("INSERT") || upper.StartsWith("UPDATE") || 
+               upper.StartsWith("DELETE");
     }
 
     public object? ExecuteScalar()
