@@ -415,11 +415,8 @@ internal sealed class Pager : IDisposable
         while (_savepoints.Count < n)
         {
             var sp = new PagerSavepoint(_dbSize, _journalOff);
-            if (_memDb)
-            {
-                sp.PageSnapshot = _pcache.TakeSnapshot();
-                sp.MemSize = _dbSize;
-            }
+            sp.PageSnapshot = _pcache.TakeSnapshot();
+            sp.MemSize = _dbSize;
             _savepoints.Add(sp);
         }
         return ResultCode.OK;
@@ -430,11 +427,8 @@ internal sealed class Pager : IDisposable
 
         int idx = _savepoints.FindIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         var sp = new PagerSavepoint(_dbSize, _journalOff) { Name = name };
-        if (_memDb)
-        {
-            sp.PageSnapshot = _pcache.TakeSnapshot();
-            sp.MemSize = _dbSize;
-        }
+        sp.PageSnapshot = _pcache.TakeSnapshot();
+        sp.MemSize = _dbSize;
         if (idx >= 0) _savepoints[idx] = sp;
         else _savepoints.Add(sp);
         return ResultCode.OK;
@@ -783,7 +777,7 @@ internal sealed class Pager : IDisposable
 
     private void PlaybackJournalSavepoint(PagerSavepoint sp)
     {
-        if (_memDb && sp.PageSnapshot != null)
+        if (sp.PageSnapshot != null)
         {
             _pcache.RestoreSnapshot(sp.PageSnapshot);
             _dbSize = sp.PageCount;
@@ -841,4 +835,3 @@ internal sealed class Pager : IDisposable
 }
 
 internal enum SavepointOp { Begin, Release, Rollback }
-

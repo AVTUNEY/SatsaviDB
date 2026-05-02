@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Xunit;
 using SatsaviDB;
 using SatsaviDB.Utils.Memory;
+using VdbeProgram = SatsaviDB.Vdbe.Vdbe;
 
 namespace SatsaviDB.Tests;
 
@@ -157,15 +158,8 @@ public class Phase12_StatementPoolTests : IDisposable
     {
         StatementPool.Clear();
 
-        // Setup
-        using (var cmd = _conn.CreateCommand())
-        {
-            cmd.CommandText = "CREATE TABLE t (id INTEGER PRIMARY KEY)";
-            cmd.ExecuteNonQuery();
-        }
-
         const int threadCount = 5;
-        const int queriesPerThread = 10;
+        const int rentsPerThread = 100;
         var barrier = new System.Threading.Barrier(threadCount);
 
         var tasks = new Task[threadCount];
@@ -175,14 +169,10 @@ public class Phase12_StatementPoolTests : IDisposable
             {
                 barrier.SignalAndWait();
 
-                for (int i = 0; i < queriesPerThread; i++)
+                for (int i = 0; i < rentsPerThread; i++)
                 {
-                    using (var cmd = _conn.CreateCommand())
-                    {
-                        cmd.CommandText = "SELECT COUNT(*) FROM t";
-                        cmd.ExecuteScalar();
-                    }
-                    System.Threading.Thread.Sleep(1);
+                    var statement = StatementPool.Rent(new VdbeProgram());
+                    StatementPool.Return(statement);
                 }
             });
         }
