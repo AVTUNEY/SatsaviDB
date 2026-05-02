@@ -1035,7 +1035,9 @@ public static class SelectCompiler
             }
 
             IndexInfo? matchingCompositeIndex = null;
-            if (hasOrderBy && sel.Where == null && cursorMap.Count == 1 && ctx.Tables.Count >= 1)
+            bool canSkipSorter = false; 
+            if (hasOrderBy && sel.Where == null && cursorMap.Count == 1 && ctx.Tables.Count >= 1 && 
+                (sel.GroupBy == null || sel.GroupBy.Count == 0))
             {
                 var (tAlias, tInfo, tCursor) = ctx.Tables[0];
                 
@@ -1057,14 +1059,18 @@ public static class SelectCompiler
                     }
                 }
                 
-                // Find index matching ALL order by columns in exact order
-                if (allColumnsSimple && orderByColumns.Count > 0)
+                // Check for presorted input: ORDER BY rowid ASC (natural B-tree order)
+                if (allColumnsSimple && orderByColumns.Count == 1 && 
+                    orderByColumns[0] == "rowid" && !orderByDesc[0])
+                {
+                    canSkipSorter = true;
+                }
+                
+                if (allColumnsSimple && orderByColumns.Count > 0 && !canSkipSorter)
                 {
                     var tableIndexes = schema.IndexesForTable(tInfo.Name);
                     foreach (var idx in tableIndexes)
                     {
-                        // Index must have at least as many columns as ORDER BY
-                        // Verify all arrays have sufficient elements
                         if (idx.Columns.Count >= orderByColumns.Count &&
                             idx.Descending.Count >= orderByColumns.Count)
                         {
@@ -1082,7 +1088,7 @@ public static class SelectCompiler
                             if (matches)
                             {
                                 matchingCompositeIndex = idx;
-                                break;  // Use first matching index
+                                break;
                             }
                         }
                     }
@@ -1092,7 +1098,7 @@ public static class SelectCompiler
             int sorterCursor = -1;
             int sortBase = -1;
             int indexCursorForOrder = -1;
-            if (hasOrderBy)
+            if (hasOrderBy && !canSkipSorter)  
             {
                 if (matchingCompositeIndex == null)
                 {
@@ -1505,7 +1511,7 @@ public static class SelectCompiler
                 b.AddOp2(Opcode.IfNot, condReg, skipLabel);
             }
 
-            if (hasOrderBy)
+            if (hasOrderBy && !canSkipSorter)
             {
                 if (matchingCompositeIndex != null)
                 {
@@ -1521,6 +1527,88 @@ public static class SelectCompiler
 
                     b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
                 }
+            }
+            else if (canSkipSorter)
+            {
+                int directBaseReg = ctx.AllocTemp(Math.Max(nCols, 1));
+                if (offsetReg >= 0)
+                {
+                    int dontSkipL = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL);
+                    b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                    b.AddOp2(Opcode.Goto, 0, skipLabel);
+                    b.ResolveLabel(dontSkipL);
+                }
+
+                for (int i = 0; i < nCols; i++)
+                    ExprCompiler.Compile(resultExprs[i].Expression!, directBaseReg + i, ctx);
+
+                if (sel.Distinct)
+                {
+                    b.AddOp3(Opcode.MakeRecord, directBaseReg, nCols, distinctKeyReg);
+                    b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, distinctKeyReg);
+                    b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+                }
+                b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
+
+                int limitHitLabel = -1;
+                if (limitReg >= 0)
+                {
+                    limitHitLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                }
+
+                b.ResolveLabel(skipLabel);
+
+                for (int i = cursorMap.Count - 1; i >= 0; i--)
+                {
+                    var (cursor, endLabel) = cursorMap[i];
+                    if (i > 0 && loopTops[i] < 0)
+                    {
+                        b.ResolveLabel(endLabel);
+                        continue;
+                    }
+                    int nextCursor1 = (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
+                    b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
+                    b.ResolveLabel(endLabel);
+
+                    if (i > 0 && matchedRegs[i] >= 0)
+                    {
+                        int afterNullL = b.MakeLabel();
+                        b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
+                        b.AddOp2(Opcode.NullRow, cursor, 0);
+                        if (sel.Where != null)
+                        {
+                            int nullCondR = ctx.AllocTemp();
+                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
+                        }
+                        if (offsetReg >= 0)
+                        {
+                            int dontSkipNull = b.MakeLabel();
+                            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
+                            b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                            b.AddOp2(Opcode.Goto, 0, afterNullL);
+                            b.ResolveLabel(dontSkipNull);
+                        }
+                        for (int k = 0; k < nCols; k++)
+                            ExprCompiler.Compile(resultExprs[k].Expression!, directBaseReg + k, ctx);
+                        b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
+                        if (limitReg >= 0)
+                            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                        b.ResolveLabel(afterNullL);
+                    }
+                }
+
+                if (limitReg >= 0) b.ResolveLabel(limitHitLabel);
+                b.AddOp0(Opcode.Halt);
+                b.SetNumCols(nCols);
+                for (int i = 0; i < nCols; i++)
+                {
+                    string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+                    b.SetColName(i, 0, cn);
+                }
+                return;
             }
             else
             {
