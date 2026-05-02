@@ -675,17 +675,28 @@ public sealed class VdbeOpcodeSmoke : IDisposable
 
 public sealed class WindowNavFuncTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public WindowNavFuncTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INT, grp TEXT, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'A',10),(2,'A',20),(3,'A',30),(4,'A',40)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (5,'B',5),(6,'B',15),(7,'B',25)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Ntile_2_EvenSplit()
@@ -706,55 +717,90 @@ public sealed class WindowNavFuncTests : IDisposable
     [Fact]
     public void Ntile_MoreBucketsThanRows_EachRowOwnBucket()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (1),(2),(3)");
-        var r = DbHelper.Column(c, "SELECT NTILE(5) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1", "2", "3"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (1),(2),(3)");
+            var r = DbHelper.Column(c, "SELECT NTILE(5) OVER (ORDER BY v) FROM s ORDER BY v");
+            Assert.Equal(["1", "2", "3"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void CumeDist_Basic()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40),(50)");
-        var r = DbHelper.Column(c,
-            "SELECT CAST(CUME_DIST() OVER (ORDER BY v) * 100 AS INTEGER) FROM s ORDER BY v");
-        Assert.Equal(["20", "40", "60", "80", "100"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40),(50)");
+            var r = DbHelper.Column(c,
+                "SELECT CAST(CUME_DIST() OVER (ORDER BY v) * 100 AS INTEGER) FROM s ORDER BY v");
+            Assert.Equal(["20", "40", "60", "80", "100"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void CumeDist_WithTies()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (10),(10),(30)");
-        var r = DbHelper.Column(c,
-            "SELECT ROUND(CUME_DIST() OVER (ORDER BY v), 4) FROM s ORDER BY v");
-        Assert.Equal(["0.6667", "0.6667", "1.0"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (10),(10),(30)");
+            var r = DbHelper.Column(c,
+                "SELECT ROUND(CUME_DIST() OVER (ORDER BY v), 4) FROM s ORDER BY v");
+            Assert.Equal(["0.6667", "0.6667", "1.0"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void PercentRank_Basic()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40),(50)");
-        var r = DbHelper.Column(c,
-            "SELECT ROUND(PERCENT_RANK() OVER (ORDER BY v), 2) FROM s ORDER BY v");
-        Assert.Equal(["0.0", "0.25", "0.5", "0.75", "1.0"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40),(50)");
+            var r = DbHelper.Column(c,
+                "SELECT ROUND(PERCENT_RANK() OVER (ORDER BY v), 2) FROM s ORDER BY v");
+            Assert.Equal(["0.0", "0.25", "0.5", "0.75", "1.0"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void PercentRank_SingleRow_IsZero()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (42)");
-        var r = DbHelper.Column(c,
-            "SELECT PERCENT_RANK() OVER (ORDER BY v) FROM s");
-        Assert.Equal(["0.0"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (42)");
+            var r = DbHelper.Column(c,
+                "SELECT PERCENT_RANK() OVER (ORDER BY v) FROM s");
+            Assert.Equal(["0.0"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
@@ -768,67 +814,109 @@ public sealed class WindowNavFuncTests : IDisposable
     [Fact]
     public void FirstValue_NoPartition()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (3),(1),(2)");
-        var r = DbHelper.Column(c,
-            "SELECT FIRST_VALUE(v) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1", "1", "1"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (3),(1),(2)");
+            var r = DbHelper.Column(c,
+                "SELECT FIRST_VALUE(v) OVER (ORDER BY v) FROM s ORDER BY v");
+            Assert.Equal(["1", "1", "1"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void LastValue_DefaultFrame_IsCurrentRow()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (1),(2),(3)");
-        var r = DbHelper.Column(c,
-            "SELECT LAST_VALUE(v) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1", "2", "3"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (1),(2),(3)");
+            var r = DbHelper.Column(c,
+                "SELECT LAST_VALUE(v) OVER (ORDER BY v) FROM s ORDER BY v");
+            Assert.Equal(["1", "2", "3"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void NthValue_Second()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40)");
-        var r = DbHelper.Column(c,
-            "SELECT NTH_VALUE(v, 2) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM s ORDER BY v");
-        Assert.Equal(["20", "20", "20", "20"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30),(40)");
+            var r = DbHelper.Column(c,
+                "SELECT NTH_VALUE(v, 2) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM s ORDER BY v");
+            Assert.Equal(["20", "20", "20", "20"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void NthValue_First_SameAsFirstValue()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (5),(10),(15)");
-        var r = DbHelper.Column(c,
-            "SELECT NTH_VALUE(v, 1) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM s ORDER BY v");
-        Assert.Equal(["5", "5", "5"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (5),(10),(15)");
+            var r = DbHelper.Column(c,
+                "SELECT NTH_VALUE(v, 1) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM s ORDER BY v");
+            Assert.Equal(["5", "5", "5"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void Lag_DefaultValue_UsedWhenNoPriorRow()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30)");
-        var r = DbHelper.Column(c,
-            "SELECT LAG(v, 1, 0) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["0", "10", "20"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30)");
+            var r = DbHelper.Column(c,
+                "SELECT LAG(v, 1, 0) OVER (ORDER BY v) FROM s ORDER BY v");
+            Assert.Equal(["0", "10", "20"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
     public void Lead_DefaultValue_UsedWhenNoNextRow()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30)");
-        var r = DbHelper.Column(c,
-            "SELECT LEAD(v, 1, 0) OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["20", "30", "0"], r);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (10),(20),(30)");
+            var r = DbHelper.Column(c,
+                "SELECT LEAD(v, 1, 0) OVER (ORDER BY v) FROM s ORDER BY v");
+            Assert.Equal(["20", "30", "0"], r);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 
     [Fact]
@@ -842,15 +930,22 @@ public sealed class WindowNavFuncTests : IDisposable
     [Fact]
     public void Rank_DenseRank_WithTies()
     {
-        using var c = DbHelper.OpenMemory();
-        DbHelper.Exec(c, "CREATE TABLE s (v INT)");
-        DbHelper.Exec(c, "INSERT INTO s VALUES (10),(10),(20),(30),(30)");
-        var rank = DbHelper.Column(c,
-            "SELECT RANK() OVER (ORDER BY v) FROM s ORDER BY v");
-        var drank = DbHelper.Column(c,
-            "SELECT DENSE_RANK() OVER (ORDER BY v) FROM s ORDER BY v");
-        Assert.Equal(["1", "1", "3", "4", "4"], rank);
-        Assert.Equal(["1", "1", "2", "3", "3"], drank);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        try
+        {
+            using var c = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(c, "CREATE TABLE s (v INT)");
+            DbHelper.Exec(c, "INSERT INTO s VALUES (10),(10),(20),(30),(30)");
+            var rank = DbHelper.Column(c,
+                "SELECT RANK() OVER (ORDER BY v) FROM s ORDER BY v");
+            var drank = DbHelper.Column(c,
+                "SELECT DENSE_RANK() OVER (ORDER BY v) FROM s ORDER BY v");
+            Assert.Equal(["1", "1", "3", "4", "4"], rank);
+            Assert.Equal(["1", "1", "2", "3", "3"], drank);
+        }
+        finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 }
 
