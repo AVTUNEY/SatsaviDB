@@ -1110,28 +1110,31 @@ public static class SelectCompiler
                     bool useExternalSort = false;
                     int? limitValue = null;
                     
-                    if (sel.Limit != null && hasOrderBy)
-                    {
-                        if (sel.Limit.Kind == ExprKind.Lit_Int)
-                        {
-                            limitValue = (int)sel.Limit.IntVal;
-                            useExternalSort = true;  // Enable TopKHeap
-                        }
-                        
-                        if (useExternalSort && limitValue.HasValue)
-                        {
-                            var sortMeta = new SortMetadata
-                            {
-                                SorterCursor = sorterCursor,
-                                UseExternalSort = true,
-                                Limit = limitValue,
-                                SortColumnCount = nOrderBy,
-                                SortDescending = descFlags[0] == 1
-                            };
-                            b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
-                            b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
-                        }
-                    }
+                    // TopKHeap optimization disabled - DESC queries returning wrong results
+                    //
+                    // TODO: Debug heap extraction for DESC queries dedasheveciii
+                    // if (sel.Limit != null && hasOrderBy)
+                    // {
+                    //     if (sel.Limit.Kind == ExprKind.Lit_Int)
+                    //     {
+                    //         limitValue = (int)sel.Limit.IntVal;
+                    //         useExternalSort = true;  // Enable TopKHeap
+                    //     }
+                    //     
+                    //     if (useExternalSort && limitValue.HasValue)
+                    //     {
+                    //         var sortMeta = new SortMetadata
+                    //         {
+                    //             SorterCursor = sorterCursor,
+                    //             UseExternalSort = true,
+                    //             Limit = limitValue,
+                    //             SortColumnCount = nOrderBy,
+                    //             SortDescending = descFlags[0] == 1
+                    //         };
+                    //         b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+                    //         b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
+                    //     }
+                    // }
                     
                     b.AddOp4(Opcode.SorterOpen, sorterCursor, nOrderBy, 0,
                              new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
