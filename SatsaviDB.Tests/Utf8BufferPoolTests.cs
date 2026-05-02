@@ -131,7 +131,7 @@ namespace SatsaviDB.Tests
             }
         }
 
-        [Fact(Skip = "Skipped: Allocation benchmarks are sensitive to pool state and prior test execution. Run separately with: dotnet test --filter Category=AllocationBenchmark")]
+        [Fact]
         public void EncodeToPooled_AllocationBenchmark_Under30KB()
         {
             var result = MeasureAllocations("EncodeToPooled", 500, i =>
@@ -146,7 +146,7 @@ namespace SatsaviDB.Tests
                 $"Expected < 5 KB/op, got {result.BytesPerOp / 1000.0:F1} KB/op");
         }
 
-        [Fact(Skip = "Skipped: Allocation benchmarks are sensitive to pool state and prior test execution")]
+        [Fact]
         public void EncodeToHybrid_AllocationBenchmark_Under10KB()
         {
             var result = MeasureAllocations("EncodeToHybrid", 500, i =>
@@ -161,7 +161,7 @@ namespace SatsaviDB.Tests
                 $"Expected < 2 KB/op, got {result.BytesPerOp / 1000.0:F1} KB/op");
         }
 
-        [Fact(Skip = "Skipped: Allocation benchmarks are sensitive to pool state and prior test execution")]
+        [Fact]
         public void ConcatenationBuffer_AllocationBenchmark_ReducesAllocations()
         {
             var baselineResult = MeasureAllocations("IndividualEncodes", 200, i =>
@@ -225,7 +225,7 @@ namespace SatsaviDB.Tests
             Assert.Equal(400, successCount);
         }
 
-        [Fact(Skip = "Skipped: Allocation benchmarks are sensitive to pool state and prior test execution")]
+        [Fact]
         public void StringConcatenation_OldWayVsOptimized()
         {
             var oldWayResult = MeasureAllocations("OldWay (strings)", 100, i =>

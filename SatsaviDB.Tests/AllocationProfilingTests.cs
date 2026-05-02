@@ -147,7 +147,7 @@ namespace SatsaviDB.Tests
             );
         }
 
-        [Fact(Skip = "Skipped: Test fails with 'No such table' on CREATE INDEX. Investigate schema caching issue")]
+        [Fact]
         public void Profile_Select_WithIndex()
         {
             Profile(

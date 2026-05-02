@@ -156,7 +156,7 @@ namespace SatsaviDB.Tests
             Assert.True(true);
         }
 
-        [Fact(Skip = "Skipped: Allocation benchmarks are sensitive to pool state and prior test execution")]
+        [Fact]
         public void AllocationBenchmark_PoolVsNew()
         {
             long pool_alloc = 0;
