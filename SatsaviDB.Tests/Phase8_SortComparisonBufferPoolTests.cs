@@ -180,18 +180,33 @@ public class Phase8_SortComparisonBufferPoolTests
     }
 }
 
-public class Phase8_SorterIntegrationTests
+public class Phase8_SorterIntegrationTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public Phase8_SorterIntegrationTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
+
     [Fact]
     public void SimpleSortWithPooledDesc()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, name TEXT)");
-        Exec(db, "INSERT INTO t1 VALUES(3, 'c')");
-        Exec(db, "INSERT INTO t1 VALUES(1, 'a')");
-        Exec(db, "INSERT INTO t1 VALUES(2, 'b')");
+        Exec(_db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, name TEXT)");
+        Exec(_db, "INSERT INTO t1 VALUES(3, 'c')");
+        Exec(_db, "INSERT INTO t1 VALUES(1, 'a')");
+        Exec(_db, "INSERT INTO t1 VALUES(2, 'b')");
 
-        var results = Query(db, "SELECT id, name FROM t1 ORDER BY id");
+        var results = Query(_db, "SELECT id, name FROM t1 ORDER BY id");
         Assert.Equal(3, results.Count);
         Assert.Equal(new[] { "1", "a" }, results[0]);
         Assert.Equal(new[] { "2", "b" }, results[1]);
@@ -201,13 +216,12 @@ public class Phase8_SorterIntegrationTests
     [Fact]
     public void SortDescendingWithPooledDesc()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, val INTEGER)");
-        Exec(db, "INSERT INTO t1 VALUES(1, 10)");
-        Exec(db, "INSERT INTO t1 VALUES(2, 30)");
-        Exec(db, "INSERT INTO t1 VALUES(3, 20)");
+        Exec(_db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, val INTEGER)");
+        Exec(_db, "INSERT INTO t1 VALUES(1, 10)");
+        Exec(_db, "INSERT INTO t1 VALUES(2, 30)");
+        Exec(_db, "INSERT INTO t1 VALUES(3, 20)");
 
-        var results = Column(db, "SELECT val FROM t1 ORDER BY val DESC");
+        var results = Column(_db, "SELECT val FROM t1 ORDER BY val DESC");
         Assert.Equal(3, results.Count);
         Assert.Equal("30", results[0]);
         Assert.Equal("20", results[1]);
@@ -217,46 +231,43 @@ public class Phase8_SorterIntegrationTests
     [Fact]
     public void MultipleSortsPoolReuse()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, name TEXT)");
+        Exec(_db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, name TEXT)");
         
         for (int i = 100; i >= 1; i--)
-            Exec(db, $"INSERT INTO t1 VALUES({i}, 'row{i}')");
+            Exec(_db, $"INSERT INTO t1 VALUES({i}, 'row{i}')");
 
         // First sort
-        var count1 = Query(db, "SELECT id FROM t1 ORDER BY id LIMIT 10");
+        var count1 = Query(_db, "SELECT id FROM t1 ORDER BY id LIMIT 10");
         Assert.Equal(10, count1.Count);
 
         // Second sort - should reuse pooled arrays
-        var count2 = Query(db, "SELECT id FROM t1 ORDER BY id DESC LIMIT 10");
+        var count2 = Query(_db, "SELECT id FROM t1 ORDER BY id DESC LIMIT 10");
         Assert.Equal(10, count2.Count);
     }
 
     [Fact]
     public void LargeSortWithPooledArrays()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE big(id INTEGER PRIMARY KEY, rand INTEGER)");
+        Exec(_db, "CREATE TABLE big(id INTEGER PRIMARY KEY, rand INTEGER)");
 
         var rng = new Random(42);
         for (int i = 0; i < 500; i++)
-            Exec(db, $"INSERT INTO big VALUES({i}, {rng.Next(10000)})");
+            Exec(_db, $"INSERT INTO big VALUES({i}, {rng.Next(10000)})");
 
-        var results = Column(db, "SELECT id FROM big ORDER BY rand");
+        var results = Column(_db, "SELECT id FROM big ORDER BY rand");
         Assert.Equal(500, results.Count);
     }
 
     [Fact]
     public void SortByMultipleColumns()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(a INTEGER, b TEXT, c REAL)");
-        Exec(db, "INSERT INTO t1 VALUES(2, 'b', 2.0)");
-        Exec(db, "INSERT INTO t1 VALUES(1, 'a', 3.0)");
-        Exec(db, "INSERT INTO t1 VALUES(1, 'b', 1.0)");
-        Exec(db, "INSERT INTO t1 VALUES(2, 'a', 2.5)");
+        Exec(_db, "CREATE TABLE t1(a INTEGER, b TEXT, c REAL)");
+        Exec(_db, "INSERT INTO t1 VALUES(2, 'b', 2.0)");
+        Exec(_db, "INSERT INTO t1 VALUES(1, 'a', 3.0)");
+        Exec(_db, "INSERT INTO t1 VALUES(1, 'b', 1.0)");
+        Exec(_db, "INSERT INTO t1 VALUES(2, 'a', 2.5)");
 
-        var results = Query(db, "SELECT a, b, c FROM t1 ORDER BY a, b");
+        var results = Query(_db, "SELECT a, b, c FROM t1 ORDER BY a, b");
         Assert.Equal(4, results.Count);
         Assert.Equal(new[] { "1", "a", "3.0" }, results[0]);
         Assert.Equal(new[] { "1", "b", "1.0" }, results[1]);
@@ -267,13 +278,12 @@ public class Phase8_SorterIntegrationTests
     [Fact]
     public void SortWithNulls()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(id INTEGER, val INTEGER)");
-        Exec(db, "INSERT INTO t1 VALUES(1, 10)");
-        Exec(db, "INSERT INTO t1 VALUES(2, NULL)");
-        Exec(db, "INSERT INTO t1 VALUES(3, 5)");
+        Exec(_db, "CREATE TABLE t1(id INTEGER, val INTEGER)");
+        Exec(_db, "INSERT INTO t1 VALUES(1, 10)");
+        Exec(_db, "INSERT INTO t1 VALUES(2, NULL)");
+        Exec(_db, "INSERT INTO t1 VALUES(3, 5)");
 
-        var results = Column(db, "SELECT val FROM t1 ORDER BY val");
+        var results = Column(_db, "SELECT val FROM t1 ORDER BY val");
         Assert.Equal(3, results.Count);
         Assert.Equal("null", results[0]);
     }

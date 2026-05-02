@@ -218,18 +218,33 @@ public class Phase9_RowSetMemIntegrationTests
     }
 }
 
-public class Phase9_RowSetQueryTests
+public class Phase9_RowSetQueryTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public Phase9_RowSetQueryTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
+
     [Fact]
     public void SimpleDistinctQuery_UsesRowSet()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(id INTEGER, val INTEGER)");
-        Exec(db, "INSERT INTO t1 VALUES(1, 10)");
-        Exec(db, "INSERT INTO t1 VALUES(2, 10)");
-        Exec(db, "INSERT INTO t1 VALUES(3, 20)");
+        Exec(_db, "CREATE TABLE t1(id INTEGER, val INTEGER)");
+        Exec(_db, "INSERT INTO t1 VALUES(1, 10)");
+        Exec(_db, "INSERT INTO t1 VALUES(2, 10)");
+        Exec(_db, "INSERT INTO t1 VALUES(3, 20)");
 
-        var results = Column(db, "SELECT DISTINCT val FROM t1 ORDER BY val");
+        var results = Column(_db, "SELECT DISTINCT val FROM t1 ORDER BY val");
         Assert.Equal(2, results.Count);
         Assert.Equal("10", results[0]);
         Assert.Equal("20", results[1]);
@@ -238,18 +253,17 @@ public class Phase9_RowSetQueryTests
     [Fact]
     public void DistinctWithUnion_UsesRowSet()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(v INTEGER)");
-        Exec(db, "INSERT INTO t1 VALUES(1)");
-        Exec(db, "INSERT INTO t1 VALUES(2)");
-        Exec(db, "INSERT INTO t1 VALUES(3)");
+        Exec(_db, "CREATE TABLE t1(v INTEGER)");
+        Exec(_db, "INSERT INTO t1 VALUES(1)");
+        Exec(_db, "INSERT INTO t1 VALUES(2)");
+        Exec(_db, "INSERT INTO t1 VALUES(3)");
         
-        Exec(db, "CREATE TABLE t2(v INTEGER)");
-        Exec(db, "INSERT INTO t2 VALUES(2)");
-        Exec(db, "INSERT INTO t2 VALUES(3)");
-        Exec(db, "INSERT INTO t2 VALUES(4)");
+        Exec(_db, "CREATE TABLE t2(v INTEGER)");
+        Exec(_db, "INSERT INTO t2 VALUES(2)");
+        Exec(_db, "INSERT INTO t2 VALUES(3)");
+        Exec(_db, "INSERT INTO t2 VALUES(4)");
 
-        var results = Column(db, "SELECT v FROM t1 UNION SELECT v FROM t2 ORDER BY v");
+        var results = Column(_db, "SELECT v FROM t1 UNION SELECT v FROM t2 ORDER BY v");
         Assert.Equal(4, results.Count);
         Assert.Equal("1", results[0]);
         Assert.Equal("2", results[1]);
@@ -260,33 +274,31 @@ public class Phase9_RowSetQueryTests
     [Fact]
     public void LargeDistinctSet_UsesPooledRowSet()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE big(id INTEGER PRIMARY KEY, val INTEGER)");
+        Exec(_db, "CREATE TABLE big(id INTEGER PRIMARY KEY, val INTEGER)");
         
         var rng = new Random(42);
         for (int i = 0; i < 500; i++)
         {
-            int val = rng.Next(100);  // Only 100 distinct values
-            Exec(db, $"INSERT INTO big VALUES({i}, {val})");
+            int val = rng.Next(100);
+            Exec(_db, $"INSERT INTO big VALUES({i}, {val})");
         }
 
-        var results = Column(db, "SELECT DISTINCT val FROM big");
+        var results = Column(_db, "SELECT DISTINCT val FROM big");
         Assert.Equal(100, results.Count);
     }
 
     [Fact]
     public void ExceptQuery_UsesRowSet()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(v INTEGER)");
-        Exec(db, "INSERT INTO t1 VALUES(1)");
-        Exec(db, "INSERT INTO t1 VALUES(2)");
-        Exec(db, "INSERT INTO t1 VALUES(3)");
+        Exec(_db, "CREATE TABLE t1(v INTEGER)");
+        Exec(_db, "INSERT INTO t1 VALUES(1)");
+        Exec(_db, "INSERT INTO t1 VALUES(2)");
+        Exec(_db, "INSERT INTO t1 VALUES(3)");
         
-        Exec(db, "CREATE TABLE t2(v INTEGER)");
-        Exec(db, "INSERT INTO t2 VALUES(2)");
+        Exec(_db, "CREATE TABLE t2(v INTEGER)");
+        Exec(_db, "INSERT INTO t2 VALUES(2)");
 
-        var results = Column(db, "SELECT v FROM t1 EXCEPT SELECT v FROM t2 ORDER BY v");
+        var results = Column(_db, "SELECT v FROM t1 EXCEPT SELECT v FROM t2 ORDER BY v");
         Assert.Equal(2, results.Count);
         Assert.Equal("1", results[0]);
         Assert.Equal("3", results[1]);
@@ -295,18 +307,17 @@ public class Phase9_RowSetQueryTests
     [Fact]
     public void IntersectQuery_UsesRowSet()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(v INTEGER)");
-        Exec(db, "INSERT INTO t1 VALUES(1)");
-        Exec(db, "INSERT INTO t1 VALUES(2)");
-        Exec(db, "INSERT INTO t1 VALUES(3)");
+        Exec(_db, "CREATE TABLE t1(v INTEGER)");
+        Exec(_db, "INSERT INTO t1 VALUES(1)");
+        Exec(_db, "INSERT INTO t1 VALUES(2)");
+        Exec(_db, "INSERT INTO t1 VALUES(3)");
         
-        Exec(db, "CREATE TABLE t2(v INTEGER)");
-        Exec(db, "INSERT INTO t2 VALUES(2)");
-        Exec(db, "INSERT INTO t2 VALUES(3)");
-        Exec(db, "INSERT INTO t2 VALUES(4)");
+        Exec(_db, "CREATE TABLE t2(v INTEGER)");
+        Exec(_db, "INSERT INTO t2 VALUES(2)");
+        Exec(_db, "INSERT INTO t2 VALUES(3)");
+        Exec(_db, "INSERT INTO t2 VALUES(4)");
 
-        var results = Column(db, "SELECT v FROM t1 INTERSECT SELECT v FROM t2 ORDER BY v");
+        var results = Column(_db, "SELECT v FROM t1 INTERSECT SELECT v FROM t2 ORDER BY v");
         Assert.Equal(2, results.Count);
         Assert.Equal("2", results[0]);
         Assert.Equal("3", results[1]);
@@ -315,19 +326,18 @@ public class Phase9_RowSetQueryTests
     [Fact]
     public void MultipleDistinctQueries_PoolReuse()
     {
-        using var db = OpenMemory();
-        Exec(db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, val INTEGER)");
+        Exec(_db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, val INTEGER)");
         
         for (int i = 0; i < 200; i++)
-            Exec(db, $"INSERT INTO t1 VALUES({i}, {i % 50})");
+            Exec(_db, $"INSERT INTO t1 VALUES({i}, {i % 50})");
 
-        var r1 = Column(db, "SELECT DISTINCT val FROM t1");
+        var r1 = Column(_db, "SELECT DISTINCT val FROM t1");
         Assert.Equal(50, r1.Count);
 
-        var r2 = Column(db, "SELECT DISTINCT val FROM t1 WHERE val > 25");
+        var r2 = Column(_db, "SELECT DISTINCT val FROM t1 WHERE val > 25");
         Assert.Equal(24, r2.Count);
 
-        var r3 = Column(db, "SELECT DISTINCT val FROM t1 WHERE val < 10");
+        var r3 = Column(_db, "SELECT DISTINCT val FROM t1 WHERE val < 10");
         Assert.Equal(10, r3.Count);
     }
 }

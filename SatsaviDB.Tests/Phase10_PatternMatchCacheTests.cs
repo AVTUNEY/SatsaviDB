@@ -1,7 +1,10 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Xunit;
+using SatsaviDB;
 using SatsaviDB.Utils.Memory;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
@@ -9,8 +12,23 @@ namespace SatsaviDB.Tests;
 /// Tests for Phase 10: Pattern Match Cache
 /// Tests the LRU cache for LIKE/GLOB pattern matching results
 /// </summary>
-public class Phase10_PatternMatchCacheTests
+public class Phase10_PatternMatchCacheTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public Phase10_PatternMatchCacheTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
     [Fact]
     public void Cache_Clear_ResetsStats()
     {

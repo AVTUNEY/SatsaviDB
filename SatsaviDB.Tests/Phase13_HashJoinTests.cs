@@ -1,13 +1,31 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Xunit;
+using SatsaviDB;
 using SatsaviDB.Compiler;
 using SatsaviDB.Vdbe;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase13_HashJoinTests
+public class Phase13_HashJoinTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public Phase13_HashJoinTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
     [Fact]
     public void HashJoinTable_Insert_And_Lookup_SingleKey()
     {
