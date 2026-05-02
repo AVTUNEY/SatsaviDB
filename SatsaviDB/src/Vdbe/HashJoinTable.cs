@@ -12,7 +12,7 @@ public class HashJoinTable
 
     private List<RowData>? _currentMatchList;
     private int _currentMatchIndex;
-    
+
     private readonly HashSet<(ulong hashKey, int index)> _matchedRows;
     private bool _isOuterJoin;
 
@@ -27,8 +27,8 @@ public class HashJoinTable
 
     public HashJoinTable(int estimatedRows = 10_000)
     {
-        // Optimal load factor is typically 0.75, but we use 0.5 for better performance
-        // This reduces collision chains and improves cache locality
+
+
         _bucketCount = RoundToPowerOfTwo(Math.Max(Math.Max(estimatedRows / 2, 512), 256));
         _buckets = new Dictionary<ulong, List<RowData>>(_bucketCount);
         _currentMatchList = null;
@@ -61,30 +61,30 @@ public class HashJoinTable
     {
         _currentMatchList = Lookup(hashKey);
         _currentMatchIndex = 0;
-        
+
         if (_currentMatchList == null || _currentMatchList.Count == 0)
-            return 0; // No matches
-        
+            return 0;
+
         if (_isOuterJoin)
         {
             _matchedRows.Add((hashKey, _currentMatchIndex));
         }
-        
+
         return _currentMatchList[0].RowId;
     }
     public long ProbeNext()
     {
         if (_currentMatchList == null || _currentMatchIndex >= _currentMatchList.Count - 1)
-            return 0; // No more matches
-        
+            return 0;
+
         _currentMatchIndex++;
-        
+
         if (_isOuterJoin && _currentMatchList != null)
         {
-            var hashKey = _currentMatchList[_currentMatchIndex].RowId; // Will be updated by caller
-            _matchedRows.Add((0, _currentMatchIndex)); // Placeholder - actual hash key from ProbeFirst context
+            var hashKey = _currentMatchList[_currentMatchIndex].RowId;
+            _matchedRows.Add((0, _currentMatchIndex));
         }
-        
+
         return _currentMatchList[_currentMatchIndex].RowId;
     }
     public void MarkMatched(ulong hashKey, int index)
@@ -97,7 +97,7 @@ public class HashJoinTable
         {
             var hashKey = kvp.Key;
             var rows = kvp.Value;
-            
+
             for (int i = 0; i < rows.Count; i++)
             {
                 if (!_matchedRows.Contains((hashKey, i)))
@@ -113,7 +113,7 @@ public class HashJoinTable
         if (value == null)
             return true;
 
-        // Check composite keys (arrays of objects)
+
         if (value is object?[] compositeValues)
         {
             foreach (var component in compositeValues)
@@ -144,7 +144,7 @@ public class HashJoinTable
             power *= 2;
         return power;
     }
-    
+
     public static ulong Hash(object? value)
     {
         if (value == null)
@@ -155,7 +155,7 @@ public class HashJoinTable
             ulong hash = 0;
             foreach (var v in compositeValues)
             {
-                ulong componentHash = Hash(v); // Recursively hash each component
+                ulong componentHash = Hash(v);
                 hash = (hash ^ componentHash) * 0x00000100000001B3;
             }
             hash ^= hash >> 33;
@@ -163,7 +163,7 @@ public class HashJoinTable
             return hash;
         }
 
-        ulong result = 14695981039346656037; // FNV-1a offset basis
+        ulong result = 14695981039346656037;
 
         if (value is long longVal)
         {
@@ -205,7 +205,7 @@ public class HashJoinTable
 
     public static ulong CombineHashes(params ulong[] hashes)
     {
-        ulong combined = 14695981039346656037; // FNV-1a offset basis
+        ulong combined = 14695981039346656037;
         foreach (var h in hashes)
         {
             combined ^= h;
@@ -228,7 +228,7 @@ public struct RowData
         Cursor = 0;
         RowId = 0;
         Values = Array.Empty<object>();
-        EstimatedMemoryUsage = 50; // Base overhead
+        EstimatedMemoryUsage = 50;
     }
 }
 

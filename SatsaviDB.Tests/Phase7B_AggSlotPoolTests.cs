@@ -28,13 +28,13 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
     public void RentAndReturn_PoolCycling()
     {
         AggSlotArrayPool.Clear();
-        
+
         var arr1 = AggSlotArrayPool.Rent(4);
         Assert.NotNull(arr1);
         Assert.Equal(4, arr1.Length);
-        
+
         AggSlotArrayPool.Return(arr1);
-        
+
         var arr2 = AggSlotArrayPool.Rent(4);
         Assert.Same(arr1, arr2);
     }
@@ -43,15 +43,15 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
     public void RentMultipleSizes_CorrectBuckets()
     {
         AggSlotArrayPool.Clear();
-        
-        var arr4 = AggSlotArrayPool.Rent(1);   // Should get size 4
-        var arr8 = AggSlotArrayPool.Rent(5);   // Should get size 8
-        var arr16 = AggSlotArrayPool.Rent(9);  // Should get size 16
-        
+
+        var arr4 = AggSlotArrayPool.Rent(1);
+        var arr8 = AggSlotArrayPool.Rent(5);
+        var arr16 = AggSlotArrayPool.Rent(9);
+
         Assert.Equal(4, arr4.Length);
         Assert.Equal(8, arr8.Length);
         Assert.Equal(16, arr16.Length);
-        
+
         AggSlotArrayPool.Return(arr4);
         AggSlotArrayPool.Return(arr8);
         AggSlotArrayPool.Return(arr16);
@@ -61,13 +61,13 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
     public void Return_ClearsArray()
     {
         AggSlotArrayPool.Clear();
-        
+
         var arr = AggSlotArrayPool.Rent(4);
         arr[0].Key = 123;
         arr[0].Val = null;
-        
+
         AggSlotArrayPool.Return(arr);
-        
+
         var arr2 = AggSlotArrayPool.Rent(4);
         Assert.Same(arr, arr2);
         Assert.Equal(0, arr2[0].Key);
@@ -77,13 +77,13 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
     public void GetStats_ReturnsPoolInfo()
     {
         AggSlotArrayPool.Clear();
-        
+
         var arr1 = AggSlotArrayPool.Rent(4);
         var arr2 = AggSlotArrayPool.Rent(8);
-        
+
         AggSlotArrayPool.Return(arr1);
         AggSlotArrayPool.Return(arr2);
-        
+
         var (count, bytes) = AggSlotArrayPool.GetStats();
         Assert.Equal(2, count);
         Assert.True(bytes > 0);
@@ -94,12 +94,12 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
     {
         var arr = AggSlotArrayPool.Rent(4);
         AggSlotArrayPool.Return(arr);
-        
+
         var (before, _) = AggSlotArrayPool.GetStats();
         Assert.Equal(1, before);
-        
+
         AggSlotArrayPool.Clear();
-        
+
         var (after, _) = AggSlotArrayPool.GetStats();
         Assert.Equal(0, after);
     }
@@ -109,7 +109,7 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
     {
         AggSlotArrayPool.Clear();
         var errors = new List<Exception>();
-        
+
         var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(() =>
         {
             try
@@ -126,7 +126,7 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
                     errors.Add(ex);
             }
         })).ToList();
-        
+
         Task.WaitAll(tasks.ToArray());
         Assert.Empty(errors);
     }
@@ -202,7 +202,7 @@ public class Phase7B_AggregateExecutorTests
                 {
                     cmd.CommandText = "SELECT SUM(val) FROM t";
                     var result = cmd.ExecuteScalar();
-                    Assert.Equal(55L, (long)result!);  // 1+2+...+10
+                    Assert.Equal(55L, (long)result!);
                 }
             }
             finally
@@ -228,8 +228,8 @@ public class Phase7B_AggregateExecutorTests
                     cmd.ExecuteNonQuery();
                 }
 
-                var data = new[] 
-                { 
+                var data = new[]
+                {
                     ("A", 100), ("A", 200), ("A", 150),
                     ("B", 50), ("B", 75),
                     ("C", 300)
@@ -253,10 +253,10 @@ public class Phase7B_AggregateExecutorTests
                         while (reader.Read())
                         {
                             rows++;
-                            string cat = reader.GetString(0);
-                            long cnt = reader.GetInt64(1);
-                            long total = reader.GetInt64(2);
-                            
+                            var cat = reader.GetString(0);
+                            var cnt = reader.GetInt64(1);
+                            var total = reader.GetInt64(2);
+
                             if (cat == "A")
                             {
                                 Assert.Equal(3, cnt);
@@ -314,7 +314,7 @@ public class Phase7B_AggregateExecutorTests
                     cmd.CommandText = "SELECT AVG(val) FROM t";
                     var result = cmd.ExecuteScalar();
                     double avg = result is double d ? d : double.Parse(result?.ToString() ?? "0");
-                    Assert.True(avg > 2.0 && avg < 3.0);  // Should be around 2.5
+                    Assert.True(avg > 2.0 && avg < 3.0);
                 }
             }
             finally

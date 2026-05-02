@@ -20,7 +20,7 @@ public static class AggSlotArrayPool
             _locks[i] = new object();
         }
     }
-    
+
     public static AggSlot[] Rent(int minimumLength)
     {
         int bucketIndex = GetBucketIndex(minimumLength);
@@ -63,7 +63,7 @@ public static class AggSlotArrayPool
             }
         }
     }
-    
+
     public static (int Total, int EstimatedBytes) GetStats()
     {
         int total = 0;
@@ -75,7 +75,7 @@ public static class AggSlotArrayPool
             {
                 int count = _pools[i].Count;
                 total += count;
-                estimatedBytes += count * _capacities[i] * sizeof(int) * 2; // Key + Val reference
+                estimatedBytes += count * _capacities[i] * sizeof(int) * 2;
             }
         }
 
@@ -102,6 +102,6 @@ public static class AggSlotArrayPool
                 return i;
             }
         }
-        return _capacities.Length - 1; // Return largest bucket
+        return _capacities.Length - 1;
     }
 }

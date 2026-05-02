@@ -532,11 +532,11 @@ internal static class BuiltinFunctions
     {
         var pa = args[0];
         var sa = args[1];
-        
+
         string pattern = Str(pa) ?? "";
         string str = Str(sa) ?? "";
-        
-        // Check cache first
+
+
         if (PatternMatchCache.TryGetGlob(pattern, str, out var cached))
         {
             ctx.SetInt64(cached ? 1 : 0);
@@ -632,10 +632,10 @@ internal static class BuiltinFunctions
             {
                 result = SatsaviUtil.Like(pSpan, sSpan, escByte, caseSensitive);
                 ctx.SetInt64(result ? 1 : 0);
-                
+
                 if (!hasEsc && !caseSensitive)
                     PatternMatchCache.CacheLike(pattern, str, result);
-                
+
                 return;
             }
         }
@@ -1251,7 +1251,7 @@ internal static class BuiltinFunctions
         string? s = StrVal(args[0]);
         if (s == null) { ctx.SetNull(); return; }
         var sb = new System.Text.StringBuilder("'");
-        foreach (char c in s)
+        foreach (var c in s)
         {
             if (c == '\'') { sb.Append("''"); }
             else if (c < 0x80) { sb.Append(c); }

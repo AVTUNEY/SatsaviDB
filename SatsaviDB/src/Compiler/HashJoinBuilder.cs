@@ -16,7 +16,7 @@ public class HashJoinBuilder
 
         public override string ToString() => Description ?? $"HashJoin(c{OuterCursor}=c{InnerCursor})";
     }
-    
+
     public static HashJoinKey? TryExtractHashJoinKey(FromItem joinItem, int outerCursor, int innerCursor)
     {
         if (joinItem?.JoinOn == null) return null;
@@ -33,7 +33,7 @@ public class HashJoinBuilder
 
         return key.OuterExprs.Count > 0 ? key : null;
     }
-    
+
     private static bool ExtractEqualityPredicates(Expr expr, HashJoinKey key)
     {
         if (expr.Kind == ExprKind.Binary && expr.Name == "=")
@@ -70,12 +70,12 @@ public class HashJoinBuilder
 
         return false;
     }
-    
+
     private static bool IsColumnFromCursor(Expr expr, int cursor)
     {
         return expr?.Kind == ExprKind.Column && expr.TableName != null;
     }
-    
+
     public static bool ShouldUseHashJoin(HashJoinKey? key, long outerCardinality, long innerCardinality)
     {
         if (key == null) return false;

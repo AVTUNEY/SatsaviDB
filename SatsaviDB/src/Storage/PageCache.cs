@@ -328,7 +328,7 @@ internal sealed class PCache : IPagerCache
             EvictLast();
     }
 
-     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Pin(PgHdr pg)
     {
         pg.RefCount++;

@@ -99,15 +99,15 @@ public class Phase13_HashJoinTests : IDisposable
     {
         var table = new HashJoinTable(100);
 
-        // Integer hash
+
         var intKey = HashJoinTable.Hash(42);
         table.Insert(intKey, new RowData { Values = new object?[] { 42 } });
 
-        // String hash
+
         var strKey = HashJoinTable.Hash("test");
         table.Insert(strKey, new RowData { Values = new object?[] { "test" } });
 
-        // Double hash
+
         var dblKey = HashJoinTable.Hash(3.14);
         table.Insert(dblKey, new RowData { Values = new object?[] { 3.14 } });
 
@@ -159,7 +159,7 @@ public class Phase13_HashJoinTests : IDisposable
 
         var table2 = pool.Rent(100);
         Assert.Equal(0, pool.PoolSize);
-        // Should reuse, not create new
+
         Assert.Equal(1, pool.TotalCreated);
     }
 
@@ -174,9 +174,9 @@ public class Phase13_HashJoinTests : IDisposable
 
         pool.Return(table1);
         pool.Return(table2);
-        pool.Return(table3); // 3rd return should not be pooled
+        pool.Return(table3);
 
-        Assert.Equal(2, pool.PoolSize); // Only first 2 kept
+        Assert.Equal(2, pool.PoolSize);
         Assert.Equal(3, pool.TotalCreated);
     }
 
@@ -186,10 +186,10 @@ public class Phase13_HashJoinTests : IDisposable
         var table = new HashJoinTable(100_000);
         var random = new Random(42);
 
-        // Insert 10K rows
+
         for (int i = 0; i < 10_000; i++)
         {
-            var key = HashJoinTable.Hash(i % 100); // 100 distinct keys
+            var key = HashJoinTable.Hash(i % 100);
             table.Insert(key, new RowData
             {
                 RowId = i,
@@ -199,7 +199,7 @@ public class Phase13_HashJoinTests : IDisposable
 
         Assert.Equal(10_000, table.RowCount);
 
-        // Lookup should find ~100 rows per key
+
         var results = table.Lookup(HashJoinTable.Hash(50));
         Assert.NotNull(results);
         Assert.Equal(100, results.Count);
@@ -208,7 +208,7 @@ public class Phase13_HashJoinTests : IDisposable
     [Fact]
     public void HashJoinBuilder_TryExtractHashJoinKey_EquijoinExtracted()
     {
-        // Create a simple equijoin expression: t1.id = t2.id
+
         var leftExpr = new Expr
         {
             Kind = ExprKind.Column,
@@ -254,7 +254,7 @@ public class Phase13_HashJoinTests : IDisposable
             Description = "test join"
         };
 
-        // Large inner table (5000 rows)
+
         bool result = HashJoinBuilder.ShouldUseHashJoin(key, 1000, 5000);
         Assert.True(result);
     }
@@ -264,7 +264,7 @@ public class Phase13_HashJoinTests : IDisposable
     {
         var key = new HashJoinBuilder.HashJoinKey();
 
-        // Small inner table (< 1000 rows) should not use hash join
+
         bool result = HashJoinBuilder.ShouldUseHashJoin(key, 1000, 500);
         Assert.False(result);
     }
@@ -276,12 +276,12 @@ public class Phase13_HashJoinTests : IDisposable
         Assert.False(result);
     }
 
-    // Phase 13D: Multi-key join support tests
+
 
     [Fact]
     public void HashJoinTable_CompositeKey_SameValuesSameHash()
     {
-        // Test that composite keys (arrays of objects) hash consistently
+
         object?[] key1 = new object?[] { 123, "user" };
         object?[] key2 = new object?[] { 123, "user" };
 
@@ -294,7 +294,7 @@ public class Phase13_HashJoinTests : IDisposable
     [Fact]
     public void HashJoinTable_CompositeKey_DifferentValuesDifferentHash()
     {
-        // Test that different composite keys produce different hashes
+
         object?[] key1 = new object?[] { 123, "user" };
         object?[] key2 = new object?[] { 123, "admin" };
 
@@ -307,12 +307,12 @@ public class Phase13_HashJoinTests : IDisposable
     [Fact]
     public void HashJoinTable_CompositeKey_MultipleTypes()
     {
-        // Test composite key with mixed types: int, long, string, double
+
         var key = new object?[] { 42, 1000L, "test", 3.14 };
         var hash = HashJoinTable.Hash(key);
         Assert.NotEqual(0UL, hash);
 
-        // Same key should produce same hash
+
         var key2 = new object?[] { 42, 1000L, "test", 3.14 };
         var hash2 = HashJoinTable.Hash(key2);
         Assert.Equal(hash, hash2);
@@ -321,21 +321,21 @@ public class Phase13_HashJoinTests : IDisposable
     [Fact]
     public void HashJoinTable_CompositeKey_WithNull()
     {
-        // Test composite key containing NULL values
+
         object?[] key1 = new object?[] { 123, null };
         object?[] key2 = new object?[] { 123, null };
 
         ulong hash1 = HashJoinTable.Hash(key1);
         ulong hash2 = HashJoinTable.Hash(key2);
 
-        // NULL values should be hashed consistently
+
         Assert.Equal(hash1, hash2);
     }
 
     [Fact]
     public void HashJoinTable_CompositeKey_InsertAndLookup()
     {
-        // Test inserting and looking up rows with composite keys
+
         var table = new HashJoinTable();
 
         object?[] key1 = new object?[] { 1, "a" };
@@ -361,19 +361,19 @@ public class Phase13_HashJoinTests : IDisposable
         Assert.Equal(200L, result2![0].RowId);
     }
 
-    // Phase 13E: NULL handling tests
+
 
     [Fact]
     public void HashJoinTable_ContainsNull_SingleNullValue()
     {
-        // Test: Single NULL value detected
+
         Assert.True(HashJoinTable.ContainsNull(null));
     }
 
     [Fact]
     public void HashJoinTable_ContainsNull_SingleNonNullValue()
     {
-        // Test: Single non-NULL value
+
         Assert.False(HashJoinTable.ContainsNull(123));
         Assert.False(HashJoinTable.ContainsNull("test"));
     }
@@ -381,7 +381,7 @@ public class Phase13_HashJoinTests : IDisposable
     [Fact]
     public void HashJoinTable_ContainsNull_CompositeKeyWithNull()
     {
-        // Test: Composite key containing NULL
+
         object?[] key1 = new object?[] { 123, null };
         object?[] key2 = new object?[] { null, "test" };
         object?[] key3 = new object?[] { null, null };
@@ -394,7 +394,7 @@ public class Phase13_HashJoinTests : IDisposable
     [Fact]
     public void HashJoinTable_ContainsNull_CompositeKeyWithoutNull()
     {
-        // Test: Composite key with no NULL values
+
         object?[] key = new object?[] { 123, "test", 45.6 };
         Assert.False(HashJoinTable.ContainsNull(key));
     }
@@ -402,7 +402,7 @@ public class Phase13_HashJoinTests : IDisposable
     [Fact]
     public void HashJoinTable_BuildSkipsNullKeys()
     {
-        // Test: Rows with NULL in join key should not be in hash table
+
         var table = new HashJoinTable();
 
         object?[] key1 = new object?[] { 1, "a" };
@@ -414,22 +414,22 @@ public class Phase13_HashJoinTests : IDisposable
         var row1 = new RowData { RowId = 100, Cursor = 0 };
         var rowNull = new RowData { RowId = 200, Cursor = 1 };
 
-        // Insert with non-NULL key
+
         table.Insert(hash1, row1);
 
-        // In real usage, NULL-containing keys would be skipped at compile time
-        // Here we verify the ContainsNull check works
+
+
         Assert.False(HashJoinTable.ContainsNull(key1));
         Assert.True(HashJoinTable.ContainsNull(keyNull));
 
-        // Verify we can still detect NULL after hashing
+
         Assert.True(HashJoinTable.ContainsNull(keyNull));
     }
 
     [Fact]
     public void HashJoinTable_ProbeSkipsNullOuterKeys()
     {
-        // Test: Probe with NULL in outer key returns no matches (SQL standard)
+
         var table = new HashJoinTable();
 
         object?[] innerKey = new object?[] { 1, "a" };
@@ -441,12 +441,12 @@ public class Phase13_HashJoinTests : IDisposable
         var row = new RowData { RowId = 100, Cursor = 0 };
         table.Insert(innerHash, row);
 
-        // If outer key contains NULL, probe would be skipped at compile time
-        // Verify the ContainsNull check detects this
+
+
         Assert.False(HashJoinTable.ContainsNull(innerKey));
         Assert.True(HashJoinTable.ContainsNull(outerKeyNull));
 
-        // Even if we probed with the NULL hash, the behavior is correct
-        // because ContainsNull would prevent the match attempt
+
+
     }
 }

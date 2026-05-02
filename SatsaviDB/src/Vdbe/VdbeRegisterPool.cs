@@ -21,7 +21,7 @@ public sealed class VdbeRegisterPool
         internal void Return(Mem[] arr)
         {
             Array.Clear(arr, 0, arr.Length);
-            if (_pool.Count < 4) // Keep max 4 arrays per size
+            if (_pool.Count < 4)
                 _pool.Push(arr);
         }
 

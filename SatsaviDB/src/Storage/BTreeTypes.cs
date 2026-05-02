@@ -264,7 +264,7 @@ internal class BtCursorPool
     private int _reuseCount;
 
     internal BtCursorPool(int capacity = 64) => _capacity = capacity;
-    
+
     internal BtCursor Rent()
     {
         if (_available.Count > 0)
@@ -310,7 +310,7 @@ internal class BtCursorPool
         Array.Clear(cursor.AiIdx, 0, cursor.AiIdx.Length);
         Array.Clear(cursor.ApPage, 0, cursor.ApPage.Length);
     }
-    
+
     internal (int Available, int Allocations, int Reuses) GetStats()
         => (_available.Count, _allocCount, _reuseCount);
 

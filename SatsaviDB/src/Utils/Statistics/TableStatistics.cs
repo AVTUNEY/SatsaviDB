@@ -1,8 +1,6 @@
 namespace SatsaviDB.Utils.Statistics;
 
-/// <summary>
-/// Statistics for a table collected by ANALYZE command
-/// </summary>
+
 public class TableStatistics
 {
     public string TableName { get; set; }
@@ -16,9 +14,7 @@ public class TableStatistics
     }
 }
 
-/// <summary>
-/// Per-column statistics from ANALYZE
-/// </summary>
+
 public class ColumnStatistics
 {
     public string ColumnName { get; set; }
@@ -33,9 +29,7 @@ public class ColumnStatistics
     }
 }
 
-/// <summary>
-/// Global registry of table statistics indexed by table name
-/// </summary>
+
 public sealed class StatisticsRegistry
 {
     private readonly Dictionary<string, TableStatistics> _stats = new(StringComparer.OrdinalIgnoreCase);

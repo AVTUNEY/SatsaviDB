@@ -125,16 +125,16 @@ public sealed class ExcludedUpsertTests : IDisposable
 }
 
 public class TriggerTests : IDisposable
-    {
-        private readonly string _tempDir;
-        private readonly SatsaviConnection _conn;
+{
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
 
-        public TriggerTests()
-        {
-            _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
-            Directory.CreateDirectory(_tempDir);
-            var dbPath = Path.Combine(_tempDir, "test.db");
-            _conn = DbHelper.OpenFile(dbPath);
+    public TriggerTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE target (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE audit_log (msg TEXT)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER trg_after_insert

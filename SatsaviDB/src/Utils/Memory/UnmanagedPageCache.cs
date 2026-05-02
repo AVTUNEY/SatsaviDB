@@ -10,19 +10,19 @@ public unsafe class UnmanagedPageCache : IDisposable
     private struct CacheEntry
     {
         public uint PageNumber;
-        public byte* PageData;              // Pointer to 4KB page buffer
-        public CacheEntry* NextInBucket;    // Hash bucket chain
-        public CacheEntry* LruPrev;         // LRU doubly-linked list
+        public byte* PageData;
+        public CacheEntry* NextInBucket;
+        public CacheEntry* LruPrev;
         public CacheEntry* LruNext;
         public uint Flags;
         public long RefCount;
     }
 
-    private CacheEntry* _buckets;          // Hash bucket array [BUCKET_COUNT]
-    private CacheEntry* _entries;          // Pre-allocated entries [MAX_PAGES]
-    private CacheEntry* _lruHead;          // LRU list head
-    private CacheEntry* _lruTail;          // LRU list tail
-    private int _entryCount;               // Current number of cached pages
+    private CacheEntry* _buckets;
+    private CacheEntry* _entries;
+    private CacheEntry* _lruHead;
+    private CacheEntry* _lruTail;
+    private int _entryCount;
     private readonly int _pageSize;
     private readonly int _extraSize;
     private readonly UnmanagedMemoryPool _pool;
@@ -48,7 +48,7 @@ public unsafe class UnmanagedPageCache : IDisposable
         for (int i = 0; i < MAX_PAGES; i++)
             _entries[i] = default;
     }
-    
+
     public byte* GetOrInsert(uint pageNumber, out bool isNew)
     {
         if (_disposed)
@@ -75,7 +75,7 @@ public unsafe class UnmanagedPageCache : IDisposable
         }
 
         _misses++;
-        
+
         if (_entryCount >= MAX_PAGES)
             EvictLRU();
 
@@ -142,14 +142,14 @@ public unsafe class UnmanagedPageCache : IDisposable
     {
         var entry = FindEntryByPageNo(pageNumber);
         if (entry != null)
-            entry->Flags |= 0x01; // Dirty flag
+            entry->Flags |= 0x01;
     }
 
     public void MarkClean(uint pageNumber)
     {
         var entry = FindEntryByPageNo(pageNumber);
         if (entry != null)
-            entry->Flags &= ~0x01u; // Clear dirty flag
+            entry->Flags &= ~0x01u;
     }
 
     public void Drop(uint pageNumber)
@@ -167,18 +167,18 @@ public unsafe class UnmanagedPageCache : IDisposable
     {
         int bucket = (int)(pageNumber % BUCKET_COUNT);
         var entry = &_buckets[bucket];
-        
+
         while (entry->PageData != null)
         {
             if (entry->PageNumber == pageNumber)
                 return entry;
-            
+
             if (entry->NextInBucket == null)
                 break;
-            
+
             entry = entry->NextInBucket;
         }
-        
+
         return null;
     }
 
@@ -209,21 +209,21 @@ public unsafe class UnmanagedPageCache : IDisposable
 
         AddToLruHead(entry);
     }
-    
+
     private void AddToLruHead(CacheEntry* entry)
     {
         entry->LruPrev = null;
         entry->LruNext = _lruHead;
-        
+
         if (_lruHead != null)
             _lruHead->LruPrev = entry;
-        
+
         _lruHead = entry;
-        
+
         if (_lruTail == null)
             _lruTail = entry;
     }
-    
+
     private void EvictLRU()
     {
         if (_lruTail == null)
@@ -245,7 +245,7 @@ public unsafe class UnmanagedPageCache : IDisposable
 
         uint pageNo = toEvict->PageNumber;
         int bucket = (int)(pageNo % BUCKET_COUNT);
-        
+
         var entry = &_buckets[bucket];
         if (entry->PageData == toEvict->PageData)
         {
@@ -271,7 +271,7 @@ public unsafe class UnmanagedPageCache : IDisposable
     {
         return (_hits, _misses, 0);
     }
-    
+
     public void Clear()
     {
         for (int i = 0; i < _entryCount; i++)

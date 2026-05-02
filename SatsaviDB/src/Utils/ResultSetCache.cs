@@ -183,8 +183,8 @@ public sealed class SatsaviParameterHasher
             }
             else
             {
-                string typeName = value.GetType().Name;
-                int hash = value.GetHashCode();
+                var typeName = value.GetType().Name;
+                var hash = value.GetHashCode();
                 sb.Append($"{typeName}:{hash}|");
             }
         }

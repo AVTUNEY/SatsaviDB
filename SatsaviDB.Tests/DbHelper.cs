@@ -16,7 +16,7 @@ internal static class DbHelper
         conn.Open();
         return conn;
     }
-    
+
     public static SatsaviConnection OpenFile(string path)
     {
         var dir = Path.GetDirectoryName(path);
@@ -56,7 +56,7 @@ internal static class DbHelper
         }
 
         try { Directory.Delete(path, recursive: true); }
-        catch { /* Ignore final cleanup failure */ }
+        catch { }
     }
 
     public static void Exec(SatsaviConnection conn, string sql)

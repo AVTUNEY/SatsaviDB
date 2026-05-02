@@ -74,13 +74,13 @@ public sealed class SatsaviCommand : IDisposable
         _compiled.Reset();
         if (result == StepResult.Error)
             throw new SatsaviException(errMsg ?? "Error executing statement.");
-        
+
         if (IsDdlStatement(_commandText) || IsDmlStatement(_commandText))
         {
             GlobalConfig.Instance.QueryPlanCache.Clear();
             GlobalConfig.Instance.ResultSetCache.Clear();
         }
-        
+
         return (int)changes;
     }
 
@@ -89,9 +89,9 @@ public sealed class SatsaviCommand : IDisposable
         if (string.IsNullOrWhiteSpace(sql)) return false;
         var trimmed = sql.Trim();
         if (trimmed.Length < 6) return false;
-        
+
         var upper = trimmed.ToUpperInvariant();
-        return upper.StartsWith("CREATE") || upper.StartsWith("DROP") || 
+        return upper.StartsWith("CREATE") || upper.StartsWith("DROP") ||
                upper.StartsWith("ALTER") || upper.StartsWith("PRAGMA") ||
                upper.StartsWith("ANALYZE");
     }
@@ -101,9 +101,9 @@ public sealed class SatsaviCommand : IDisposable
         if (string.IsNullOrWhiteSpace(sql)) return false;
         var trimmed = sql.Trim();
         if (trimmed.Length < 6) return false;
-        
+
         var upper = trimmed.ToUpperInvariant();
-        return upper.StartsWith("INSERT") || upper.StartsWith("UPDATE") || 
+        return upper.StartsWith("INSERT") || upper.StartsWith("UPDATE") ||
                upper.StartsWith("DELETE");
     }
 

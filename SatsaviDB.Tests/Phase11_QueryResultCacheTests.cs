@@ -41,10 +41,10 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_CachesResult_RetrievesResult()
     {
         QueryResultCache.Clear();
-        
+
         var rows = new List<object[]> { new object[] { 1, "Alice" } };
         QueryResultCache.CacheResult("SELECT * FROM users", rows, 2);
-        
+
         Assert.True(QueryResultCache.TryGetResult("SELECT * FROM users", out var cached, out var colCount));
         Assert.Equal(2, colCount);
         Assert.Single(cached);
@@ -55,10 +55,10 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_DifferentQuery_Misses()
     {
         QueryResultCache.Clear();
-        
+
         var rows = new List<object[]> { new object[] { 1 } };
         QueryResultCache.CacheResult("SELECT id FROM users", rows, 1);
-        
+
         Assert.False(QueryResultCache.TryGetResult("SELECT name FROM users", out _, out _));
     }
 
@@ -66,10 +66,10 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_TracksHitsAndMisses()
     {
         QueryResultCache.Clear();
-        
+
         var rows1 = new List<object[]> { new object[] { 1 } };
         QueryResultCache.CacheResult("SELECT 1", rows1, 1);
-        
+
         var rows2 = new List<object[]> { new object[] { 2 } };
         QueryResultCache.CacheResult("SELECT 2", rows2, 1);
 
@@ -78,7 +78,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
         Assert.Equal(2, misses);
         Assert.Equal(2, size);
 
-        // Hit cache
+
         QueryResultCache.TryGetResult("SELECT 1", out _, out _);
         (hits, misses, _, _) = QueryResultCache.GetStats();
         Assert.Equal(1, hits);
@@ -89,14 +89,14 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_InvalidatesClearsCacheOnWrite()
     {
         QueryResultCache.Clear();
-        
+
         var rows = new List<object[]> { new object[] { 1 } };
         QueryResultCache.CacheResult("SELECT id FROM users", rows, 1);
 
         var (_, _, _, size) = QueryResultCache.GetStats();
         Assert.Equal(1, size);
 
-        // Simulate write operation
+
         QueryResultCache.Invalidate();
 
         (_, _, _, size) = QueryResultCache.GetStats();
@@ -107,7 +107,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_InvalidateTracksInvalidationCount()
     {
         QueryResultCache.Clear();
-        
+
         for (int i = 0; i < 5; i++)
         {
             var rows = new List<object[]> { new object[] { i } };
@@ -127,7 +127,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_LRUEvictionWhenFull()
     {
         QueryResultCache.Clear();
-        
+
         for (int i = 0; i < 64; i++)
         {
             var rows = new List<object[]> { new object[] { i } };
@@ -164,14 +164,14 @@ public class Phase11_QueryResultCacheTests : IDisposable
             {
                 QueryResultCache.TryGetResult("SELECT 5", out _, out _);
             }
-            
+
             var rows = new List<object[]> { new object[] { i } };
             QueryResultCache.CacheResult($"SELECT {i}", rows, 1);
         }
 
-        Assert.True(QueryResultCache.TryGetResult("SELECT 5", out _, out _), 
+        Assert.True(QueryResultCache.TryGetResult("SELECT 5", out _, out _),
             "Frequently accessed item should remain in cache");
-        
+
         var (_, _, _, size) = QueryResultCache.GetStats();
         Assert.Equal(64, size);
     }
@@ -180,9 +180,9 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_RejectsNullRows()
     {
         QueryResultCache.Clear();
-        
+
         QueryResultCache.CacheResult("SELECT * FROM table", null, 1);
-        
+
         Assert.False(QueryResultCache.TryGetResult("SELECT * FROM table", out _, out _));
     }
 
@@ -190,7 +190,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_RejectsLargeResultSets()
     {
         QueryResultCache.Clear();
-        
+
         var largeRows = new List<object[]>();
         for (int i = 0; i < 15000; i++)
         {
@@ -198,8 +198,8 @@ public class Phase11_QueryResultCacheTests : IDisposable
         }
 
         QueryResultCache.CacheResult("SELECT * FROM huge_table", largeRows, 1);
-        
-        // Should not cache results > 10000 rows
+
+
         Assert.False(QueryResultCache.TryGetResult("SELECT * FROM huge_table", out _, out _));
     }
 
@@ -263,7 +263,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_MultipleQueries()
     {
         QueryResultCache.Clear();
-        
+
         var queries = new[] { "SELECT 1", "SELECT 2", "SELECT 3", "SELECT 4", "SELECT 5" };
         foreach (var query in queries)
         {
@@ -284,10 +284,10 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_EmptyResultSet()
     {
         QueryResultCache.Clear();
-        
+
         var emptyRows = new List<object[]>();
         QueryResultCache.CacheResult("SELECT * FROM empty_table", emptyRows, 1);
-        
+
         Assert.True(QueryResultCache.TryGetResult("SELECT * FROM empty_table", out var cached, out var colCount));
         Assert.Empty(cached);
         Assert.Equal(1, colCount);
@@ -297,7 +297,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_ThreadSafety()
     {
         QueryResultCache.Clear();
-        
+
         var tasks = new Task[10];
         for (int t = 0; t < 10; t++)
         {
@@ -309,7 +309,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
                     string query = $"SELECT {threadId}_{i}";
                     var rows = new List<object[]> { new object[] { threadId * 1000 + i } };
                     QueryResultCache.CacheResult(query, rows, 1);
-                    
+
                     if (i > 5)
                         QueryResultCache.TryGetResult(query, out _, out _);
                 }
@@ -317,7 +317,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
         }
 
         Task.WaitAll(tasks);
-        
+
         var (hits, misses, _, size) = QueryResultCache.GetStats();
         Assert.True(size > 0);
         Assert.True(hits > 0);
@@ -328,8 +328,8 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_ConcurrentInvalidation()
     {
         QueryResultCache.Clear();
-        
-        // Cache some results
+
+
         for (int i = 0; i < 10; i++)
         {
             var rows = new List<object[]> { new object[] { i } };
@@ -355,7 +355,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
         }
 
         Task.WaitAll(tasks);
-        
+
         var (_, _, invalidations, _) = QueryResultCache.GetStats();
         Assert.True(invalidations > 0);
     }
@@ -364,8 +364,8 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_ClearRemovesAll()
     {
         QueryResultCache.Clear();
-        
-        // Fill cache
+
+
         for (int i = 0; i < 50; i++)
         {
             var rows = new List<object[]> { new object[] { i } };
@@ -384,7 +384,7 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_LargeRowData()
     {
         QueryResultCache.Clear();
-        
+
         var largeString = new string('x', 10000);
         var rows = new List<object[]>
         {
@@ -392,9 +392,9 @@ public class Phase11_QueryResultCacheTests : IDisposable
             new object[] { 2, largeString },
             new object[] { 3, largeString }
         };
-        
+
         QueryResultCache.CacheResult("SELECT id, data FROM large_table", rows, 2);
-        
+
         Assert.True(QueryResultCache.TryGetResult("SELECT id, data FROM large_table", out var cached, out _));
         Assert.Equal(3, cached.Count);
         Assert.Equal(largeString, cached[0][1]);
@@ -404,15 +404,15 @@ public class Phase11_QueryResultCacheTests : IDisposable
     public void Cache_VariedDataTypes()
     {
         QueryResultCache.Clear();
-        
+
         var rows = new List<object[]>
         {
             new object[] { 1, "text", 3.14, true, (object)null },
             new object[] { 2, "more", 2.71, false, (object)null }
         };
-        
+
         QueryResultCache.CacheResult("SELECT id, name, value, flag, optional FROM mixed", rows, 5);
-        
+
         Assert.True(QueryResultCache.TryGetResult("SELECT id, name, value, flag, optional FROM mixed", out var cached, out var colCount));
         Assert.Equal(5, colCount);
         Assert.Equal(2, cached.Count);

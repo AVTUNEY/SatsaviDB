@@ -416,7 +416,7 @@ public class FtsIndex
         if (word.Length <= 2) return word;
         if (word.EndsWith("sses")) word = word[..^2];
         else if (word.EndsWith("ies")) word = word[..^2];
-        else if (word.EndsWith("ss")) {  }
+        else if (word.EndsWith("ss")) { }
         else if (word.EndsWith("s") && word.Length > 2) word = word[..^1];
         bool step1bDone = false;
         if (word.EndsWith("eed") && MeasureM(word[..^3]) > 0) { word = word[..^1]; }

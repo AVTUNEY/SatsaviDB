@@ -166,7 +166,7 @@ public static class VdbeMem
         var s = v.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
 
         bool needsDot = true;
-        foreach (char c in s)
+        foreach (var c in s)
         {
             if (c == '.' || c == 'E' || c == 'e' || c == 'N' || c == 'I')
             { needsDot = false; break; }

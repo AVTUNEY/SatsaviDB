@@ -69,7 +69,7 @@ public class Phase6_StringInterningIntegrationTests : IDisposable
             cmd.CommandText = "INSERT INTO users VALUES (1, 'alice')";
             cmd.ExecuteNonQuery();
         }
-        
+
         for (int i = 0; i < 5; i++)
         {
             using (var cmd = _db.CreateCommand())

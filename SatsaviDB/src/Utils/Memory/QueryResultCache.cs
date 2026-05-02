@@ -27,7 +27,7 @@ public static class QueryResultCache
     private const int MaxCacheSize = 64;
     private const int MaxRowsPerQuery = 10000;
     private static readonly object _lock = new object();
-    
+
     private static long _accessCounter = 0;
     private static readonly Dictionary<string, CachedResult> _cache = new();
     private static int _hits = 0;
@@ -61,19 +61,19 @@ public static class QueryResultCache
         {
             if (_cache.Count >= MaxCacheSize)
             {
-                // Evict least recently used entry
+
                 var lru = _cache.Values.OrderBy(v => v.LastUsed).First();
                 _cache.Remove(lru.QueryText);
             }
-            
+
             _cache[queryText] = new CachedResult(queryText, rows, columnCount);
             _misses++;
         }
     }
 
-    /// <summary>
-    /// Invalidates all cached results (called on any write: INSERT, UPDATE, DELETE)
-    /// </summary>
+
+
+
     public static void Invalidate()
     {
         lock (_lock)
@@ -105,14 +105,14 @@ public static class QueryResultCache
             _accessCounter = 0;
         }
     }
-    
+
     public static bool IsLikelyDeterministic(string queryText)
     {
         if (string.IsNullOrEmpty(queryText))
             return false;
 
         var lower = queryText.ToLowerInvariant();
-        
+
         var volatileFunctions = new[] {
             "current_timestamp", "current_date", "current_time",
             "now()", "date(", "datetime(", "time(",

@@ -118,7 +118,7 @@ public sealed class LimitPushdownTests : IDisposable
     public void LimitWithMultipleOrderByColumns()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1(category TEXT, value INT, id INT PRIMARY KEY)");
-        
+
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES ('A', 100, 1)");
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES ('A', 200, 2)");
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES ('B', 150, 3)");
@@ -164,7 +164,7 @@ public sealed class LimitPushdownTests : IDisposable
         sw.Stop();
 
         Assert.Equal(100, resultCount);
-   
+
         Assert.True(sw.ElapsedMilliseconds < 1000, $"Query took {sw.ElapsedMilliseconds}ms, expected < 1000ms");
     }
 
@@ -192,7 +192,7 @@ public sealed class LimitPushdownTests : IDisposable
     public void LimitWithDistinct_ProducesCorrectResults()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY, category TEXT)");
-        
+
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES (1, 'A')");
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES (2, 'B')");
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES (3, 'A')");
@@ -243,7 +243,7 @@ public sealed class LimitPushdownTests : IDisposable
     public void LimitWithOrderByDesc_LargeDataset()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY, score INT)");
-        
+
         for (int i = 1; i <= 1000; i++)
             DbHelper.Exec(_conn, $"INSERT INTO t1 VALUES ({i}, {i})");
 

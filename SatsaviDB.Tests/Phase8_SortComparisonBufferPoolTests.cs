@@ -34,7 +34,7 @@ public class Phase8_SortComparisonBufferPoolTests
         SortComparisonBufferPool.ReturnBoolArray(arr1);
 
         var arr2 = SortComparisonBufferPool.RentBoolArray(16);
-        // May or may not be exact same size, but should be reused for efficiency
+
         Assert.NotNull(arr2);
         SortComparisonBufferPool.ReturnBoolArray(arr2);
     }
@@ -62,8 +62,8 @@ public class Phase8_SortComparisonBufferPoolTests
         arr[0] = true;
         arr[1] = true;
         SortComparisonBufferPool.ReturnBoolArray(arr, clearBuffer: true);
-        
-        // Get it back and verify cleared (implementation detail, but important)
+
+
         var arr2 = SortComparisonBufferPool.RentBoolArray(8);
         Assert.False(arr2[0]);
         Assert.False(arr2[1]);
@@ -77,7 +77,7 @@ public class Phase8_SortComparisonBufferPoolTests
         arr[0] = 42;
         arr[1] = 99;
         SortComparisonBufferPool.ReturnIntArray(arr, clearBuffer: true);
-        
+
         var arr2 = SortComparisonBufferPool.RentIntArray(8);
         Assert.Equal(0, arr2[0]);
         Assert.Equal(0, arr2[1]);
@@ -100,13 +100,13 @@ public class Phase8_SortComparisonBufferPoolTests
                     {
                         var boolArr = SortComparisonBufferPool.RentBoolArray(4 + (i % 16));
                         var intArr = SortComparisonBufferPool.RentIntArray(4 + (i % 16));
-                        
+
                         for (int j = 0; j < Math.Min(boolArr.Length, 16); j++)
                             boolArr[j] = (i + j) % 2 == 0;
-                        
+
                         for (int j = 0; j < Math.Min(intArr.Length, 16); j++)
                             intArr[j] = i * 100 + j;
-                        
+
                         SortComparisonBufferPool.ReturnBoolArray(boolArr);
                         SortComparisonBufferPool.ReturnIntArray(intArr);
                     }
@@ -174,7 +174,7 @@ public class Phase8_SortComparisonBufferPoolTests
         SortComparisonBufferPool.ReturnBoolArray(arr2);
 
         var arr3 = SortComparisonBufferPool.RentBoolArray(8);
-        // Should be reused from pool
+
         Assert.NotNull(arr3);
         SortComparisonBufferPool.ReturnBoolArray(arr3);
     }
@@ -232,15 +232,15 @@ public class Phase8_SorterIntegrationTests : IDisposable
     public void MultipleSortsPoolReuse()
     {
         Exec(_db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, name TEXT)");
-        
+
         for (int i = 100; i >= 1; i--)
             Exec(_db, $"INSERT INTO t1 VALUES({i}, 'row{i}')");
 
-        // First sort
+
         var count1 = Query(_db, "SELECT id FROM t1 ORDER BY id LIMIT 10");
         Assert.Equal(10, count1.Count);
 
-        // Second sort - should reuse pooled arrays
+
         var count2 = Query(_db, "SELECT id FROM t1 ORDER BY id DESC LIMIT 10");
         Assert.Equal(10, count2.Count);
     }

@@ -230,7 +230,7 @@ public sealed class SatsaviConnection : IDisposable
             string normalized = SqlNormalizer.Normalize(sql);
             string schemaKey = GetSchemaKey();
             string cacheKey = $"{schemaKey}:{normalized}";
-            
+
             if (GlobalConfig.Instance.QueryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
             {
                 cachedVdbe!.Btree = _btree;

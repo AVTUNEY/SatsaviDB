@@ -244,13 +244,13 @@ public sealed class Tokenizer
         while (_pos < _sql.Length && IsIdContinue(_sql[_pos]))
             _pos++;
         string text = _sql[start.._pos];
-        
-        // Try to intern identifier if pool is available
+
+
         if (_pool != null)
         {
             text = _pool.Intern(text);
         }
-        
+
         var tt = MapKeyword(text);
         return new Token(tt, text, start);
     }

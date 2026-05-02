@@ -78,7 +78,7 @@ namespace SatsaviDB.Tests
         [Fact]
         public void EncodeToHybrid_LargeString_UsesPoolAllocation()
         {
-            string input = new string('A', 300);
+            var input = new string('A', 300);
             byte[] result = Utf8BufferPool.EncodeToHybrid(input);
 
             byte[] expected = System.Text.Encoding.UTF8.GetBytes(input);

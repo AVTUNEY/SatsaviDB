@@ -8,7 +8,7 @@ public static class RowSetPool
     private static readonly Stack<SortedSet<long>> _pool = new(capacity: 16);
     private static readonly object _syncLock = new object();
     private const int MaxPoolSize = 16;
-    
+
     public static SortedSet<long> Rent()
     {
         lock (_syncLock)

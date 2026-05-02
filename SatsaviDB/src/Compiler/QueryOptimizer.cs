@@ -9,23 +9,23 @@ public static class QueryOptimizer
     public static Select Optimize(Select select)
     {
         var optimized = select;
-        
+
         optimized = FlattenNonCorrelatedSubqueries(optimized);
-        
+
         optimized = HoistScalarSubqueries(optimized);
-        
+
         optimized = OptimizeInSubqueries(optimized);
-        
+
         return optimized;
     }
-    
+
     private static Select FlattenNonCorrelatedSubqueries(Select select)
     {
         if (select.Where == null)
             return select;
 
         var where = OptimizeWhereExpr(select.Where, select);
-        
+
         if (where != select.Where)
         {
             select.Where = where;
@@ -42,13 +42,13 @@ public static class QueryOptimizer
         {
             case ExprKind.In_Select:
                 return OptimizeInSelectExpr(expr, select);
-            
+
             case ExprKind.Binary when string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase):
                 if (expr.Args?.Count >= 2)
                 {
                     var left = OptimizeWhereExpr(expr.Args[0], select);
                     var right = OptimizeWhereExpr(expr.Args[1], select);
-                    
+
                     if (left != expr.Args[0] || right != expr.Args[1])
                     {
                         return new Expr
@@ -78,10 +78,10 @@ public static class QueryOptimizer
             return expr;
 
         bool isCorrelated = IsSubqueryCorrelated(expr.SubSelect, outerSelect);
-        
+
         if (!isCorrelated)
         {
-            expr.Name = expr.Name ?? "IN"; // Ensure name is set
+            expr.Name = expr.Name ?? "IN";
         }
 
         return expr;
@@ -93,7 +93,7 @@ public static class QueryOptimizer
             return select;
 
         var where = HoistScalarSubqueriesInExpr(select.Where, select, out var hoistedSubqueries);
-        
+
         if (hoistedSubqueries.Count == 0)
             return select;
 
@@ -105,8 +105,8 @@ public static class QueryOptimizer
     }
 
     private static Expr HoistScalarSubqueriesInExpr(
-        Expr expr, 
-        Select outerSelect, 
+        Expr expr,
+        Select outerSelect,
         out List<(string Name, Select SubSelect)> hoisted)
     {
         hoisted = new List<(string Name, Select SubSelect)>();
@@ -132,7 +132,7 @@ public static class QueryOptimizer
             {
                 var left = HoistScalarSubqueriesInExpr(expr.Args[0], outerSelect, out var leftHoisted);
                 var right = HoistScalarSubqueriesInExpr(expr.Args[1], outerSelect, out var rightHoisted);
-                
+
                 hoisted.AddRange(leftHoisted);
                 hoisted.AddRange(rightHoisted);
 
@@ -155,7 +155,7 @@ public static class QueryOptimizer
     {
         return select;
     }
-    
+
     private static bool IsSubqueryCorrelated(Select subQuery, Select outerSelect)
     {
         if (outerSelect?.From == null || outerSelect.From.Count == 0)
@@ -230,14 +230,14 @@ public static class QueryOptimizer
 
         return false;
     }
-    
+
     private static bool IsScalarSubquery(Select select)
     {
         if (select?.Columns == null || select.Columns.Count != 1)
             return false;
 
         var resultCol = select.Columns[0];
-        
+
         if (resultCol.Expression?.Kind == ExprKind.Function)
         {
             string funcName = resultCol.Expression.Name ?? "";

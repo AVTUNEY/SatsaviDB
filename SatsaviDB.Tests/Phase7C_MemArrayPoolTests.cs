@@ -69,14 +69,14 @@ namespace SatsaviDB.Tests
         public void ClearsOnReturn()
         {
             var arr = MemArrayPool.Rent(4);
-            
+
             arr[0].SetInt64(123);
             arr[1].SetDouble(45.6);
 
             MemArrayPool.Return(arr, clearBuffer: true);
 
             var arr2 = MemArrayPool.Rent(4);
-            
+
             Assert.NotNull(arr2);
 
             MemArrayPool.Return(arr2);
@@ -119,7 +119,7 @@ namespace SatsaviDB.Tests
 
             Task.WaitAll(tasks);
         }
-        
+
         [Fact]
         public void TriggerNewOldRows_Works()
         {

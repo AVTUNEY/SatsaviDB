@@ -7,7 +7,7 @@ public sealed class StringInterningPool
 {
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly object _lock = new();
-    
+
     private static readonly string[] CommonSqlStrings = new[]
     {
         "SELECT", "FROM", "WHERE", "AND", "OR", "NOT",
@@ -31,9 +31,9 @@ public sealed class StringInterningPool
         }
     }
 
-    /// <summary>
-    /// Pre-intern all table and column names from schema to reduce allocations during query execution
-    /// </summary>
+
+
+
     public void PreloadSchemaNames(IEnumerable<string>? tableNames, IEnumerable<string>? columnNames, IEnumerable<string>? indexNames)
     {
         lock (_lock)
@@ -80,15 +80,15 @@ public sealed class StringInterningPool
     {
         if (str == null) return "";
         if (str.Length == 0) return "";
-        
+
         lock (_lock)
         {
             if (_strings.TryGetValue(str, out var existing))
                 return existing;
-            
+
             if (_strings.Count < 256)
                 _strings[str] = str;
-            
+
             return str;
         }
     }
@@ -97,7 +97,7 @@ public sealed class StringInterningPool
     {
         if (str == null) return "";
         if (str.Length == 0) return "";
-        
+
         string upper = str.ToUpper();
         return Intern(upper);
     }
@@ -109,8 +109,8 @@ public sealed class StringInterningPool
             long bytes = 0;
             foreach (var kvp in _strings)
             {
-                bytes += kvp.Key.Length * 2; // UTF-16 encoding
-                bytes += 50; // Overhead per string
+                bytes += kvp.Key.Length * 2;
+                bytes += 50;
             }
             return (_strings.Count, bytes);
         }

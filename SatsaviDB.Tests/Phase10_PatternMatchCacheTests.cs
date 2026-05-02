@@ -8,10 +8,7 @@ using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-/// <summary>
-/// Tests for Phase 10: Pattern Match Cache
-/// Tests the LRU cache for LIKE/GLOB pattern matching results
-/// </summary>
+
 public class Phase10_PatternMatchCacheTests : IDisposable
 {
     private readonly string _tempDir;
@@ -86,16 +83,16 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_TracksHitsAndMisses()
     {
         PatternMatchCache.Clear();
-        
+
         PatternMatchCache.CacheLike("a%", "abc", true);
         PatternMatchCache.CacheLike("b%", "bcd", false);
-        
+
         var (hits, misses, size) = PatternMatchCache.GetStats();
         Assert.Equal(0, hits);
         Assert.Equal(2, misses);
         Assert.Equal(2, size);
 
-        // Now check cache - should increment hits
+
         PatternMatchCache.TryGetLike("a%", "abc", out _);
         (hits, misses, size) = PatternMatchCache.GetStats();
         Assert.Equal(1, hits);
@@ -106,11 +103,11 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_MultiplePatterns()
     {
         PatternMatchCache.Clear();
-        
+
         PatternMatchCache.CacheLike("a%", "abc", true);
         PatternMatchCache.CacheLike("b%", "bcd", false);
         PatternMatchCache.CacheLike("c%", "cde", true);
-        
+
         Assert.True(PatternMatchCache.TryGetLike("a%", "abc", out var r1) && r1);
         Assert.True(PatternMatchCache.TryGetLike("b%", "bcd", out var r2) && !r2);
         Assert.True(PatternMatchCache.TryGetLike("c%", "cde", out var r3) && r3);
@@ -120,8 +117,8 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_LRUEviction()
     {
         PatternMatchCache.Clear();
-        
-        // Fill cache with 256 entries (max size)
+
+
         for (int i = 0; i < 256; i++)
         {
             PatternMatchCache.CacheLike($"pat{i}%", $"text{i}", i % 2 == 0);
@@ -130,14 +127,14 @@ public class Phase10_PatternMatchCacheTests : IDisposable
         var (_, _, size) = PatternMatchCache.GetStats();
         Assert.Equal(256, size);
 
-        // Add one more - should evict oldest
+
         PatternMatchCache.CacheLike("pat256%", "text256", true);
         (_, _, size) = PatternMatchCache.GetStats();
         Assert.Equal(256, size);
 
-        // First entry should be gone
+
         Assert.False(PatternMatchCache.TryGetLike("pat0%", "text0", out _));
-        // New entry should be there
+
         Assert.True(PatternMatchCache.TryGetLike("pat256%", "text256", out _));
     }
 
@@ -145,26 +142,26 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_AccessUpdatesClock()
     {
         PatternMatchCache.Clear();
-        
-        // Add 3 entries
+
+
         PatternMatchCache.CacheLike("a%", "a", true);
         PatternMatchCache.CacheLike("b%", "b", true);
         PatternMatchCache.CacheLike("c%", "c", true);
 
-        // Access "a%" multiple times - should update its clock
+
         for (int i = 0; i < 50; i++)
             PatternMatchCache.TryGetLike("a%", "a", out _);
 
-        // Fill cache to trigger eviction
+
         for (int i = 0; i < 255; i++)
         {
             PatternMatchCache.CacheLike($"x{i}%", $"x{i}", i % 2 == 0);
         }
 
-        // "a%" should still be there (was accessed recently)
+
         Assert.True(PatternMatchCache.TryGetLike("a%", "a", out _));
-        
-        // "b%" and "c%" should be gone (not accessed recently)
+
+
         Assert.False(PatternMatchCache.TryGetLike("b%", "b", out _));
         Assert.False(PatternMatchCache.TryGetLike("c%", "c", out _));
     }
@@ -173,7 +170,7 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_ThreadSafety()
     {
         PatternMatchCache.Clear();
-        
+
         var tasks = new Task[10];
         for (int t = 0; t < 10; t++)
         {
@@ -185,9 +182,9 @@ public class Phase10_PatternMatchCacheTests : IDisposable
                     string pattern = $"pat{threadId}_{i % 5}%";
                     string text = $"text{threadId}_{i}";
                     bool result = i % 2 == 0;
-                    
+
                     PatternMatchCache.CacheLike(pattern, text, result);
-                    
+
                     if (i > 0)
                         PatternMatchCache.TryGetLike(pattern, text, out _);
                 }
@@ -195,7 +192,7 @@ public class Phase10_PatternMatchCacheTests : IDisposable
         }
 
         Task.WaitAll(tasks);
-        
+
         var (hits, misses, size) = PatternMatchCache.GetStats();
         Assert.True(size > 0);
         Assert.True(hits > 0);
@@ -206,7 +203,7 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_GlobThreadSafety()
     {
         PatternMatchCache.Clear();
-        
+
         var tasks = new Task[8];
         for (int t = 0; t < 8; t++)
         {
@@ -217,9 +214,9 @@ public class Phase10_PatternMatchCacheTests : IDisposable
                 {
                     string pattern = $"glob{threadId}_{i % 3}*";
                     string text = $"text{threadId}_{i}";
-                    
+
                     PatternMatchCache.CacheGlob(pattern, text, i % 2 == 0);
-                    
+
                     if (i > 5)
                         PatternMatchCache.TryGetGlob(pattern, text, out _);
                 }
@@ -227,7 +224,7 @@ public class Phase10_PatternMatchCacheTests : IDisposable
         }
 
         Task.WaitAll(tasks);
-        
+
         var (hits, misses, size) = PatternMatchCache.GetStats();
         Assert.True(size > 0);
     }
@@ -236,8 +233,8 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_MixedOperations()
     {
         PatternMatchCache.Clear();
-        
-        // Mix LIKE and GLOB operations
+
+
         PatternMatchCache.CacheLike("like1%", "value", true);
         PatternMatchCache.CacheGlob("glob1*", "value", false);
         PatternMatchCache.CacheLike("like2_", "value", true);
@@ -258,7 +255,7 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_EmptyPatterns()
     {
         PatternMatchCache.Clear();
-        
+
         PatternMatchCache.CacheLike("", "", true);
         Assert.True(PatternMatchCache.TryGetLike("", "", out var result));
         Assert.True(result);
@@ -268,10 +265,10 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_LargePatterns()
     {
         PatternMatchCache.Clear();
-        
-        string largePattern = new string('a', 1000) + "%";
-        string largeText = new string('a', 1000) + "extra";
-        
+
+        var largePattern = new string('a', 1000) + "%";
+        var largeText = new string('a', 1000) + "extra";
+
         PatternMatchCache.CacheLike(largePattern, largeText, true);
         Assert.True(PatternMatchCache.TryGetLike(largePattern, largeText, out _));
     }
@@ -280,7 +277,7 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_SpecialCharacters()
     {
         PatternMatchCache.Clear();
-        
+
         var patterns = new[] {
             ("hello\\world%", "hello\\world123"),
             ("test\\%pattern", "test%pattern"),
@@ -298,7 +295,7 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_ClearRemovesAll()
     {
         PatternMatchCache.Clear();
-        
+
         for (int i = 0; i < 100; i++)
         {
             PatternMatchCache.CacheLike($"p{i}%", $"t{i}", true);
@@ -316,11 +313,11 @@ public class Phase10_PatternMatchCacheTests : IDisposable
     public void Cache_ConsistentResults()
     {
         PatternMatchCache.Clear();
-        
-        // Store a result
+
+
         PatternMatchCache.CacheLike("test%", "testing", true);
-        
-        // Retrieve it multiple times - should be same result
+
+
         for (int i = 0; i < 100; i++)
         {
             Assert.True(PatternMatchCache.TryGetLike("test%", "testing", out var result));

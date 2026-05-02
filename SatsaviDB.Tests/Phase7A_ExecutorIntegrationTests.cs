@@ -33,7 +33,7 @@ public class Phase7A_ExecutorIntegrationTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert rows
+
         for (int i = 0; i < 10; i++)
         {
             using (var cmd = _db.CreateCommand())
@@ -43,7 +43,7 @@ public class Phase7A_ExecutorIntegrationTests : IDisposable
             }
         }
 
-        // Query and verify
+
         using (var cmd = _db.CreateCommand())
         {
             cmd.CommandText = "SELECT COUNT(*) FROM t";
@@ -70,7 +70,7 @@ public class Phase7A_ExecutorIntegrationTests : IDisposable
             }
         }
 
-        // Query with WHERE
+
         using (var cmd = _db.CreateCommand())
         {
             cmd.CommandText = "SELECT COUNT(*) FROM t WHERE id > 20 AND value < 80";
@@ -97,14 +97,14 @@ public class Phase7A_ExecutorIntegrationTests : IDisposable
             }
         }
 
-        // Delete with WHERE
+
         using (var cmd = _db.CreateCommand())
         {
             cmd.CommandText = "DELETE FROM t WHERE status = 'inactive'";
             cmd.ExecuteNonQuery();
         }
 
-        // Verify deletion
+
         using (var cmd = _db.CreateCommand())
         {
             cmd.CommandText = "SELECT COUNT(*) FROM t";
@@ -131,14 +131,14 @@ public class Phase7A_ExecutorIntegrationTests : IDisposable
             }
         }
 
-        // Update with WHERE
+
         using (var cmd = _db.CreateCommand())
         {
             cmd.CommandText = "UPDATE t SET value = 999 WHERE id > 15";
             cmd.ExecuteNonQuery();
         }
 
-        // Verify update
+
         using (var cmd = _db.CreateCommand())
         {
             cmd.CommandText = "SELECT COUNT(*) FROM t WHERE value = 999";

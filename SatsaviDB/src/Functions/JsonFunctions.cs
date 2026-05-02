@@ -611,7 +611,7 @@ internal static class JsonFunctions
                 }
             case JsonValueKind.Array:
                 {
-                    int count = el.GetArrayLength();
+                    var count = el.GetArrayLength();
                     if (count == 0) return "[]";
                     string padInner = RepeatString(indent, depth + 1);
                     string pad = RepeatString(indent, depth);

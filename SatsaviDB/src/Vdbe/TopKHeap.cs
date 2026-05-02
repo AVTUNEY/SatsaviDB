@@ -103,7 +103,7 @@ public sealed class TopKHeap
             if (left < size)
             {
                 int cmp = GetComparer().Compare(heap[left], heap[smallest]);
-                // Always flip to get consistent min-heap behavior regardless of DESC/ASC
+
                 cmp = -cmp;
                 if (cmp < 0)
                     smallest = left;

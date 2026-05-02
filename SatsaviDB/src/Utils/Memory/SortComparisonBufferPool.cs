@@ -13,7 +13,7 @@ public static class SortComparisonBufferPool
         if (minimumLength <= 0) return Array.Empty<bool>();
         return BoolPool.Rent(minimumLength);
     }
-    
+
     public static void ReturnBoolArray(bool[] array, bool clearBuffer = false)
     {
         if (array.Length == 0) return;

@@ -1035,16 +1035,16 @@ public static class SelectCompiler
             }
 
             IndexInfo? matchingCompositeIndex = null;
-            bool canSkipSorter = false; 
-            if (hasOrderBy && sel.Where == null && cursorMap.Count == 1 && ctx.Tables.Count >= 1 && 
+            bool canSkipSorter = false;
+            if (hasOrderBy && sel.Where == null && cursorMap.Count == 1 && ctx.Tables.Count >= 1 &&
                 (sel.GroupBy == null || sel.GroupBy.Count == 0))
             {
                 var (tAlias, tInfo, tCursor) = ctx.Tables[0];
-                
+
                 List<string> orderByColumns = new();
                 List<bool> orderByDesc = new();
                 bool allColumnsSimple = true;
-                
+
                 foreach (var obItem in sel.OrderBy!)
                 {
                     if (obItem.Expr.Kind == ExprKind.Column && obItem.Expr.Name != null)
@@ -1058,14 +1058,14 @@ public static class SelectCompiler
                         break;
                     }
                 }
-                
-                // Check for presorted input: ORDER BY rowid ASC (natural B-tree order)
-                if (allColumnsSimple && orderByColumns.Count == 1 && 
+
+
+                if (allColumnsSimple && orderByColumns.Count == 1 &&
                     orderByColumns[0] == "rowid" && !orderByDesc[0])
                 {
                     canSkipSorter = true;
                 }
-                
+
                 if (allColumnsSimple && orderByColumns.Count > 0 && !canSkipSorter)
                 {
                     var tableIndexes = schema.IndexesForTable(tInfo.Name);
@@ -1084,7 +1084,7 @@ public static class SelectCompiler
                                     break;
                                 }
                             }
-                            
+
                             if (matches)
                             {
                                 matchingCompositeIndex = idx;
@@ -1098,7 +1098,7 @@ public static class SelectCompiler
             int sorterCursor = -1;
             int sortBase = -1;
             int indexCursorForOrder = -1;
-            if (hasOrderBy && !canSkipSorter)  
+            if (hasOrderBy && !canSkipSorter)
             {
                 if (matchingCompositeIndex == null)
                 {
@@ -1112,7 +1112,7 @@ public static class SelectCompiler
                     var collFlags = new string?[nOrderBy];
                     for (int k = 0; k < nOrderBy; k++)
                         collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
-                    
+
                     if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null)
                     {
                         var sortMeta = new SortMetadata
@@ -1126,7 +1126,7 @@ public static class SelectCompiler
                         b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
                         b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
                     }
-                    
+
                     b.AddOp4(Opcode.SorterOpen, sorterCursor, nOrderBy, 0,
                              new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
                 }
@@ -1875,13 +1875,13 @@ public static class SelectCompiler
             {
                 int rowidReg = ctx.AllocTemp();
                 b.AddOp2(Opcode.IdxRowid, indexCursorForOrder, rowidReg);
-                
+
                 int idxSkipL = b.MakeLabel();
                 b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, idxSkipL, rowidReg);
-                
+
                 for (int i = 0; i < nCols; i++)
                     ExprCompiler.Compile(resultExprs[i].Expression!, resultBase + i, ctx);
-                
+
                 int sortDistSkipLabel = -1;
                 if (sel.Distinct)
                 {
@@ -1901,7 +1901,7 @@ public static class SelectCompiler
 
                 if (sel.Distinct) b.ResolveLabel(sortDistSkipLabel);
                 if (offsetReg >= 0) b.ResolveLabel(sortSkipLabel);
-                
+
                 b.ResolveLabel(idxSkipL);
                 b.AddOp2(Opcode.Next, indexCursorForOrder, sortLoopTop);
                 b.ResolveLabel(sortEndLabel);
@@ -1909,7 +1909,7 @@ public static class SelectCompiler
             }
             else
             {
-                // Sorter-based: extract from sorter
+
                 b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, nCols);
 
                 int sortDistSkipLabel = -1;
@@ -3940,10 +3940,10 @@ public static class SelectCompiler
             return true;
         }
 
-        // Build map of column name -> (conjunct index, outer expr) for all equality predicates
+
         var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr)>(StringComparer.OrdinalIgnoreCase);
         var usedConjuncts = new HashSet<int>();
-        
+
         for (int ci = 0; ci < conjuncts.Count; ci++)
         {
             var cj = conjuncts[ci];
@@ -3966,21 +3966,21 @@ public static class SelectCompiler
 
         if (eqMap.Count == 0) return null;
 
-        // Try to find matching index (single or composite)
+
         IndexJoinProbe? bestProbe = null;
         int bestMatchCount = 0;
-        
+
         foreach (var idx in schema.IndexesForTable(innerTable.Name))
         {
             if (idx.Columns.Count == 0) continue;
             if (idx.WhereExpr != null) continue;
             if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null) continue;
-            
-            // Try to match as many consecutive index columns as possible
+
+
             int matchCount = 0;
             var matchedConjuncts = new List<int>();
             var matchedExprs = new List<Expr>();
-            
+
             for (int i = 0; i < idx.Columns.Count; i++)
             {
                 if (eqMap.TryGetValue(idx.Columns[i], out var entry))
@@ -3992,13 +3992,13 @@ public static class SelectCompiler
                 }
                 else
                 {
-                    break;  // Stop matching at first unmatched column
+                    break;
                 }
             }
 
             if (matchCount > 0 && matchCount > bestMatchCount)
             {
-                // Build composite outer key expression if multiple columns matched
+
                 Expr outerKeyExpr = matchedExprs[0];
                 for (int i = 1; i < matchedExprs.Count; i++)
                 {
@@ -4010,7 +4010,7 @@ public static class SelectCompiler
                     };
                 }
 
-                // Build residual condition from unmatched conjuncts
+
                 Expr? residual = null;
                 for (int rj = 0; rj < conjuncts.Count; rj++)
                 {
@@ -4026,16 +4026,16 @@ public static class SelectCompiler
                     }
                 }
 
-                bestProbe = new IndexJoinProbe 
-                { 
-                    IndexName = idx.Name, 
-                    OuterKeyExpr = outerKeyExpr, 
-                    Residual = residual 
+                bestProbe = new IndexJoinProbe
+                {
+                    IndexName = idx.Name,
+                    OuterKeyExpr = outerKeyExpr,
+                    Residual = residual
                 };
                 bestMatchCount = matchCount;
             }
         }
-        
+
         return bestProbe;
     }
 
@@ -4090,7 +4090,7 @@ public static class SelectCompiler
                     ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
                     : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
 
-                // Skip if: no column match OR (alias is specified AND doesn't match our table)
+
                 if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
                     continue;
 

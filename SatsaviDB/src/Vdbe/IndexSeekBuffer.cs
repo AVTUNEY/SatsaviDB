@@ -3,10 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Vdbe;
 
-/// <summary>
-/// Buffers and prefetches index entries for batch seeks, improving cache locality.
-/// Accumulates seeked entries and provides batched access for better performance.
-/// </summary>
+
 public sealed class IndexSeekBuffer
 {
     private class CachedEntry
@@ -26,9 +23,9 @@ public sealed class IndexSeekBuffer
         _indexBuffers = new();
     }
 
-    /// <summary>
-    /// Gets or creates a buffer for an index.
-    /// </summary>
+
+
+
     public void EnsureBuffer(string indexName)
     {
         lock (_lock)
@@ -38,20 +35,20 @@ public sealed class IndexSeekBuffer
         }
     }
 
-    /// <summary>
-    /// Adds a prefetched entry to the buffer.
-    /// </summary>
+
+
+
     public void AddPrefetched(string indexName, byte[] key, long rowid)
     {
         lock (_lock)
         {
             if (!_indexBuffers.TryGetValue(indexName, out var buffer))
                 return;
-            
-            // Evict oldest entries if buffer is full
+
+
             if (buffer.Count >= _bufferSize)
             {
-                // Find unvisited entry or remove oldest
+
                 int removeIdx = -1;
                 for (int i = 0; i < buffer.Count; i++)
                 {
@@ -69,9 +66,9 @@ public sealed class IndexSeekBuffer
         }
     }
 
-    /// <summary>
-    /// Tries to find a prefetched entry matching the key.
-    /// </summary>
+
+
+
     public bool TryGetPrefetched(string indexName, byte[] key, out long rowid)
     {
         rowid = 0;
@@ -80,7 +77,7 @@ public sealed class IndexSeekBuffer
             if (!_indexBuffers.TryGetValue(indexName, out var buffer))
                 return false;
 
-            // Linear search for matching key (typically small buffer)
+
             for (int i = 0; i < buffer.Count; i++)
             {
                 if (buffer[i].Key.AsSpan().SequenceEqual(key))
@@ -94,20 +91,20 @@ public sealed class IndexSeekBuffer
         }
     }
 
-    /// <summary>
-    /// Prefetch the next N entries from an index cursor starting at current position.
-    /// Returns list of rowids for adjacent entries.
-    /// </summary>
+
+
+
+
     public List<long> PrefetchNext(string indexName, int count = 8)
     {
         var result = new List<long>(count);
-        
+
         lock (_lock)
         {
             if (!_indexBuffers.TryGetValue(indexName, out var buffer))
                 return result;
 
-            // Return up to 'count' unvisited rowids from buffer
+
             int fetched = 0;
             foreach (var entry in buffer)
             {
@@ -123,9 +120,9 @@ public sealed class IndexSeekBuffer
         return result;
     }
 
-    /// <summary>
-    /// Clear buffer for an index to reclaim memory.
-    /// </summary>
+
+
+
     public void Clear(string indexName)
     {
         lock (_lock)
@@ -135,9 +132,9 @@ public sealed class IndexSeekBuffer
         }
     }
 
-    /// <summary>
-    /// Clear all buffers.
-    /// </summary>
+
+
+
     public void ClearAll()
     {
         lock (_lock)
@@ -147,9 +144,9 @@ public sealed class IndexSeekBuffer
         }
     }
 
-    /// <summary>
-    /// Get current buffer statistics.
-    /// </summary>
+
+
+
     public (int TotalBuffers, int TotalEntries) GetStats()
     {
         lock (_lock)

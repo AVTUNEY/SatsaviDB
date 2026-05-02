@@ -8,14 +8,14 @@ public unsafe class UnmanagedMemoryPool : IDisposable
 {
     private struct AllocationHeader
     {
-        public ulong Size;                  // Actual requested size (user data only)
-        public AllocationHeader* PrevFree;  // Link in free list
-        public AllocationHeader* NextFree;  // Link in free list
-        public ulong Magic;                 // Magic number for corruption detection
+        public ulong Size;
+        public AllocationHeader* PrevFree;
+        public AllocationHeader* NextFree;
+        public ulong Magic;
     }
 
     private const ulong MAGIC = 0xDEADBEEFCAFEBABE;
-    
+
     private AllocationHeader* _freeList;
     private ulong _totalAllocated;
     private ulong _totalFreed;
@@ -33,7 +33,7 @@ public unsafe class UnmanagedMemoryPool : IDisposable
         _peakMemory = 0;
         _disposed = false;
     }
-    
+
     public void* Allocate(ulong size)
     {
         if (_disposed)
@@ -45,7 +45,7 @@ public unsafe class UnmanagedMemoryPool : IDisposable
         {
             var node = _freeList;
             AllocationHeader* prev = null;
-            
+
             while (node != null)
             {
                 if (node->Size >= size)
@@ -76,7 +76,7 @@ public unsafe class UnmanagedMemoryPool : IDisposable
 
             _totalAllocated += size;
             _activeAllocations++;
-            
+
             long current = (long)((_totalAllocated > _totalFreed) ? (_totalAllocated - _totalFreed) : 0);
             if (current > _peakMemory)
                 _peakMemory = current;
@@ -93,7 +93,7 @@ public unsafe class UnmanagedMemoryPool : IDisposable
         lock (_lockObj)
         {
             var header = (AllocationHeader*)((byte*)ptr - sizeof(AllocationHeader));
-            
+
             if (header->Magic != MAGIC)
                 throw new InvalidOperationException("Memory corruption detected or invalid pointer");
 
@@ -106,7 +106,7 @@ public unsafe class UnmanagedMemoryPool : IDisposable
             _activeAllocations--;
         }
     }
-    
+
     public (ulong TotalAllocated, ulong TotalFreed, int ActiveAllocations, long PeakMemory) GetStats()
     {
         lock (_lockObj)
@@ -114,7 +114,7 @@ public unsafe class UnmanagedMemoryPool : IDisposable
             return (_totalAllocated, _totalFreed, _activeAllocations, _peakMemory);
         }
     }
-    
+
     public void Compact()
     {
         lock (_lockObj)

@@ -1064,7 +1064,7 @@ internal static class BtCursorExt
             while (lo <= hi)
             {
                 mid = (lo + hi) >> 1;
-                int cellOff = BTree.GetCellOffsetStatic(page, mid);
+                var cellOff = BTree.GetCellOffsetStatic(page, mid);
                 long cellKey = BTree.ReadCellIntKey(page, cellOff);
                 if (cellKey == intKey) { cmp = 0; break; }
                 if (cellKey < intKey) { cmp = 1; lo = mid + 1; }
@@ -1101,7 +1101,7 @@ internal static class BtCursorExt
     {
         if (cur.EState != CursorState.Valid) return ResultCode.Abort;
         var page = cur.PPage!;
-        int cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
         var ci = BTree.ParseCellStatic(page, cellOff);
 
         uint available = ci.NLocal;
@@ -1165,7 +1165,7 @@ internal static class BtCursorExt
     {
         if (cur.EState != CursorState.Valid) return 0;
         var page = cur.PPage!;
-        int cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
         var ci = BTree.ParseCellStatic(page, cellOff);
         return ci.NPayload;
     }
@@ -1175,7 +1175,7 @@ internal static class BtCursorExt
     {
         if (cur.EState != CursorState.Valid) return 0;
         var page = cur.PPage!;
-        int cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
         var ci = BTree.ParseCellStatic(page, cellOff);
         return ci.NKey;
     }
@@ -1313,7 +1313,7 @@ internal static class BtCursorExt
     {
 
         if (idx >= page.NCell) return GetRightChild(page);
-        int cellOff = BTree.GetCellOffsetStatic(page, idx);
+        var cellOff = BTree.GetCellOffsetStatic(page, idx);
         return BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(cellOff));
     }
 

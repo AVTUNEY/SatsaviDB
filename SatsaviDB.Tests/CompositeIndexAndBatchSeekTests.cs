@@ -25,11 +25,11 @@ public sealed class CompositeIndexAndBatchSeekTests : IDisposable
                 amount REAL
             )
         ");
-        
+
         _conn.ExecuteNonQuery(@"
             CREATE INDEX idx_customer_product ON orders(customer_id, product_id)
         ");
-        
+
         _conn.ExecuteNonQuery("INSERT INTO orders VALUES (1, 100, 50, 5, 250.00)");
         _conn.ExecuteNonQuery("INSERT INTO orders VALUES (2, 100, 51, 3, 150.00)");
         _conn.ExecuteNonQuery("INSERT INTO orders VALUES (3, 100, 52, 2, 100.00)");
@@ -47,7 +47,7 @@ public sealed class CompositeIndexAndBatchSeekTests : IDisposable
             var rows = DbHelper.Query(_conn,
                 "SELECT order_id, quantity FROM orders WHERE customer_id=100 AND product_id=50"
             );
-            
+
             Assert.NotNull(rows);
             Assert.Single(rows);
             Assert.Equal("1", rows[0][0]);
@@ -69,7 +69,7 @@ public sealed class CompositeIndexAndBatchSeekTests : IDisposable
             var rows = DbHelper.Query(_conn,
                 "SELECT order_id, product_id FROM orders WHERE customer_id=100"
             );
-            
+
             Assert.NotNull(rows);
             Assert.Equal(3, rows.Count);
             foreach (var row in rows)
@@ -117,7 +117,7 @@ public sealed class CompositeIndexAndBatchSeekTests : IDisposable
             {
                 Assert.Equal("10", row[1]);
             }
-            Assert.True(sw.ElapsedMilliseconds < 500, 
+            Assert.True(sw.ElapsedMilliseconds < 500,
                 $"Batch seeking should be fast, took {sw.ElapsedMilliseconds}ms");
         }
         finally
@@ -133,13 +133,13 @@ public sealed class CompositeIndexAndBatchSeekTests : IDisposable
     {
         Assert.True(GlobalConfig.Instance.EnableIndexSeekBatching);
         Assert.Equal(64, GlobalConfig.Instance.IndexSeekBufferSize);
-        
+
         GlobalConfig.Instance.EnableIndexSeekBatching = false;
         GlobalConfig.Instance.IndexSeekBufferSize = 128;
-        
+
         Assert.False(GlobalConfig.Instance.EnableIndexSeekBatching);
         Assert.Equal(128, GlobalConfig.Instance.IndexSeekBufferSize);
-        
+
         GlobalConfig.Instance.Reset();
         Assert.True(GlobalConfig.Instance.EnableIndexSeekBatching);
         Assert.Equal(64, GlobalConfig.Instance.IndexSeekBufferSize);

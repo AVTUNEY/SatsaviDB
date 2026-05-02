@@ -291,7 +291,7 @@ public class QueryOptimizationTests : IDisposable
             Assert.Equal(new[] { 1, 2, 3 }, results);
         }
 
-        // Test ORDER BY DESC
+
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id FROM data ORDER BY id DESC";
@@ -304,7 +304,7 @@ public class QueryOptimizationTests : IDisposable
             Assert.Equal(new[] { 3, 2, 1 }, results);
         }
 
-        // Test multi-column ORDER BY
+
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id, score FROM data ORDER BY score DESC, id ASC";
@@ -325,7 +325,7 @@ public class QueryOptimizationTests : IDisposable
         for (int i = 1; i <= 10; i++)
             DbHelper.Exec(_conn, $"INSERT INTO scores VALUES ({i})");
 
-        // Test ORDER BY DESC LIMIT 3 (should get 10, 9, 8)
+
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT value FROM scores ORDER BY value DESC LIMIT 3";
@@ -339,7 +339,7 @@ public class QueryOptimizationTests : IDisposable
             Assert.Equal(new[] { 10, 9, 8 }, results);
         }
 
-        // Test ORDER BY ASC LIMIT 3 (should get 1, 2, 3)
+
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT value FROM scores ORDER BY value ASC LIMIT 3";
@@ -369,7 +369,7 @@ public class QueryOptimizationTests : IDisposable
             while (reader.Read())
                 results.Add(reader.GetInt32(0));
 
-            // Should skip 50 (offset 1), then get next 2: 40, 30
+
             Assert.Equal(2, results.Count);
             Assert.Equal(new[] { 40, 30 }, results);
         }
@@ -431,14 +431,14 @@ public class QueryOptimizationTests : IDisposable
     [Fact]
     public void ExternalSorter_Optimal_Heap_Size()
     {
-        int heap1 = ExternalSorter.GetOptimalHeapSize(10);
+        var heap1 = ExternalSorter.GetOptimalHeapSize(10);
         Assert.Equal(10, heap1);
 
-        int heap2 = ExternalSorter.GetOptimalHeapSize(5_000);
-        Assert.Equal(10_000, heap2); // 2×5K = 10K
+        var heap2 = ExternalSorter.GetOptimalHeapSize(5_000);
+        Assert.Equal(10_000, heap2);
 
-        int heap3 = ExternalSorter.GetOptimalHeapSize(50_000);
-        Assert.Equal(50_000, heap3); // No optimization for very large limits
+        var heap3 = ExternalSorter.GetOptimalHeapSize(50_000);
+        Assert.Equal(50_000, heap3);
     }
 
     [Fact]
@@ -466,14 +466,14 @@ public class QueryOptimizationTests : IDisposable
         bool result1 = ExternalSorter.IsCostBeneficial(
             estimatedRows: 100_000,
             limit: 10,
-            baselineMs: 25 // Fast query
+            baselineMs: 25
         );
         Assert.False(result1, "Fast queries shouldn't be optimized (overhead > benefit)");
 
         bool result2 = ExternalSorter.IsCostBeneficial(
             estimatedRows: 100_000,
             limit: 10,
-            baselineMs: 150 // Slow query
+            baselineMs: 150
         );
         Assert.True(result2, "Slow queries should be optimized (benefit > overhead)");
 
@@ -588,7 +588,7 @@ public class QueryOptimizationTests : IDisposable
                 $"  buf[{i * stride + 0}].I = {buf[i * stride + 0].I} (flags={buf[i * stride + 0].Flags})");
         }
 
-        var desc = new bool[] { true }; // DESC order
+        var desc = new bool[] { true };
         var heap = new TopKHeap(
             k: 3,
             bufGetter: () => buf,
@@ -639,13 +639,13 @@ public class QueryOptimizationTests : IDisposable
     [Fact]
     public void TopKHeap_Debug_SimpleAscOrder()
     {
-        var buf = new Mem[100]; // 10 rows, stride=10
+        var buf = new Mem[100];
         var stride = 10;
 
         for (int i = 0; i < 10; i++)
         {
-            buf[i * stride + 0].I = (i + 1) * 10; // price as integer
-            buf[i * stride + 0].Flags = MemFlags.Int; // Mark as integer type
+            buf[i * stride + 0].I = (i + 1) * 10;
+            buf[i * stride + 0].Flags = MemFlags.Int;
         }
 
         _testOutputHelper.WriteLine("Buffer initialized:");
@@ -655,7 +655,7 @@ public class QueryOptimizationTests : IDisposable
                 $"  buf[{i * stride + 0}].I = {buf[i * stride + 0].I} (flags={buf[i * stride + 0].Flags})");
         }
 
-        var desc = new bool[] { false }; // ASC order
+        var desc = new bool[] { false };
         var heap = new TopKHeap(
             k: 3,
             bufGetter: () => buf,

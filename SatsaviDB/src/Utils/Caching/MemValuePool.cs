@@ -60,7 +60,7 @@ public static class MemValuePool
         }
         return new Mem { Flags = MemFlags.Null };
     }
-    
+
     public static Mem RentBlob()
     {
         lock (BlobLock)
@@ -102,7 +102,7 @@ public static class MemValuePool
                 StrPool.Push(m);
         }
     }
-    
+
     public static void ReturnReal(Mem m)
     {
         m.Z = null;
@@ -128,7 +128,7 @@ public static class MemValuePool
                 BlobPool.Push(m);
         }
     }
-    
+
     public static (int IntCount, int RealCount, int StrCount, int BlobCount) GetStats()
     {
         int intCount, realCount, strCount, blobCount;
@@ -140,7 +140,7 @@ public static class MemValuePool
 
         return (intCount, realCount, strCount, blobCount);
     }
-    
+
     public static void Clear()
     {
         lock (IntLock) IntPool.Clear();

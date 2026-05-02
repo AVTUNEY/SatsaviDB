@@ -63,7 +63,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert test data
+
         for (int i = 0; i < 5; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -73,7 +73,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // Query data - verify pool API works
+
         int rowCount = 0;
         using (var cmd = _conn.CreateCommand())
         {
@@ -88,8 +88,8 @@ public class Phase12_StatementPoolTests : IDisposable
         }
 
         Assert.Equal(5, rowCount);
-        
-        // Verify pool is initialized even if not used yet
+
+
         var (pooled, _, _, _) = StatementPool.GetStats();
         Assert.True(pooled >= 0, "Pool should be initialized");
     }
@@ -105,7 +105,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Execute multiple queries
+
         for (int i = 0; i < 3; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -148,7 +148,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Verify pool API is accessible
+
         var (pooled, _, _, _) = StatementPool.GetStats();
         Assert.True(pooled >= 0, "Pool API should work");
     }
@@ -194,7 +194,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert 100 rows
+
         for (int i = 0; i < 100; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -204,7 +204,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // Query 10 times
+
         for (int q = 0; q < 10; q++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -215,7 +215,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // Verify pool API works
+
         var (pooled, _, _, _) = StatementPool.GetStats();
         Assert.True(pooled >= 0, "Pool should be initialized");
     }
@@ -237,7 +237,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert test data
+
         for (int i = 1; i <= 3; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -256,7 +256,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // Query with join
+
         int rowCount = 0;
         using (var cmd = _conn.CreateCommand())
         {
@@ -284,7 +284,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Same query 5 times
+
         for (int i = 0; i < 5; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -294,7 +294,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // Verify pool API is accessible
+
         var (pooled, _, _, _) = StatementPool.GetStats();
         Assert.True(pooled >= 0, "Pool API should work");
     }
@@ -329,7 +329,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert with binding
+
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "INSERT INTO t (id, val) VALUES (?, ?)";
@@ -338,7 +338,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Query
+
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT val FROM t WHERE id = ?";
@@ -357,7 +357,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert test data
+
         for (int i = 0; i < 10; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -367,7 +367,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // GROUP BY aggregate query
+
         int groupCount = 0;
         using (var cmd = _conn.CreateCommand())
         {
@@ -393,7 +393,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert test data
+
         for (int i = 0; i < 20; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -403,12 +403,12 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // Query with WHERE clause
+
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT COUNT(*) FROM t WHERE value > 100";
             var result = cmd.ExecuteScalar();
-            // Rows with value > 100: 11-190 = 9 rows
+
             Assert.True((long)result > 0);
         }
     }
@@ -422,7 +422,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert with duplicates
+
         for (int i = 0; i < 10; i++)
         {
             using (var cmd = _conn.CreateCommand())
@@ -432,7 +432,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // DISTINCT query
+
         int distinctCount = 0;
         using (var cmd = _conn.CreateCommand())
         {
@@ -458,7 +458,7 @@ public class Phase12_StatementPoolTests : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Insert unordered data
+
         int[] values = { 50, 10, 30, 20, 40 };
         for (int i = 0; i < values.Length; i++)
         {
@@ -469,7 +469,7 @@ public class Phase12_StatementPoolTests : IDisposable
             }
         }
 
-        // ORDER BY query
+
         int i_out = 0;
         using (var cmd = _conn.CreateCommand())
         {

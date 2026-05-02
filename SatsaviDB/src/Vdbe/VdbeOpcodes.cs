@@ -286,6 +286,6 @@ public enum P4Type : sbyte
     Mem = -16,
     SubrtnSig = -17,
     Index = -18,
-    HashTableSpec = -19, // For hash table build specifications
+    HashTableSpec = -19,
 }
 

@@ -47,7 +47,7 @@ public class Phase7A_MemValuePoolTests : IDisposable
 
         var m2 = MemValuePool.RentInt();
         var (after_rent, _, _, _) = MemValuePool.GetStats();
-        Assert.Equal(0, after_rent);  // Returned to be rented
+        Assert.Equal(0, after_rent);
     }
 
     [Fact]
@@ -61,7 +61,7 @@ public class Phase7A_MemValuePoolTests : IDisposable
 
         MemValuePool.ReturnString(m);
 
-        // Verify by renting again - returned item should have cleared data
+
         var m2 = MemValuePool.RentString();
         Assert.Null(m2.Z);
         Assert.Equal(0, m2.N);
@@ -84,7 +84,7 @@ public class Phase7A_MemValuePoolTests : IDisposable
         Assert.Equal(MemFlags.Null, blobMem.Flags);
 
         var (int_c, real_c, str_c, blob_c) = MemValuePool.GetStats();
-        Assert.Equal(0, int_c);  // All rented, none returned
+        Assert.Equal(0, int_c);
         Assert.Equal(0, real_c);
         Assert.Equal(0, str_c);
         Assert.Equal(0, blob_c);

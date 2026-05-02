@@ -22,12 +22,12 @@ public sealed class SatsaviContext
     public object? Db;
     public SatsaviContext() { }
 
-    public void Reset(Mem[] arr, int idx, int argCount, object? db = null) 
-    { 
-        _arr = arr; 
-        _idx = idx; 
+    public void Reset(Mem[] arr, int idx, int argCount, object? db = null)
+    {
+        _arr = arr;
+        _idx = idx;
         ArgCount = argCount;
-        Db = db; 
+        Db = db;
     }
 
     public void SetNull() => Result.SetNull();

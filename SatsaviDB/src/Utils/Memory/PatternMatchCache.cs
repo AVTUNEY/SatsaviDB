@@ -57,7 +57,7 @@ public static class PatternMatchCache
         {
             if (_cache.Count >= MaxCacheSize)
             {
-                // Evict oldest entry
+
                 int minIdx = 0;
                 long minUsed = _cache[0].LastUsed;
                 for (int i = 1; i < _cache.Count; i++)
@@ -98,7 +98,7 @@ public static class PatternMatchCache
         {
             if (_cache.Count >= MaxCacheSize)
             {
-                // Evict oldest entry
+
                 int minIdx = 0;
                 long minUsed = _cache[0].LastUsed;
                 for (int i = 1; i < _cache.Count; i++)

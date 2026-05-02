@@ -40,7 +40,7 @@ public static class StatementPool
                 var pooled = _pool.Pop();
                 pooled.IsInUse = true;
                 _reusedCount++;
-                
+
                 pooled.Statement.Reset();
                 return pooled.Statement;
             }

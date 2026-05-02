@@ -29,7 +29,7 @@ public class Phase6_StringInterningTests : IDisposable
     {
         var pool = new StringInterningPool();
         var (count, bytes) = pool.GetStats();
-        
+
         Assert.True(count > 20, $"Expected pre-warmed strings, got {count}");
         Assert.True(bytes > 1000, $"Expected reasonable byte estimate, got {bytes}");
     }
@@ -38,10 +38,10 @@ public class Phase6_StringInterningTests : IDisposable
     public void Intern_ReturnsSameReference_ForDuplicates()
     {
         var pool = new StringInterningPool();
-        
+
         string str1 = pool.Intern("SELECT");
         string str2 = pool.Intern("SELECT");
-        
+
         Assert.Same(str1, str2);
     }
 
@@ -49,10 +49,10 @@ public class Phase6_StringInterningTests : IDisposable
     public void Intern_ReturnsSameReference_ForNewStrings()
     {
         var pool = new StringInterningPool();
-        
+
         string str1 = pool.Intern("uniqueTestString");
         string str2 = pool.Intern("uniqueTestString");
-        
+
         Assert.Same(str1, str2);
     }
 
@@ -60,10 +60,10 @@ public class Phase6_StringInterningTests : IDisposable
     public void Intern_DifferentStrings_ReturnDifferentReferences()
     {
         var pool = new StringInterningPool();
-        
+
         string str1 = pool.Intern("string1");
         string str2 = pool.Intern("string2");
-        
+
         Assert.NotSame(str1, str2);
         Assert.NotEqual(str1, str2);
     }
@@ -72,10 +72,10 @@ public class Phase6_StringInterningTests : IDisposable
     public void InternUpper_WarmsLowerAndUpper()
     {
         var pool = new StringInterningPool();
-        
+
         string lower = pool.InternUpper("select");
         string upper = pool.InternUpper("SELECT");
-        
+
         Assert.Equal("SELECT", lower);
         Assert.Equal("SELECT", upper);
     }
@@ -84,10 +84,10 @@ public class Phase6_StringInterningTests : IDisposable
     public void Intern_NullAndEmpty_ReturnEmpty()
     {
         var pool = new StringInterningPool();
-        
+
         string null_result = pool.Intern(null);
         string empty_result = pool.Intern("");
-        
+
         Assert.Equal("", null_result);
         Assert.Equal("", empty_result);
     }
@@ -96,14 +96,14 @@ public class Phase6_StringInterningTests : IDisposable
     public void Intern_LimitCapacity_DoesNotGrowUnbounded()
     {
         var pool = new StringInterningPool();
-        
+
         for (int i = 0; i < 300; i++)
         {
             pool.Intern($"testString{i}");
         }
-        
+
         var (count, _) = pool.GetStats();
-        
+
         Assert.True(count <= 270, $"Pool grew too large: {count}");
     }
 
@@ -111,13 +111,13 @@ public class Phase6_StringInterningTests : IDisposable
     public void Clear_ResetsToWarmState()
     {
         var pool = new StringInterningPool();
-        
+
         pool.Intern("testString");
         var (count1, _) = pool.GetStats();
-        
+
         pool.Clear();
         var (count2, _) = pool.GetStats();
-        
+
         Assert.True(count1 > count2);
         Assert.True(count2 > 20);
     }
@@ -127,7 +127,7 @@ public class Phase6_StringInterningTests : IDisposable
     {
         var pool = new StringInterningPool();
         var results = new System.Collections.Concurrent.ConcurrentBag<string>();
-        
+
         var threads = new System.Threading.Thread[10];
         for (int t = 0; t < 10; t++)
         {
@@ -141,9 +141,9 @@ public class Phase6_StringInterningTests : IDisposable
             });
             threads[t].Start();
         }
-        
+
         foreach (var t in threads) t.Join();
-        
+
         var first = results.First();
         Assert.True(results.All(s => ReferenceEquals(s, first)), "Thread safety broken - different references");
     }
@@ -153,13 +153,13 @@ public class Phase6_StringInterningTests : IDisposable
     {
         var pool1 = new StringInterningPool();
         var pool2 = new StringInterningPool();
-        
+
         var a1 = pool1.Intern("SELECT * FROM test");
         var a2 = pool1.Intern("SELECT * FROM test");
-        
+
         var b1 = pool2.Intern("SELECT * FROM test");
         var b2 = pool2.Intern("SELECT * FROM test");
-        
+
         Assert.Same(a1, a2);
         Assert.Same(b1, b2);
     }

@@ -114,7 +114,7 @@ public class IntegrationTests : IDisposable
             MemValuePool.ReturnInt(threshold);
         }
 
-        Assert.Equal(89, matchCount); // 11..99 = 89 rows
+        Assert.Equal(89, matchCount);
 
         var (int_count, _, _, _) = MemValuePool.GetStats();
         Assert.True(int_count > 0, "Pool should retain some integers for reuse");

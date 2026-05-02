@@ -39,19 +39,19 @@ public sealed class VdbeBuilder
         int requiredSize = needed + 1 + 32;
         if (_v.AMem.Length < requiredSize)
         {
-            // Rent pooled array if possible
+
             var pooledArr = _regPool.Rent(requiredSize);
             if (_v.AMem.Length > 0)
                 _v.AMem.CopyTo(pooledArr, 0);
-            
-            // Initialize new slots
+
+
             for (int i = _v.AMem.Length; i < pooledArr.Length; i++)
                 pooledArr[i] = new Mem();
-            
-            // Return old array to pool if it was rented
+
+
             if (_rentedRegs != null && _rentedRegs.Length > 0)
                 _regPool.Return(_rentedRegs);
-            
+
             _rentedRegs = pooledArr;
             _v.AMem = pooledArr;
         }

@@ -19,7 +19,7 @@ public class QueryJoinPlanner
         }
 
         var strategies = new JoinStrategy[select.From.Count];
-        
+
         strategies[0] = new JoinStrategy
         {
             Strategy = JoinStrategy.JoinType.NestedLoop,
@@ -54,7 +54,7 @@ public class QueryJoinPlanner
     {
         var outerTable = tables[joinIndex - 1];
         var innerTable = tables[joinIndex];
-        
+
         var strategy = new JoinStrategy
         {
             Strategy = JoinStrategy.JoinType.NestedLoop,
@@ -96,7 +96,7 @@ public class QueryJoinPlanner
                     return strategy;
                 }
             }
-            
+
             strategy.Description = "LEFT/FULL JOIN (hash join unavailable, using nested-loop)";
             strategy.EstimatedCost = EstimateCardinality(outerTable.ti) * EstimateCardinality(innerTable.ti);
             strategy.IsOuterJoin = true;
@@ -113,7 +113,7 @@ public class QueryJoinPlanner
             {
                 strategy.Strategy = JoinStrategy.JoinType.HashJoin;
                 strategy.Description = $"Hash join on {hashKey.OuterExprs.Count} key(s)";
-                strategy.EstimatedCost = outerCard + innerCard; // Linear for hash
+                strategy.EstimatedCost = outerCard + innerCard;
                 return strategy;
             }
         }
@@ -123,7 +123,7 @@ public class QueryJoinPlanner
         {
             var outerCard = EstimateCardinality(outerTable.ti);
             var innerCard = EstimateCardinality(innerTable.ti);
-            
+
             strategy.Strategy = JoinStrategy.JoinType.IndexedJoin;
             strategy.Description = $"Indexed join on {indexProbe.Value.IndexName}";
             strategy.EstimatedCost = (long)(outerCard * Math.Log10(Math.Max(2, innerCard)));
@@ -138,7 +138,7 @@ public class QueryJoinPlanner
 
         return strategy;
     }
-    
+
     private static bool DetectSelfJoin(
         (int cursor, int rootPage, string alias, TableInfo ti) outerTable,
         (int cursor, int rootPage, string alias, TableInfo ti) innerTable,
@@ -154,29 +154,29 @@ public class QueryJoinPlanner
             if (joinCondition.ToString()?.Contains(outerTable.alias) == true &&
                 joinCondition.ToString()?.Contains(innerTable.alias) == true)
             {
-                return false; // Different aliases, not self-join
+                return false;
             }
         }
 
         return false;
     }
-    
+
     private static long EstimateCardinality(TableInfo? ti)
     {
         if (ti == null)
             return DEFAULT_CARDINALITY;
 
-        // Check if we have statistics from ANALYZE
+
         var stats = GlobalConfig.Instance.Statistics.GetTableStatistics(ti.Name);
         if (stats != null && stats.RowCount > 0)
         {
             return stats.RowCount;
         }
 
-        // Fall back to heuristics if no statistics
+
         if (ti.Name?.Contains("log") == true || ti.Name?.Contains("event") == true)
             return 100_000;
-        
+
         if (ti.Name?.Contains("large") == true || ti.Name?.Contains("big") == true)
             return 50_000;
 
@@ -190,7 +190,7 @@ public class QueryJoinPlanner
     {
         return false;
     }
-    
+
     private static IndexJoinProbe? TryFindIndexProbe(
         Expr? joinCondition,
         TableInfo? ti,
@@ -199,26 +199,26 @@ public class QueryJoinPlanner
         if (joinCondition == null || ti == null || schema == null)
             return null;
 
-        // Extract equality predicates from join condition
+
         var equalityPredicates = ExtractEqualityPredicates(joinCondition);
         if (equalityPredicates.Count == 0)
             return null;
 
-        // Get all indices for this table
+
         var tableIndices = schema.IndexesForTable(ti.Name ?? "").ToList();
         if (tableIndices.Count == 0)
             return null;
 
-        // Try to find an index matching these predicates
-        // First, try single-column matches (fastest)
+
+
         if (equalityPredicates.Count == 1)
         {
             var pred = equalityPredicates[0];
             var index = tableIndices
-                .FirstOrDefault(idx => 
-                    idx.Columns.Count == 1 && 
+                .FirstOrDefault(idx =>
+                    idx.Columns.Count == 1 &&
                     string.Equals(idx.Columns[0], pred.ColumnName, StringComparison.OrdinalIgnoreCase));
-            
+
             if (index != null)
             {
                 return new IndexJoinProbe
@@ -230,7 +230,7 @@ public class QueryJoinPlanner
             }
         }
 
-        // Try composite index match - columns must match in order
+
         if (equalityPredicates.Count > 1)
         {
             var index = tableIndices
@@ -239,7 +239,7 @@ public class QueryJoinPlanner
                     if (idx.Columns.Count < equalityPredicates.Count)
                         return false;
 
-                    // Check if index columns match the predicate columns in order
+
                     for (int i = 0; i < equalityPredicates.Count; i++)
                     {
                         if (!string.Equals(idx.Columns[i], equalityPredicates[i].ColumnName, StringComparison.OrdinalIgnoreCase))
@@ -253,8 +253,8 @@ public class QueryJoinPlanner
                 return new IndexJoinProbe
                 {
                     IndexName = index.Name,
-                    OuterKeyExpr = equalityPredicates[0].Expression, // First predicate as key
-                    Residual = null // Could build residual from remaining predicates
+                    OuterKeyExpr = equalityPredicates[0].Expression,
+                    Residual = null
                 };
             }
         }
@@ -262,10 +262,10 @@ public class QueryJoinPlanner
         return null;
     }
 
-    /// <summary>
-    /// Extract equality predicates from join condition
-    /// Returns list of (columnName, expression) tuples
-    /// </summary>
+
+
+
+
     private static List<(string ColumnName, Expr Expression)> ExtractEqualityPredicates(Expr expr)
     {
         var predicates = new List<(string, Expr)>();

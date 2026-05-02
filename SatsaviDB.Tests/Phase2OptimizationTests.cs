@@ -88,8 +88,8 @@ public class Phase2OptimizationTests : IDisposable
 
         for (int i = 0; i < 150; i++)
         {
-        var dict = WindowDictionaryPool.Rent();
-        Assert.NotNull(dict);
+            var dict = WindowDictionaryPool.Rent();
+            Assert.NotNull(dict);
             dicts.Add(dict);
         }
 
@@ -183,10 +183,10 @@ public class Phase2OptimizationTests : IDisposable
     {
 
         DbHelper.Exec(_conn, "CREATE TABLE data (id INTEGER PRIMARY KEY, status TEXT)");
-            for (int i = 1; i <= 100; i++)
-            {
-                DbHelper.Exec(_conn, $"INSERT INTO data VALUES ({i}, 'status_{i % 5}')");
-            }
+        for (int i = 1; i <= 100; i++)
+        {
+            DbHelper.Exec(_conn, $"INSERT INTO data VALUES ({i}, 'status_{i % 5}')");
+        }
 
 
         var inList = "('status_0', 'status_1', 'status_2', 'status_3', 'status_4')";
@@ -209,13 +209,13 @@ public class Phase2OptimizationTests : IDisposable
             );
 
 
-            for (int i = 1; i <= 20; i++)
-            {
-                string region = i % 3 == 0 ? "North" : (i % 3 == 1 ? "South" : "East");
-                DbHelper.Exec(_conn,
-                    $"INSERT INTO summary VALUES ({i}, '2024-01-{i:D2}', '{region}', {100 * i})"
-                );
-            }
+        for (int i = 1; i <= 20; i++)
+        {
+            string region = i % 3 == 0 ? "North" : (i % 3 == 1 ? "South" : "East");
+            DbHelper.Exec(_conn,
+                $"INSERT INTO summary VALUES ({i}, '2024-01-{i:D2}', '{region}', {100 * i})"
+            );
+        }
 
 
 

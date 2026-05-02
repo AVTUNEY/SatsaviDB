@@ -50,7 +50,7 @@ public sealed class ResultCacheTests : IDisposable
     public void ResultCache_Stats_TrackHitsAndMisses()
     {
         GlobalConfig.Instance.ResultSetCache.Clear();
-        
+
         var (hits, misses, rate, size) = GlobalConfig.Instance.ResultSetCache.GetStats();
         Assert.Equal(0, hits);
         Assert.Equal(0, misses);
@@ -62,7 +62,7 @@ public sealed class ResultCacheTests : IDisposable
     {
         string table1 = $"t{++_tableCounter}";
         DropTableIfExists(table1);
-        
+
         using (var cmd = new SatsaviCommand($"CREATE TABLE {table1} (id INT);", _conn))
         {
             cmd.ExecuteNonQuery();
@@ -91,7 +91,7 @@ public sealed class ResultCacheTests : IDisposable
     {
         string table1 = $"t{++_tableCounter}";
         DropTableIfExists(table1);
-        
+
         using (var cmd = new SatsaviCommand($"CREATE TABLE {table1} (id INT, val INT);", _conn))
         {
             cmd.ExecuteNonQuery();
@@ -123,7 +123,7 @@ public sealed class ResultCacheTests : IDisposable
     {
         string table1 = $"t{++_tableCounter}";
         DropTableIfExists(table1);
-        
+
         using (var cmd = new SatsaviCommand($"CREATE TABLE {table1} (id INT);", _conn))
         {
             cmd.ExecuteNonQuery();
@@ -157,7 +157,7 @@ public sealed class ResultCacheTests : IDisposable
         string table2 = $"t{++_tableCounter}";
         DropTableIfExists(table1);
         DropTableIfExists(table2);
-        
+
         using (var cmd = new SatsaviCommand($"CREATE TABLE {table1} (id INT);", _conn))
         {
             cmd.ExecuteNonQuery();
@@ -176,7 +176,7 @@ public sealed class ResultCacheTests : IDisposable
             {
                 cmd.ExecuteNonQuery();
             }
-            Assert.True(true); // Success
+            Assert.True(true);
         }
         catch
         {

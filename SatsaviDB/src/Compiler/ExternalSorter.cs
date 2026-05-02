@@ -30,7 +30,7 @@ public static class ExternalSorter
         if (limit < 10_000)
             return Math.Min(limit * 2, maxHeapSize);
 
-        return limit; // No optimization for very large limits
+        return limit;
     }
 
     public static Comparison<object[]> CreateAscendingComparator(int sortColumnIndex)
@@ -65,7 +65,7 @@ public static class ExternalSorter
             object bVal = b[sortColumnIndex];
 
             if (aVal is IComparable comparable)
-                return comparable.CompareTo(bVal) * -1; // Negate for descending
+                return comparable.CompareTo(bVal) * -1;
 
             return aVal.ToString().CompareTo(bVal.ToString()) * -1;
         };

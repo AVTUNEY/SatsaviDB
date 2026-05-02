@@ -32,12 +32,12 @@ internal static class CompoundSelectCompiler
 
         const int outCsr = 0;
         int sortCsr = hasOrderBy ? 1 : -1;
-        
+
         bool hasIntersectOrExcept = branches.Any(br =>
             br.Op == CompoundOp.Intersect || br.Op == CompoundOp.Except);
-        
-        bool canStreamUnion = !hasOrderBy && 
-                             !hasIntersectOrExcept && 
+
+        bool canStreamUnion = !hasOrderBy &&
+                             !hasIntersectOrExcept &&
                              !rightmost.Distinct &&
                              branches.All(br => br.Op == CompoundOp.UnionAll);
 
@@ -291,7 +291,7 @@ internal static class CompoundSelectCompiler
             int loopTop = b.Vdbe.NOp;
 
             int baseReg = ctx.AllocTemp(nCols);
-            
+
             if (offsetReg >= 0)
             {
                 int dontSkip = b.MakeLabel();
@@ -300,11 +300,11 @@ internal static class CompoundSelectCompiler
                 b.AddOp2(Opcode.AddImm, offsetReg, -1);
                 b.AddOp2(Opcode.Goto, 0, skipRow);
                 b.ResolveLabel(dontSkip);
-                
+
                 for (int i = 0; i < nCols; i++)
                     b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
                 b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                
+
                 if (limitReg >= 0)
                 {
                     int limHit = b.MakeLabel();
@@ -313,7 +313,7 @@ internal static class CompoundSelectCompiler
                     b.AddOp2(Opcode.Next, streamCsr, loopTop);
                     b.ResolveLabel(haltLabel);
                     b.ResolveLabel(limHit);
-                    return; // Stop processing branches after LIMIT hit
+                    return;
                 }
                 else
                 {
@@ -327,7 +327,7 @@ internal static class CompoundSelectCompiler
                 for (int i = 0; i < nCols; i++)
                     b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
                 b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                
+
                 if (limitReg >= 0)
                 {
                     int limHit = b.MakeLabel();
@@ -335,7 +335,7 @@ internal static class CompoundSelectCompiler
                     b.AddOp2(Opcode.Next, streamCsr, loopTop);
                     b.ResolveLabel(haltLabel);
                     b.ResolveLabel(limHit);
-                    return; // Stop processing branches after LIMIT hit
+                    return;
                 }
                 else
                 {

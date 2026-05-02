@@ -9,7 +9,7 @@ public sealed class HybridPageCache : IPagerCache
 {
     private readonly PCache _managed;
     private UnmanagedMemoryPool? _pool;
-    private int _upgradeThreshold = 500; // Pages before switching to unmanaged pool
+    private int _upgradeThreshold = 500;
     private bool _upgraded;
 
     public HybridPageCache()

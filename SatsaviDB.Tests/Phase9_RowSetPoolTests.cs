@@ -29,7 +29,7 @@ public class Phase9_RowSetPoolTests
         RowSetPool.Return(rs1);
 
         var rs2 = RowSetPool.Rent();
-        // Should be reused and cleared
+
         Assert.Empty(rs2);
         RowSetPool.Return(rs2);
     }
@@ -42,10 +42,10 @@ public class Phase9_RowSetPoolTests
         rs.Add(100);
         rs.Add(1000);
         Assert.Equal(3, rs.Count);
-        
+
         RowSetPool.Return(rs);
-        
-        // After return, if re-rented, should be cleared
+
+
         var rs2 = RowSetPool.Rent();
         Assert.Empty(rs2);
         RowSetPool.Return(rs2);
@@ -65,7 +65,7 @@ public class Phase9_RowSetPoolTests
         foreach (var rs in sets)
             RowSetPool.Return(rs);
 
-        // Should be able to rent them back, all cleared
+
         for (int i = 0; i < 5; i++)
         {
             var rs = RowSetPool.Rent();
@@ -78,8 +78,8 @@ public class Phase9_RowSetPoolTests
     public void PoolSize_LimitedToMaxPoolSize()
     {
         RowSetPool.Clear();
-        
-        // Rent and return 20 sets (pool max is 16)
+
+
         var sets = new List<SortedSet<long>>();
         for (int i = 0; i < 20; i++)
         {
@@ -87,11 +87,11 @@ public class Phase9_RowSetPoolTests
             sets.Add(rs);
         }
 
-        // Return all
+
         foreach (var rs in sets)
             RowSetPool.Return(rs);
 
-        // Pool should be at max 16
+
         Assert.True(RowSetPool.PooledCount <= 16);
     }
 
@@ -137,7 +137,7 @@ public class Phase9_RowSetPoolTests
     {
         var rs = RowSetPool.Rent();
         var values = new[] { 1L, 50L, 25L, 100L, 75L };
-        
+
         foreach (var v in values)
             rs.Add(v);
 
@@ -152,13 +152,13 @@ public class Phase9_RowSetPoolTests
     {
         var rs = RowSetPool.Rent();
         var values = new[] { 100L, 25L, 75L, 50L, 1L };
-        
+
         foreach (var v in values)
             rs.Add(v);
 
         var sorted = rs.ToList();
         Assert.Equal(new[] { 1L, 25L, 50L, 75L, 100L }, sorted);
-        
+
         RowSetPool.Return(rs);
     }
 }
@@ -170,13 +170,13 @@ public class Phase9_RowSetMemIntegrationTests
     {
         var rs = RowSetPool.Rent();
         rs.Add(42);
-        
+
         var mem = new SatsaviDB.Vdbe.Mem();
         mem.SetPooledRowSet(rs);
-        
+
         Assert.NotNull(mem.RowSet);
         Assert.Contains(42L, mem.RowSet);
-        
+
         mem.ReleaseRowSet();
         Assert.Null(mem.RowSet);
     }
@@ -187,15 +187,15 @@ public class Phase9_RowSetMemIntegrationTests
         var rs1 = RowSetPool.Rent();
         rs1.Add(1);
         rs1.Add(2);
-        
+
         var mem = new SatsaviDB.Vdbe.Mem();
         mem.SetPooledRowSet(rs1);
         Assert.Equal(2, mem.RowSet.Count);
-        
+
         mem.ReleaseRowSet();
-        
+
         var rs2 = RowSetPool.Rent();
-        Assert.Empty(rs2);  // Should be cleared
+        Assert.Empty(rs2);
         mem.SetPooledRowSet(rs2);
         mem.ReleaseRowSet();
     }
@@ -205,14 +205,14 @@ public class Phase9_RowSetMemIntegrationTests
     {
         var rs = RowSetPool.Rent();
         rs.Add(99);
-        
+
         var mem = new SatsaviDB.Vdbe.Mem();
         mem.SetPooledRowSet(rs);
-        
+
         mem.ReleaseRowSet();
         Assert.Null(mem.RowSet);
-        
-        // Should be safe to call again
+
+
         mem.ReleaseRowSet();
         Assert.Null(mem.RowSet);
     }
@@ -257,7 +257,7 @@ public class Phase9_RowSetQueryTests : IDisposable
         Exec(_db, "INSERT INTO t1 VALUES(1)");
         Exec(_db, "INSERT INTO t1 VALUES(2)");
         Exec(_db, "INSERT INTO t1 VALUES(3)");
-        
+
         Exec(_db, "CREATE TABLE t2(v INTEGER)");
         Exec(_db, "INSERT INTO t2 VALUES(2)");
         Exec(_db, "INSERT INTO t2 VALUES(3)");
@@ -275,7 +275,7 @@ public class Phase9_RowSetQueryTests : IDisposable
     public void LargeDistinctSet_UsesPooledRowSet()
     {
         Exec(_db, "CREATE TABLE big(id INTEGER PRIMARY KEY, val INTEGER)");
-        
+
         var rng = new Random(42);
         for (int i = 0; i < 500; i++)
         {
@@ -294,7 +294,7 @@ public class Phase9_RowSetQueryTests : IDisposable
         Exec(_db, "INSERT INTO t1 VALUES(1)");
         Exec(_db, "INSERT INTO t1 VALUES(2)");
         Exec(_db, "INSERT INTO t1 VALUES(3)");
-        
+
         Exec(_db, "CREATE TABLE t2(v INTEGER)");
         Exec(_db, "INSERT INTO t2 VALUES(2)");
 
@@ -311,7 +311,7 @@ public class Phase9_RowSetQueryTests : IDisposable
         Exec(_db, "INSERT INTO t1 VALUES(1)");
         Exec(_db, "INSERT INTO t1 VALUES(2)");
         Exec(_db, "INSERT INTO t1 VALUES(3)");
-        
+
         Exec(_db, "CREATE TABLE t2(v INTEGER)");
         Exec(_db, "INSERT INTO t2 VALUES(2)");
         Exec(_db, "INSERT INTO t2 VALUES(3)");
@@ -327,7 +327,7 @@ public class Phase9_RowSetQueryTests : IDisposable
     public void MultipleDistinctQueries_PoolReuse()
     {
         Exec(_db, "CREATE TABLE t1(id INTEGER PRIMARY KEY, val INTEGER)");
-        
+
         for (int i = 0; i < 200; i++)
             Exec(_db, $"INSERT INTO t1 VALUES({i}, {i % 50})");
 
