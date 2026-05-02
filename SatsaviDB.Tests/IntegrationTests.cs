@@ -1,20 +1,16 @@
-using System;
-using System.Diagnostics;
-using System.IO;
 using Xunit;
-using SatsaviDB;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
 using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase7A_IntegrationTests : IDisposable
+public class IntegrationTests : IDisposable
 {
     private readonly string _tempDir;
     private SatsaviConnection _db;
 
-    public Phase7A_IntegrationTests()
+    public IntegrationTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
@@ -23,31 +19,41 @@ public class Phase7A_IntegrationTests : IDisposable
 
     public void Dispose()
     {
-        try { _db?.Dispose(); } catch { }
-        try { DeleteDirectoryRecursive(_tempDir); } catch { }
+        try
+        {
+            _db?.Dispose();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            DeleteDirectoryRecursive(_tempDir);
+        }
+        catch
+        {
+        }
     }
+
     [Fact]
     public void Integration_PoolReuse_AcrossManyOperations()
     {
         MemValuePool.Clear();
 
-        // Simulate many WHERE clause evaluations reusing pool items
         for (int op = 0; op < 1000; op++)
         {
             var m1 = MemValuePool.RentInt();
             var m2 = MemValuePool.RentInt();
-            
-            // Use the values
+
             m1.I = op;
             m2.I = op * 2;
-            
-            // Return to pool
+
             MemValuePool.ReturnInt(m1);
             MemValuePool.ReturnInt(m2);
         }
 
         var (int_count, _, _, _) = MemValuePool.GetStats();
-        // Should have some items remaining in pool for next operations
         Assert.True(int_count > 0, "Pool should retain items for reuse");
     }
 
@@ -56,7 +62,6 @@ public class Phase7A_IntegrationTests : IDisposable
     {
         MemValuePool.Clear();
 
-        // Complex WHERE: (a > 10) AND (b < 100) OR (c == "test")
         var a = MemValuePool.RentInt();
         a.I = 42;
         a.Flags = MemFlags.Int;
@@ -70,7 +75,6 @@ public class Phase7A_IntegrationTests : IDisposable
         c.N = 4;
         c.Flags = MemFlags.Str;
 
-        // Evaluate conditions
         bool cond1 = a.I > 10;
         bool cond2 = b.I < 100;
         bool cond3 = c.N == 4;
@@ -78,7 +82,6 @@ public class Phase7A_IntegrationTests : IDisposable
         bool result = (cond1 && cond2) || cond3;
         Assert.True(result);
 
-        // Return to pool
         MemValuePool.ReturnInt(a);
         MemValuePool.ReturnInt(b);
         MemValuePool.ReturnString(c);
@@ -91,7 +94,6 @@ public class Phase7A_IntegrationTests : IDisposable
     [Fact]
     public void Integration_SelectWithWhere_Pooling()
     {
-        // Simulate SELECT * FROM t WHERE x > 10
         MemValuePool.Clear();
 
         int matchCount = 0;
@@ -112,7 +114,7 @@ public class Phase7A_IntegrationTests : IDisposable
             MemValuePool.ReturnInt(threshold);
         }
 
-        Assert.Equal(89, matchCount);  // 11..99 = 89 rows
+        Assert.Equal(89, matchCount); // 11..99 = 89 rows
 
         var (int_count, _, _, _) = MemValuePool.GetStats();
         Assert.True(int_count > 0, "Pool should retain some integers for reuse");
@@ -123,7 +125,6 @@ public class Phase7A_IntegrationTests : IDisposable
     {
         MemValuePool.Clear();
 
-        // Rent different types
         for (int i = 0; i < 50; i++)
         {
             var m_int = MemValuePool.RentInt();
@@ -146,7 +147,6 @@ public class Phase7A_IntegrationTests : IDisposable
 
         var (int_count, real_count, str_count, _) = MemValuePool.GetStats();
 
-        // All types should have pooled items
         Assert.True(int_count > 0);
         Assert.True(real_count > 0);
         Assert.True(str_count > 0);
@@ -155,26 +155,25 @@ public class Phase7A_IntegrationTests : IDisposable
     [Fact]
     public void Integration_BulkDelete_WithPooling()
     {
-        // Simulate DELETE FROM t WHERE status = 'deleted'
         MemValuePool.Clear();
 
         int deleted = 0;
         for (int id = 1; id <= 100; id++)
         {
             var status = MemValuePool.RentString();
-            status.Z = (id % 3 == 0) ? 
-                System.Text.Encoding.UTF8.GetBytes("deleted") :
-                System.Text.Encoding.UTF8.GetBytes("active");
+            status.Z = (id % 3 == 0)
+                ? "deleted"u8.ToArray()
+                : "active"u8.ToArray();
             status.N = status.Z.Length;
             status.Flags = MemFlags.Str;
 
-            if (status.Z[0] == (byte)'d')  // 'd' for "deleted"
+            if (status.Z[0] == (byte)'d')
                 deleted++;
 
             MemValuePool.ReturnString(status);
         }
 
-        Assert.Equal(33, deleted);  // 33 rows where id % 3 == 0 (3,6,9,...,99)
+        Assert.Equal(33, deleted);
 
         var (_, _, str_count, _) = MemValuePool.GetStats();
         Assert.True(str_count > 0, "String pool should be reusing allocations");
@@ -185,7 +184,6 @@ public class Phase7A_IntegrationTests : IDisposable
     {
         MemValuePool.Clear();
 
-        // Rent and return more than capacity
         for (int i = 0; i < 500; i++)
         {
             var m = MemValuePool.RentInt();
@@ -193,7 +191,6 @@ public class Phase7A_IntegrationTests : IDisposable
         }
 
         var (count, _, _, _) = MemValuePool.GetStats();
-        // Should not exceed max pool size
         Assert.True(count <= 130, $"Pool size {count} should not exceed ~130");
     }
 }
