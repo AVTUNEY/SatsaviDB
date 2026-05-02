@@ -26,6 +26,7 @@ public enum StepResult
 public sealed class VdbeExecutor
 {
     private readonly Vdbe _v;
+    private readonly IndexSeekBuffer _seekBuffer;
 
     private AggSlot[] _aggSlots = null!;
     private int _aggCount = 0;
@@ -117,7 +118,11 @@ public sealed class VdbeExecutor
         return MemArrayPool.Rent(n);
     }
 
-    public VdbeExecutor(Vdbe v) => _v = v;
+    public VdbeExecutor(Vdbe v)
+    {
+        _v = v;
+        _seekBuffer = new IndexSeekBuffer(GlobalConfig.Instance.IndexSeekBufferSize);
+    }
 
     private void CleanupHashTables()
     {
@@ -1834,6 +1839,8 @@ public sealed class VdbeExecutor
                     if (cur?.IndexData == null) break;
                     int nCols = op.P4.I;
                     var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                    
+                    // Perform seek
                     cur.IndexReadIdx = cur.IndexData.FindFirstGE(keys, nCols);
                     if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                     {
@@ -1843,6 +1850,22 @@ public sealed class VdbeExecutor
                     }
 
                     cur.NullRow = false;
+                    
+                    // Prefetch adjacent entries for batch optimization
+                    if (GlobalConfig.Instance.EnableIndexSeekBatching && 
+                        cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
+                    {
+                        int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
+                        for (int i = 1; i <= prefetchCount; i++)
+                        {
+                            if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
+                            {
+                                // Prefetch hint for prefetcher optimization
+                                // In future, this could be used for cache prefetching
+                                _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
+                            }
+                        }
+                    }
                     break;
                 }
 
@@ -1852,6 +1875,8 @@ public sealed class VdbeExecutor
                     if (cur?.IndexData == null) break;
                     int nCols = op.P4.I;
                     var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                    
+                    // Perform seek
                     cur.IndexReadIdx = cur.IndexData.FindFirstGT(keys, nCols);
                     if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                     {
@@ -1861,6 +1886,20 @@ public sealed class VdbeExecutor
                     }
 
                     cur.NullRow = false;
+                    
+                    // Prefetch adjacent entries for batch optimization
+                    if (GlobalConfig.Instance.EnableIndexSeekBatching && 
+                        cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
+                    {
+                        int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
+                        for (int i = 1; i <= prefetchCount; i++)
+                        {
+                            if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
+                            {
+                                _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
+                            }
+                        }
+                    }
                     break;
                 }
 
