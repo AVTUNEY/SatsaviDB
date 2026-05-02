@@ -9,11 +9,15 @@ namespace SatsaviDB.Tests;
 
 public class UnionSubqueryTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public UnionSubqueryTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE ua (v INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO ua VALUES (1)");
         DbHelper.Exec(_conn, "INSERT INTO ua VALUES (2)");
@@ -24,7 +28,14 @@ public class UnionSubqueryTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO ub VALUES (5)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void UnionAll()
@@ -78,9 +89,25 @@ public class UnionSubqueryTests : IDisposable
 
 public sealed class RecursiveCteTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
-    public RecursiveCteTests() { _conn = DbHelper.OpenMemory(); }
-    public void Dispose() => _conn.Dispose();
+
+    public RecursiveCteTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void RecursiveCte_CountsTo5()

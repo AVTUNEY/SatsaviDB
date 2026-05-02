@@ -86,11 +86,15 @@ public class ParserGapTests
 
 public sealed class AdvancedQueryTests : IDisposable
 {
-    private readonly SatsaviConnection _conn;
+    private readonly string _tempDir;
+    private SatsaviConnection _conn;
 
     public AdvancedQueryTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER, dept TEXT, salary INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Eng',100)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (2,'Eng',200)");
@@ -103,7 +107,14 @@ public sealed class AdvancedQueryTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO jdoc VALUES (2, '{\"name\":\"Bob\",\"age\":25}')");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Distinct_RemovesDuplicates()
@@ -177,45 +188,75 @@ public sealed class AdvancedQueryTests : IDisposable
     }
 }
 
-public sealed class ValuesTableTests
+public sealed class ValuesTableTests : IDisposable
 {
+    private readonly string _tempDir;
+    private SatsaviConnection _db;
+
+    public ValuesTableTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _db = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void ValuesAsTableSource_Basic()
     {
-        using var conn = DbHelper.OpenMemory();
-        var v = DbHelper.Scalar(conn, "SELECT a+b FROM (VALUES (1,2),(3,4)) AS t(a,b) WHERE a=1");
+        var v = DbHelper.Scalar(_db, "SELECT a+b FROM (VALUES (1,2),(3,4)) AS t(a,b) WHERE a=1");
         Assert.Equal("3", v);
     }
 
     [Fact]
     public void ValuesAsTableSource_MultiRow()
     {
-        using var conn = DbHelper.OpenMemory();
-        var rows = DbHelper.Column(conn, "SELECT a FROM (VALUES (10),(20),(30)) AS t(a) ORDER BY a");
+        var rows = DbHelper.Column(_db, "SELECT a FROM (VALUES (10),(20),(30)) AS t(a) ORDER BY a");
         Assert.Equal(new[] { "10", "20", "30" }, rows);
     }
 
     [Fact]
     public void ValuesAsTableSource_JoinedWithTable()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE items(id INT, name TEXT)");
-        DbHelper.Exec(conn, "INSERT INTO items VALUES(1,'a'),(2,'b')");
-        var rows = DbHelper.Column(conn, "SELECT items.name FROM items JOIN (VALUES(1),(2)) AS v(id) ON items.id=v.id ORDER BY items.name");
+        DbHelper.Exec(_db, "CREATE TABLE items(id INT, name TEXT)");
+        DbHelper.Exec(_db, "INSERT INTO items VALUES(1,'a'),(2,'b')");
+        var rows = DbHelper.Column(_db, "SELECT items.name FROM items JOIN (VALUES(1),(2)) AS v(id) ON items.id=v.id ORDER BY items.name");
         Assert.Equal(new[] { "a", "b" }, rows);
     }
 }
 
 public sealed class UpdateDeleteLimitTests : IDisposable
 {
-    private readonly SatsaviConnection _conn;
+    private readonly string _tempDir;
+    private SatsaviConnection _conn;
+
     public UpdateDeleteLimitTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT, v INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,1),(2,2),(3,3),(4,4),(5,5)");
     }
-    public void Dispose() => _conn.Dispose();
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void UpdateWithLimit()
@@ -244,16 +285,29 @@ public sealed class UpdateDeleteLimitTests : IDisposable
 
 public sealed class UpdateFromTests : IDisposable
 {
-    private readonly SatsaviConnection _conn;
+    private readonly string _tempDir;
+    private SatsaviConnection _conn;
+
     public UpdateFromTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE orders(id INT, pid INT, total INT)");
         DbHelper.Exec(_conn, "INSERT INTO orders VALUES(1,1,0),(2,2,0)");
         DbHelper.Exec(_conn, "CREATE TABLE prices(id INT, price INT)");
         DbHelper.Exec(_conn, "INSERT INTO prices VALUES(1,100),(2,200)");
     }
-    public void Dispose() => _conn.Dispose();
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void UpdateFrom_SetsValuesFromJoin()

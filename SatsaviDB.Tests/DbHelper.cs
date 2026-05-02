@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using SatsaviDB;
 using SatsaviDB.Compiler;
@@ -14,6 +15,48 @@ internal static class DbHelper
         var conn = new SatsaviConnection(":memory:");
         conn.Open();
         return conn;
+    }
+    
+    public static SatsaviConnection OpenFile(string path)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            Directory.CreateDirectory(dir);
+
+        var conn = new SatsaviConnection(path);
+        conn.Open();
+        return conn;
+    }
+
+    public static (SatsaviConnection conn, string tempDir) OpenFileInTempDirectory()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        var conn = OpenFile(dbPath);
+        return (conn, tempDir);
+    }
+
+    public static void DeleteDirectoryRecursive(string path, int retries = 3)
+    {
+        if (!Directory.Exists(path))
+            return;
+
+        for (int attempt = 0; attempt < retries; attempt++)
+        {
+            try
+            {
+                Directory.Delete(path, recursive: true);
+                return;
+            }
+            catch (IOException) when (attempt < retries - 1)
+            {
+                System.Threading.Thread.Sleep(100);
+            }
+        }
+
+        try { Directory.Delete(path, recursive: true); }
+        catch { /* Ignore final cleanup failure */ }
     }
 
     public static void Exec(SatsaviConnection conn, string sql)

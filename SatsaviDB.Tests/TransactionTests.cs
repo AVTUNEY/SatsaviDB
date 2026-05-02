@@ -9,13 +9,26 @@ namespace SatsaviDB.Tests;
 
 public sealed class SavepointTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
+
     public SavepointTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT, v TEXT)");
     }
-    public void Dispose() => _conn.Dispose();
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Savepoint_RollbackTo_DiscardsSinceSavepoint()

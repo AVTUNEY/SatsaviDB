@@ -5,13 +5,29 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Tests;
 
-public class Phase13_HashJoinIntegrationTests
+public class Phase13_HashJoinIntegrationTests : IDisposable
 {
+    private readonly List<string> _tempDirs = new();
+
     private SatsaviConnection CreateTestDb()
     {
-        var conn = new SatsaviConnection(":memory:");
-        conn.Open();
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        _tempDirs.Add(tempDir);
+        
+        var dbPath = Path.Combine(tempDir, "test.db");
+        var conn = DbHelper.OpenFile(dbPath);
         return conn;
+    }
+
+    public void Dispose()
+    {
+        foreach (var tempDir in _tempDirs)
+        {
+            try { DbHelper.DeleteDirectoryRecursive(tempDir); }
+            catch { }
+        }
+        _tempDirs.Clear();
     }
 
     [Fact]
