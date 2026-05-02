@@ -1,15 +1,33 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using Xunit;
+using SatsaviDB;
 using SatsaviDB.Utils;
 using SatsaviDB.Utils.Memory;
 using static SatsaviDB.Tests.AllocationBench;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests
 {
     [Trait("Category", "Utf8BufferPoolOptimization")]
-    public class Utf8BufferPoolTests
+    public class Utf8BufferPoolTests : IDisposable
     {
+        private readonly string _tempDir;
+        private SatsaviConnection _db;
+
+        public Utf8BufferPoolTests()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(_tempDir);
+            _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+        }
+
+        public void Dispose()
+        {
+            try { _db?.Dispose(); } catch { }
+            try { DeleteDirectoryRecursive(_tempDir); } catch { }
+        }
         [Fact]
         public void EncodeToPooled_SimpleString_ProducesCorrectBytes()
         {

@@ -1,14 +1,32 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
 using Xunit;
 using SatsaviDB;
 using SatsaviDB.Utils;
 using SatsaviDB.Utils.Memory;
-using System.Collections.Generic;
-using System.Threading.Tasks;
+using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests
 {
-    public class SatsaviParameterPoolTests
+    public class SatsaviParameterPoolTests : IDisposable
     {
+        private readonly string _tempDir;
+        private SatsaviConnection _db;
+
+        public SatsaviParameterPoolTests()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(_tempDir);
+            _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+        }
+
+        public void Dispose()
+        {
+            try { _db?.Dispose(); } catch { }
+            try { DeleteDirectoryRecursive(_tempDir); } catch { }
+        }
         [Fact]
         public void Rent_ReturnsCleanParameter()
         {
