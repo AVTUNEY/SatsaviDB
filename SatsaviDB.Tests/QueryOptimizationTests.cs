@@ -562,6 +562,11 @@ public class QueryOptimizationTests : IDisposable
         Assert.NotNull(compiled);
 
         var vdbe = compiled.Vdbe;
+        Assert.NotNull(vdbe.SortMetadata);
+        var sortMeta = Assert.Single(vdbe.SortMetadata.Values);
+        Assert.True(sortMeta.UseExternalSort);
+        Assert.Equal(100, sortMeta.Limit);
+        Assert.True(sortMeta.SortDescending);
     }
 
     [Fact]

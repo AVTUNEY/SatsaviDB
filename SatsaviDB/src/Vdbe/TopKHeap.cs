@@ -12,7 +12,8 @@ public sealed class TopKHeap
     private bool[] _desc;
     private string?[]? _collations;
     private SorterComparer? _comparer;
-    private bool _useDescComparison;
+    private Mem[]? _comparerBuf;
+    private int _comparerStride;
 
     public TopKHeap(int k, Func<Mem[]> bufGetter, Func<int> strideGetter, int nOrderBy, bool[] desc,
         string?[]? collations)
@@ -25,16 +26,17 @@ public sealed class TopKHeap
         _collations = collations;
         _heap = new List<int>(k + 1);
         _comparer = null;
-        _useDescComparison = desc.Length > 0 && desc[0];
     }
 
     private SorterComparer GetComparer()
     {
-        if (_comparer == null)
+        var buf = _bufGetter();
+        var stride = _strideGetter();
+        if (_comparer == null || !ReferenceEquals(_comparerBuf, buf) || _comparerStride != stride)
         {
-            var buf = _bufGetter();
-            var stride = _strideGetter();
             _comparer = new SorterComparer(buf, stride, _nOrderBy, _desc, _collations);
+            _comparerBuf = buf;
+            _comparerStride = stride;
         }
 
         return _comparer;
