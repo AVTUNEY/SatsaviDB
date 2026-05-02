@@ -7,14 +7,33 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
-public class PragmaTests
+public class PragmaTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public PragmaTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void TableInfo()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE users (id INTEGER, name TEXT, age INTEGER)");
-        var cols = DbHelper.Column(conn, "PRAGMA table_info(users)", col: 1);
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER, name TEXT, age INTEGER)");
+        var cols = DbHelper.Column(_conn, "PRAGMA table_info(users)", col: 1);
         Assert.Equal(3, cols.Count);
         Assert.Contains("id", cols);
         Assert.Contains("name", cols);
@@ -208,26 +227,44 @@ public sealed class PragmaHeaderTests : IDisposable
     }
 }
 
-public class CaseSensitiveLikePragmaTests
+public class CaseSensitiveLikePragmaTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public CaseSensitiveLikePragmaTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void Like_CaseInsensitiveByDefault()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(v TEXT)");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES('Hello'),('WORLD'),('foo')");
-        var rows = DbHelper.Column(conn, "SELECT v FROM t WHERE v LIKE 'h%'");
+        DbHelper.Exec(_conn, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES('Hello'),('WORLD'),('foo')");
+        var rows = DbHelper.Column(_conn, "SELECT v FROM t WHERE v LIKE 'h%'");
         Assert.Contains("Hello", rows);
     }
 
     [Fact]
     public void Like_CaseSensitiveAfterPragma()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "PRAGMA case_sensitive_like = 1");
-        DbHelper.Exec(conn, "CREATE TABLE t(v TEXT)");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES('Hello'),('hello'),('HELLO')");
-        var rows = DbHelper.Column(conn, "SELECT v FROM t WHERE v LIKE 'hello'");
+        DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(_conn, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES('Hello'),('hello'),('HELLO')");
+        var rows = DbHelper.Column(_conn, "SELECT v FROM t WHERE v LIKE 'hello'");
         Assert.Single(rows);
         Assert.Equal("hello", rows[0]);
     }
@@ -235,168 +272,214 @@ public class CaseSensitiveLikePragmaTests
     [Fact]
     public void Like_ResetsToInsensitiveOnZero()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "PRAGMA case_sensitive_like = 1");
-        DbHelper.Exec(conn, "PRAGMA case_sensitive_like = 0");
-        DbHelper.Exec(conn, "CREATE TABLE t(v TEXT)");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES('Hello'),('hello')");
-        var rows = DbHelper.Column(conn, "SELECT v FROM t WHERE v LIKE 'hello'");
+        DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 0");
+        DbHelper.Exec(_conn, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES('Hello'),('hello')");
+        var rows = DbHelper.Column(_conn, "SELECT v FROM t WHERE v LIKE 'hello'");
         Assert.Equal(2, rows.Count);
     }
 }
 
-public class VacuumTests
+public class VacuumTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public VacuumTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void Vacuum_DoesNotThrow()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES(1,'a'),(2,'b'),(3,'c')");
-        DbHelper.Exec(conn, "DELETE FROM t WHERE id = 2");
-        DbHelper.Exec(conn, "VACUUM");
-        var rows = DbHelper.Column(conn, "SELECT v FROM t ORDER BY id");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,'a'),(2,'b'),(3,'c')");
+        DbHelper.Exec(_conn, "DELETE FROM t WHERE id = 2");
+        DbHelper.Exec(_conn, "VACUUM");
+        var rows = DbHelper.Column(_conn, "SELECT v FROM t ORDER BY id");
         Assert.Equal(new[] { "a", "c" }, rows);
     }
 
     [Fact]
     public void Vacuum_PreservesAllData()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)");
         for (int i = 1; i <= 20; i++)
-            DbHelper.Exec(conn, $"INSERT INTO t VALUES({i},'row{i}')");
-        DbHelper.Exec(conn, "DELETE FROM t WHERE id % 3 = 0");
-        DbHelper.Exec(conn, "VACUUM");
-        var count = DbHelper.Scalar(conn, "SELECT count(*) FROM t");
+            DbHelper.Exec(_conn, $"INSERT INTO t VALUES({i},'row{i}')");
+        DbHelper.Exec(_conn, "DELETE FROM t WHERE id % 3 = 0");
+        DbHelper.Exec(_conn, "VACUUM");
+        var count = DbHelper.Scalar(_conn, "SELECT count(*) FROM t");
         Assert.Equal("14", count);
     }
 }
 
-public class WithoutRowidTests
+public class WithoutRowidTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public WithoutRowidTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void WithoutRowid_BasicInsertAndSelect()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT) WITHOUT ROWID");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES(1,'alice'),(2,'bob'),(3,'charlie')");
-        var rows = DbHelper.Column(conn, "SELECT name FROM t ORDER BY id");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT) WITHOUT ROWID");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,'alice'),(2,'bob'),(3,'charlie')");
+        var rows = DbHelper.Column(_conn, "SELECT name FROM t ORDER BY id");
         Assert.Equal(new[] { "alice", "bob", "charlie" }, rows);
     }
 
     [Fact]
     public void WithoutRowid_SelectById()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val TEXT) WITHOUT ROWID");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES(10,'ten'),(20,'twenty')");
-        var r = DbHelper.Scalar(conn, "SELECT val FROM t WHERE id = 10");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val TEXT) WITHOUT ROWID");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(10,'ten'),(20,'twenty')");
+        var r = DbHelper.Scalar(_conn, "SELECT val FROM t WHERE id = 10");
         Assert.Equal("ten", r);
     }
 
     [Fact]
     public void WithoutRowid_TableConstraintPk()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(a INTEGER, b TEXT, PRIMARY KEY(a)) WITHOUT ROWID");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES(5,'five')");
-        var r = DbHelper.Scalar(conn, "SELECT b FROM t WHERE a = 5");
+        DbHelper.Exec(_conn, "CREATE TABLE t(a INTEGER, b TEXT, PRIMARY KEY(a)) WITHOUT ROWID");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(5,'five')");
+        var r = DbHelper.Scalar(_conn, "SELECT b FROM t WHERE a = 5");
         Assert.Equal("five", r);
     }
 
     [Fact]
     public void WithoutRowid_Update()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT) WITHOUT ROWID");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES(1,'old')");
-        DbHelper.Exec(conn, "UPDATE t SET v = 'new' WHERE id = 1");
-        var r = DbHelper.Scalar(conn, "SELECT v FROM t WHERE id = 1");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT) WITHOUT ROWID");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,'old')");
+        DbHelper.Exec(_conn, "UPDATE t SET v = 'new' WHERE id = 1");
+        var r = DbHelper.Scalar(_conn, "SELECT v FROM t WHERE id = 1");
         Assert.Equal("new", r);
     }
 }
 
-public class StatefulPragmaTests
+public class StatefulPragmaTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public StatefulPragmaTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void WritableSchema_GetAndSet()
     {
-        using var conn = DbHelper.OpenMemory();
-        var before = DbHelper.Scalar(conn, "PRAGMA writable_schema");
+        var before = DbHelper.Scalar(_conn, "PRAGMA writable_schema");
         Assert.Equal(0L, Convert.ToInt64(before));
-        DbHelper.Exec(conn, "PRAGMA writable_schema = ON");
-        var after = DbHelper.Scalar(conn, "PRAGMA writable_schema");
+        DbHelper.Exec(_conn, "PRAGMA writable_schema = ON");
+        var after = DbHelper.Scalar(_conn, "PRAGMA writable_schema");
         Assert.Equal(1L, Convert.ToInt64(after));
     }
 
     [Fact]
     public void RecursiveTriggers_GetAndSet()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "PRAGMA recursive_triggers = OFF");
-        var val = DbHelper.Scalar(conn, "PRAGMA recursive_triggers");
+        DbHelper.Exec(_conn, "PRAGMA recursive_triggers = OFF");
+        var val = DbHelper.Scalar(_conn, "PRAGMA recursive_triggers");
         Assert.Equal(0L, Convert.ToInt64(val));
-        DbHelper.Exec(conn, "PRAGMA recursive_triggers = ON");
-        var val2 = DbHelper.Scalar(conn, "PRAGMA recursive_triggers");
+        DbHelper.Exec(_conn, "PRAGMA recursive_triggers = ON");
+        var val2 = DbHelper.Scalar(_conn, "PRAGMA recursive_triggers");
         Assert.Equal(1L, Convert.ToInt64(val2));
     }
 
     [Fact]
     public void ReadUncommitted_GetAndSet()
     {
-        using var conn = DbHelper.OpenMemory();
-        var before = DbHelper.Scalar(conn, "PRAGMA read_uncommitted");
+        var before = DbHelper.Scalar(_conn, "PRAGMA read_uncommitted");
         Assert.Equal(0L, Convert.ToInt64(before));
-        DbHelper.Exec(conn, "PRAGMA read_uncommitted = 1");
-        var after = DbHelper.Scalar(conn, "PRAGMA read_uncommitted");
+        DbHelper.Exec(_conn, "PRAGMA read_uncommitted = 1");
+        var after = DbHelper.Scalar(_conn, "PRAGMA read_uncommitted");
         Assert.Equal(1L, Convert.ToInt64(after));
     }
 
     [Fact]
     public void AutoVacuum_GetAndSet()
     {
-        using var conn = DbHelper.OpenMemory();
-        var before = DbHelper.Scalar(conn, "PRAGMA auto_vacuum");
+        var before = DbHelper.Scalar(_conn, "PRAGMA auto_vacuum");
         Assert.Equal(0L, Convert.ToInt64(before));
-        DbHelper.Exec(conn, "PRAGMA auto_vacuum = FULL");
-        var after = DbHelper.Scalar(conn, "PRAGMA auto_vacuum");
+        DbHelper.Exec(_conn, "PRAGMA auto_vacuum = FULL");
+        var after = DbHelper.Scalar(_conn, "PRAGMA auto_vacuum");
         Assert.Equal(1L, Convert.ToInt64(after));
-        DbHelper.Exec(conn, "PRAGMA auto_vacuum = 0");
-        var after2 = DbHelper.Scalar(conn, "PRAGMA auto_vacuum");
+        DbHelper.Exec(_conn, "PRAGMA auto_vacuum = 0");
+        var after2 = DbHelper.Scalar(_conn, "PRAGMA auto_vacuum");
         Assert.Equal(0L, Convert.ToInt64(after2));
     }
 
     [Fact]
     public void LockingMode_GetAndSet()
     {
-        using var conn = DbHelper.OpenMemory();
-        var before = DbHelper.Scalar(conn, "PRAGMA locking_mode");
+        var before = DbHelper.Scalar(_conn, "PRAGMA locking_mode");
         Assert.Equal("normal", before?.ToString()?.ToLowerInvariant());
-        DbHelper.Exec(conn, "PRAGMA locking_mode = exclusive");
-        var after = DbHelper.Scalar(conn, "PRAGMA locking_mode");
+        DbHelper.Exec(_conn, "PRAGMA locking_mode = exclusive");
+        var after = DbHelper.Scalar(_conn, "PRAGMA locking_mode");
         Assert.Equal("exclusive", after?.ToString()?.ToLowerInvariant());
     }
 
     [Fact]
     public void Encoding_GetAndSet()
     {
-        using var conn = DbHelper.OpenMemory();
-        var before = DbHelper.Scalar(conn, "PRAGMA encoding");
+        var before = DbHelper.Scalar(_conn, "PRAGMA encoding");
         Assert.Contains("UTF", before?.ToString()?.ToUpperInvariant() ?? "");
-        DbHelper.Exec(conn, "PRAGMA encoding = 'UTF-16'");
-        var after = DbHelper.Scalar(conn, "PRAGMA encoding");
+        DbHelper.Exec(_conn, "PRAGMA encoding = 'UTF-16'");
+        var after = DbHelper.Scalar(_conn, "PRAGMA encoding");
         Assert.Equal("UTF-16", after?.ToString()?.ToUpperInvariant());
     }
 
     [Fact]
     public void DeferForeignKeys_GetAndSet()
     {
-        using var conn = DbHelper.OpenMemory();
-        var before = DbHelper.Scalar(conn, "PRAGMA defer_foreign_keys");
+        var before = DbHelper.Scalar(_conn, "PRAGMA defer_foreign_keys");
         Assert.Equal(0L, Convert.ToInt64(before));
-        DbHelper.Exec(conn, "PRAGMA defer_foreign_keys = ON");
-        var after = DbHelper.Scalar(conn, "PRAGMA defer_foreign_keys");
+        DbHelper.Exec(_conn, "PRAGMA defer_foreign_keys = ON");
+        var after = DbHelper.Scalar(_conn, "PRAGMA defer_foreign_keys");
         Assert.Equal(1L, Convert.ToInt64(after));
     }
 }

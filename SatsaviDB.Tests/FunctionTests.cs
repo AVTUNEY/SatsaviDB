@@ -2,9 +2,27 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
-public class DateTimeFunctionTests
+public class DateTimeFunctionTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public DateTimeFunctionTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact] public void DateNow() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(date('now')) > 0"));
     [Fact] public void TimeNow() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(time('now')) > 0"));
@@ -32,9 +50,27 @@ public class DateTimeFunctionTests
     [Fact] public void CurrentTimestamp_Format() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT length(current_timestamp) = 19"));
 }
 
-public class MathFunctionTests
+public class MathFunctionTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public MathFunctionTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact] public void Ceil() => Assert.Equal("2.0", DbHelper.Scalar(_conn, "SELECT ceil(1.2)"));
     [Fact] public void Floor() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT floor(1.9)"));
@@ -74,9 +110,27 @@ public class MathFunctionTests
     [Fact] public void If_NullCondition() => Assert.Equal("no", DbHelper.Scalar(_conn, "SELECT if(NULL,'yes','no')"));
 }
 
-public class StringFunctionTests
+public class StringFunctionTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public StringFunctionTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact] public void Lpad() => Assert.Equal("000hi", DbHelper.Scalar(_conn, "SELECT lpad('hi',5,'0')"));
     [Fact] public void Rpad() => Assert.Equal("hi000", DbHelper.Scalar(_conn, "SELECT rpad('hi',5,'0')"));
@@ -88,9 +142,27 @@ public class StringFunctionTests
     [Fact] public void Endswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT endswith('hello','lo')"));
 }
 
-public class JsonFunctionTests
+public class JsonFunctionTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public JsonFunctionTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact] public void JsonValid() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}')"));
     [Fact] public void JsonExtract() => Assert.Equal("42", DbHelper.Scalar(_conn, "SELECT json_extract('{\"a\":42}','$.a')"));

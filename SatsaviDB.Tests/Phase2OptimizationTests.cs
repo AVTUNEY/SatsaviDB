@@ -7,8 +7,28 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
-public class Phase2OptimizationTests
+public class Phase2OptimizationTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public Phase2OptimizationTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void WindowDictionaryPool_RentAndReturn_Clears()
     {
@@ -68,8 +88,8 @@ public class Phase2OptimizationTests
 
         for (int i = 0; i < 150; i++)
         {
-            var dict = WindowDictionaryPool.Rent();
-            Assert.NotNull(dict);
+        var dict = WindowDictionaryPool.Rent();
+        Assert.NotNull(dict);
             dicts.Add(dict);
         }
 
@@ -101,136 +121,85 @@ public class Phase2OptimizationTests
     public void SelectCompiler_WindowFunctionQuery_ExecutesCorrectly()
     {
 
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, amount REAL, year INTEGER)");
-            DbHelper.Exec(conn, "INSERT INTO sales VALUES (1, 100, 2020), (2, 200, 2020), (3, 150, 2021)");
+        DbHelper.Exec(_conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, amount REAL, year INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO sales VALUES (1, 100, 2020), (2, 200, 2020), (3, 150, 2021)");
 
 
-            var rows = DbHelper.Query(conn, "SELECT id, amount, SUM(amount) OVER (PARTITION BY year) as yearly_total FROM sales ORDER BY id");
+        var rows = DbHelper.Query(_conn, "SELECT id, amount, SUM(amount) OVER (PARTITION BY year) as yearly_total FROM sales ORDER BY id");
 
-            Assert.NotNull(rows);
-            Assert.Equal(3, rows.Count);
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        Assert.NotNull(rows);
+        Assert.Equal(3, rows.Count);
     }
 
     [Fact]
     public void SelectCompiler_QueryPlanGeneration_PreallocationWorks()
     {
 
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE test (id INTEGER PRIMARY KEY, col1 TEXT, col2 TEXT, col3 TEXT)");
-            DbHelper.Exec(conn, "INSERT INTO test VALUES (1, 'a', 'b', 'c')");
+        DbHelper.Exec(_conn, "CREATE TABLE test (id INTEGER PRIMARY KEY, col1 TEXT, col2 TEXT, col3 TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO test VALUES (1, 'a', 'b', 'c')");
 
 
-            var result = DbHelper.Scalar(conn, "SELECT COUNT(*) FROM test");
-            Assert.NotNull(result);
-            Assert.Equal("1", result);
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        var result = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM test");
+        Assert.NotNull(result);
+        Assert.Equal("1", result);
     }
 
     [Fact]
     public void SelectCompiler_ComplexWhereClause_LinqOptimizationsWork()
     {
 
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)");
-            DbHelper.Exec(conn, "INSERT INTO users VALUES (1, 'Alice', 30), (2, 'Bob', 25), (3, 'Charlie', 35)");
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'Alice', 30), (2, 'Bob', 25), (3, 'Charlie', 35)");
 
 
-            var rows = DbHelper.Query(conn, "SELECT * FROM users WHERE id = 2");
-            Assert.Single(rows);
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        var rows = DbHelper.Query(_conn, "SELECT * FROM users WHERE id = 2");
+        Assert.Single(rows);
     }
 
     [Fact]
     public void SelectCompiler_InClauseWithPooling_Correct()
     {
 
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
-            DbHelper.Exec(conn, "INSERT INTO products VALUES (1, 'A'), (2, 'B'), (3, 'C'), (4, 'A')");
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 'A'), (2, 'B'), (3, 'C'), (4, 'A')");
 
-            var rows = DbHelper.Query(conn, "SELECT * FROM products WHERE category IN ('A', 'C') ORDER BY id");
-            Assert.Equal(3, rows.Count);
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        var rows = DbHelper.Query(_conn, "SELECT * FROM products WHERE category IN ('A', 'C') ORDER BY id");
+        Assert.Equal(3, rows.Count);
     }
 
     [Fact]
     public void SelectCompiler_AggregateWithGroupBy_PreallocationCorrect()
     {
 
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE orders (id INTEGER, customer TEXT, amount REAL)");
-            DbHelper.Exec(conn, "INSERT INTO orders VALUES (1, 'Alice', 100), (2, 'Alice', 200), (3, 'Bob', 150)");
+        DbHelper.Exec(_conn, "CREATE TABLE orders (id INTEGER, customer TEXT, amount REAL)");
+        DbHelper.Exec(_conn, "INSERT INTO orders VALUES (1, 'Alice', 100), (2, 'Alice', 200), (3, 'Bob', 150)");
 
-            var rows = DbHelper.Query(conn, "SELECT customer, SUM(amount) as total FROM orders GROUP BY customer ORDER BY customer");
-            Assert.Equal(2, rows.Count);
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        var rows = DbHelper.Query(_conn, "SELECT customer, SUM(amount) as total FROM orders GROUP BY customer ORDER BY customer");
+        Assert.Equal(2, rows.Count);
     }
 
     [Fact]
     public void SelectCompiler_LargeInClause_WindowPoolDoesNotInterfere()
     {
 
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE data (id INTEGER PRIMARY KEY, status TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE data (id INTEGER PRIMARY KEY, status TEXT)");
             for (int i = 1; i <= 100; i++)
             {
-                DbHelper.Exec(conn, $"INSERT INTO data VALUES ({i}, 'status_{i % 5}')");
+                DbHelper.Exec(_conn, $"INSERT INTO data VALUES ({i}, 'status_{i % 5}')");
             }
 
 
-            var inList = "('status_0', 'status_1', 'status_2', 'status_3', 'status_4')";
+        var inList = "('status_0', 'status_1', 'status_2', 'status_3', 'status_4')";
 
-            var result = DbHelper.Scalar(conn, $"SELECT COUNT(*) FROM data WHERE status IN {inList}");
-            Assert.Equal("100", result);
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        var result = DbHelper.Scalar(_conn, $"SELECT COUNT(*) FROM data WHERE status IN {inList}");
+        Assert.Equal("100", result);
     }
 
     [Fact]
     public void Phase2_AllPoolsIntegrate_Correctly()
     {
 
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn,
+        DbHelper.Exec(_conn,
                 "CREATE TABLE summary (" +
                 "  id INTEGER PRIMARY KEY," +
                 "  sales_date TEXT," +
@@ -243,7 +212,7 @@ public class Phase2OptimizationTests
             for (int i = 1; i <= 20; i++)
             {
                 string region = i % 3 == 0 ? "North" : (i % 3 == 1 ? "South" : "East");
-                DbHelper.Exec(conn,
+                DbHelper.Exec(_conn,
                     $"INSERT INTO summary VALUES ({i}, '2024-01-{i:D2}', '{region}', {100 * i})"
                 );
             }
@@ -252,7 +221,7 @@ public class Phase2OptimizationTests
 
 
 
-            var rows = DbHelper.Query(conn,
+        var rows = DbHelper.Query(_conn,
                 "SELECT " +
                 "  region," +
                 "  SUM(amount) as regional_total," +
@@ -264,13 +233,8 @@ public class Phase2OptimizationTests
                 "ORDER BY regional_total DESC"
             );
 
-            Assert.True(rows.Count > 0, "Query should return results");
-            Assert.Equal(2, rows.Count);
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        Assert.True(rows.Count > 0, "Query should return results");
+        Assert.Equal(2, rows.Count);
     }
 }
 

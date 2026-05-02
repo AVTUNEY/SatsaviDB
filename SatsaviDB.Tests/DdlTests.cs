@@ -7,25 +7,43 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
-public class DdlTests
+public class DdlTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public DdlTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void CreateTable()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE users (id INTEGER, name TEXT, age INTEGER)");
-        var cols = DbHelper.Column(conn, "PRAGMA table_info(users)", col: 1);
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER, name TEXT, age INTEGER)");
+        var cols = DbHelper.Column(_conn, "PRAGMA table_info(users)", col: 1);
         Assert.Equal(3, cols.Count);
     }
 
     [Fact]
     public void AlterTableRename()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE users (id INTEGER, name TEXT)");
-        DbHelper.Exec(conn, "ALTER TABLE users RENAME TO people");
-        DbHelper.Exec(conn, "ALTER TABLE people RENAME TO users");
-        var cols = DbHelper.Column(conn, "PRAGMA table_info(users)", col: 1);
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "ALTER TABLE users RENAME TO people");
+        DbHelper.Exec(_conn, "ALTER TABLE people RENAME TO users");
+        var cols = DbHelper.Column(_conn, "PRAGMA table_info(users)", col: 1);
         Assert.NotEmpty(cols);
     }
 }

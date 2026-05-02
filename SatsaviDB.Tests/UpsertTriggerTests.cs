@@ -9,16 +9,27 @@ namespace SatsaviDB.Tests;
 
 public class UpsertReturningTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public UpsertReturningTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'original')");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void InsertOrIgnoreKeepsExisting()
@@ -71,14 +82,25 @@ public class UpsertReturningTests : IDisposable
 
 public sealed class ExcludedUpsertTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public ExcludedUpsertTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT PRIMARY KEY, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,10)");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Excluded_UsesInsertedValue()
@@ -103,12 +125,16 @@ public sealed class ExcludedUpsertTests : IDisposable
 }
 
 public class TriggerTests : IDisposable
-{
-    private readonly SatsaviConnection _conn;
-
-    public TriggerTests()
     {
-        _conn = DbHelper.OpenMemory();
+        private readonly string _tempDir;
+        private readonly SatsaviConnection _conn;
+
+        public TriggerTests()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+            Directory.CreateDirectory(_tempDir);
+            var dbPath = Path.Combine(_tempDir, "test.db");
+            _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE target (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE audit_log (msg TEXT)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER trg_after_insert
@@ -116,7 +142,14 @@ public class TriggerTests : IDisposable
             BEGIN INSERT INTO audit_log VALUES ('inserted'); END");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void TriggerFiresOnInsert()
@@ -137,16 +170,27 @@ public class TriggerTests : IDisposable
 
 public sealed class RaiseFunctionTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public RaiseFunctionTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE items(id INT PRIMARY KEY, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO items VALUES(1,10)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER chk_val BEFORE INSERT ON items
             BEGIN SELECT RAISE(ABORT,'negative val') WHERE NEW.val < 0; END");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void RaiseAbort_ThrowsOnBadInsert()
@@ -164,10 +208,14 @@ public sealed class RaiseFunctionTests : IDisposable
 
 public sealed class TriggerWhenClauseTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public TriggerWhenClauseTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE items (id INTEGER PRIMARY KEY, val INTEGER)");
         DbHelper.Exec(_conn, "CREATE TABLE log (msg TEXT)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER trg_when
@@ -175,7 +223,14 @@ public sealed class TriggerWhenClauseTests : IDisposable
             WHEN NEW.val > 10
             BEGIN INSERT INTO log VALUES ('big'); END");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void WhenTrue_TriggerFires()
@@ -202,10 +257,14 @@ public sealed class TriggerWhenClauseTests : IDisposable
 }
 public sealed class TriggerUpdateOfTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public TriggerUpdateOfTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'x', 'y')");
         DbHelper.Exec(_conn, "CREATE TABLE log (msg TEXT)");
@@ -213,7 +272,14 @@ public sealed class TriggerUpdateOfTests : IDisposable
             AFTER UPDATE OF a ON t FOR EACH ROW
             BEGIN INSERT INTO log VALUES ('a_changed'); END");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void UpdateTrackedColumn_TriggerFires()
@@ -232,10 +298,14 @@ public sealed class TriggerUpdateOfTests : IDisposable
 
 public sealed class TriggerNewOldTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public TriggerNewOldTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'orig')");
         DbHelper.Exec(_conn, "CREATE TABLE log (old_val TEXT, new_val TEXT)");
@@ -243,7 +313,14 @@ public sealed class TriggerNewOldTests : IDisposable
             AFTER UPDATE ON t FOR EACH ROW
             BEGIN INSERT INTO log VALUES (OLD.val, NEW.val); END");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void OldAndNew_CapturedCorrectly()
@@ -267,16 +344,27 @@ public sealed class TriggerNewOldTests : IDisposable
 
 public sealed class InsteadOfTriggerTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public InsteadOfTriggerTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE real_t (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO real_t VALUES (1, 'a'), (2, 'b')");
         DbHelper.Exec(_conn, "CREATE VIEW v AS SELECT id, val FROM real_t");
         DbHelper.Exec(_conn, "CREATE TABLE log (msg TEXT)");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void InsteadOfInsert_FiresAndInsertsToRealTable()
@@ -311,16 +399,27 @@ public sealed class InsteadOfTriggerTests : IDisposable
 
 public sealed class TriggerWhenRaiseTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public TriggerWhenRaiseTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER trg_guard BEFORE INSERT ON t FOR EACH ROW
             WHEN NEW.val < 0
             BEGIN SELECT RAISE(ABORT, 'negative not allowed'); END");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void NegativeValue_Raises()

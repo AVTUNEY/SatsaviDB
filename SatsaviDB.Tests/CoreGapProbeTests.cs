@@ -7,9 +7,25 @@ namespace SatsaviDB.Tests;
 
 public class CoreGapProbeTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
-    public CoreGapProbeTests() { _conn = DbHelper.OpenMemory(); }
-    public void Dispose() => _conn.Dispose();
+
+    public CoreGapProbeTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void StrictTable_RejectsWrongType()

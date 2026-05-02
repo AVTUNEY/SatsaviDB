@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics;
 using Xunit;
 using SatsaviDB.Compiler;
@@ -5,151 +6,136 @@ using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Tests;
 
-public class QueryOptimizationTests
+public class QueryOptimizationTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public QueryOptimizationTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void QueryOptimizer_BasicJoinQuery()
     {
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT)");
-            DbHelper.Exec(conn, "CREATE TABLE t2 (ref_id INTEGER, score INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE t2 (ref_id INTEGER, score INTEGER)");
 
-            DbHelper.Exec(conn, "INSERT INTO t1 VALUES (1, 'a'), (2, 'b'), (3, 'c')");
-            DbHelper.Exec(conn, "INSERT INTO t2 VALUES (1, 50), (2, 60), (3, 70)");
+        DbHelper.Exec(_conn, "INSERT INTO t1 VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, "INSERT INTO t2 VALUES (1, 50), (2, 60), (3, 70)");
 
-            var sw = Stopwatch.StartNew();
-            var result = DbHelper.Query(conn, @"
+        var sw = Stopwatch.StartNew();
+        var result = DbHelper.Query(_conn, @"
                 SELECT t1.id, t1.name, t2.score 
                 FROM t1 
                 INNER JOIN t2 ON t1.id = t2.ref_id
                 WHERE t2.score > 55
                 ORDER BY t2.score DESC");
-            sw.Stop();
+        sw.Stop();
 
-            Assert.Equal(2, result.Count);
-            Assert.Equal(["3", "c", "70"], result[0]);
-            Assert.Equal(["2", "b", "60"], result[1]);
+        Assert.Equal(2, result.Count);
+        Assert.Equal(["3", "c", "70"], result[0]);
+        Assert.Equal(["2", "b", "60"], result[1]);
 
-            System.Console.WriteLine($"✓ JOIN query returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        System.Console.WriteLine($"✓ JOIN query returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
     }
 
     [Fact]
     public void BasicQueries_StillWorkAfterOptimization()
     {
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, val INTEGER)");
-            DbHelper.Exec(conn, "INSERT INTO t1 VALUES (1, 10), (2, 20), (3, 30)");
+        DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, val INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO t1 VALUES (1, 10), (2, 20), (3, 30)");
 
-            var countResult = DbHelper.Scalar(conn, "SELECT COUNT(*) FROM t1");
-            Assert.Equal("3", countResult);
-            System.Console.WriteLine($"✓ SELECT COUNT(*) returned {countResult}");
+        var countResult = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM t1");
+        Assert.Equal("3", countResult);
+        System.Console.WriteLine($"✓ SELECT COUNT(*) returned {countResult}");
 
-            var whereResult = DbHelper.Query(conn, "SELECT val FROM t1 WHERE val > 15 ORDER BY val");
-            Assert.Equal(2, whereResult.Count);
-            Assert.Equal(["20"], whereResult[0]);
-            Assert.Equal(["30"], whereResult[1]);
-            System.Console.WriteLine($"✓ WHERE clause returned {whereResult.Count} rows");
+        var whereResult = DbHelper.Query(_conn, "SELECT val FROM t1 WHERE val > 15 ORDER BY val");
+        Assert.Equal(2, whereResult.Count);
+        Assert.Equal(["20"], whereResult[0]);
+        Assert.Equal(["30"], whereResult[1]);
+        System.Console.WriteLine($"✓ WHERE clause returned {whereResult.Count} rows");
 
-            var avgResult = DbHelper.Scalar(conn, "SELECT AVG(val) FROM t1");
-            Assert.Equal("20.0", avgResult);
-            System.Console.WriteLine($"✓ AVG function returned {avgResult}");
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        var avgResult = DbHelper.Scalar(_conn, "SELECT AVG(val) FROM t1");
+        Assert.Equal("20.0", avgResult);
+        System.Console.WriteLine($"✓ AVG function returned {avgResult}");
     }
 
     [Fact]
     public void GroupByQueries_WorkCorrectly()
     {
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE t1 (id INTEGER, category TEXT, val INTEGER)");
-            DbHelper.Exec(conn, @"
+        DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER, category TEXT, val INTEGER)");
+        DbHelper.Exec(_conn, @"
                 INSERT INTO t1 VALUES 
                 (1, 'A', 10), (2, 'A', 20), (3, 'B', 30), (4, 'B', 40)");
 
-            var sw = Stopwatch.StartNew();
-            var result = DbHelper.Query(conn, @"
+        var sw = Stopwatch.StartNew();
+        var result = DbHelper.Query(_conn, @"
                 SELECT category, COUNT(*) as cnt, SUM(val) as total
                 FROM t1
                 GROUP BY category
                 ORDER BY category");
-            sw.Stop();
+        sw.Stop();
 
-            Assert.Equal(2, result.Count);
-            Assert.Equal(["A", "2", "30"], result[0]);
-            Assert.Equal(["B", "2", "70"], result[1]);
+        Assert.Equal(2, result.Count);
+        Assert.Equal(["A", "2", "30"], result[0]);
+        Assert.Equal(["B", "2", "70"], result[1]);
 
-            System.Console.WriteLine($"✓ GROUP BY returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        System.Console.WriteLine($"✓ GROUP BY returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
     }
 
     [Fact]
     public void OrderByAndLimit_WorkEfficiently()
     {
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE t1 (id INTEGER, val INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER, val INTEGER)");
             for (int i = 1; i <= 100; i++)
             {
-                DbHelper.Exec(conn, $"INSERT INTO t1 VALUES ({i}, {i * 10})");
+                DbHelper.Exec(_conn, $"INSERT INTO t1 VALUES ({i}, {i * 10})");
             }
 
-            var sw = Stopwatch.StartNew();
-            var result = DbHelper.Query(conn, @"
+        var sw = Stopwatch.StartNew();
+        var result = DbHelper.Query(_conn, @"
                 SELECT id, val FROM t1
                 WHERE val > 500
                 ORDER BY val DESC
                 LIMIT 5");
-            sw.Stop();
+        sw.Stop();
 
-            Assert.Equal(5, result.Count);
-            Assert.Equal(["100", "1000"], result[0]);
-            Assert.Equal(["99", "990"], result[1]);
-            Assert.Equal(["98", "980"], result[2]);
+        Assert.Equal(5, result.Count);
+        Assert.Equal(["100", "1000"], result[0]);
+        Assert.Equal(["99", "990"], result[1]);
+        Assert.Equal(["98", "980"], result[2]);
 
-            System.Console.WriteLine($"✓ ORDER BY + LIMIT returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        System.Console.WriteLine($"✓ ORDER BY + LIMIT returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
     }
 
     [Fact]
     public void ComplexQuery_WithMultipleOptimizations()
     {
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER)");
-            DbHelper.Exec(conn, "CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT)");
-            DbHelper.Exec(conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, user_id INTEGER, amount REAL)");
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, user_id INTEGER, amount REAL)");
 
-            DbHelper.Exec(conn, "INSERT INTO departments VALUES (1, 'Sales'), (2, 'Support')");
-            DbHelper.Exec(conn, "INSERT INTO users VALUES (1, 'Alice', 1), (2, 'Bob', 1), (3, 'Charlie', 2)");
-            DbHelper.Exec(conn,
+        DbHelper.Exec(_conn, "INSERT INTO departments VALUES (1, 'Sales'), (2, 'Support')");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'Alice', 1), (2, 'Bob', 1), (3, 'Charlie', 2)");
+        DbHelper.Exec(_conn,
                 "INSERT INTO sales VALUES (1, 1, 100.0), (2, 1, 200.0), (3, 2, 150.0), (4, 3, 300.0), (5, 3, 250.0)");
 
-            var sw = Stopwatch.StartNew();
-            var result = DbHelper.Query(conn, @"
+        var sw = Stopwatch.StartNew();
+        var result = DbHelper.Query(_conn, @"
                 SELECT 
                     d.name as dept,
                     COUNT(*) as sale_count,
@@ -160,25 +146,17 @@ public class QueryOptimizationTests
                 GROUP BY d.name
                 HAVING COUNT(*) >= 2
                 ORDER BY total_sales DESC");
-            sw.Stop();
+        sw.Stop();
 
-            Assert.True(result.Count >= 1);
-            System.Console.WriteLine($"✓ Complex query returned {result.Count} row(s) in {sw.ElapsedMilliseconds}ms");
-        }
-        finally
-        {
-            conn.Dispose();
-        }
+        Assert.True(result.Count >= 1);
+        System.Console.WriteLine($"✓ Complex query returned {result.Count} row(s) in {sw.ElapsedMilliseconds}ms");
     }
 
     [Fact]
     public void SelfJoin_OptimizationDetected()
     {
-        var conn = DbHelper.OpenMemory();
-        try
-        {
-            DbHelper.Exec(conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER)");
-            DbHelper.Exec(conn, @"
+        DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER)");
+        DbHelper.Exec(_conn, @"
                 INSERT INTO emp VALUES 
                 (1, 'Alice', NULL),
                 (2, 'Bob', 1),
@@ -186,9 +164,9 @@ public class QueryOptimizationTests
                 (4, 'Diana', 2),
                 (5, 'Eve', 2)");
 
-            var sw = Stopwatch.StartNew();
+        var sw = Stopwatch.StartNew();
 
-            var result = DbHelper.Query(conn, @"
+        var result = DbHelper.Query(_conn, @"
                 SELECT 
                     e1.name as employee_name,
                     e2.name as manager_name
@@ -197,40 +175,33 @@ public class QueryOptimizationTests
                 WHERE e1.manager_id IS NOT NULL
                 ORDER BY e1.name");
 
-            sw.Stop();
+        sw.Stop();
 
-            Assert.Equal(4, result.Count);
-            Assert.Equal(["Bob", "Alice"], result[0]);
-            Assert.Equal(["Charlie", "Alice"], result[1]);
-            Assert.Equal(["Diana", "Bob"], result[2]);
-            Assert.Equal(["Eve", "Bob"], result[3]);
+        Assert.Equal(4, result.Count);
+        Assert.Equal(["Bob", "Alice"], result[0]);
+        Assert.Equal(["Charlie", "Alice"], result[1]);
+        Assert.Equal(["Diana", "Bob"], result[2]);
+        Assert.Equal(["Eve", "Bob"], result[3]);
 
-            System.Console.WriteLine($"✓ Self-join query returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
-            System.Console.WriteLine($"  Employee → Manager relationships:");
+        System.Console.WriteLine($"✓ Self-join query returned {result.Count} rows in {sw.ElapsedMilliseconds}ms");
+        System.Console.WriteLine($"  Employee → Manager relationships:");
             foreach (var row in result)
             {
                 System.Console.WriteLine($"    {row[0]} → {row[1]}");
             }
-        }
-        finally
-        {
-            conn.Dispose();
-        }
     }
 
 
     [Fact]
     public void UnionAll_Streams_Results_Without_Ephemeral_Table()
     {
-        using var db = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER, value TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE t2 (id INTEGER, value TEXT)");
 
-        DbHelper.Exec(db, "CREATE TABLE t1 (id INTEGER, value TEXT)");
-        DbHelper.Exec(db, "CREATE TABLE t2 (id INTEGER, value TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t1 VALUES (1, 'a'), (2, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO t2 VALUES (3, 'c'), (4, 'd')");
 
-        DbHelper.Exec(db, "INSERT INTO t1 VALUES (1, 'a'), (2, 'b')");
-        DbHelper.Exec(db, "INSERT INTO t2 VALUES (3, 'c'), (4, 'd')");
-
-        using var cmd = db.CreateCommand();
+        using var cmd = _conn.CreateCommand();
         cmd.CommandText = "SELECT id, value FROM t1 UNION ALL SELECT id, value FROM t2";
         using var reader = cmd.ExecuteReader();
 
@@ -250,15 +221,13 @@ public class QueryOptimizationTests
     [Fact]
     public void UnionAll_With_Limit_Streams_Correct_Count()
     {
-        using var db = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE a (n INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE b (n INTEGER)");
 
-        DbHelper.Exec(db, "CREATE TABLE a (n INTEGER)");
-        DbHelper.Exec(db, "CREATE TABLE b (n INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO a VALUES (1), (2), (3)");
+        DbHelper.Exec(_conn, "INSERT INTO b VALUES (4), (5), (6)");
 
-        DbHelper.Exec(db, "INSERT INTO a VALUES (1), (2), (3)");
-        DbHelper.Exec(db, "INSERT INTO b VALUES (4), (5), (6)");
-
-        using var cmd = db.CreateCommand();
+        using var cmd = _conn.CreateCommand();
         cmd.CommandText = "SELECT n FROM a UNION ALL SELECT n FROM b LIMIT 4";
         using var reader = cmd.ExecuteReader();
 
@@ -273,15 +242,13 @@ public class QueryOptimizationTests
     [Fact]
     public void UnionAll_With_Offset_Streams_Correctly()
     {
-        using var db = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE x (n INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE y (n INTEGER)");
 
-        DbHelper.Exec(db, "CREATE TABLE x (n INTEGER)");
-        DbHelper.Exec(db, "CREATE TABLE y (n INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO x VALUES (10), (20)");
+        DbHelper.Exec(_conn, "INSERT INTO y VALUES (30), (40), (50)");
 
-        DbHelper.Exec(db, "INSERT INTO x VALUES (10), (20)");
-        DbHelper.Exec(db, "INSERT INTO y VALUES (30), (40), (50)");
-
-        using var cmd = db.CreateCommand();
+        using var cmd = _conn.CreateCommand();
         cmd.CommandText = "SELECT n FROM x UNION ALL SELECT n FROM y LIMIT 3 OFFSET 1";
         using var reader = cmd.ExecuteReader();
 
@@ -296,131 +263,123 @@ public class QueryOptimizationTests
     [Fact]
     public void OrderBy_Sorting_Query_Works_Correctly()
     {
-        using var db = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE data (id INTEGER, score INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO data VALUES (3, 75, 'charlie'), (1, 90, 'alice'), (2, 85, 'bob')");
 
-        DbHelper.Exec(db, "CREATE TABLE data (id INTEGER, score INTEGER, name TEXT)");
-        DbHelper.Exec(db, "INSERT INTO data VALUES (3, 75, 'charlie'), (1, 90, 'alice'), (2, 85, 'bob')");
-
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id FROM data ORDER BY id ASC";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<int>();
+        var results = new List<int>();
             while (reader.Read())
                 results.Add(reader.GetInt32(0));
 
-            Assert.Equal(new[] { 1, 2, 3 }, results);
+        Assert.Equal(new[] { 1, 2, 3 }, results);
         }
 
         // Test ORDER BY DESC
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id FROM data ORDER BY id DESC";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<int>();
+        var results = new List<int>();
             while (reader.Read())
                 results.Add(reader.GetInt32(0));
 
-            Assert.Equal(new[] { 3, 2, 1 }, results);
+        Assert.Equal(new[] { 3, 2, 1 }, results);
         }
 
         // Test multi-column ORDER BY
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id, score FROM data ORDER BY score DESC, id ASC";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<(int, int)>();
+        var results = new List<(int, int)>();
             while (reader.Read())
                 results.Add((reader.GetInt32(0), reader.GetInt32(1)));
 
-            Assert.Equal(new[] { (1, 90), (2, 85), (3, 75) }, results);
+        Assert.Equal(new[] { (1, 90), (2, 85), (3, 75) }, results);
         }
     }
 
     [Fact]
     public void OrderBy_With_Limit_Returns_Limited_Rows()
     {
-        using var db = DbHelper.OpenMemory();
-
-        DbHelper.Exec(db, "CREATE TABLE scores (value INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE scores (value INTEGER)");
         for (int i = 1; i <= 10; i++)
-            DbHelper.Exec(db, $"INSERT INTO scores VALUES ({i})");
+        DbHelper.Exec(_conn, $"INSERT INTO scores VALUES ({i})");
 
         // Test ORDER BY DESC LIMIT 3 (should get 10, 9, 8)
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT value FROM scores ORDER BY value DESC LIMIT 3";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<int>();
+        var results = new List<int>();
             while (reader.Read())
                 results.Add(reader.GetInt32(0));
 
-            Assert.Equal(3, results.Count);
-            Assert.Equal(new[] { 10, 9, 8 }, results);
+        Assert.Equal(3, results.Count);
+        Assert.Equal(new[] { 10, 9, 8 }, results);
         }
 
         // Test ORDER BY ASC LIMIT 3 (should get 1, 2, 3)
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT value FROM scores ORDER BY value ASC LIMIT 3";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<int>();
+        var results = new List<int>();
             while (reader.Read())
                 results.Add(reader.GetInt32(0));
 
-            Assert.Equal(3, results.Count);
-            Assert.Equal(new[] { 1, 2, 3 }, results);
+        Assert.Equal(3, results.Count);
+        Assert.Equal(new[] { 1, 2, 3 }, results);
         }
     }
 
     [Fact]
     public void OrderBy_With_Limit_And_Offset()
     {
-        using var db = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE items (id INTEGER, priority INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO items VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)");
 
-        DbHelper.Exec(db, "CREATE TABLE items (id INTEGER, priority INTEGER)");
-        DbHelper.Exec(db, "INSERT INTO items VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)");
-
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT priority FROM items ORDER BY priority DESC LIMIT 2 OFFSET 1";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<int>();
+        var results = new List<int>();
             while (reader.Read())
                 results.Add(reader.GetInt32(0));
 
             // Should skip 50 (offset 1), then get next 2: 40, 30
-            Assert.Equal(2, results.Count);
-            Assert.Equal(new[] { 40, 30 }, results);
+        Assert.Equal(2, results.Count);
+        Assert.Equal(new[] { 40, 30 }, results);
         }
     }
 
     [Fact]
     public void OrderBy_Null_Values_Sort_Correctly()
     {
-        using var db = DbHelper.OpenMemory();
+        DbHelper.Exec(_conn, "CREATE TABLE vals (id INTEGER, val TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO vals VALUES (1, 'z'), (2, NULL), (3, 'a'), (4, NULL), (5, 'b')");
 
-        DbHelper.Exec(db, "CREATE TABLE vals (id INTEGER, val TEXT)");
-        DbHelper.Exec(db, "INSERT INTO vals VALUES (1, 'z'), (2, NULL), (3, 'a'), (4, NULL), (5, 'b')");
-
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id FROM vals ORDER BY val ASC";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<int>();
+        var results = new List<int>();
             while (reader.Read())
                 results.Add(reader.GetInt32(0));
 
-            Assert.Equal(5, results.Count);
-            Assert.True(results[0] == 2 || results[0] == 4);
-            Assert.True(results[1] == 2 || results[1] == 4);
+        Assert.Equal(5, results.Count);
+        Assert.True(results[0] == 2 || results[0] == 4);
+        Assert.True(results[1] == 2 || results[1] == 4);
         }
     }
 
@@ -523,21 +482,19 @@ public class QueryOptimizationTests
     [Fact]
     public void ExternalSorter_Integration_OrderBy_With_Limit()
     {
-        using var db = DbHelper.OpenMemory();
-
-        DbHelper.Exec(db, "CREATE TABLE products (id INTEGER, price REAL)");
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER, price REAL)");
 
         for (int i = 1; i <= 100; i++)
         {
-            DbHelper.Exec(db, $"INSERT INTO products VALUES ({i}, {i * 1.5})");
+        DbHelper.Exec(_conn, $"INSERT INTO products VALUES ({i}, {i * 1.5})");
         }
 
-        using (var cmd = db.CreateCommand())
+        using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = "SELECT id, price FROM products ORDER BY price DESC LIMIT 10";
             using var reader = cmd.ExecuteReader();
 
-            var results = new List<(int, double)>();
+        var results = new List<(int, double)>();
             while (reader.Read())
             {
                 results.Add((
@@ -546,7 +503,7 @@ public class QueryOptimizationTests
                 ));
             }
 
-            Assert.Equal(10, results.Count);
+        Assert.Equal(10, results.Count);
 
             for (int i = 1; i < results.Count; i++)
             {
@@ -554,19 +511,17 @@ public class QueryOptimizationTests
                     $"Results not sorted: {results[i - 1].Item2} < {results[i].Item2}");
             }
 
-            Assert.Equal(150.0, results[0].Item2);
+        Assert.Equal(150.0, results[0].Item2);
         }
     }
 
     [Fact]
     public void ExternalSorter_Integration_SelectCompiler_Marks_Sorts()
     {
-        using var db = DbHelper.OpenMemory();
-
-        DbHelper.Exec(db, "CREATE TABLE test_table (id INTEGER, value TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE test_table (id INTEGER, value TEXT)");
         for (int i = 1; i <= 100; i++)
         {
-            DbHelper.Exec(db, $"INSERT INTO test_table VALUES ({i}, 'value_{i}')");
+        DbHelper.Exec(_conn, $"INSERT INTO test_table VALUES ({i}, 'value_{i}')");
         }
 
         var parser = new Parser("SELECT * FROM test_table ORDER BY value DESC LIMIT 100");
@@ -611,7 +566,7 @@ public class QueryOptimizationTests
         System.Console.WriteLine("Buffer initialized:");
         for (int i = 0; i < 10; i++)
         {
-            System.Console.WriteLine($"  buf[{i * stride + 0}].I = {buf[i * stride + 0].I} (flags={buf[i * stride + 0].Flags})");
+        System.Console.WriteLine($"  buf[{i * stride + 0}].I = {buf[i * stride + 0].I} (flags={buf[i * stride + 0].Flags})");
         }
         
         var desc = new bool[] { true }; // DESC order
@@ -629,7 +584,7 @@ public class QueryOptimizationTests
         {
             bool added = heap.TryAddRow(i);
             long price = buf[i * stride + 0].I;
-            System.Console.WriteLine($"  Row {i} (price={price}): {(added ? "ADDED" : "NOT IN TOP-K")}");
+        System.Console.WriteLine($"  Row {i} (price={price}): {(added ? "ADDED" : "NOT IN TOP-K")}");
         }
         
         var sorted = heap.ExtractSorted();
@@ -639,7 +594,7 @@ public class QueryOptimizationTests
         {
             int rowIdx = sorted[i];
             long price = buf[rowIdx * stride + 0].I;
-            System.Console.WriteLine($"  Position {i}: Row {rowIdx} (price={price})");
+        System.Console.WriteLine($"  Position {i}: Row {rowIdx} (price={price})");
         }
         
         Assert.Equal(3, sorted.Length);
@@ -653,7 +608,7 @@ public class QueryOptimizationTests
         
         for (int i = 1; i < prices.Count; i++)
         {
-            Assert.True(prices[i - 1] >= prices[i],
+        Assert.True(prices[i - 1] >= prices[i],
                 $"Not in DESC order: prices[{i-1}]={prices[i-1]} >= prices[{i}]={prices[i]}");
         }
         
@@ -677,7 +632,7 @@ public class QueryOptimizationTests
         System.Console.WriteLine("Buffer initialized:");
         for (int i = 0; i < 10; i++)
         {
-            System.Console.WriteLine($"  buf[{i * stride + 0}].I = {buf[i * stride + 0].I} (flags={buf[i * stride + 0].Flags})");
+        System.Console.WriteLine($"  buf[{i * stride + 0}].I = {buf[i * stride + 0].I} (flags={buf[i * stride + 0].Flags})");
         }
         
         var desc = new bool[] { false }; // ASC order
@@ -695,7 +650,7 @@ public class QueryOptimizationTests
         {
             bool added = heap.TryAddRow(i);
             long price = buf[i * stride + 0].I;
-            System.Console.WriteLine($"  Row {i} (price={price}): {(added ? "ADDED" : "NOT IN TOP-K")}");
+        System.Console.WriteLine($"  Row {i} (price={price}): {(added ? "ADDED" : "NOT IN TOP-K")}");
         }
         
         var sorted = heap.ExtractSorted();
@@ -705,7 +660,7 @@ public class QueryOptimizationTests
         {
             int rowIdx = sorted[i];
             long price = buf[rowIdx * stride + 0].I;
-            System.Console.WriteLine($"  Position {i}: Row {rowIdx} (price={price})");
+        System.Console.WriteLine($"  Position {i}: Row {rowIdx} (price={price})");
         }
 
         Assert.Equal(3, sorted.Length);
@@ -719,7 +674,7 @@ public class QueryOptimizationTests
         
         for (int i = 1; i < prices.Count; i++)
         {
-            Assert.True(prices[i - 1] <= prices[i],
+        Assert.True(prices[i - 1] <= prices[i],
                 $"Not in ASC order: prices[{i-1}]={prices[i-1]} <= prices[{i}]={prices[i]}");
         }
         

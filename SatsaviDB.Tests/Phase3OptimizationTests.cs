@@ -5,8 +5,28 @@ using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Tests;
 
-public class Phase3OptimizationTests
+public class Phase3OptimizationTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public Phase3OptimizationTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void Mem_FlattendAuxFields_SetAndGetNZero()
     {
@@ -228,33 +248,30 @@ public class Phase3OptimizationTests
     [Fact]
     public void Mem_QueryExecution_WithAuxFields()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val TEXT)");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES (1, 'one'), (2, 'two'), (3, 'three')");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'one'), (2, 'two'), (3, 'three')");
 
-        var rows = DbHelper.Query(conn, "SELECT * FROM t");
+        var rows = DbHelper.Query(_conn, "SELECT * FROM t");
         Assert.Equal(3, rows.Count);
     }
 
     [Fact]
     public void Mem_InClause_WithFlatAuxStructure()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val INTEGER)");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, val INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)");
 
-        var rows = DbHelper.Query(conn, "SELECT * FROM t WHERE id IN (1, 3, 5)");
+        var rows = DbHelper.Query(_conn, "SELECT * FROM t WHERE id IN (1, 3, 5)");
         Assert.Equal(3, rows.Count);
     }
 
     [Fact]
     public void Mem_GroupByAgg_WithAuxFields()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, val INTEGER)");
-        DbHelper.Exec(conn, "INSERT INTO t VALUES (1, 'A', 10), (2, 'A', 20), (3, 'B', 30), (4, 'B', 40)");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, val INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'A', 10), (2, 'A', 20), (3, 'B', 30), (4, 'B', 40)");
 
-        var rows = DbHelper.Query(conn, "SELECT grp, SUM(val) as total FROM t GROUP BY grp ORDER BY grp");
+        var rows = DbHelper.Query(_conn, "SELECT grp, SUM(val) as total FROM t GROUP BY grp ORDER BY grp");
         Assert.Equal(2, rows.Count);
     }
 }

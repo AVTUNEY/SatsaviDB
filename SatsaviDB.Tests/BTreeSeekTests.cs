@@ -5,21 +5,40 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
-public class BTreeSeekTests
+public class BTreeSeekTests : IDisposable
 {
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public BTreeSeekTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
+
     [Fact]
     public void Seek_Sequential100k_AllRowsFound()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
-        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
+        DbHelper.Exec(_conn, "BEGIN");
         for (int i = 0; i < 100000; i++)
-            DbHelper.Exec(conn, $"INSERT INTO t VALUES({i},{i * 3});");
-        DbHelper.Exec(conn, "COMMIT");
+            DbHelper.Exec(_conn, $"INSERT INTO t VALUES({i},{i * 3});");
+        DbHelper.Exec(_conn, "COMMIT");
 
         for (int id = 0; id < 100000; id++)
         {
-            var v = DbHelper.Scalar(conn, "SELECT v FROM t WHERE id = " + id);
+            var v = DbHelper.Scalar(_conn, "SELECT v FROM t WHERE id = " + id);
             Assert.NotNull(v);
             Assert.Equal((long)id * 3, Convert.ToInt64(v));
         }
@@ -28,16 +47,15 @@ public class BTreeSeekTests
     [Fact]
     public void Seek_Reverse20k_AllRowsFound()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
-        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
+        DbHelper.Exec(_conn, "BEGIN");
         for (int i = 20000 - 1; i >= 0; i--)
-            DbHelper.Exec(conn, $"INSERT INTO t VALUES({i},{i * 7});");
-        DbHelper.Exec(conn, "COMMIT");
+            DbHelper.Exec(_conn, $"INSERT INTO t VALUES({i},{i * 7});");
+        DbHelper.Exec(_conn, "COMMIT");
 
         for (int id = 0; id < 20000; id++)
         {
-            var v = DbHelper.Scalar(conn, "SELECT v FROM t WHERE id = " + id);
+            var v = DbHelper.Scalar(_conn, "SELECT v FROM t WHERE id = " + id);
             Assert.NotNull(v);
             Assert.Equal((long)id * 7, Convert.ToInt64(v));
         }
@@ -56,16 +74,15 @@ public class BTreeSeekTests
             (ids[i], ids[j]) = (ids[j], ids[i]);
         }
 
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
-        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
+        DbHelper.Exec(_conn, "BEGIN");
         foreach (var id in ids)
-            DbHelper.Exec(conn, $"INSERT INTO t VALUES({id},{id * 11});");
-        DbHelper.Exec(conn, "COMMIT");
+            DbHelper.Exec(_conn, $"INSERT INTO t VALUES({id},{id * 11});");
+        DbHelper.Exec(_conn, "COMMIT");
 
         foreach (var id in ids)
         {
-            var v = DbHelper.Scalar(conn, "SELECT v FROM t WHERE id = " + id);
+            var v = DbHelper.Scalar(_conn, "SELECT v FROM t WHERE id = " + id);
             Assert.NotNull(v);
             Assert.Equal((long)id * 11, Convert.ToInt64(v));
         }
@@ -74,12 +91,11 @@ public class BTreeSeekTests
     [Fact]
     public void Seek_PreviouslyMissingRowids_Found()
     {
-        using var conn = DbHelper.OpenMemory();
-        DbHelper.Exec(conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
-        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");
+        DbHelper.Exec(_conn, "BEGIN");
         for (int i = 0; i < 100000; i++)
-            DbHelper.Exec(conn, $"INSERT INTO t VALUES({i},{i});");
-        DbHelper.Exec(conn, "COMMIT");
+            DbHelper.Exec(_conn, $"INSERT INTO t VALUES({i},{i});");
+        DbHelper.Exec(_conn, "COMMIT");
 
         int[] regressionIds = {
             183, 523, 1203, 2393, 4943, 9873, 18862, 35722, 35858, 36130,
@@ -87,7 +103,7 @@ public class BTreeSeekTests
         };
         foreach (var id in regressionIds)
         {
-            var v = DbHelper.Scalar(conn, "SELECT v FROM t WHERE id = " + id);
+            var v = DbHelper.Scalar(_conn, "SELECT v FROM t WHERE id = " + id);
             Assert.NotNull(v);
             Assert.Equal((long)id, Convert.ToInt64(v));
         }

@@ -4,11 +4,15 @@ namespace SatsaviDB.Tests;
 
 public sealed class SorterCompareTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public SorterCompareTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER, grp INTEGER, val INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,1,10)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (2,1,20)");
@@ -17,7 +21,14 @@ public sealed class SorterCompareTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (5,3,50)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void GroupBy_SingleKey_Sum()
@@ -109,11 +120,15 @@ public sealed class SorterCompareTests : IDisposable
 
 public sealed class AggInverseTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public AggInverseTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,10)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (2,20)");
@@ -122,7 +137,14 @@ public sealed class AggInverseTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (5,50)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void SlidingWindow_Sum_1Preceding_1Following()
