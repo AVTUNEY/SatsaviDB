@@ -50,16 +50,27 @@ public class DdlTests : IDisposable
 
 public sealed class ViewTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public ViewTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER, name TEXT, salary REAL, dept_id INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Alice',90000,1),(2,'Bob',70000,1),(3,'Carol',80000,2),(4,'Dave',60000,2)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void CreateView_SimpleSelect()
@@ -235,9 +246,25 @@ public sealed class ViewTests : IDisposable
 
 public sealed class StrictTableTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
-    public StrictTableTests() { _conn = DbHelper.OpenMemory(); }
-    public void Dispose() => _conn.Dispose();
+
+    public StrictTableTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void StrictTable_InsertValidInteger()
@@ -300,9 +327,25 @@ public sealed class StrictTableTests : IDisposable
 
 public sealed class AlterDropColumnTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
-    public AlterDropColumnTests() { _conn = DbHelper.OpenMemory(); }
-    public void Dispose() => _conn.Dispose();
+
+    public AlterDropColumnTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void DropColumn_RemovesColumnFromSchema()

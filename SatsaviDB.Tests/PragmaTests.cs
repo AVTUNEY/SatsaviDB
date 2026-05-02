@@ -43,9 +43,25 @@ public class PragmaTests : IDisposable
 
 public sealed class PragmaExtrasTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
-    public PragmaExtrasTests() { _conn = DbHelper.OpenMemory(); }
-    public void Dispose() => _conn.Dispose();
+
+    public PragmaExtrasTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Pragma_ForeignKeys_Set()
@@ -165,9 +181,25 @@ public sealed class PragmaExtrasTests : IDisposable
 
 public sealed class PragmaHeaderTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
-    public PragmaHeaderTests() { _conn = DbHelper.OpenMemory(); }
-    public void Dispose() => _conn.Dispose();
+
+    public PragmaHeaderTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void PageSize_ReturnsActual()

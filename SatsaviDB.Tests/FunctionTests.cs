@@ -308,9 +308,27 @@ public class JsonFunctionTests : IDisposable
         => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));
 }
 
-public class Base64FunctionTests
+public class Base64FunctionTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public Base64FunctionTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Base64_EncodesText()
@@ -350,9 +368,27 @@ public class Base64FunctionTests
     }
 }
 
-public class NewGapFunctionTests
+public class NewGapFunctionTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _conn;
+
+    public NewGapFunctionTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact] public void Jsonb_Valid_Returns1() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT jsonb_valid('[1,2]')"));
     [Fact] public void Jsonb_Quote_WrapsInQuotes() => Assert.Equal("\"hello\"", DbHelper.Scalar(_conn, "SELECT jsonb_quote('hello')"));

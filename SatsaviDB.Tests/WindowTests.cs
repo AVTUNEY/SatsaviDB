@@ -4,11 +4,15 @@ namespace SatsaviDB.Tests;
 
 public class WindowFunctionTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public WindowFunctionTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE wf (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO wf VALUES (1, 'a')");
         DbHelper.Exec(_conn, "INSERT INTO wf VALUES (2, 'b')");
@@ -26,7 +30,14 @@ public class WindowFunctionTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO lag_t VALUES (3, 30)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void RowNumber()
@@ -66,14 +77,25 @@ public class WindowFunctionTests : IDisposable
 
 public sealed class NamedWindowTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public NamedWindowTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(x INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1),(2),(3),(4),(5)");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void NamedWindow_RowNumber()
@@ -104,14 +126,25 @@ public sealed class NamedWindowTests : IDisposable
 
 public sealed class WindowFrameTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public WindowFrameTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT, v INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40),(5,50)");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Frame_Rows_1Preceding_1Following_Sum()
@@ -181,11 +214,15 @@ public sealed class WindowFrameTests : IDisposable
 
 public sealed class WindowInArithmeticTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public WindowInArithmeticTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Alice',95000)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (2,'Bob',82000)");
@@ -193,7 +230,14 @@ public sealed class WindowInArithmeticTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (4,'Dave',68000)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void SalaryMinusLag_ReturnsArithmeticResult()
@@ -264,11 +308,15 @@ public sealed class WindowInArithmeticTests : IDisposable
 
 public sealed class ChainedCteTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public ChainedCteTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER, salary INTEGER)");
         DbHelper.Exec(_conn, "CREATE TABLE dept (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO dept VALUES (1,'Engineering'),(2,'Marketing'),(3,'Sales')");
@@ -280,7 +328,14 @@ public sealed class ChainedCteTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (6,'Frank',3,75000)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void TwoCtes_SecondReferencesFirst_CorrectRowCount()
@@ -375,11 +430,15 @@ public sealed class ChainedCteTests : IDisposable
 
 public sealed class RangeFrameTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
     public RangeFrameTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE scores (id INT, grp INT, val INT)");
         DbHelper.Exec(_conn,
             "INSERT INTO scores VALUES " +
@@ -387,7 +446,14 @@ public sealed class RangeFrameTests : IDisposable
             "(5,2,5),(6,2,5),(7,2,15)");
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Range_CurrentRow_IncludesPeers_Sum()
@@ -433,15 +499,26 @@ public sealed class RangeFrameTests : IDisposable
 
 public sealed class RangeFrameExtendedTests : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
     public RangeFrameExtendedTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
 
         DbHelper.Exec(_conn, "CREATE TABLE t (id INT, grp TEXT, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'A',30),(2,'A',30),(3,'A',35),(4,'A',40),(5,'B',10),(6,'B',10),(7,'B',15)");
     }
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void Range_CurrentRow_PeerGroup_BothPeersGetSameSum()
@@ -492,9 +569,23 @@ public sealed class RangeFrameExtendedTests : IDisposable
 
 public sealed class VdbeOpcodeSmoke : IDisposable
 {
+    private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
-    public VdbeOpcodeSmoke() => _conn = DbHelper.OpenMemory();
-    public void Dispose() => _conn.Dispose();
+    public VdbeOpcodeSmoke()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        _conn = DbHelper.OpenFile(dbPath);
+    }
+    public void Dispose()
+    {
+        try { _conn?.Dispose(); }
+        catch { }
+
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); }
+        catch { }
+    }
 
     [Fact]
     public void DropTable_Removes_Table()
