@@ -5,9 +5,6 @@ namespace SatsaviDB.Utils.Common;
 
 public sealed class SatsaviHash
 {
-
-    private const uint KnuthConst = 0x9E3779B1u;
-
     private HashElem?[] _table = Array.Empty<HashElem?>();
     private HashElem? _first;
     private int _count;
@@ -104,11 +101,10 @@ public sealed class SatsaviHash
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Hash(string key)
     {
-        uint h = 0;
+        uint h = 5381u;
         foreach (var c in key)
         {
-
-            h = h * KnuthConst ^ (uint)(c & 0xDF);
+            h = unchecked((h << 5) + h) ^ c;
         }
         return h;
     }

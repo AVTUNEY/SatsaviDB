@@ -27,10 +27,7 @@ public class HashJoinTable
 
     public HashJoinTable(int estimatedRows = 10_000)
     {
-
-
-        _bucketCount = RoundToPowerOfTwo(Math.Max(Math.Max(estimatedRows / 2, 512), 256));
-        _buckets = new Dictionary<ulong, List<RowData>>(_bucketCount);
+        _buckets = new Dictionary<ulong, List<RowData>>(estimatedRows / 2);
         _currentMatchList = null;
         _currentMatchIndex = 0;
         _matchedRows = new HashSet<(ulong, int)>();
@@ -39,8 +36,6 @@ public class HashJoinTable
 
     public void Insert(ulong hashKey, RowData row)
     {
-        var bucket = hashKey % (ulong)_bucketCount;
-
         if (!_buckets.TryGetValue(hashKey, out var list))
         {
             list = new List<RowData>();

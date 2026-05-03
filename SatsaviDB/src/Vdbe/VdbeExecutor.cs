@@ -27,6 +27,7 @@ public sealed class VdbeExecutor
 {
     private readonly Vdbe _v;
     private readonly IndexSeekBuffer _seekBuffer;
+    private readonly Utf8ConversionCache _utf8Cache;
 
     private AggSlot[] _aggSlots = null!;
     private int _aggCount = 0;
@@ -57,7 +58,8 @@ public sealed class VdbeExecutor
 
         if (_aggSlots == null)
         {
-            _aggSlots = AggSlotArrayPool.Rent(4);
+            // Optimization: Use initial capacity of 8 instead of 4 to reduce array copies
+            _aggSlots = AggSlotArrayPool.Rent(8);
             _aggCount = 0;
         }
 
@@ -70,8 +72,9 @@ public sealed class VdbeExecutor
 
         if (_aggCount == _aggSlots.Length)
         {
-
-            AggSlot[] newArray = AggSlotArrayPool.Rent(_aggSlots.Length * 2);
+            // Optimization: Use growth factor of 1.5x instead of 2x for better memory use
+            int newCapacity = (_aggSlots.Length * 3) / 2;
+            AggSlot[] newArray = AggSlotArrayPool.Rent(newCapacity);
             Array.Copy(_aggSlots, newArray, _aggCount);
             AggSlotArrayPool.Return(_aggSlots);
             _aggSlots = newArray;
@@ -122,6 +125,7 @@ public sealed class VdbeExecutor
     {
         _v = v;
         _seekBuffer = new IndexSeekBuffer(GlobalConfig.Instance.IndexSeekBufferSize);
+        _utf8Cache = new Utf8ConversionCache(capacity: 32);
     }
 
     private void CleanupHashTables()
@@ -136,7 +140,7 @@ public sealed class VdbeExecutor
 
     private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
     {
-        if (!_hashTables.ContainsKey(spec.HashTableId))
+        if (!_hashTables.TryGetValue(spec.HashTableId, out _))
         {
             var hashTable = _hashTablePool.Rent(spec.EstimatedRows);
             _hashTables[spec.HashTableId] = hashTable;
@@ -164,7 +168,7 @@ public sealed class VdbeExecutor
             else if ((val.Flags & MemFlags.Real) != 0)
                 objVal = val.R;
             else if ((val.Flags & MemFlags.Str) != 0)
-                objVal = val.Z != null ? System.Text.Encoding.UTF8.GetString(val.Z, 0, val.N) : null;
+                objVal = val.Z != null ? _utf8Cache.GetOrCreate(val.Z, 0, val.N) : null;
             else if ((val.Flags & MemFlags.Blob) != 0)
                 objVal = val.Z != null ? val.Z[..val.N] : null;
 
@@ -2860,7 +2864,7 @@ public sealed class VdbeExecutor
                         string? jsonText = null;
                         var jm = _v.AMem[argR];
                         if ((jm.Flags & MemFlags.Str) != 0 && jm.Z != null)
-                            jsonText = Encoding.UTF8.GetString(jm.Z, 0, jm.N);
+                            jsonText = _utf8Cache.GetOrCreate(jm.Z, 0, jm.N);
                         else if ((jm.Flags & MemFlags.Int) != 0)
                             jsonText = jm.I.ToString();
                         else if ((jm.Flags & MemFlags.Real) != 0)
@@ -2871,7 +2875,7 @@ public sealed class VdbeExecutor
                         {
                             var pm = _v.AMem[argR + 1];
                             if ((pm.Flags & MemFlags.Str) != 0 && pm.Z != null)
-                                basePath = Encoding.UTF8.GetString(pm.Z, 0, pm.N);
+                                basePath = _utf8Cache.GetOrCreate(pm.Z, 0, pm.N);
                         }
 
                         if (jsonText != null)
@@ -2921,7 +2925,7 @@ public sealed class VdbeExecutor
                             string? jsonText2 = null;
                             var jm2 = _v.AMem[arg0Reg];
                             if ((jm2.Flags & MemFlags.Str) != 0 && jm2.Z != null)
-                                jsonText2 = Encoding.UTF8.GetString(jm2.Z, 0, jm2.N);
+                                jsonText2 = _utf8Cache.GetOrCreate(jm2.Z, 0, jm2.N);
                             else if ((jm2.Flags & MemFlags.Int) != 0)
                                 jsonText2 = jm2.I.ToString();
                             else if ((jm2.Flags & MemFlags.Real) != 0)
@@ -2932,7 +2936,7 @@ public sealed class VdbeExecutor
                             {
                                 var pm2 = _v.AMem[arg0Reg + 1];
                                 if ((pm2.Flags & MemFlags.Str) != 0 && pm2.Z != null)
-                                    basePath2 = Encoding.UTF8.GetString(pm2.Z, 0, pm2.N);
+                                    basePath2 = _utf8Cache.GetOrCreate(pm2.Z, 0, pm2.N);
                             }
 
                             if (jsonText2 != null)
@@ -2960,7 +2964,7 @@ public sealed class VdbeExecutor
                             string? tblArg = null;
                             var am0 = _v.AMem[arg0Reg];
                             if ((am0.Flags & MemFlags.Str) != 0 && am0.Z != null)
-                                tblArg = Encoding.UTF8.GetString(am0.Z, 0, am0.N);
+                                tblArg = _utf8Cache.GetOrCreate(am0.Z, 0, am0.N);
                             if (tblArg != null && _v.Db is SatsaviConnection ptiConn)
                             {
                                 var ptiTbl = ptiConn.Schema.FindTable(tblArg, "main");
@@ -4672,7 +4676,7 @@ public sealed class VdbeExecutor
         return record;
     }
 
-    private static string MemToString(Mem m)
+    private string MemToString(Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
         if ((m.Flags & MemFlags.Int) != 0) return "I" + m.I.ToString();
@@ -4680,12 +4684,15 @@ public sealed class VdbeExecutor
         if ((m.Flags & MemFlags.Real) != 0)
             return "R" + m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
         if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && m.Z != null)
-            return "S" + System.Text.Encoding.UTF8.GetString(m.Z, 0, m.N);
+            return "S" + _utf8Cache.GetOrCreate(m.Z, 0, m.N);
         return "\x00N";
     }
 
-    private static string MakeRowHash(Mem[] row)
+    private string MakeRowHash(Mem[] row)
     {
+        if (row.Length == 0) return string.Empty;
+        if (row.Length == 1) return MemToString(row[0]);
+        
         var sb = new System.Text.StringBuilder();
         for (int i = 0; i < row.Length; i++)
         {

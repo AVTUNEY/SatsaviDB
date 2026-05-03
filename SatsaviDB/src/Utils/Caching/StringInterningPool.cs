@@ -19,7 +19,27 @@ public sealed class StringInterningPool
         "AS", "DESC", "ASC", "BETWEEN", "IN", "IS", "NULL",
         "DISTINCT", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END",
         "CAST", "TRUE", "FALSE", "DEFAULT", "COLLATE",
-        "COUNT", "SUM", "AVG", "MIN", "MAX"
+        "WITH", "RECURSIVE", "EXISTS", "LIKE", "GLOB", "COLLATE",
+        
+        "COUNT", "SUM", "AVG", "MIN", "MAX",
+        "TOTAL", "GROUP_CONCAT", "RANDOM",
+        
+        "SUBSTR", "LENGTH", "UPPER", "LOWER", "TRIM", "LTRIM", "RTRIM",
+        "REPLACE", "INSTR", "COALESCE", "IFNULL", "NULLIF",
+        
+        "DATE", "TIME", "DATETIME", "JULIANDAY", "STRFTIME",
+        
+        "ABS", "ROUND", "FLOOR", "CEIL", "SIGN", "MOD",
+        
+        "JSON", "JSON_EXTRACT", "JSON_TYPE", "JSON_ARRAY", "JSON_OBJECT",
+        "JSON_EACH", "JSON_TREE", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE",
+        
+        "INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC",
+        "INT", "VARCHAR", "CHAR", "DATE", "DATETIME",
+        
+        "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP",
+        "AUTOINCREMENT", "PRIMARY", "KEY", "UNIQUE", "CHECK",
+        "REFERENCES", "FOREIGN", "CASCADE", "RESTRICT", "NO", "ACTION",
     };
 
     public StringInterningPool()

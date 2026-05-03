@@ -13,6 +13,7 @@ namespace SatsaviDB.Utils.Common
         private int _nOrderBy;
         private bool[] _desc;
         private string?[]? _collations;
+        private int _maxIndex;
 
         public SorterComparer(Mem[] buf, int stride, int nOrderBy, bool[] desc, string?[]? collations)
         {
@@ -21,6 +22,7 @@ namespace SatsaviDB.Utils.Common
             _nOrderBy = nOrderBy;
             _desc = desc;
             _collations = collations;
+            _maxIndex = _stride > 0 ? (_buf.Length / _stride) - 1 : 0;
 
             if (_collations != null)
             {
@@ -36,17 +38,14 @@ namespace SatsaviDB.Utils.Common
 
         public int Compare(int a, int b)
         {
+            if (a > _maxIndex || b > _maxIndex)
+                return a.CompareTo(b);
+
             int aBase = a * _stride;
             int bBase = b * _stride;
 
-            if (aBase >= _buf.Length || bBase >= _buf.Length)
-                return a.CompareTo(b);
-
             for (int k = 0; k < _nOrderBy && k < _stride; k++)
             {
-                if (aBase + k >= _buf.Length || bBase + k >= _buf.Length)
-                    break;
-
                 string? coll = _collations != null && k < _collations.Length ? _collations[k] : null;
 
                 int cmp = VdbeMem.Compare(_buf[aBase + k], _buf[bBase + k], coll);
