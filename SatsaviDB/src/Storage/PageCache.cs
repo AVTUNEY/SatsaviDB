@@ -59,8 +59,8 @@ internal sealed class PCache : IPagerCache
 
     private readonly Dictionary<uint, PgHdr> _pages = new();
 
-    private readonly LinkedList<PgHdr> _lruClean = new();
-    private readonly Dictionary<PgHdr, LinkedListNode<PgHdr>> _lruNodes = new();
+    private long _currentTimestamp = 0;
+    private readonly Dictionary<uint, long> _lruTimestamps = new();
 
     private PgHdr? _pDirty;
 
@@ -110,14 +110,14 @@ internal sealed class PCache : IPagerCache
     {
         pg.RefCount--;
         if (pg.RefCount == 0 && (pg.Flags & PageFlags.Dirty) == 0)
-            AddToLru(pg);
+            _lruTimestamps[pg.Pgno] = _currentTimestamp++;
     }
 
     public void MakeDirty(PgHdr pg)
     {
         if ((pg.Flags & PageFlags.Dirty) != 0) return;
         pg.Flags = (pg.Flags & ~PageFlags.Clean) | PageFlags.Dirty;
-        RemoveFromLru(pg);
+        _lruTimestamps.Remove(pg.Pgno);
 
         pg.DirtyNext = _pDirty;
         pg.DirtyPrev = null;
@@ -134,7 +134,7 @@ internal sealed class PCache : IPagerCache
         if (pg.DirtyNext != null) pg.DirtyNext.DirtyPrev = pg.DirtyPrev;
         pg.DirtyNext = pg.DirtyPrev = null;
         pg.Flags = (pg.Flags & ~PageFlags.Dirty) | PageFlags.Clean;
-        if (pg.RefCount == 0) AddToLru(pg);
+        if (pg.RefCount == 0) _lruTimestamps[pg.Pgno] = _currentTimestamp++;
     }
 
     public void CleanAll()
@@ -200,7 +200,7 @@ internal sealed class PCache : IPagerCache
     public void Drop(PgHdr pg)
     {
         MakeClean(pg);
-        RemoveFromLru(pg);
+        _lruTimestamps.Remove(pg.Pgno);
         _pages.Remove(pg.Pgno);
         pg.Return();
     }
@@ -231,8 +231,8 @@ internal sealed class PCache : IPagerCache
         foreach (var pg in _pages.Values)
             pg.Return();
         _pages.Clear();
-        _lruClean.Clear();
-        _lruNodes.Clear();
+        _lruTimestamps.Clear();
+        _currentTimestamp = 0;
         _pDirty = null;
     }
 
@@ -264,11 +264,7 @@ internal sealed class PCache : IPagerCache
         {
             var pg = _pages[pgno];
             _pages.Remove(pgno);
-            if (_lruNodes.TryGetValue(pg, out var node))
-            {
-                _lruClean.Remove(node);
-                _lruNodes.Remove(pg);
-            }
+            _lruTimestamps.Remove(pgno);
             if ((pg.Flags & PageFlags.Dirty) != 0)
             {
                 if (pg.DirtyPrev != null) pg.DirtyPrev.DirtyNext = pg.DirtyNext;
@@ -323,16 +319,15 @@ internal sealed class PCache : IPagerCache
 
     public void Shrink()
     {
-
-        while (_lruClean.Count > 0)
-            EvictLast();
+        while (_lruTimestamps.Count > 0)
+            EvictOldest();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Pin(PgHdr pg)
     {
         pg.RefCount++;
-        RemoveFromLru(pg);
+        _lruTimestamps.Remove(pg.Pgno);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -341,7 +336,7 @@ internal sealed class PCache : IPagerCache
         if (pg.RefCount > 0)
             pg.RefCount--;
         if (pg.RefCount == 0)
-            AddToLru(pg);
+            _lruTimestamps[pg.Pgno] = _currentTimestamp++;
     }
 
     public (long Hits, long Misses, long Writes) GetStats() => (NHit, NMiss, NWrite);
@@ -355,23 +350,8 @@ internal sealed class PCache : IPagerCache
 
     public void IncrementWriteCount() => NWrite++;
 
-    private void AddToLru(PgHdr pg)
-    {
-        ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_lruNodes, pg, out bool existed);
-        if (existed) return;
-        slot = _lruClean.AddFirst(pg);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void RemoveFromLru(PgHdr pg)
-    {
-        if (_lruNodes.Remove(pg, out var node))
-            _lruClean.Remove(node);
-    }
-
     private void Evict()
     {
-
         if (_xStress != null && _pDirty != null)
         {
             PgHdr? p = _pDirty;
@@ -380,14 +360,27 @@ internal sealed class PCache : IPagerCache
                 return;
         }
 
-        EvictLast();
+        EvictOldest();
     }
 
-    private void EvictLast()
+    private void EvictOldest()
     {
-        if (_lruClean.Last == null) return;
-        var pg = _lruClean.Last.Value;
-        Drop(pg);
+        if (_lruTimestamps.Count == 0) return;
+
+        uint oldestPgno = uint.MaxValue;
+        long oldestTime = long.MaxValue;
+
+        foreach (var kv in _lruTimestamps)
+        {
+            if (kv.Value < oldestTime)
+            {
+                oldestTime = kv.Value;
+                oldestPgno = kv.Key;
+            }
+        }
+
+        if (oldestPgno != uint.MaxValue && _pages.TryGetValue(oldestPgno, out var pg))
+            Drop(pg);
     }
 }
 
