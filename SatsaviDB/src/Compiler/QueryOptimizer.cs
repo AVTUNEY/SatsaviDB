@@ -16,6 +16,9 @@ public static class QueryOptimizer
 
         optimized = OptimizeInSubqueries(optimized);
 
+        // Reorder WHERE predicates by cost for better short-circuit evaluation
+        optimized = ReorderPredicates(optimized);
+
         return optimized;
     }
 
@@ -42,6 +45,9 @@ public static class QueryOptimizer
         {
             case ExprKind.In_Select:
                 return OptimizeInSelectExpr(expr, select);
+
+            case ExprKind.Binary when string.Equals(expr.Name, "LIKE", StringComparison.OrdinalIgnoreCase):
+                return OptimizeLikeExpr(expr);
 
             case ExprKind.Binary when string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase):
                 if (expr.Args?.Count >= 2)
@@ -70,6 +76,29 @@ public static class QueryOptimizer
         }
 
         return expr;
+    }
+
+    private static Expr OptimizeLikeExpr(Expr likeExpr)
+    {
+        if (likeExpr.Args?.Count != 2)
+            return likeExpr;
+
+        var patternExpr = likeExpr.Args[1];
+        if (patternExpr.Kind != ExprKind.Lit_String)
+            return likeExpr;
+
+        var pattern = patternExpr.StrVal;
+        
+        var prefixResult = ClauseOptimizer.DetectLikePrefix(pattern);
+        if (!prefixResult.HasValue || !prefixResult.Value.isPrefix)
+            return likeExpr;
+
+        var prefix = prefixResult.Value.prefix;
+        
+        // Convert LIKE 'prefix%' to >= 'prefix' AND < 'prefix~'
+        // This allows the optimizer to use range indexes
+        var converted = ClauseOptimizer.ConvertLikePrefixToRange(likeExpr, prefix);
+        return converted ?? likeExpr;
     }
 
     private static Expr OptimizeInSelectExpr(Expr expr, Select outerSelect)
@@ -249,5 +278,20 @@ public static class QueryOptimizer
         }
 
         return false;
+    }
+
+    private static Select ReorderPredicates(Select select)
+    {
+        if (select.Where == null)
+            return select;
+
+        // Reorder AND predicates by estimated cost for better short-circuit evaluation
+        var reordered = ClauseOptimizer.ReorderAndPredicates(select.Where);
+        if (reordered != select.Where)
+        {
+            select.Where = reordered;
+        }
+
+        return select;
     }
 }
