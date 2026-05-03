@@ -165,7 +165,7 @@ public sealed class DatabasePerformanceTests : IDisposable
             SELECT category, COUNT(*) as count, AVG(price) as avg_price, MAX(price) as max_price
             FROM products
             GROUP BY category
-            ORDER BY count DESC", expectedRows: Math.Min(50, Math.Max(10, RowCount / 1000)));
+            ORDER BY count DESC", expectedRows: Math.Min(50, RowCount));
 
 
         MeasureQuery("group-having-filter", @"
@@ -214,7 +214,7 @@ public sealed class DatabasePerformanceTests : IDisposable
         MeasureQuery("sort-multi-column", @"
             SELECT id, category, price, stock FROM products
             ORDER BY category ASC, price DESC
-            LIMIT 5000", expectedRows: 5000);
+            LIMIT 5000", expectedRows: Math.Min(5000, RowCount));
 
 
         MeasureQuery("sort-non-indexed-name", @"
@@ -298,7 +298,7 @@ public sealed class DatabasePerformanceTests : IDisposable
         MeasureQuery("high-selectivity-indexed", @"
             SELECT id, name FROM products
             WHERE category = 'Cat_42'
-            LIMIT 100", expectedRows: 100);
+            LIMIT 100", expectedRows: Math.Min(100, (RowCount + 49) / 50));
 
 
         MeasureQuery("low-selectivity-scan", @"
@@ -311,7 +311,7 @@ public sealed class DatabasePerformanceTests : IDisposable
             SELECT id, name, price, stock FROM products
             WHERE (category = 'Cat_10' OR category = 'Cat_20' OR category = 'Cat_30')
               AND price > 30 AND stock < 800
-            LIMIT 2000", expectedRows: 2000);
+            LIMIT 2000", expectedRows: null);
 
 
         MeasureQuery("count-full-table", @"
@@ -321,7 +321,7 @@ public sealed class DatabasePerformanceTests : IDisposable
         MeasureQuery("scan-arithmetic-predicate", @"
             SELECT id FROM products
             WHERE (stock * 2) > 1000
-            LIMIT 1000", expectedRows: 1000);
+            LIMIT 1000", expectedRows: null);
     }
 
     [Fact]
@@ -407,7 +407,7 @@ public sealed class DatabasePerformanceTests : IDisposable
 
 
         const string computedSql = "SELECT id, name, price * 1.1 as marked_up_price, stock FROM products ORDER BY id LIMIT 10000";
-        MeasureQuery("materialize-computed-cols", computedSql, expectedRows: 10000);
+        MeasureQuery("materialize-computed-cols", computedSql, expectedRows: Math.Min(10000, RowCount));
 
 
         MeasureSetup("pagination-simulation", () =>

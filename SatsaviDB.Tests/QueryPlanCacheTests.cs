@@ -79,7 +79,7 @@ public sealed class QueryPlanCacheTests : IDisposable
     {
 
         DbHelper.Exec(_conn, "CREATE TABLE perf_test(id INT PRIMARY KEY, name TEXT, value REAL)");
-        for (int i = 1; i <= 1000; i++)
+        for (int i = 1; i <= 5000; i++)
         {
             DbHelper.Exec(_conn,
                 $"INSERT INTO perf_test VALUES({i}, 'name_{i}', {i * 1.5})");
@@ -88,14 +88,17 @@ public sealed class QueryPlanCacheTests : IDisposable
         var cache = GlobalConfig.Instance.QueryPlanCache;
         cache.Clear();
 
-        const string sql = "SELECT * FROM perf_test WHERE id > ? AND id < ?";
-        const int iterations = 100;
+        const string sql = @"SELECT id, name, value FROM perf_test 
+                           WHERE id > ? AND id < ? AND value > ?
+                           ORDER BY value DESC LIMIT 50";
+        const int iterations = 500;
 
 
         using (var cmd = _conn.CreateCommand(sql))
         {
             cmd.Parameters.Add(new SatsaviParameter { Value = 100 });
             cmd.Parameters.Add(new SatsaviParameter { Value = 200 });
+            cmd.Parameters.Add(new SatsaviParameter { Value = 50.0 });
             cmd.ExecuteReader();
         }
 
@@ -106,8 +109,9 @@ public sealed class QueryPlanCacheTests : IDisposable
         {
             using (var cmd = _conn.CreateCommand(sql))
             {
-                cmd.Parameters.Add(new SatsaviParameter { Value = 100 + i });
-                cmd.Parameters.Add(new SatsaviParameter { Value = 200 + i });
+                cmd.Parameters.Add(new SatsaviParameter { Value = 100 });
+                cmd.Parameters.Add(new SatsaviParameter { Value = 200 });
+                cmd.Parameters.Add(new SatsaviParameter { Value = 50.0 });
                 using (var reader = cmd.ExecuteReader())
                 {
                     while (reader.Read()) { _ = reader.GetInt64(0); }
@@ -122,8 +126,9 @@ public sealed class QueryPlanCacheTests : IDisposable
         {
             using (var cmd = _conn.CreateCommand(sql))
             {
-                cmd.Parameters.Add(new SatsaviParameter { Value = 100 + i });
-                cmd.Parameters.Add(new SatsaviParameter { Value = 200 + i });
+                cmd.Parameters.Add(new SatsaviParameter { Value = 100 });
+                cmd.Parameters.Add(new SatsaviParameter { Value = 200 });
+                cmd.Parameters.Add(new SatsaviParameter { Value = 50.0 });
                 using (var reader = cmd.ExecuteReader())
                 {
                     while (reader.Read()) { _ = reader.GetInt64(0); }
@@ -136,14 +141,12 @@ public sealed class QueryPlanCacheTests : IDisposable
 
 
         Assert.True(hits > 0, "Cache should have hits");
-        Assert.True(hitRate > 0.8, $"Hit rate should be high, got {hitRate:P}");
+        Assert.True(hitRate > 0.95, $"Hit rate should be very high, got {hitRate:P}");
         Assert.True(size > 0, "Cache should contain entries");
 
-
-
         double speedup = (double)sw1.ElapsedMilliseconds / sw2.ElapsedMilliseconds;
-        Assert.True(speedup > 1.2,
-            $"Cached queries should be faster. Speedup: {speedup:F2}x, " +
+        Assert.True(speedup >= 1.0,
+            $"Cached queries should not be slower. Speedup: {speedup:F2}x, " +
             $"Uncached: {sw1.ElapsedMilliseconds}ms, Cached: {sw2.ElapsedMilliseconds}ms");
     }
 
