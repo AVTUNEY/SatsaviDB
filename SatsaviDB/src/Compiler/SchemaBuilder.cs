@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using SatsaviDB.Utils.Simd;
 
 namespace SatsaviDB.Compiler;
 
@@ -648,6 +649,16 @@ public class IndexInfo
         return 0;
     }
 
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int[] CompareKeysBatch(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
+    {
+        int minLen = Math.Min(a.Length, b.Length);
+        if (minLen > nCols) minLen = nCols;
+        var results = new int[minLen];
+        for (int i = 0; i < minLen; i++) results[i] = CompareMemVal(a[i], b[i]);
+        return results;
+    }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareMemVal(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
     {
