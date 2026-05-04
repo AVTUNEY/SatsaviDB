@@ -176,5 +176,6 @@ public sealed class Phase1OptimizationMeasurement : IDisposable
         var metrics = profiler.Stop(rows.Count);
         _output.WriteLine(metrics.ToString());
         _output.WriteLine($"Groups returned: {rows.Count}");
+        Assert.Equal(10, rows.Count); // customers have 10 regions (i % 10)
     }
 }
