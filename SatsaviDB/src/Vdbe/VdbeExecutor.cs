@@ -3283,6 +3283,7 @@ public sealed partial class VdbeExecutor
                             switch (siName)
                             {
                                 case "auto_vacuum": siConn.AutoVacuum = siVal; break;
+                                case "wal_autocheckpoint": siConn.WalAutoCheckpoint = siVal; break;
                             }
                         }
 
@@ -3297,6 +3298,7 @@ public sealed partial class VdbeExecutor
                             int giVal = giName switch
                             {
                                 "auto_vacuum" => giConn.AutoVacuum,
+                                "wal_autocheckpoint" => giConn.WalAutoCheckpoint,
                                 _ => 0,
                             };
                             aMem[op.P2].SetInt64(giVal);
@@ -3818,9 +3820,18 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.Checkpoint:
                     {
+                        int nLog = 0, nCkpt = 0, busy = 0;
                         if (_v.Btree != null)
-                            _v.Btree.Checkpoint(op.P2, out _, out _);
-                        if (op.P3 > 0) aMem[op.P3].SetInt64(0);
+                        {
+                            var ckRc = _v.Btree.Checkpoint(op.P2, out nLog, out nCkpt);
+                            busy = (ckRc == ResultCode.Busy) ? 1 : 0;
+                        }
+                        if (op.P1 > 0)
+                        {
+                            aMem[op.P1].SetInt64(busy);
+                            aMem[op.P1 + 1].SetInt64(nLog);
+                            aMem[op.P1 + 2].SetInt64(nCkpt);
+                        }
                         break;
                     }
 
@@ -3835,8 +3846,52 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.IntegrityCk:
                     {
-                        var b = Encoding.UTF8.GetBytes("ok");
-                        aMem[op.P2].SetString(b, b.Length);
+                        string ickResult = "ok";
+                        if (_v.Db is SatsaviConnection ickConn)
+                        {
+                            var ickSchema = ickConn.Schema;
+                            var ickSb = new System.Text.StringBuilder();
+                            foreach (var ickTbl in ickSchema.AllTables())
+                            {
+                                for (var fi = 0; fi < ickTbl.ForeignKeys.Count; fi++)
+                                {
+                                    var fk = ickTbl.ForeignKeys[fi];
+                                    var parentTbl = ickSchema.FindTable(fk.ParentTable);
+                                    string parentPkCol;
+                                    if (fk.ParentColName != null)
+                                        parentPkCol = fk.ParentColName;
+                                    else if (parentTbl != null)
+                                    {
+                                        var pkc = parentTbl.PkColumnIndex >= 0
+                                            ? parentTbl.Columns[parentTbl.PkColumnIndex]
+                                            : (parentTbl.Columns.Count > 0 ? parentTbl.Columns[0] : null);
+                                        parentPkCol = pkc?.Name ?? "rowid";
+                                    }
+                                    else
+                                        parentPkCol = "rowid";
+
+                                    var childCol = ickTbl.Columns.Count > fk.LocalColIndex
+                                        ? ickTbl.Columns[fk.LocalColIndex].Name
+                                        : "rowid";
+
+                                    var fkSql = $"SELECT 1 FROM \"{ickTbl.Name}\" AS child WHERE child.\"{childCol}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"{fk.ParentTable}\" AS parent WHERE parent.\"{parentPkCol}\" = child.\"{childCol}\") LIMIT 1";
+                                    try
+                                    {
+                                        using var fkChk = ickConn.Prepare(fkSql);
+                                        fkChk.Vdbe.NoAutoCommit = true;
+                                        if (fkChk.Step() == StepResult.Row)
+                                        {
+                                            if (ickSb.Length > 0) ickSb.Append('\n');
+                                            ickSb.Append($"FOREIGN KEY constraint violation in table \"{ickTbl.Name}\" referencing \"{fk.ParentTable}\"");
+                                        }
+                                    }
+                                    catch { /* skip tables that fail to query */ }
+                                }
+                            }
+                            if (ickSb.Length > 0) ickResult = ickSb.ToString();
+                        }
+                        var ickBytes = Encoding.UTF8.GetBytes(ickResult);
+                        aMem[op.P2].SetString(ickBytes, ickBytes.Length);
                         break;
                     }
 

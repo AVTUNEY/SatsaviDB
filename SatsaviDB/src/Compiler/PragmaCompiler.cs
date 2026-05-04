@@ -174,7 +174,7 @@ internal static class PragmaCompiler
                     b.SetNumCols(1);
                     b.SetColName(0, 0, "integrity_check");
                     int r = b.AllocReg();
-                    b.AddOp4Str(Opcode.String8, 0, r, 0, "ok");
+                    b.AddOp3(Opcode.IntegrityCk, 0, r, 0);
                     b.AddOp2(Opcode.ResultRow, r, 1);
                     b.AddOp0(Opcode.Halt);
                     return;
@@ -344,12 +344,22 @@ internal static class PragmaCompiler
 
             case "wal_autocheckpoint":
                 {
-                    if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
-                    b.SetNumCols(1); b.SetColName(0, 0, "wal_autocheckpoint");
                     int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, 1000, r);
-                    b.AddOp2(Opcode.ResultRow, r, 1);
-                    b.AddOp0(Opcode.Halt);
+                    if (pr.Value != null)
+                    {
+                        int threshold = 1000;
+                        if (pr.Value is Expr wacE && wacE.Kind == ExprKind.Lit_Int)
+                            threshold = (int)wacE.IntVal;
+                        b.AddOp4Str(Opcode.SetDbInt, threshold, r, 0, "wal_autocheckpoint");
+                        b.AddOp0(Opcode.Halt); b.SetNumCols(0);
+                    }
+                    else
+                    {
+                        b.SetNumCols(1); b.SetColName(0, 0, "wal_autocheckpoint");
+                        b.AddOp4Str(Opcode.GetDbInt, 0, r, 0, "wal_autocheckpoint");
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.AddOp0(Opcode.Halt);
+                    }
                     return;
                 }
 
@@ -359,10 +369,17 @@ internal static class PragmaCompiler
                     b.SetColName(0, 0, "busy");
                     b.SetColName(1, 0, "log");
                     b.SetColName(2, 0, "checkpointed");
+                    int mode = 0; // PASSIVE by default
+                    if (pr.Value is Expr modeExpr && modeExpr.Kind == ExprKind.Lit_String && modeExpr.StrVal != null)
+                        mode = modeExpr.StrVal.ToUpperInvariant() switch
+                        {
+                            "FULL" => 1,
+                            "RESTART" => 2,
+                            "TRUNCATE" => 3,
+                            _ => 0
+                        };
                     int r = b.AllocReg(3);
-                    b.AddOp2(Opcode.Integer, 0, r);
-                    b.AddOp2(Opcode.Integer, 0, r + 1);
-                    b.AddOp2(Opcode.Integer, 0, r + 2);
+                    b.AddOp3(Opcode.Checkpoint, r, mode, 0);
                     b.AddOp2(Opcode.ResultRow, r, 3);
                     b.AddOp0(Opcode.Halt);
                     return;
@@ -370,8 +387,9 @@ internal static class PragmaCompiler
 
             case "optimize":
                 {
-                    b.SetNumCols(1); b.SetColName(0, 0, "message");
+                    b.AddOp0(Opcode.Analyze);
                     b.AddOp0(Opcode.Halt);
+                    b.SetNumCols(0);
                     return;
                 }
 
@@ -757,20 +775,9 @@ internal static class PragmaCompiler
 
             default:
                 {
-                    if (pr.Value == null)
-                    {
-                        int reg = b.AllocReg();
-                        b.AddOp4Str(Opcode.String8, 0, reg, 0, pr.Name);
-                        b.AddOp2(Opcode.ResultRow, reg, 1);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(1);
-                        b.SetColName(0, 0, pr.Name);
-                    }
-                    else
-                    {
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(0);
-                    }
+                    // Unknown PRAGMAs silently produce an empty result set (matching SQLite behavior).
+                    b.AddOp0(Opcode.Halt);
+                    b.SetNumCols(0);
                     return;
                 }
         }

@@ -37,6 +37,7 @@ public sealed class SatsaviConnection : IDisposable
     public int AutoVacuum { get; internal set; }
     public string LockingMode { get; internal set; } = "normal";
     public string Encoding { get; internal set; } = "UTF-8";
+    public int WalAutoCheckpoint { get; internal set; } = 1000;
 
     public string? LastFtsQuery { get; internal set; }
     public long? LastFtsRowid { get; internal set; }
