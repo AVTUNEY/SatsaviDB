@@ -4683,7 +4683,9 @@ public sealed class VdbeExecutor
         if ((m.Flags & MemFlags.IntReal) != 0) return "I" + m.I.ToString();
         if ((m.Flags & MemFlags.Real) != 0)
             return "R" + m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
-        if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && m.Z != null)
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            return "B" + Convert.ToHexString(m.Z, 0, m.N);
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
             return "S" + _utf8Cache.GetOrCreate(m.Z, 0, m.N);
         return "\x00N";
     }

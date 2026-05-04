@@ -58,9 +58,14 @@ public sealed class Utf8ConversionCache
         {
             if (_cache.TryGetValue(key, out var node))
             {
-                _lruList.Remove(node);
-                _lruList.AddFirst(node);
-                return node.Value.Value;
+                var cached = node.Value;
+                if (cached.KeyBytes.Length == length &&
+                    bytes.AsSpan(offset, length).SequenceEqual(cached.KeyBytes))
+                {
+                    _lruList.Remove(node);
+                    _lruList.AddFirst(node);
+                    return cached.Value;
+                }
             }
 
             string str = System.Text.Encoding.UTF8.GetString(bytes, offset, length);
@@ -114,14 +119,8 @@ public sealed class Utf8ConversionCache
         {
             int hash = 17;
             int end = offset + length;
-            
-            hash = hash * 31 + bytes[offset];
-            if (length > 1)
-                hash = hash * 31 + bytes[offset + length - 1];
-            if (length > 2)
-                hash = hash * 31 + bytes[offset + length / 2];
-            
-            hash = hash * 31 + length;
+            for (int i = offset; i < end; i++)
+                hash = hash * 31 + bytes[i];
             return hash;
         }
     }

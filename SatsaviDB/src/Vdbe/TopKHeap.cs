@@ -87,6 +87,7 @@ public sealed class TopKHeap
                 SiftDownArray(temp, 0, size);
         }
 
+        Array.Reverse(result);
         return result;
     }
 

@@ -261,4 +261,64 @@ public sealed class LimitPushdownTests : IDisposable
         for (int i = 0; i < 20; i++)
             Assert.Equal(1000 - i, results[i]);
     }
+
+    [Fact]
+    public void DistinctLimitNoIndex_ReturnsCorrectCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 2000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO products VALUES ({i}, 'Cat_{i % 50}')");
+        DbHelper.Exec(_conn, "COMMIT");
+
+        int count = 0;
+        using (var cmd = _conn.CreateCommand("SELECT DISTINCT category FROM products LIMIT 50"))
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) count++;
+
+        Assert.Equal(50, count);
+    }
+
+    [Fact]
+    public void DistinctLimitWithIndex_ReturnsCorrectCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_cat ON products(category)");
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 2000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO products VALUES ({i}, 'Cat_{i % 50}')");
+        DbHelper.Exec(_conn, "COMMIT");
+
+        int count = 0;
+        using (var cmd = _conn.CreateCommand("SELECT DISTINCT category FROM products LIMIT 50"))
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) count++;
+
+        Assert.Equal(50, count);
+    }
+
+    [Fact]
+    public void CartesianDistinctSubqueries_ReturnsCorrectCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_cat ON products(category)");
+        DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)");
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 2000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO products VALUES ({i}, 'Cat_{i % 50}')");
+        for (int i = 1; i <= 1000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO customers VALUES ({i}, 'Region_{i % 10}')");
+        DbHelper.Exec(_conn, "COMMIT");
+
+        int count = 0;
+        using (var cmd = _conn.CreateCommand(@"
+            SELECT COUNT(*) FROM
+            (SELECT p.category, c.region
+             FROM (SELECT DISTINCT category FROM products LIMIT 50) p
+             CROSS JOIN (SELECT DISTINCT region FROM customers LIMIT 10) c)"))
+        using (var reader = cmd.ExecuteReader())
+            if (reader.Read()) count = reader.GetInt32(0);
+
+        Assert.Equal(500, count);
+    }
 }
