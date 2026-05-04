@@ -231,9 +231,21 @@ public static partial class ExprCompiler
         if (hex.Length % 2 != 0) hex = "0" + hex;
         var result = new byte[hex.Length / 2];
         for (int i = 0; i < result.Length; i++)
-            result[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        {
+            int hi = CharToHex(hex[i * 2]);
+            int lo = CharToHex(hex[i * 2 + 1]);
+            result[i] = (byte)((hi << 4) | lo);
+        }
         return result;
     }
+
+    private static int CharToHex(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        _ => 0,
+    };
 
 }
 

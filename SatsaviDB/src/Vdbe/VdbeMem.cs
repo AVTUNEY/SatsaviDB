@@ -69,6 +69,7 @@ public static class VdbeMem
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Integerify(ref Mem m)
     {
         if ((m.Flags & MemFlags.Int) != 0) return;
@@ -89,6 +90,7 @@ public static class VdbeMem
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Realify(ref Mem m)
     {
         if ((m.Flags & MemFlags.Real) != 0) return;
@@ -140,12 +142,13 @@ public static class VdbeMem
                 if (c == (byte)'.' || c == (byte)'E' || c == (byte)'e') { needsDot = false; break; }
             }
             int total = written + (needsDot ? 2 : 0);
-            var bytes = new byte[total];
+            byte[] bytes = ArrayPool<byte>.Shared.Rent(total);
             tmp.Slice(0, written).CopyTo(bytes);
             if (needsDot) { bytes[written] = (byte)'.'; bytes[written + 1] = (byte)'0'; }
             m.Z = bytes;
             m.N = total;
-            m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
+            m.XDel = s_returnByteArrayToPool;
+            m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
             m.Enc = TextEncoding.Utf8;
             return;
         }

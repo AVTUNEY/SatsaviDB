@@ -3567,18 +3567,14 @@ public sealed partial class VdbeExecutor
 
                         if (cur.ARow != null)
                         {
-                            var copy = new byte[cur.ARow.Length];
-                            Array.Copy(cur.ARow, copy, cur.ARow.Length);
-                            aMem[op.P2].SetBlob(copy, copy.Length);
+                            aMem[op.P2].SetBlobSpan(cur.ARow.AsSpan());
                         }
                         else if (cur.ECurType == CursorType.Pseudo && cur.PseudoReg > 0)
                         {
                             ref var srcMem = ref aMem[cur.PseudoReg];
                             if ((srcMem.Flags & MemFlags.Blob) != 0 && srcMem.Z != null)
                             {
-                                var copy = new byte[srcMem.N];
-                                Array.Copy(srcMem.Z, copy, srcMem.N);
-                                aMem[op.P2].SetBlob(copy, copy.Length);
+                                aMem[op.P2].SetBlobSpan(srcMem.Z.AsSpan(0, srcMem.N));
                             }
                             else
                                 aMem[op.P2].SetNull();

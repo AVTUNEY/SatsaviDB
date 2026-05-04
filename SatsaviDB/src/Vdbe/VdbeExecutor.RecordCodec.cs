@@ -21,14 +21,15 @@ public sealed partial class VdbeExecutor
         if (data.IsEmpty) return Array.Empty<string>();
         int pos = 0;
         var hdrLen = (int)ReadVarint(data, ref pos);
-        var types = new List<ulong>();
+        Span<ulong> typesBuf = stackalloc ulong[64];
+        int typeCount = 0;
         var hdrEnd = hdrLen;
-        while (pos < hdrEnd)
-            types.Add(ReadVarint(data, ref pos));
-        var results = new string[types.Count];
-        for (int i = 0; i < types.Count; i++)
+        while (pos < hdrEnd && typeCount < 64)
+            typesBuf[typeCount++] = ReadVarint(data, ref pos);
+        var results = new string[typeCount];
+        for (int i = 0; i < typeCount; i++)
         {
-            var t = types[i];
+            var t = typesBuf[i];
             if (t == 0)
             {
                 results[i] = "";

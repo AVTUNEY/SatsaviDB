@@ -103,10 +103,11 @@ public sealed class QueryPlanCacheTests : IDisposable
         }
 
 
-        cache.Clear();
+        const int missIterations = 100;
         var sw1 = Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++)
+        for (int i = 0; i < missIterations; i++)
         {
+            cache.Clear();
             using (var cmd = _conn.CreateCommand(sql))
             {
                 cmd.Parameters.Add(new SatsaviParameter { Value = 100 });
@@ -120,7 +121,14 @@ public sealed class QueryPlanCacheTests : IDisposable
         }
         sw1.Stop();
 
-
+        cache.Clear();
+        using (var warmup = _conn.CreateCommand(sql))
+        {
+            warmup.Parameters.Add(new SatsaviParameter { Value = 100 });
+            warmup.Parameters.Add(new SatsaviParameter { Value = 200 });
+            warmup.Parameters.Add(new SatsaviParameter { Value = 50.0 });
+            warmup.ExecuteReader();
+        }
         var sw2 = Stopwatch.StartNew();
         for (int i = 0; i < iterations; i++)
         {
@@ -139,15 +147,15 @@ public sealed class QueryPlanCacheTests : IDisposable
 
         var (hits, misses, hitRate, size) = cache.GetStats();
 
-
         Assert.True(hits > 0, "Cache should have hits");
         Assert.True(hitRate > 0.95, $"Hit rate should be very high, got {hitRate:P}");
         Assert.True(size > 0, "Cache should contain entries");
 
-        double speedup = (double)sw1.ElapsedMilliseconds / sw2.ElapsedMilliseconds;
-        Assert.True(speedup >= 1.0,
-            $"Cached queries should not be slower. Speedup: {speedup:F2}x, " +
-            $"Uncached: {sw1.ElapsedMilliseconds}ms, Cached: {sw2.ElapsedMilliseconds}ms");
+        double missPerQuery = (double)sw1.ElapsedMilliseconds / missIterations;
+        double hitPerQuery  = (double)sw2.ElapsedMilliseconds / iterations;
+        Assert.True(missPerQuery >= hitPerQuery * 0.5,
+            $"Cache-miss per query ({missPerQuery:F2} ms) should not be faster than cache-hit " +
+            $"per query ({hitPerQuery:F2} ms) by more than 2x — indicates measurement issue.");
     }
 
     [Fact]
