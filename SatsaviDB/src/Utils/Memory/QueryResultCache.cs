@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text;
 using System.Threading;
 
@@ -34,6 +33,15 @@ public static class QueryResultCache
     private static int _misses = 0;
     private static int _invalidations = 0;
 
+    private static readonly string[] s_volatileFunctions = new[]
+    {
+        "current_timestamp", "current_date", "current_time",
+        "now()", "date(", "datetime(", "time(",
+        "random()", "randomblob(",
+        "last_insert_rowid",
+        "uuid", "guid"
+    };
+
     public static bool TryGetResult(string queryText, out List<object[]> rows, out int columnCount)
     {
         lock (_lock)
@@ -61,9 +69,18 @@ public static class QueryResultCache
         {
             if (_cache.Count >= MaxCacheSize)
             {
-
-                var lru = _cache.Values.OrderBy(v => v.LastUsed).First();
-                _cache.Remove(lru.QueryText);
+                // Manual O(n) LRU eviction — avoids LINQ allocation in hot path
+                string? lruKey = null;
+                long lruTime = long.MaxValue;
+                foreach (var kv in _cache)
+                {
+                    if (kv.Value.LastUsed < lruTime)
+                    {
+                        lruTime = kv.Value.LastUsed;
+                        lruKey = kv.Key;
+                    }
+                }
+                if (lruKey != null) _cache.Remove(lruKey);
             }
 
             _cache[queryText] = new CachedResult(queryText, rows, columnCount);
@@ -111,36 +128,27 @@ public static class QueryResultCache
         if (string.IsNullOrEmpty(queryText))
             return false;
 
-        var lower = queryText.ToLowerInvariant();
-
-        var volatileFunctions = new[] {
-            "current_timestamp", "current_date", "current_time",
-            "now()", "date(", "datetime(", "time(",
-            "random()", "randomblob(",
-            "last_insert_rowid",
-            "uuid", "guid"
-        };
-
-        foreach (var func in volatileFunctions)
+        foreach (var func in s_volatileFunctions)
         {
-            if (lower.Contains(func))
+            if (queryText.Contains(func, StringComparison.OrdinalIgnoreCase))
                 return false;
         }
 
-        if (lower.TrimStart().StartsWith("insert ") ||
-            lower.TrimStart().StartsWith("update ") ||
-            lower.TrimStart().StartsWith("delete ") ||
-            lower.TrimStart().StartsWith("create ") ||
-            lower.TrimStart().StartsWith("drop ") ||
-            lower.TrimStart().StartsWith("alter ") ||
-            lower.TrimStart().StartsWith("pragma ") ||
-            lower.TrimStart().StartsWith("vacuum") ||
-            lower.TrimStart().StartsWith("analyze") ||
-            lower.TrimStart().StartsWith("reindex"))
+        var trimmed = queryText.AsSpan().TrimStart();
+        if (trimmed.StartsWith("insert ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("update ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("delete ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("create ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("drop ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("alter ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("pragma ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("vacuum", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("analyze", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("reindex", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        return lower.TrimStart().StartsWith("select ");
+        return trimmed.StartsWith("select ", StringComparison.OrdinalIgnoreCase);
     }
 }

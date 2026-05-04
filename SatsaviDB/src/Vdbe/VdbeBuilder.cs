@@ -187,6 +187,7 @@ public sealed class VdbeBuilder
         Opcode.EphHas => true,
         Opcode.EphSeekFrom => true,
         Opcode.IdxConflict => true,
+        Opcode.NeNull => true,
         _ => false
     };
 

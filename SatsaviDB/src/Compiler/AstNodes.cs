@@ -131,6 +131,7 @@ public class Select : Statement
     public List<OrderByItem>? OrderBy;
     public Expr? Limit;
     public Expr? Offset;
+    public bool WithTies;
 
     public CompoundOp CompoundOp;
     public Select? Prior;
@@ -588,6 +589,7 @@ public static class StatementSerializer
             sb.Append(" ORDER BY " + string.Join(", ", sel.OrderBy.ConvertAll(o =>
                 ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""))));
         if (sel.Limit != null) sb.Append($" LIMIT {ExprToSql(sel.Limit)}");
+        if (sel.WithTies) sb.Append(" WITH TIES");
         if (sel.Offset != null) sb.Append($" OFFSET {ExprToSql(sel.Offset)}");
     }
 

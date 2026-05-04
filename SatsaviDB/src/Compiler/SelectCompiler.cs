@@ -1095,6 +1095,13 @@ public static partial class SelectCompiler
                 }
             }
 
+      
+            if (sel.WithTies && hasOrderBy)
+            {
+                matchingCompositeIndex = null;
+                canSkipSorter = false;
+            }
+
             int sorterCursor = -1;
             int sortBase = -1;
             int indexCursorForOrder = -1;
@@ -1113,7 +1120,7 @@ public static partial class SelectCompiler
                     for (int k = 0; k < nOrderBy; k++)
                         collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
 
-                    if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null)
+                    if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null && !sel.WithTies)
                     {
                         var sortMeta = new SortMetadata
                         {
@@ -1922,11 +1929,21 @@ public static partial class SelectCompiler
                 }
                 b.AddOp2(Opcode.ResultRow, resultBase, nCols);
 
+                bool doWithTies = sel.WithTies && limitReg >= 0 && nOrderBy > 0;
                 int sortLimitHitLabel = -1;
+                int tiesSetupLabel = -1;
                 if (limitReg >= 0)
                 {
-                    sortLimitHitLabel = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, sortLimitHitLabel);
+                    if (doWithTies)
+                    {
+                        tiesSetupLabel = b.MakeLabel();
+                        b.AddOp2(Opcode.DecrJumpZero, limitReg, tiesSetupLabel);
+                    }
+                    else
+                    {
+                        sortLimitHitLabel = b.MakeLabel();
+                        b.AddOp2(Opcode.DecrJumpZero, limitReg, sortLimitHitLabel);
+                    }
                 }
 
                 if (sel.Distinct) b.ResolveLabel(sortDistSkipLabel);
@@ -1934,7 +1951,39 @@ public static partial class SelectCompiler
 
                 b.AddOp2(Opcode.SorterNext, sorterCursor, sortLoopTop);
                 b.ResolveLabel(sortEndLabel);
-                if (limitReg >= 0) b.ResolveLabel(sortLimitHitLabel);
+
+                if (doWithTies)
+                {
+                    int finalEndLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.Goto, 0, finalEndLabel);
+
+                    // tiesSetupLabel: limit just hit — cursor is still on last emitted row
+                    b.ResolveLabel(tiesSetupLabel);
+                    int savedKeyBase = ctx.AllocTemp(nOrderBy);
+                    b.AddOp3(Opcode.SorterKeys, sorterCursor, savedKeyBase, nOrderBy);
+
+                    // Advance to first candidate; if exhausted, we're done
+                    int tiesFirstLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.SorterNext, sorterCursor, tiesFirstLabel); // more rows → jump to loop
+                    b.AddOp2(Opcode.Goto, 0, finalEndLabel);                   // no more rows → done
+
+                    // Ties comparison loop: compare each row's ORDER BY keys to saved keys
+                    b.ResolveLabel(tiesFirstLabel);
+                    int tiesLoopTop = b.Vdbe.NOp; // concrete back-edge address
+                    int checkKeyBase = ctx.AllocTemp(nOrderBy);
+                    b.AddOp3(Opcode.SorterKeys, sorterCursor, checkKeyBase, nOrderBy);
+                    for (int k = 0; k < nOrderBy; k++)
+                        b.AddOp3(Opcode.NeNull, savedKeyBase + k, finalEndLabel, checkKeyBase + k);
+                    b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, nCols);
+                    b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+                    b.AddOp2(Opcode.SorterNext, sorterCursor, tiesLoopTop); // more rows → continue loop
+
+                    b.ResolveLabel(finalEndLabel);
+                }
+                else if (limitReg >= 0)
+                {
+                    b.ResolveLabel(sortLimitHitLabel);
+                }
             }
             if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
         }

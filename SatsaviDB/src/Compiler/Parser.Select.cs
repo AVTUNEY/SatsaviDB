@@ -132,6 +132,33 @@ public sealed partial class Parser
                 sel.Offset = ParseExpr();
             else if (_tok.TryConsume(TokenType.Comma))
                 sel.Offset = ParseExpr();
+            if (_tok.TryConsume(TokenType.With))
+            {
+                _tok.Expect(TokenType.Ties);
+                sel.WithTies = true;
+            }
+        }
+        else if (_tok.Peek().Type == TokenType.Id &&
+                 _tok.Peek().Value.Equals("fetch", StringComparison.OrdinalIgnoreCase))
+        {
+            _tok.Next();
+            _tok.TryConsume(TokenType.First);
+            if (!_tok.Check(TokenType.First)) _tok.TryConsume(TokenType.Id);
+            sel.Limit = ParseExpr();
+            _tok.TryConsume(TokenType.Rows);
+            if (!_tok.Check(TokenType.Rows)) _tok.TryConsume(TokenType.Row2);
+            if (_tok.TryConsume(TokenType.With))
+            {
+                _tok.Expect(TokenType.Ties);
+                sel.WithTies = true;
+            }
+            else
+            {
+                var pk2 = _tok.Peek();
+                if (pk2.Type == TokenType.Id &&
+                    pk2.Value.Equals("only", StringComparison.OrdinalIgnoreCase))
+                    _tok.Next();
+            }
         }
 
         if (_tok.Check(TokenType.Window))

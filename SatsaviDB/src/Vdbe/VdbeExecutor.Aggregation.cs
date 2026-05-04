@@ -42,7 +42,6 @@ public sealed partial class VdbeExecutor
 
         if (_aggSlots == null)
         {
-            // Optimization: Use initial capacity of 8 instead of 4 to reduce array copies
             _aggSlots = AggSlotArrayPool.Rent(8);
             _aggCount = 0;
         }
@@ -56,7 +55,6 @@ public sealed partial class VdbeExecutor
 
         if (_aggCount == _aggSlots.Length)
         {
-            // Optimization: Use growth factor of 1.5x instead of 2x for better memory use
             int newCapacity = (_aggSlots.Length * 3) / 2;
             AggSlot[] newArray = AggSlotArrayPool.Rent(newCapacity);
             Array.Copy(_aggSlots, newArray, _aggCount);

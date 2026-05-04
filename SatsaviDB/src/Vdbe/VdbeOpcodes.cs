@@ -263,6 +263,8 @@ public enum Opcode : int
     AddRowToHashTable = 342,
     NextHashMatch = 343,
     GetUnmatchedOuterRow = 344,
+
+    NeNull = 345,
 }
 
 public enum P4Type : sbyte

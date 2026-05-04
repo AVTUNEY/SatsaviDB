@@ -730,6 +730,18 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.NeNull:
+                    {
+                        bool lNull = (aMem[op.P1].Flags & MemFlags.Null) != 0;
+                        bool rNull = (aMem[op.P3].Flags & MemFlags.Null) != 0;
+                        bool neq;
+                        if (lNull && rNull) neq = false;
+                        else if (lNull || rNull) neq = true;
+                        else neq = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null) != 0;
+                        if (neq) { pc = op.P2; continue; }
+                        break;
+                    }
+
                 case Opcode.Compare:
 
                     _lastCompare = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null);
