@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
@@ -45,10 +44,18 @@ public static class ExternalSorter
             object aVal = a[sortColumnIndex];
             object bVal = b[sortColumnIndex];
 
-            if (aVal is IComparable comparable)
-                return comparable.CompareTo(bVal);
+            if (aVal is long la && bVal is long lb) return la.CompareTo(lb);
+            if (aVal is double da && bVal is double db) return da.CompareTo(db);
+            if (aVal is string sa && bVal is string sb) return string.CompareOrdinal(sa, sb);
+            if (aVal is int ia && bVal is int ib) return ia.CompareTo(ib);
 
-            return aVal.ToString().CompareTo(bVal.ToString());
+            if (aVal is IComparable comparable)
+            {
+                try { return comparable.CompareTo(bVal); }
+                catch { /* type mismatch: fall through to string comparison */ }
+            }
+
+            return string.Compare(aVal.ToString(), bVal.ToString(), StringComparison.Ordinal);
         };
     }
 
@@ -64,10 +71,18 @@ public static class ExternalSorter
             object aVal = a[sortColumnIndex];
             object bVal = b[sortColumnIndex];
 
-            if (aVal is IComparable comparable)
-                return comparable.CompareTo(bVal) * -1;
+            if (aVal is long la && bVal is long lb) return lb.CompareTo(la);
+            if (aVal is double da && bVal is double db) return db.CompareTo(da);
+            if (aVal is string sa && bVal is string sb) return string.CompareOrdinal(sb, sa);
+            if (aVal is int ia && bVal is int ib) return ib.CompareTo(ia);
 
-            return aVal.ToString().CompareTo(bVal.ToString()) * -1;
+            if (aVal is IComparable comparable)
+            {
+                try { return comparable.CompareTo(bVal) * -1; }
+                catch { /* type mismatch: fall through to string comparison */ }
+            }
+
+            return string.Compare(bVal.ToString(), aVal.ToString(), StringComparison.Ordinal);
         };
     }
 

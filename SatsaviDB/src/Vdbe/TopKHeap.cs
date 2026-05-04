@@ -76,24 +76,22 @@ public sealed class TopKHeap
             return Array.Empty<int>();
 
         int[] result = new int[_heap.Count];
+        int[] temp = _heap.ToArray();
+        int size = temp.Length;
 
-        var tempHeap = new List<int>(_heap);
-
-        for (int i = tempHeap.Count - 1; i >= 0; i--)
+        for (int i = 0; i < result.Length; i++)
         {
-            result[i] = tempHeap[0];
-            tempHeap[0] = tempHeap[i];
-            tempHeap.RemoveAt(i);
-            if (tempHeap.Count > 0)
-                SiftDownTemp(tempHeap, 0);
+            result[i] = temp[0];
+            temp[0] = temp[--size];
+            if (size > 0)
+                SiftDownArray(temp, 0, size);
         }
 
         return result;
     }
 
-    private void SiftDownTemp(List<int> heap, int idx)
+    private void SiftDownArray(int[] heap, int idx, int size)
     {
-        int size = heap.Count;
         while (true)
         {
             int smallest = idx;
@@ -103,27 +101,19 @@ public sealed class TopKHeap
             if (left < size)
             {
                 int cmp = GetComparer().Compare(heap[left], heap[smallest]);
-
-                cmp = -cmp;
-                if (cmp < 0)
-                    smallest = left;
+                if (-cmp < 0) smallest = left;
             }
 
             if (right < size)
             {
                 int cmp = GetComparer().Compare(heap[right], heap[smallest]);
-                cmp = -cmp;
-                if (cmp < 0)
-                    smallest = right;
+                if (-cmp < 0) smallest = right;
             }
 
-            if (smallest != idx)
-            {
-                (heap[idx], heap[smallest]) = (heap[smallest], heap[idx]);
-                idx = smallest;
-            }
-            else
-                break;
+            if (smallest == idx) break;
+
+            (heap[idx], heap[smallest]) = (heap[smallest], heap[idx]);
+            idx = smallest;
         }
     }
 

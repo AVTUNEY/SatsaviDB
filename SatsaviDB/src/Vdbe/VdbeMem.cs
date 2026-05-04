@@ -29,6 +29,8 @@ public enum Affinity : byte
 
 public static class VdbeMem
 {
+    private static readonly Action<object?> s_returnByteArrayToPool =
+        z => ArrayPool<byte>.Shared.Return((byte[])z!);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
@@ -102,11 +104,12 @@ public static class VdbeMem
             Span<byte> tmp = stackalloc byte[24];
             if (Utf8Formatter.TryFormat(m.I, tmp, out int written))
             {
-                var bytes = new byte[written];
+                byte[] bytes = ArrayPool<byte>.Shared.Rent(written);
                 tmp.Slice(0, written).CopyTo(bytes);
                 m.Z = bytes;
                 m.N = written;
-                m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
+                m.XDel = s_returnByteArrayToPool;
+                m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
                 m.Enc = TextEncoding.Utf8;
                 return;
             }

@@ -191,7 +191,11 @@ public static class ClauseOptimizer
         if (predicates.Count < 2)
             return whereExpr;
 
-        var sorted = predicates.OrderBy(p => EstimatePredicateCost(p)).ToList();
+        var sorted = predicates
+            .Select(p => (cost: EstimatePredicateCost(p), pred: p))
+            .OrderBy(x => x.cost)
+            .Select(x => x.pred)
+            .ToList();
 
         if (sorted.Count == 0)
             return whereExpr;

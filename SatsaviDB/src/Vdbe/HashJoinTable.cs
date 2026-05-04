@@ -12,6 +12,7 @@ public class HashJoinTable
 
     private List<RowData>? _currentMatchList;
     private int _currentMatchIndex;
+    private ulong _currentHashKey;
 
     private readonly HashSet<(ulong hashKey, int index)> _matchedRows;
     private bool _isOuterJoin;
@@ -54,6 +55,7 @@ public class HashJoinTable
 
     public long ProbeFirst(ulong hashKey)
     {
+        _currentHashKey = hashKey;
         _currentMatchList = Lookup(hashKey);
         _currentMatchIndex = 0;
 
@@ -61,12 +63,11 @@ public class HashJoinTable
             return 0;
 
         if (_isOuterJoin)
-        {
-            _matchedRows.Add((hashKey, _currentMatchIndex));
-        }
+            _matchedRows.Add((hashKey, 0));
 
         return _currentMatchList[0].RowId;
     }
+
     public long ProbeNext()
     {
         if (_currentMatchList == null || _currentMatchIndex >= _currentMatchList.Count - 1)
@@ -74,11 +75,8 @@ public class HashJoinTable
 
         _currentMatchIndex++;
 
-        if (_isOuterJoin && _currentMatchList != null)
-        {
-            var hashKey = _currentMatchList[_currentMatchIndex].RowId;
-            _matchedRows.Add((0, _currentMatchIndex));
-        }
+        if (_isOuterJoin)
+            _matchedRows.Add((_currentHashKey, _currentMatchIndex));
 
         return _currentMatchList[_currentMatchIndex].RowId;
     }
@@ -128,6 +126,7 @@ public class HashJoinTable
         _memoryUsage = 0;
         _currentMatchList = null;
         _currentMatchIndex = 0;
+        _currentHashKey = 0;
         _matchedRows.Clear();
         _isOuterJoin = false;
     }
@@ -196,6 +195,17 @@ public class HashJoinTable
         }
 
         return result;
+    }
+
+    public static ulong CombineHashes(ulong a, ulong b)
+    {
+        ulong combined = 14695981039346656037;
+        combined ^= a;
+        combined *= 0x00000100000001B3;
+        combined ^= b;
+        combined *= 0x00000100000001B3;
+        combined ^= combined >> 33;
+        return combined;
     }
 
     public static ulong CombineHashes(params ulong[] hashes)

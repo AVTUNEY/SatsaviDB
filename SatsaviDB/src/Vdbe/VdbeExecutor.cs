@@ -106,7 +106,7 @@ public sealed class VdbeExecutor
     private readonly Dictionary<int, HashJoinTable> _hashTables = new();
     private readonly HashJoinTablePool _hashTablePool = new(50);
 
-    private readonly Dictionary<int, (HashSet<string>? inSet, object? scalarValue, bool cached)> _subqueryCache = new();
+    private readonly Dictionary<string, (HashSet<string>? inSet, object? scalarValue, bool cached)> _subqueryCache = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Mem[] RentArgsBuf(int n)
@@ -390,7 +390,7 @@ public sealed class VdbeExecutor
 
 
 
-                        var cacheKey = sqSql.GetHashCode();
+                        var cacheKey = sqSql;
 
                         if (mode == 4)
                         {
