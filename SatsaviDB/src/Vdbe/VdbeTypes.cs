@@ -346,7 +346,7 @@ public sealed class SorterState
             int newLen = Math.Max(needed, Buf.Length == 0 ? Math.Max(64, stride * 16) : Buf.Length * 2);
             var fresh = s_memPool.Rent(newLen);
             int copyLen = RowCount * stride;
-            if (copyLen > 0) Array.Copy(Buf, 0, fresh, 0, copyLen);
+            if (copyLen > 0) Buf.AsSpan(0, copyLen).CopyTo(fresh);
             if (Buf.Length > 0)
             {
                 Array.Clear(Buf, 0, copyLen);

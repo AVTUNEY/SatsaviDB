@@ -493,8 +493,8 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
-                        byte[] b = Encoding.UTF8.GetBytes(s);
-                        aMem[op.P2].SetString(b, b.Length);
+                        byte[] b = op.P4.Blob ??= Encoding.UTF8.GetBytes(s);
+                        aMem[op.P2].SetStringSpan(b.AsSpan(0, b.Length));
                         break;
                     }
 

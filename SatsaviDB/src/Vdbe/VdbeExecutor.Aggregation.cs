@@ -57,7 +57,7 @@ public sealed partial class VdbeExecutor
         {
             int newCapacity = (_aggSlots.Length * 3) / 2;
             AggSlot[] newArray = AggSlotArrayPool.Rent(newCapacity);
-            Array.Copy(_aggSlots, newArray, _aggCount);
+            _aggSlots.AsSpan(0, _aggCount).CopyTo(newArray);
             AggSlotArrayPool.Return(_aggSlots);
             _aggSlots = newArray;
         }

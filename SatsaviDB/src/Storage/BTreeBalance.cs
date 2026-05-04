@@ -356,7 +356,7 @@ internal sealed partial class BTree
             byte[] trimmed = GC.AllocateUninitializedArray<byte>(4 + wn + actualPayload);
             BinaryPrimitives.WriteUInt32BigEndian(trimmed.AsSpan(0, 4), leftChildPgno);
             WriteVarInt(trimmed.AsSpan(4), (ulong)actualPayload);
-            Array.Copy(keyBytesForIndex, prefix, trimmed, 4 + wn, actualPayload);
+            keyBytesForIndex.AsSpan(prefix, actualPayload).CopyTo(trimmed.AsSpan(4 + wn));
             return trimmed;
         }
     }
