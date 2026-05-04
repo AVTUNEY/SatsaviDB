@@ -8,12 +8,12 @@ using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase7A_MemValuePoolTests : IDisposable
+public class MemValuePoolTests : IDisposable
 {
     private readonly string _tempDir;
     private SatsaviConnection _db;
 
-    public Phase7A_MemValuePoolTests()
+    public MemValuePoolTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);

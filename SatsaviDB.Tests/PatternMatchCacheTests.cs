@@ -9,12 +9,12 @@ using static SatsaviDB.Tests.DbHelper;
 namespace SatsaviDB.Tests;
 
 
-public class Phase10_PatternMatchCacheTests : IDisposable
+public class PatternMatchCacheTests : IDisposable
 {
     private readonly string _tempDir;
     private SatsaviConnection _db;
 
-    public Phase10_PatternMatchCacheTests()
+    public PatternMatchCacheTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);

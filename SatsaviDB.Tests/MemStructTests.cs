@@ -5,12 +5,12 @@ using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Tests;
 
-public class Phase3OptimizationTests : IDisposable
+public class MemStructTests : IDisposable
 {
     private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
-    public Phase3OptimizationTests()
+    public MemStructTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);

@@ -8,7 +8,7 @@ using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase8_SortComparisonBufferPoolTests
+public class SortComparisonBufferPoolTests
 {
     [Fact]
     public void RentBoolArray_ReturnsArray()
@@ -180,12 +180,12 @@ public class Phase8_SortComparisonBufferPoolTests
     }
 }
 
-public class Phase8_SorterIntegrationTests : IDisposable
+public class SorterIntegrationTests : IDisposable
 {
     private readonly string _tempDir;
     private SatsaviConnection _db;
 
-    public Phase8_SorterIntegrationTests()
+    public SorterIntegrationTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);

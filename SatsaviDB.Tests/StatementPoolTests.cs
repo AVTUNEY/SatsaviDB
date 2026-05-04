@@ -8,12 +8,12 @@ using VdbeProgram = SatsaviDB.Vdbe.Vdbe;
 
 namespace SatsaviDB.Tests;
 
-public class Phase12_StatementPoolTests : IDisposable
+public class StatementPoolTests : IDisposable
 {
     private readonly SatsaviConnection _conn;
     private string _tempDir;
 
-    public Phase12_StatementPoolTests()
+    public StatementPoolTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);

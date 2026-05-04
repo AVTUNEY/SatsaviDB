@@ -7,12 +7,12 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
-public class Phase2OptimizationTests : IDisposable
+public class WindowDictionaryPoolTests : IDisposable
 {
     private readonly string _tempDir;
     private readonly SatsaviConnection _conn;
 
-    public Phase2OptimizationTests()
+    public WindowDictionaryPoolTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);

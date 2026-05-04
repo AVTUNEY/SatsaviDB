@@ -9,7 +9,7 @@ using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase9_RowSetPoolTests
+public class RowSetPoolTests
 {
     [Fact]
     public void RentRowSet_ReturnsNewSet()
@@ -163,7 +163,7 @@ public class Phase9_RowSetPoolTests
     }
 }
 
-public class Phase9_RowSetMemIntegrationTests
+public class RowSetMemIntegrationTests
 {
     [Fact]
     public void MemPooledRowSet_BasicUsage()
@@ -218,12 +218,12 @@ public class Phase9_RowSetMemIntegrationTests
     }
 }
 
-public class Phase9_RowSetQueryTests : IDisposable
+public class RowSetQueryTests : IDisposable
 {
     private readonly string _tempDir;
     private SatsaviConnection _db;
 
-    public Phase9_RowSetQueryTests()
+    public RowSetQueryTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);

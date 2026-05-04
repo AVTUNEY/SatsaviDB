@@ -7,12 +7,12 @@ using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
 
-public class Phase7B_AggSlotArrayPoolTests : IDisposable
+public class AggSlotArrayPoolTests : IDisposable
 {
     private readonly string _tempDir;
     private SatsaviConnection _db;
 
-    public Phase7B_AggSlotArrayPoolTests()
+    public AggSlotArrayPoolTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
@@ -132,7 +132,7 @@ public class Phase7B_AggSlotArrayPoolTests : IDisposable
     }
 }
 
-public class Phase7B_AggregateExecutorTests
+public class AggregateExecutorTests
 {
     [Fact]
     public void Integration_CountAggregateUsesPool()
