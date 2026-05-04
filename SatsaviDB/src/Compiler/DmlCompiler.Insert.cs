@@ -19,8 +19,7 @@ internal static partial class DmlCompiler
 
         if (table?.IsView == true)
         {
-            var ioTriggers = schema.TriggersForTable(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf).ToList();
-            if (ioTriggers.Count > 0)
+            if (schema.TriggersForTable(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf).Any())
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
                 int nViewCols = table.Columns.Count > 0 ? table.Columns.Count

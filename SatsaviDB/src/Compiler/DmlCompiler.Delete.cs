@@ -19,8 +19,7 @@ internal static partial class DmlCompiler
 
         if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
         {
-            var ioTriggers = schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf).ToList();
-            if (ioTriggers.Count > 0)
+            if (schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf).Any())
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
                 int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : 1;

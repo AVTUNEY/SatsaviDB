@@ -43,7 +43,7 @@ internal sealed partial class BTree
         rc = Bt!.Pager!.Write(root.DbPage!);
         if (rc != ResultCode.OK) { Bt.Pager.Unref(child.DbPage!); return rc; }
 
-        Array.Copy(rootData, 0, childData, 0, rootData.Length);
+        rootData.AsSpan().CopyTo(childData);
 
         if (rootHdr > 0)
         {
@@ -51,7 +51,7 @@ internal sealed partial class BTree
             int cellPtrLen = rootCellCount * 2;
             if (cellPtrLen > 0)
                 Array.Copy(childData, oldCellPtrStart, childData, childHdrSize, cellPtrLen);
-            Array.Copy(rootData, rootHdr, childData, 0, childHdrSize);
+            rootData.AsSpan(rootHdr, childHdrSize).CopyTo(childData);
             if (cellPtrLen > 0 && oldCellPtrStart > childHdrSize + cellPtrLen)
                 Array.Clear(childData, oldCellPtrStart, cellPtrLen);
         }
@@ -90,13 +90,17 @@ internal sealed partial class BTree
         for (int i = 0; i <= page.NCell; i++)
         {
             if (i == newCellIdx)
-                allCells.Add(newCell.AsSpan(0, newCellLen).ToArray());
+            {
+                var cellCopy = GC.AllocateUninitializedArray<byte>(newCellLen);
+                newCell.AsSpan(0, newCellLen).CopyTo(cellCopy);
+                allCells.Add(cellCopy);
+            }
             if (i < page.NCell)
             {
                 int co = GetCellOffsetStatic(page, i);
                 var ci = ParseCell(page, co);
-                var buf = new byte[ci.NSize];
-                Array.Copy(page.Data!, co, buf, 0, ci.NSize);
+                var buf = GC.AllocateUninitializedArray<byte>(ci.NSize);
+                page.Data!.AsSpan(co, ci.NSize).CopyTo(buf);
                 allCells.Add(buf);
             }
         }
@@ -241,8 +245,8 @@ internal sealed partial class BTree
                 {
                     int co = GetCellOffsetStatic(page, i);
                     var ci = ParseCell(page, co);
-                    var buf = new byte[ci.NSize];
-                    Array.Copy(page.Data!, co, buf, 0, ci.NSize);
+                    var buf = GC.AllocateUninitializedArray<byte>(ci.NSize);
+                    page.Data!.AsSpan(co, ci.NSize).CopyTo(buf);
                     BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), newRightSiblingPgno);
                     allCells.Add(buf);
                 }
@@ -251,8 +255,8 @@ internal sealed partial class BTree
             {
                 int co = GetCellOffsetStatic(page, i);
                 var ci = ParseCell(page, co);
-                var buf = new byte[ci.NSize];
-                Array.Copy(page.Data!, co, buf, 0, ci.NSize);
+                var buf = GC.AllocateUninitializedArray<byte>(ci.NSize);
+                page.Data!.AsSpan(co, ci.NSize).CopyTo(buf);
                 allCells.Add(buf);
             }
         }

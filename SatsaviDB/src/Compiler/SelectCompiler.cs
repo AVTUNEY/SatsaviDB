@@ -366,15 +366,36 @@ public static partial class SelectCompiler
             WindowDictionaryPool.Return(namedWindows);
         }
 
-        bool isAgg = resultExprs.Exists(re => ContainsAggCall(re.Expression))
-                  || (sel.GroupBy != null && sel.GroupBy.Count > 0);
+        bool isAgg = sel.GroupBy != null && sel.GroupBy.Count > 0;
+        bool hasWindowFuncs = false;
+        foreach (var re in resultExprs)
+        {
+            if (!isAgg && ContainsAggCall(re.Expression)) isAgg = true;
+            if (!hasWindowFuncs && HasWindowFunc(re.Expression)) hasWindowFuncs = true;
+            if (isAgg && hasWindowFuncs) break;
+        }
 
-        bool hasWindowFuncs = resultExprs.Exists(re => HasWindowFunc(re.Expression));
         if (hasWindowFuncs && !isAgg)
         {
-            var overOrderBy = GetWindowOrderBy(resultExprs) ?? new List<OrderByItem>();
+            List<OrderByItem>? overOrderBy = null;
+            List<Expr>? partitionBy = null;
+            foreach (var rc in resultExprs)
+            {
+                if (overOrderBy == null)
+                {
+                    var found = FindWindowFuncWithOverOrderBy(rc.Expression);
+                    if (found != null) overOrderBy = found.Over!.OrderBy;
+                }
+                if (partitionBy == null)
+                {
+                    var found = FindWindowFuncWithOverPartition(rc.Expression);
+                    if (found != null) partitionBy = found.Over!.PartitionBy;
+                }
+                if (overOrderBy != null && partitionBy != null) break;
+            }
+            overOrderBy ??= new List<OrderByItem>();
+            partitionBy ??= new List<Expr>();
             int nWinOrderBy = overOrderBy.Count;
-            var partitionBy = GetWindowPartitionBy(resultExprs) ?? new List<Expr>();
             int nPartitionBy = partitionBy.Count;
             int nSortKey = nPartitionBy + nWinOrderBy;
 
