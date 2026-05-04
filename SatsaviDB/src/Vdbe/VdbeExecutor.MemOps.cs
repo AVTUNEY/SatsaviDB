@@ -1,16 +1,7 @@
 using System.Buffers;
-using System.Buffers.Binary;
-using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SatsaviDB.Compiler;
-using SatsaviDB.Functions;
-using SatsaviDB.Storage;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Utils.Common;
 using SatsaviDB.Utils.Memory;
-using SatsaviDB.Utils.Statistics;
 
 namespace SatsaviDB.Vdbe;
 
@@ -159,10 +150,18 @@ public sealed partial class VdbeExecutor
         VdbeMem.Stringify(ref b);
         int lena = a.N, lenb = b.N;
         int total = lena + lenb;
-        var buf = new byte[total];
-        if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(buf);
-        if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
-        res.SetString(buf, total);
+
+        byte[] rented = ArrayPool<byte>.Shared.Rent(total);
+        try
+        {
+            if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(rented);
+            if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(rented.AsSpan(lena));
+            res.SetStringSpan(rented.AsSpan(0, total));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

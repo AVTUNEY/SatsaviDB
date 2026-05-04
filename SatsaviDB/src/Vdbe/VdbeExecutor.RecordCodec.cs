@@ -317,7 +317,7 @@ public sealed partial class VdbeExecutor
             hdrTotal = hdrLen + hdrSizeVarintLen;
 
         int totalSize = hdrTotal + dataLen;
-        var record = new byte[totalSize];
+        var record = GC.AllocateUninitializedArray<byte>(totalSize);
         var span = record.AsSpan();
         int pos = WriteVarint(span, (ulong)hdrTotal);
         for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);
