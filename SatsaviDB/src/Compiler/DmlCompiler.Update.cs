@@ -92,7 +92,7 @@ internal static partial class DmlCompiler
             b.AddOp4Str(Opcode.OpenIndex, updIdxBase + ii, 0, 0, updIndexes[ii].Name);
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
-        var ti = table ?? MetadataCompiler.MakeStubTable(upd.Table);
+        var ti = table ?? throw new SatsaviException($"no such table: {upd.Table}");
         ctx.Tables.Add((upd.Alias ?? upd.Table, ti, cursor));
 
         if (upd.Ctes != null && upd.Ctes.Count > 0)
@@ -343,7 +343,7 @@ internal static partial class DmlCompiler
             bool hasFrom = upd.From != null && upd.From.Count > 0;
             var updTerms = CollectWhereTerms(upd.Where);
             var updQPlan = (!hasFrom && upd.Where != null)
-                ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table ?? MetadataCompiler.MakeStubTable(upd.Table), schema)
+                ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table!, schema)
                 : new QueryPlan();
 
             if (updQPlan.Type == QueryPlan.PlanType.RowidEquality)

@@ -44,10 +44,7 @@ internal static class TriggerCompiler
             string whenSql = trig.When != null ? StatementSerializer.ExprToSql(trig.When) : "";
             foreach (var bodyStmt in trig.Body)
             {
-                string sql;
-                try { sql = StatementSerializer.ToSql(bodyStmt); }
-                catch { continue; }
-
+                string sql = StatementSerializer.ToSql(bodyStmt);
                 string encoded = table + "\x01" + whenSql + "\x02" + sql;
                 b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
             }

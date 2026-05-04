@@ -220,6 +220,11 @@ internal sealed class Wal
 
                 if (_fd.Read(data, _pageSize, off + FrameHeaderSize) != ResultCode.OK) break;
 
+                uint storedC1 = BinaryPrimitives.ReadUInt32BigEndian(fhdr[16..]);
+                uint storedC2 = BinaryPrimitives.ReadUInt32BigEndian(fhdr[20..]);
+                (uint calcC1, uint calcC2) = WalChecksum(fhdr[..8], data.AsSpan(0, _pageSize), _salt1, _salt2);
+                if (calcC1 != storedC1 || calcC2 != storedC2) break;
+
                 _index[pgno] = frameNo;
                 _frames.Add((frameNo, pgno));
             }

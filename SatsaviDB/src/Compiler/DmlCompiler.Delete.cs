@@ -72,7 +72,7 @@ internal static partial class DmlCompiler
         }
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
-        var ti = table ?? MetadataCompiler.MakeStubTable(del.Table);
+        var ti = table ?? throw new SatsaviException($"no such table: {del.Table}");
         ctx.Tables.Add((del.Table, ti, cursor));
 
         if (del.Ctes != null && del.Ctes.Count > 0)
@@ -206,7 +206,7 @@ internal static partial class DmlCompiler
 
             var delTerms2 = CollectWhereTerms(del.Where);
             var delQPlan = del.Where != null
-                ? SelectQueryPlan(delTerms2, del.Table, table ?? MetadataCompiler.MakeStubTable(del.Table), schema)
+                ? SelectQueryPlan(delTerms2, del.Table, table!, schema)
                 : new QueryPlan();
 
             if (delQPlan.Type == QueryPlan.PlanType.RowidEquality)

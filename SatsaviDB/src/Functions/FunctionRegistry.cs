@@ -41,7 +41,7 @@ public sealed class SatsaviContext
         Result.SetString(bytes, byteLen);
     }
     public void SetBlob(byte[] b) => Result.SetBlob(b, b.Length);
-    public void SetError(string msg) => SetNull();
+    public void SetError(string msg) => throw new SatsaviDB.SatsaviException(msg);
 }
 
 public sealed class SatsaviAggContext

@@ -216,17 +216,10 @@ public sealed partial class VdbeExecutor
                             bool shouldFire = true;
                             if (!string.IsNullOrEmpty(whenSql))
                             {
-                                try
-                                {
-                                    using var whenCmd = trigConn.CreateCommand();
-                                    whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
-                                    var whenResult = whenCmd.ExecuteScalar();
-                                    shouldFire = whenResult != null && whenResult.ToString() != "0";
-                                }
-                                catch
-                                {
-                                    shouldFire = false;
-                                }
+                                using var whenCmd = trigConn.CreateCommand();
+                                whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
+                                var whenResult = whenCmd.ExecuteScalar();
+                                shouldFire = whenResult != null && whenResult.ToString() != "0";
                             }
 
                             try

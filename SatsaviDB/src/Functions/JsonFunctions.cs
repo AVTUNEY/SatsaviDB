@@ -40,8 +40,8 @@ internal static class JsonFunctions
         R("jsonb_replace", -1, JsonReplace);
         R("jsonb_set", -1, JsonSet);
         R("jsonb_extract", -1, JsonExtract);
-        R("jsonb_each", -1, JsonbEachStub);
-        R("jsonb_tree", -1, JsonbEachStub);
+        R("jsonb_each", -1, JsonbTvfScalarError);
+        R("jsonb_tree", -1, JsonbTvfScalarError);
 
         R("jsonb_valid", 1, JsonValid);
         R("jsonb_valid", 2, JsonValid);
@@ -694,6 +694,7 @@ internal static class JsonFunctions
         return root;
     }
 
-    private static void JsonbEachStub(SatsaviContext ctx, Mem[] args) => ctx.SetNull();
+    private static void JsonbTvfScalarError(SatsaviContext ctx, Mem[] args)
+        => ctx.SetError("json_each() and json_tree() must be used as table-valued functions in a FROM clause");
 }
 
