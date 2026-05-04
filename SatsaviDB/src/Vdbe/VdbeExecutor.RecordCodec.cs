@@ -16,9 +16,9 @@ namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
-    private static string[] DecodeRecordStrings(byte[] data)
+    private static string[] DecodeRecordStrings(ReadOnlySpan<byte> data)
     {
-        if (data == null || data.Length == 0) return Array.Empty<string>();
+        if (data.IsEmpty) return Array.Empty<string>();
         int pos = 0;
         var hdrLen = (int)ReadVarint(data, ref pos);
         var types = new List<ulong>();
@@ -38,7 +38,7 @@ public sealed partial class VdbeExecutor
             if (t >= 13 && (t & 1) == 1)
             {
                 var len = (int)((t - 13) / 2);
-                results[i] = Encoding.UTF8.GetString(data, pos, len);
+                results[i] = Encoding.UTF8.GetString(data.Slice(pos, len));
                 pos += len;
             }
             else if (t >= 12 && (t & 1) == 0)
@@ -56,7 +56,7 @@ public sealed partial class VdbeExecutor
                 var sz = t switch { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, 6 => 8, 7 => 8, _ => 0 };
                 if (t == 7 && sz == 8)
                 {
-                    var v = BinaryPrimitives.ReadDoubleBigEndian(data.AsSpan(pos, 8));
+                    var v = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(pos, 8));
                     results[i] = v.ToString();
                 }
                 else
@@ -73,13 +73,29 @@ public sealed partial class VdbeExecutor
         return results;
     }
 
-    private static double[] DecodeRecordDoubles(byte[] data)
+    private static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)
     {
         var strs = DecodeRecordStrings(data);
         var result = new double[strs.Length];
         for (int i = 0; i < strs.Length; i++)
             double.TryParse(strs[i], out result[i]);
         return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadVarint(ReadOnlySpan<byte> data, ref int pos)
+    {
+        if ((uint)pos < (uint)data.Length)
+        {
+            byte b0 = data[pos];
+            if (b0 < 0x80)
+            {
+                pos++;
+                return b0;
+            }
+        }
+
+        return ReadVarintSlow(data, ref pos);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -96,6 +112,25 @@ public sealed partial class VdbeExecutor
         }
 
         return ReadVarintSlow(data, ref pos);
+    }
+
+    private static ulong ReadVarintSlow(ReadOnlySpan<byte> data, ref int pos)
+    {
+        ulong v = 0;
+        for (int i = 0; i < 9 && pos < data.Length; i++)
+        {
+            var b = data[pos++];
+            if (i == 8)
+            {
+                v = (v << 8) | b;
+                break;
+            }
+
+            v = (v << 7) | (ulong)(b & 0x7f);
+            if ((b & 0x80) == 0) break;
+        }
+
+        return v;
     }
 
     private static ulong ReadVarintSlow(byte[] data, ref int pos)
@@ -190,15 +225,21 @@ public sealed partial class VdbeExecutor
             {
                 if (typesHeap == null)
                 {
-                    typesHeap = new uint[StackMax * 2];
-                    offsetsHeap = new uint[StackMax * 2];
+                    typesHeap = ArrayPool<uint>.Shared.Rent(Math.Max(StackMax * 2, count + 1));
+                    offsetsHeap = ArrayPool<uint>.Shared.Rent(typesHeap.Length);
                     typesSpan.CopyTo(typesHeap);
                     offsetsSpan.CopyTo(offsetsHeap);
                 }
                 else if (count == typesHeap.Length)
                 {
-                    Array.Resize(ref typesHeap, count * 2);
-                    Array.Resize(ref offsetsHeap, count * 2);
+                    uint[] newTypes = ArrayPool<uint>.Shared.Rent(count * 2);
+                    uint[] newOffsets = ArrayPool<uint>.Shared.Rent(count * 2);
+                    typesHeap.AsSpan(0, count).CopyTo(newTypes);
+                    offsetsHeap!.AsSpan(0, count).CopyTo(newOffsets);
+                    ArrayPool<uint>.Shared.Return(typesHeap);
+                    ArrayPool<uint>.Shared.Return(offsetsHeap!);
+                    typesHeap = newTypes;
+                    offsetsHeap = newOffsets;
                 }
 
                 typesHeap[count] = st;
@@ -225,6 +266,9 @@ public sealed partial class VdbeExecutor
                 mems[i] = MemValuePool.RentBlob();
                 VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], ref mems[i]);
             }
+
+            ArrayPool<uint>.Shared.Return(typesHeap);
+            ArrayPool<uint>.Shared.Return(offsetsHeap!);
         }
 
         return mems;

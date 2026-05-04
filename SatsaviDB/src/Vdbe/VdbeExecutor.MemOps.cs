@@ -200,12 +200,16 @@ public sealed partial class VdbeExecutor
         return "\x00N";
     }
 
+    [ThreadStatic]
+    private static StringBuilder? _rowHashBuilder;
+
     private string MakeRowHash(Mem[] row)
     {
         if (row.Length == 0) return string.Empty;
         if (row.Length == 1) return MemToString(row[0]);
-        
-        var sb = new System.Text.StringBuilder();
+
+        var sb = _rowHashBuilder ??= new StringBuilder(256);
+        sb.Clear();
         for (int i = 0; i < row.Length; i++)
         {
             if (i > 0) sb.Append('\x01');

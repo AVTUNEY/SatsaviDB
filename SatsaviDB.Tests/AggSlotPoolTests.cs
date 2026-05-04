@@ -92,6 +92,7 @@ public class AggSlotArrayPoolTests : IDisposable
     [Fact]
     public void Clear_EmptiesPool()
     {
+        AggSlotArrayPool.Clear();
         var arr = AggSlotArrayPool.Rent(4);
         AggSlotArrayPool.Return(arr);
 

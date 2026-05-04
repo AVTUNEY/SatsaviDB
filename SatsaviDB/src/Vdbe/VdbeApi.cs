@@ -76,12 +76,12 @@ public sealed class SatsaviStatement : IDisposable
         if (!TryVarSlot(index, out int s)) return;
         if (value == null) { _v.AVar[s].SetNull(); return; }
         ref var mem = ref _v.AVar[s];
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        int exactBytes = Encoding.UTF8.GetByteCount(value);
         const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
-        if (mem.Z == null || mem.Z.Length < maxBytes || (mem.Flags & NotOwnedMask) != 0)
+        if (mem.Z == null || mem.Z.Length < exactBytes || (mem.Flags & NotOwnedMask) != 0)
         {
             mem.Release();
-            mem.Z = new byte[Math.Max(maxBytes, 16)];
+            mem.Z = new byte[Math.Max(exactBytes, 16)];
         }
         int n = Encoding.UTF8.GetBytes(value, 0, value.Length, mem.Z, 0);
         mem.N = n;

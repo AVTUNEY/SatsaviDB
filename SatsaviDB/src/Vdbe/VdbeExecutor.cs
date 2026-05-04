@@ -1494,8 +1494,7 @@ public sealed partial class VdbeExecutor
 
                         if (cur.FtsTable != null)
                         {
-                            byte[] recDataFts = (recDataBuf.Length == recDataLen) ? recDataBuf : recDataBuf[..recDataLen];
-                            var vals = DecodeRecordStrings(recDataFts);
+                            var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
                             cur.FtsTable.Remove(rowid);
                             cur.FtsTable.Index(rowid, vals);
                             _v.NChange++;
@@ -1511,8 +1510,7 @@ public sealed partial class VdbeExecutor
 
                         if (cur.RTreeTable != null)
                         {
-                            byte[] recDataRt = (recDataBuf.Length == recDataLen) ? recDataBuf : recDataBuf[..recDataLen];
-                            var vals = DecodeRecordDoubles(recDataRt);
+                            var vals = DecodeRecordDoubles(recDataBuf.AsSpan(0, recDataLen));
                             if (vals.Length > 0)
                             {
                                 var coords = vals.Length > 1 ? vals[1..] : vals;

@@ -13,20 +13,7 @@ namespace SatsaviDB.Utils.Memory
             if (string.IsNullOrEmpty(str))
                 return Array.Empty<byte>();
 
-            int byteCount = Utf8Codec.Utf8.GetByteCount(str);
-            byte[] rented = _pool.Rent(byteCount);
-
-            try
-            {
-                Utf8Codec.Utf8.GetBytes(str, rented);
-                byte[] result = new byte[byteCount];
-                Array.Copy(rented, result, byteCount);
-                return result;
-            }
-            finally
-            {
-                _pool.Return(rented);
-            }
+            return Utf8Codec.Utf8.GetBytes(str);
         }
 
         public static byte[] EncodeToHybrid(string str)
