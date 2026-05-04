@@ -1,0 +1,299 @@
+﻿using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Compiler;
+
+public static partial class ExprCompiler
+{
+    private static void CompileBinary(Expr expr, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        var op = expr.Name ?? "";
+        var lhs = expr.Args![0];
+        var rhs = expr.Args[1];
+
+        if (op == "AND" || op == "OR")
+        {
+            int r1 = ctx.AllocTemp();
+            int r2 = ctx.AllocTemp();
+            Compile(lhs, r1, ctx);
+            Compile(rhs, r2, ctx);
+            b.AddOp3(op == "AND" ? Opcode.And : Opcode.Or, r1, r2, targetReg);
+            return;
+        }
+
+        int lReg = ctx.AllocTemp();
+        int rReg = ctx.AllocTemp();
+        Compile(lhs, lReg, ctx);
+        Compile(rhs, rReg, ctx);
+
+        string? lColl = GetCollation(lhs, ctx);
+        string? rColl = GetCollation(rhs, ctx);
+        if (string.Equals(lColl, "NOCASE", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(rColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
+        {
+            b.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
+            b.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
+        }
+
+        switch (op)
+        {
+
+            case "+": b.AddOp3(Opcode.Add, lReg, rReg, targetReg); break;
+            case "-": b.AddOp3(Opcode.Subtract, lReg, rReg, targetReg); break;
+            case "*": b.AddOp3(Opcode.Multiply, lReg, rReg, targetReg); break;
+            case "/": b.AddOp3(Opcode.Divide, lReg, rReg, targetReg); break;
+            case "%": b.AddOp3(Opcode.Remainder, lReg, rReg, targetReg); break;
+            case "||": b.AddOp3(Opcode.Concat, lReg, rReg, targetReg); break;
+
+            case "&": b.AddOp3(Opcode.BitAnd, lReg, rReg, targetReg); break;
+            case "|": b.AddOp3(Opcode.BitOr, lReg, rReg, targetReg); break;
+            case "<<": b.AddOp3(Opcode.ShiftLeft, lReg, rReg, targetReg); break;
+            case ">>": b.AddOp3(Opcode.ShiftRight, lReg, rReg, targetReg); break;
+
+            case "=":
+            case "==":
+                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx); break;
+            case "!=":
+            case "<>":
+                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx); break;
+            case "<":
+                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx); break;
+            case "<=":
+                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx); break;
+            case ">":
+                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx); break;
+            case ">=":
+                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx); break;
+
+            case "IS":
+                EmitIsComparison(false, lReg, rReg, targetReg, ctx); break;
+            case "IS NOT":
+                EmitIsComparison(true, lReg, rReg, targetReg, ctx); break;
+
+            case "->":
+                b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract_json");
+                break;
+            case "->>":
+                b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract");
+                break;
+
+            case "MATCH":
+                {
+                    string? ftsTableName = null;
+                    int ftsCursor = -1;
+                    if (lhs.Kind == ExprKind.Column)
+                    {
+                        foreach (var (alias, ti, cur) in ctx.Tables)
+                        {
+                            bool nameMatch = string.Equals(ti.Name, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
+                                             string.Equals(alias, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
+                                             string.Equals(ti.Name, lhs.TableName, StringComparison.OrdinalIgnoreCase);
+                            if (nameMatch && ti.IsFts5)
+                            { ftsTableName = ti.Name; ftsCursor = cur; break; }
+                        }
+                    }
+                    if (ftsTableName != null)
+                    {
+                        int argsBase = ctx.AllocTemp(3);
+                        b.AddOp4Str(Opcode.String8, 0, argsBase, 0, ftsTableName);
+                        b.AddOp2(Opcode.Rowid, ftsCursor, argsBase + 1);
+                        b.AddOp2(Opcode.SCopy, rReg, argsBase + 2);
+                        b.AddOp4Str(Opcode.Function, 3, argsBase, targetReg, "fts_match");
+                    }
+                    else
+                        b.AddOp2(Opcode.Integer, 1, targetReg);
+                    break;
+                }
+
+            default:
+                b.AddOp2(Opcode.Null, 0, targetReg);
+                break;
+        }
+    }
+
+    private static void EmitComparison(Opcode cmpOp, int lReg, int rReg, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        int trueL = b.MakeLabel();
+        int doneL = b.MakeLabel();
+
+        b.AddOp3(cmpOp, lReg, trueL, rReg);
+        b.AddOp2(Opcode.Integer, 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, doneL);
+        b.ResolveLabel(trueL);
+        b.AddOp2(Opcode.Integer, 1, targetReg);
+        b.ResolveLabel(doneL);
+    }
+
+    private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        int lNullL = b.MakeLabel();
+        int oneNullL = b.MakeLabel();
+        int sameL = b.MakeLabel();
+        int doneL = b.MakeLabel();
+
+        b.AddOp2(Opcode.IsNull, lReg, lNullL);
+
+        b.AddOp2(Opcode.IsNull, rReg, oneNullL);
+
+        b.AddOp3(Opcode.Eq, lReg, sameL, rReg);
+
+        b.ResolveLabel(oneNullL);
+        b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, doneL);
+
+        b.ResolveLabel(lNullL);
+        b.AddOp2(Opcode.IsNull, rReg, sameL);
+
+        b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, doneL);
+
+        b.ResolveLabel(sameL);
+        b.AddOp2(Opcode.Integer, isNot ? 0 : 1, targetReg);
+        b.ResolveLabel(doneL);
+    }
+
+    private static void CompileCase(Expr expr, int targetReg, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        var args = expr.Args ?? new List<Expr>();
+        int doneL = b.MakeLabel();
+
+
+        int condReg = -1;
+        if (expr.LeftExpr != null)
+        {
+            condReg = ctx.AllocTemp();
+            Compile(expr.LeftExpr, condReg, ctx);
+        }
+
+
+
+        bool hasElse = args.Count % 2 == 1;
+        int nPairs = hasElse ? args.Count - 1 : args.Count;
+
+        for (int i = 0; i < nPairs; i += 2)
+        {
+            int whenReg = ctx.AllocTemp();
+            Compile(args[i], whenReg, ctx);
+
+            int nextCaseL = b.MakeLabel();
+
+            if (condReg >= 0)
+                b.AddOp3(Opcode.Ne, condReg, nextCaseL, whenReg);
+            else
+                b.AddOp2(Opcode.IfNot, whenReg, nextCaseL);
+
+            Compile(args[i + 1], targetReg, ctx);
+            b.AddOp2(Opcode.Goto, 0, doneL);
+            b.ResolveLabel(nextCaseL);
+        }
+
+        if (hasElse)
+            Compile(args[args.Count - 1], targetReg, ctx);
+        else
+            b.AddOp2(Opcode.Null, 0, targetReg);
+
+        b.ResolveLabel(doneL);
+    }
+
+    private static string? GetCollation(Expr e, CompileContext ctx)
+    {
+        if (e.Collation != null) return e.Collation;
+        if (e.Kind == ExprKind.Column)
+        {
+            foreach (var (_, table, _) in ctx.Tables)
+            {
+                int col = table.ColumnIndex(e.Name ?? "");
+                if (col >= 0) return table.Columns[col].Collation;
+            }
+        }
+        return null;
+    }
+
+    internal static string? GetOrderByCollation(Expr e, CompileContext ctx) => GetCollation(e, ctx);
+
+    private static string TypeNameToAffinity(string typeName) =>
+        typeName.ToUpperInvariant() switch
+        {
+            "INTEGER" or "INT" or "TINYINT" or "SMALLINT" or "MEDIUMINT" or
+            "BIGINT" or "INT2" or "INT8" => "D",
+            "REAL" or "DOUBLE" or "FLOAT" or "NUMERIC" or "DECIMAL" => "E",
+            "TEXT" or "CLOB" or "VARCHAR" or "CHAR" or "NCHAR" or
+            "NVARCHAR" or "CHARACTER" => "B",
+            "BLOB" or "NONE" => "A",
+            _ => "B",
+        };
+
+    private static byte[] HexDecode(string hex)
+    {
+        if (hex.Length % 2 != 0) hex = "0" + hex;
+        var result = new byte[hex.Length / 2];
+        for (int i = 0; i < result.Length; i++)
+            result[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        return result;
+    }
+
+}
+
+public partial class CompileContext
+{
+    public HashJoinCompilationState? HashJoinState { get; set; }
+
+    public void InitializeHashJoinState()
+    {
+        HashJoinState = new HashJoinCompilationState
+        {
+            TablePool = new HashJoinTablePool(50)
+        };
+    }
+
+    public void RegisterHashJoin(
+        int joinIndex,
+        int innerCursor,
+        List<Expr> outerKeys,
+        List<Expr> innerKeys)
+    {
+        HashJoinState ??= new HashJoinCompilationState();
+
+        int hashTableReg = AllocTemp();
+        int keyReg = AllocTemp();
+
+        HashJoinState.HashJoins[joinIndex] = new HashJoinInfo
+        {
+            JoinIndex = joinIndex,
+            InnerCursor = innerCursor,
+            HashTableReg = hashTableReg,
+            KeyReg = keyReg,
+            OuterKeyExprs = outerKeys,
+            InnerKeyExprs = innerKeys
+        };
+    }
+
+    public HashJoinInfo? GetHashJoinInfo(int joinIndex)
+    {
+        return HashJoinState?.HashJoins.TryGetValue(joinIndex, out var info) == true ? info : null;
+    }
+}
+
+
+public class HashJoinCompilationState
+{
+    public Dictionary<int, HashJoinInfo> HashJoins { get; } = new();
+
+    public HashJoinTablePool? TablePool { get; set; }
+}
+
+public class HashJoinInfo
+{
+    public int JoinIndex { get; set; }
+    public int InnerCursor { get; set; }
+    public int HashTableReg { get; set; }
+    public int KeyReg { get; set; }
+    public List<Expr> OuterKeyExprs { get; set; } = new();
+    public List<Expr> InnerKeyExprs { get; set; } = new();
+
+    public override string ToString() =>
+        $"HashJoin(idx={JoinIndex}, keys={OuterKeyExprs.Count}, cursor={InnerCursor})";
+}

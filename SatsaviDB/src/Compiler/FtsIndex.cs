@@ -1,73 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.Runtime.CompilerServices;
-using SatsaviDB.Utils.Simd;
-
 namespace SatsaviDB.Compiler;
-
-public class ColumnInfo
-{
-    public string Name = "";
-    public string? TypeName;
-    public int Index;
-    public bool NotNull;
-    public bool PrimaryKey;
-    public string? Collation;
-    public Expr? GeneratedExpr;
-    public bool IsStored;
-    public bool IsGenerated;
-    public Expr? DefaultExpr;
-    public string? DefaultValue;
-}
-
-public class ForeignKeyInfo
-{
-    public int LocalColIndex;
-    public string ParentTable = "";
-    public int ParentColIdx = -1;
-    public string? ParentColName;
-    public FkAction OnDelete;
-    public FkAction OnUpdate;
-    public bool Deferrable;
-    public bool InitiallyDeferred;
-}
-
-public class TableInfo
-{
-    public string Name = "";
-    public string Schema = "main";
-    public List<ColumnInfo> Columns = new();
-    public bool IsView;
-    public string? ViewSql;
-    public int RootPage;
-    public List<ForeignKeyInfo> ForeignKeys = new();
-    public List<Expr> CheckExprs = new();
-    public bool WithoutRowid;
-    public bool IsStrict;
-    public int PkColumnIndex = -1;
-    public bool IsFts5;
-    public bool IsRTree;
-    public bool IsFts5Vocab;
-    public string? Fts5VocabSource;
-    public FtsIndex? FtsIndex;
-    public RTreeIndex? RTreeIndex;
-
-    public ColumnInfo? FindColumn(string name)
-    {
-        foreach (var c in Columns)
-            if (string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-                return c;
-        return null;
-    }
-
-    public int ColumnIndex(string name)
-    {
-        for (int i = 0; i < Columns.Count; i++)
-            if (string.Equals(Columns[i].Name, name, StringComparison.OrdinalIgnoreCase))
-                return i;
-        return -1;
-    }
-}
 
 public class FtsIndex
 {
@@ -77,6 +8,7 @@ public class FtsIndex
     public Dictionary<long, string[]> Docs = new();
     public Dictionary<long, int> DocLengths = new();
     public double AvgDocLength;
+    private int _totalDocLength;
 
     public void Index(long rowid, string[] vals)
     {
@@ -93,16 +25,22 @@ public class FtsIndex
                 tokCount++;
             }
         }
+        if (DocLengths.TryGetValue(rowid, out var prevLen))
+            _totalDocLength -= prevLen;
         DocLengths[rowid] = tokCount;
-        AvgDocLength = DocLengths.Count == 0 ? 0 :
-            (double)DocLengths.Values.Sum() / DocLengths.Count;
+        _totalDocLength += tokCount;
+        AvgDocLength = DocLengths.Count == 0 ? 0 : (double)_totalDocLength / DocLengths.Count;
     }
 
     public void Remove(long rowid)
     {
         if (!Docs.TryGetValue(rowid, out var vals)) return;
         Docs.Remove(rowid);
-        DocLengths.Remove(rowid);
+        if (DocLengths.TryGetValue(rowid, out var prevLen))
+        {
+            _totalDocLength -= prevLen;
+            DocLengths.Remove(rowid);
+        }
         foreach (var val in vals)
         {
             if (val == null) continue;
@@ -112,8 +50,7 @@ public class FtsIndex
                     set.Remove(rowid);
             }
         }
-        AvgDocLength = DocLengths.Count == 0 ? 0 :
-            (double)DocLengths.Values.Sum() / DocLengths.Count;
+        AvgDocLength = DocLengths.Count == 0 ? 0 : (double)_totalDocLength / DocLengths.Count;
     }
 
     public IEnumerable<long> Match(string query)
@@ -137,9 +74,12 @@ public class FtsIndex
             {
                 foreach (var val in vals)
                     if (val != null)
-                        tf += Tokenize(val).Count(t => toks.Contains(t));
+                        foreach (var t in Tokenize(val))
+                            if (toks.Contains(t)) tf++;
             }
-            int df = toks.Sum(tok => Inverted.TryGetValue(tok, out var s) ? s.Count : 0);
+            int df = 0;
+            foreach (var tok in toks)
+                if (Inverted.TryGetValue(tok, out var s)) df += s.Count;
             if (df == 0 || tf == 0) continue;
             double idf = Math.Log((N - df + 0.5) / (df + 0.5) + 1.0);
             double normTf = tf * (k1 + 1) / (tf + k1 * (1 - b + b * docLen / Math.Max(1, AvgDocLength)));
@@ -205,55 +145,66 @@ public class FtsIndex
         return Inverted.ContainsKey(stemmed) ? new[] { stemmed } : Array.Empty<string>();
     }
 
-    private IEnumerable<long> EvalQuery(QueryNode node)
+    private HashSet<long> EvalQuery(QueryNode node)
     {
         switch (node.Kind)
         {
             case QueryNodeKind.Term:
                 {
-                    var toks = MatchingTokens(node.Term!);
-                    IEnumerable<long>? result = null;
-                    foreach (var tok in toks)
-                    {
-                        var hits = Inverted.TryGetValue(tok, out var set)
-                            ? (IEnumerable<long>)set : Enumerable.Empty<long>();
-                        result = result == null ? hits : result.Union(hits);
-                    }
-                    return result ?? Enumerable.Empty<long>();
+                    var result = new HashSet<long>();
+                    foreach (var tok in MatchingTokens(node.Term!))
+                        if (Inverted.TryGetValue(tok, out var set))
+                            result.UnionWith(set);
+                    return result;
                 }
             case QueryNodeKind.Phrase:
                 return EvalPhrase(node.PhraseTerms!);
             case QueryNodeKind.And:
-                return EvalQuery(node.Left!).Intersect(EvalQuery(node.Right!));
+                {
+                    var left = EvalQuery(node.Left!);
+                    left.IntersectWith(EvalQuery(node.Right!));
+                    return left;
+                }
             case QueryNodeKind.Or:
-                return EvalQuery(node.Left!).Union(EvalQuery(node.Right!));
+                {
+                    var left = EvalQuery(node.Left!);
+                    left.UnionWith(EvalQuery(node.Right!));
+                    return left;
+                }
             case QueryNodeKind.Not:
                 {
                     var all = new HashSet<long>(Docs.Keys);
                     all.ExceptWith(EvalQuery(node.Right!));
-                    return EvalQuery(node.Left!).Intersect(all);
+                    var left = EvalQuery(node.Left!);
+                    left.IntersectWith(all);
+                    return left;
                 }
             default:
-                return Enumerable.Empty<long>();
+                return new HashSet<long>();
         }
     }
 
-    private IEnumerable<long> EvalPhrase(List<string> terms)
+    private HashSet<long> EvalPhrase(List<string> terms)
     {
-        IEnumerable<long>? candidates = null;
+        HashSet<long>? candidates = null;
         foreach (var t in terms)
         {
             var stemmed = PorterStem(t.ToLowerInvariant());
-            var hits = Inverted.TryGetValue(stemmed, out var s)
-                ? (IEnumerable<long>)s : Enumerable.Empty<long>();
-            candidates = candidates == null ? hits : candidates.Intersect(hits);
+            if (!Inverted.TryGetValue(stemmed, out var set))
+                return new HashSet<long>();
+            if (candidates == null)
+                candidates = new HashSet<long>(set);
+            else
+                candidates.IntersectWith(set);
         }
-        if (candidates == null) yield break;
+        if (candidates == null || candidates.Count == 0)
+            return new HashSet<long>();
 
         var stemmedPhraseTerms = new List<string>(terms.Count);
         for (int t = 0; t < terms.Count; t++)
             stemmedPhraseTerms.Add(PorterStem(terms[t].ToLowerInvariant()));
 
+        var result = new HashSet<long>();
         foreach (var rowid in candidates)
         {
             if (!Docs.TryGetValue(rowid, out var vals)) continue;
@@ -268,11 +219,12 @@ public class FtsIndex
                     for (int j = 0; j < stemmedPhraseTerms.Count; j++)
                         if (!string.Equals(tokens[i + j], stemmedPhraseTerms[j], StringComparison.OrdinalIgnoreCase))
                         { match = false; break; }
-                    if (match) { yield return rowid; goto nextDoc; }
+                    if (match) { result.Add(rowid); goto nextDoc; }
                 }
             }
         nextDoc:;
         }
+        return result;
     }
 
     private enum QueryNodeKind { Term, Phrase, And, Or, Not }
@@ -545,292 +497,3 @@ public class FtsIndex
         "ion","ou","ism","ate","iti","ous","ive","ize",
     };
 }
-
-public class RTreeIndex
-{
-    public string IdColumn = "id";
-    public List<string> CoordColumns = new();
-    public Dictionary<long, double[]> Entries = new();
-    public int NumDimensions => CoordColumns.Count / 2;
-
-    public IEnumerable<long> QueryRange(double[] mins, double[] maxs)
-    {
-        foreach (var kv in Entries)
-        {
-            var coords = kv.Value;
-            var match = true;
-            for (var i = 0; i + 1 < coords.Length; i += 2)
-            {
-                var entMin = coords[i];
-                var entMax = coords[i + 1];
-                int d = i / 2;
-                if (d < maxs.Length && maxs[d] < entMin) { match = false; break; }
-                if (d < mins.Length && mins[d] > entMax) { match = false; break; }
-            }
-            if (match) yield return kv.Key;
-        }
-    }
-}
-
-public class IndexEntry
-{
-    public SatsaviDB.Vdbe.Mem[] Keys;
-    public long Rowid;
-    public IndexEntry(SatsaviDB.Vdbe.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
-}
-
-public class IndexInfo
-{
-    public string Name = "";
-    public string TableName = "";
-    public int TableRootPage;
-    public bool Unique;
-    public List<string> Columns = new();
-    public List<int> ColumnIndexes = new();
-    public List<bool> Descending = new();
-    public List<Expr?> ColumnExprs = new();
-    public List<IndexEntry> Entries = new();
-    public Expr? WhereExpr;
-
-    public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
-    {
-        int lo = 0, hi = Entries.Count;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            if (CompareKeys(Entries[mid].Keys, searchKeys, nSearch) < 0)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        return lo;
-    }
-
-    public int FindFirstGT(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
-    {
-        int lo = 0, hi = Entries.Count;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            if (CompareKeys(Entries[mid].Keys, searchKeys, nSearch) <= 0)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        return lo;
-    }
-
-    public int FindInsertPos(SatsaviDB.Vdbe.Mem[] keys, long rowid, int nSearch)
-    {
-        int lo = 0, hi = Entries.Count;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            int cmp = CompareKeys(Entries[mid].Keys, keys, nSearch);
-            if (cmp < 0 || (cmp == 0 && Entries[mid].Rowid < rowid))
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        return lo;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
-    {
-        int an = a.Length, bn = b.Length;
-        int n = nCols < an ? nCols : an;
-        if (bn < n) n = bn;
-        for (int i = 0; i < n; i++)
-        {
-            int cmp = CompareMemVal(a[i], b[i]);
-            if (cmp != 0) return cmp;
-        }
-        return 0;
-    }
-
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int[] CompareKeysBatch(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
-    {
-        int minLen = Math.Min(a.Length, b.Length);
-        if (minLen > nCols) minLen = nCols;
-        var results = new int[minLen];
-        for (int i = 0; i < minLen; i++) results[i] = CompareMemVal(a[i], b[i]);
-        return results;
-    }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareMemVal(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
-    {
-        var fa = a.Flags;
-        var fb = b.Flags;
-
-        bool aNull = (fa & SatsaviDB.Vdbe.MemFlags.Null) != 0;
-        bool bNull = (fb & SatsaviDB.Vdbe.MemFlags.Null) != 0;
-        if (aNull | bNull)
-        {
-            if (aNull && bNull) return 0;
-            return aNull ? -1 : 1;
-        }
-
-        const SatsaviDB.Vdbe.MemFlags numMask = SatsaviDB.Vdbe.MemFlags.Int | SatsaviDB.Vdbe.MemFlags.Real;
-        bool aNum = (fa & numMask) != 0;
-        bool bNum = (fb & numMask) != 0;
-
-        if (aNum & bNum)
-        {
-            if ((fa & SatsaviDB.Vdbe.MemFlags.Int) != 0 && (fb & SatsaviDB.Vdbe.MemFlags.Int) != 0)
-                return a.I < b.I ? -1 : (a.I > b.I ? 1 : 0);
-            return CompareNumeric(a, b);
-        }
-        if (aNum) return -1;
-        if (bNum) return 1;
-
-        bool aStr = (fa & SatsaviDB.Vdbe.MemFlags.Str) != 0;
-        bool bStr = (fb & SatsaviDB.Vdbe.MemFlags.Str) != 0;
-        if (aStr & bStr) return CompareText(a, b);
-        if (aStr) return -1;
-        if (bStr) return 1;
-
-        bool aBlob = (fa & SatsaviDB.Vdbe.MemFlags.Blob) != 0;
-        bool bBlob = (fb & SatsaviDB.Vdbe.MemFlags.Blob) != 0;
-        if (aBlob & bBlob) return CompareBlob(a, b);
-        return 0;
-    }
-
-    private static int MemTypeOrder(SatsaviDB.Vdbe.Mem m)
-    {
-        var f = m.Flags;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Null) != 0) return 0;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Int) != 0) return 1;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Real) != 0) return 1;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Str) != 0) return 2;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Blob) != 0) return 3;
-        return 0;
-    }
-
-    private static int CompareNumeric(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
-    {
-        double da = (a.Flags & SatsaviDB.Vdbe.MemFlags.Int) != 0 ? (double)a.I : a.R;
-        double db = (b.Flags & SatsaviDB.Vdbe.MemFlags.Int) != 0 ? (double)b.I : b.R;
-        return da.CompareTo(db);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareText(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
-    {
-        int an = a.Z != null ? a.N : 0;
-        int bn = b.Z != null ? b.N : 0;
-        if (an == 0) return bn == 0 ? 0 : -1;
-        if (bn == 0) return 1;
-        return a.Z!.AsSpan(0, an).SequenceCompareTo(b.Z!.AsSpan(0, bn));
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareBlob(SatsaviDB.Vdbe.Mem a, SatsaviDB.Vdbe.Mem b)
-    {
-        int na = a.Z != null ? a.N : 0;
-        int nb = b.Z != null ? b.N : 0;
-        if (na == 0) return nb == 0 ? 0 : -1;
-        if (nb == 0) return 1;
-        return a.Z!.AsSpan(0, na).SequenceCompareTo(b.Z!.AsSpan(0, nb));
-    }
-}
-
-public class DatabaseSchema
-{
-    private readonly Dictionary<string, TableInfo> _tables =
-        new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, IndexInfo> _indexes =
-        new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, TriggerInfo> _triggers =
-        new(StringComparer.OrdinalIgnoreCase);
-
-    public SatsaviDB.Vdbe.Mem[]? TriggerNewRow { get; set; }
-    public SatsaviDB.Vdbe.Mem[]? TriggerOldRow { get; set; }
-    public TableInfo? TriggerTableInfo { get; set; }
-
-    public TableInfo? FindTable(string name, string schema = "main")
-    {
-        if (_tables.TryGetValue(name, out var t)) return t;
-        if (!string.Equals(schema, "main", StringComparison.OrdinalIgnoreCase))
-            if (_tables.TryGetValue($"{schema}.{name}", out var t2)) return t2;
-        return null;
-    }
-
-    public void AddTable(TableInfo t) => _tables[t.Name] = t;
-
-    public void RemoveTable(string name, string schema = "main")
-        => _tables.Remove(name);
-
-    public IEnumerable<TableInfo> Tables => _tables.Values;
-    public IEnumerable<TableInfo> AllTables() => _tables.Values;
-
-    public void AddTableWithSchema(TableInfo t, string schemaName)
-    {
-        t.Schema = schemaName;
-        _tables[$"{schemaName}.{t.Name}"] = t;
-    }
-
-    public void RemoveSchemaPrefix(string schemaName)
-    {
-        string prefix = schemaName + ".";
-        var keys = new List<string>();
-        foreach (var k in _tables.Keys)
-            if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) keys.Add(k);
-        foreach (var k in keys) _tables.Remove(k);
-    }
-
-    public void AddIndex(IndexInfo idx) => _indexes[idx.Name] = idx;
-
-    public IndexInfo? FindIndex(string name)
-        => _indexes.TryGetValue(name, out var idx) ? idx : null;
-
-    public void DropIndex(string name) => _indexes.Remove(name);
-
-    public IEnumerable<IndexInfo> IndexesForTable(string tableName)
-    {
-        foreach (var idx in _indexes.Values)
-            if (string.Equals(idx.TableName, tableName, StringComparison.OrdinalIgnoreCase))
-                yield return idx;
-    }
-
-    public void AddTrigger(TriggerInfo trig) => _triggers[trig.Name] = trig;
-
-    public bool TriggerExists(string name, string schema = "main")
-        => _triggers.ContainsKey(name);
-
-    public void DropTrigger(string name, string schema = "main")
-        => _triggers.Remove(name);
-
-    public IEnumerable<TriggerInfo> TriggersForTable(string table, TriggerEvent evt, TriggerTiming timing,
-        IEnumerable<string>? updatedCols = null)
-    {
-        var updatedColSet = updatedCols != null
-            ? new System.Collections.Generic.HashSet<string>(updatedCols, StringComparer.OrdinalIgnoreCase)
-            : null;
-        foreach (var tr in _triggers.Values)
-        {
-            if (!string.Equals(tr.Table, table, StringComparison.OrdinalIgnoreCase)) continue;
-            if (tr.Event != evt || tr.Timing != timing) continue;
-            if (evt == TriggerEvent.Update && tr.UpdateCols != null && tr.UpdateCols.Count > 0
-                && updatedColSet != null
-                && !tr.UpdateCols.Any(c => updatedColSet.Contains(c)))
-                continue;
-            yield return tr;
-        }
-    }
-}
-
-public class TriggerInfo
-{
-    public string Name = "";
-    public string Schema = "main";
-    public TriggerTiming Timing;
-    public TriggerEvent Event;
-    public string Table = "";
-    public Expr? When;
-    public List<Statement> Body = new();
-    public List<string>? UpdateCols;
-}
-

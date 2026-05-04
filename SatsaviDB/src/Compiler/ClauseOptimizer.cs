@@ -191,23 +191,19 @@ public static class ClauseOptimizer
         if (predicates.Count < 2)
             return whereExpr;
 
-        var sorted = predicates
-            .Select(p => (cost: EstimatePredicateCost(p), pred: p))
-            .OrderBy(x => x.cost)
-            .Select(x => x.pred)
-            .ToList();
+        predicates.Sort((a, b) => EstimatePredicateCost(a).CompareTo(EstimatePredicateCost(b)));
 
-        if (sorted.Count == 0)
+        if (predicates.Count == 0)
             return whereExpr;
 
-        var result = sorted[0];
-        for (int i = 1; i < sorted.Count; i++)
+        var result = predicates[0];
+        for (int i = 1; i < predicates.Count; i++)
         {
             result = new Expr
             {
                 Kind = ExprKind.Binary,
                 Name = "AND",
-                Args = new List<Expr> { result, sorted[i] }
+                Args = new List<Expr> { result, predicates[i] }
             };
         }
 

@@ -1,0 +1,110 @@
+namespace SatsaviDB.Compiler;
+
+public class ColumnInfo
+{
+    public string Name = "";
+    public string? TypeName;
+    public int Index;
+    public bool NotNull;
+    public bool PrimaryKey;
+    public string? Collation;
+    public Expr? GeneratedExpr;
+    public bool IsStored;
+    public bool IsGenerated;
+    public Expr? DefaultExpr;
+    public string? DefaultValue;
+}
+
+public class ForeignKeyInfo
+{
+    public int LocalColIndex;
+    public string ParentTable = "";
+    public int ParentColIdx = -1;
+    public string? ParentColName;
+    public FkAction OnDelete;
+    public FkAction OnUpdate;
+    public bool Deferrable;
+    public bool InitiallyDeferred;
+}
+
+public class TableInfo
+{
+    public string Name = "";
+    public string Schema = "main";
+    public List<ColumnInfo> Columns = new();
+    public bool IsView;
+    public string? ViewSql;
+    public int RootPage;
+    public List<ForeignKeyInfo> ForeignKeys = new();
+    public List<Expr> CheckExprs = new();
+    public bool WithoutRowid;
+    public bool IsStrict;
+    public int PkColumnIndex = -1;
+    public bool IsFts5;
+    public bool IsRTree;
+    public bool IsFts5Vocab;
+    public string? Fts5VocabSource;
+    public FtsIndex? FtsIndex;
+    public RTreeIndex? RTreeIndex;
+
+    public ColumnInfo? FindColumn(string name)
+    {
+        foreach (var c in Columns)
+            if (string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+                return c;
+        return null;
+    }
+
+    public int ColumnIndex(string name)
+    {
+        for (int i = 0; i < Columns.Count; i++)
+            if (string.Equals(Columns[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                return i;
+        return -1;
+    }
+}
+
+public class RTreeIndex
+{
+    public string IdColumn = "id";
+    public List<string> CoordColumns = new();
+    public Dictionary<long, double[]> Entries = new();
+    public int NumDimensions => CoordColumns.Count / 2;
+
+    public IEnumerable<long> QueryRange(double[] mins, double[] maxs)
+    {
+        foreach (var kv in Entries)
+        {
+            var coords = kv.Value;
+            var match = true;
+            for (var i = 0; i + 1 < coords.Length; i += 2)
+            {
+                var entMin = coords[i];
+                var entMax = coords[i + 1];
+                int d = i / 2;
+                if (d < maxs.Length && maxs[d] < entMin) { match = false; break; }
+                if (d < mins.Length && mins[d] > entMax) { match = false; break; }
+            }
+            if (match) yield return kv.Key;
+        }
+    }
+}
+
+public class IndexEntry
+{
+    public SatsaviDB.Vdbe.Mem[] Keys;
+    public long Rowid;
+    public IndexEntry(SatsaviDB.Vdbe.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
+}
+
+public class TriggerInfo
+{
+    public string Name = "";
+    public string Schema = "main";
+    public TriggerTiming Timing;
+    public TriggerEvent Event;
+    public string Table = "";
+    public Expr? When;
+    public List<Statement> Body = new();
+    public List<string>? UpdateCols;
+}

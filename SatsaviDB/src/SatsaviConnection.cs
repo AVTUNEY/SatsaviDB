@@ -275,8 +275,12 @@ public sealed class SatsaviConnection : IDisposable
 
     private string GetSchemaKey()
     {
-        var tableNames = Schema.Tables.Select(t => t.Name);
-        return string.Join(",", tableNames.OrderBy(x => x));
+        var names = new List<string>();
+        foreach (var t in Schema.Tables)
+            names.Add(t.Name);
+        if (names.Count == 0) return string.Empty;
+        names.Sort(StringComparer.Ordinal);
+        return string.Join(",", names);
     }
 
     internal SatsaviStatement GetOrPrepareSubquery(string sql)

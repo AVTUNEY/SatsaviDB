@@ -106,6 +106,84 @@ public static partial class SelectCompiler
             && spec.FrameEndOffset == null;
     }
 
+    internal static bool IsRangeIncrementalOptimized(WindowSpec? spec, string aggFn)
+    {
+        if (spec == null) return false;
+        if (spec.FrameType != WindowFrameType.Range) return false;
+        if (spec.FrameStart != WindowFrameBound.UnboundedPreceding) return false;
+        if (spec.FrameEnd != WindowFrameBound.CurrentRow) return false;
+        if (spec.FrameStartOffset != null || spec.FrameEndOffset != null) return false;
+        var fn = aggFn.ToUpperInvariant();
+        return fn is "SUM" or "COUNT" or "TOTAL";
+    }
+
+    internal static void EmitRangeForwardPeerScan(
+        int wSorterCur, int wAbsRowIdxReg, int wPartEndReg, int wTotalRowsReg,
+        int orderBySorterKeyIdx, string aggFn, int argDataCol,
+        int peerExtraReg, CompileContext ctx, VdbeBuilder b)
+    {
+        var fn = aggFn.ToUpperInvariant();
+        b.AddOp2(Opcode.Integer, 0, peerExtraReg);
+
+        int curOrdReg = ctx.AllocTemp();
+        b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdReg, -(orderBySorterKeyIdx + 1));
+
+        int scanIdxReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanIdxReg);
+
+        int scanLoopTop = b.Vdbe.NOp;
+        int scanDone = b.MakeLabel();
+
+        int nextIdxReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.SCopy, scanIdxReg, nextIdxReg);
+        b.AddOp2(Opcode.AddImm, nextIdxReg, 1);
+
+        if (wPartEndReg >= 0)
+        {
+            b.AddOp3(Opcode.Gt, nextIdxReg, scanDone, wPartEndReg);
+        }
+        else if (wTotalRowsReg >= 0)
+        {
+            int maxIdxReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.SCopy, wTotalRowsReg, maxIdxReg);
+            b.AddOp2(Opcode.AddImm, maxIdxReg, -1);
+            b.AddOp3(Opcode.Gt, nextIdxReg, scanDone, maxIdxReg);
+        }
+
+        int nextOrdReg = ctx.AllocTemp();
+        b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxReg, nextOrdReg, -(orderBySorterKeyIdx + 1));
+        b.AddOp2(Opcode.IsNull, nextOrdReg, scanDone);
+        b.AddOp3(Opcode.Ne, curOrdReg, scanDone, nextOrdReg);
+
+        if (fn is "SUM" or "TOTAL" && argDataCol >= 0)
+        {
+            int peerValReg = ctx.AllocTemp();
+            b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxReg, peerValReg, argDataCol);
+            int skipNull = b.MakeLabel();
+            b.AddOp2(Opcode.IsNull, peerValReg, skipNull);
+            b.AddOp3(Opcode.Add, peerExtraReg, peerValReg, peerExtraReg);
+            b.ResolveLabel(skipNull);
+        }
+        else if (fn == "COUNT")
+        {
+            if (argDataCol >= 0)
+            {
+                int peerValReg = ctx.AllocTemp();
+                b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxReg, peerValReg, argDataCol);
+                int skipNull = b.MakeLabel();
+                b.AddOp2(Opcode.IsNull, peerValReg, skipNull);
+                b.AddOp2(Opcode.AddImm, peerExtraReg, 1);
+                b.ResolveLabel(skipNull);
+            }
+            else
+                b.AddOp2(Opcode.AddImm, peerExtraReg, 1);
+        }
+
+        b.AddOp2(Opcode.SCopy, nextIdxReg, scanIdxReg);
+        b.AddOp2(Opcode.Goto, 0, scanLoopTop);
+        b.ResolveLabel(scanDone);
+    }
+
     private static void EmitPartitionEndScan(
         int wSorterCur, int wAbsRowIdxReg, int wPartEndReg,
         int wTotalRowsReg, int curKeyBase, int nPartitionBy,

@@ -1,0 +1,514 @@
+﻿using System;
+using System.Collections.Generic;
+using SatsaviDB.Utils.Caching;
+using SatsaviDB.Vdbe;
+using VdbeType = SatsaviDB.Vdbe.Vdbe;
+
+namespace SatsaviDB.Compiler;
+
+public static partial class SelectCompiler
+{
+    private static void EmitHavingAndResult(Select sel, int resultBase, int nCols,
+                                             int skipTarget, CompileContext ctx, VdbeBuilder b,
+                                             Dictionary<string, int>? havingMap = null,
+                                             int aggOutSorterCur = -1, int nAggOrderBy = 0,
+                                             int aggOutSortBase = -1,
+                                             List<OrderByItem>? orderBy = null)
+    {
+        void EmitOutput()
+        {
+            if (aggOutSorterCur >= 0)
+            {
+                var savedMap = ctx.HavingResultMap;
+                ctx.HavingResultMap = havingMap;
+                for (int k = 0; k < nAggOrderBy; k++)
+                    ExprCompiler.Compile(orderBy![k].Expr, aggOutSortBase + k, ctx);
+                ctx.HavingResultMap = savedMap;
+                for (int k = 0; k < nCols; k++)
+                    b.AddOp2(Opcode.SCopy, resultBase + k, aggOutSortBase + nAggOrderBy + k);
+                b.AddOp3(Opcode.SorterInsert, aggOutSorterCur, aggOutSortBase, nAggOrderBy + nCols);
+            }
+            else
+            {
+                b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+            }
+        }
+
+        if (sel.Having != null)
+        {
+            var savedMap = ctx.HavingResultMap;
+            ctx.HavingResultMap = havingMap;
+            int hav = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Having, hav, ctx);
+            ctx.HavingResultMap = savedMap;
+
+            int skipEmit = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, hav, skipEmit);
+            EmitOutput();
+            b.ResolveLabel(skipEmit);
+        }
+        else
+        {
+            EmitOutput();
+        }
+    }
+
+    internal static string? ExprLiteralString(Expr e)
+    {
+        if (e.Kind == ExprKind.Lit_String) return e.StrVal;
+        if (e.Kind == ExprKind.Column) return e.Name;
+        if (e.Kind == ExprKind.Lit_Int) return e.IntVal.ToString();
+        return null;
+    }
+
+    internal static long? ExprLiteralInt(Expr e)
+    {
+        if (e.Kind == ExprKind.Lit_Int) return e.IntVal;
+        if (e.Kind == ExprKind.Lit_String && long.TryParse(e.StrVal, out var v)) return v;
+        if (e.Kind == ExprKind.Column && long.TryParse(e.Name, out var v2)) return v2;
+        return null;
+    }
+
+    internal static List<ResultColumn> ExpandResultColumns(
+        List<ResultColumn> cols, CompileContext ctx)
+    {
+        var result = new List<ResultColumn>();
+        foreach (var rc in cols)
+        {
+            if (rc.IsStar)
+            {
+
+                foreach (var (_, table, _) in ctx.Tables)
+                    foreach (var col in table.Columns)
+                        result.Add(new ResultColumn
+                        {
+                            Expression = new Expr { Kind = ExprKind.Column, Name = col.Name },
+                            Alias = col.Name,
+                        });
+
+                if (ctx.Tables.Count == 0)
+                    result.Add(rc);
+            }
+            else if (rc.TableStar != null)
+            {
+                var entry = ctx.Tables.Find(t =>
+                    string.Equals(t.Alias, rc.TableStar, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(t.Table.Name, rc.TableStar, StringComparison.OrdinalIgnoreCase));
+                if (entry != default)
+                    foreach (var col in entry.Table.Columns)
+                        result.Add(new ResultColumn
+                        {
+                            Expression = new Expr { Kind = ExprKind.Column, TableName = rc.TableStar, Name = col.Name },
+                            Alias = col.Name,
+                        });
+                else
+                    result.Add(rc);
+            }
+            else
+            {
+                result.Add(rc);
+            }
+        }
+
+        if (result.Count == 0)
+            result.Add(new ResultColumn { Expression = new Expr { Kind = ExprKind.Lit_Null } });
+        return result;
+    }
+
+    private static string? ExprToName(Expr? e)
+    {
+        if (e == null) return null;
+        return e.Kind switch
+        {
+            ExprKind.Column => e.Name,
+            ExprKind.Function => e.Name,
+            ExprKind.Rowid => "rowid",
+            ExprKind.Variable => e.VarName ?? $"?{e.VarNumber}",
+            _ => null,
+        };
+    }
+
+
+    private static void ResolveOrderByAliases(List<OrderByItem>? orderBy, List<ResultColumn> resultExprs)
+    {
+        if (orderBy == null) return;
+        for (int k = 0; k < orderBy.Count; k++)
+        {
+            var oi = orderBy[k];
+            if (oi.Expr.Kind != ExprKind.Column || oi.Expr.TableName != null) continue;
+            string name = oi.Expr.Name ?? "";
+            for (int i = 0; i < resultExprs.Count; i++)
+            {
+                var rc = resultExprs[i];
+                if (rc.Alias != null && string.Equals(rc.Alias, name, StringComparison.OrdinalIgnoreCase)
+                    && rc.Expression != null)
+                {
+                    oi.Expr = rc.Expression;
+                    break;
+                }
+            }
+        }
+    }
+
+
+
+    internal static void EmitReturningFromRegs(
+        List<ResultColumn> returning,
+        int baseReg, int nCols,
+        int rowidReg,
+        TableInfo? table,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        int nRet = returning.Count;
+        int retBase = ctx.AllocTemp(nRet);
+        for (int ri = 0; ri < nRet; ri++)
+        {
+            var rc = returning[ri];
+            if (rc.IsStar)
+            {
+
+                for (int ci = 0; ci < nCols && ri + ci < nRet; ci++)
+                    b.AddOp2(Opcode.SCopy, baseReg + ci, retBase + ri + ci);
+                break;
+            }
+            else if (rc.Expression != null)
+            {
+
+                bool placed = false;
+                if (rc.Expression.Kind == ExprKind.Column && table != null)
+                {
+                    int colIdx = table.ColumnIndex(rc.Expression.Name ?? "");
+                    if (colIdx >= 0 && colIdx < nCols)
+                    {
+                        b.AddOp2(Opcode.SCopy, baseReg + colIdx, retBase + ri);
+                        placed = true;
+                    }
+                }
+                if (!placed)
+                    ExprCompiler.Compile(rc.Expression, retBase + ri, ctx);
+            }
+        }
+        b.AddOp3(Opcode.ResultRow, retBase, nRet, 0);
+    }
+
+
+    internal static bool ExprReferencesColumn(Expr? e, string colName)
+    {
+        if (e == null) return false;
+        if (e.Kind == ExprKind.Column &&
+            string.Equals(e.Name, colName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (e.LeftExpr != null && ExprReferencesColumn(e.LeftExpr, colName)) return true;
+        if (e.Args != null)
+            foreach (var a in e.Args)
+                if (ExprReferencesColumn(a, colName)) return true;
+        return false;
+    }
+
+
+
+
+    internal static List<WhereTerm> CollectWhereTerms(Expr? where) => QueryPlanningHelpers.CollectWhereTerms(where);
+    private static bool IsLiteralOrParam(Expr e) => QueryPlanningHelpers.IsLiteralOrParam(e);
+    internal static bool IsIntegerPrimaryKey(ColumnInfo col) => QueryPlanningHelpers.IsIntegerPrimaryKey(col);
+    private static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx) => QueryPlanningHelpers.ExprRefsOnlyOuterCursors(e, innerCursor, ctx);
+    private static Expr? TryGetRowidJoinProbe(Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx) => QueryPlanningHelpers.TryGetRowidJoinProbe(joinOn, innerCursor, innerTable, ctx);
+
+
+
+
+    private static IndexJoinProbe? TryGetIndexJoinProbe(
+        Expr? joinOn, int innerCursor, TableInfo? innerTable,
+        CompileContext ctx, DatabaseSchema schema)
+    {
+        if (joinOn == null) return null;
+        if (innerTable == null) return null;
+        if (innerTable.RootPage <= 0) return null;
+        if (innerTable.IsFts5 || innerTable.IsRTree || innerTable.IsFts5Vocab) return null;
+
+        var conjuncts = new List<Expr>();
+        void Flatten(Expr e)
+        {
+            if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+                && e.Args != null && e.Args.Count == 2)
+            {
+                Flatten(e.Args[0]);
+                Flatten(e.Args[1]);
+            }
+            else conjuncts.Add(e);
+        }
+        Flatten(joinOn);
+
+        bool TryInnerCol(Expr e, out string? colName)
+        {
+            colName = null;
+            if (e.Kind != ExprKind.Column) return false;
+            var (cur, _, ci) = ctx.ResolveColumnFull(e.TableName, e.Name ?? "");
+            if (cur != innerCursor) return false;
+            if (ci == null) return false;
+            if (IsIntegerPrimaryKey(ci)) return false;
+            colName = ci.Name;
+            return true;
+        }
+
+
+        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr)>(StringComparer.OrdinalIgnoreCase);
+        var usedConjuncts = new HashSet<int>();
+
+        for (int ci = 0; ci < conjuncts.Count; ci++)
+        {
+            var cj = conjuncts[ci];
+            if (cj.Kind != ExprKind.Binary || cj.Name != "="
+                || cj.Args == null || cj.Args.Count != 2) continue;
+
+            var L = cj.Args[0];
+            var R = cj.Args[1];
+            string? innerColName;
+            Expr? outerExpr = null;
+            if (TryInnerCol(L, out innerColName) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
+                outerExpr = R;
+            else if (TryInnerCol(R, out innerColName) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx))
+                outerExpr = L;
+            else
+                continue;
+
+            eqMap[innerColName!] = (ci, outerExpr);
+        }
+
+        if (eqMap.Count == 0) return null;
+
+
+        IndexJoinProbe? bestProbe = null;
+        int bestMatchCount = 0;
+
+        foreach (var idx in schema.IndexesForTable(innerTable.Name))
+        {
+            if (idx.Columns.Count == 0) continue;
+            if (idx.WhereExpr != null) continue;
+            if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null) continue;
+
+
+            int matchCount = 0;
+            var matchedConjuncts = new List<int>();
+            var matchedExprs = new List<Expr>();
+
+            for (int i = 0; i < idx.Columns.Count; i++)
+            {
+                if (eqMap.TryGetValue(idx.Columns[i], out var entry))
+                {
+                    var (conjIdx, outerExpr) = entry;
+                    matchCount++;
+                    matchedConjuncts.Add(conjIdx);
+                    matchedExprs.Add(outerExpr);
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (matchCount > 0 && matchCount > bestMatchCount)
+            {
+
+                Expr outerKeyExpr = matchedExprs[0];
+                for (int i = 1; i < matchedExprs.Count; i++)
+                {
+                    outerKeyExpr = new Expr
+                    {
+                        Kind = ExprKind.Binary,
+                        Name = ",",
+                        Args = new List<Expr> { outerKeyExpr, matchedExprs[i] }
+                    };
+                }
+
+
+                Expr? residual = null;
+                for (int rj = 0; rj < conjuncts.Count; rj++)
+                {
+                    if (!matchedConjuncts.Contains(rj))
+                    {
+                        var cc = conjuncts[rj];
+                        residual = residual == null ? cc : new Expr
+                        {
+                            Kind = ExprKind.Binary,
+                            Name = "AND",
+                            Args = new List<Expr> { residual, cc }
+                        };
+                    }
+                }
+
+                bestProbe = new IndexJoinProbe
+                {
+                    IndexName = idx.Name,
+                    OuterKeyExpr = outerKeyExpr,
+                    Residual = residual
+                };
+                bestMatchCount = matchCount;
+            }
+        }
+
+        return bestProbe;
+    }
+
+    internal static QueryPlan SelectQueryPlan(
+        List<WhereTerm> terms, string alias, TableInfo ti, DatabaseSchema schema)
+    {
+        var plan = new QueryPlan();
+        plan.RemainingTerms.AddRange(terms);
+
+        ColumnInfo? pkCol = null;
+        foreach (var col in ti.Columns)
+        {
+            if (IsIntegerPrimaryKey(col)) { pkCol = col; break; }
+        }
+
+        if (pkCol != null)
+        {
+            WhereTerm? eqTerm = null;
+            foreach (var t in terms)
+            {
+                if (string.Equals(t.ColName, pkCol.Name, StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                    && t.Op == "=") { eqTerm = t; break; }
+            }
+
+            if (eqTerm != null)
+            {
+                plan.Type = QueryPlan.PlanType.RowidEquality;
+                plan.EqualityTerm = eqTerm;
+                plan.UsedTerms.Add(eqTerm.Value);
+                plan.RemainingTerms.Remove(eqTerm.Value);
+                return plan;
+            }
+        }
+
+        foreach (var idx in schema.IndexesForTable(ti.Name))
+        {
+            if (idx.Columns.Count == 0) continue;
+            if (idx.WhereExpr != null && !PartialIndexCompatible(idx.WhereExpr, terms, alias)) continue;
+            string firstCol = idx.Columns[0];
+            var firstExpr = idx.ColumnExprs.Count > 0 ? idx.ColumnExprs[0] : null;
+            bool isExprIdx = firstExpr != null;
+            string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr).ToLowerInvariant() : "";
+
+            WhereTerm? eqTerm = null;
+            WhereTerm? lbTerm = null;
+            WhereTerm? ubTerm = null;
+
+            foreach (var t in terms)
+            {
+                bool colMatch = isExprIdx
+                    ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
+
+
+                if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
+                else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) { lbTerm = t; }
+                else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
+            }
+
+            if (eqTerm != null)
+            {
+                plan.Type = QueryPlan.PlanType.IndexEquality;
+                plan.IndexName = idx.Name;
+                plan.EqualityTerm = eqTerm;
+                plan.UsedTerms.Add(eqTerm.Value);
+                plan.RemainingTerms.Remove(eqTerm.Value);
+                return plan;
+            }
+
+            if (lbTerm != null || ubTerm != null)
+            {
+                plan.Type = QueryPlan.PlanType.IndexRange;
+                plan.IndexName = idx.Name;
+                plan.LowerBound = lbTerm;
+                plan.UpperBound = ubTerm;
+                plan.LowerOp = lbTerm?.Op;
+                plan.UpperOp = ubTerm?.Op;
+                if (lbTerm != null) { plan.UsedTerms.Add(lbTerm.Value); plan.RemainingTerms.Remove(lbTerm.Value); }
+                if (ubTerm != null) { plan.UsedTerms.Add(ubTerm.Value); plan.RemainingTerms.Remove(ubTerm.Value); }
+                return plan;
+            }
+        }
+
+        return plan;
+    }
+
+    private static bool PartialIndexCompatible(Expr whereExpr, List<WhereTerm> queryTerms, string alias)
+    {
+        if (whereExpr.Kind == ExprKind.Binary && whereExpr.Name == "AND" && whereExpr.Args?.Count == 2)
+            return PartialIndexCompatible(whereExpr.Args[0], queryTerms, alias)
+                && PartialIndexCompatible(whereExpr.Args[1], queryTerms, alias);
+
+        if (whereExpr.Kind != ExprKind.Binary) return false;
+        var op = whereExpr.Name;
+        if (whereExpr.Args == null || whereExpr.Args.Count != 2) return false;
+
+        var lhs = whereExpr.Args[0];
+        var rhs = whereExpr.Args[1];
+
+        if (lhs.Kind != ExprKind.Column) return false;
+        var colName = lhs.Name ?? "";
+
+        string? litVal = null;
+        if (rhs.Kind == ExprKind.Lit_Int) litVal = rhs.IntVal.ToString();
+        else if (rhs.Kind == ExprKind.Lit_String) litVal = rhs.StrVal;
+        else if (rhs.Kind == ExprKind.Lit_Float) litVal = rhs.FloatVal.ToString();
+
+        return queryTerms.Any(t =>
+            string.Equals(t.ColName, colName, StringComparison.OrdinalIgnoreCase)
+            && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+            && t.Op == op
+            && (litVal == null || LiteralMatchesTerm(litVal, t.ValueExpr)));
+    }
+
+    private static bool LiteralMatchesTerm(string litVal, Expr termExpr)
+    {
+        if (termExpr.Kind == ExprKind.Lit_Int) return litVal == termExpr.IntVal.ToString();
+        if (termExpr.Kind == ExprKind.Lit_String) return string.Equals(litVal, termExpr.StrVal, StringComparison.OrdinalIgnoreCase);
+        if (termExpr.Kind == ExprKind.Lit_Float) return litVal == termExpr.FloatVal.ToString();
+        return false;
+    }
+
+    private static Expr? BuildJoinCondExpr(FromItem fi)
+    {
+        Expr? result = fi.JoinOn;
+        if (fi.JoinUsing != null)
+        {
+            foreach (var col in fi.JoinUsing)
+            {
+                var lhs = new Expr { Kind = ExprKind.Column, Name = col };
+                var rhs = new Expr { Kind = ExprKind.Column, Name = col };
+                var eq = new Expr { Kind = ExprKind.Binary, Name = "=", Args = new List<Expr> { lhs, rhs } };
+                result = result == null ? eq
+                    : new Expr { Kind = ExprKind.Binary, Name = "AND", Args = new List<Expr> { result, eq } };
+            }
+        }
+        return result;
+    }
+
+
+
+    internal static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)
+    {
+        if (obExpr.Kind == ExprKind.Lit_Int)
+            return (int)obExpr.IntVal - 1;
+        if (obExpr.Kind == ExprKind.Column)
+        {
+            for (int ci = 0; ci < cols.Count; ci++)
+            {
+                var rc = cols[ci];
+                if (rc.Alias != null && string.Equals(rc.Alias, obExpr.Name, StringComparison.OrdinalIgnoreCase))
+                    return ci;
+                if (rc.Expression?.Kind == ExprKind.Column &&
+                    string.Equals(rc.Expression.Name, obExpr.Name, StringComparison.OrdinalIgnoreCase))
+                    return ci;
+            }
+        }
+        return -1;
+    }
+}

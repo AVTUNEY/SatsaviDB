@@ -883,10 +883,12 @@ public sealed partial class VdbeExecutor
                                     var srcFts = vtOpenConn.Schema.FindTable(vtTbl.Fts5VocabSource ?? "");
                                     if (srcFts?.FtsIndex != null)
                                     {
-                                        cur.Fts5VocabRows = srcFts.FtsIndex.Inverted
-                                            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
-                                            .Select(kv => (kv.Key, (long)kv.Value.Count, (long)kv.Value.Count))
-                                            .ToList();
+                                        var inverted = srcFts.FtsIndex.Inverted;
+                                        var vocabList = new List<(string term, long doc, long cnt)>(inverted.Count);
+                                        foreach (var kv in inverted)
+                                            vocabList.Add((kv.Key, (long)kv.Value.Count, (long)kv.Value.Count));
+                                        vocabList.Sort((a, b) => StringComparer.Ordinal.Compare(a.term, b.term));
+                                        cur.Fts5VocabRows = vocabList;
                                     }
                                     else
                                     {
@@ -2553,10 +2555,12 @@ public sealed partial class VdbeExecutor
                             var blobData = keyMem.Z;
                             var blobPos = 0;
                             var hdrSize = (int)ReadVarint(blobData, ref blobPos);
-                            var serialTypes = new List<uint>();
-                            while (blobPos < hdrSize) serialTypes.Add((uint)ReadVarint(blobData, ref blobPos));
+                            Span<uint> serialTypes = stackalloc uint[32];
+                            int stCount = 0;
+                            while (blobPos < hdrSize && stCount < 32)
+                                serialTypes[stCount++] = (uint)ReadVarint(blobData, ref blobPos);
                             var dataPos = hdrSize;
-                            for (int i = 0; i < nKeyCol && i < row.Length && i < serialTypes.Count; i++)
+                            for (int i = 0; i < nKeyCol && i < row.Length && i < stCount; i++)
                             {
                                 var decoded = MemValuePool.RentBlob();
                                 dataPos += VdbeMem.SerialGet(blobData.AsSpan(dataPos), serialTypes[i], ref decoded);
@@ -3215,7 +3219,7 @@ public sealed partial class VdbeExecutor
                 case Opcode.FilterAdd:
                     {
                         ref Mem fReg = ref aMem[op.P1];
-                        if (fReg.BloomFilter == null) fReg.BloomFilter = new HashSet<long>();
+                        if (fReg.BloomFilter == null) fReg.BloomFilter = new HashSet<long>(256);
                         long h = 0;
                         for (int i = 0; i < op.P4.I; i++)
                             h = HashMem(aMem[op.P3 + i], h);
