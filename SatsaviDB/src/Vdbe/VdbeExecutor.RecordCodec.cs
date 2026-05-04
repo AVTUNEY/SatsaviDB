@@ -1,0 +1,282 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Buffers.Text;
+using System.Runtime.CompilerServices;
+using System.Text;
+using SatsaviDB.Compiler;
+using SatsaviDB.Functions;
+using SatsaviDB.Storage;
+using SatsaviDB.Utils;
+using SatsaviDB.Utils.Caching;
+using SatsaviDB.Utils.Common;
+using SatsaviDB.Utils.Memory;
+using SatsaviDB.Utils.Statistics;
+
+namespace SatsaviDB.Vdbe;
+
+public sealed partial class VdbeExecutor
+{
+    private static string[] DecodeRecordStrings(byte[] data)
+    {
+        if (data == null || data.Length == 0) return Array.Empty<string>();
+        int pos = 0;
+        var hdrLen = (int)ReadVarint(data, ref pos);
+        var types = new List<ulong>();
+        var hdrEnd = hdrLen;
+        while (pos < hdrEnd)
+            types.Add(ReadVarint(data, ref pos));
+        var results = new string[types.Count];
+        for (int i = 0; i < types.Count; i++)
+        {
+            var t = types[i];
+            if (t == 0)
+            {
+                results[i] = "";
+                continue;
+            }
+
+            if (t >= 13 && (t & 1) == 1)
+            {
+                var len = (int)((t - 13) / 2);
+                results[i] = Encoding.UTF8.GetString(data, pos, len);
+                pos += len;
+            }
+            else if (t >= 12 && (t & 1) == 0)
+            {
+                var len = (int)((t - 12) / 2);
+                pos += len;
+                results[i] = "";
+            }
+            else if (t == 8)
+                results[i] = "0";
+            else if (t == 9)
+                results[i] = "1";
+            else
+            {
+                var sz = t switch { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, 6 => 8, 7 => 8, _ => 0 };
+                if (t == 7 && sz == 8)
+                {
+                    var v = BinaryPrimitives.ReadDoubleBigEndian(data.AsSpan(pos, 8));
+                    results[i] = v.ToString();
+                }
+                else
+                {
+                    long iv = 0;
+                    for (int b = 0; b < sz; b++) iv = (iv << 8) | data[pos + b];
+                    results[i] = iv.ToString();
+                }
+
+                pos += (int)sz;
+            }
+        }
+
+        return results;
+    }
+
+    private static double[] DecodeRecordDoubles(byte[] data)
+    {
+        var strs = DecodeRecordStrings(data);
+        var result = new double[strs.Length];
+        for (int i = 0; i < strs.Length; i++)
+            double.TryParse(strs[i], out result[i]);
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadVarint(byte[] data, ref int pos)
+    {
+        if ((uint)pos < (uint)data.Length)
+        {
+            byte b0 = data[pos];
+            if (b0 < 0x80)
+            {
+                pos++;
+                return b0;
+            }
+        }
+
+        return ReadVarintSlow(data, ref pos);
+    }
+
+    private static ulong ReadVarintSlow(byte[] data, ref int pos)
+    {
+        ulong v = 0;
+        for (int i = 0; i < 9 && pos < data.Length; i++)
+        {
+            var b = data[pos++];
+            if (i == 8)
+            {
+                v = (v << 8) | b;
+                break;
+            }
+
+            v = (v << 7) | (ulong)(b & 0x7f);
+            if ((b & 0x80) == 0) break;
+        }
+
+        return v;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ParseRowHeader(VdbeCursor cur, byte[] data)
+    {
+        cur.ARow = data;
+
+        ReadOnlySpan<byte> span = data;
+        int pos = BTree.ReadVarInt(span, 0, out uint hdrSize);
+        int headerEnd = (int)hdrSize;
+
+        var aType = cur.AType;
+        var aOffset = cur.AOffset;
+        if (aType == null || aType.Length < 8)
+        {
+            aType = new uint[16];
+            cur.AType = aType;
+        }
+
+        if (aOffset == null || aOffset.Length < 8)
+        {
+            aOffset = new uint[16];
+            cur.AOffset = aOffset;
+        }
+
+        uint dataOff = (uint)headerEnd;
+        int fieldCount = 0;
+
+        while (pos < headerEnd)
+        {
+            int nb = BTree.ReadVarInt(span, pos, out uint st);
+            pos += nb;
+
+            if (fieldCount >= aType.Length)
+            {
+                int newLen = aType.Length * 2;
+                Array.Resize(ref aType, newLen);
+                Array.Resize(ref aOffset, newLen);
+                cur.AType = aType;
+                cur.AOffset = aOffset;
+            }
+
+            aOffset[fieldCount] = dataOff;
+            aType[fieldCount] = st;
+            dataOff += (uint)VdbeMem.SerialTypeLen(st);
+            fieldCount++;
+        }
+
+        cur.NField = (short)fieldCount;
+    }
+
+    private static Mem[] DeserializeEphRow(byte[] data)
+    {
+        var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
+        var headerEnd = (int)hdrSize;
+        const int StackMax = 64;
+        Span<uint> typesSpan = stackalloc uint[StackMax];
+        Span<uint> offsetsSpan = stackalloc uint[StackMax];
+        uint[]? typesHeap = null;
+        uint[]? offsetsHeap = null;
+        int count = 0;
+        uint dataOff = (uint)headerEnd;
+        while (pos < headerEnd)
+        {
+            var (st, nb) = BTree.ReadVarInt(data, pos);
+            pos += nb;
+            if (count < StackMax)
+            {
+                offsetsSpan[count] = dataOff;
+                typesSpan[count] = st;
+            }
+            else
+            {
+                if (typesHeap == null)
+                {
+                    typesHeap = new uint[StackMax * 2];
+                    offsetsHeap = new uint[StackMax * 2];
+                    typesSpan.CopyTo(typesHeap);
+                    offsetsSpan.CopyTo(offsetsHeap);
+                }
+                else if (count == typesHeap.Length)
+                {
+                    Array.Resize(ref typesHeap, count * 2);
+                    Array.Resize(ref offsetsHeap, count * 2);
+                }
+
+                typesHeap[count] = st;
+                offsetsHeap![count] = dataOff;
+            }
+
+            dataOff += (uint)VdbeMem.SerialTypeLen(st);
+            count++;
+        }
+
+        var mems = MemArrayPool.Rent(count);
+        if (typesHeap == null)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                mems[i] = MemValuePool.RentBlob();
+                VdbeMem.SerialGet(data.AsSpan((int)offsetsSpan[i]), typesSpan[i], ref mems[i]);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+            {
+                mems[i] = MemValuePool.RentBlob();
+                VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], ref mems[i]);
+            }
+        }
+
+        return mems;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int WriteVarint(Span<byte> buf, ulong v)
+        => BTree.WriteVarIntStatic(buf, v);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int WriteVarint(byte[] buf, ulong v)
+        => BTree.WriteVarIntStatic(buf.AsSpan(), v);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int VarIntLen(ulong v)
+    {
+        if (v <= 0x7fUL) return 1;
+        if (v <= 0x3fffUL) return 2;
+        if (v <= 0x1fffffUL) return 3;
+        if (v <= 0xfffffffUL) return 4;
+        if (v <= 0x7ffffffffUL) return 5;
+        if (v <= 0x3ffffffffffUL) return 6;
+        if (v <= 0x1ffffffffffffUL) return 7;
+        if (v <= 0xffffffffffffffUL) return 8;
+        return 9;
+    }
+
+    private static byte[] SerializeMemRow(Mem[] row)
+    {
+        int nField = row.Length;
+        Span<uint> types = nField <= 64 ? stackalloc uint[64] : new uint[nField];
+        int dataLen = 0;
+        int hdrLen = 0;
+        for (int i = 0; i < nField; i++)
+        {
+            uint t = VdbeMem.SerialType(row[i], 4);
+            types[i] = t;
+            dataLen += VdbeMem.SerialTypeLen(t);
+            hdrLen += VarIntLen(t);
+        }
+
+        int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
+        int hdrSizeVarintLen = VarIntLen((ulong)hdrTotal);
+        if (hdrSizeVarintLen != hdrTotal - hdrLen)
+            hdrTotal = hdrLen + hdrSizeVarintLen;
+
+        int totalSize = hdrTotal + dataLen;
+        var record = new byte[totalSize];
+        var span = record.AsSpan();
+        int pos = WriteVarint(span, (ulong)hdrTotal);
+        for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);
+        for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(span.Slice(pos), row[i], types[i]);
+        return record;
+    }
+}

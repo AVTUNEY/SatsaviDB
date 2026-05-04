@@ -1,0 +1,446 @@
+using System;
+using System.Collections.Generic;
+using SatsaviDB.Utils.Caching;
+
+namespace SatsaviDB.Compiler;
+
+public sealed partial class Parser
+{
+    internal Select ParseSelect()
+    {
+        if (_tok.TryConsume(TokenType.With))
+        {
+            _tok.TryConsume(TokenType.Recursive);
+            var ctes = new List<CteDefinition>();
+            do
+            {
+                var cte = new CteDefinition();
+                cte.Name = ExpectName();
+                if (_tok.TryConsume(TokenType.LParen))
+                {
+                    cte.ColumnNames = new List<string>();
+                    do { cte.ColumnNames.Add(ExpectName()); }
+                    while (_tok.TryConsume(TokenType.Comma));
+                    _tok.Expect(TokenType.RParen);
+                }
+                _tok.Expect(TokenType.As);
+                _tok.Expect(TokenType.LParen);
+                cte.Body = ParseCompoundSelect();
+                _tok.Expect(TokenType.RParen);
+                ctes.Add(cte);
+            } while (_tok.TryConsume(TokenType.Comma));
+            var sel2 = ParseSimpleSelect();
+            sel2.Ctes = ctes;
+            return sel2;
+        }
+
+        var sel = ParseCompoundSelect();
+
+        return sel;
+    }
+
+    private Select ParseCompoundSelect()
+    {
+        var sel = ParseSimpleSelect();
+
+        while (true)
+        {
+            var pk = _tok.Peek();
+            if (pk.Type != TokenType.Id && pk.Type != TokenType.Union &&
+                pk.Type != TokenType.Intersect && pk.Type != TokenType.Except) break;
+
+            CompoundOp op;
+            if (pk.Type == TokenType.Union || string.Equals(pk.Value, "UNION", StringComparison.OrdinalIgnoreCase))
+            {
+                _tok.Next();
+                op = _tok.TryConsume(TokenType.All) ? CompoundOp.UnionAll : CompoundOp.Union;
+            }
+            else if (pk.Type == TokenType.Intersect || string.Equals(pk.Value, "INTERSECT", StringComparison.OrdinalIgnoreCase))
+            {
+                _tok.Next();
+                op = CompoundOp.Intersect;
+            }
+            else if (pk.Type == TokenType.Except || string.Equals(pk.Value, "EXCEPT", StringComparison.OrdinalIgnoreCase))
+            {
+                _tok.Next();
+                op = CompoundOp.Except;
+            }
+            else break;
+
+            var right = ParseSimpleSelect();
+            right.CompoundOp = op;
+            right.Prior = sel;
+            sel = right;
+        }
+
+        return sel;
+    }
+
+    private Select ParseSimpleSelect()
+    {
+        var sel = new Select();
+
+        if (_tok.Check(TokenType.Values))
+        {
+            _tok.Next();
+            sel.Columns = new List<ResultColumn>(8);
+            sel.From = new List<FromItem>(2);
+
+            _tok.Expect(TokenType.LParen);
+            var vals = new List<Expr>(8);
+            do { vals.Add(ParseExpr()); } while (_tok.TryConsume(TokenType.Comma));
+            _tok.Expect(TokenType.RParen);
+            for (int i = 0; i < vals.Count; i++)
+                sel.Columns.Add(new ResultColumn { Expression = vals[i] });
+            return sel;
+        }
+
+        _tok.Expect(TokenType.Select);
+
+        if (_tok.TryConsume(TokenType.Distinct)) sel.Distinct = true;
+        else if (_tok.TryConsume(TokenType.All)) sel.All = true;
+
+        sel.Columns = ParseResultColumns();
+
+        if (_tok.TryConsume(TokenType.From))
+            sel.From = ParseFrom();
+
+        if (_tok.TryConsume(TokenType.Where))
+            sel.Where = ParseExpr();
+
+        if (_tok.Check(TokenType.Group))
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.By);
+            sel.GroupBy = ParseExprList();
+        }
+
+        if (_tok.TryConsume(TokenType.Having))
+            sel.Having = ParseExpr();
+
+        if (_tok.Check(TokenType.Order))
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.By);
+            sel.OrderBy = ParseOrderByList();
+        }
+
+        if (_tok.TryConsume(TokenType.Limit))
+        {
+            sel.Limit = ParseExpr();
+            if (_tok.TryConsume(TokenType.Offset))
+                sel.Offset = ParseExpr();
+            else if (_tok.TryConsume(TokenType.Comma))
+                sel.Offset = ParseExpr();
+        }
+
+        if (_tok.Check(TokenType.Window))
+        {
+            _tok.Next();
+            sel.WindowDefs = new List<(string Name, WindowSpec Spec)>(4);
+            do
+            {
+                string wname = ExpectName();
+                _tok.Expect(TokenType.As);
+                _tok.Expect(TokenType.LParen);
+                var wspec = ParseWindowSpecBody();
+                _tok.Expect(TokenType.RParen);
+                sel.WindowDefs.Add((wname, wspec));
+            } while (_tok.TryConsume(TokenType.Comma));
+        }
+
+        return sel;
+    }
+
+    private List<ResultColumn> ParseResultColumns()
+    {
+        var cols = new List<ResultColumn>(8);
+        do
+        {
+            cols.Add(ParseResultColumn());
+        } while (_tok.TryConsume(TokenType.Comma));
+        return cols;
+    }
+
+    private ResultColumn ParseResultColumn()
+    {
+
+        if (_tok.TryConsume(TokenType.Star))
+            return new ResultColumn { IsStar = true };
+
+        if (_tok.Check(TokenType.Id))
+        {
+            var id = _tok.Peek();
+
+        }
+
+        var expr = ParseExpr();
+
+        if (expr.Kind == ExprKind.Column && _tok.Check(TokenType.Dot))
+        {
+
+        }
+
+        string? alias = null;
+        if (_tok.TryConsume(TokenType.As))
+            alias = ExpectName();
+        else if (_tok.Check(TokenType.Id))
+            alias = _tok.Next().Value;
+
+        return new ResultColumn { Expression = expr, Alias = alias };
+    }
+
+    private List<FromItem> ParseFrom()
+    {
+        var items = new List<FromItem>(2);
+        items.Add(ParseFromItem());
+        while (true)
+        {
+            var pk = _tok.Peek();
+
+            if (_tok.TryConsume(TokenType.Comma))
+            {
+                items.Add(ParseFromItem());
+                continue;
+            }
+
+            if (IsJoinKeyword(pk.Type))
+            {
+                var join = ParseFromItem(parseJoin: true);
+                items.Add(join);
+                continue;
+            }
+            break;
+        }
+        return items;
+    }
+
+    private bool IsJoinKeyword(TokenType t) =>
+        t == TokenType.Join || t == TokenType.Left || t == TokenType.Right ||
+        t == TokenType.Inner || t == TokenType.Cross || t == TokenType.Natural ||
+        t == TokenType.Outer || t == TokenType.Full;
+
+    private static bool IsCompoundKeyword(TokenType t) =>
+        t == TokenType.Union || t == TokenType.Intersect || t == TokenType.Except;
+    private static bool IsCompoundKeyword(string value) =>
+        string.Equals(value, "UNION", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value, "INTERSECT", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value, "EXCEPT", StringComparison.OrdinalIgnoreCase);
+
+    private FromItem ParseFromItem(bool parseJoin = false)
+    {
+        var item = new FromItem();
+
+        if (parseJoin)
+        {
+            item.Join = ParseJoinType();
+            _tok.TryConsume(TokenType.Join);
+        }
+
+        if (_tok.TryConsume(TokenType.LParen))
+        {
+            if (_tok.Check(TokenType.Values))
+            {
+
+                _tok.Next();
+                item.ValuesList = new List<List<Expr>>(10);
+                do
+                {
+                    _tok.Expect(TokenType.LParen);
+                    item.ValuesList.Add(ParseExprList());
+                    _tok.Expect(TokenType.RParen);
+                } while (_tok.TryConsume(TokenType.Comma));
+                _tok.Expect(TokenType.RParen);
+            }
+            else
+            {
+                item.SubSelect = ParseSelect();
+                _tok.Expect(TokenType.RParen);
+            }
+        }
+        else if (_tok.Check(TokenType.Values))
+        {
+            _tok.Next();
+            item.ValuesList = new List<List<Expr>>(10);
+            do
+            {
+                _tok.Expect(TokenType.LParen);
+                item.ValuesList.Add(ParseExprList());
+                _tok.Expect(TokenType.RParen);
+            } while (_tok.TryConsume(TokenType.Comma));
+        }
+        else
+        {
+            string firstName = ExpectName();
+            if (_tok.TryConsume(TokenType.LParen))
+            {
+
+                item.FuncName = firstName;
+                item.FuncArgs = new List<Expr>(4);
+                if (!_tok.Check(TokenType.RParen))
+                {
+                    do { item.FuncArgs.Add(ParseExpr()); }
+                    while (_tok.TryConsume(TokenType.Comma));
+                }
+                _tok.Expect(TokenType.RParen);
+            }
+            else
+            {
+
+                item.TableName = firstName;
+                if (_tok.TryConsume(TokenType.Dot))
+                {
+                    item.SchemaName = item.TableName;
+                    item.TableName = ExpectName();
+                }
+            }
+        }
+
+        if (_tok.TryConsume(TokenType.As))
+        {
+            item.Alias = ExpectName();
+            if (_tok.TryConsume(TokenType.LParen) && item.ValuesList != null)
+            {
+                item.ValuesColumns = new List<string>();
+                do { item.ValuesColumns.Add(ExpectName()); }
+                while (_tok.TryConsume(TokenType.Comma));
+                _tok.Expect(TokenType.RParen);
+            }
+        }
+        else if (_tok.Check(TokenType.Id) && !IsCompoundKeyword(_tok.Peek().Type) && !IsCompoundKeyword(_tok.Peek().Value))
+            item.Alias = _tok.Next().Value;
+
+        if (_tok.TryConsume(TokenType.On))
+            item.JoinOn = ParseExpr();
+        else if (_tok.TryConsume(TokenType.Using))
+        {
+            _tok.Expect(TokenType.LParen);
+            item.JoinUsing = new List<string>(4);
+            do { item.JoinUsing.Add(ExpectName()); }
+            while (_tok.TryConsume(TokenType.Comma));
+            _tok.Expect(TokenType.RParen);
+        }
+
+        return item;
+    }
+
+    private JoinType ParseJoinType()
+    {
+        var jt = JoinType.None;
+        var pk = _tok.Peek();
+        while (IsJoinKeyword(pk.Type) && pk.Type != TokenType.Join)
+        {
+            switch (pk.Type)
+            {
+                case TokenType.Left: jt |= JoinType.Left; break;
+                case TokenType.Right: jt |= JoinType.Right; break;
+                case TokenType.Inner: jt |= JoinType.Inner; break;
+                case TokenType.Cross: jt |= JoinType.Cross; break;
+                case TokenType.Natural: jt |= JoinType.Natural; break;
+                case TokenType.Outer: jt |= JoinType.Outer; break;
+                case TokenType.Full: jt |= JoinType.Full; break;
+            }
+            _tok.Next();
+            pk = _tok.Peek();
+        }
+        if (jt == JoinType.None) jt = JoinType.Inner;
+        return jt;
+    }
+
+    private List<OrderByItem> ParseOrderByList()
+    {
+        var list = new List<OrderByItem>(2);
+        do
+        {
+            var item = new OrderByItem { Expr = ParseExpr() };
+            if (_tok.TryConsume(TokenType.Desc)) item.Desc = true;
+            else _tok.TryConsume(TokenType.Asc);
+
+            if (_tok.TryConsume(TokenType.Nulls))
+            {
+                if (_tok.TryConsume(TokenType.Last2)) item.NullsLast = true;
+                else _tok.TryConsume(TokenType.First);
+            }
+            list.Add(item);
+        } while (_tok.TryConsume(TokenType.Comma));
+        return list;
+    }
+
+    private WindowSpec ParseWindowSpecBody()
+    {
+        var spec = new WindowSpec();
+
+        if ((_tok.Check(TokenType.Id) || IsKeywordUsedAsId(_tok.Peek().Type)) &&
+            !_tok.Check(TokenType.Rows) && !_tok.Check(TokenType.Range) &&
+            !_tok.Check(TokenType.Groups) && !_tok.Check(TokenType.RParen))
+        {
+            var pk = _tok.Peek();
+            bool isPartition = string.Equals(pk.Value, "PARTITION", StringComparison.OrdinalIgnoreCase);
+            bool isOrder = pk.Type == TokenType.Order;
+            bool isExclude = string.Equals(pk.Value, "EXCLUDE", StringComparison.OrdinalIgnoreCase);
+            if (!isPartition && !isOrder && !isExclude)
+                spec.WindowName = _tok.Next().Value;
+        }
+        if (_tok.Check(TokenType.Partition))
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.By);
+            spec.PartitionBy = ParseExprList();
+        }
+        if (_tok.TryConsume(TokenType.Order))
+        {
+            _tok.Expect(TokenType.By);
+            spec.OrderBy = ParseOrderByList();
+        }
+        if (_tok.Check(TokenType.Rows) || _tok.Check(TokenType.Range) || _tok.Check(TokenType.Groups))
+        {
+            var ftTok = _tok.Next();
+            spec.FrameType = ftTok.Type switch
+            {
+                TokenType.Rows => WindowFrameType.Rows,
+                TokenType.Groups => WindowFrameType.Groups,
+                _ => WindowFrameType.Range,
+            };
+            if (_tok.TryConsume(TokenType.Between))
+            {
+                (spec.FrameStart, spec.FrameStartOffset) = ParseFrameBound();
+                _tok.Expect(TokenType.And);
+                (spec.FrameEnd, spec.FrameEndOffset) = ParseFrameBound();
+            }
+            else
+            {
+                (spec.FrameStart, spec.FrameStartOffset) = ParseFrameBound();
+                spec.FrameEnd = WindowFrameBound.CurrentRow;
+            }
+        }
+        if (_tok.Check(TokenType.Exclude))
+        {
+            _tok.Next();
+            while (!_tok.Check(TokenType.RParen) && !_tok.Check(TokenType.Eof))
+                _tok.Next();
+        }
+        return spec;
+    }
+
+    private (WindowFrameBound bound, Expr? offset) ParseFrameBound()
+    {
+        if (_tok.TryConsume(TokenType.Unbounded))
+        {
+            if (_tok.TryConsume(TokenType.Preceding)) return (WindowFrameBound.UnboundedPreceding, null);
+            _tok.TryConsume(TokenType.Following);
+            return (WindowFrameBound.UnboundedFollowing, null);
+        }
+        if (_tok.Check(TokenType.Current))
+        {
+            _tok.Next();
+            if (_tok.Check(TokenType.Row2) ||
+                (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "ROW", StringComparison.OrdinalIgnoreCase)))
+                _tok.Next();
+            return (WindowFrameBound.CurrentRow, null);
+        }
+        var offsetExpr = ParsePrimary();
+        if (_tok.TryConsume(TokenType.Preceding)) return (WindowFrameBound.Preceding, offsetExpr);
+        _tok.TryConsume(TokenType.Following);
+        return (WindowFrameBound.Following, offsetExpr);
+    }
+}

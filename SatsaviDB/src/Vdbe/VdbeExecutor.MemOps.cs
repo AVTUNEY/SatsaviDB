@@ -1,0 +1,249 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Buffers.Text;
+using System.Runtime.CompilerServices;
+using System.Text;
+using SatsaviDB.Compiler;
+using SatsaviDB.Functions;
+using SatsaviDB.Storage;
+using SatsaviDB.Utils;
+using SatsaviDB.Utils.Caching;
+using SatsaviDB.Utils.Common;
+using SatsaviDB.Utils.Memory;
+using SatsaviDB.Utils.Statistics;
+
+namespace SatsaviDB.Vdbe;
+
+public sealed partial class VdbeExecutor
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Mem[] RentArgsBuf(int n)
+    {
+        if ((uint)n < (uint)_funcArgsBySize.Length)
+        {
+            if (_funcArgsBySize[n] == null)
+                _funcArgsBySize[n] = MemArrayPool.Rent(n);
+            return _funcArgsBySize[n]!;
+        }
+
+        return MemArrayPool.Rent(n);
+    }
+
+    private static Mem StringMem(string s)
+    {
+        var bytes = Encoding.UTF8.GetBytes(s);
+        return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
+    }
+
+    private static string GetMemTypeName(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return "NULL";
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return "integer";
+        if ((m.Flags & MemFlags.Real) != 0) return "real";
+        if ((m.Flags & MemFlags.Str) != 0) return "text";
+        if ((m.Flags & MemFlags.Blob) != 0) return "blob";
+        return "unknown";
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static long IntVal(Mem m)
+    {
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
+        if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+        {
+            if (System.Buffers.Text.Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long v, out _))
+                return v;
+        }
+
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Copy(Mem src, ref Mem dst)
+    {
+        dst.Release();
+        dst.I = src.I;
+        dst.R = src.R;
+        dst.NZero = src.NZero;
+        dst.Enc = src.Enc;
+        dst.ESubtype = src.ESubtype;
+        dst.Z = src.Z;
+        dst.N = src.N;
+        var f = src.Flags & ~MemFlags.Dyn;
+        if ((f & (MemFlags.Str | MemFlags.Blob)) != 0
+            && (f & (MemFlags.Static | MemFlags.Ephem)) == 0)
+            f |= MemFlags.Ephem;
+        dst.Flags = f;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ShallowCopy(Mem src, ref Mem dst)
+    {
+        dst.Release();
+        dst.I = src.I;
+        dst.R = src.R;
+        dst.NZero = src.NZero;
+        dst.Z = src.Z;
+        dst.N = src.N;
+        dst.Enc = src.Enc;
+        dst.ESubtype = src.ESubtype;
+        var f = src.Flags & ~MemFlags.Dyn;
+        if ((f & (MemFlags.Str | MemFlags.Blob)) != 0
+            && (f & (MemFlags.Static | MemFlags.Ephem)) == 0)
+            f |= MemFlags.Ephem;
+        dst.Flags = f;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ArithOp(Mem a, Mem b, ref Mem res, char op)
+    {
+        if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
+        {
+            res.SetNull();
+            return;
+        }
+
+        bool aInt = (a.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        bool bInt = (b.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        if (aInt && bInt && op != '/')
+        {
+            long ia = a.I, ib = b.I;
+            long r = op switch
+            {
+                '+' => ia + ib,
+                '-' => ia - ib,
+                '*' => ia * ib,
+                '%' => ib == 0 ? 0 : ia % ib,
+                _ => 0
+            };
+            res.SetInt64(r);
+        }
+        else if (aInt && bInt && op == '/')
+        {
+            if (b.I == 0)
+            {
+                res.SetNull();
+                return;
+            }
+
+            res.SetInt64(a.I / b.I);
+        }
+        else
+        {
+            double da = aInt ? (double)a.I : a.R;
+            double db = bInt ? (double)b.I : b.R;
+            double dr = op switch
+            {
+                '+' => da + db,
+                '-' => da - db,
+                '*' => da * db,
+                '/' => db == 0 ? 0.0 : da / db,
+                '%' => db == 0 ? 0.0 : da % db,
+                _ => 0
+            };
+            res.SetDouble(dr);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ConcatOp(Mem a, Mem b, ref Mem res)
+    {
+        if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
+        {
+            res.SetNull();
+            return;
+        }
+
+        VdbeMem.Stringify(ref a);
+        VdbeMem.Stringify(ref b);
+        int lena = a.N, lenb = b.N;
+        int total = lena + lenb;
+        var buf = new byte[total];
+        if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(buf);
+        if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
+        res.SetString(buf, total);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void LogicOp(Mem a, Mem b, ref Mem res, bool isOr)
+    {
+        bool aNul = (a.Flags & MemFlags.Null) != 0;
+        bool bNul = (b.Flags & MemFlags.Null) != 0;
+        long ia = aNul ? 0 : IntVal(a);
+        long ib = bNul ? 0 : IntVal(b);
+        if (isOr)
+        {
+            if (ia != 0 || ib != 0) res.SetInt64(1);
+            else if (aNul || bNul) res.SetNull();
+            else res.SetInt64(0);
+        }
+        else
+        {
+            if (ia == 0 || ib == 0) res.SetInt64(0);
+            else if (aNul || bNul) res.SetNull();
+            else res.SetInt64(1);
+        }
+    }
+
+    private string MemToString(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
+        if ((m.Flags & MemFlags.Int) != 0) return "I" + m.I.ToString();
+        if ((m.Flags & MemFlags.IntReal) != 0) return "I" + m.I.ToString();
+        if ((m.Flags & MemFlags.Real) != 0)
+            return "R" + m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            return "B" + Convert.ToHexString(m.Z, 0, m.N);
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+            return "S" + _utf8Cache.GetOrCreate(m.Z, 0, m.N);
+        return "\x00N";
+    }
+
+    private string MakeRowHash(Mem[] row)
+    {
+        if (row.Length == 0) return string.Empty;
+        if (row.Length == 1) return MemToString(row[0]);
+        
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < row.Length; i++)
+        {
+            if (i > 0) sb.Append('\x01');
+            sb.Append(MemToString(row[i]));
+        }
+
+        return sb.ToString();
+    }
+
+    private static Mem MakeStrMem(string s)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(s);
+        return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
+    }
+
+    private static long HashMem(Mem m, long seed)
+    {
+        unchecked
+        {
+            var h = seed ^ (long)0x9e3779b97f4a7c15;
+            if ((m.Flags & MemFlags.Int) != 0)
+            {
+                h ^= m.I * 2654435769L;
+            }
+            else if ((m.Flags & MemFlags.Real) != 0)
+            {
+                h ^= BitConverter.DoubleToInt64Bits(m.R) * 2654435769L;
+            }
+            else if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+            {
+                for (int i = 0; i < m.N; i++) h = h * 31 + m.Z[i];
+            }
+            else if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            {
+                for (int i = 0; i < m.N; i++) h = h * 31 + m.Z[i];
+            }
+
+            return h;
+        }
+    }
+}

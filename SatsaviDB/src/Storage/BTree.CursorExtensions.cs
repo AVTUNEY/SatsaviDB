@@ -1,0 +1,565 @@
+using System;
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using SatsaviDB.IO;
+using SatsaviDB.Types;
+
+namespace SatsaviDB.Storage;
+
+internal static class BtCursorExt
+{
+    private static ResultCode DescendToLeftmost(BTree owner, BtCursor cur, int childIdx)
+    {
+        cur.Ix = (ushort)childIdx;
+        var rc = owner.MoveToChildPub(cur, GetChildPgno(cur.PPage!, childIdx));
+        if (rc != ResultCode.OK) return rc;
+
+        while (!cur.PPage!.Leaf)
+        {
+            rc = owner.MoveToChildPub(cur, GetChildPgno(cur.PPage, 0));
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        cur.Ix = 0;
+        return ResultCode.OK;
+    }
+
+    private static ResultCode DescendToRightmost(BTree owner, BtCursor cur, int childIdx)
+    {
+        cur.Ix = (ushort)childIdx;
+        var rc = owner.MoveToChildPub(cur, GetChildPgno(cur.PPage!, childIdx));
+        if (rc != ResultCode.OK) return rc;
+
+        while (!cur.PPage!.Leaf)
+        {
+            int n = cur.PPage.NCell;
+            uint childPgno = n > 0 ? GetChildPgno(cur.PPage, n) : GetRightChild(cur.PPage);
+            cur.Ix = (ushort)n;
+            rc = owner.MoveToChildPub(cur, childPgno);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        cur.Ix = (ushort)(cur.PPage!.NCell > 0 ? cur.PPage.NCell - 1 : 0);
+        return ResultCode.OK;
+    }
+
+
+    public static ResultCode First(this BtCursor cur, out int pRes)
+    {
+        pRes = 1;
+        if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
+
+        var owner = cur.Pbtree!;
+        var rc = owner.MoveToRootPub(cur);
+        if (rc == ResultCode.Empty) return ResultCode.OK;
+        if (rc != ResultCode.OK) return rc;
+
+        while (!cur.PPage!.Leaf)
+        {
+
+            uint childPgno = GetChildPgno(cur.PPage, 0);
+            rc = owner.MoveToChildPub(cur, childPgno);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        cur.Ix = 0;
+        cur.EState = cur.PPage!.NCell > 0 ? CursorState.Valid : CursorState.Invalid;
+        pRes = cur.EState == CursorState.Valid ? 0 : 1;
+        return ResultCode.OK;
+    }
+
+    public static ResultCode Last(this BtCursor cur, out int pRes)
+    {
+        pRes = 1;
+        if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
+
+        var owner = cur.Pbtree!;
+        var rc = owner.MoveToRootPub(cur);
+        if (rc == ResultCode.Empty) return ResultCode.OK;
+        if (rc != ResultCode.OK) return rc;
+
+        while (!cur.PPage!.Leaf)
+        {
+            int n = cur.PPage.NCell;
+            uint childPgno = n > 0
+                ? GetChildPgno(cur.PPage, n)
+                : GetRightChild(cur.PPage);
+            cur.Ix = (ushort)n;
+            rc = owner.MoveToChildPub(cur, childPgno);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        cur.Ix = (ushort)(cur.PPage!.NCell > 0 ? cur.PPage.NCell - 1 : 0);
+        cur.EState = cur.PPage.NCell > 0 ? CursorState.Valid : CursorState.Invalid;
+        pRes = cur.EState == CursorState.Valid ? 0 : 1;
+        return ResultCode.OK;
+    }
+
+    public static ResultCode Next(this BtCursor cur, int flags)
+    {
+        if (cur.EState == CursorState.Invalid) return ResultCode.OK;
+        if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
+
+        var owner = cur.Pbtree!;
+        var page = cur.PPage!;
+
+        if (page.Leaf)
+        {
+            cur.Ix++;
+            if (cur.Ix >= page.NCell)
+            {
+                while (cur.IPage > 0)
+                {
+                    owner.MoveToParentPub(cur);
+                    if (cur.Ix < cur.PPage!.NCell)
+                    {
+                        var rc = DescendToLeftmost(owner, cur, cur.Ix + 1);
+                        if (rc != ResultCode.OK) return rc;
+                        goto found;
+                    }
+                }
+                cur.EState = CursorState.Invalid;
+                return ResultCode.OK;
+            }
+        }
+        else
+        {
+            var rc = DescendToLeftmost(owner, cur, cur.Ix + 1);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+    found:
+        cur.EState = CursorState.Valid;
+        return ResultCode.OK;
+    }
+
+    public static ResultCode Previous(this BtCursor cur, int flags)
+    {
+        if (cur.EState == CursorState.Invalid) return ResultCode.OK;
+        if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
+
+        var owner = cur.Pbtree!;
+
+        if (cur.PPage!.Leaf)
+        {
+            if (cur.Ix == 0)
+            {
+                while (cur.IPage > 0)
+                {
+                    owner.MoveToParentPub(cur);
+                    if (cur.Ix > 0)
+                    {
+                        var rc = DescendToRightmost(owner, cur, cur.Ix - 1);
+                        if (rc != ResultCode.OK) return rc;
+                        goto found;
+                    }
+                }
+                cur.EState = CursorState.Invalid;
+                return ResultCode.OK;
+            }
+            cur.Ix--;
+        }
+        else
+        {
+            var rc = DescendToRightmost(owner, cur, cur.Ix);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+    found:
+        cur.EState = cur.PPage!.NCell > 0 ? CursorState.Valid : CursorState.Invalid;
+        return ResultCode.OK;
+    }
+
+    public static bool Eof(this BtCursor cur)
+        => cur.EState != CursorState.Valid && cur.EState != CursorState.SkipNext;
+
+    public static ResultCode TableMoveto(this BtCursor cur, long intKey, int bias, out int pRes)
+    {
+        pRes = 0;
+        if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
+
+        var owner = cur.Pbtree!;
+        var rc = owner.MoveToRootPub(cur);
+        if (rc == ResultCode.Empty) { pRes = -1; return ResultCode.OK; }
+        if (rc != ResultCode.OK) return rc;
+
+        while (true)
+        {
+            var page = cur.PPage!;
+            int lo = 0, hi = page.NCell - 1, mid = 0;
+            int cmp = -1;
+
+            while (lo <= hi)
+            {
+                mid = (lo + hi) >> 1;
+                var cellOff = BTree.GetCellOffsetStatic(page, mid);
+                long cellKey = BTree.ReadCellIntKey(page, cellOff);
+                if (cellKey == intKey) { cmp = 0; break; }
+                if (cellKey < intKey) { cmp = 1; lo = mid + 1; }
+                else { cmp = -1; hi = mid - 1; }
+            }
+
+            if (page.Leaf)
+            {
+                if (cmp == 0)
+                {
+                    cur.Ix = (ushort)mid;
+                    cur.EState = CursorState.Valid;
+                    pRes = 0;
+                }
+                else
+                {
+                    cur.Ix = (ushort)lo;
+                    cur.EState = cur.Ix < page.NCell ? CursorState.Valid : CursorState.Invalid;
+                    pRes = cmp;
+                }
+                return ResultCode.OK;
+            }
+
+            int childIdx = cmp == 0 ? mid + 1 : lo;
+            uint childPgno = childIdx >= page.NCell ? GetRightChild(page) : GetChildPgno(page, childIdx);
+
+            cur.Ix = (ushort)(cmp == 0 ? mid : lo);
+            rc = owner.MoveToChildPub(cur, childPgno);
+            if (rc != ResultCode.OK) return rc;
+        }
+    }
+
+    public static ResultCode Payload(this BtCursor cur, uint offset, uint amt, Span<byte> dest)
+    {
+        if (cur.EState != CursorState.Valid) return ResultCode.Abort;
+        var page = cur.PPage!;
+        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        var ci = BTree.ParseCellStatic(page, cellOff);
+
+        uint available = ci.NLocal;
+        if (offset < available)
+        {
+            uint take = Math.Min(amt, available - offset);
+            page.Data!.AsSpan((int)(cellOff + ci.PayloadOffset + offset), (int)take)
+                      .CopyTo(dest);
+            if (take >= amt) return ResultCode.OK;
+            offset += take;
+            amt -= take;
+            dest = dest[(int)take..];
+        }
+
+        if (ci.NPayload > ci.NLocal && amt > 0)
+        {
+            int ovflOffset = cellOff + ci.PayloadOffset + ci.NLocal;
+            uint ovflPgno = BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(ovflOffset));
+            return ReadOverflow(cur, ovflPgno, offset - ci.NLocal, amt, dest);
+        }
+
+        return ResultCode.OK;
+    }
+
+    private static ResultCode ReadOverflow(BtCursor cur, uint ovflPgno,
+        uint offset, uint amt, Span<byte> dest)
+    {
+        var bt = cur.Bt!;
+        uint usable = bt.UsableSize;
+
+        while (ovflPgno != 0 && amt > 0)
+        {
+            var rc = bt.Pager!.Get(ovflPgno, out var dbPage);
+            if (rc != ResultCode.OK) return rc;
+
+            var data = Pager.GetData(dbPage!);
+            uint nextPgno = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(0, 4));
+            uint avail = usable - 4;
+
+            if (offset < avail)
+            {
+                uint take = Math.Min(amt, avail - offset);
+                data.AsSpan((int)(4 + offset), (int)take).CopyTo(dest);
+                dest = dest[(int)take..];
+                amt -= take;
+                offset = 0;
+            }
+            else
+            {
+                offset -= avail;
+            }
+
+            bt.Pager.Unref(dbPage!);
+            ovflPgno = nextPgno;
+        }
+        return ResultCode.OK;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint PayloadSize(this BtCursor cur)
+    {
+        if (cur.EState != CursorState.Valid) return 0;
+        var page = cur.PPage!;
+        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        var ci = BTree.ParseCellStatic(page, cellOff);
+        return ci.NPayload;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long IntegerKey(this BtCursor cur)
+    {
+        if (cur.EState != CursorState.Valid) return 0;
+        var page = cur.PPage!;
+        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        var ci = BTree.ParseCellStatic(page, cellOff);
+        return ci.NKey;
+    }
+
+    public static ResultCode Insert(this BtCursor cur, in BtreePayload payload, int flags, int seekResult)
+    {
+        if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
+        if ((cur.CurFlags & CursorFlags.Write) == 0) return ResultCode.ReadOnly;
+
+        var owner = cur.Pbtree!;
+        var bt = cur.Bt!;
+        var pager = bt.Pager!;
+
+        if (seekResult == 0 && cur.CurIntKey)
+        {
+            owner.SeekCount++;
+            var rc2 = cur.TableMoveto(payload.NKey, 1, out int sr);
+            if (rc2 != ResultCode.OK) return rc2;
+            seekResult = sr;
+        }
+
+        var page = cur.PPage!;
+        var rc = pager.Write(page.DbPage!);
+        if (rc != ResultCode.OK) return rc;
+
+        if (seekResult == 0)
+        {
+            DropCell(page, cur.Ix);
+            page.NCell--;
+            int hdrOff = page.HdrOffset;
+            BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdrOff + 3), page.NCell);
+        }
+
+        byte[]? rentedCell = null;
+        var cellSpan = BuildCellInto(cur, payload, out int cellLen, out rentedCell);
+
+        var rcInsert = InsertCellSpan(cur, page, cur.Ix, cellSpan, cellLen, seekResult);
+        if (rcInsert != ResultCode.Full)
+        {
+            if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
+            return rcInsert;
+        }
+
+        byte[] cellOwned = cellSpan.Slice(0, cellLen).ToArray();
+        if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
+        return owner.BalanceAndInsertPub(cur, cellOwned, cellLen, cur.Ix);
+    }
+
+    public static ResultCode Delete(this BtCursor cur, int flags)
+    {
+        if (cur.EState != CursorState.Valid) return ResultCode.Abort;
+        if ((cur.CurFlags & CursorFlags.Write) == 0) return ResultCode.ReadOnly;
+
+        var pager = cur.Bt!.Pager!;
+        var page = cur.PPage!;
+
+        var rc = pager.Write(page.DbPage!);
+        if (rc != ResultCode.OK) return rc;
+
+        DropCell(page, cur.Ix);
+        page.NCell--;
+
+        int hdr = page.HdrOffset;
+        BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdr + 3), page.NCell);
+
+        if (page.NCell == 0)
+            cur.EState = CursorState.Invalid;
+
+        return ResultCode.OK;
+    }
+
+    public static void Close(this BtCursor cur)
+    {
+        var bt = cur.Bt;
+        if (bt == null) return;
+
+        if (bt.Cursors == cur) bt.Cursors = cur.Next;
+        else
+        {
+            var p = bt.Cursors;
+            while (p != null && p.Next != cur) p = p.Next;
+            if (p != null) p.Next = cur.Next;
+        }
+
+        var owner = cur.Pbtree!;
+        owner.ReleasePage(cur.PPage);
+        for (int i = 0; i < cur.IPage; i++) owner.ReleasePage(cur.ApPage[i]);
+        cur.EState = CursorState.Fault;
+    }
+
+    public static void Close(this BtCursor cur, BtCursorPool pool)
+    {
+        var bt = cur.Bt;
+        if (bt == null) return;
+
+        if (bt.Cursors == cur) bt.Cursors = cur.Next;
+        else
+        {
+            var p = bt.Cursors;
+            while (p != null && p.Next != cur) p = p.Next;
+            if (p != null) p.Next = cur.Next;
+        }
+
+        var owner = cur.Pbtree!;
+        owner.ReleasePage(cur.PPage);
+        for (int i = 0; i < cur.IPage; i++) owner.ReleasePage(cur.ApPage[i]);
+
+        pool.Return(cur);
+    }
+
+    public static bool HasMoved(this BtCursor cur)
+        => cur.EState != CursorState.Valid && cur.EState != CursorState.Invalid;
+
+    public static ResultCode Restore(this BtCursor cur, out int pDifferentRow)
+    {
+        pDifferentRow = 0;
+        if (cur.EState == CursorState.RequireSeek)
+        {
+
+            var rc = cur.TableMoveto(cur.NKey, 0, out int res);
+            pDifferentRow = res;
+            cur.EState = CursorState.Valid;
+            return rc;
+        }
+        return ResultCode.OK;
+    }
+
+    public static void SetHintFlags(this BtCursor cur, uint mask) => cur.Hints = (byte)mask;
+    public static bool HasHint(this BtCursor cur, uint mask) => (cur.Hints & mask) != 0;
+
+    public static void Pin(this BtCursor cur) => cur.CurFlags |= CursorFlags.Pinned;
+    public static void Unpin(this BtCursor cur) => cur.CurFlags &= ~CursorFlags.Pinned;
+
+    private static uint GetChildPgno(MemPage page, int idx)
+    {
+
+        if (idx >= page.NCell) return GetRightChild(page);
+        var cellOff = BTree.GetCellOffsetStatic(page, idx);
+        return BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(cellOff));
+    }
+
+    private static uint GetLeftChild(MemPage page, int idx) => GetChildPgno(page, idx);
+
+    private static uint GetRightChild(MemPage page)
+    {
+        int hdr = page.HdrOffset;
+        return BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(hdr + 8));
+    }
+
+    private static ResultCode InsertCellSpan(BtCursor cur, MemPage page,
+        ushort idx, ReadOnlySpan<byte> cell, int cellLen, int seekResult)
+    {
+        var data = page.Data!;
+        int hdr = page.HdrOffset;
+        int ptr = page.CellOffset + idx * 2;
+        uint usable = page.Bt?.UsableSize ?? (uint)data.Length;
+        int ptrAreaEnd = page.CellOffset + (page.NCell + 1) * 2;
+
+        ushort contentStart = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 5));
+        if (contentStart == 0) contentStart = (ushort)usable;
+        if (contentStart - cellLen < ptrAreaEnd) return ResultCode.Full;
+
+        var newContent = (ushort)(contentStart - cellLen);
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), newContent);
+        cell.Slice(0, cellLen).CopyTo(data.AsSpan(newContent));
+
+        int nAfter = (page.NCell - idx) * 2;
+        if (nAfter > 0)
+            Array.Copy(data, ptr, data, ptr + 2, nAfter);
+
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(ptr), newContent);
+        page.NCell++;
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 3), page.NCell);
+        cur.EState = CursorState.Valid;
+        return ResultCode.OK;
+    }
+
+    private static ResultCode InsertCell(BtCursor cur, MemPage page,
+        ushort idx, byte[] cell, int cellLen, int seekResult)
+        => InsertCellSpan(cur, page, idx, cell.AsSpan(), cellLen, seekResult);
+
+    private static void DropCell(MemPage page, int idx)
+    {
+        var data = page.Data!;
+        int hdr = page.HdrOffset;
+        int ptr = page.CellOffset + idx * 2;
+
+        ushort cellOff = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(ptr));
+        var ci = BTree.ParseCellStatic(page, cellOff);
+
+        int nAfter = (page.NCell - idx - 1) * 2;
+        if (nAfter > 0)
+            Array.Copy(data, ptr + 2, data, ptr, nAfter);
+
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(ptr + nAfter), 0);
+
+        data[hdr + 7] += (byte)Math.Min((int)ci.NSize, 255);
+    }
+
+    private static byte[] BuildCell(BtCursor cur, in BtreePayload p, out int cellLen)
+    {
+        byte[]? rented = null;
+        var span = BuildCellInto(cur, p, out cellLen, out rented);
+        var result = span.Slice(0, cellLen).ToArray();
+        if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+        return result;
+    }
+
+    private static Span<byte> BuildCellInto(BtCursor cur, in BtreePayload p, out int cellLen, out byte[]? rented)
+    {
+        var page = cur.PPage!;
+
+        int dataLen = p.NData;
+        int zeroLen = p.NZero;
+        int keyLen = p.PKey?.Length ?? 0;
+        int maxSize = (page.Leaf ? 0 : 4) + 9 + 9 + dataLen + zeroLen + keyLen + 16;
+
+        rented = ArrayPool<byte>.Shared.Rent(maxSize);
+        var buf = rented.AsSpan(0, maxSize);
+
+        int pos = 0;
+        if (!page.Leaf)
+        {
+            buf[pos++] = 0; buf[pos++] = 0; buf[pos++] = 0; buf[pos++] = 0;
+        }
+
+        if (page.IntKey)
+        {
+            if (page.Leaf && p.PData != null)
+            {
+                pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)(p.NData + p.NZero));
+                pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)p.NKey);
+                p.PData.AsSpan(0, p.NData).CopyTo(buf.Slice(pos));
+                pos += p.NData;
+                if (p.NZero > 0) { buf.Slice(pos, p.NZero).Clear(); pos += p.NZero; }
+            }
+            else
+            {
+                pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)p.NKey);
+            }
+        }
+        else
+        {
+            int totalPayload = keyLen;
+            pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)totalPayload);
+            if (p.PKey != null)
+            {
+                p.PKey.AsSpan().CopyTo(buf.Slice(pos));
+                pos += keyLen;
+            }
+        }
+
+        cellLen = pos;
+        return buf;
+    }
+}

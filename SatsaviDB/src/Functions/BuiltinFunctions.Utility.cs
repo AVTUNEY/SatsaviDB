@@ -1,0 +1,309 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
+using SatsaviDB.Utils;
+using SatsaviDB.Utils.Common;
+using SatsaviDB.Utils.Codecs;
+using SatsaviDB.Utils.Memory;
+using SatsaviDB.Vdbe;
+using SatsaviDB.Compiler;
+
+namespace SatsaviDB.Functions;
+
+internal static partial class BuiltinFunctions
+{
+    private static void TypeOf(SatsaviContext ctx, Mem[] args)
+    {
+        if (IsNull(args[0])) ctx.SetText("null");
+        else if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) ctx.SetText("integer");
+        else if ((args[0].Flags & MemFlags.Real) != 0) ctx.SetText("real");
+        else if ((args[0].Flags & MemFlags.Str) != 0) ctx.SetText("text");
+        else if ((args[0].Flags & MemFlags.Blob) != 0) ctx.SetText("blob");
+        else ctx.SetText("null");
+    }
+
+    private static void Coalesce(SatsaviContext ctx, Mem[] args)
+    {
+        foreach (var m in args)
+        {
+            if (!IsNull(m)) { Copy(m, ref ctx.Result); return; }
+        }
+        ctx.SetNull();
+    }
+
+    private static void IfNull(SatsaviContext ctx, Mem[] args)
+    {
+        if (!IsNull(args[0])) Copy(args[0], ref ctx.Result);
+        else Copy(args[1], ref ctx.Result);
+    }
+
+    private static void NullIf(SatsaviContext ctx, Mem[] args)
+    {
+        if (MemCompare(args[0], args[1]) == 0) ctx.SetNull();
+        else Copy(args[0], ref ctx.Result);
+    }
+
+    private static void Iif(SatsaviContext ctx, Mem[] args)
+    {
+        bool cond = !IsNull(args[0]) &&
+            ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? args[0].I != 0 :
+             (args[0].Flags & MemFlags.Real) != 0 ? args[0].R != 0.0 : (Str(args[0]) != "0"));
+        Copy(cond ? args[1] : args[2], ref ctx.Result);
+    }
+
+    private static void ScalarMax(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length == 0) { ctx.SetNull(); return; }
+        Mem best = args[0];
+        for (int i = 1; i < args.Length; i++)
+            if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) > 0))
+                best = args[i];
+        Copy(best, ref ctx.Result);
+    }
+
+    private static void ScalarMin(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length == 0) { ctx.SetNull(); return; }
+        Mem best = args[0];
+        for (int i = 1; i < args.Length; i++)
+            if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) < 0))
+                best = args[i];
+        Copy(best, ref ctx.Result);
+    }
+
+    private static void Soundex(SatsaviContext ctx, Mem[] args)
+    {
+        if (IsNull(args[0])) { ctx.SetNull(); return; }
+        string s = (Str(args[0]) ?? "").ToUpperInvariant();
+        if (s.Length == 0) { ctx.SetText("?000"); return; }
+        const string codes = "0120600122455012623010202";
+        char first = s[0];
+        var sb = new StringBuilder();
+        sb.Append(first);
+        char last = codes[first - 'A'];
+        foreach (var c in s[1..])
+        {
+            if (c < 'A' || c > 'Z') continue;
+            char code = codes[c - 'A'];
+            if (code != '0' && code != last) { sb.Append(code); if (sb.Length == 4) break; }
+            last = code;
+        }
+        while (sb.Length < 4) sb.Append('0');
+        ctx.SetText(sb.ToString());
+    }
+
+    private static void Concat(SatsaviContext ctx, Mem[] args)
+    {
+        var sb = new StringBuilder();
+        foreach (var m in args)
+            if (!IsNull(m)) sb.Append(Str(m) ?? "");
+        ctx.SetText(sb.ToString());
+    }
+
+    private static void ConcatWs(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length < 1 || IsNull(args[0])) { ctx.SetNull(); return; }
+        string sep = Str(args[0]) ?? "";
+        var sb = new StringBuilder();
+        bool first = true;
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (IsNull(args[i])) continue;
+            if (!first) sb.Append(sep);
+            sb.Append(Str(args[i]) ?? "");
+            first = false;
+        }
+        ctx.SetText(sb.ToString());
+    }
+
+    private static void Format(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
+        string fmt = Str(args[0]) ?? "";
+        try
+        {
+            ctx.SetText(SatsaviPrintf(fmt, args, 1));
+        }
+        catch { ctx.SetNull(); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsFormatChar(char c) => c is '+' or '-' or '.' or ' ' or (>= '0' and <= '9');
+
+    private static string SatsaviPrintf(string fmt, Mem[] args, int firstArg)
+    {
+        var sb = new StringBuilder(fmt.Length + 16);
+        int ai = firstArg;
+        for (int i = 0; i < fmt.Length; i++)
+        {
+            if (fmt[i] != '%') { sb.Append(fmt[i]); continue; }
+            i++;
+            if (i >= fmt.Length) break;
+
+            int specStart = i;
+            while (i < fmt.Length && IsFormatChar(fmt[i])) i++;
+            if (i >= fmt.Length) break;
+            char conv = fmt[i];
+            if (ai >= args.Length && conv != '%') { sb.Append('?'); continue; }
+            Mem a = ai < args.Length ? args[ai] : default!;
+            switch (conv)
+            {
+                case '%': sb.Append('%'); break;
+                case 'd': case 'i': ai++; sb.Append(Int64(a)); break;
+                case 'f':
+                    ai++;
+                    int prec = 6;
+
+                    int dotIdx = fmt.IndexOf('.', specStart, i - specStart);
+                    if (dotIdx >= 0 && int.TryParse(fmt.AsSpan(dotIdx + 1, i - dotIdx - 1), out int p2)) prec = p2;
+                    sb.Append(Dbl(a).ToString("F" + prec, CultureInfo.InvariantCulture)); break;
+                case 'g':
+                case 'e':
+                    ai++; sb.Append(Dbl(a).ToString("G", CultureInfo.InvariantCulture)); break;
+                case 's': ai++; sb.Append(Str(a) ?? ""); break;
+                case 'q':
+                    ai++;
+                    string sq = Str(a) ?? "";
+                    sb.Append('\''); sb.Append(sq.Replace("'", "''")); sb.Append('\''); break;
+                case 'Q':
+                    ai++;
+                    if (IsNull(a)) sb.Append("NULL");
+                    else { string sq2 = Str(a) ?? ""; sb.Append('\''); sb.Append(sq2.Replace("'", "''")); sb.Append('\''); }
+                    break;
+                default: sb.Append('%'); sb.Append(conv); break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static void Unistr(SatsaviContext ctx, Mem[] args)
+    {
+        if (IsNull(args[0])) { ctx.SetNull(); return; }
+        var s = Str(args[0]) ?? "";
+        var sb = new System.Text.StringBuilder(s.Length);
+        int i = 0;
+        while (i < s.Length)
+        {
+            if (s[i] == '\\' && i + 1 < s.Length)
+            {
+                char next = s[i + 1];
+                if (next == '\\') { sb.Append('\\'); i += 2; continue; }
+                if (next == 'u' && i + 5 < s.Length + 1 && TryParseHex4(s, i + 2, out int cp4))
+                { sb.Append(char.ConvertFromUtf32(cp4)); i += 6; continue; }
+                if (next == 'U' && i + 9 < s.Length + 1 && TryParseHex8(s, i + 2, out int cp8))
+                { sb.Append(char.ConvertFromUtf32(cp8)); i += 10; continue; }
+                if (next == '+' && i + 6 < s.Length + 1 && TryParseHex4(s, i + 2, out int cpPlus))
+                { sb.Append(char.ConvertFromUtf32(cpPlus)); i += 6; continue; }
+            }
+            sb.Append(s[i++]);
+        }
+        ctx.SetText(sb.ToString());
+    }
+
+    private static bool TryParseHex4(string s, int pos, out int cp)
+    {
+        cp = 0;
+        if (pos + 4 > s.Length) return false;
+        return int.TryParse(s.Substring(pos, 4), System.Globalization.NumberStyles.HexNumber, null, out cp);
+    }
+
+    private static bool TryParseHex8(string s, int pos, out int cp)
+    {
+        cp = 0;
+        if (pos + 8 > s.Length) return false;
+        return int.TryParse(s.Substring(pos, 8), System.Globalization.NumberStyles.HexNumber, null, out cp)
+               && cp <= 0x10FFFF;
+    }
+
+    private static void Subtype(SatsaviContext ctx, Mem[] args)
+        => ctx.SetInt64(0);
+
+    private static void SqliteOffset(SatsaviContext ctx, Mem[] args)
+        => ctx.SetNull();
+
+    private static void UnistrQuote(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetText("NULL"); return; }
+        string? s = StrVal(args[0]);
+        if (s == null) { ctx.SetNull(); return; }
+        var sb = new System.Text.StringBuilder("'");
+        foreach (var c in s)
+        {
+            if (c == '\'') { sb.Append("''"); }
+            else if (c < 0x80) { sb.Append(c); }
+            else if (c <= 0xFFFF) { sb.Append($"\\u{(int)c:X4}"); }
+            else { sb.Append($"\\U{(int)c:X8}"); }
+        }
+        sb.Append('\'');
+        ctx.SetText(sb.ToString());
+    }
+
+    private static void FnRandom(SatsaviContext ctx, Mem[] args)
+    {
+        var buf = new byte[8];
+        _rng.NextBytes(buf);
+        ctx.SetInt64(System.BitConverter.ToInt64(buf, 0));
+    }
+
+    private static void FnChanges(SatsaviContext ctx, Mem[] args)
+    {
+        if (ctx.Db is SatsaviConnection c) ctx.SetInt64(c.Changes);
+        else ctx.SetInt64(0);
+    }
+
+    private static void FnTotalChanges(SatsaviContext ctx, Mem[] args)
+    {
+        if (ctx.Db is SatsaviConnection c) ctx.SetInt64(c.TotalChanges);
+        else ctx.SetInt64(0);
+    }
+
+    private static void FnLastInsertRowid(SatsaviContext ctx, Mem[] args)
+    {
+        if (ctx.Db is SatsaviConnection c) ctx.SetInt64(c.LastInsertRowid);
+        else ctx.SetInt64(0);
+    }
+
+    private static void FnSatsaviVersion(SatsaviContext ctx, Mem[] args)
+        => ctx.SetText("3.46.0");
+
+    private static void FnSatsaviSourceId(SatsaviContext ctx, Mem[] args)
+        => ctx.SetText("SatsaviDB 1.0 (C# reimplementation)");
+
+    private static void FnCompileOptionUsed(SatsaviContext ctx, Mem[] args)
+        => ctx.SetInt64(0);
+
+    private static void FnCompileOptionGet(SatsaviContext ctx, Mem[] args)
+        => ctx.SetNull();
+
+    private static void FnSqliteLog(SatsaviContext ctx, Mem[] args)
+        => ctx.SetNull();
+
+    private static void Likelihood(SatsaviContext ctx, Mem[] args)
+    {
+        if (args.Length == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
+        var m = args[0];
+        if ((m.Flags & MemFlags.Int) != 0) ctx.SetInt64(m.I);
+        else if ((m.Flags & MemFlags.Real) != 0) ctx.SetDouble(m.R);
+        else if ((m.Flags & MemFlags.Blob) != 0) ctx.SetBlob(m.Z ?? Array.Empty<byte>());
+        else ctx.SetText(Str(m) ?? "");
+    }
+
+    private static void Base64Func(SatsaviContext ctx, Mem[] args)
+    {
+        if (IsNull(args[0])) { ctx.SetNull(); return; }
+        byte[] bytes = (args[0].Flags & MemFlags.Blob) != 0
+            ? args[0].Z ?? Array.Empty<byte>()
+            : Encoding.UTF8.GetBytes(Str(args[0]) ?? "");
+        ctx.SetText(Convert.ToBase64String(bytes));
+    }
+
+    private static void Unbase64Func(SatsaviContext ctx, Mem[] args)
+    {
+        if (IsNull(args[0])) { ctx.SetNull(); return; }
+        try { ctx.SetBlob(Convert.FromBase64String(Str(args[0]) ?? "")); }
+        catch { ctx.SetNull(); }
+    }
+}

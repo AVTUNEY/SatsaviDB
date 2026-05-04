@@ -1,0 +1,751 @@
+using System;
+using System.Collections.Generic;
+using SatsaviDB.Utils.Caching;
+
+namespace SatsaviDB.Compiler;
+
+public sealed partial class Parser
+{
+    private Statement ParseCreate()
+    {
+        _tok.Expect(TokenType.Create);
+
+        bool unique = _tok.TryConsume(TokenType.Unique);
+        bool temp = _tok.TryConsume(TokenType.Temp) || _tok.TryConsume(TokenType.Temporary);
+
+        if (_tok.TryConsume(TokenType.Virtual2))
+        {
+            return ParseCreateVirtualTable();
+        }
+
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.Table) return ParseCreateTable(temp);
+        if (pk.Type == TokenType.View) return ParseCreateView(temp);
+        if (pk.Type == TokenType.Index) return ParseCreateIndex(unique);
+        if (pk.Type == TokenType.Trigger) return ParseCreateTrigger();
+
+        throw new SatsaviParseException($"Expected TABLE/VIEW/INDEX/TRIGGER after CREATE", pk.Pos);
+    }
+
+    private CreateVirtualTableStmt ParseCreateVirtualTable()
+    {
+        _tok.Expect(TokenType.Table);
+        var stmt = new CreateVirtualTableStmt();
+        if (_tok.TryConsume(TokenType.If))
+        {
+            _tok.Expect(TokenType.Not);
+            _tok.Expect(TokenType.Exists);
+            stmt.IfNotExists = true;
+        }
+        var nameTok = _tok.Peek();
+        stmt.Name = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            stmt.Schema = stmt.Name;
+            stmt.Name = ExpectName();
+        }
+        var usingTok = _tok.Peek();
+        if (usingTok.Value?.ToLowerInvariant() != "using")
+            throw new SatsaviParseException("Expected USING after table name in CREATE VIRTUAL TABLE", usingTok.Pos);
+        _tok.Next();
+        stmt.ModuleName = ExpectName().ToLowerInvariant();
+        if (_tok.TryConsume(TokenType.LParen))
+        {
+            while (_tok.Peek().Type != TokenType.RParen && _tok.Peek().Type != TokenType.Eof)
+            {
+                var arg = new System.Text.StringBuilder();
+                var depth = 0;
+                while (_tok.Peek().Type != TokenType.Eof)
+                {
+                    var t2 = _tok.Peek();
+                    if (t2.Type == TokenType.RParen && depth == 0) break;
+                    if (t2.Type == TokenType.Comma && depth == 0) { _tok.Next(); break; }
+                    if (t2.Type == TokenType.LParen) depth++;
+                    if (t2.Type == TokenType.RParen) depth--;
+                    arg.Append(t2.Value ?? t2.Type.ToString().ToLower());
+                    arg.Append(' ');
+                    _tok.Next();
+                }
+                var argStr = arg.ToString().Trim();
+                if (argStr.Length > 0) stmt.ModuleArgs.Add(argStr);
+            }
+            _tok.TryConsume(TokenType.RParen);
+        }
+        return stmt;
+    }
+
+    private CreateTableStmt ParseCreateTable(bool temp)
+    {
+        _tok.Expect(TokenType.Table);
+
+        var stmt = new CreateTableStmt { Temp = temp };
+
+        if (_tok.Check(TokenType.If))
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.Not);
+            _tok.Expect(TokenType.Exists);
+            stmt.IfNotExists = true;
+        }
+
+        stmt.Table = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            stmt.Schema = stmt.Table;
+            stmt.Table = ExpectName();
+        }
+
+        if (_tok.Check(TokenType.As))
+        {
+            _tok.Next();
+            stmt.AsSelect = ParseSelect();
+            return stmt;
+        }
+
+        _tok.Expect(TokenType.LParen);
+
+        do
+        {
+            var pk = _tok.Peek();
+            if (pk.Type == TokenType.Primary || pk.Type == TokenType.Unique ||
+                pk.Type == TokenType.Check || pk.Type == TokenType.Foreign ||
+                pk.Type == TokenType.Constraint)
+            {
+                stmt.Constraints.Add(ParseTableConstraint());
+            }
+            else
+            {
+                stmt.Columns.Add(ParseColumnDef());
+            }
+        } while (_tok.TryConsume(TokenType.Comma) && !_tok.Check(TokenType.RParen));
+
+        _tok.Expect(TokenType.RParen);
+
+        while (_tok.Check(TokenType.Without) || _tok.Check(TokenType.Strict) ||
+               (_tok.Check(TokenType.Id) &&
+                (string.Equals(_tok.Peek().Value, "WITHOUT", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(_tok.Peek().Value, "STRICT", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(_tok.Peek().Value, "ROWID", StringComparison.OrdinalIgnoreCase))))
+        {
+            if (_tok.Check(TokenType.Without) ||
+                (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "WITHOUT", StringComparison.OrdinalIgnoreCase)))
+            {
+                _tok.Next(); _tok.Next();
+                stmt.WithoutRowId = true;
+            }
+            else if (_tok.Check(TokenType.Strict) ||
+                     (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "STRICT", StringComparison.OrdinalIgnoreCase)))
+            {
+                _tok.Next();
+                stmt.Strict = true;
+            }
+            else break;
+            if (!_tok.TryConsume(TokenType.Comma)) break;
+        }
+
+        return stmt;
+    }
+
+    private Statement ParseCreateView(bool temp)
+    {
+        _tok.Expect(TokenType.View);
+        bool ifNotExists = false;
+        if (_tok.Check(TokenType.If))
+        {
+            _tok.Next(); _tok.Expect(TokenType.Not); _tok.Expect(TokenType.Exists);
+            ifNotExists = true;
+        }
+        string name = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot)) { var _ = name; name = ExpectName(); }
+        _tok.Expect(TokenType.As);
+        var sel = ParseSelect();
+
+        return new CreateTableStmt { Table = name, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true };
+    }
+
+    private CreateIndexStmt ParseCreateIndex(bool unique)
+    {
+        _tok.Expect(TokenType.Index);
+
+        var stmt = new CreateIndexStmt { Unique = unique };
+
+        if (_tok.Check(TokenType.If))
+        {
+            _tok.Next(); _tok.Expect(TokenType.Not); _tok.Expect(TokenType.Exists);
+            stmt.IfNotExists = true;
+        }
+
+        stmt.Index = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            stmt.Schema = stmt.Index;
+            stmt.Index = ExpectName();
+        }
+
+        _tok.Expect(TokenType.On);
+        stmt.Table = ExpectName();
+
+        _tok.Expect(TokenType.LParen);
+        do
+        {
+            var ic = new IndexedColumn { Expr = ParseExpr() };
+            if (_tok.TryConsume(TokenType.Collate)) ic.Collation = ExpectName();
+            if (_tok.TryConsume(TokenType.Desc)) ic.Desc = true;
+            else _tok.TryConsume(TokenType.Asc);
+            stmt.Columns.Add(ic);
+        } while (_tok.TryConsume(TokenType.Comma));
+        _tok.Expect(TokenType.RParen);
+
+        if (_tok.TryConsume(TokenType.Where))
+            stmt.Where = ParseExpr();
+
+        return stmt;
+    }
+
+    private CreateTriggerStmt ParseCreateTrigger()
+    {
+        _tok.Expect(TokenType.Trigger);
+        var stmt = new CreateTriggerStmt();
+
+        if (_tok.Check(TokenType.If))
+        {
+            _tok.Next(); _tok.Expect(TokenType.Not); _tok.Expect(TokenType.Exists);
+            stmt.IfNotExists = true;
+        }
+
+        stmt.Name = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot)) { stmt.Schema = stmt.Name; stmt.Name = ExpectName(); }
+
+        if (_tok.TryConsume(TokenType.Before)) stmt.Timing = TriggerTiming.Before;
+        else if (_tok.TryConsume(TokenType.After)) stmt.Timing = TriggerTiming.After;
+        else if (_tok.TryConsume(TokenType.Instead)) { _tok.Expect(TokenType.Of); stmt.Timing = TriggerTiming.InsteadOf; }
+        else throw new SatsaviParseException("Expected BEFORE/AFTER/INSTEAD OF in trigger", _tok.Peek().Pos);
+
+        if (_tok.TryConsume(TokenType.Insert)) stmt.Event = TriggerEvent.Insert;
+        else if (_tok.TryConsume(TokenType.Delete)) stmt.Event = TriggerEvent.Delete;
+        else if (_tok.TryConsume(TokenType.Update))
+        {
+            stmt.Event = TriggerEvent.Update;
+            if (_tok.TryConsume(TokenType.Of))
+            {
+                stmt.UpdateCols = new List<string>();
+                do { stmt.UpdateCols.Add(ExpectName()); } while (_tok.TryConsume(TokenType.Comma));
+            }
+        }
+        else throw new SatsaviParseException("Expected INSERT/DELETE/UPDATE in trigger", _tok.Peek().Pos);
+
+        if (!_tok.Check(TokenType.On))
+            throw new SatsaviParseException("Expected ON in trigger", _tok.Peek().Pos);
+        _tok.Next();
+        stmt.Table = ExpectName();
+
+        if (_tok.Check(TokenType.For))
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.Each);
+            _tok.Expect(TokenType.Row2);
+        }
+
+        if (_tok.TryConsume(TokenType.When))
+            stmt.When = ParseExpr();
+
+        _tok.Expect(TokenType.Begin);
+        while (!_tok.Check(TokenType.End) && !_tok.Check(TokenType.Eof))
+        {
+            var s = ParseStatement();
+            if (s != null) stmt.Body.Add(s);
+            _tok.TryConsume(TokenType.Semi);
+        }
+        _tok.Expect(TokenType.End);
+
+        return stmt;
+    }
+
+    private Statement ParseDrop()
+    {
+        _tok.Expect(TokenType.Drop);
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.Table || pk.Type == TokenType.View)
+        {
+            bool isView = pk.Type == TokenType.View;
+            _tok.Next();
+            var stmt = new DropTableStmt { IsView = isView };
+            if (_tok.Check(TokenType.If))
+            {
+                _tok.Next(); _tok.Expect(TokenType.Exists);
+                stmt.IfExists = true;
+            }
+            stmt.Table = ExpectName();
+            if (_tok.TryConsume(TokenType.Dot)) { stmt.Schema = stmt.Table; stmt.Table = ExpectName(); }
+            return stmt;
+        }
+        if (pk.Type == TokenType.Index)
+        {
+            _tok.Next();
+            var stmt = new DropIndexStmt();
+            if (_tok.Check(TokenType.If)) { _tok.Next(); _tok.Expect(TokenType.Exists); stmt.IfExists = true; }
+            stmt.Index = ExpectName();
+            if (_tok.TryConsume(TokenType.Dot)) { stmt.Schema = stmt.Index; stmt.Index = ExpectName(); }
+            return stmt;
+        }
+        if (pk.Type == TokenType.Trigger)
+        {
+            _tok.Next();
+            var stmt = new DropTriggerStmt();
+            if (_tok.Check(TokenType.If)) { _tok.Next(); _tok.Expect(TokenType.Exists); stmt.IfExists = true; }
+            stmt.Name = ExpectName();
+            if (_tok.TryConsume(TokenType.Dot)) { stmt.Schema = stmt.Name; stmt.Name = ExpectName(); }
+            return stmt;
+        }
+        throw new SatsaviParseException($"Expected TABLE/VIEW/INDEX/TRIGGER after DROP", pk.Pos);
+    }
+
+    private AlterTableStmt ParseAlterTable()
+    {
+        _tok.Expect(TokenType.Alter);
+        if (!_tok.TryConsume(TokenType.Table))
+        {
+            var t = _tok.Peek();
+            if (t.Type == TokenType.Id && string.Equals(t.Value, "TABLE", StringComparison.OrdinalIgnoreCase))
+                _tok.Next();
+            else
+                throw new SatsaviParseException($"Expected TABLE after ALTER", t.Pos);
+        }
+        var stmt = new AlterTableStmt();
+        stmt.Table = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot)) { stmt.Schema = stmt.Table; stmt.Table = ExpectName(); }
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.Rename || (pk.Type == TokenType.Id && string.Equals(pk.Value, "RENAME", StringComparison.OrdinalIgnoreCase)))
+        {
+            _tok.Next();
+            var pk2 = _tok.Peek();
+            if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
+            {
+                _tok.Next();
+                stmt.OldColumnName = ExpectName();
+                var toT = _tok.Peek();
+                if (toT.Type == TokenType.To || (toT.Type == TokenType.Id && string.Equals(toT.Value, "TO", StringComparison.OrdinalIgnoreCase)))
+                    _tok.Next();
+                stmt.NewColumnName = ExpectName();
+                stmt.Action = AlterAction.RenameColumn;
+            }
+            else
+            {
+                var toT = _tok.Peek();
+                if (toT.Type == TokenType.To || (toT.Type == TokenType.Id && string.Equals(toT.Value, "TO", StringComparison.OrdinalIgnoreCase)))
+                    _tok.Next();
+                stmt.NewTableName = ExpectName();
+                stmt.Action = AlterAction.Rename;
+            }
+        }
+        else if (pk.Type == TokenType.Add || (pk.Type == TokenType.Id && string.Equals(pk.Value, "ADD", StringComparison.OrdinalIgnoreCase)))
+        {
+            _tok.Next();
+            var pk2 = _tok.Peek();
+            if (pk2.Type == TokenType.Constraint || pk2.Type == TokenType.Check)
+            {
+                string? cname = null;
+                if (pk2.Type == TokenType.Constraint)
+                {
+                    _tok.Next();
+                    cname = ExpectName();
+                    pk2 = _tok.Peek();
+                }
+                if (pk2.Type == TokenType.Check)
+                {
+                    _tok.Next();
+                    _tok.Expect(TokenType.LParen);
+                    stmt.AddCheckExpr = ParseExpr();
+                    _tok.Expect(TokenType.RParen);
+                    ConsumeOptionalConflictClause();
+                    stmt.ConstraintName = cname;
+                    stmt.Action = AlterAction.AddConstraintCheck;
+                }
+                else
+                    throw new SatsaviParseException($"Expected CHECK after ADD CONSTRAINT", _tok.Peek().Pos);
+            }
+            else
+            {
+                if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
+                    _tok.Next();
+                stmt.NewColumn = ParseColumnDef();
+                stmt.Action = AlterAction.AddColumn;
+            }
+        }
+        else if (pk.Type == TokenType.Drop)
+        {
+            _tok.Next();
+            var pk2 = _tok.Peek();
+            var pk2Val = pk2.Type == TokenType.Id ? pk2.Value.ToUpperInvariant() : "";
+            if (pk2.Type == TokenType.Column || pk2Val == "COLUMN")
+            {
+                _tok.Next();
+                stmt.DropColumnName = ExpectName();
+                stmt.Action = AlterAction.DropColumn;
+            }
+            else if (pk2.Type == TokenType.Constraint)
+            {
+                _tok.Next();
+                stmt.ConstraintName = ExpectName();
+                stmt.Action = AlterAction.DropConstraint;
+            }
+            else
+            {
+                stmt.DropColumnName = ExpectName();
+                stmt.Action = AlterAction.DropColumn;
+            }
+        }
+        else if (pk.Type == TokenType.Alter)
+        {
+            _tok.Next();
+            var pk2 = _tok.Peek();
+            if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
+                _tok.Next();
+            stmt.AlterColumnName = ExpectName();
+            var pk3 = _tok.Peek();
+            if (pk3.Type == TokenType.Drop)
+            {
+                _tok.Next();
+                var pk4 = _tok.Peek();
+                if (pk4.Type == TokenType.Not)
+                {
+                    _tok.Next();
+                    _tok.Expect(TokenType.Null);
+                    stmt.Action = AlterAction.AlterColumnDropNotNull;
+                }
+                else
+                    throw new SatsaviParseException("Expected NOT NULL after ALTER COLUMN name DROP", pk4.Pos);
+            }
+            else if (pk3.Type == TokenType.Set)
+            {
+                _tok.Next();
+                var pk4 = _tok.Peek();
+                if (pk4.Type == TokenType.Not)
+                {
+                    _tok.Next();
+                    _tok.Expect(TokenType.Null);
+                    ConsumeOptionalConflictClause();
+                    stmt.Action = AlterAction.AlterColumnSetNotNull;
+                }
+                else
+                    throw new SatsaviParseException("Expected NOT NULL after ALTER COLUMN name SET", pk4.Pos);
+            }
+            else
+                throw new SatsaviParseException("Expected DROP or SET after ALTER COLUMN name", pk3.Pos);
+        }
+        else
+        {
+            throw new SatsaviParseException($"Expected RENAME/ADD/DROP/ALTER after ALTER TABLE tablename", pk.Pos);
+        }
+        return stmt;
+    }
+
+    private void ConsumeOptionalConflictClause()
+    {
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.On || (pk.Type == TokenType.Id && string.Equals(pk.Value, "ON", StringComparison.OrdinalIgnoreCase)))
+        {
+            _tok.Next();
+            var pk2 = _tok.Peek();
+            if (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "CONFLICT", StringComparison.OrdinalIgnoreCase))
+            {
+                _tok.Next();
+                _tok.Next();
+            }
+        }
+    }
+
+    private FkAction ParseFkActionKind()
+    {
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.Id)
+        {
+            string v = pk.Value.ToUpperInvariant();
+            if (v == "CASCADE") { _tok.Next(); return FkAction.Cascade; }
+            if (v == "RESTRICT") { _tok.Next(); return FkAction.Restrict; }
+            if (v == "NO") { _tok.Next(); if (_tok.Peek().Type == TokenType.Id) _tok.Next(); return FkAction.NoAction; }
+            if (v == "SET")
+            {
+                _tok.Next();
+                var pk2 = _tok.Peek();
+                if (pk2.Type == TokenType.Null) { _tok.Next(); return FkAction.SetNull; }
+                if (pk2.Type == TokenType.Default) { _tok.Next(); return FkAction.SetDefault; }
+                return FkAction.SetNull;
+            }
+        }
+        if (pk.Type == TokenType.Cascade) { _tok.Next(); return FkAction.Cascade; }
+        if (pk.Type == TokenType.Restrict) { _tok.Next(); return FkAction.Restrict; }
+        if (pk.Type == TokenType.No)
+        {
+            _tok.Next();
+            if (_tok.Check(TokenType.Action) || _tok.Check(TokenType.Id)) _tok.Next();
+            return FkAction.NoAction;
+        }
+        return FkAction.NoAction;
+    }
+
+    private bool ParseFkInitialConstraint()
+    {
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.Id)
+        {
+            string v = pk.Value.ToUpperInvariant();
+            if (v == "DEFERRED") { _tok.Next(); return true; }
+            if (v == "IMMEDIATE") { _tok.Next(); return false; }
+        }
+        if (pk.Type == TokenType.Deferred) { _tok.Next(); return true; }
+        if (pk.Type == TokenType.Immediate) { _tok.Next(); return false; }
+        return false;
+    }
+
+    private ColumnDef ParseColumnDef()
+    {
+        var col = new ColumnDef { Name = ExpectName() };
+
+        if (_tok.Check(TokenType.Id) && !IsConstraintKeyword(_tok.Peek()))
+        {
+            var typeParts = new System.Text.StringBuilder(ExpectName());
+
+            while (_tok.Check(TokenType.Id) && !IsConstraintKeyword(_tok.Peek()))
+                typeParts.Append(' ').Append(ExpectName());
+            col.TypeName = typeParts.ToString();
+
+            if (_tok.TryConsume(TokenType.LParen))
+            {
+                while (!_tok.Check(TokenType.RParen) && !_tok.Check(TokenType.Eof))
+                    _tok.Next();
+                _tok.Expect(TokenType.RParen);
+            }
+        }
+
+        while (IsConstraintKeyword(_tok.Peek()))
+        {
+            ParseInlineConstraint(col);
+        }
+
+        if (_tok.TryConsume(TokenType.Generated))
+        {
+            _tok.TryConsume(TokenType.Always);
+            _tok.Expect(TokenType.As);
+            _tok.Expect(TokenType.LParen);
+            col.GeneratedExpr = ParseExpr();
+            _tok.Expect(TokenType.RParen);
+            col.IsGenerated = true;
+            if (_tok.TryConsume(TokenType.Stored))
+                col.IsStored = true;
+            else
+                _tok.TryConsume(TokenType.Virtual2);
+        }
+
+        return col;
+    }
+
+    private bool IsConstraintKeyword(Token t) =>
+        t.Type == TokenType.Primary || t.Type == TokenType.Not ||
+        t.Type == TokenType.Unique || t.Type == TokenType.Check ||
+        t.Type == TokenType.Default || t.Type == TokenType.Collate ||
+        t.Type == TokenType.Constraint || t.Type == TokenType.References ||
+        t.Type == TokenType.Autoincrement;
+
+    private void ParseInlineConstraint(ColumnDef col)
+    {
+        var pk = _tok.Peek();
+
+        if (_tok.TryConsume(TokenType.Constraint))
+        {
+            ExpectName();
+            pk = _tok.Peek();
+        }
+
+        if (pk.Type == TokenType.Primary)
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.Key);
+            col.PrimaryKey = true;
+            if (_tok.TryConsume(TokenType.Asc)) { }
+            else _tok.TryConsume(TokenType.Desc);
+            col.PkConflict = TryConflictClause();
+            if (_tok.TryConsume(TokenType.Autoincrement))
+                col.Autoincrement = true;
+        }
+        else if (pk.Type == TokenType.Not)
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.Null);
+            col.NotNull = true;
+            TryConflictClause();
+        }
+        else if (pk.Type == TokenType.Unique)
+        {
+            _tok.Next();
+            col.Unique = true;
+            TryConflictClause();
+        }
+        else if (pk.Type == TokenType.Check)
+        {
+            _tok.Next();
+            _tok.Expect(TokenType.LParen);
+            col.CheckExpr = ParseExpr();
+            _tok.Expect(TokenType.RParen);
+        }
+        else if (pk.Type == TokenType.Default)
+        {
+            _tok.Next();
+            col.DefaultExpr = ParseDefaultExpr();
+        }
+        else if (pk.Type == TokenType.Collate)
+        {
+            _tok.Next();
+            col.Collation = ExpectName();
+        }
+        else if (pk.Type == TokenType.References)
+        {
+            _tok.Next();
+            col.FkTable = ExpectName();
+            if (_tok.TryConsume(TokenType.LParen))
+            {
+                col.FkColumn = ExpectName();
+                _tok.Expect(TokenType.RParen);
+            }
+            while (_tok.Check(TokenType.On))
+            {
+                _tok.Next();
+                var actionPk = _tok.Peek();
+                bool isDelete = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "DELETE", StringComparison.OrdinalIgnoreCase);
+                bool isUpdate = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "UPDATE", StringComparison.OrdinalIgnoreCase);
+                if (!isDelete && !isUpdate) break;
+                _tok.Next();
+                var action = ParseFkActionKind();
+                if (isDelete) col.FkOnDelete = action;
+                else col.FkOnUpdate = action;
+            }
+            if (_tok.Check(TokenType.Deferrable))
+            {
+                _tok.Next(); col.FkDeferrable = true;
+                if (_tok.Check(TokenType.Initially)) { _tok.Next(); col.FkInitiallyDeferred = ParseFkInitialConstraint(); }
+            }
+            else if (_tok.Check(TokenType.Not))
+            {
+                var saved = _tok.Peek();
+                _tok.Next();
+                if (_tok.Check(TokenType.Deferrable))
+                { _tok.Next(); col.FkDeferrable = false; }
+            }
+        }
+        else if (pk.Type == TokenType.Autoincrement)
+        {
+            _tok.Next();
+            col.Autoincrement = true;
+        }
+    }
+
+    private Expr ParseDefaultExpr()
+    {
+        if (_tok.TryConsume(TokenType.LParen))
+        {
+            var e = ParseExpr();
+            _tok.Expect(TokenType.RParen);
+            return e;
+        }
+        return ParsePrimary();
+    }
+
+    private ConflictClause TryConflictClause()
+    {
+        if (_tok.Check(TokenType.On))
+        {
+            var pk = _tok.Peek();
+
+            _tok.Next();
+            if (_tok.Check(TokenType.Id) &&
+                string.Equals(_tok.Peek().Value, "CONFLICT", StringComparison.OrdinalIgnoreCase))
+            {
+                _tok.Next();
+                return ParseConflictKeyword();
+            }
+            if (_tok.Check(TokenType.Conflict))
+            {
+                _tok.Next();
+                return ParseConflictKeyword();
+            }
+        }
+        return ConflictClause.None;
+    }
+
+    private TableConstraint ParseTableConstraint()
+    {
+        var tc = new TableConstraint();
+
+        if (_tok.TryConsume(TokenType.Constraint))
+            ExpectName();
+
+        var pk = _tok.Peek();
+        if (pk.Type == TokenType.Primary)
+        {
+            _tok.Next(); _tok.Expect(TokenType.Key);
+            tc.Type = TableConstraint.Kind.PrimaryKey;
+            _tok.Expect(TokenType.LParen);
+            do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
+            while (_tok.TryConsume(TokenType.Comma));
+            _tok.Expect(TokenType.RParen);
+        }
+        else if (pk.Type == TokenType.Unique)
+        {
+            _tok.Next();
+            tc.Type = TableConstraint.Kind.Unique;
+            _tok.Expect(TokenType.LParen);
+            do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
+            while (_tok.TryConsume(TokenType.Comma));
+            _tok.Expect(TokenType.RParen);
+        }
+        else if (pk.Type == TokenType.Check)
+        {
+            _tok.Next();
+            tc.Type = TableConstraint.Kind.Check;
+            _tok.Expect(TokenType.LParen);
+            tc.CheckExpr = ParseExpr();
+            _tok.Expect(TokenType.RParen);
+        }
+        else if (pk.Type == TokenType.Foreign)
+        {
+            _tok.Next(); _tok.Expect(TokenType.Key);
+            tc.Type = TableConstraint.Kind.ForeignKey;
+            _tok.Expect(TokenType.LParen);
+            do { tc.Columns.Add(ExpectName()); } while (_tok.TryConsume(TokenType.Comma));
+            _tok.Expect(TokenType.RParen);
+            _tok.Expect(TokenType.References);
+            tc.FkTable = ExpectName();
+            if (_tok.TryConsume(TokenType.LParen))
+            {
+                tc.FkColumns = new List<string>();
+                do { tc.FkColumns.Add(ExpectName()); } while (_tok.TryConsume(TokenType.Comma));
+                _tok.Expect(TokenType.RParen);
+            }
+            while (_tok.Check(TokenType.On))
+            {
+                _tok.Next();
+                var actionPk = _tok.Peek();
+                bool isDelete = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "DELETE", StringComparison.OrdinalIgnoreCase);
+                bool isUpdate = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "UPDATE", StringComparison.OrdinalIgnoreCase);
+                if (!isDelete && !isUpdate) break;
+                _tok.Next();
+                var action = ParseFkActionKind();
+                if (isDelete) tc.FkOnDelete = action;
+                else tc.FkOnUpdate = action;
+            }
+            if (_tok.Check(TokenType.Deferrable))
+            {
+                _tok.Next(); tc.FkDeferrable = true;
+                if (_tok.Check(TokenType.Initially)) { _tok.Next(); tc.FkInitiallyDeferred = ParseFkInitialConstraint(); }
+            }
+            else if (_tok.Check(TokenType.Not))
+            {
+                _tok.Next();
+                if (_tok.Check(TokenType.Deferrable))
+                { _tok.Next(); tc.FkDeferrable = false; }
+            }
+        }
+
+        return tc;
+    }
+}
