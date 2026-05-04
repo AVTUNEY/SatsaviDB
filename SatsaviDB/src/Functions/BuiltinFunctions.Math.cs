@@ -90,7 +90,7 @@ internal static partial class BuiltinFunctions
         ctx.SetDouble(Math.Cbrt(Dbl(args[0])));
     }
 
-    private static void MathPow(SatsaviContext ctx, Mem[] args)1
+    private static void MathPow(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         ctx.SetDouble(Math.Pow(Dbl(args[0]), Dbl(args[1])));
