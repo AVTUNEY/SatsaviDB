@@ -984,3 +984,126 @@ public class HashJoinIntegrationTests : IDisposable
         Assert.Equal(2L, result);
     }
 }
+
+public class LeftJoinHashJoinTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly SatsaviConnection _db;
+
+    public LeftJoinHashJoinTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_LeftHashJoin_{Guid.NewGuid()}");
+        Directory.CreateDirectory(_tempDir);
+        _db = DbHelper.OpenFile(Path.Combine(_tempDir, "test.db"));
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "CREATE TABLE A (id INT, val TEXT)";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "CREATE TABLE B (id INT, data TEXT)";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "INSERT INTO A VALUES (1,'a1'),(2,'a2'),(3,'a3'),(4,'a4')";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "INSERT INTO B VALUES (1,'b1'),(2,'b2'),(5,'b5')";
+        cmd.ExecuteNonQuery();
+    }
+
+    public void Dispose()
+    {
+        try { _db?.Dispose(); } catch { }
+        try { DbHelper.DeleteDirectoryRecursive(_tempDir); } catch { }
+    }
+
+    [Fact]
+    public void LeftJoin_UnmatchedRowsHaveNullForInner()
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "SELECT A.id, B.data FROM A LEFT JOIN B ON A.id = B.id ORDER BY A.id";
+        using var r = cmd.ExecuteReader();
+        var rows = new List<(int, object?)>();
+        while (r.Read()) rows.Add((r.GetInt32(0), r.IsDBNull(1) ? null : (object)r.GetString(1)));
+
+        Assert.Equal(4, rows.Count);
+        Assert.Equal((1, (object?)"b1"), rows[0]);
+        Assert.Equal((2, (object?)"b2"), rows[1]);
+        Assert.Equal((3, (object?)null), rows[2]);
+        Assert.Equal((4, (object?)null), rows[3]);
+    }
+
+    [Fact]
+    public void LeftJoin_CountMatchesAllLeftRows()
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM A LEFT JOIN B ON A.id = B.id";
+        Assert.Equal(4L, cmd.ExecuteScalar());
+    }
+
+    [Fact]
+    public void LeftJoin_InnerSideHasMultipleMatches()
+    {
+        // B has two rows matching A.id=1
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "INSERT INTO B VALUES (1,'b1b')";
+        cmd.ExecuteNonQuery();
+
+        cmd.CommandText = "SELECT A.id, B.data FROM A LEFT JOIN B ON A.id = B.id WHERE A.id = 1 ORDER BY B.data";
+        using var r = cmd.ExecuteReader();
+        var rows = new List<(int, string)>();
+        while (r.Read()) rows.Add((r.GetInt32(0), r.GetString(1)));
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal((1, "b1"), rows[0]);
+        Assert.Equal((1, "b1b"), rows[1]);
+    }
+
+    [Fact]
+    public void LeftJoin_NoMatchAtAll_AllNulls()
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "CREATE TABLE C (id INT, x TEXT)";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "INSERT INTO C VALUES (99,'c99')";
+        cmd.ExecuteNonQuery();
+
+        cmd.CommandText = "SELECT A.id, C.x FROM A LEFT JOIN C ON A.id = C.id ORDER BY A.id";
+        using var r = cmd.ExecuteReader();
+        var rows = new List<(int, object?)>();
+        while (r.Read()) rows.Add((r.GetInt32(0), r.IsDBNull(1) ? null : (object)r.GetString(1)));
+
+        Assert.Equal(4, rows.Count);
+        Assert.All(rows, row => Assert.Null(row.Item2));
+    }
+
+    [Fact]
+    public void LeftJoin_WithOrderBy_CorrectOrder()
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "SELECT A.id, B.data FROM A LEFT JOIN B ON A.id = B.id ORDER BY A.id DESC";
+        using var r = cmd.ExecuteReader();
+        var ids = new List<int>();
+        while (r.Read()) ids.Add(r.GetInt32(0));
+
+        Assert.Equal(new[] { 4, 3, 2, 1 }, ids);
+    }
+
+    [Fact]
+    public void LeftJoin_Aggregate_Count()
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(B.data) FROM A LEFT JOIN B ON A.id = B.id";
+        Assert.Equal(2L, cmd.ExecuteScalar());
+    }
+
+    [Fact]
+    public void RightJoin_ConvertedToLeft_UnmatchedRightRowsAppear()
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = "SELECT A.val, B.id FROM A RIGHT JOIN B ON A.id = B.id ORDER BY B.id";
+        using var r = cmd.ExecuteReader();
+        var rows = new List<(object?, int)>();
+        while (r.Read()) rows.Add((r.IsDBNull(0) ? null : (object)r.GetString(0), r.GetInt32(1)));
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(("a1", 1), rows[0]);
+        Assert.Equal(("a2", 2), rows[1]);
+        Assert.Equal((null, 5), rows[2]);
+    }
+}

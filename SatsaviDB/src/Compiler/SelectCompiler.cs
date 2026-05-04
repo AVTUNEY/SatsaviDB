@@ -1490,13 +1490,13 @@ public static partial class SelectCompiler
             var hashJoinHtId = new int[cursorMap.Count];
             var hashJoinMatchTop = new int[cursorMap.Count];
             var hashJoinMatchReg = new int[cursorMap.Count];
+            var hashJoinNoMatchLabel = new int[cursorMap.Count];
             int nextHtId = 0;
             for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
             {
                 if (rowidProbeExpr[i] != null || indexProbe[i] != null) continue;
                 if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
                 if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
-                if (matchedRegs[i] >= 0) continue;
                 var hk = TryGetHashJoinKey(joinOnConds[i], cursorMap[i].cursor, ctx);
                 if (hk != null) { hashJoinKey[i] = hk; hashJoinHtId[i] = nextHtId++; }
             }
@@ -1577,7 +1577,16 @@ public static partial class SelectCompiler
                         int probeKeyReg = ctx.AllocTemp();
                         ExprCompiler.Compile(hashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx);
                         b.AddOp3(Opcode.ProbeHashTable, hashJoinHtId[i], probeKeyReg, hashJoinMatchReg[i]);
-                        b.AddOp2(Opcode.IfNot, hashJoinMatchReg[i], cursorMap[i].endLabel);
+                        if (matchedRegs[i] >= 0)
+                        {
+                            // LEFT JOIN: no hash match → emit null row instead of skipping outer row
+                            hashJoinNoMatchLabel[i] = b.MakeLabel();
+                            b.AddOp2(Opcode.IfNot, hashJoinMatchReg[i], hashJoinNoMatchLabel[i]);
+                        }
+                        else
+                        {
+                            b.AddOp2(Opcode.IfNot, hashJoinMatchReg[i], cursorMap[i].endLabel);
+                        }
                         loopTops.Add(-2);
                     }
                     else
@@ -1708,6 +1717,34 @@ public static partial class SelectCompiler
                     {
                         b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
                         b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
+                        if (matchedRegs[i] >= 0)
+                        {
+                            // LEFT JOIN hash join: emit null row if outer row had no matching inner rows
+                            int afterNullLH = b.MakeLabel();
+                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullLH);
+                            b.ResolveLabel(hashJoinNoMatchLabel[i]);
+                            b.AddOp2(Opcode.NullRow, cursor, 0);
+                            if (sel.Where != null)
+                            {
+                                int nullCondR = ctx.AllocTemp();
+                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullLH);
+                            }
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipNull = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                b.AddOp2(Opcode.Goto, 0, afterNullLH);
+                                b.ResolveLabel(dontSkipNull);
+                            }
+                            for (int k = 0; k < nCols; k++)
+                                ExprCompiler.Compile(resultExprs[k].Expression!, directBaseReg + k, ctx);
+                            b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
+                            if (limitReg >= 0)
+                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                            b.ResolveLabel(afterNullLH);
+                        }
                         b.ResolveLabel(endLabel);
                         continue;
                     }
@@ -1720,7 +1757,7 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
                     b.ResolveLabel(endLabel);
 
-                    if (i > 0 && matchedRegs[i] >= 0)
+                    if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
                     {
                         int afterNullL = b.MakeLabel();
                         b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
@@ -1797,6 +1834,34 @@ public static partial class SelectCompiler
                     {
                         b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
                         b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
+                        if (matchedRegs[i] >= 0)
+                        {
+                            // LEFT JOIN hash join: emit null row if outer row had no matching inner rows
+                            int afterNullLH = b.MakeLabel();
+                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullLH);
+                            b.ResolveLabel(hashJoinNoMatchLabel[i]);
+                            b.AddOp2(Opcode.NullRow, cursor, 0);
+                            if (sel.Where != null)
+                            {
+                                int nullCondR = ctx.AllocTemp();
+                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullLH);
+                            }
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipNull = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                b.AddOp2(Opcode.Goto, 0, afterNullLH);
+                                b.ResolveLabel(dontSkipNull);
+                            }
+                            for (int k = 0; k < nCols; k++)
+                                ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
+                            b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+                            if (limitReg >= 0)
+                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                            b.ResolveLabel(afterNullLH);
+                        }
                         b.ResolveLabel(endLabel);
                         continue;
                     }
@@ -1809,7 +1874,7 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
                     b.ResolveLabel(endLabel);
 
-                    if (i > 0 && matchedRegs[i] >= 0)
+                    if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
                     {
                         int afterNullL = b.MakeLabel();
                         b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
@@ -1913,6 +1978,26 @@ public static partial class SelectCompiler
                 {
                     b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
                     b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
+                    if (matchedRegs[i] >= 0)
+                    {
+                        // LEFT JOIN hash join: emit null row if outer row had no matching inner rows
+                        int afterNullLH = b.MakeLabel();
+                        b.AddOp2(Opcode.If, matchedRegs[i], afterNullLH);
+                        b.ResolveLabel(hashJoinNoMatchLabel[i]);
+                        b.AddOp2(Opcode.NullRow, cursor, 0);
+                        if (sel.Where != null)
+                        {
+                            int nullCondR = ctx.AllocTemp();
+                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullLH);
+                        }
+                        for (int k = 0; k < nOrderBy; k++)
+                            ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
+                        for (int k = 0; k < nCols; k++)
+                            ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
+                        b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                        b.ResolveLabel(afterNullLH);
+                    }
                     b.ResolveLabel(endLabel);
                     continue;
                 }
@@ -1925,7 +2010,7 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.Next, nextCursor2, loopTops[i]);
                 b.ResolveLabel(endLabel);
 
-                if (i > 0 && matchedRegs[i] >= 0)
+                if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
                 {
                     int afterNullL = b.MakeLabel();
                     b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
