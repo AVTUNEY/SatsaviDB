@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SatsaviDB.Utils.Common;
 
 namespace SatsaviDB.Vdbe;
@@ -76,7 +77,8 @@ public sealed class TopKHeap
             return Array.Empty<int>();
 
         int[] result = new int[_heap.Count];
-        int[] temp = _heap.ToArray();
+        int[] temp = GC.AllocateUninitializedArray<int>(_heap.Count);
+        CollectionsMarshal.AsSpan(_heap).CopyTo(temp);
         int size = temp.Length;
 
         for (int i = 0; i < result.Length; i++)

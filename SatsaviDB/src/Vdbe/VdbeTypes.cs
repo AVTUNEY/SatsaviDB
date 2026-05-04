@@ -117,7 +117,8 @@ public struct Mem
         if (Z == null || Z.Length < data.Length || (Flags & NotOwnedMask) != 0)
         {
             Release();
-            Z = data.ToArray();
+            Z = GC.AllocateUninitializedArray<byte>(data.Length);
+            data.CopyTo(Z);
         }
         else
         {
@@ -135,7 +136,8 @@ public struct Mem
         if (Z == null || Z.Length < data.Length || (Flags & NotOwnedMask) != 0)
         {
             Release();
-            Z = data.ToArray();
+            Z = GC.AllocateUninitializedArray<byte>(data.Length);
+            data.CopyTo(Z);
         }
         else
         {
@@ -217,8 +219,8 @@ public struct Mem
         };
         if (src.Z != null && src.N > 0)
         {
-            dst.Z = new byte[src.N];
-            Array.Copy(src.Z, dst.Z, src.N);
+            dst.Z = GC.AllocateUninitializedArray<byte>(src.N);
+            src.Z.AsSpan(0, src.N).CopyTo(dst.Z);
             dst.N = src.N;
         }
         return dst;
@@ -390,7 +392,7 @@ public sealed class SorterState
         if (src.Z != null && src.N > 0)
         {
             var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(src.N);
-            Array.Copy(src.Z, 0, buf, 0, src.N);
+            src.Z.AsSpan(0, src.N).CopyTo(buf);
             dst.Z = buf;
             dst.N = src.N;
         }

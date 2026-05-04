@@ -337,7 +337,10 @@ internal sealed partial class BTree
             Span<byte> tmp = stackalloc byte[13];
             BinaryPrimitives.WriteUInt32BigEndian(tmp, leftChildPgno);
             int n = WriteVarInt(tmp.Slice(4), (ulong)key);
-            return tmp.Slice(0, 4 + n).ToArray();
+            int intKeyLen = 4 + n;
+            var intKeyArr = GC.AllocateUninitializedArray<byte>(intKeyLen);
+            tmp.Slice(0, intKeyLen).CopyTo(intKeyArr);
+            return intKeyArr;
         }
         else
         {
@@ -350,7 +353,7 @@ internal sealed partial class BTree
             int actualPayload = (int)existingPayload;
 
             int wn = VarIntLen((ulong)actualPayload);
-            byte[] trimmed = new byte[4 + wn + actualPayload];
+            byte[] trimmed = GC.AllocateUninitializedArray<byte>(4 + wn + actualPayload);
             BinaryPrimitives.WriteUInt32BigEndian(trimmed.AsSpan(0, 4), leftChildPgno);
             WriteVarInt(trimmed.AsSpan(4), (ulong)actualPayload);
             Array.Copy(keyBytesForIndex, prefix, trimmed, 4 + wn, actualPayload);

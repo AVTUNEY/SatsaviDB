@@ -1535,7 +1535,8 @@ public sealed partial class VdbeExecutor
 
                         if (cur.IsEphemeral && cur.EphRows != null)
                         {
-                            byte[] recDataEph = recDataBuf.AsSpan(0, recDataLen).ToArray();
+                            byte[] recDataEph = GC.AllocateUninitializedArray<byte>(recDataLen);
+                            recDataBuf.AsSpan(0, recDataLen).CopyTo(recDataEph);
                             cur.EphRows.Add(recDataEph);
                             _v.NChange++;
                             break;
