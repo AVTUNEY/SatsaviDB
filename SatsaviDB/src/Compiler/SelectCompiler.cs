@@ -1486,6 +1486,21 @@ public static partial class SelectCompiler
                     indexProbe[i] = TryGetIndexJoinProbe(joinOnConds[i], innerCur, innerTi, ctx, schema);
             }
 
+            var hashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count];
+            var hashJoinHtId = new int[cursorMap.Count];
+            var hashJoinMatchTop = new int[cursorMap.Count];
+            var hashJoinMatchReg = new int[cursorMap.Count];
+            int nextHtId = 0;
+            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+            {
+                if (rowidProbeExpr[i] != null || indexProbe[i] != null) continue;
+                if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
+                if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
+                if (matchedRegs[i] >= 0) continue;
+                var hk = TryGetHashJoinKey(joinOnConds[i], cursorMap[i].cursor, ctx);
+                if (hk != null) { hashJoinKey[i] = hk; hashJoinHtId[i] = nextHtId++; }
+            }
+
             int baseReg = hasOrderBy ? -1 : ctx.AllocTemp(Math.Max(nCols, 1));
 
             int distinctSetReg = -1;
@@ -1509,6 +1524,22 @@ public static partial class SelectCompiler
                         b.AddOp4Str(Opcode.OpenIndex, idxProbeCursor[i], 0, 0, indexProbe[i]!.Value.IndexName);
                         idxProbeKeyReg[i] = ctx.AllocTemp();
                     }
+                }
+
+                // Build hash tables for hash join cursors before the outer scan begins.
+                for (int i = 1; i < cursorMap.Count; i++)
+                {
+                    if (hashJoinKey[i] == null) continue;
+                    var spec = new HashJoinSpec(cursorMap[i].cursor, 0, 0, hashJoinHtId[i]);
+                    b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = spec }, P4Type.HashTableSpec);
+                    int endBuildL = b.MakeLabel();
+                    b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, endBuildL);
+                    int buildTop = b.Vdbe.NOp;
+                    int innerKeyReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(hashJoinKey[i]!.Value.InnerKey, innerKeyReg, ctx);
+                    b.AddOp3(Opcode.AddRowToHashTable, hashJoinHtId[i], cursorMap[i].cursor, innerKeyReg);
+                    b.AddOp2(Opcode.Next, cursorMap[i].cursor, buildTop);
+                    b.ResolveLabel(endBuildL);
                 }
 
                 EmitRTreeFilterIfNeeded(cursorMap[0].cursor, rTreeCursors, sel.Where, ctx, b);
@@ -1538,6 +1569,16 @@ public static partial class SelectCompiler
                             b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i], cursorMap[i].endLabel);
                         b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], 1);
                         loopTops.Add(b.Vdbe.NOp);
+                    }
+                    else if (hashJoinKey[i] != null)
+                    {
+                        // Hash join probe: look up first matching inner rowid for current outer key.
+                        hashJoinMatchReg[i] = ctx.AllocTemp();
+                        int probeKeyReg = ctx.AllocTemp();
+                        ExprCompiler.Compile(hashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx);
+                        b.AddOp3(Opcode.ProbeHashTable, hashJoinHtId[i], probeKeyReg, hashJoinMatchReg[i]);
+                        b.AddOp2(Opcode.IfNot, hashJoinMatchReg[i], cursorMap[i].endLabel);
+                        loopTops.Add(-2);
                     }
                     else
                     {
@@ -1576,6 +1617,22 @@ public static partial class SelectCompiler
                         int condRr = ctx.AllocTemp();
                         ExprCompiler.Compile(indexProbe[i]!.Value.Residual!, condRr, ctx);
                         b.AddOp2(Opcode.IfNot, condRr, skipLabel);
+                    }
+                    if (matchedRegs[i] >= 0)
+                        b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
+                    continue;
+                }
+                if (hashJoinKey[i] != null)
+                {
+                    // Seek inner cursor to the rowid stored by ProbeHashTable/NextHashMatch.
+                    hashJoinMatchTop[i] = b.Vdbe.NOp;
+                    b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, hashJoinMatchReg[i]);
+                    // Re-evaluate full join condition: handles hash collisions + multi-key joins.
+                    if (joinOnConds[i] != null)
+                    {
+                        int condRH = ctx.AllocTemp();
+                        ExprCompiler.Compile(joinOnConds[i]!, condRH, ctx);
+                        b.AddOp2(Opcode.IfNot, condRH, skipLabel);
                     }
                     if (matchedRegs[i] >= 0)
                         b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
@@ -1647,7 +1704,14 @@ public static partial class SelectCompiler
                 for (int i = cursorMap.Count - 1; i >= 0; i--)
                 {
                     var (cursor, endLabel) = cursorMap[i];
-                    if (i > 0 && loopTops[i] < 0)
+                    if (i > 0 && loopTops[i] == -2)
+                    {
+                        b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
+                        b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
+                        b.ResolveLabel(endLabel);
+                        continue;
+                    }
+                    if (i > 0 && loopTops[i] == -1)
                     {
                         b.ResolveLabel(endLabel);
                         continue;
@@ -1729,7 +1793,14 @@ public static partial class SelectCompiler
                 for (int i = cursorMap.Count - 1; i >= 0; i--)
                 {
                     var (cursor, endLabel) = cursorMap[i];
-                    if (i > 0 && loopTops[i] < 0)
+                    if (i > 0 && loopTops[i] == -2)
+                    {
+                        b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
+                        b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
+                        b.ResolveLabel(endLabel);
+                        continue;
+                    }
+                    if (i > 0 && loopTops[i] == -1)
                     {
                         b.ResolveLabel(endLabel);
                         continue;
@@ -1838,7 +1909,14 @@ public static partial class SelectCompiler
             for (int i = cursorMap.Count - 1; i >= 0; i--)
             {
                 var (cursor, endLabel) = cursorMap[i];
-                if (i > 0 && loopTops[i] < 0)
+                if (i > 0 && loopTops[i] == -2)
+                {
+                    b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
+                    b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
+                    b.ResolveLabel(endLabel);
+                    continue;
+                }
+                if (i > 0 && loopTops[i] == -1)
                 {
                     b.ResolveLabel(endLabel);
                     continue;
@@ -2185,6 +2263,22 @@ public static partial class SelectCompiler
                     indexProbeA[i] = TryGetIndexJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx, schema);
             }
 
+            // Hash join for agg path.
+            var hashJoinKeyA = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count];
+            var hashJoinHtIdA = new int[cursorMap.Count];
+            var hashJoinMatchTopA = new int[cursorMap.Count];
+            var hashJoinMatchRegA = new int[cursorMap.Count];
+            int nextHtIdA = 100; // offset to avoid collision with non-agg path ids
+            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+            {
+                if (rowidProbeExprA[i] != null || indexProbeA[i] != null) continue;
+                if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
+                if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
+                if (matchedRegsA[i] >= 0) continue;
+                var hk = TryGetHashJoinKey(joinOnCondsA[i], cursorMap[i].cursor, ctx);
+                if (hk != null) { hashJoinKeyA[i] = hk; hashJoinHtIdA[i] = nextHtIdA++; }
+            }
+
             if (hasGroupBy)
             {
 
@@ -2208,6 +2302,23 @@ public static partial class SelectCompiler
                             idxProbeKeyRegA[i] = ctx.AllocTemp();
                         }
                     }
+
+                    // Build hash tables for agg hash joins before outer scan.
+                    for (int i = 1; i < cursorMap.Count; i++)
+                    {
+                        if (hashJoinKeyA[i] == null) continue;
+                        var specA = new HashJoinSpec(cursorMap[i].cursor, 0, 0, hashJoinHtIdA[i]);
+                        b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = specA }, P4Type.HashTableSpec);
+                        int endBuildLA = b.MakeLabel();
+                        b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, endBuildLA);
+                        int buildTopA = b.Vdbe.NOp;
+                        int innerKeyRegA = ctx.AllocTemp();
+                        ExprCompiler.Compile(hashJoinKeyA[i]!.Value.InnerKey, innerKeyRegA, ctx);
+                        b.AddOp3(Opcode.AddRowToHashTable, hashJoinHtIdA[i], cursorMap[i].cursor, innerKeyRegA);
+                        b.AddOp2(Opcode.Next, cursorMap[i].cursor, buildTopA);
+                        b.ResolveLabel(endBuildLA);
+                    }
+
                     b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
                     grpLoopTops.Add(b.Vdbe.NOp);
                     for (int i = 1; i < cursorMap.Count; i++)
@@ -2231,6 +2342,15 @@ public static partial class SelectCompiler
                                 b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i], cursorMap[i].endLabel);
                             b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
                             grpLoopTops.Add(b.Vdbe.NOp);
+                        }
+                        else if (hashJoinKeyA[i] != null)
+                        {
+                            hashJoinMatchRegA[i] = ctx.AllocTemp();
+                            int probeKeyRegA = ctx.AllocTemp();
+                            ExprCompiler.Compile(hashJoinKeyA[i]!.Value.OuterKey, probeKeyRegA, ctx);
+                            b.AddOp3(Opcode.ProbeHashTable, hashJoinHtIdA[i], probeKeyRegA, hashJoinMatchRegA[i]);
+                            b.AddOp2(Opcode.IfNot, hashJoinMatchRegA[i], cursorMap[i].endLabel);
+                            grpLoopTops.Add(-2);
                         }
                         else
                         {
@@ -2267,6 +2387,21 @@ public static partial class SelectCompiler
                             int cRr = ctx.AllocTemp();
                             ExprCompiler.Compile(indexProbeA[i]!.Value.Residual!, cRr, ctx);
                             b.AddOp2(Opcode.IfNot, cRr, grpSkipLabel);
+                        }
+                        if (matchedRegsA[i] >= 0)
+                            b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
+                        continue;
+                    }
+                    if (hashJoinKeyA[i] != null)
+                    {
+                        hashJoinMatchTopA[i] = b.Vdbe.NOp;
+                        b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, hashJoinMatchRegA[i]);
+                        // Re-evaluate full join condition: handles hash collisions + multi-key joins.
+                        if (joinOnCondsA[i] != null)
+                        {
+                            int condRHA = ctx.AllocTemp();
+                            ExprCompiler.Compile(joinOnCondsA[i]!, condRHA, ctx);
+                            b.AddOp2(Opcode.IfNot, condRHA, grpSkipLabel);
                         }
                         if (matchedRegsA[i] >= 0)
                             b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
@@ -2317,7 +2452,14 @@ public static partial class SelectCompiler
                 for (int i = cursorMap.Count - 1; i >= 0; i--)
                 {
                     var (cur, endLbl) = cursorMap[i];
-                    if (i > 0 && grpLoopTops[i] < 0)
+                    if (i > 0 && grpLoopTops[i] == -2)
+                    {
+                        b.AddOp2(Opcode.NextHashMatch, hashJoinHtIdA[i], hashJoinMatchRegA[i]);
+                        b.AddOp2(Opcode.If, hashJoinMatchRegA[i], hashJoinMatchTopA[i]);
+                        b.ResolveLabel(endLbl);
+                        continue;
+                    }
+                    if (i > 0 && grpLoopTops[i] == -1)
                     {
                         b.ResolveLabel(endLbl);
                         continue;

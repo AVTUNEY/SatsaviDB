@@ -351,6 +351,47 @@ public static partial class SelectCompiler
         return bestProbe;
     }
 
+    private static (Expr InnerKey, Expr OuterKey)? TryGetHashJoinKey(
+        Expr? joinOn, int innerCursor, CompileContext ctx)
+    {
+        if (joinOn == null) return null;
+
+        var conjuncts = new List<Expr>();
+        void Flatten(Expr e)
+        {
+            if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+                && e.Args != null && e.Args.Count == 2)
+            { Flatten(e.Args[0]); Flatten(e.Args[1]); }
+            else conjuncts.Add(e);
+        }
+        Flatten(joinOn);
+
+        bool TryInnerCol(Expr e, out Expr? col)
+        {
+            col = null;
+            if (e.Kind != ExprKind.Column) return false;
+            var (cur, _, ci) = ctx.ResolveColumnFull(e.TableName, e.Name ?? "");
+            if (cur != innerCursor) return false;
+            if (ci == null) return false;
+            if (IsIntegerPrimaryKey(ci)) return false; // rowid probe is better
+            col = e;
+            return true;
+        }
+
+        foreach (var cj in conjuncts)
+        {
+            if (cj.Kind != ExprKind.Binary || cj.Name != "="
+                || cj.Args == null || cj.Args.Count != 2) continue;
+            var L = cj.Args[0];
+            var R = cj.Args[1];
+            if (TryInnerCol(L, out var innerExpr) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
+                return (innerExpr!, R);
+            if (TryInnerCol(R, out innerExpr) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx))
+                return (innerExpr!, L);
+        }
+        return null;
+    }
+
     internal static QueryPlan SelectQueryPlan(
         List<WhereTerm> terms, string alias, TableInfo ti, DatabaseSchema schema)
     {

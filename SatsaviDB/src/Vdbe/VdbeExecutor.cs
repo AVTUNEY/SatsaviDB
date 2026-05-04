@@ -41,6 +41,7 @@ public sealed partial class VdbeExecutor
     private readonly HashJoinTablePool _hashTablePool = new(50);
 
     private readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)> _subqueryCache = new();
+    private readonly Dictionary<string, SatsaviStatement> _preparedStatements = new();
 
 
     public VdbeExecutor(Vdbe v)
@@ -249,16 +250,10 @@ public sealed partial class VdbeExecutor
                         if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
 
                         int mode = op.P2;
-
-
-
                         var cacheKey = sqSql;
 
                         if (mode == 4)
                         {
-
-
-
                             if (_subqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
                             {
                                 aMem[op.P1].Obj = cached.inSet;
@@ -267,7 +262,7 @@ public sealed partial class VdbeExecutor
 
                             if (aMem[op.P1].Obj != null) break;
                             var inSet = EphemeralSetPool.Rent();
-                            var inSub = sqConn.GetOrPrepareSubquery(sqSql);
+                            var inSub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
                             inSub.Vdbe.NoAutoCommit = true;
                             while (inSub.Step() == StepResult.Row)
                             {
@@ -277,37 +272,26 @@ public sealed partial class VdbeExecutor
                             }
 
                             aMem[op.P1].Obj = inSet;
-
-
                             _subqueryCache[cacheKey] = (inSet, null, true);
                             break;
                         }
 
-                        var sub = sqConn.GetOrPrepareSubquery(sqSql);
-                        sub.Vdbe.NoAutoCommit = true;
-
                         if (mode == 2)
                         {
-
-
-
-                            if (_subqueryCache.TryGetValue(cacheKey, out var cached) && cached.cached)
+                            if (_subqueryCache.TryGetValue(cacheKey, out var cached2) && cached2.cached)
                             {
-                                if (cached.scalarValue.HasValue)
-                                {
-                                    Copy(cached.scalarValue.Value, ref aMem[op.P1]);
-                                }
+                                if (cached2.scalarValue.HasValue)
+                                    Copy(cached2.scalarValue.Value, ref aMem[op.P1]);
                                 else
-                                {
                                     aMem[op.P1].SetNull();
-                                }
-
                                 break;
                             }
 
-                            if (sub.Step() == StepResult.Row)
+                            var sub2 = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                            sub2.Vdbe.NoAutoCommit = true;
+                            if (sub2.Step() == StepResult.Row)
                             {
-                                var row = sub.Vdbe.PResultRow;
+                                var row = sub2.Vdbe.PResultRow;
                                 if (row?.Length > 0)
                                 {
                                     Copy(row[0], ref aMem[op.P1]);
@@ -324,8 +308,13 @@ public sealed partial class VdbeExecutor
                                 aMem[op.P1].SetNull();
                                 _subqueryCache[cacheKey] = (null, null, true);
                             }
+                            break;
                         }
-                        else if (mode == 3)
+
+                        var sub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                        sub.Vdbe.NoAutoCommit = true;
+
+                        if (mode == 3)
                         {
                             aMem[op.P1].SetInt64(sub.Step() == StepResult.Row ? 1L : 0L);
                         }
@@ -4167,6 +4156,20 @@ public sealed partial class VdbeExecutor
 
         _v.ApCsr[idx] ??= new VdbeCursor();
         _v.NCursor = Math.Max(_v.NCursor, idx + 1);
+    }
+
+    // Returns a compiled subquery statement, reusing a cached one (reset to PC=0) when possible.
+    // This avoids repeated parse+compile for both correlated and non-correlated subqueries.
+    private SatsaviStatement GetOrPrepareStatement(global::SatsaviDB.SatsaviConnection conn, string key, string sql)
+    {
+        if (_preparedStatements.TryGetValue(key, out var stmt))
+        {
+            stmt.Reset();
+            return stmt;
+        }
+        stmt = conn.GetOrPrepareSubquery(sql);
+        _preparedStatements[key] = stmt;
+        return stmt;
     }
 
     private Mem[] FillSearchKeyBuf(Mem[] aMem, int keyBase, int nCols)
