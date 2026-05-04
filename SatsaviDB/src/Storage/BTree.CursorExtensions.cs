@@ -350,7 +350,8 @@ internal static class BtCursorExt
             return rcInsert;
         }
 
-        byte[] cellOwned = cellSpan.Slice(0, cellLen).ToArray();
+        byte[] cellOwned = GC.AllocateUninitializedArray<byte>(cellLen);
+        cellSpan.Slice(0, cellLen).CopyTo(cellOwned);
         if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
         return owner.BalanceAndInsertPub(cur, cellOwned, cellLen, cur.Ix);
     }
@@ -510,7 +511,8 @@ internal static class BtCursorExt
     {
         byte[]? rented = null;
         var span = BuildCellInto(cur, p, out cellLen, out rented);
-        var result = span.Slice(0, cellLen).ToArray();
+        var result = GC.AllocateUninitializedArray<byte>(cellLen);
+        span.Slice(0, cellLen).CopyTo(result);
         if (rented != null) ArrayPool<byte>.Shared.Return(rented);
         return result;
     }

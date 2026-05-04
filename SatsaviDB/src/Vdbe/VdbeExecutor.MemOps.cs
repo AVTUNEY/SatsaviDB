@@ -199,6 +199,16 @@ public sealed partial class VdbeExecutor
         return "\x00N";
     }
 
+    private void AppendMemToSb(Mem m, StringBuilder sb)
+    {
+        if ((m.Flags & MemFlags.Null) != 0) { sb.Append("\x00N"); return; }
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { sb.Append('I'); sb.Append(m.I); return; }
+        if ((m.Flags & MemFlags.Real) != 0) { sb.Append('R'); sb.Append(m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture)); return; }
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null) { sb.Append('B'); sb.Append(Convert.ToHexString(m.Z, 0, m.N)); return; }
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null) { sb.Append('S'); sb.Append(_utf8Cache.GetOrCreate(m.Z, 0, m.N)); return; }
+        sb.Append("\x00N");
+    }
+
     [ThreadStatic]
     private static StringBuilder? _rowHashBuilder;
 
@@ -212,7 +222,7 @@ public sealed partial class VdbeExecutor
         for (int i = 0; i < row.Length; i++)
         {
             if (i > 0) sb.Append('\x01');
-            sb.Append(MemToString(row[i]));
+            AppendMemToSb(row[i], sb);
         }
 
         return sb.ToString();

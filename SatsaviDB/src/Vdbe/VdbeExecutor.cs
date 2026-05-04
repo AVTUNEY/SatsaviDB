@@ -40,7 +40,7 @@ public sealed partial class VdbeExecutor
     private readonly Dictionary<int, HashJoinTable> _hashTables = new();
     private readonly HashJoinTablePool _hashTablePool = new(50);
 
-    private readonly Dictionary<string, (HashSet<string>? inSet, object? scalarValue, bool cached)> _subqueryCache = new();
+    private readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)> _subqueryCache = new();
 
 
     public VdbeExecutor(Vdbe v)
@@ -293,9 +293,9 @@ public sealed partial class VdbeExecutor
 
                             if (_subqueryCache.TryGetValue(cacheKey, out var cached) && cached.cached)
                             {
-                                if (cached.scalarValue is Mem cachedMem)
+                                if (cached.scalarValue.HasValue)
                                 {
-                                    Copy(cachedMem, ref aMem[op.P1]);
+                                    Copy(cached.scalarValue.Value, ref aMem[op.P1]);
                                 }
                                 else
                                 {
@@ -311,9 +311,7 @@ public sealed partial class VdbeExecutor
                                 if (row?.Length > 0)
                                 {
                                     Copy(row[0], ref aMem[op.P1]);
-
-                                    var cachedMem = row[0];
-                                    _subqueryCache[cacheKey] = (null, (object)cachedMem, true);
+                                    _subqueryCache[cacheKey] = (null, row[0], true);
                                 }
                                 else
                                 {
