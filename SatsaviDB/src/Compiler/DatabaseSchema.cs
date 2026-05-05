@@ -9,6 +9,8 @@ public class DatabaseSchema
     private readonly Dictionary<string, TriggerInfo> _triggers =
         new(StringComparer.OrdinalIgnoreCase);
 
+    public int SchemaVersion { get; private set; }
+
     public SatsaviDB.Vdbe.Mem[]? TriggerNewRow { get; set; }
     public SatsaviDB.Vdbe.Mem[]? TriggerOldRow { get; set; }
     public TableInfo? TriggerTableInfo { get; set; }
@@ -21,10 +23,10 @@ public class DatabaseSchema
         return null;
     }
 
-    public void AddTable(TableInfo t) => _tables[t.Name] = t;
+    public void AddTable(TableInfo t) { _tables[t.Name] = t; SchemaVersion++; }
 
     public void RemoveTable(string name, string schema = "main")
-        => _tables.Remove(name);
+    { _tables.Remove(name); SchemaVersion++; }
 
     public IEnumerable<TableInfo> Tables => _tables.Values;
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
@@ -33,6 +35,7 @@ public class DatabaseSchema
     {
         t.Schema = schemaName;
         _tables[$"{schemaName}.{t.Name}"] = t;
+        SchemaVersion++;
     }
 
     public void RemoveSchemaPrefix(string schemaName)
@@ -42,6 +45,7 @@ public class DatabaseSchema
         foreach (var k in _tables.Keys)
             if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) keys.Add(k);
         foreach (var k in keys) _tables.Remove(k);
+        if (keys.Count > 0) SchemaVersion++;
     }
 
     public void AddIndex(IndexInfo idx) => _indexes[idx.Name] = idx;

@@ -195,7 +195,7 @@ public sealed partial class VdbeExecutor
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
             return "B" + Convert.ToHexString(m.Z, 0, m.N);
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-            return "S" + _utf8Cache.GetOrCreate(m.Z, 0, m.N);
+            return "S" + Utf8Cache.GetOrCreate(m.Z, 0, m.N);
         return "\x00N";
     }
 
@@ -205,7 +205,7 @@ public sealed partial class VdbeExecutor
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { sb.Append('I'); sb.Append(m.I); return; }
         if ((m.Flags & MemFlags.Real) != 0) { sb.Append('R'); sb.Append(m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture)); return; }
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null) { sb.Append('B'); sb.Append(Convert.ToHexString(m.Z, 0, m.N)); return; }
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null) { sb.Append('S'); sb.Append(_utf8Cache.GetOrCreate(m.Z, 0, m.N)); return; }
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null) { sb.Append('S'); sb.Append(Utf8Cache.GetOrCreate(m.Z, 0, m.N)); return; }
         sb.Append("\x00N");
     }
 

@@ -1,4 +1,5 @@
 using System.Text;
+using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
@@ -49,6 +50,11 @@ public sealed class SatsaviStatement : IDisposable
                 var c = _v.ApCsr[i];
                 if (c?.PSorter != null) { c.PSorter.ReleaseBuffers(); c.PSorter = null; }
             }
+        }
+        if (_v.PResultRow != null)
+        {
+            MemArrayPool.Return(_v.PResultRow);
+            _v.PResultRow = null;
         }
         _v.ReturnRegistersToPool();
         _v.EVdbeState = VdbeState.Halt;

@@ -85,7 +85,7 @@ public sealed partial class VdbeExecutor
     {
         foreach (var hashTable in _hashTables.Values)
         {
-            _hashTablePool.Return(hashTable);
+            HashTablePool.Return(hashTable);
         }
 
         _hashTables.Clear();
@@ -95,7 +95,7 @@ public sealed partial class VdbeExecutor
     {
         if (!_hashTables.TryGetValue(spec.HashTableId, out _))
         {
-            var hashTable = _hashTablePool.Rent(spec.EstimatedRows);
+            var hashTable = HashTablePool.Rent(spec.EstimatedRows);
             _hashTables[spec.HashTableId] = hashTable;
         }
     }
@@ -121,7 +121,7 @@ public sealed partial class VdbeExecutor
             else if ((val.Flags & MemFlags.Real) != 0)
                 objVal = val.R;
             else if ((val.Flags & MemFlags.Str) != 0)
-                objVal = val.Z != null ? _utf8Cache.GetOrCreate(val.Z, 0, val.N) : null;
+                objVal = val.Z != null ? Utf8Cache.GetOrCreate(val.Z, 0, val.N) : null;
             else if ((val.Flags & MemFlags.Blob) != 0)
                 objVal = val.Z != null ? val.Z[..val.N] : null;
 

@@ -15,6 +15,8 @@ public sealed class SatsaviConnection : IDisposable
     private bool _disposed;
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
+    private string? _cachedSchemaKey;
+    private int _cachedSchemaVersion = -1;
 
     public DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
@@ -275,13 +277,19 @@ public sealed class SatsaviConnection : IDisposable
 
     private string GetSchemaKey()
     {
+        if (_cachedSchemaKey != null && _cachedSchemaVersion == Schema.SchemaVersion)
+            return _cachedSchemaKey;
         var names = new List<string>();
         foreach (var t in Schema.Tables)
             names.Add(t.Name);
-        if (names.Count == 0) return string.Empty;
+        if (names.Count == 0) { _cachedSchemaKey = string.Empty; _cachedSchemaVersion = Schema.SchemaVersion; return string.Empty; }
         names.Sort(StringComparer.Ordinal);
-        return string.Join(",", names);
+        _cachedSchemaKey = string.Join(",", names);
+        _cachedSchemaVersion = Schema.SchemaVersion;
+        return _cachedSchemaKey;
     }
+
+    internal void InvalidateSchemaKey() => _cachedSchemaKey = null;
 
     internal SatsaviStatement GetOrPrepareSubquery(string sql)
     {

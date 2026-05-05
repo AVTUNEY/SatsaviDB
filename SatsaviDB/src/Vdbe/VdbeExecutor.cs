@@ -26,8 +26,7 @@ public enum StepResult
 public sealed partial class VdbeExecutor
 {
     private readonly Vdbe _v;
-    private readonly IndexSeekBuffer _seekBuffer;
-    private readonly Utf8ConversionCache _utf8Cache;
+    private Utf8ConversionCache? _utf8Cache;
 
     private AggSlot[] _aggSlots = null!;
     private int _aggCount = 0;
@@ -38,7 +37,7 @@ public sealed partial class VdbeExecutor
     private Mem[]? _searchKeyBuf = null;
 
     private readonly Dictionary<int, HashJoinTable> _hashTables = new();
-    private readonly HashJoinTablePool _hashTablePool = new(50);
+    private HashJoinTablePool? _hashTablePool;
 
     private readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)> _subqueryCache = new();
     private readonly Dictionary<string, SatsaviStatement> _preparedStatements = new();
@@ -47,9 +46,10 @@ public sealed partial class VdbeExecutor
     public VdbeExecutor(Vdbe v)
     {
         _v = v;
-        _seekBuffer = new IndexSeekBuffer(GlobalConfig.Instance.IndexSeekBufferSize);
-        _utf8Cache = new Utf8ConversionCache(capacity: 32);
     }
+
+    private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 32);
+    private HashJoinTablePool HashTablePool => _hashTablePool ??= new HashJoinTablePool(50);
 
 
     public StepResult Step()
@@ -810,7 +810,7 @@ public sealed partial class VdbeExecutor
                 case Opcode.ResultRow:
                     {
                         int n = op.P2;
-                        if (_v.PResultRow == null || _v.PResultRow.Length != n)
+                        if (_v.PResultRow == null || _v.PResultRow.Length < n)
                             _v.PResultRow = MemArrayPool.Rent(n);
                         var row = _v.PResultRow;
                         for (int i = 0; i < n; i++)
@@ -2728,7 +2728,7 @@ public sealed partial class VdbeExecutor
                         string? jsonText = null;
                         var jm = _v.AMem[argR];
                         if ((jm.Flags & MemFlags.Str) != 0 && jm.Z != null)
-                            jsonText = _utf8Cache.GetOrCreate(jm.Z, 0, jm.N);
+                            jsonText = Utf8Cache.GetOrCreate(jm.Z, 0, jm.N);
                         else if ((jm.Flags & MemFlags.Int) != 0)
                             jsonText = jm.I.ToString();
                         else if ((jm.Flags & MemFlags.Real) != 0)
@@ -2739,7 +2739,7 @@ public sealed partial class VdbeExecutor
                         {
                             var pm = _v.AMem[argR + 1];
                             if ((pm.Flags & MemFlags.Str) != 0 && pm.Z != null)
-                                basePath = _utf8Cache.GetOrCreate(pm.Z, 0, pm.N);
+                                basePath = Utf8Cache.GetOrCreate(pm.Z, 0, pm.N);
                         }
 
                         if (jsonText != null)
@@ -2789,7 +2789,7 @@ public sealed partial class VdbeExecutor
                             string? jsonText2 = null;
                             var jm2 = _v.AMem[arg0Reg];
                             if ((jm2.Flags & MemFlags.Str) != 0 && jm2.Z != null)
-                                jsonText2 = _utf8Cache.GetOrCreate(jm2.Z, 0, jm2.N);
+                                jsonText2 = Utf8Cache.GetOrCreate(jm2.Z, 0, jm2.N);
                             else if ((jm2.Flags & MemFlags.Int) != 0)
                                 jsonText2 = jm2.I.ToString();
                             else if ((jm2.Flags & MemFlags.Real) != 0)
@@ -2800,7 +2800,7 @@ public sealed partial class VdbeExecutor
                             {
                                 var pm2 = _v.AMem[arg0Reg + 1];
                                 if ((pm2.Flags & MemFlags.Str) != 0 && pm2.Z != null)
-                                    basePath2 = _utf8Cache.GetOrCreate(pm2.Z, 0, pm2.N);
+                                    basePath2 = Utf8Cache.GetOrCreate(pm2.Z, 0, pm2.N);
                             }
 
                             if (jsonText2 != null)
@@ -2828,7 +2828,7 @@ public sealed partial class VdbeExecutor
                             string? tblArg = null;
                             var am0 = _v.AMem[arg0Reg];
                             if ((am0.Flags & MemFlags.Str) != 0 && am0.Z != null)
-                                tblArg = _utf8Cache.GetOrCreate(am0.Z, 0, am0.N);
+                                tblArg = Utf8Cache.GetOrCreate(am0.Z, 0, am0.N);
                             if (tblArg != null && _v.Db is SatsaviConnection ptiConn)
                             {
                                 var ptiTbl = ptiConn.Schema.FindTable(tblArg, "main");
