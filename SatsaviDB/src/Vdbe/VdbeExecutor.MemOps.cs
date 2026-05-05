@@ -26,7 +26,7 @@ public sealed partial class VdbeExecutor
     private static Mem StringMem(string s)
     {
         var bytes = s_utf8Cache.GetOrAdd(s, static k => Encoding.UTF8.GetBytes(k));
-        return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
+        return new Mem { Flags = MemFlags.Str | MemFlags.Static, Z = bytes, N = bytes.Length };
     }
 
     private static string GetMemTypeName(Mem m)
@@ -191,10 +191,20 @@ public sealed partial class VdbeExecutor
     private string MemToString(Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
-        if ((m.Flags & MemFlags.Int) != 0) return "I" + m.I.ToString();
-        if ((m.Flags & MemFlags.IntReal) != 0) return "I" + m.I.ToString();
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            Span<char> buf = stackalloc char[22]; // 'I' + max 20-digit long
+            buf[0] = 'I';
+            m.I.TryFormat(buf[1..], out int written);
+            return new string(buf[0..(written + 1)]);
+        }
         if ((m.Flags & MemFlags.Real) != 0)
-            return "R" + m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
+        {
+            Span<char> buf = stackalloc char[33]; // 'R' + G17 max ~31 chars
+            buf[0] = 'R';
+            m.R.TryFormat(buf[1..], out int written, "G17", System.Globalization.CultureInfo.InvariantCulture);
+            return new string(buf[0..(written + 1)]);
+        }
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
             return "B" + Convert.ToHexString(m.Z, 0, m.N);
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
@@ -206,7 +216,14 @@ public sealed partial class VdbeExecutor
     {
         if ((m.Flags & MemFlags.Null) != 0) { sb.Append("\x00N"); return; }
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { sb.Append('I'); sb.Append(m.I); return; }
-        if ((m.Flags & MemFlags.Real) != 0) { sb.Append('R'); sb.Append(m.R.ToString("G17", System.Globalization.CultureInfo.InvariantCulture)); return; }
+        if ((m.Flags & MemFlags.Real) != 0)
+        {
+            sb.Append('R');
+            Span<char> buf = stackalloc char[32];
+            m.R.TryFormat(buf, out int written, "G17", System.Globalization.CultureInfo.InvariantCulture);
+            sb.Append(buf[..written]);
+            return;
+        }
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null) { sb.Append('B'); sb.Append(Convert.ToHexString(m.Z, 0, m.N)); return; }
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null) { sb.Append('S'); sb.Append(Utf8Cache.GetOrCreate(m.Z, 0, m.N)); return; }
         sb.Append("\x00N");

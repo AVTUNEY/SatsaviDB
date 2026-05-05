@@ -81,6 +81,7 @@ public class RTreeIndex
     public List<string> CoordColumns = new();
     public Dictionary<long, double[]> Entries = new();
     public int NumDimensions => CoordColumns.Count / 2;
+    public long MaxRowid;
 
     public IEnumerable<long> QueryRange(double[] mins, double[] maxs)
     {

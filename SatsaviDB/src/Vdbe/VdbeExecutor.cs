@@ -1289,11 +1289,11 @@ public sealed partial class VdbeExecutor
                         long rowid = 1;
                         if (cur?.FtsTable != null)
                         {
-                            rowid = cur.FtsTable.Docs.Count > 0 ? cur.FtsTable.Docs.Keys.Max() + 1 : 1;
+                            rowid = cur.FtsTable.Docs.Count > 0 ? cur.FtsTable.MaxRowid + 1 : 1;
                         }
                         else if (cur?.RTreeTable != null)
                         {
-                            rowid = cur.RTreeTable.Entries.Count > 0 ? cur.RTreeTable.Entries.Keys.Max() + 1 : 1;
+                            rowid = cur.RTreeTable.Entries.Count > 0 ? cur.RTreeTable.MaxRowid + 1 : 1;
                         }
                         else if (cur?.PBtCursor != null)
                         {
@@ -1523,6 +1523,7 @@ public sealed partial class VdbeExecutor
                             {
                                 var coords = vals.Length > 1 ? vals[1..] : vals;
                                 cur.RTreeTable.Entries[rowid] = coords;
+                                if (rowid > cur.RTreeTable.MaxRowid) cur.RTreeTable.MaxRowid = rowid;
                             }
 
                             _v.NChange++;

@@ -70,10 +70,41 @@ public sealed partial class VdbeExecutor
 
     private static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)
     {
-        var strs = DecodeRecordStrings(data);
-        var result = new double[strs.Length];
-        for (int i = 0; i < strs.Length; i++)
-            double.TryParse(strs[i], out result[i]);
+        if (data.IsEmpty) return Array.Empty<double>();
+        int pos = 0;
+        var hdrLen = (int)ReadVarint(data, ref pos);
+        Span<ulong> typesBuf = stackalloc ulong[64];
+        int typeCount = 0;
+        int hdrEnd = hdrLen;
+        while (pos < hdrEnd && typeCount < 64)
+            typesBuf[typeCount++] = ReadVarint(data, ref pos);
+
+        var result = new double[typeCount];
+        for (int i = 0; i < typeCount; i++)
+        {
+            ulong t = typesBuf[i];
+            if (t == 0) { /* null → 0.0 */ }
+            else if (t == 7)
+            {
+                result[i] = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(pos, 8));
+                pos += 8;
+            }
+            else if (t == 8) { /* literal 0 */ }
+            else if (t == 9) { result[i] = 1.0; }
+            else if (t >= 1 && t <= 6)
+            {
+                int sz = t switch { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, _ => 8 };
+                long iv = 0;
+                for (int b = 0; b < sz; b++) iv = (iv << 8) | data[pos + b];
+                result[i] = (double)iv;
+                pos += sz;
+            }
+            else if (t >= 12)
+            {
+                int len = t >= 13 ? (int)((t - 13) / 2) : (int)((t - 12) / 2);
+                pos += len;
+            }
+        }
         return result;
     }
 

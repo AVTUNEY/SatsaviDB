@@ -9,6 +9,7 @@ public class FtsIndex
     public Dictionary<long, int> DocLengths = new();
     public double AvgDocLength;
     private int _totalDocLength;
+    public long MaxRowid;
 
     private List<(string term, long doc, long cnt)>? _sortedVocabCache;
     private int _vocabCacheVersion = -1;
@@ -29,6 +30,7 @@ public class FtsIndex
     public void Index(long rowid, string[] vals)
     {
         Docs[rowid] = vals;
+        if (rowid > MaxRowid) MaxRowid = rowid;
         int tokCount = 0;
         foreach (var val in vals)
         {
