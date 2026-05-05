@@ -1,21 +1,32 @@
 using System.Buffers;
-using System.Runtime.InteropServices;
 using SatsaviDB.Utils.Common;
 
 namespace SatsaviDB.Vdbe;
 
 public sealed class TopKHeap
 {
-    private List<int> _heap;
-    private Func<Mem[]> _bufGetter;
-    private Func<int> _strideGetter;
-    private int _k;
-    private int _nOrderBy;
-    private bool[] _desc;
-    private string?[]? _collations;
+    private readonly int[] _heap;
+    private int _heapCount;
+    private readonly SorterState? _sorterState;
+    private readonly Func<Mem[]>? _bufGetter;
+    private readonly Func<int>? _strideGetter;
+    private readonly int _k;
+    private readonly int _nOrderBy;
+    private readonly bool[] _desc;
+    private readonly string?[]? _collations;
     private SorterComparer? _comparer;
     private Mem[]? _comparerBuf;
     private int _comparerStride;
+
+    public TopKHeap(int k, SorterState sorterState, int nOrderBy, bool[] desc, string?[]? collations)
+    {
+        _k = k;
+        _sorterState = sorterState;
+        _nOrderBy = nOrderBy;
+        _desc = desc;
+        _collations = collations;
+        _heap = new int[k + 1];
+    }
 
     public TopKHeap(int k, Func<Mem[]> bufGetter, Func<int> strideGetter, int nOrderBy, bool[] desc,
         string?[]? collations)
@@ -26,14 +37,13 @@ public sealed class TopKHeap
         _nOrderBy = nOrderBy;
         _desc = desc;
         _collations = collations;
-        _heap = new List<int>(k + 1);
-        _comparer = null;
+        _heap = new int[k + 1];
     }
 
     private SorterComparer GetComparer()
     {
-        var buf = _bufGetter();
-        var stride = _strideGetter();
+        Mem[] buf = _sorterState != null ? _sorterState.Buf : _bufGetter!();
+        int stride = _sorterState != null ? _sorterState.Stride : _strideGetter!();
         if (_comparer == null || !ReferenceEquals(_comparerBuf, buf) || _comparerStride != stride)
         {
             _comparer = new SorterComparer(buf, stride, _nOrderBy, _desc, _collations);
@@ -46,23 +56,18 @@ public sealed class TopKHeap
 
     public bool TryAddRow(int rowIndex)
     {
-        if (_heap.Count < _k)
+        if (_heapCount < _k)
         {
-            _heap.Add(rowIndex);
-            if (_heap.Count == _k)
-            {
+            _heap[_heapCount++] = rowIndex;
+            if (_heapCount == _k)
                 BuildHeap();
-            }
-
             return true;
         }
 
         int worstIdx = _heap[0];
         int cmp = GetComparer().Compare(rowIndex, worstIdx);
 
-        bool isBetter = (cmp < 0);
-
-        if (isBetter)
+        if (cmp < 0)
         {
             _heap[0] = rowIndex;
             SiftDown(0);
@@ -74,13 +79,13 @@ public sealed class TopKHeap
 
     public int[] ExtractSorted()
     {
-        if (_heap.Count == 0)
+        if (_heapCount == 0)
             return Array.Empty<int>();
 
-        int[] result = new int[_heap.Count];
-        int[] temp = ArrayPool<int>.Shared.Rent(_heap.Count);
-        CollectionsMarshal.AsSpan(_heap).CopyTo(temp);
-        int size = _heap.Count;
+        int[] result = new int[_heapCount];
+        int[] temp = ArrayPool<int>.Shared.Rent(_heapCount);
+        _heap.AsSpan(0, _heapCount).CopyTo(temp);
+        int size = _heapCount;
 
         for (int i = 0; i < result.Length; i++)
         {
@@ -97,23 +102,18 @@ public sealed class TopKHeap
 
     private void SiftDownArray(int[] heap, int idx, int size)
     {
+        var cmp = GetComparer();
         while (true)
         {
             int smallest = idx;
             int left = 2 * idx + 1;
             int right = 2 * idx + 2;
 
-            if (left < size)
-            {
-                int cmp = GetComparer().Compare(heap[left], heap[smallest]);
-                if (-cmp < 0) smallest = left;
-            }
+            if (left < size && -cmp.Compare(heap[left], heap[smallest]) < 0)
+                smallest = left;
 
-            if (right < size)
-            {
-                int cmp = GetComparer().Compare(heap[right], heap[smallest]);
-                if (-cmp < 0) smallest = right;
-            }
+            if (right < size && -cmp.Compare(heap[right], heap[smallest]) < 0)
+                smallest = right;
 
             if (smallest == idx) break;
 
@@ -124,34 +124,25 @@ public sealed class TopKHeap
 
     private void BuildHeap()
     {
-        for (int i = _heap.Count / 2 - 1; i >= 0; i--)
+        for (int i = _heapCount / 2 - 1; i >= 0; i--)
             SiftDown(i);
     }
 
     private void SiftDown(int idx)
     {
-        int size = _heap.Count;
+        var cmp = GetComparer();
+        int size = _heapCount;
         while (true)
         {
             int smallest = idx;
             int left = 2 * idx + 1;
             int right = 2 * idx + 2;
 
-            if (left < size)
-            {
-                int cmp = GetComparer().Compare(_heap[left], _heap[smallest]);
-                cmp = -cmp;
+            if (left < size && -cmp.Compare(_heap[left], _heap[smallest]) < 0)
+                smallest = left;
 
-                if (cmp < 0) smallest = left;
-            }
-
-            if (right < size)
-            {
-                int cmp = GetComparer().Compare(_heap[right], _heap[smallest]);
-                cmp = -cmp;
-
-                if (cmp < 0) smallest = right;
-            }
+            if (right < size && -cmp.Compare(_heap[right], _heap[smallest]) < 0)
+                smallest = right;
 
             if (smallest == idx) break;
 
@@ -160,5 +151,5 @@ public sealed class TopKHeap
         }
     }
 
-    public int Count => _heap.Count;
+    public int Count => _heapCount;
 }

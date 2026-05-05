@@ -233,8 +233,8 @@ public sealed partial class VdbeExecutor
 
     private static Mem MakeStrMem(string s)
     {
-        byte[] bytes = Encoding.UTF8.GetBytes(s);
-        return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
+        var bytes = s_utf8Cache.GetOrAdd(s, static k => Encoding.UTF8.GetBytes(k));
+        return new Mem { Flags = MemFlags.Str | MemFlags.Static, Z = bytes, N = bytes.Length };
     }
 
     private static long HashMem(Mem m, long seed)

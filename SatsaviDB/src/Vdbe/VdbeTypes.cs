@@ -1,4 +1,5 @@
 using SatsaviDB.Storage;
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 
@@ -118,29 +119,35 @@ public struct Mem
         {
             if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
             {
-                var ownedBuf = GC.AllocateUninitializedArray<byte>(Z.Length);
+                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
                 data.CopyTo(ownedBuf);
                 Z = ownedBuf;
+                XDel = VdbeMem.s_returnByteArrayToPool;
+                N = data.Length;
+                Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
+                Enc = 1;
+                return;
             }
-            else
-            {
-                Release();
-                Z = GC.AllocateUninitializedArray<byte>(data.Length);
-                data.CopyTo(Z);
-            }
+            Release();
         }
         else if (Z == null || Z.Length < data.Length)
         {
             Release();
-            Z = GC.AllocateUninitializedArray<byte>(data.Length);
-            data.CopyTo(Z);
         }
         else
         {
             data.CopyTo(Z);
+            N = data.Length;
+            Flags = MemFlags.Str | MemFlags.Term;
+            Enc = 1;
+            return;
         }
+        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
+        data.CopyTo(buf);
+        Z = buf;
+        XDel = VdbeMem.s_returnByteArrayToPool;
         N = data.Length;
-        Flags = MemFlags.Str | MemFlags.Term;
+        Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
         Enc = 1;
     }
 
@@ -152,29 +159,33 @@ public struct Mem
         {
             if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
             {
-                var ownedBuf = GC.AllocateUninitializedArray<byte>(Z.Length);
+                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
                 data.CopyTo(ownedBuf);
                 Z = ownedBuf;
+                XDel = VdbeMem.s_returnByteArrayToPool;
+                N = data.Length;
+                Flags = MemFlags.Blob | MemFlags.Dyn;
+                return;
             }
-            else
-            {
-                Release();
-                Z = GC.AllocateUninitializedArray<byte>(data.Length);
-                data.CopyTo(Z);
-            }
+            Release();
         }
         else if (Z == null || Z.Length < data.Length)
         {
             Release();
-            Z = GC.AllocateUninitializedArray<byte>(data.Length);
-            data.CopyTo(Z);
         }
         else
         {
             data.CopyTo(Z);
+            N = data.Length;
+            Flags = MemFlags.Blob;
+            return;
         }
+        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
+        data.CopyTo(buf);
+        Z = buf;
+        XDel = VdbeMem.s_returnByteArrayToPool;
         N = data.Length;
-        Flags = MemFlags.Blob;
+        Flags = MemFlags.Blob | MemFlags.Dyn;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -249,9 +260,12 @@ public struct Mem
         };
         if (src.Z != null && src.N > 0)
         {
-            dst.Z = GC.AllocateUninitializedArray<byte>(src.N);
-            src.Z.AsSpan(0, src.N).CopyTo(dst.Z);
+            var cloneBuf = ArrayPool<byte>.Shared.Rent(src.N);
+            src.Z.AsSpan(0, src.N).CopyTo(cloneBuf);
+            dst.Z = cloneBuf;
             dst.N = src.N;
+            dst.XDel = VdbeMem.s_returnByteArrayToPool;
+            dst.Flags |= MemFlags.Dyn;
         }
         return dst;
     }

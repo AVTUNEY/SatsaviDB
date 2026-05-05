@@ -42,7 +42,7 @@ public class HashJoinTable
     {
         if (!_buckets.TryGetValue(hashKey, out var list))
         {
-            list = new List<RowData>();
+            list = new List<RowData>(4);
             _buckets[hashKey] = list;
         }
 
@@ -146,6 +146,38 @@ public class HashJoinTable
         while (power < value)
             power *= 2;
         return power;
+    }
+    
+    public static ulong HashMem(Mem m)
+    {
+        if ((m.Flags & MemFlags.Null) != 0)
+            return 0;
+
+        ulong result = 14695981039346656037;
+
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            result ^= (ulong)m.I;
+            result *= 0x00000100000001B3;
+            result ^= result >> 33;
+        }
+        else if ((m.Flags & MemFlags.Real) != 0)
+        {
+            result ^= (ulong)BitConverter.DoubleToInt64Bits(m.R);
+            result *= 0x00000100000001B3;
+            result ^= result >> 33;
+        }
+        else if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && m.Z != null)
+        {
+            for (int i = 0; i < m.N; i++)
+            {
+                result ^= m.Z[i];
+                result *= 0x00000100000001B3;
+            }
+            result ^= result >> 33;
+        }
+
+        return result;
     }
 
     public static ulong Hash(object? value)

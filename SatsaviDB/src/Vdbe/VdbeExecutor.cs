@@ -2404,11 +2404,7 @@ public sealed partial class VdbeExecutor
                         }
 
                         string?[]? collations = op.P4.P as string?[];
-
-                        // Release old sorter rows/buffers before creating the new one.
-                        // This handles the within-run case (e.g., recursive CTE loops back to
-                        // SorterOpen). For cross-run, SatsaviStatement.Reset() already called
-                        // PSorter.Reset() to return byte[] to s_bytePool.
+                        
                         cur.PSorter?.ReleaseBuffers();
 
                         var sorter = new SorterState { NOrderBy = nOrderBy, Collations = collations };
@@ -2440,8 +2436,7 @@ public sealed partial class VdbeExecutor
                             {
                                 sorter.TopKHeapInstance = new TopKHeap(
                                     k: sorter.ExternalSortLimit.Value,
-                                    bufGetter: () => sorter.Buf,
-                                    strideGetter: () => sorter.Stride,
+                                    sorterState: sorter,
                                     nOrderBy: sorter.NOrderBy,
                                     desc: sorter.Desc,
                                     collations: sorter.Collations
@@ -4091,8 +4086,7 @@ public sealed partial class VdbeExecutor
 
                         if (_hashTables.TryGetValue(hashTableId, out var hashTable))
                         {
-                            object? keyValue = aMem[keyReg].ToObject();
-                            ulong hashValue = HashJoinTable.Hash(keyValue);
+                            ulong hashValue = HashJoinTable.HashMem(aMem[keyReg]);
 
                             long firstRowid = hashTable.ProbeFirst(hashValue);
                             aMem[resultReg].SetInt64(firstRowid);
@@ -4134,8 +4128,7 @@ public sealed partial class VdbeExecutor
                             var cursor = _v.Cursor(cursorIdx);
                             if (cursor != null)
                             {
-                                object? keyValue = aMem[keyReg].ToObject();
-                                ulong hashValue = HashJoinTable.Hash(keyValue);
+                                ulong hashValue = HashJoinTable.HashMem(aMem[keyReg]);
 
                                 long rowid = 0;
                                 if (!cursor.NullRow)
