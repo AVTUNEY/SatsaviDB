@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using SatsaviDB;
@@ -62,14 +63,14 @@ public class PoolingTests : IDisposable
 
         var list1 = EphemeralRowListPool.Rent();
         Assert.NotNull(list1);
-        list1.Add(new byte[] { 1, 2, 3 });
+        var pooledBytes = ArrayPool<byte>.Shared.Rent(3);
+        pooledBytes[0] = 1; pooledBytes[1] = 2; pooledBytes[2] = 3;
+        list1.Add(pooledBytes);
         Assert.Single(list1);
-
 
         EphemeralRowListPool.Return(list1);
         Assert.Equal(1, EphemeralRowListPool.PooledCount);
-
-
+        
         var list2 = EphemeralRowListPool.Rent();
         Assert.NotNull(list2);
         Assert.Empty(list2);
@@ -90,15 +91,12 @@ public class PoolingTests : IDisposable
     {
         var ctx1 = AggregateContextPool.Rent();
         Assert.NotNull(ctx1);
-
-
+        
         ctx1.UserData = "test";
         Assert.Equal("test", ctx1.UserData);
 
-
         AggregateContextPool.Return(ctx1);
-
-
+        
         var ctx2 = AggregateContextPool.Rent();
         Assert.NotNull(ctx2);
         Assert.Null(ctx2.UserData);

@@ -935,6 +935,11 @@ public sealed partial class VdbeExecutor
                         _v.ApCsr[csr].ECurType = CursorType.BTree;
                         _v.ApCsr[csr].IsEphemeral = true;
                         _v.ApCsr[csr].NullRow = true;
+                        if (_v.ApCsr[csr].EphRows != null)
+                        {
+                            if (_v.ApCsr[csr].EphRows is EphemeralRowList prevErl) prevErl.Reset();
+                            EphemeralRowListPool.Return(_v.ApCsr[csr].EphRows);
+                        }
                         _v.ApCsr[csr].EphRows = EphemeralRowListPool.Rent();
                         _v.ApCsr[csr].EphReadIdx = -1;
                         break;
@@ -2404,6 +2409,13 @@ public sealed partial class VdbeExecutor
                         }
 
                         string?[]? collations = op.P4.P as string?[];
+
+                        // Release old sorter rows/buffers before creating the new one.
+                        // This handles the within-run case (e.g., recursive CTE loops back to
+                        // SorterOpen). For cross-run, SatsaviStatement.Reset() already called
+                        // PSorter.Reset() to return byte[] to s_bytePool.
+                        cur.PSorter?.ReleaseBuffers();
+
                         var sorter = new SorterState { NOrderBy = nOrderBy, Collations = collations };
                         sorter.SetPooledDesc(desc);
 

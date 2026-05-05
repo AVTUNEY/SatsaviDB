@@ -32,7 +32,35 @@ public sealed class SatsaviStatement : IDisposable
         _v.EVdbeState = VdbeState.Init;
         _v.ZErrMsg = null;
 
+        ReleaseEphRows();
+        ReleaseSorterRows();
+
         if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
+    }
+
+    // Soft-reset all PSorters: return their row byte[] arrays to s_bytePool while
+    // keeping Buf (Mem[]) capacity alive for reuse on the next warm run.
+    private void ReleaseSorterRows()
+    {
+        if (_v.ApCsr == null) return;
+        for (int i = 0; i < _v.ApCsr.Length; i++)
+        {
+            var c = _v.ApCsr[i];
+            c?.PSorter?.Reset();
+        }
+    }
+
+    private void ReleaseEphRows()
+    {
+        if (_v.ApCsr == null) return;
+        for (int i = 0; i < _v.ApCsr.Length; i++)
+        {
+            var c = _v.ApCsr[i];
+            if (c?.EphRows == null) continue;
+            if (c.EphRows is EphemeralRowList erl) erl.Reset();
+            EphemeralRowListPool.Return(c.EphRows);
+            c.EphRows = null;
+        }
     }
 
     public void FinalizeStatement() => Dispose();
@@ -50,6 +78,12 @@ public sealed class SatsaviStatement : IDisposable
             {
                 var c = _v.ApCsr[i];
                 if (c?.PSorter != null) { c.PSorter.ReleaseBuffers(); c.PSorter = null; }
+                if (c?.EphRows != null)
+                {
+                    if (c.EphRows is EphemeralRowList erl) erl.Reset();
+                    EphemeralRowListPool.Return(c.EphRows);
+                    c.EphRows = null;
+                }
             }
         }
         if (_v.PResultRow != null)

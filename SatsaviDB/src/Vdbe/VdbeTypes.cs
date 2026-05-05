@@ -421,6 +421,9 @@ public sealed class SorterState
         for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
         RowCount = 0;
         ReadIdx = -1;
+        TopKHeapInstance = null;
+        UseExternalSort = false;
+        ExternalSortLimit = null;
     }
 
     public void EnsureSortedIdx()
