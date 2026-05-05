@@ -9,6 +9,11 @@ public class DatabaseSchema
     private readonly Dictionary<string, TriggerInfo> _triggers =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly Dictionary<string, List<IndexInfo>> _indexesByTable =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<TriggerInfo>> _triggersByTable =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public int SchemaVersion { get; private set; }
 
     public SatsaviDB.Vdbe.Mem[]? TriggerNewRow { get; set; }
@@ -48,37 +53,64 @@ public class DatabaseSchema
         if (keys.Count > 0) SchemaVersion++;
     }
 
-    public void AddIndex(IndexInfo idx) => _indexes[idx.Name] = idx;
+    public void AddIndex(IndexInfo idx)
+    {
+        _indexes[idx.Name] = idx;
+        if (!_indexesByTable.TryGetValue(idx.TableName, out var list))
+            _indexesByTable[idx.TableName] = list = new List<IndexInfo>();
+        list.Add(idx);
+    }
 
     public IndexInfo? FindIndex(string name)
         => _indexes.TryGetValue(name, out var idx) ? idx : null;
 
-    public void DropIndex(string name) => _indexes.Remove(name);
-
-    public IEnumerable<IndexInfo> IndexesForTable(string tableName)
+    public void DropIndex(string name)
     {
-        foreach (var idx in _indexes.Values)
-            if (string.Equals(idx.TableName, tableName, StringComparison.OrdinalIgnoreCase))
-                yield return idx;
+        if (_indexes.TryGetValue(name, out var idx))
+        {
+            _indexes.Remove(name);
+            if (_indexesByTable.TryGetValue(idx.TableName, out var list))
+                list.Remove(idx);
+        }
     }
 
-    public void AddTrigger(TriggerInfo trig) => _triggers[trig.Name] = trig;
+    public IEnumerable<IndexInfo> IndexesForTable(string tableName)
+        => _indexesByTable.TryGetValue(tableName, out var list)
+            ? list
+            : Enumerable.Empty<IndexInfo>();
+
+    public void AddTrigger(TriggerInfo trig)
+    {
+        _triggers[trig.Name] = trig;
+        if (!_triggersByTable.TryGetValue(trig.Table, out var list))
+            _triggersByTable[trig.Table] = list = new List<TriggerInfo>();
+        list.Add(trig);
+    }
 
     public bool TriggerExists(string name, string schema = "main")
         => _triggers.ContainsKey(name);
 
     public void DropTrigger(string name, string schema = "main")
-        => _triggers.Remove(name);
+    {
+        if (_triggers.TryGetValue(name, out var trig))
+        {
+            _triggers.Remove(name);
+            if (_triggersByTable.TryGetValue(trig.Table, out var list))
+                list.Remove(trig);
+        }
+    }
 
     public IEnumerable<TriggerInfo> TriggersForTable(string table, TriggerEvent evt, TriggerTiming timing,
         IEnumerable<string>? updatedCols = null)
     {
+        if (!_triggersByTable.TryGetValue(table, out var candidates))
+            yield break;
+
         var updatedColSet = updatedCols != null
             ? new System.Collections.Generic.HashSet<string>(updatedCols, StringComparer.OrdinalIgnoreCase)
             : null;
-        foreach (var tr in _triggers.Values)
+        foreach (var tr in candidates)
         {
-            if (!string.Equals(tr.Table, table, StringComparison.OrdinalIgnoreCase)) continue;
             if (tr.Event != evt || tr.Timing != timing) continue;
             if (evt == TriggerEvent.Update && tr.UpdateCols != null && tr.UpdateCols.Count > 0
                 && updatedColSet != null

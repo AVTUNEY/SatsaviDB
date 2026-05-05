@@ -47,20 +47,31 @@ public class TableInfo
     public FtsIndex? FtsIndex;
     public RTreeIndex? RTreeIndex;
 
+    private Dictionary<string, int>? _colIndexCache;
+    private int _colCacheVersion = -1;
+
+    private Dictionary<string, int> GetColumnCache()
+    {
+        if (_colIndexCache != null && _colCacheVersion == Columns.Count)
+            return _colIndexCache;
+        var dict = new Dictionary<string, int>(Columns.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < Columns.Count; i++)
+            dict[Columns[i].Name] = i;
+        _colIndexCache = dict;
+        _colCacheVersion = Columns.Count;
+        return dict;
+    }
+
     public ColumnInfo? FindColumn(string name)
     {
-        foreach (var c in Columns)
-            if (string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-                return c;
-        return null;
+        var idx = ColumnIndex(name);
+        return idx >= 0 ? Columns[idx] : null;
     }
 
     public int ColumnIndex(string name)
     {
-        for (int i = 0; i < Columns.Count; i++)
-            if (string.Equals(Columns[i].Name, name, StringComparison.OrdinalIgnoreCase))
-                return i;
-        return -1;
+        var cache = GetColumnCache();
+        return cache.TryGetValue(name, out var i) ? i : -1;
     }
 }
 
