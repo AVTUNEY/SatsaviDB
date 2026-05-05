@@ -83,8 +83,9 @@ public class RTreeIndex
     public int NumDimensions => CoordColumns.Count / 2;
     public long MaxRowid;
 
-    public IEnumerable<long> QueryRange(double[] mins, double[] maxs)
+    public List<long> QueryRange(double[] mins, double[] maxs)
     {
+        var result = new List<long>();
         foreach (var kv in Entries)
         {
             var coords = kv.Value;
@@ -97,8 +98,9 @@ public class RTreeIndex
                 if (d < maxs.Length && maxs[d] < entMin) { match = false; break; }
                 if (d < mins.Length && mins[d] > entMax) { match = false; break; }
             }
-            if (match) yield return kv.Key;
+            if (match) result.Add(kv.Key);
         }
+        return result;
     }
 }
 

@@ -3240,7 +3240,7 @@ public sealed partial class VdbeExecutor
                 case Opcode.FilterAdd:
                     {
                         ref Mem fReg = ref aMem[op.P1];
-                        if (fReg.BloomFilter == null) fReg.BloomFilter = new HashSet<long>(256);
+                        if (fReg.BloomFilter == null) fReg.BloomFilter = new HashSet<long>(16);
                         long h = 0;
                         for (int i = 0; i < op.P4.I; i++)
                             h = HashMem(aMem[op.P3 + i], h);
@@ -3386,7 +3386,9 @@ public sealed partial class VdbeExecutor
                         if (parts.Length < 2) break;
                         var vtName = parts[0];
                         var moduleName = parts[1];
-                        var moduleArgs = parts.Skip(2).Where(s => s.Length > 0).ToList();
+                        var moduleArgs = new List<string>(parts.Length - 2);
+                        for (int _mi = 2; _mi < parts.Length; _mi++)
+                            if (parts[_mi].Length > 0) moduleArgs.Add(parts[_mi]);
                         var vtSchema = vtConn.Schema;
 
                         if (vtSchema.FindTable(vtName) != null) break;
@@ -3395,11 +3397,13 @@ public sealed partial class VdbeExecutor
                         {
                             case "fts5":
                                 {
-                                    var cols = moduleArgs
-                                        .Where(a => !a.Contains('='))
-                                        .Select(a => a.Trim().Trim('\'', '"'))
-                                        .Where(a => a.Length > 0)
-                                        .ToList();
+                                    var cols = new List<string>(moduleArgs.Count);
+                                    foreach (var a in moduleArgs)
+                                    {
+                                        if (a.Contains('=')) continue;
+                                        var trimmed = a.Trim().Trim('\'', '"');
+                                        if (trimmed.Length > 0) cols.Add(trimmed);
+                                    }
                                     var ti = new TableInfo { Name = vtName, IsFts5 = true };
                                     ti.Columns.Add(new ColumnInfo { Name = vtName, TypeName = "TEXT" });
                                     foreach (var col in cols)
@@ -3421,7 +3425,9 @@ public sealed partial class VdbeExecutor
                             case "rtree":
                             case "rtree_i32":
                                 {
-                                    var colNames = moduleArgs.Select(a => a.Trim().Trim('\'', '"')).ToList();
+                                    var colNames = new List<string>(moduleArgs.Count);
+                                    foreach (var a in moduleArgs)
+                                        colNames.Add(a.Trim().Trim('\'', '"'));
                                     var ti = new TableInfo { Name = vtName, IsRTree = true };
                                     for (var ci = 0; ci < colNames.Count; ci++)
                                     {
@@ -3433,7 +3439,7 @@ public sealed partial class VdbeExecutor
 
                                     var rtIdx = new RTreeIndex();
                                     if (colNames.Count > 0) rtIdx.IdColumn = colNames[0];
-                                    rtIdx.CoordColumns = colNames.Skip(1).ToList();
+                                    rtIdx.CoordColumns = colNames.Count > 1 ? colNames.GetRange(1, colNames.Count - 1) : new List<string>();
                                     ti.RTreeIndex = rtIdx;
                                     ti.PkColumnIndex = 0;
                                     vtSchema.AddTable(ti);
@@ -4061,7 +4067,7 @@ public sealed partial class VdbeExecutor
                                     : (double)IntVal(aMem[firstReg + d * 2 + 1]);
                             }
 
-                            cur.RTreeMatchRowids = cur.RTreeTable.QueryRange(mins, maxs).ToList();
+                            cur.RTreeMatchRowids = cur.RTreeTable.QueryRange(mins, maxs);
                             cur.RTreeMatchIdx = 0;
                         }
 

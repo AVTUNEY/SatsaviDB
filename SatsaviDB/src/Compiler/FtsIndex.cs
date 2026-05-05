@@ -86,17 +86,17 @@ public class FtsIndex
         if (N == 0) return 0.0;
         foreach (var term in queryTerms)
         {
-            var toks = MatchingTokens(term);
+            var toksSet = new HashSet<string>(MatchingTokens(term), StringComparer.OrdinalIgnoreCase);
             int tf = 0;
             if (Docs.TryGetValue(rowid, out var vals))
             {
                 foreach (var val in vals)
                     if (val != null)
                         foreach (var t in Tokenize(val))
-                            if (toks.Contains(t)) tf++;
+                            if (toksSet.Contains(t)) tf++;
             }
             int df = 0;
-            foreach (var tok in toks)
+            foreach (var tok in toksSet)
                 if (Inverted.TryGetValue(tok, out var s)) df += s.Count;
             if (df == 0 || tf == 0) continue;
             double idf = Math.Log((N - df + 0.5) / (df + 0.5) + 1.0);
@@ -329,7 +329,8 @@ public class FtsIndex
         {
             var phrase = toks[pos].Trim('"');
             pos++;
-            var phraseTerms = Tokenize(phrase).Select(t => PorterStem(t)).ToList();
+            var phraseTerms = new List<string>();
+            foreach (var pt in Tokenize(phrase)) phraseTerms.Add(PorterStem(pt));
             return new QueryNode { Kind = QueryNodeKind.Phrase, PhraseTerms = phraseTerms };
         }
         var t = toks[pos++];

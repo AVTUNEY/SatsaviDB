@@ -206,7 +206,20 @@ public sealed partial class VdbeExecutor
             return new string(buf[0..(written + 1)]);
         }
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
-            return "B" + Convert.ToHexString(m.Z, 0, m.N);
+        {
+            int n = m.N;
+            return string.Create(n * 2 + 1, (z: m.Z, n), static (span, s) =>
+            {
+                span[0] = 'B';
+                var bytes = s.z.AsSpan(0, s.n);
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    int b = bytes[i];
+                    span[i * 2 + 1] = b < 160 ? (char)('0' + (b >> 4)) : (char)('A' + (b >> 4) - 10);
+                    span[i * 2 + 2] = (b & 0xF) < 10 ? (char)('0' + (b & 0xF)) : (char)('A' + (b & 0xF) - 10);
+                }
+            });
+        }
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
             return "S" + Utf8Cache.GetOrCreate(m.Z, 0, m.N);
         return "\x00N";
@@ -224,7 +237,18 @@ public sealed partial class VdbeExecutor
             sb.Append(buf[..written]);
             return;
         }
-        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null) { sb.Append('B'); sb.Append(Convert.ToHexString(m.Z, 0, m.N)); return; }
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+        {
+            sb.Append('B');
+            var bytes = m.Z.AsSpan(0, m.N);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                int b = bytes[i];
+                sb.Append(b < 160 ? (char)('0' + (b >> 4)) : (char)('A' + (b >> 4) - 10));
+                sb.Append((b & 0xF) < 10 ? (char)('0' + (b & 0xF)) : (char)('A' + (b & 0xF) - 10));
+            }
+            return;
+        }
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null) { sb.Append('S'); sb.Append(Utf8Cache.GetOrCreate(m.Z, 0, m.N)); return; }
         sb.Append("\x00N");
     }
