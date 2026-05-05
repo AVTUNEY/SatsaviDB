@@ -88,24 +88,23 @@ public sealed class SatsaviCommand : IDisposable
     private static bool IsDdlStatement(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql)) return false;
-        var trimmed = sql.Trim();
+        var trimmed = sql.AsSpan().Trim();
         if (trimmed.Length < 6) return false;
-
-        var upper = trimmed.ToUpperInvariant();
-        return upper.StartsWith("CREATE") || upper.StartsWith("DROP") ||
-               upper.StartsWith("ALTER") || upper.StartsWith("PRAGMA") ||
-               upper.StartsWith("ANALYZE");
+        return trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DROP", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ANALYZE", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsDmlStatement(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql)) return false;
-        var trimmed = sql.Trim();
+        var trimmed = sql.AsSpan().Trim();
         if (trimmed.Length < 6) return false;
-
-        var upper = trimmed.ToUpperInvariant();
-        return upper.StartsWith("INSERT") || upper.StartsWith("UPDATE") ||
-               upper.StartsWith("DELETE");
+        return trimmed.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
     }
 
     public object? ExecuteScalar()

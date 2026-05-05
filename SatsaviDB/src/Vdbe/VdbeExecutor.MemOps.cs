@@ -20,9 +20,12 @@ public sealed partial class VdbeExecutor
         return MemArrayPool.Rent(n);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>
+        s_utf8Cache = new(StringComparer.Ordinal);
+
     private static Mem StringMem(string s)
     {
-        var bytes = Encoding.UTF8.GetBytes(s);
+        var bytes = s_utf8Cache.GetOrAdd(s, static k => Encoding.UTF8.GetBytes(k));
         return new Mem { Flags = MemFlags.Str, Z = bytes, N = bytes.Length };
     }
 

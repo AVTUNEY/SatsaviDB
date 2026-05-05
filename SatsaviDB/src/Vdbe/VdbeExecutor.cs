@@ -884,12 +884,7 @@ public sealed partial class VdbeExecutor
                                     var srcFts = vtOpenConn.Schema.FindTable(vtTbl.Fts5VocabSource ?? "");
                                     if (srcFts?.FtsIndex != null)
                                     {
-                                        var inverted = srcFts.FtsIndex.Inverted;
-                                        var vocabList = new List<(string term, long doc, long cnt)>(inverted.Count);
-                                        foreach (var kv in inverted)
-                                            vocabList.Add((kv.Key, (long)kv.Value.Count, (long)kv.Value.Count));
-                                        vocabList.Sort((a, b) => StringComparer.Ordinal.Compare(a.term, b.term));
-                                        cur.Fts5VocabRows = vocabList;
+                                        cur.Fts5VocabRows = srcFts.FtsIndex.GetSortedVocab();
                                     }
                                     else
                                     {

@@ -10,6 +10,22 @@ public class FtsIndex
     public double AvgDocLength;
     private int _totalDocLength;
 
+    private List<(string term, long doc, long cnt)>? _sortedVocabCache;
+    private int _vocabCacheVersion = -1;
+
+    public List<(string term, long doc, long cnt)> GetSortedVocab()
+    {
+        if (_sortedVocabCache != null && _vocabCacheVersion == Inverted.Count)
+            return _sortedVocabCache;
+        var list = new List<(string term, long doc, long cnt)>(Inverted.Count);
+        foreach (var kv in Inverted)
+            list.Add((kv.Key, (long)kv.Value.Count, (long)kv.Value.Count));
+        list.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.term, b.term));
+        _sortedVocabCache = list;
+        _vocabCacheVersion = Inverted.Count;
+        return list;
+    }
+
     public void Index(long rowid, string[] vals)
     {
         Docs[rowid] = vals;
