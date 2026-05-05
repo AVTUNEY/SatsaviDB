@@ -1,10 +1,13 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 
 namespace SatsaviDB.Vdbe;
 
 public class HashJoinTable
 {
+    private static readonly ArrayPool<object?> s_valuesPool = ArrayPool<object?>.Shared;
+
     private readonly Dictionary<ulong, List<RowData>> _buckets;
     private readonly int _bucketCount;
     private long _rowCount;
@@ -47,6 +50,8 @@ public class HashJoinTable
         _rowCount++;
         _memoryUsage += row.EstimatedMemoryUsage;
     }
+
+    public static object?[] RentValues(int count) => s_valuesPool.Rent(count);
 
     public List<RowData>? Lookup(ulong hashKey)
     {
@@ -121,6 +126,10 @@ public class HashJoinTable
 
     public void Clear()
     {
+        foreach (var kvp in _buckets)
+            foreach (var row in kvp.Value)
+                if (row.Values is { Length: > 0 })
+                    s_valuesPool.Return(row.Values, clearArray: true);
         _buckets.Clear();
         _rowCount = 0;
         _memoryUsage = 0;

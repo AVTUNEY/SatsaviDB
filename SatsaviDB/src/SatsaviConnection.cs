@@ -17,6 +17,9 @@ public sealed class SatsaviConnection : IDisposable
     private SatsaviTransaction? _currentTransaction;
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
+    private readonly QueryPlanCache _queryPlanCache = new(256);
+    public bool EnableQueryPlanCache { get; set; } = true;
+    public QueryPlanCache QueryPlanCache => _queryPlanCache;
 
     public DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
@@ -113,6 +116,7 @@ public sealed class SatsaviConnection : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _queryPlanCache.Dispose();
         Close();
     }
 
@@ -228,13 +232,13 @@ public sealed class SatsaviConnection : IDisposable
     {
         EnsureOpen();
 
-        if (GlobalConfig.Instance.EnableQueryPlanCache)
+        if (EnableQueryPlanCache)
         {
             string normalized = SqlNormalizer.Normalize(sql);
             string schemaKey = GetSchemaKey();
             string cacheKey = $"{schemaKey}:{normalized}";
 
-            if (GlobalConfig.Instance.QueryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
+            if (_queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
             {
                 cachedVdbe!.Btree = _btree;
                 cachedVdbe.Db = this;
@@ -264,12 +268,12 @@ public sealed class SatsaviConnection : IDisposable
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
 
-        if (GlobalConfig.Instance.EnableQueryPlanCache)
+        if (EnableQueryPlanCache)
         {
             string normalized = SqlNormalizer.Normalize(sql);
             string schemaKey = GetSchemaKey();
             string cacheKey = $"{schemaKey}:{normalized}";
-            GlobalConfig.Instance.QueryPlanCache.CachePlan(cacheKey, stmt.Vdbe);
+            _queryPlanCache.CachePlan(cacheKey, stmt.Vdbe);
         }
 
         return stmt;

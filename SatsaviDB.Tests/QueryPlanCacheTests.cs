@@ -31,7 +31,7 @@ public sealed class QueryPlanCacheTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES(1, 'a'), (2, 'b'), (3, 'c')");
 
-        var cache = GlobalConfig.Instance.QueryPlanCache;
+        var cache = _conn.QueryPlanCache;
         cache.Clear();
 
 
@@ -58,7 +58,7 @@ public sealed class QueryPlanCacheTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY)");
         DbHelper.Exec(_conn, "INSERT INTO t1 VALUES(1)");
 
-        var cache = GlobalConfig.Instance.QueryPlanCache;
+        var cache = _conn.QueryPlanCache;
         cache.Clear();
 
 
@@ -85,7 +85,7 @@ public sealed class QueryPlanCacheTests : IDisposable
                 $"INSERT INTO perf_test VALUES({i}, 'name_{i}', {i * 1.5})");
         }
 
-        var cache = GlobalConfig.Instance.QueryPlanCache;
+        var cache = _conn.QueryPlanCache;
         cache.Clear();
 
         const string sql = @"SELECT id, name, value FROM perf_test 
@@ -217,7 +217,7 @@ public sealed class QueryPlanCacheTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE t2(id INT)");
         DbHelper.Exec(_conn, "INSERT INTO t2 VALUES(1)");
 
-        var cache = GlobalConfig.Instance.QueryPlanCache;
+        var cache = _conn.QueryPlanCache;
         cache.Clear();
 
 

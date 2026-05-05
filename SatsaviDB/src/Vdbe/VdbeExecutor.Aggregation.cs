@@ -105,9 +105,10 @@ public sealed partial class VdbeExecutor
         if (!_hashTables.TryGetValue(hashTableId, out var hashTable))
             return;
 
+        var valuesArr = HashJoinTable.RentValues(valueCount);
         var rowData = new RowData
         {
-            Values = new object?[valueCount],
+            Values = valuesArr,
             EstimatedMemoryUsage = 50
         };
 
@@ -125,7 +126,7 @@ public sealed partial class VdbeExecutor
             else if ((val.Flags & MemFlags.Blob) != 0)
                 objVal = val.Z != null ? val.Z[..val.N] : null;
 
-            rowData.Values[i] = objVal;
+            valuesArr[i] = objVal;
             if (objVal is string str)
                 rowData.EstimatedMemoryUsage += str.Length;
             else if (objVal is byte[] bytes)

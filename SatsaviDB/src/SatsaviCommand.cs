@@ -79,6 +79,7 @@ public sealed class SatsaviCommand : IDisposable
         {
             GlobalConfig.Instance.QueryPlanCache.Clear();
             GlobalConfig.Instance.ResultSetCache.Clear();
+            Connection?.QueryPlanCache.Clear();
         }
 
         return (int)changes;

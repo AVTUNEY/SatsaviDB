@@ -114,7 +114,22 @@ public struct Mem
     public void SetStringSpan(ReadOnlySpan<byte> data)
     {
         const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
-        if (Z == null || Z.Length < data.Length || (Flags & NotOwnedMask) != 0)
+        if ((Flags & NotOwnedMask) != 0)
+        {
+            if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
+            {
+                var ownedBuf = GC.AllocateUninitializedArray<byte>(Z.Length);
+                data.CopyTo(ownedBuf);
+                Z = ownedBuf;
+            }
+            else
+            {
+                Release();
+                Z = GC.AllocateUninitializedArray<byte>(data.Length);
+                data.CopyTo(Z);
+            }
+        }
+        else if (Z == null || Z.Length < data.Length)
         {
             Release();
             Z = GC.AllocateUninitializedArray<byte>(data.Length);
@@ -133,7 +148,22 @@ public struct Mem
     public void SetBlobSpan(ReadOnlySpan<byte> data)
     {
         const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
-        if (Z == null || Z.Length < data.Length || (Flags & NotOwnedMask) != 0)
+        if ((Flags & NotOwnedMask) != 0)
+        {
+            if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
+            {
+                var ownedBuf = GC.AllocateUninitializedArray<byte>(Z.Length);
+                data.CopyTo(ownedBuf);
+                Z = ownedBuf;
+            }
+            else
+            {
+                Release();
+                Z = GC.AllocateUninitializedArray<byte>(data.Length);
+                data.CopyTo(Z);
+            }
+        }
+        else if (Z == null || Z.Length < data.Length)
         {
             Release();
             Z = GC.AllocateUninitializedArray<byte>(data.Length);
@@ -314,9 +344,9 @@ public sealed class VdbeCursor
 public sealed class SorterState
 {
     private static readonly System.Buffers.ArrayPool<Mem> s_memPool =
-        System.Buffers.ArrayPool<Mem>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 4);
+        System.Buffers.ArrayPool<Mem>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 32);
     private static readonly System.Buffers.ArrayPool<int> s_intPool =
-        System.Buffers.ArrayPool<int>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 4);
+        System.Buffers.ArrayPool<int>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 32);
     private static readonly System.Buffers.ArrayPool<byte> s_bytePool =
         System.Buffers.ArrayPool<byte>.Create(maxArrayLength: 1 << 20, maxArraysPerBucket: 65536);
 
