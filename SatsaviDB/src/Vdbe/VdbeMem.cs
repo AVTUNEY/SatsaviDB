@@ -29,7 +29,7 @@ public enum Affinity : byte
 
 public static class VdbeMem
 {
-    private static readonly Action<object?> s_returnByteArrayToPool =
+    internal static readonly Action<object?> s_returnByteArrayToPool =
         z => ArrayPool<byte>.Shared.Return((byte[])z!);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -164,7 +164,7 @@ public static class VdbeMem
         m.Enc = TextEncoding.Utf8;
     }
 
-    private static string FormatDouble(double v)
+    internal static string FormatDouble(double v)
     {
         if (double.IsInfinity(v)) return v > 0 ? "Inf" : "-Inf";
         if (double.IsNaN(v)) return "NaN";

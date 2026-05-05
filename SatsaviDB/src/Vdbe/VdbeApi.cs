@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using SatsaviDB.Utils.Memory;
 
@@ -156,6 +157,10 @@ public sealed class SatsaviStatement : IDisposable
         if (!TryColSlot(col, out int s)) return null;
         ref var m = ref _v.PResultRow![s];
         if ((m.Flags & MemFlags.Null) != 0) return null;
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return m.I.ToString(CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Real) != 0)
+            return VdbeMem.FormatDouble(m.R);
         VdbeMem.Stringify(ref m);
         return m.Z != null ? Encoding.UTF8.GetString(m.Z, 0, m.N) : string.Empty;
     }

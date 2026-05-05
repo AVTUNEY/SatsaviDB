@@ -1,16 +1,10 @@
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SatsaviDB.Compiler;
-using SatsaviDB.Functions;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils;
 using SatsaviDB.Utils.Caching;
-using SatsaviDB.Utils.Common;
 using SatsaviDB.Utils.Memory;
-using SatsaviDB.Utils.Statistics;
 
 namespace SatsaviDB.Vdbe;
 
@@ -317,7 +311,7 @@ public sealed partial class VdbeExecutor
             hdrTotal = hdrLen + hdrSizeVarintLen;
 
         int totalSize = hdrTotal + dataLen;
-        var record = GC.AllocateUninitializedArray<byte>(totalSize);
+        var record = ArrayPool<byte>.Shared.Rent(totalSize);
         var span = record.AsSpan();
         int pos = WriteVarint(span, (ulong)hdrTotal);
         for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);

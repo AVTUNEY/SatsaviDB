@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using SatsaviDB.Utils.Common;
 
@@ -77,9 +78,9 @@ public sealed class TopKHeap
             return Array.Empty<int>();
 
         int[] result = new int[_heap.Count];
-        int[] temp = GC.AllocateUninitializedArray<int>(_heap.Count);
+        int[] temp = ArrayPool<int>.Shared.Rent(_heap.Count);
         CollectionsMarshal.AsSpan(_heap).CopyTo(temp);
-        int size = temp.Length;
+        int size = _heap.Count;
 
         for (int i = 0; i < result.Length; i++)
         {
@@ -89,6 +90,7 @@ public sealed class TopKHeap
                 SiftDownArray(temp, 0, size);
         }
 
+        ArrayPool<int>.Shared.Return(temp);
         Array.Reverse(result);
         return result;
     }

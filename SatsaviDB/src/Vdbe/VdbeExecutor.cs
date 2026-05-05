@@ -330,11 +330,16 @@ public sealed partial class VdbeExecutor
                                     subSet.Add(MakeRowHash(row));
                             }
 
-                            eph.EphRows.RemoveAll(r =>
+                            for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
                             {
+                                var r = eph.EphRows[_i];
                                 var desRow = DeserializeEphRow(r);
-                                return !subSet.Contains(MakeRowHash(desRow));
-                            });
+                                if (!subSet.Contains(MakeRowHash(desRow)))
+                                {
+                                    ArrayPool<byte>.Shared.Return(r);
+                                    eph.EphRows.RemoveAt(_i);
+                                }
+                            }
                             var ephValueSet = EphemeralSetPool.Rent();
                             foreach (var r in eph.EphRows)
                             {
@@ -357,11 +362,16 @@ public sealed partial class VdbeExecutor
                                     subSet.Add(MakeRowHash(row));
                             }
 
-                            eph.EphRows.RemoveAll(r =>
+                            for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
                             {
+                                var r = eph.EphRows[_i];
                                 var desRow = DeserializeEphRow(r);
-                                return subSet.Contains(MakeRowHash(desRow));
-                            });
+                                if (subSet.Contains(MakeRowHash(desRow)))
+                                {
+                                    ArrayPool<byte>.Shared.Return(r);
+                                    eph.EphRows.RemoveAt(_i);
+                                }
+                            }
                             var ephValueSet = EphemeralSetPool.Rent();
                             foreach (var r in eph.EphRows)
                             {
@@ -385,8 +395,12 @@ public sealed partial class VdbeExecutor
                                 var desRow = DeserializeEphRow(existRow);
                                 if (mergeSet.Add(MakeRowHash(desRow)))
                                     dedupedRows.Add(existRow);
+                                else
+                                    ArrayPool<byte>.Shared.Return(existRow); // return duplicate row bytes to pool
                             }
 
+                            // Items in dedupedRows were moved out — clear without returning them again
+                            if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
                             EphemeralRowListPool.Return(eph.EphRows);
                             eph.EphRows = dedupedRows;
                             EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
@@ -1524,7 +1538,7 @@ public sealed partial class VdbeExecutor
 
                         if (cur.IsEphemeral && cur.EphRows != null)
                         {
-                            byte[] recDataEph = GC.AllocateUninitializedArray<byte>(recDataLen);
+                            byte[] recDataEph = ArrayPool<byte>.Shared.Rent(recDataLen);
                             recDataBuf.AsSpan(0, recDataLen).CopyTo(recDataEph);
                             cur.EphRows.Add(recDataEph);
                             _v.NChange++;

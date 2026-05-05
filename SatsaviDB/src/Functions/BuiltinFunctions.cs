@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -216,8 +217,12 @@ internal static partial class BuiltinFunctions
         dst.ESubtype = src.ESubtype;
         if (src.Z != null)
         {
-            dst.Z = (byte[])src.Z.Clone();
+            byte[] buf = ArrayPool<byte>.Shared.Rent(src.N);
+            src.Z.AsSpan(0, src.N).CopyTo(buf);
+            dst.Z = buf;
             dst.N = src.N;
+            dst.Flags |= MemFlags.Dyn;
+            dst.XDel = VdbeMem.s_returnByteArrayToPool;
         }
     }
 
