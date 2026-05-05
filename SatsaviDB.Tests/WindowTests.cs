@@ -60,6 +60,24 @@ public class WindowFunctionTests : IDisposable
             DbHelper.ColumnTimeout(_conn, "SELECT RANK() OVER (ORDER BY score DESC) FROM rank_t"));
 
     [Fact]
+    public void RankPartitionByLimit()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE part_t (id INTEGER PRIMARY KEY, cat TEXT, score INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO part_t VALUES (1,'A',100),(2,'A',90),(3,'A',80),(4,'B',70),(5,'B',60)");
+        var rows = DbHelper.ColumnTimeout(_conn,
+            "SELECT RANK() OVER (PARTITION BY cat ORDER BY score DESC) FROM part_t LIMIT 3");
+        Assert.Equal(3, rows.Count);
+    }
+
+    [Fact]
+    public void RowNumberNoPartitionLimit()
+    {
+        var rows = DbHelper.ColumnTimeout(_conn,
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM wf LIMIT 2");
+        Assert.Equal(new[] { "1", "2" }, rows);
+    }
+
+    [Fact]
     public void DenseRank()
         => Assert.Equal(["1", "2", "2", "3"],
             DbHelper.ColumnTimeout(_conn, "SELECT DENSE_RANK() OVER (ORDER BY score DESC) FROM rank_t"));

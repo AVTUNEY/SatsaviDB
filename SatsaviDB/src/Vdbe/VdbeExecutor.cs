@@ -1638,6 +1638,19 @@ public sealed partial class VdbeExecutor
                                 cur.NullRow = false;
                             }
                         }
+                        else if (cur?.IsEphemeral == true && cur.EphRows != null)
+                        {
+                            // Ephemeral rowids are 1-based; seek to EphRows[rid-1]
+                            int ephIdx = (int)rid - 1;
+                            exists = ephIdx >= 0 && ephIdx < cur.EphRows.Count;
+                            if (exists)
+                            {
+                                cur.EphReadIdx = ephIdx;
+                                cur.ARow = cur.EphRows[ephIdx];
+                                cur.NullRow = false;
+                                cur.CacheStatus = 0;
+                            }
+                        }
                         else if (cur?.PBtCursor != null)
                         {
                             var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
@@ -2596,7 +2609,8 @@ public sealed partial class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IsEphemeral == true && cur.EphRows != null)
                         {
-                            cur.EphRows.Clear();
+                            if (cur.EphRows is EphemeralRowList erl) erl.Reset();
+                            else cur.EphRows.Clear();
                             cur.EphReadIdx = 0;
                             cur.NullRow = true;
                             cur.ARow = null;
@@ -2721,8 +2735,9 @@ public sealed partial class VdbeExecutor
                         cur.IsEphemeral = true;
                         cur.NullRow = false;
                         if (cur.EphRows == null)
-                            cur.EphRows = EphemeralRowListPool.Rent();
-                        cur.EphRows.Clear();
+                             cur.EphRows = EphemeralRowListPool.Rent();
+                        if (cur.EphRows is EphemeralRowList erlJ) erlJ.Reset();
+                        else cur.EphRows.Clear();
                         cur.EphReadIdx = -1;
 
                         string? jsonText = null;
@@ -2777,7 +2792,8 @@ public sealed partial class VdbeExecutor
                         tvfCur.NullRow = false;
                         if (tvfCur.EphRows == null)
                             tvfCur.EphRows = EphemeralRowListPool.Rent();
-                        tvfCur.EphRows.Clear();
+                        if (tvfCur.EphRows is EphemeralRowList erlT) erlT.Reset();
+                        else tvfCur.EphRows.Clear();
                         tvfCur.EphReadIdx = -1;
 
                         if (string.Equals(tvfName, "json_each", StringComparison.OrdinalIgnoreCase) ||
@@ -4103,7 +4119,9 @@ public sealed partial class VdbeExecutor
                                 long rowid = 0;
                                 if (!cursor.NullRow)
                                 {
-                                    if (cursor.FtsTable != null)
+                                    if (cursor.IsEphemeral)
+                                        rowid = cursor.EphReadIdx + 1; // 1-based rowid for ephemeral rows
+                                    else if (cursor.FtsTable != null)
                                         rowid = cursor.FtsCurrentRowid;
                                     else if (cursor.RTreeTable != null)
                                         rowid = cursor.RTreeCurrentRowid;

@@ -746,6 +746,28 @@ public static partial class SelectCompiler
                 outerSortBase = ctx.AllocTemp(nOuterOB + nCols);
             }
 
+            int wLimitReg = -1;
+            int wOffsetReg = -1;
+            bool hasWLimit = sel.Limit != null;
+            int wLimitHitLabel = hasWLimit ? b.MakeLabel() : -1;
+            if (sel.Limit != null)
+            {
+                wLimitReg = ctx.AllocTemp();
+                ExprCompiler.Compile(sel.Limit, wLimitReg, ctx);
+                int wLimitZeroLabel = b.MakeLabel();
+                b.AddOp2(Opcode.IfNot, wLimitReg, wLimitZeroLabel);
+                int wLimitSkipZero = b.MakeLabel();
+                b.AddOp2(Opcode.Goto, 0, wLimitSkipZero);
+                b.ResolveLabel(wLimitZeroLabel);
+                b.AddOp0(Opcode.Halt);
+                b.ResolveLabel(wLimitSkipZero);
+            }
+            if (sel.Offset != null)
+            {
+                wOffsetReg = ctx.AllocTemp();
+                ExprCompiler.Compile(sel.Offset, wOffsetReg, ctx);
+            }
+
             b.AddOp2(Opcode.Rewind, wSorterCur, wSortEndLabel);
             int wSortLoopTop = b.Vdbe.NOp;
 
@@ -1053,11 +1075,29 @@ public static partial class SelectCompiler
             }
             else
             {
+                // OFFSET: if offset > 0 decrement and skip this row
+                int wSkipRowLabel = -1;
+                if (wOffsetReg >= 0)
+                {
+                    wSkipRowLabel = b.MakeLabel();
+                    int wDontSkipLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, wOffsetReg, wDontSkipLabel);  // offset==0 → don't skip
+                    b.AddOp2(Opcode.AddImm, wOffsetReg, -1);              // decrement offset
+                    b.AddOp2(Opcode.Goto, 0, wSkipRowLabel);              // jump past ResultRow
+                    b.ResolveLabel(wDontSkipLabel);
+                }
                 b.AddOp2(Opcode.ResultRow, wResultBase, nCols);
+                // LIMIT: decrement; jump to end when exhausted
+                if (wLimitReg >= 0)
+                    b.AddOp2(Opcode.DecrJumpZero, wLimitReg, wLimitHitLabel);
+                if (wSkipRowLabel >= 0)
+                    b.ResolveLabel(wSkipRowLabel);
             }
             ctx.HavingResultMap = null;
 
             b.AddOp2(Opcode.SorterNext, wSorterCur, wSortLoopTop);
+            if (hasWLimit && !hasOuterOrderBy)
+                b.ResolveLabel(wLimitHitLabel);
             b.ResolveLabel(wSortEndLabel);
 
             if (hasOuterOrderBy)
@@ -1068,9 +1108,25 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.Rewind, outerSortCur, outerDrainEnd);
                 int outerDrainTop = b.Vdbe.NOp;
                 b.AddOp3(Opcode.SorterData, outerSortCur, outerDrainBase, nCols);
+                int outerSkipRowLabel = -1;
+                if (wOffsetReg >= 0)
+                {
+                    outerSkipRowLabel = b.MakeLabel();
+                    int outerDontSkipLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, wOffsetReg, outerDontSkipLabel);
+                    b.AddOp2(Opcode.AddImm, wOffsetReg, -1);
+                    b.AddOp2(Opcode.Goto, 0, outerSkipRowLabel);
+                    b.ResolveLabel(outerDontSkipLabel);
+                }
                 b.AddOp2(Opcode.ResultRow, outerDrainBase, nCols);
+                if (wLimitReg >= 0)
+                    b.AddOp2(Opcode.DecrJumpZero, wLimitReg, wLimitHitLabel);
+                if (outerSkipRowLabel >= 0)
+                    b.ResolveLabel(outerSkipRowLabel);
                 b.AddOp2(Opcode.SorterNext, outerSortCur, outerDrainTop);
                 b.ResolveLabel(outerDrainEnd);
+                if (hasWLimit)
+                    b.ResolveLabel(wLimitHitLabel);
             }
 
             b.AddOp0(Opcode.Halt);

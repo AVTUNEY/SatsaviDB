@@ -317,6 +317,8 @@ public sealed class SorterState
         System.Buffers.ArrayPool<Mem>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 4);
     private static readonly System.Buffers.ArrayPool<int> s_intPool =
         System.Buffers.ArrayPool<int>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 4);
+    private static readonly System.Buffers.ArrayPool<byte> s_bytePool =
+        System.Buffers.ArrayPool<byte>.Create(maxArrayLength: 1 << 20, maxArraysPerBucket: 65536);
 
     public Mem[] Buf = Array.Empty<Mem>();
     public int[] SortedIdx = Array.Empty<int>();
@@ -391,14 +393,14 @@ public sealed class SorterState
         };
         if (src.Z != null && src.N > 0)
         {
-            var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(src.N);
+            var buf = s_bytePool.Rent(src.N);
             src.Z.AsSpan(0, src.N).CopyTo(buf);
             dst.Z = buf;
             dst.N = src.N;
         }
         if (prev != null && (prevFlags & (MemFlags.Str | MemFlags.Blob)) != 0)
         {
-            System.Buffers.ArrayPool<byte>.Shared.Return(prev, clearArray: false);
+            s_bytePool.Return(prev, clearArray: false);
         }
     }
 
@@ -406,7 +408,7 @@ public sealed class SorterState
     {
         if (m.Z != null && (m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
         {
-            System.Buffers.ArrayPool<byte>.Shared.Return(m.Z, clearArray: false);
+            s_bytePool.Return(m.Z, clearArray: false);
         }
         m = default;
     }
