@@ -169,16 +169,21 @@ public static class VdbeMem
         if (double.IsInfinity(v)) return v > 0 ? "Inf" : "-Inf";
         if (double.IsNaN(v)) return "NaN";
 
-        var s = v.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
+        Span<char> buf = stackalloc char[34];
+        v.TryFormat(buf, out int written, "G15", System.Globalization.CultureInfo.InvariantCulture);
 
         bool needsDot = true;
-        foreach (var c in s)
+        for (int i = 0; i < written; i++)
         {
-            if (c == '.' || c == 'E' || c == 'e' || c == 'N' || c == 'I')
-            { needsDot = false; break; }
+            char c = buf[i];
+            if (c == '.' || c == 'E' || c == 'e') { needsDot = false; break; }
         }
-        if (needsDot) s += ".0";
-        return s;
+        if (needsDot)
+        {
+            buf[written] = '.'; buf[written + 1] = '0';
+            written += 2;
+        }
+        return new string(buf[..written]);
     }
 
     public static void ApplyAffinity(ref Mem m, Affinity aff, byte enc)

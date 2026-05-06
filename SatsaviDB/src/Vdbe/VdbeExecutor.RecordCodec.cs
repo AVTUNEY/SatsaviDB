@@ -21,6 +21,7 @@ public sealed partial class VdbeExecutor
         while (pos < hdrEnd && typeCount < 64)
             typesBuf[typeCount++] = ReadVarint(data, ref pos);
         var results = new string[typeCount];
+        Span<char> numBuf = stackalloc char[32];
         for (int i = 0; i < typeCount; i++)
         {
             var t = typesBuf[i];
@@ -52,13 +53,15 @@ public sealed partial class VdbeExecutor
                 if (t == 7 && sz == 8)
                 {
                     var v = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(pos, 8));
-                    results[i] = v.ToString();
+                    v.TryFormat(numBuf, out int numLen, "G", System.Globalization.CultureInfo.InvariantCulture);
+                    results[i] = new string(numBuf[..numLen]);
                 }
                 else
                 {
                     long iv = 0;
                     for (int b = 0; b < sz; b++) iv = (iv << 8) | data[pos + b];
-                    results[i] = iv.ToString();
+                    iv.TryFormat(numBuf, out int numLen);
+                    results[i] = new string(numBuf[..numLen]);
                 }
 
                 pos += (int)sz;

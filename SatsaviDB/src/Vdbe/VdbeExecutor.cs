@@ -3173,7 +3173,8 @@ public sealed partial class VdbeExecutor
                         var fkTargetTable = op.P4.Z;
                         var fkSchema = fkConn.Schema;
                         var fkBase = op.P1;
-                        var fkQueries = new System.Text.StringBuilder();
+                        var fkQueries = _fkQueryBuilder ??= new StringBuilder(512);
+                        fkQueries.Clear();
                         var first = true;
                         var fkGlobalId = 0;
 

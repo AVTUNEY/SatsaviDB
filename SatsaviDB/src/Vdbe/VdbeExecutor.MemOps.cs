@@ -253,6 +253,9 @@ public sealed partial class VdbeExecutor
     [ThreadStatic]
     private static StringBuilder? _rowHashBuilder;
 
+    [ThreadStatic]
+    private static StringBuilder? _fkQueryBuilder;
+
     private string MakeRowHash(Mem[] row)
     {
         if (row.Length == 0) return string.Empty;
