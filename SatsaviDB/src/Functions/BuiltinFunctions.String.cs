@@ -268,9 +268,11 @@ internal static partial class BuiltinFunctions
         var n = (int)Int64(args[1]);
         if (n <= 0 || s.Length == 0) { ctx.SetText(""); return; }
         if (s.Length == 1) { ctx.SetText(new string(s[0], n)); return; }
-        var sb = new StringBuilder(s.Length * n);
-        for (int i = 0; i < n; i++) sb.Append(s);
-        ctx.SetText(sb.ToString());
+        ctx.SetText(string.Create(s.Length * n, (s, n), static (span, state) =>
+        {
+            for (int i = 0; i < state.n; i++)
+                state.s.AsSpan().CopyTo(span[(i * state.s.Length)..]);
+        }));
     }
 
     private static void Reverse(SatsaviContext ctx, Mem[] args)

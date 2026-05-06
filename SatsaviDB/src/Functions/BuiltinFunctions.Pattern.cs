@@ -159,9 +159,11 @@ internal static partial class BuiltinFunctions
 
     private static bool LikeMatchImpl(string pattern, string text, char? escape, bool caseSensitive = false)
     {
-        // Pre-uppercase both strings once so inner loop uses plain == instead of per-char ToUpperInvariant
-        if (!caseSensitive && escape == null)
-            return LikeMatchCore(pattern.ToUpperInvariant(), 0, text.ToUpperInvariant(), 0, null, true);
+        if (!caseSensitive)
+        {
+            var upperEsc = escape.HasValue ? char.ToUpperInvariant(escape.Value) : (char?)null;
+            return LikeMatchCore(pattern.ToUpperInvariant(), 0, text.ToUpperInvariant(), 0, upperEsc, true);
+        }
         return LikeMatchCore(pattern, 0, text, 0, escape, caseSensitive);
     }
 
@@ -211,7 +213,7 @@ internal static partial class BuiltinFunctions
         var ti = conn.Schema.FindTable(tableName);
         if (ti?.FtsIndex == null) { ctx.SetInt64(1); return; }
         var matches = ti.FtsIndex.Match(query);
-        bool matched = matches.Any(r => r == rowid.Value);
+        bool matched = matches.Contains(rowid.Value);
 
         conn.LastFtsQuery = query;
         conn.LastFtsRowid = rowid.Value;

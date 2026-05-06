@@ -71,10 +71,10 @@ public class FtsIndex
         AvgDocLength = DocLengths.Count == 0 ? 0 : (double)_totalDocLength / DocLengths.Count;
     }
 
-    public IEnumerable<long> Match(string query)
+    public HashSet<long> Match(string query)
     {
         var parsed = ParseQuery(query);
-        if (parsed == null) return Enumerable.Empty<long>();
+        if (parsed == null) return new HashSet<long>();
         return EvalQuery(parsed);
     }
 
@@ -209,10 +209,13 @@ public class FtsIndex
 
     private HashSet<long> EvalPhrase(List<string> terms)
     {
+        // Build stemmedPhraseTerms and candidates in a single pass — no double ToLowerInvariant
+        var stemmedPhraseTerms = new List<string>(terms.Count);
         HashSet<long>? candidates = null;
         foreach (var t in terms)
         {
             var stemmed = PorterStem(t.ToLowerInvariant());
+            stemmedPhraseTerms.Add(stemmed);
             if (!Inverted.TryGetValue(stemmed, out var set))
                 return new HashSet<long>();
             if (candidates == null)
@@ -223,10 +226,6 @@ public class FtsIndex
         if (candidates == null || candidates.Count == 0)
             return new HashSet<long>();
 
-        var stemmedPhraseTerms = new List<string>(terms.Count);
-        for (int t = 0; t < terms.Count; t++)
-            stemmedPhraseTerms.Add(PorterStem(terms[t].ToLowerInvariant()));
-
         var result = new HashSet<long>();
         foreach (var rowid in candidates)
         {
@@ -234,9 +233,8 @@ public class FtsIndex
             foreach (var val in vals)
             {
                 if (val == null) continue;
-                var tokens = new List<string>();
-                foreach (var tk in Tokenize(val)) tokens.Add(tk);
-                for (int i = 0; i <= tokens.Count - stemmedPhraseTerms.Count; i++)
+                var tokens = Tokenize(val).ToArray();
+                for (int i = 0; i <= tokens.Length - stemmedPhraseTerms.Count; i++)
                 {
                     bool match = true;
                     for (int j = 0; j < stemmedPhraseTerms.Count; j++)
