@@ -161,9 +161,14 @@ internal static class DateTimeFunctions
         return dt;
     }
 
+    [ThreadStatic] private static StringBuilder? _strftimeSb;
+
     private static string FormatStrftime(string fmt, DateTime dt)
     {
-        var sb = new StringBuilder();
+        var sb = _strftimeSb ??= new StringBuilder(64);
+        sb.Clear();
+        Span<char> buf = stackalloc char[32];
+        int w;
         for (int i = 0; i < fmt.Length; i++)
         {
             if (fmt[i] == '%' && i + 1 < fmt.Length)
@@ -171,24 +176,28 @@ internal static class DateTimeFunctions
                 i++;
                 switch (fmt[i])
                 {
-                    case 'Y': sb.Append(dt.Year.ToString("D4")); break;
-                    case 'm': sb.Append(dt.Month.ToString("D2")); break;
-                    case 'd': sb.Append(dt.Day.ToString("D2")); break;
-                    case 'H': sb.Append(dt.Hour.ToString("D2")); break;
-                    case 'M': sb.Append(dt.Minute.ToString("D2")); break;
-                    case 'S': sb.Append(dt.Second.ToString("D2")); break;
-                    case 'f': sb.Append(dt.ToString("ss.fff")); break;
-                    case 'j': sb.Append(dt.DayOfYear.ToString("D3")); break;
+                    case 'Y': dt.Year.TryFormat(buf, out w, "D4", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
+                    case 'm': dt.Month.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
+                    case 'd': dt.Day.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
+                    case 'H': dt.Hour.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
+                    case 'M': dt.Minute.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
+                    case 'S': dt.Second.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
+                    case 'f':
+                        dt.Second.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]);
+                        sb.Append('.');
+                        dt.Millisecond.TryFormat(buf, out w, "D3", CultureInfo.InvariantCulture); sb.Append(buf[..w]);
+                        break;
+                    case 'j': dt.DayOfYear.TryFormat(buf, out w, "D3", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
                     case 'w': sb.Append((int)dt.DayOfWeek); break;
                     case 'W':
                         {
                             int week = CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(
                                 dt, CalendarWeekRule.FirstDay, DayOfWeek.Monday);
-                            sb.Append(week.ToString("D2"));
+                            week.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]);
                             break;
                         }
                     case 's': sb.Append((long)(dt - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds); break;
-                    case 'J': sb.Append(DateTimeToJulianDay(dt).ToString("F6", CultureInfo.InvariantCulture)); break;
+                    case 'J': DateTimeToJulianDay(dt).TryFormat(buf, out w, "F6", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
                     case '%': sb.Append('%'); break;
                     default: sb.Append('%'); sb.Append(fmt[i]); break;
                 }

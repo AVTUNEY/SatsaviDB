@@ -15,6 +15,8 @@ namespace SatsaviDB.Functions;
 
 internal static partial class BuiltinFunctions
 {
+    [ThreadStatic] private static StringBuilder? _ftsSnippetSb;
+
     private static void GlobFunc(SatsaviContext ctx, Mem[] args)
     {
         var pa = args[0];
@@ -293,9 +295,13 @@ internal static partial class BuiltinFunctions
 
         if (positions.Count == 0)
         {
-            var allWords = text.Split(' ');
-            string excerpt = allWords.Length <= tokenCount ? text
-                : string.Join(" ", allWords, 0, tokenCount) + ellipsis;
+            int spaceCount = 0, cutPos = -1;
+            for (int si = 0; si < text.Length; si++)
+            {
+                if (text[si] == ' ' && ++spaceCount == tokenCount) { cutPos = si; break; }
+            }
+            string excerpt = cutPos < 0 ? text
+                : string.Concat(text.AsSpan(0, cutPos), (ReadOnlySpan<char>)ellipsis);
             ctx.SetText(excerpt);
             return;
         }
@@ -310,7 +316,8 @@ internal static partial class BuiltinFunctions
         while (snipStart > 0 && text[snipStart] != ' ') snipStart--;
         while (snipEnd < text.Length && text[snipEnd] != ' ') snipEnd++;
 
-        var sb = new System.Text.StringBuilder();
+        var sb = _ftsSnippetSb ??= new StringBuilder(256);
+        sb.Clear();
         if (snipStart > 0) sb.Append(ellipsis);
 
         int pos = snipStart;
