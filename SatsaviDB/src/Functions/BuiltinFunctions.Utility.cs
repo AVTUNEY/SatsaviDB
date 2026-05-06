@@ -15,6 +15,8 @@ namespace SatsaviDB.Functions;
 
 internal static partial class BuiltinFunctions
 {
+    [ThreadStatic] private static StringBuilder? _utilitySb;
+
     private static void TypeOf(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) ctx.SetText("null");
@@ -76,27 +78,32 @@ internal static partial class BuiltinFunctions
     private static void Soundex(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        string s = (Str(args[0]) ?? "").ToUpperInvariant();
-        if (s.Length == 0) { ctx.SetText("?000"); return; }
+        string raw = Str(args[0]) ?? "";
+        if (raw.Length == 0) { ctx.SetText("?000"); return; }
         const string codes = "0120600122455012623010202";
-        char first = s[0];
-        var sb = new StringBuilder();
-        sb.Append(first);
+        char first = char.ToUpperInvariant(raw[0]);
+        if (first < 'A' || first > 'Z') { ctx.SetText("?000"); return; }
+        // Result is always exactly 4 chars — use stackalloc, no StringBuilder needed.
+        Span<char> buf = stackalloc char[4];
+        buf[0] = first;
+        int len = 1;
         char last = codes[first - 'A'];
-        foreach (var c in s[1..])
+        for (int idx = 1; idx < raw.Length; idx++)
         {
+            char c = char.ToUpperInvariant(raw[idx]);
             if (c < 'A' || c > 'Z') continue;
             char code = codes[c - 'A'];
-            if (code != '0' && code != last) { sb.Append(code); if (sb.Length == 4) break; }
+            if (code != '0' && code != last) { buf[len++] = code; if (len == 4) break; }
             last = code;
         }
-        while (sb.Length < 4) sb.Append('0');
-        ctx.SetText(sb.ToString());
+        while (len < 4) buf[len++] = '0';
+        ctx.SetText(new string(buf));
     }
 
     private static void Concat(SatsaviContext ctx, Mem[] args)
     {
-        var sb = new StringBuilder();
+        var sb = _utilitySb ??= new StringBuilder(256);
+        sb.Clear();
         foreach (var m in args)
             if (!IsNull(m)) sb.Append(Str(m) ?? "");
         ctx.SetText(sb.ToString());
@@ -106,7 +113,8 @@ internal static partial class BuiltinFunctions
     {
         if (args.Length < 1 || IsNull(args[0])) { ctx.SetNull(); return; }
         string sep = Str(args[0]) ?? "";
-        var sb = new StringBuilder();
+        var sb = _utilitySb ??= new StringBuilder(256);
+        sb.Clear();
         bool first = true;
         for (int i = 1; i < args.Length; i++)
         {
@@ -134,7 +142,10 @@ internal static partial class BuiltinFunctions
 
     private static string SatsaviPrintf(string fmt, Mem[] args, int firstArg)
     {
-        var sb = new StringBuilder(fmt.Length + 16);
+        var sb = _utilitySb ??= new StringBuilder(256);
+        sb.Clear();
+        Span<char> fmtSpec = stackalloc char[4];   // "F" + up to 3 precision digits
+        Span<char> dblBuf  = stackalloc char[64];  // formatted double output
         int ai = firstArg;
         for (int i = 0; i < fmt.Length; i++)
         {
@@ -155,22 +166,37 @@ internal static partial class BuiltinFunctions
                 case 'f':
                     ai++;
                     int prec = 6;
-
                     int dotIdx = fmt.IndexOf('.', specStart, i - specStart);
                     if (dotIdx >= 0 && int.TryParse(fmt.AsSpan(dotIdx + 1, i - dotIdx - 1), out int p2)) prec = p2;
-                    sb.Append(Dbl(a).ToString("F" + prec, CultureInfo.InvariantCulture)); break;
+                    fmtSpec[0] = 'F';
+                    prec.TryFormat(fmtSpec[1..], out int specLen, null, CultureInfo.InvariantCulture);
+                    Dbl(a).TryFormat(dblBuf, out int dblLen, fmtSpec[..(1 + specLen)], CultureInfo.InvariantCulture);
+                    sb.Append(dblBuf[..dblLen]);
+                    break;
                 case 'g':
                 case 'e':
-                    ai++; sb.Append(Dbl(a).ToString("G", CultureInfo.InvariantCulture)); break;
+                    ai++;
+                    Dbl(a).TryFormat(dblBuf, out int gLen, "G", CultureInfo.InvariantCulture);
+                    sb.Append(dblBuf[..gLen]);
+                    break;
                 case 's': ai++; sb.Append(Str(a) ?? ""); break;
                 case 'q':
                     ai++;
                     string sq = Str(a) ?? "";
-                    sb.Append('\''); sb.Append(sq.Replace("'", "''")); sb.Append('\''); break;
+                    sb.Append('\'');
+                    foreach (char qc in sq) { if (qc == '\'') sb.Append("''"); else sb.Append(qc); }
+                    sb.Append('\'');
+                    break;
                 case 'Q':
                     ai++;
                     if (IsNull(a)) sb.Append("NULL");
-                    else { string sq2 = Str(a) ?? ""; sb.Append('\''); sb.Append(sq2.Replace("'", "''")); sb.Append('\''); }
+                    else
+                    {
+                        string sq2 = Str(a) ?? "";
+                        sb.Append('\'');
+                        foreach (char qc in sq2) { if (qc == '\'') sb.Append("''"); else sb.Append(qc); }
+                        sb.Append('\'');
+                    }
                     break;
                 default: sb.Append('%'); sb.Append(conv); break;
             }
@@ -182,7 +208,8 @@ internal static partial class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         var s = Str(args[0]) ?? "";
-        var sb = new System.Text.StringBuilder(s.Length);
+        var sb = _utilitySb ??= new StringBuilder(256);
+        sb.Clear();
         int i = 0;
         while (i < s.Length)
         {
@@ -228,7 +255,9 @@ internal static partial class BuiltinFunctions
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetText("NULL"); return; }
         string? s = StrVal(args[0]);
         if (s == null) { ctx.SetNull(); return; }
-        var sb = new System.Text.StringBuilder("'");
+        var sb = _utilitySb ??= new StringBuilder(256);
+        sb.Clear();
+        sb.Append('\'');
         foreach (var c in s)
         {
             if (c == '\'') { sb.Append("''"); }

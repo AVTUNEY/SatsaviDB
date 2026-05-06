@@ -299,7 +299,7 @@ internal static partial class BuiltinFunctions
             return;
         }
         var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(s);
-        var elems = new System.Collections.Generic.List<string>();
+        var elems = new System.Collections.Generic.List<string>(s.Length);
         while (enumerator.MoveNext()) elems.Add((string)enumerator.Current);
         elems.Reverse();
         ctx.SetText(string.Concat(elems));
