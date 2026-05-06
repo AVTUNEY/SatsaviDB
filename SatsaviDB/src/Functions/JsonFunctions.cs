@@ -9,6 +9,10 @@ namespace SatsaviDB.Functions;
 
 internal static class JsonFunctions
 {
+    [ThreadStatic]
+    private static StringBuilder? _jsonSb;
+
+    private static readonly JsonSerializerOptions s_jsonOpts = new() { WriteIndented = false };
     internal static void RegisterAll()
     {
         R("json", 1, JsonValidate);
@@ -250,7 +254,9 @@ internal static class JsonFunctions
             else
             {
 
-                var sb = new StringBuilder("[");
+                var sb = _jsonSb ??= new StringBuilder(256);
+                sb.Clear();
+                sb.Append('[');
                 for (int i = 1; i < ctx.ArgCount; i++)
                 {
                     if (i > 1) sb.Append(',');
@@ -267,7 +273,9 @@ internal static class JsonFunctions
     private static void JsonObject(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount % 2 != 0) { ctx.SetNull(); return; }
-        var sb = new StringBuilder("{");
+        var sb = _jsonSb ??= new StringBuilder(256);
+        sb.Clear();
+        sb.Append('{');
         for (int i = 0; i < ctx.ArgCount; i += 2)
         {
             if (i > 0) sb.Append(',');
@@ -282,7 +290,9 @@ internal static class JsonFunctions
 
     private static void JsonArray(SatsaviContext ctx, Mem[] args)
     {
-        var sb = new StringBuilder("[");
+        var sb = _jsonSb ??= new StringBuilder(256);
+        sb.Clear();
+        sb.Append('[');
         for (int i = 0; i < ctx.ArgCount; i++)
         {
             if (i > 0) sb.Append(',');
@@ -326,7 +336,9 @@ internal static class JsonFunctions
                 el = nav.Value;
             }
             if (el.ValueKind != JsonValueKind.Object) { ctx.SetNull(); return; }
-            var sb = new StringBuilder("[");
+            var sb = _jsonSb ??= new StringBuilder(256);
+            sb.Clear();
+            sb.Append('[');
             bool first = true;
             foreach (var prop in el.EnumerateObject())
             {
@@ -501,7 +513,7 @@ internal static class JsonFunctions
 
     private static string SerializeNode(object? node)
     {
-        var opts = new JsonSerializerOptions { WriteIndented = false };
+        var opts = s_jsonOpts;
         return JsonSerializer.Serialize(node, opts);
     }
 
@@ -548,7 +560,9 @@ internal static class JsonFunctions
             }
             else
             {
-                var sb = new StringBuilder("[");
+                var sb = _jsonSb ??= new StringBuilder(256);
+                sb.Clear();
+                sb.Append('[');
                 for (int i = 1; i < ctx.ArgCount; i++)
                 {
                     if (i > 1) sb.Append(',');
