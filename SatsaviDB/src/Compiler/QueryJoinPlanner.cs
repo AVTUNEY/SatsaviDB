@@ -151,8 +151,9 @@ public class QueryJoinPlanner
 
         if (joinCondition != null && outerTable.alias != null && innerTable.alias != null)
         {
-            if (joinCondition.ToString()?.Contains(outerTable.alias) == true &&
-                joinCondition.ToString()?.Contains(innerTable.alias) == true)
+            var condStr = joinCondition.ToString();
+            if (condStr?.Contains(outerTable.alias) == true &&
+                condStr.Contains(innerTable.alias))
             {
                 return false;
             }

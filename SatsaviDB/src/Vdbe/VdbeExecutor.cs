@@ -220,7 +220,13 @@ public sealed partial class VdbeExecutor
                                 using var whenCmd = trigConn.CreateCommand();
                                 whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
                                 var whenResult = whenCmd.ExecuteScalar();
-                                shouldFire = whenResult != null && whenResult.ToString() != "0";
+                                shouldFire = whenResult switch
+                                {
+                                    null => false,
+                                    long l => l != 0,
+                                    int iv => iv != 0,
+                                    _ => whenResult.ToString() != "0"
+                                };
                             }
 
                             try

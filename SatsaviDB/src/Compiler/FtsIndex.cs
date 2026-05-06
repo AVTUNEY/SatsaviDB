@@ -84,9 +84,11 @@ public class FtsIndex
         int docLen = DocLengths.TryGetValue(rowid, out var dl) ? dl : 0;
         int N = Docs.Count;
         if (N == 0) return 0.0;
+        var toksSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var term in queryTerms)
         {
-            var toksSet = new HashSet<string>(MatchingTokens(term), StringComparer.OrdinalIgnoreCase);
+            toksSet.Clear();
+            foreach (var tok in MatchingTokens(term)) toksSet.Add(tok);
             int tf = 0;
             if (Docs.TryGetValue(rowid, out var vals))
             {
@@ -157,12 +159,16 @@ public class FtsIndex
         if (node.Kind == QueryNodeKind.Not) CollectTerms(node.Right, terms);
     }
 
-    private IEnumerable<string> MatchingTokens(string term)
+    private IReadOnlyList<string> MatchingTokens(string term)
     {
         if (term.EndsWith("*", StringComparison.Ordinal))
         {
             var prefix = PorterStem(term[..^1].ToLowerInvariant());
-            return Inverted.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+            var result = new List<string>();
+            foreach (var k in Inverted.Keys)
+                if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    result.Add(k);
+            return result;
         }
         var stemmed = PorterStem(term.ToLowerInvariant());
         return Inverted.ContainsKey(stemmed) ? new[] { stemmed } : Array.Empty<string>();
@@ -357,7 +363,7 @@ public class FtsIndex
             }
             if (query[i] == '(' || query[i] == ')' || query[i] == '-')
             {
-                result.Add(query[i].ToString());
+                result.Add(query[i] == '(' ? "(" : query[i] == ')' ? ")" : "-");
                 i++;
                 continue;
             }
@@ -394,42 +400,109 @@ public class FtsIndex
     public static string PorterStem(string word)
     {
         if (word.Length <= 2) return word;
-        if (word.EndsWith("sses", StringComparison.Ordinal)) word = word[..^2];
-        else if (word.EndsWith("ies", StringComparison.Ordinal)) word = word[..^2];
-        else if (word.EndsWith("ss", StringComparison.Ordinal)) { }
-        else if (word.EndsWith("s", StringComparison.Ordinal) && word.Length > 2) word = word[..^1];
+        // +2 headroom: step1b can append 'e' once; all other ops shorten or replace in-place.
+        Span<char> buf = word.Length + 2 <= 80
+            ? stackalloc char[word.Length + 2]
+            : new char[word.Length + 2];
+        word.AsSpan().CopyTo(buf);
+        int wlen = word.Length;
+
+        // Step 1a
+        if (SpanEndsWith(buf, wlen, "sses")) wlen -= 2;
+        else if (SpanEndsWith(buf, wlen, "ies")) wlen -= 2;
+        else if (!SpanEndsWith(buf, wlen, "ss") && SpanEndsWith(buf, wlen, "s") && wlen > 2) wlen--;
+
+        // Step 1b
         bool step1bDone = false;
-        if (word.EndsWith("eed", StringComparison.Ordinal) && MeasureM(word[..^3]) > 0) { word = word[..^1]; }
-        else if (word.EndsWith("ed", StringComparison.Ordinal) && ContainsVowel(word[..^2]))
-        { word = word[..^2]; step1bDone = true; }
-        else if (word.EndsWith("ing", StringComparison.Ordinal) && ContainsVowel(word[..^3]))
-        { word = word[..^3]; step1bDone = true; }
+        if (SpanEndsWith(buf, wlen, "eed") && MeasureM(buf[..(wlen - 3)]) > 0)
+        { wlen--; }
+        else if (SpanEndsWith(buf, wlen, "ed") && ContainsVowel(buf[..(wlen - 2)]))
+        { wlen -= 2; step1bDone = true; }
+        else if (SpanEndsWith(buf, wlen, "ing") && ContainsVowel(buf[..(wlen - 3)]))
+        { wlen -= 3; step1bDone = true; }
+
         if (step1bDone)
         {
-            if (word.EndsWith("at", StringComparison.Ordinal) || word.EndsWith("bl", StringComparison.Ordinal) || word.EndsWith("iz", StringComparison.Ordinal)) word += "e";
-            else if (word.Length > 1 && IsDoubleConsonant(word) &&
-                     !word.EndsWith("l", StringComparison.Ordinal) && !word.EndsWith("s", StringComparison.Ordinal) && !word.EndsWith("z", StringComparison.Ordinal))
-                word = word[..^1];
-            else if (MeasureM(word) == 1 && EndsWithCvc(word)) word += "e";
+            if (SpanEndsWith(buf, wlen, "at") || SpanEndsWith(buf, wlen, "bl") || SpanEndsWith(buf, wlen, "iz"))
+                buf[wlen++] = 'e';
+            else if (wlen > 1 && IsDoubleConsonant(buf[..wlen]) &&
+                     !SpanEndsWith(buf, wlen, "l") && !SpanEndsWith(buf, wlen, "s") && !SpanEndsWith(buf, wlen, "z"))
+                wlen--;
+            else if (MeasureM(buf[..wlen]) == 1 && EndsWithCvc(buf[..wlen]))
+                buf[wlen++] = 'e';
         }
-        if (word.EndsWith("y", StringComparison.Ordinal) && ContainsVowel(word[..^1])) word = word[..^1] + "i";
-        word = ApplyStep2(word);
-        word = ApplyStep3(word);
-        word = ApplyStep4(word);
-        if (word.EndsWith("e", StringComparison.Ordinal))
+
+        // Step 1c
+        if (SpanEndsWith(buf, wlen, "y") && ContainsVowel(buf[..(wlen - 1)]))
+            buf[wlen - 1] = 'i';
+
+        // Steps 2, 3, 4 — all span-based, no intermediate string allocations
+        wlen = ApplyStepRulesSpan(buf, wlen, _step2Rules, minM: 0);
+        wlen = ApplyStepRulesSpan(buf, wlen, _step3Rules, minM: 0);
+        wlen = ApplyStep4Span(buf, wlen);
+
+        // Step 5a
+        if (SpanEndsWith(buf, wlen, "e"))
         {
-            var stem = word[..^1];
-            if (MeasureM(stem) > 1) word = stem;
-            else if (MeasureM(stem) == 1 && !EndsWithCvc(stem)) word = stem;
+            int stemLen = wlen - 1;
+            int m = MeasureM(buf[..stemLen]);
+            if (m > 1 || (m == 1 && !EndsWithCvc(buf[..stemLen])))
+                wlen = stemLen;
         }
-        if (MeasureM(word) > 1 && IsDoubleConsonant(word) && word.EndsWith("l", StringComparison.Ordinal))
-            word = word[..^1];
-        return word;
+
+        // Step 5b
+        if (MeasureM(buf[..wlen]) > 1 && IsDoubleConsonant(buf[..wlen]) && buf[wlen - 1] == 'l')
+            wlen--;
+
+        // Only allocate a new string if the word actually changed
+        var result = buf[..wlen];
+        return result.SequenceEqual(word.AsSpan()) ? word : new string(result);
     }
 
-    private static bool IsVowel(char c) => "aeiou".IndexOf(c) >= 0;
+    // True iff buf[0..len] ends with the given suffix literal (ordinal, case-sensitive).
+    private static bool SpanEndsWith(Span<char> buf, int len, string suffix)
+        => len >= suffix.Length && buf[(len - suffix.Length)..len].SequenceEqual(suffix.AsSpan());
 
-    private static bool ContainsVowel(string s)
+    // Apply step rules in-place on the buffer; returns new length. Replaces ApplyStep2/ApplyStep3.
+    private static int ApplyStepRulesSpan(Span<char> buf, int wlen, (string suffix, string replacement)[] rules, int minM)
+    {
+        if (wlen < 4) return wlen;
+        foreach (var (suffix, replacement) in rules)
+        {
+            if (!SpanEndsWith(buf, wlen, suffix)) continue;
+            int stemLen = wlen - suffix.Length;
+            if (MeasureM(buf[..stemLen]) > minM)
+            {
+                replacement.AsSpan().CopyTo(buf[stemLen..]);
+                return stemLen + replacement.Length;
+            }
+        }
+        return wlen;
+    }
+
+    // Step 4: remove suffixes when M > 1 (special case for "ion"). Replaces ApplyStep4.
+    private static int ApplyStep4Span(Span<char> buf, int wlen)
+    {
+        foreach (var suffix in _step4Suffixes)
+        {
+            if (!SpanEndsWith(buf, wlen, suffix)) continue;
+            int stemLen = wlen - suffix.Length;
+            if (suffix == "ion")
+            {
+                if (stemLen > 0 && (buf[stemLen - 1] == 's' || buf[stemLen - 1] == 't') &&
+                    MeasureM(buf[..stemLen]) > 1)
+                    return stemLen;
+            }
+            else if (MeasureM(buf[..stemLen]) > 1)
+                return stemLen;
+        }
+        return wlen;
+    }
+
+    // Span-based helpers — no string allocation; replaces all string-parameter overloads.
+    private static bool IsVowel(char c) => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
+
+    private static bool ContainsVowel(ReadOnlySpan<char> s)
     {
         for (int i = 0; i < s.Length; i++)
         {
@@ -440,7 +513,7 @@ public class FtsIndex
         return false;
     }
 
-    private static bool IsConsonant(string s, int i)
+    private static bool IsConsonant(ReadOnlySpan<char> s, int i)
     {
         char c = s[i];
         if (IsVowel(c)) return false;
@@ -448,7 +521,7 @@ public class FtsIndex
         return true;
     }
 
-    private static int MeasureM(string s)
+    private static int MeasureM(ReadOnlySpan<char> s)
     {
         int m = 0, i = 0, len = s.Length;
         while (i < len && IsConsonant(s, i)) i++;
@@ -461,45 +534,15 @@ public class FtsIndex
         return m;
     }
 
-    private static bool IsDoubleConsonant(string s)
+    private static bool IsDoubleConsonant(ReadOnlySpan<char> s)
         => s.Length >= 2 && s[^1] == s[^2] && IsConsonant(s, s.Length - 1);
 
-    private static bool EndsWithCvc(string s)
+    private static bool EndsWithCvc(ReadOnlySpan<char> s)
     {
         if (s.Length < 3) return false;
         int i = s.Length - 1;
         return IsConsonant(s, i) && !IsConsonant(s, i - 1) && IsConsonant(s, i - 2) &&
                s[i] != 'w' && s[i] != 'x' && s[i] != 'y';
-    }
-
-    private static string ApplyStep2(string w)
-    {
-        if (w.Length < 4) return w;
-        foreach (var (suffix, replacement) in _step2Rules)
-            if (w.EndsWith(suffix, StringComparison.Ordinal) && MeasureM(w[..^suffix.Length]) > 0)
-                return w[..^suffix.Length] + replacement;
-        return w;
-    }
-
-    private static string ApplyStep3(string w)
-    {
-        foreach (var (suffix, replacement) in _step3Rules)
-            if (w.EndsWith(suffix, StringComparison.Ordinal) && MeasureM(w[..^suffix.Length]) > 0)
-                return w[..^suffix.Length] + replacement;
-        return w;
-    }
-
-    private static string ApplyStep4(string w)
-    {
-        foreach (var suffix in _step4Suffixes)
-        {
-            if (!w.EndsWith(suffix, StringComparison.Ordinal)) continue;
-            var stem = w[..^suffix.Length];
-            if (suffix == "ion" && (stem.EndsWith("s", StringComparison.Ordinal) || stem.EndsWith("t", StringComparison.Ordinal)) && MeasureM(stem) > 1)
-                return stem;
-            if (suffix != "ion" && MeasureM(stem) > 1) return stem;
-        }
-        return w;
     }
 
     private static readonly (string, string)[] _step2Rules =

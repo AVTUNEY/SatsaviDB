@@ -212,7 +212,9 @@ internal sealed class PCache : IPagerCache
 
     public void Truncate(uint maxPgno)
     {
-        var toRemove = _pages.Keys.Where(k => k > maxPgno).ToArray();
+        var toRemove = new List<uint>();
+        foreach (var k in _pages.Keys)
+            if (k > maxPgno) toRemove.Add(k);
         foreach (var k in toRemove)
             Drop(_pages[k]);
     }

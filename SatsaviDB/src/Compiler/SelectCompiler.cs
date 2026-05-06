@@ -111,6 +111,14 @@ public static partial class SelectCompiler
     private static bool ContainsAggCall(Expr? e) => SqlCompilerUtilities.ContainsAggCall(e);
     private static void CollectAggCalls(Expr? expr, List<Expr> result) => SqlCompilerUtilities.CollectAggCalls(expr, result);
 
+    private static bool HasSelfRef(List<FromItem> froms, string cteName)
+    {
+        foreach (var f in froms)
+            if (string.Equals(f.TableName, cteName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
     private static void CompileSelect(Select sel, VdbeBuilder b, DatabaseSchema schema, StringInterningPool? pool)
     {
 
@@ -230,8 +238,8 @@ public static partial class SelectCompiler
 
                 bool isRecursive = cte.Body.CompoundOp == CompoundOp.UnionAll
                     && cte.Body.Prior != null
-                    && cte.Body.From.Any(f =>
-                        string.Equals(f.TableName, cte.Name, StringComparison.OrdinalIgnoreCase));
+                    && HasSelfRef(cte.Body.From, cte.Name);
+
 
                 if (isRecursive)
                 {

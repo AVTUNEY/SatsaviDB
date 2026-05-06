@@ -242,8 +242,10 @@ internal static partial class BuiltinFunctions
 
         var text = vals[colNum] ?? "";
         var terms = ti.FtsIndex.ParseQueryTerms(query);
-        var positions = ti.FtsIndex.FindMatchPositions(rowid.Value, terms)
-            .Where(p => p.col == colNum).ToList();
+        var allPos1 = ti.FtsIndex.FindMatchPositions(rowid.Value, terms);
+        var positions = new List<(int col, int start, int end)>(allPos1.Count);
+        foreach (var p in allPos1)
+            if (p.col == colNum) positions.Add(p);
         positions.Sort(static (a, b) => a.start.CompareTo(b.start));
         var sb = new System.Text.StringBuilder();
         int pos = 0;
@@ -283,8 +285,10 @@ internal static partial class BuiltinFunctions
 
         var text = vals[colNum] ?? "";
         var terms = ti.FtsIndex.ParseQueryTerms(query);
-        var positions = ti.FtsIndex.FindMatchPositions(rowid.Value, terms)
-            .Where(p => p.col == colNum).ToList();
+        var allPos2 = ti.FtsIndex.FindMatchPositions(rowid.Value, terms);
+        var positions = new List<(int col, int start, int end)>(allPos2.Count);
+        foreach (var p in allPos2)
+            if (p.col == colNum) positions.Add(p);
         positions.Sort(static (a, b) => a.start.CompareTo(b.start));
 
         if (positions.Count == 0)
@@ -310,8 +314,9 @@ internal static partial class BuiltinFunctions
         if (snipStart > 0) sb.Append(ellipsis);
 
         int pos = snipStart;
-        foreach (var (_, start, end) in positions.Where(p => p.start >= snipStart && p.end <= snipEnd))
+        foreach (var (_, start, end) in positions)
         {
+            if (start < snipStart || end > snipEnd) continue;
             if (start < pos) continue;
             sb.Append(text[pos..start]);
             sb.Append(open);
