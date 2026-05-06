@@ -83,7 +83,11 @@ internal static partial class BuiltinFunctions
     private static void MathPow(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
-        ctx.SetDouble(Math.Pow(Dbl(args[0]), Dbl(args[1])));
+        double b = Dbl(args[0]), e = Dbl(args[1]);
+        ctx.SetDouble(e == 2.0 ? b * b :
+                      e == 3.0 ? b * b * b :
+                      e == 0.5 ? Math.Sqrt(b) :
+                      Math.Pow(b, e));
     }
 
     private static void MathExp(SatsaviContext ctx, Mem[] args)

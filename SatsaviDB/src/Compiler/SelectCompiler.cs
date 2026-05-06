@@ -515,13 +515,17 @@ public static partial class SelectCompiler
                 nStoredData += outerOBStoredExprs.Count;
             }
 
-
-            bool needsTotalRows = needsTotalRowsFromExprs
-                || aggWinFuncs.Any(f =>
-                    f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
-                    f.expr.Over?.FrameStart == WindowFrameBound.UnboundedFollowing ||
-                    f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
-                    f.expr.Over?.FrameStart == WindowFrameBound.Following);
+            bool needsTotalRows = needsTotalRowsFromExprs;
+            if (!needsTotalRows)
+                foreach (var f in aggWinFuncs)
+                {
+                    var over = f.expr.Over;
+                    if (over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
+                        over?.FrameStart == WindowFrameBound.UnboundedFollowing ||
+                        over?.FrameEnd == WindowFrameBound.Following ||
+                        over?.FrameStart == WindowFrameBound.Following)
+                    { needsTotalRows = true; break; }
+                }
 
             int wSorterCur = cursorCount++;
             b.AllocCursor(wSorterCur + 1);
@@ -713,13 +717,23 @@ public static partial class SelectCompiler
                 ctx.WindowCumeDistNumReg = wCumeDistNumReg;
             }
 
-            bool needsPartEnd = nPartitionBy > 0 && wTotalRowsReg >= 0 && aggWinFuncs.Any(f =>
-                f.expr.Over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
-                ((f.expr.Over?.FrameType ?? WindowFrameType.Rows) == WindowFrameType.Range &&
-                 (f.expr.Over?.FrameEnd == WindowFrameBound.Following ||
-                  f.expr.Over?.FrameEnd == WindowFrameBound.CurrentRow ||
-                  f.expr.Over?.FrameStart == WindowFrameBound.Preceding ||
-                  f.expr.Over?.FrameStart == WindowFrameBound.Following)));
+            bool needsPartEnd = nPartitionBy > 0 && wTotalRowsReg >= 0;
+            if (needsPartEnd)
+            {
+                needsPartEnd = false;
+                foreach (var f in aggWinFuncs)
+                {
+                    var over = f.expr.Over;
+                    var ft = over?.FrameType ?? WindowFrameType.Rows;
+                    if (over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
+                        (ft == WindowFrameType.Range &&
+                         (over?.FrameEnd == WindowFrameBound.Following ||
+                          over?.FrameEnd == WindowFrameBound.CurrentRow ||
+                          over?.FrameStart == WindowFrameBound.Preceding ||
+                          over?.FrameStart == WindowFrameBound.Following)))
+                    { needsPartEnd = true; break; }
+                }
+            }
             int wPartEndReg = -1;
             if (needsPartEnd)
             {
@@ -727,8 +741,11 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.Integer, 0, wPartEndReg);
             }
 
-            bool hasRangeFrames = aggWinFuncs.Any(f => !IsDefaultFrame(f.expr.Over) &&
-                (f.expr.Over?.FrameType ?? WindowFrameType.Rows) == WindowFrameType.Range);
+            bool hasRangeFrames = false;
+            foreach (var f in aggWinFuncs)
+                if (!IsDefaultFrame(f.expr.Over) &&
+                    (f.expr.Over?.FrameType ?? WindowFrameType.Rows) == WindowFrameType.Range)
+                { hasRangeFrames = true; break; }
             int orderBySorterKeyIdx = nPartitionBy;
 
             int wSortEndLabel = b.MakeLabel();

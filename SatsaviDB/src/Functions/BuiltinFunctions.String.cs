@@ -86,7 +86,8 @@ internal static partial class BuiltinFunctions
         if (args.Length >= 2 && !IsNull(args[1]))
         {
             string chars = Str(args[1]) ?? "";
-            ctx.SetText(s.AsSpan().Trim(chars.AsSpan()).ToString());
+            var trimmed = s.AsSpan().Trim(chars.AsSpan());
+            ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
         }
         else ctx.SetText(s.Trim());
     }
@@ -96,7 +97,10 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         if (args.Length >= 2 && !IsNull(args[1]))
-            ctx.SetText(s.AsSpan().TrimStart((Str(args[1]) ?? "").AsSpan()).ToString());
+        {
+            var trimmed = s.AsSpan().TrimStart((Str(args[1]) ?? "").AsSpan());
+            ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
+        }
         else ctx.SetText(s.TrimStart());
     }
 
@@ -105,7 +109,10 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         if (args.Length >= 2 && !IsNull(args[1]))
-            ctx.SetText(s.AsSpan().TrimEnd((Str(args[1]) ?? "").AsSpan()).ToString());
+        {
+            var trimmed = s.AsSpan().TrimEnd((Str(args[1]) ?? "").AsSpan());
+            ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
+        }
         else ctx.SetText(s.TrimEnd());
     }
 

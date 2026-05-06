@@ -225,6 +225,7 @@ public sealed partial class VdbeExecutor
                                     null => false,
                                     long l => l != 0,
                                     int iv => iv != 0,
+                                    double d => d != 0.0,
                                     _ => whenResult.ToString() != "0"
                                 };
                             }
