@@ -77,7 +77,7 @@ internal static partial class DmlCompiler
         if (del.Ctes != null && del.Ctes.Count > 0)
             SetupDmlCtes(del.Ctes, ctx, b, schema, 200);
 
-        var delIndexes = schema.IndexesForTable(del.Table).ToList();
+        var delIndexes = schema.IndexesForTable(del.Table);
         const int delIdxBase = 100;
         for (int ii = 0; ii < delIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, delIdxBase + ii, 0, 0, delIndexes[ii].Name);

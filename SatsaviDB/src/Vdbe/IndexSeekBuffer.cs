@@ -30,7 +30,7 @@ public sealed class IndexSeekBuffer
     {
         lock (_lock)
         {
-            if (!_indexBuffers.ContainsKey(indexName))
+            if (!_indexBuffers.TryGetValue(indexName, out _))
                 _indexBuffers[indexName] = new();
         }
     }

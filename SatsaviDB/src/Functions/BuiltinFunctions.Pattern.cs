@@ -241,8 +241,8 @@ internal static partial class BuiltinFunctions
         var text = vals[colNum] ?? "";
         var terms = ti.FtsIndex.ParseQueryTerms(query);
         var positions = ti.FtsIndex.FindMatchPositions(rowid.Value, terms)
-            .Where(p => p.col == colNum).OrderBy(p => p.start).ToList();
-
+            .Where(p => p.col == colNum).ToList();
+        positions.Sort(static (a, b) => a.start.CompareTo(b.start));
         var sb = new System.Text.StringBuilder();
         int pos = 0;
         foreach (var (_, start, end) in positions)
@@ -282,7 +282,8 @@ internal static partial class BuiltinFunctions
         var text = vals[colNum] ?? "";
         var terms = ti.FtsIndex.ParseQueryTerms(query);
         var positions = ti.FtsIndex.FindMatchPositions(rowid.Value, terms)
-            .Where(p => p.col == colNum).OrderBy(p => p.start).ToList();
+            .Where(p => p.col == colNum).ToList();
+        positions.Sort(static (a, b) => a.start.CompareTo(b.start));
 
         if (positions.Count == 0)
         {
@@ -307,7 +308,7 @@ internal static partial class BuiltinFunctions
         if (snipStart > 0) sb.Append(ellipsis);
 
         int pos = snipStart;
-        foreach (var (_, start, end) in positions.Where(p => p.start >= snipStart && p.end <= snipEnd).OrderBy(p => p.start))
+        foreach (var (_, start, end) in positions.Where(p => p.start >= snipStart && p.end <= snipEnd))
         {
             if (start < pos) continue;
             sb.Append(text[pos..start]);
@@ -346,8 +347,7 @@ internal static partial class BuiltinFunctions
             ? System.Text.Encoding.UTF8.GetString(args[0].Z!, 0, args[0].N)
             : "";
         var tokens = global::SatsaviDB.Compiler.FtsIndex.Tokenize(text)
-            .Select(t => global::SatsaviDB.Compiler.FtsIndex.PorterStem(t))
-            .ToList();
+            .Select(t => global::SatsaviDB.Compiler.FtsIndex.PorterStem(t));
         ctx.SetText(string.Join(" ", tokens));
     }
 }

@@ -48,7 +48,7 @@ public static class ClauseOptimizer
         if (string.IsNullOrEmpty(pattern))
             return null;
 
-        if (!pattern.EndsWith("%"))
+        if (!pattern.EndsWith("%", StringComparison.Ordinal))
             return null;
         int percentCount = 0;
         bool hasUnderscore = false;

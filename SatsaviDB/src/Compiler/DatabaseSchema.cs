@@ -74,10 +74,10 @@ public class DatabaseSchema
         }
     }
 
-    public IEnumerable<IndexInfo> IndexesForTable(string tableName)
+    public IReadOnlyList<IndexInfo> IndexesForTable(string tableName)
         => _indexesByTable.TryGetValue(tableName, out var list)
             ? list
-            : Enumerable.Empty<IndexInfo>();
+            : Array.Empty<IndexInfo>();
 
     public void AddTrigger(TriggerInfo trig)
     {

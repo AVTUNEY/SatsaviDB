@@ -108,7 +108,7 @@ public class FtsIndex
 
     public List<(int col, int start, int end)> FindMatchPositions(long rowid, IEnumerable<string> queryTerms)
     {
-        var result = new List<(int col, int start, int end)>();
+        var result = new List<(int col, int start, int end)>(16);
         if (!Docs.TryGetValue(rowid, out var vals)) return result;
         var termSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var qt in queryTerms)
@@ -159,7 +159,7 @@ public class FtsIndex
 
     private IEnumerable<string> MatchingTokens(string term)
     {
-        if (term.EndsWith("*"))
+        if (term.EndsWith("*", StringComparison.Ordinal))
         {
             var prefix = PorterStem(term[..^1].ToLowerInvariant());
             return Inverted.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
@@ -330,7 +330,7 @@ public class FtsIndex
             if (pos < toks.Count && toks[pos] == ")") pos++;
             return inner;
         }
-        if (toks[pos].StartsWith("\""))
+        if (toks[pos].StartsWith("\"", StringComparison.Ordinal))
         {
             var phrase = toks[pos].Trim('"');
             pos++;
@@ -396,35 +396,35 @@ public class FtsIndex
     public static string PorterStem(string word)
     {
         if (word.Length <= 2) return word;
-        if (word.EndsWith("sses")) word = word[..^2];
-        else if (word.EndsWith("ies")) word = word[..^2];
-        else if (word.EndsWith("ss")) { }
-        else if (word.EndsWith("s") && word.Length > 2) word = word[..^1];
+        if (word.EndsWith("sses", StringComparison.Ordinal)) word = word[..^2];
+        else if (word.EndsWith("ies", StringComparison.Ordinal)) word = word[..^2];
+        else if (word.EndsWith("ss", StringComparison.Ordinal)) { }
+        else if (word.EndsWith("s", StringComparison.Ordinal) && word.Length > 2) word = word[..^1];
         bool step1bDone = false;
-        if (word.EndsWith("eed") && MeasureM(word[..^3]) > 0) { word = word[..^1]; }
-        else if (word.EndsWith("ed") && ContainsVowel(word[..^2]))
+        if (word.EndsWith("eed", StringComparison.Ordinal) && MeasureM(word[..^3]) > 0) { word = word[..^1]; }
+        else if (word.EndsWith("ed", StringComparison.Ordinal) && ContainsVowel(word[..^2]))
         { word = word[..^2]; step1bDone = true; }
-        else if (word.EndsWith("ing") && ContainsVowel(word[..^3]))
+        else if (word.EndsWith("ing", StringComparison.Ordinal) && ContainsVowel(word[..^3]))
         { word = word[..^3]; step1bDone = true; }
         if (step1bDone)
         {
-            if (word.EndsWith("at") || word.EndsWith("bl") || word.EndsWith("iz")) word += "e";
+            if (word.EndsWith("at", StringComparison.Ordinal) || word.EndsWith("bl", StringComparison.Ordinal) || word.EndsWith("iz", StringComparison.Ordinal)) word += "e";
             else if (word.Length > 1 && IsDoubleConsonant(word) &&
-                     !word.EndsWith("l") && !word.EndsWith("s") && !word.EndsWith("z"))
+                     !word.EndsWith("l", StringComparison.Ordinal) && !word.EndsWith("s", StringComparison.Ordinal) && !word.EndsWith("z", StringComparison.Ordinal))
                 word = word[..^1];
             else if (MeasureM(word) == 1 && EndsWithCvc(word)) word += "e";
         }
-        if (word.EndsWith("y") && ContainsVowel(word[..^1])) word = word[..^1] + "i";
+        if (word.EndsWith("y", StringComparison.Ordinal) && ContainsVowel(word[..^1])) word = word[..^1] + "i";
         word = ApplyStep2(word);
         word = ApplyStep3(word);
         word = ApplyStep4(word);
-        if (word.EndsWith("e"))
+        if (word.EndsWith("e", StringComparison.Ordinal))
         {
             var stem = word[..^1];
             if (MeasureM(stem) > 1) word = stem;
             else if (MeasureM(stem) == 1 && !EndsWithCvc(stem)) word = stem;
         }
-        if (MeasureM(word) > 1 && IsDoubleConsonant(word) && word.EndsWith("l"))
+        if (MeasureM(word) > 1 && IsDoubleConsonant(word) && word.EndsWith("l", StringComparison.Ordinal))
             word = word[..^1];
         return word;
     }
@@ -478,7 +478,7 @@ public class FtsIndex
     {
         if (w.Length < 4) return w;
         foreach (var (suffix, replacement) in _step2Rules)
-            if (w.EndsWith(suffix) && MeasureM(w[..^suffix.Length]) > 0)
+            if (w.EndsWith(suffix, StringComparison.Ordinal) && MeasureM(w[..^suffix.Length]) > 0)
                 return w[..^suffix.Length] + replacement;
         return w;
     }
@@ -486,7 +486,7 @@ public class FtsIndex
     private static string ApplyStep3(string w)
     {
         foreach (var (suffix, replacement) in _step3Rules)
-            if (w.EndsWith(suffix) && MeasureM(w[..^suffix.Length]) > 0)
+            if (w.EndsWith(suffix, StringComparison.Ordinal) && MeasureM(w[..^suffix.Length]) > 0)
                 return w[..^suffix.Length] + replacement;
         return w;
     }
@@ -495,9 +495,9 @@ public class FtsIndex
     {
         foreach (var suffix in _step4Suffixes)
         {
-            if (!w.EndsWith(suffix)) continue;
+            if (!w.EndsWith(suffix, StringComparison.Ordinal)) continue;
             var stem = w[..^suffix.Length];
-            if (suffix == "ion" && (stem.EndsWith("s") || stem.EndsWith("t")) && MeasureM(stem) > 1)
+            if (suffix == "ion" && (stem.EndsWith("s", StringComparison.Ordinal) || stem.EndsWith("t", StringComparison.Ordinal)) && MeasureM(stem) > 1)
                 return stem;
             if (suffix != "ion" && MeasureM(stem) > 1) return stem;
         }

@@ -199,7 +199,7 @@ internal static partial class BuiltinFunctions
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { ctx.SetInt64(m.I); return; }
         if ((m.Flags & MemFlags.Blob) != 0)
         {
-            if (m.Z != null) ctx.SetBlob(m.Z.AsSpan(0, m.N).ToArray());
+            if (m.Z != null) ctx.SetBlobSpan(m.Z.AsSpan(0, m.N));
             else ctx.SetNull();
             return;
         }
