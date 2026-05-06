@@ -3371,13 +3371,13 @@ public sealed partial class VdbeExecutor
                     {
                         if (_v.Db is SatsaviConnection ssConn)
                         {
-                            var ssParts = (op.P4.Z ?? "").Split("|||", 2);
-                            var ssName = ssParts[0];
-                            var ssVal = ssParts.Length > 1 ? ssParts[1] : "";
+                            var sepIdx = (op.P4.Z ?? "").IndexOf("|||", StringComparison.Ordinal);
+                            var ssName = sepIdx >= 0 ? op.P4.Z!.AsSpan(0, sepIdx) : (op.P4.Z ?? "").AsSpan();
+                            var ssVal = sepIdx >= 0 ? op.P4.Z!.AsSpan(sepIdx + 3) : ReadOnlySpan<char>.Empty;
                             switch (ssName)
                             {
-                                case "locking_mode": ssConn.LockingMode = ssVal.ToLowerInvariant(); break;
-                                case "encoding": ssConn.Encoding = ssVal.ToUpperInvariant(); break;
+                                case "locking_mode": ssConn.LockingMode = ssVal.ToString().ToLowerInvariant(); break;
+                                case "encoding": ssConn.Encoding = ssVal.ToString().ToUpperInvariant(); break;
                             }
                         }
 
@@ -3912,7 +3912,8 @@ public sealed partial class VdbeExecutor
                         if (_v.Db is SatsaviConnection ickConn)
                         {
                             var ickSchema = ickConn.Schema;
-                            var ickSb = new System.Text.StringBuilder();
+                            var ickSb = _fkQueryBuilder ??= new StringBuilder(512);
+                            ickSb.Clear();
                             foreach (var ickTbl in ickSchema.AllTables())
                             {
                                 for (var fi = 0; fi < ickTbl.ForeignKeys.Count; fi++)

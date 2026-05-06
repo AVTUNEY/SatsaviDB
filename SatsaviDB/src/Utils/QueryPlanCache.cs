@@ -108,12 +108,16 @@ public sealed class QueryPlanCache : IDisposable
 
 public static class SqlNormalizer
 {
+    [ThreadStatic]
+    private static StringBuilder? _normSb;
+
     public static string Normalize(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql))
             return sql;
 
-        var sb = new StringBuilder();
+        var sb = _normSb ??= new StringBuilder(256);
+        sb.Clear();
         bool inString = false;
         bool inComment = false;
         char stringChar = '\0';

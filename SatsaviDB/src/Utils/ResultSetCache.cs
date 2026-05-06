@@ -134,12 +134,16 @@ public sealed class ResultSetCache : IDisposable
         return $"{normalizedSql}:{paramHash}";
     }
 
+    [ThreadStatic]
+    private static StringBuilder? _hashParamSb;
+
     private static string HashParameters(SatsaviParameter[]? parameters)
     {
         if (parameters == null || parameters.Length == 0)
             return "noparams";
 
-        var sb = new StringBuilder();
+        var sb = _hashParamSb ??= new StringBuilder(128);
+        sb.Clear();
         foreach (var param in parameters)
         {
             if (param.Value == null)
@@ -148,9 +152,12 @@ public sealed class ResultSetCache : IDisposable
             }
             else
             {
-                string typeName = param.Value.GetType().Name;
-                int hash = param.Value.GetHashCode();
-                sb.Append($"{typeName}:{hash}|");
+                sb.Append(param.Value.GetType().Name);
+                sb.Append(':');
+                Span<char> hashBuf = stackalloc char[16];
+                param.Value.GetHashCode().TryFormat(hashBuf, out int hashLen);
+                sb.Append(hashBuf[..hashLen]);
+                sb.Append('|');
             }
         }
 
@@ -169,12 +176,16 @@ public sealed class ResultSetCache : IDisposable
 
 public sealed class SatsaviParameterHasher
 {
+    [ThreadStatic]
+    private static StringBuilder? _hashSb;
+
     public static string HashParameters(params object?[] values)
     {
         if (values == null || values.Length == 0)
             return "noparams";
 
-        var sb = new StringBuilder();
+        var sb = _hashSb ??= new StringBuilder(128);
+        sb.Clear();
         foreach (var value in values)
         {
             if (value == null)
@@ -183,9 +194,12 @@ public sealed class SatsaviParameterHasher
             }
             else
             {
-                var typeName = value.GetType().Name;
-                var hash = value.GetHashCode();
-                sb.Append($"{typeName}:{hash}|");
+                sb.Append(value.GetType().Name);
+                sb.Append(':');
+                Span<char> hashBuf = stackalloc char[16];
+                value.GetHashCode().TryFormat(hashBuf, out int hashLen);
+                sb.Append(hashBuf[..hashLen]);
+                sb.Append('|');
             }
         }
 
