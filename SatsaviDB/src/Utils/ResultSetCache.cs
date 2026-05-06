@@ -144,6 +144,7 @@ public sealed class ResultSetCache : IDisposable
 
         var sb = _hashParamSb ??= new StringBuilder(128);
         sb.Clear();
+        Span<char> hashBuf = stackalloc char[16];
         foreach (var param in parameters)
         {
             if (param.Value == null)
@@ -154,7 +155,6 @@ public sealed class ResultSetCache : IDisposable
             {
                 sb.Append(param.Value.GetType().Name);
                 sb.Append(':');
-                Span<char> hashBuf = stackalloc char[16];
                 param.Value.GetHashCode().TryFormat(hashBuf, out int hashLen);
                 sb.Append(hashBuf[..hashLen]);
                 sb.Append('|');
@@ -186,6 +186,7 @@ public sealed class SatsaviParameterHasher
 
         var sb = _hashSb ??= new StringBuilder(128);
         sb.Clear();
+        Span<char> hashBuf = stackalloc char[16];
         foreach (var value in values)
         {
             if (value == null)
@@ -196,7 +197,6 @@ public sealed class SatsaviParameterHasher
             {
                 sb.Append(value.GetType().Name);
                 sb.Append(':');
-                Span<char> hashBuf = stackalloc char[16];
                 value.GetHashCode().TryFormat(hashBuf, out int hashLen);
                 sb.Append(hashBuf[..hashLen]);
                 sb.Append('|');
