@@ -1437,7 +1437,9 @@ public sealed partial class VdbeExecutor
 
                         int col = op.P2;
                         if (cur.AType != null && cur.AOffset != null && col < cur.NField)
+                        {
                             VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[col]), cur.AType[col], ref aMem[op.P3]);
+                        }
                         else
                             aMem[op.P3].SetNull();
                         break;
@@ -1451,31 +1453,44 @@ public sealed partial class VdbeExecutor
                         uint[] types = ArrayPool<uint>.Shared.Rent(nField);
 
                         int total = 0;
-                        for (int i = 0; i < nField; i++)
-                        {
-                            types[i] = VdbeMem.SerialType(aMem[regBase + i], 4);
-                            total += VdbeMem.SerialTypeLen(types[i]);
-                        }
-
-                        int maxHdrBytes = nField * 9 + 9;
-                        byte[] hdrBuf = ArrayPool<byte>.Shared.Rent(maxHdrBytes);
-
                         int hdrLen = 0;
                         for (int i = 0; i < nField; i++)
-                            hdrLen += WriteVarint(hdrBuf.AsSpan(hdrLen), types[i]);
+                        {
+                            uint t = VdbeMem.SerialType(aMem[regBase + i], 4);
+                            types[i] = t;
+                            total += VdbeMem.SerialTypeLen(t);
+                            hdrLen += VarIntLen(t);
+                        }
 
                         int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
+                        int hdrSizeVarintLen = VarIntLen((ulong)hdrTotal);
+                        if (hdrSizeVarintLen != hdrTotal - hdrLen)
+                            hdrTotal = hdrLen + hdrSizeVarintLen;
                         int recordSize = hdrTotal + total;
 
                         var recordBuf = ArrayPool<byte>.Shared.Rent(recordSize);
+                        bool aliased = false;
+                        for (int i = 0; i < nField; i++)
+                        {
+                            if (object.ReferenceEquals(aMem[regBase + i].Z, recordBuf))
+                            {
+                                aliased = true;
+                                break;
+                            }
+                        }
+                        if (aliased)
+                        {
+                            ArrayPool<byte>.Shared.Return(recordBuf);
+                            recordBuf = new byte[recordSize];
+                        }
                         int pos = WriteVarint(recordBuf.AsSpan(), (ulong)hdrTotal);
                         for (int i = 0; i < nField; i++) pos += WriteVarint(recordBuf.AsSpan(pos), types[i]);
                         for (int i = 0; i < nField; i++)
                             pos += VdbeMem.SerialPut(recordBuf.AsSpan(pos), aMem[regBase + i], types[i]);
 
                         aMem[op.P3].SetBlobSpan(recordBuf.AsSpan(0, pos));
-                        ArrayPool<byte>.Shared.Return(recordBuf);
-                        ArrayPool<byte>.Shared.Return(hdrBuf);
+                        if (!aliased)
+                            ArrayPool<byte>.Shared.Return(recordBuf);
                         ArrayPool<uint>.Shared.Return(types);
                         break;
                     }

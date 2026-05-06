@@ -125,7 +125,12 @@ public class FtsIndex
                 if (isAlpha && start < 0) start = i;
                 else if (!isAlpha && start >= 0)
                 {
-                    var tok = val[start..i].ToLowerInvariant();
+                    var _tlen = i - start;
+                    var tok = string.Create(_tlen, (val, start), static (span, s) =>
+                    {
+                        for (int j = 0; j < span.Length; j++)
+                            span[j] = char.ToLowerInvariant(s.val[s.start + j]);
+                    });
                     if (termSet.Contains(tok))
                         result.Add((ci, start, i));
                     start = -1;
@@ -377,7 +382,12 @@ public class FtsIndex
             if (isAlpha && start < 0) start = i;
             else if (!isAlpha && start >= 0)
             {
-                yield return PorterStem(text[start..i].ToLowerInvariant());
+                var _tlen2 = i - start;
+                yield return PorterStem(string.Create(_tlen2, (text, start), static (span, s) =>
+                {
+                    for (int j = 0; j < span.Length; j++)
+                        span[j] = char.ToLowerInvariant(s.text[s.start + j]);
+                }));
                 start = -1;
             }
         }

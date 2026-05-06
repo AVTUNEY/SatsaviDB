@@ -213,7 +213,7 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0])) { ctx.SetText("NULL"); return; }
         if ((args[0].Flags & MemFlags.Blob) != 0 && args[0].Z != null)
         {
-            ctx.SetText("X'" + Convert.ToHexString(args[0].Z[..args[0].N]).ToUpperInvariant() + "'");
+            ctx.SetText("X'" + Convert.ToHexString(args[0].Z.AsSpan(0, args[0].N)) + "'");
             return;
         }
         if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)

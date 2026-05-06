@@ -180,18 +180,17 @@ public sealed partial class VdbeExecutor
                 i++;
                 int start = i;
                 while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
-                string key = path[start..i];
                 if (current.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
-                if (!current.TryGetProperty(key, out current)) return null;
+                if (!current.TryGetProperty(path.AsSpan(start, i - start), out current)) return null;
             }
             else if (path[i] == '[')
             {
                 i++;
                 int start = i;
                 while (i < path.Length && path[i] != ']') i++;
-                string idxStr = path[start..i];
+                int idxLen = i - start;
                 if (i < path.Length) i++;
-                if (!int.TryParse(idxStr, out int idx)) return null;
+                if (!int.TryParse(path.AsSpan(start, idxLen), out int idx)) return null;
                 if (current.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
                 if (idx < 0 || idx >= current.GetArrayLength()) return null;
                 current = current[idx];

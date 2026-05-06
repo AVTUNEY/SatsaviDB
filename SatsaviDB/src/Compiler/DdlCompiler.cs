@@ -487,6 +487,7 @@ internal static class DdlCompiler
                 {
                     var col = table.FindColumn(alt.OldColumnName!);
                     if (col != null) col.Name = alt.NewColumnName!;
+                    table.InvalidateColumnCache();
                     break;
                 }
             case AlterAction.AddColumn:

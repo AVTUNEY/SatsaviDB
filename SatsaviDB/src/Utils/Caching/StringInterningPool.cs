@@ -47,7 +47,8 @@ public sealed class StringInterningPool
         foreach (var str in CommonSqlStrings)
         {
             _strings[str] = str;
-            _strings[str.ToLower()] = str.ToLower();
+            var lower = str.ToLower();
+            _strings[lower] = lower;
         }
     }
 
@@ -65,7 +66,7 @@ public sealed class StringInterningPool
                     if (!string.IsNullOrEmpty(name) && _strings.Count < 512)
                     {
                         _strings[name] = name;
-                        _strings[name.ToLower()] = name.ToLower();
+                        var nl = name.ToLower(); _strings[nl] = nl;
                     }
                 }
             }
@@ -77,7 +78,7 @@ public sealed class StringInterningPool
                     if (!string.IsNullOrEmpty(name) && _strings.Count < 512)
                     {
                         _strings[name] = name;
-                        _strings[name.ToLower()] = name.ToLower();
+                        var nl = name.ToLower(); _strings[nl] = nl;
                     }
                 }
             }
@@ -89,7 +90,7 @@ public sealed class StringInterningPool
                     if (!string.IsNullOrEmpty(name) && _strings.Count < 512)
                     {
                         _strings[name] = name;
-                        _strings[name.ToLower()] = name.ToLower();
+                        var nl = name.ToLower(); _strings[nl] = nl;
                     }
                 }
             }
@@ -144,7 +145,8 @@ public sealed class StringInterningPool
             foreach (var str in CommonSqlStrings)
             {
                 _strings[str] = str;
-                _strings[str.ToLower()] = str.ToLower();
+                var lower = str.ToLower();
+                _strings[lower] = lower;
             }
         }
     }

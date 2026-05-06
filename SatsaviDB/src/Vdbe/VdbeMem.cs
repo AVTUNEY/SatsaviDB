@@ -30,7 +30,7 @@ public enum Affinity : byte
 public static class VdbeMem
 {
     internal static readonly Action<object?> s_returnByteArrayToPool =
-        z => ArrayPool<byte>.Shared.Return((byte[])z!);
+        static _ => { };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;

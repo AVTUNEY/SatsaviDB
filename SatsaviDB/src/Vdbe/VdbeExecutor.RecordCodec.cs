@@ -343,6 +343,20 @@ public sealed partial class VdbeExecutor
 
         int totalSize = hdrTotal + dataLen;
         var record = ArrayPool<byte>.Shared.Rent(totalSize);
+        bool aliased = false;
+        for (int i = 0; i < nField; i++)
+        {
+            if (object.ReferenceEquals(row[i].Z, record))
+            {
+                aliased = true;
+                break;
+            }
+        }
+        if (aliased)
+        {
+            ArrayPool<byte>.Shared.Return(record);
+            record = new byte[totalSize];
+        }
         var span = record.AsSpan();
         int pos = WriteVarint(span, (ulong)hdrTotal);
         for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);

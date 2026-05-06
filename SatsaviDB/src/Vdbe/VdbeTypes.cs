@@ -393,11 +393,10 @@ public sealed class SorterState
             var fresh = s_memPool.Rent(newLen);
             int copyLen = RowCount * stride;
             if (copyLen > 0) Buf.AsSpan(0, copyLen).CopyTo(fresh);
+            if (fresh.Length > copyLen)
+                Array.Clear(fresh, copyLen, fresh.Length - copyLen);
             if (Buf.Length > 0)
-            {
-                Array.Clear(Buf, 0, copyLen);
                 s_memPool.Return(Buf, clearArray: false);
-            }
             Buf = fresh;
         }
     }

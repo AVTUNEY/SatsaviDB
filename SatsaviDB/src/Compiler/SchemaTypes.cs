@@ -73,6 +73,12 @@ public class TableInfo
         var cache = GetColumnCache();
         return cache.TryGetValue(name, out var i) ? i : -1;
     }
+
+    public void InvalidateColumnCache()
+    {
+        _colIndexCache = null;
+        _colCacheVersion = -1;
+    }
 }
 
 public class RTreeIndex

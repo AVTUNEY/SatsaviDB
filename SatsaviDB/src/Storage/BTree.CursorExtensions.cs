@@ -527,6 +527,11 @@ internal static class BtCursorExt
         int maxSize = (page.Leaf ? 0 : 4) + 9 + 9 + dataLen + zeroLen + keyLen + 16;
 
         rented = ArrayPool<byte>.Shared.Rent(maxSize);
+        if (object.ReferenceEquals(rented, p.PData) || object.ReferenceEquals(rented, p.PKey))
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+            rented = new byte[maxSize];
+        }
         var buf = rented.AsSpan(0, maxSize);
 
         int pos = 0;
