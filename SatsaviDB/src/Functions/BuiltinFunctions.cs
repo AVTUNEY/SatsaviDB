@@ -217,13 +217,31 @@ internal static partial class BuiltinFunctions
         dst.ESubtype = src.ESubtype;
         if (src.Z != null)
         {
-            byte[] buf = ArrayPool<byte>.Shared.Rent(src.N);
+            byte[] buf = new byte[src.N];
             src.Z.AsSpan(0, src.N).CopyTo(buf);
             dst.Z = buf;
             dst.N = src.N;
             dst.Flags |= MemFlags.Dyn;
-            dst.XDel = VdbeMem.s_returnByteArrayToPool;
+            dst.XDel = null;
         }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void ShallowCopyMem(Mem src, ref Mem dst)
+    {
+        dst.Release();
+        dst.I = src.I;
+        dst.R = src.R;
+        dst.NZero = src.NZero;
+        dst.Z = src.Z;
+        dst.N = src.N;
+        dst.Enc = src.Enc;
+        dst.ESubtype = src.ESubtype;
+        var f = src.Flags & ~MemFlags.Dyn;
+        if ((f & (MemFlags.Str | MemFlags.Blob)) != 0
+            && (f & (MemFlags.Static | MemFlags.Ephem)) == 0)
+            f |= MemFlags.Ephem;
+        dst.Flags = f;
     }
 
     internal static int MemCompare(Mem a, Mem b)

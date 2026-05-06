@@ -29,21 +29,20 @@ internal static partial class BuiltinFunctions
     {
         foreach (var m in args)
         {
-            if (!IsNull(m)) { Copy(m, ref ctx.Result); return; }
+            if (!IsNull(m)) { ShallowCopyMem(m, ref ctx.Result); return; }
         }
         ctx.SetNull();
     }
 
     private static void IfNull(SatsaviContext ctx, Mem[] args)
     {
-        if (!IsNull(args[0])) Copy(args[0], ref ctx.Result);
-        else Copy(args[1], ref ctx.Result);
+        ShallowCopyMem(!IsNull(args[0]) ? args[0] : args[1], ref ctx.Result);
     }
 
     private static void NullIf(SatsaviContext ctx, Mem[] args)
     {
         if (MemCompare(args[0], args[1]) == 0) ctx.SetNull();
-        else Copy(args[0], ref ctx.Result);
+        else ShallowCopyMem(args[0], ref ctx.Result);
     }
 
     private static void Iif(SatsaviContext ctx, Mem[] args)
@@ -51,7 +50,7 @@ internal static partial class BuiltinFunctions
         bool cond = !IsNull(args[0]) &&
             ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? args[0].I != 0 :
              (args[0].Flags & MemFlags.Real) != 0 ? args[0].R != 0.0 : (Str(args[0]) != "0"));
-        Copy(cond ? args[1] : args[2], ref ctx.Result);
+        ShallowCopyMem(cond ? args[1] : args[2], ref ctx.Result);
     }
 
     private static void ScalarMax(SatsaviContext ctx, Mem[] args)
@@ -61,7 +60,7 @@ internal static partial class BuiltinFunctions
         for (int i = 1; i < args.Length; i++)
             if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) > 0))
                 best = args[i];
-        Copy(best, ref ctx.Result);
+        ShallowCopyMem(best, ref ctx.Result);
     }
 
     private static void ScalarMin(SatsaviContext ctx, Mem[] args)
@@ -71,7 +70,7 @@ internal static partial class BuiltinFunctions
         for (int i = 1; i < args.Length; i++)
             if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) < 0))
                 best = args[i];
-        Copy(best, ref ctx.Result);
+        ShallowCopyMem(best, ref ctx.Result);
     }
 
     private static void Soundex(SatsaviContext ctx, Mem[] args)
@@ -207,14 +206,14 @@ internal static partial class BuiltinFunctions
     {
         cp = 0;
         if (pos + 4 > s.Length) return false;
-        return int.TryParse(s.Substring(pos, 4), System.Globalization.NumberStyles.HexNumber, null, out cp);
+        return int.TryParse(s.AsSpan(pos, 4), System.Globalization.NumberStyles.HexNumber, null, out cp);
     }
 
     private static bool TryParseHex8(string s, int pos, out int cp)
     {
         cp = 0;
         if (pos + 8 > s.Length) return false;
-        return int.TryParse(s.Substring(pos, 8), System.Globalization.NumberStyles.HexNumber, null, out cp)
+        return int.TryParse(s.AsSpan(pos, 8), System.Globalization.NumberStyles.HexNumber, null, out cp)
                && cp <= 0x10FFFF;
     }
 
@@ -234,18 +233,41 @@ internal static partial class BuiltinFunctions
         {
             if (c == '\'') { sb.Append("''"); }
             else if (c < 0x80) { sb.Append(c); }
-            else if (c <= 0xFFFF) { sb.Append($"\\u{(int)c:X4}"); }
-            else { sb.Append($"\\U{(int)c:X8}"); }
+            else if (c <= 0xFFFF)
+            {
+                int v = (int)c;
+                sb.Append('\\'); sb.Append('u');
+                sb.Append(HexDigit((v >> 12) & 0xF));
+                sb.Append(HexDigit((v >> 8) & 0xF));
+                sb.Append(HexDigit((v >> 4) & 0xF));
+                sb.Append(HexDigit(v & 0xF));
+            }
+            else
+            {
+                int v = (int)c;
+                sb.Append('\\'); sb.Append('U');
+                sb.Append(HexDigit((v >> 28) & 0xF));
+                sb.Append(HexDigit((v >> 24) & 0xF));
+                sb.Append(HexDigit((v >> 20) & 0xF));
+                sb.Append(HexDigit((v >> 16) & 0xF));
+                sb.Append(HexDigit((v >> 12) & 0xF));
+                sb.Append(HexDigit((v >> 8) & 0xF));
+                sb.Append(HexDigit((v >> 4) & 0xF));
+                sb.Append(HexDigit(v & 0xF));
+            }
         }
         sb.Append('\'');
         ctx.SetText(sb.ToString());
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static char HexDigit(int v) => (char)(v < 10 ? '0' + v : 'A' + v - 10);
+
     private static void FnRandom(SatsaviContext ctx, Mem[] args)
     {
-        var buf = new byte[8];
+        Span<byte> buf = stackalloc byte[8];
         _rng.NextBytes(buf);
-        ctx.SetInt64(System.BitConverter.ToInt64(buf, 0));
+        ctx.SetInt64(System.BitConverter.ToInt64(buf));
     }
 
     private static void FnChanges(SatsaviContext ctx, Mem[] args)

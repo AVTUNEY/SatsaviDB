@@ -154,17 +154,14 @@ public sealed partial class VdbeExecutor
         int lena = a.N, lenb = b.N;
         int total = lena + lenb;
 
-        byte[] rented = ArrayPool<byte>.Shared.Rent(total);
-        try
-        {
-            if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(rented);
-            if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(rented.AsSpan(lena));
-            res.SetStringSpan(rented.AsSpan(0, total));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        byte[] buf = new byte[total];
+        if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(buf);
+        if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
+        res.Release();
+        res.Z = buf;
+        res.N = total;
+        res.Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
+        res.Enc = 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -193,14 +190,14 @@ public sealed partial class VdbeExecutor
         if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
         {
-            Span<char> buf = stackalloc char[22]; // 'I' + max 20-digit long
+            Span<char> buf = stackalloc char[22];
             buf[0] = 'I';
             m.I.TryFormat(buf[1..], out int written);
             return new string(buf[0..(written + 1)]);
         }
         if ((m.Flags & MemFlags.Real) != 0)
         {
-            Span<char> buf = stackalloc char[33]; // 'R' + G17 max ~31 chars
+            Span<char> buf = stackalloc char[33];
             buf[0] = 'R';
             m.R.TryFormat(buf[1..], out int written, "G17", System.Globalization.CultureInfo.InvariantCulture);
             return new string(buf[0..(written + 1)]);

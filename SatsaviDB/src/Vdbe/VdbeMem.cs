@@ -106,11 +106,11 @@ public static class VdbeMem
             Span<byte> tmp = stackalloc byte[24];
             if (Utf8Formatter.TryFormat(m.I, tmp, out int written))
             {
-                byte[] bytes = ArrayPool<byte>.Shared.Rent(written);
+                byte[] bytes = new byte[written];
                 tmp.Slice(0, written).CopyTo(bytes);
                 m.Z = bytes;
                 m.N = written;
-                m.XDel = s_returnByteArrayToPool;
+                m.XDel = null;
                 m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
                 m.Enc = TextEncoding.Utf8;
                 return;
@@ -142,12 +142,12 @@ public static class VdbeMem
                 if (c == (byte)'.' || c == (byte)'E' || c == (byte)'e') { needsDot = false; break; }
             }
             int total = written + (needsDot ? 2 : 0);
-            byte[] bytes = ArrayPool<byte>.Shared.Rent(total);
+            byte[] bytes = new byte[total];
             tmp.Slice(0, written).CopyTo(bytes);
             if (needsDot) { bytes[written] = (byte)'.'; bytes[written + 1] = (byte)'0'; }
             m.Z = bytes;
             m.N = total;
-            m.XDel = s_returnByteArrayToPool;
+            m.XDel = null;
             m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
             m.Enc = TextEncoding.Utf8;
             return;

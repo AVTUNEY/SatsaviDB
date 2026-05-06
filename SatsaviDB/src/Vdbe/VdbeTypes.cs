@@ -119,10 +119,10 @@ public struct Mem
         {
             if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
             {
-                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
+                var ownedBuf = new byte[data.Length];
                 data.CopyTo(ownedBuf);
                 Z = ownedBuf;
-                XDel = VdbeMem.s_returnByteArrayToPool;
+                XDel = null;
                 N = data.Length;
                 Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
                 Enc = 1;
@@ -142,10 +142,10 @@ public struct Mem
             Enc = 1;
             return;
         }
-        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
+        var buf = new byte[data.Length];
         data.CopyTo(buf);
         Z = buf;
-        XDel = VdbeMem.s_returnByteArrayToPool;
+        XDel = null;
         N = data.Length;
         Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
         Enc = 1;
@@ -159,10 +159,10 @@ public struct Mem
         {
             if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
             {
-                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
+                var ownedBuf = new byte[data.Length];
                 data.CopyTo(ownedBuf);
                 Z = ownedBuf;
-                XDel = VdbeMem.s_returnByteArrayToPool;
+                XDel = null;
                 N = data.Length;
                 Flags = MemFlags.Blob | MemFlags.Dyn;
                 return;
@@ -180,10 +180,10 @@ public struct Mem
             Flags = MemFlags.Blob;
             return;
         }
-        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
+        var buf = new byte[data.Length];
         data.CopyTo(buf);
         Z = buf;
-        XDel = VdbeMem.s_returnByteArrayToPool;
+        XDel = null;
         N = data.Length;
         Flags = MemFlags.Blob | MemFlags.Dyn;
     }

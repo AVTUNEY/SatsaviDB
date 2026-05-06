@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace SatsaviDB.Utils.Memory;
@@ -9,40 +10,50 @@ public static class PatternMatchCache
     private const int MaxCacheSize = 256;
     private static readonly object _lock = new object();
 
-    private enum PatternType : byte { Like, Glob }
-
-    private class CacheEntry
+    private readonly struct CacheKey : IEquatable<CacheKey>
     {
-        public string Pattern { get; set; }
-        public string Text { get; set; }
-        public PatternType Type { get; set; }
-        public bool Result { get; set; }
-        public long LastUsed { get; set; }
+        public readonly string Pattern;
+        public readonly string Text;
+        public readonly byte Type; // 0 = Like, 1 = Glob
 
-        public CacheEntry(string pattern, string text, PatternType type, bool result)
+        public CacheKey(string pattern, string text, byte type)
         {
             Pattern = pattern;
             Text = text;
             Type = type;
-            Result = result;
-            LastUsed = Interlocked.Increment(ref _accessCounter);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(CacheKey other) =>
+            Type == other.Type &&
+            string.Equals(Pattern, other.Pattern, StringComparison.Ordinal) &&
+            string.Equals(Text, other.Text, StringComparison.Ordinal);
+
+        public override bool Equals(object? obj) => obj is CacheKey k && Equals(k);
+        public override int GetHashCode() => HashCode.Combine(Pattern, Text, Type);
     }
 
-    private static long _accessCounter = 0;
-    private static readonly List<CacheEntry> _cache = new();
-    private static int _hits = 0;
-    private static int _misses = 0;
+    private struct CacheValue
+    {
+        public bool Result;
+        public long InsertOrder;
+    }
+
+    private static readonly Dictionary<CacheKey, CacheValue> _cache = new(MaxCacheSize + 1);
+    private static long _insertCounter;
+    private static int _hits;
+    private static int _misses;
 
     public static bool TryGetLike(string pattern, string text, out bool result)
     {
         lock (_lock)
         {
-            var entry = _cache.Find(e => e.Type == PatternType.Like && e.Pattern == pattern && e.Text == text);
-            if (entry != null)
+            var key = new CacheKey(pattern, text, 0);
+            if (_cache.TryGetValue(key, out var entry))
             {
-                entry.LastUsed = Interlocked.Increment(ref _accessCounter);
                 _hits++;
+                entry.InsertOrder = ++_insertCounter;
+                _cache[key] = entry;
                 result = entry.Result;
                 return true;
             }
@@ -55,22 +66,8 @@ public static class PatternMatchCache
     {
         lock (_lock)
         {
-            if (_cache.Count >= MaxCacheSize)
-            {
-
-                int minIdx = 0;
-                long minUsed = _cache[0].LastUsed;
-                for (int i = 1; i < _cache.Count; i++)
-                {
-                    if (_cache[i].LastUsed < minUsed)
-                    {
-                        minIdx = i;
-                        minUsed = _cache[i].LastUsed;
-                    }
-                }
-                _cache.RemoveAt(minIdx);
-            }
-            _cache.Add(new CacheEntry(pattern, text, PatternType.Like, result));
+            if (_cache.Count >= MaxCacheSize) EvictOldest();
+            _cache[new CacheKey(pattern, text, 0)] = new CacheValue { Result = result, InsertOrder = ++_insertCounter };
             _misses++;
         }
     }
@@ -79,11 +76,12 @@ public static class PatternMatchCache
     {
         lock (_lock)
         {
-            var entry = _cache.Find(e => e.Type == PatternType.Glob && e.Pattern == pattern && e.Text == text);
-            if (entry != null)
+            var key = new CacheKey(pattern, text, 1);
+            if (_cache.TryGetValue(key, out var entry))
             {
-                entry.LastUsed = Interlocked.Increment(ref _accessCounter);
                 _hits++;
+                entry.InsertOrder = ++_insertCounter;
+                _cache[key] = entry;
                 result = entry.Result;
                 return true;
             }
@@ -96,32 +94,32 @@ public static class PatternMatchCache
     {
         lock (_lock)
         {
-            if (_cache.Count >= MaxCacheSize)
-            {
-
-                int minIdx = 0;
-                long minUsed = _cache[0].LastUsed;
-                for (int i = 1; i < _cache.Count; i++)
-                {
-                    if (_cache[i].LastUsed < minUsed)
-                    {
-                        minIdx = i;
-                        minUsed = _cache[i].LastUsed;
-                    }
-                }
-                _cache.RemoveAt(minIdx);
-            }
-            _cache.Add(new CacheEntry(pattern, text, PatternType.Glob, result));
+            if (_cache.Count >= MaxCacheSize) EvictOldest();
+            _cache[new CacheKey(pattern, text, 1)] = new CacheValue { Result = result, InsertOrder = ++_insertCounter };
             _misses++;
         }
     }
 
+    private static void EvictOldest()
+    {
+        CacheKey oldestKey = default;
+        long minOrder = long.MaxValue;
+        bool found = false;
+        foreach (var kvp in _cache)
+        {
+            if (kvp.Value.InsertOrder < minOrder)
+            {
+                oldestKey = kvp.Key;
+                minOrder = kvp.Value.InsertOrder;
+                found = true;
+            }
+        }
+        if (found) _cache.Remove(oldestKey);
+    }
+
     public static (int Hits, int Misses, int Size) GetStats()
     {
-        lock (_lock)
-        {
-            return (_hits, _misses, _cache.Count);
-        }
+        lock (_lock) { return (_hits, _misses, _cache.Count); }
     }
 
     public static void Clear()
@@ -131,7 +129,8 @@ public static class PatternMatchCache
             _cache.Clear();
             _hits = 0;
             _misses = 0;
-            _accessCounter = 0;
+            _insertCounter = 0;
         }
     }
 }
+

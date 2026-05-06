@@ -60,24 +60,26 @@ internal static partial class BuiltinFunctions
     }
 
     private static bool GlobMatchImpl(string pattern, string text)
+        => GlobMatchCore(pattern, 0, text, 0);
+
+    private static bool GlobMatchCore(string pat, int pi, string txt, int ti)
     {
-        int pi = 0, ti = 0;
-        while (pi < pattern.Length && ti < text.Length)
+        while (pi < pat.Length && ti < txt.Length)
         {
-            char pc = pattern[pi];
+            char pc = pat[pi];
             if (pc == '*')
             {
-                while (pi < pattern.Length && pattern[pi] == '*') pi++;
-                if (pi == pattern.Length) return true;
-                for (int k = ti; k <= text.Length; k++)
-                    if (GlobMatchImpl(pattern[pi..], text[k..])) return true;
+                while (pi < pat.Length && pat[pi] == '*') pi++;
+                if (pi == pat.Length) return true;
+                for (int k = ti; k <= txt.Length; k++)
+                    if (GlobMatchCore(pat, pi, txt, k)) return true;
                 return false;
             }
-            if (pc == '?' || pc == text[ti]) { pi++; ti++; }
+            if (pc == '?' || pc == txt[ti]) { pi++; ti++; }
             else return false;
         }
-        while (pi < pattern.Length && pattern[pi] == '*') pi++;
-        return pi == pattern.Length && ti == text.Length;
+        while (pi < pat.Length && pat[pi] == '*') pi++;
+        return pi == pat.Length && ti == txt.Length;
     }
 
     private static void LikeFunc(SatsaviContext ctx, Mem[] args)
@@ -157,16 +159,23 @@ internal static partial class BuiltinFunctions
 
     private static bool LikeMatchImpl(string pattern, string text, char? escape, bool caseSensitive = false)
     {
-        int pi = 0, ti = 0;
-        while (pi < pattern.Length)
+        // Pre-uppercase both strings once so inner loop uses plain == instead of per-char ToUpperInvariant
+        if (!caseSensitive && escape == null)
+            return LikeMatchCore(pattern.ToUpperInvariant(), 0, text.ToUpperInvariant(), 0, null, true);
+        return LikeMatchCore(pattern, 0, text, 0, escape, caseSensitive);
+    }
+
+    private static bool LikeMatchCore(string pat, int pi, string txt, int ti, char? escape, bool caseSensitive)
+    {
+        while (pi < pat.Length)
         {
-            char pc = pattern[pi];
+            char pc = pat[pi];
             if (escape.HasValue && pc == escape.Value)
             {
                 pi++;
-                if (pi >= pattern.Length) return false;
-                char ep = pattern[pi];
-                char et = ti < text.Length ? text[ti] : '\0';
+                if (pi >= pat.Length) return false;
+                char ep = pat[pi];
+                char et = ti < txt.Length ? txt[ti] : '\0';
                 if (caseSensitive ? ep == et : char.ToUpperInvariant(ep) == char.ToUpperInvariant(et))
                 { pi++; ti++; }
                 else return false;
@@ -174,21 +183,21 @@ internal static partial class BuiltinFunctions
             }
             if (pc == '%')
             {
-                while (pi < pattern.Length && pattern[pi] == '%') pi++;
-                if (pi == pattern.Length) return true;
-                for (int k = ti; k <= text.Length; k++)
-                    if (LikeMatchImpl(pattern[pi..], text[k..], escape, caseSensitive)) return true;
+                while (pi < pat.Length && pat[pi] == '%') pi++;
+                if (pi == pat.Length) return true;
+                for (int k = ti; k <= txt.Length; k++)
+                    if (LikeMatchCore(pat, pi, txt, k, escape, caseSensitive)) return true;
                 return false;
             }
-            if (pc == '_') { pi++; if (ti < text.Length) ti++; else return false; continue; }
-            if (ti >= text.Length) return false;
+            if (pc == '_') { pi++; if (ti < txt.Length) ti++; else return false; continue; }
+            if (ti >= txt.Length) return false;
             bool charsMatch = caseSensitive
-                ? pc == text[ti]
-                : char.ToUpperInvariant(pc) == char.ToUpperInvariant(text[ti]);
+                ? pc == txt[ti]
+                : char.ToUpperInvariant(pc) == char.ToUpperInvariant(txt[ti]);
             if (!charsMatch) return false;
             pi++; ti++;
         }
-        return ti == text.Length;
+        return ti == txt.Length;
     }
 
     private static void FtsMatch(SatsaviContext ctx, Mem[] args)

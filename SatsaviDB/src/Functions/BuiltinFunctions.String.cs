@@ -236,11 +236,13 @@ internal static partial class BuiltinFunctions
         string pad = args.Length > 2 ? (Str(args[2]) ?? " ") : " ";
         if (pad.Length == 0) pad = " ";
         if (s.Length >= len) { ctx.SetText(s[..len]); return; }
-        var sb = new StringBuilder();
-        while (sb.Length + s.Length < len)
-            sb.Append(pad);
-        string prefix = sb.ToString();
-        ctx.SetText((prefix + s)[^len..]);
+        int needed = len - s.Length;
+        ctx.SetText(string.Create(len, (pad, s, needed), static (span, state) =>
+        {
+            for (int i = 0; i < state.needed; i++)
+                span[i] = state.pad[i % state.pad.Length];
+            state.s.AsSpan().CopyTo(span[state.needed..]);
+        }));
     }
 
     private static void RPad(SatsaviContext ctx, Mem[] args)
@@ -251,10 +253,12 @@ internal static partial class BuiltinFunctions
         string pad = args.Length > 2 ? (Str(args[2]) ?? " ") : " ";
         if (pad.Length == 0) pad = " ";
         if (s.Length >= len) { ctx.SetText(s[..len]); return; }
-        var sb = new StringBuilder(s);
-        while (sb.Length < len)
-            sb.Append(pad);
-        ctx.SetText(sb.ToString()[..len]);
+        ctx.SetText(string.Create(len, (pad, s), static (span, state) =>
+        {
+            state.s.AsSpan().CopyTo(span);
+            for (int i = state.s.Length; i < span.Length; i++)
+                span[i] = state.pad[(i - state.s.Length) % state.pad.Length];
+        }));
     }
 
     private static void Repeat(SatsaviContext ctx, Mem[] args)
@@ -273,9 +277,21 @@ internal static partial class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
-        var arr = System.Globalization.StringInfo.GetTextElementEnumerator(s);
+        if (s.Length == 0) { ctx.SetText(""); return; }
+        bool ascii = true;
+        for (int i = 0; i < s.Length; i++)
+            if (s[i] > 127) { ascii = false; break; }
+        if (ascii)
+        {
+            ctx.SetText(string.Create(s.Length, s, static (span, src) =>
+            {
+                for (int i = 0; i < src.Length; i++) span[i] = src[src.Length - 1 - i];
+            }));
+            return;
+        }
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(s);
         var elems = new System.Collections.Generic.List<string>();
-        while (arr.MoveNext()) elems.Add((string)arr.Current);
+        while (enumerator.MoveNext()) elems.Add((string)enumerator.Current);
         elems.Reverse();
         ctx.SetText(string.Concat(elems));
     }
