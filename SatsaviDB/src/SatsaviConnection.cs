@@ -116,9 +116,9 @@ public sealed class SatsaviConnection : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
-        _queryPlanCache.Dispose();
         Close();
+        _queryPlanCache.Dispose();
+        _disposed = true;
     }
 
     private void LoadSchema()

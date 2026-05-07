@@ -127,4 +127,16 @@ public sealed class ExplicitTransactionTests : IDisposable
         Assert.Equal(1, changes);
         Assert.Empty(DbHelper.Column(_conn, "SELECT id FROM t"));
     }
+
+    [Fact]
+    public void DisposingConnection_RollsBackActiveTransaction()
+    {
+        DbHelper.Exec(_conn, "BEGIN");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,'a')");
+
+        _conn.Dispose();
+
+        using var reopened = DbHelper.OpenFile(_dbPath);
+        Assert.Empty(DbHelper.Column(reopened, "SELECT id FROM t"));
+    }
 }
