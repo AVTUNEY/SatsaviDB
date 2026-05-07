@@ -9,8 +9,11 @@ public sealed class SatsaviDataReader : IDisposable
     private bool _open;
     private bool _hasRow;
     private bool _done;
+    private string?[]? _nameCache;
     private string?[]? _stringCache;
-    private int _cachedRowId = -1;
+    private bool[]? _stringCached;
+    private object?[]? _valueCache;
+    private bool[]? _valueCached;
 
     internal SatsaviDataReader(SatsaviStatement stmt)
     {
@@ -25,8 +28,11 @@ public sealed class SatsaviDataReader : IDisposable
         _open = true;
         _hasRow = false;
         _done = false;
-        _cachedRowId = -1;
+        _nameCache = null;
         _stringCache = null;
+        _stringCached = null;
+        _valueCache = null;
+        _valueCached = null;
         Advance();
     }
 
@@ -37,14 +43,14 @@ public sealed class SatsaviDataReader : IDisposable
         if (_hasRow)
         {
             _hasRow = false;
-            _cachedRowId = -1;
+            InvalidateRowCaches();
             return true;
         }
 
         var result = _stmt.Step();
         if (result == StepResult.Row)
         {
-            _cachedRowId = -1;
+            InvalidateRowCaches();
             return true;
         }
         _done = true;
@@ -61,12 +67,24 @@ public sealed class SatsaviDataReader : IDisposable
         }
         _hasRow = result == StepResult.Row;
         if (!_hasRow) _done = true;
-        else _cachedRowId = 0;
+        else InvalidateRowCaches();
     }
 
     public int FieldCount => _stmt.ColumnCount;
 
-    public string GetName(int ordinal) => _stmt.ColumnName(ordinal) ?? $"col{ordinal}";
+    public string GetName(int ordinal)
+    {
+        if (_nameCache == null || _nameCache.Length != _stmt.ColumnCount)
+            _nameCache = new string?[_stmt.ColumnCount];
+
+        var cached = _nameCache[ordinal];
+        if (cached != null)
+            return cached;
+
+        cached = _stmt.ColumnName(ordinal) ?? $"col{ordinal}";
+        _nameCache[ordinal] = cached;
+        return cached;
+    }
 
     public int GetOrdinal(string name)
     {
@@ -89,22 +107,31 @@ public sealed class SatsaviDataReader : IDisposable
     public bool IsDBNull(int ordinal)
         => _stmt.GetColumnType(ordinal) == ColumnType.Null;
 
-    public object? GetValue(int ordinal) => _stmt.ColumnValue(ordinal);
+    public object? GetValue(int ordinal)
+    {
+        EnsureValueCache();
+        if (_valueCached![ordinal])
+            return _valueCache![ordinal];
+
+        object? value = _stmt.ColumnValue(ordinal);
+
+        _valueCache![ordinal] = value;
+        _valueCached![ordinal] = true;
+        return value;
+    }
 
     public long GetInt64(int ordinal) => _stmt.ColumnInt64(ordinal);
     public int GetInt32(int ordinal) => _stmt.ColumnInt(ordinal);
     public double GetDouble(int ordinal) => _stmt.ColumnDouble(ordinal);
     public string? GetString(int ordinal)
     {
-        if (_stringCache == null)
-            _stringCache = new string?[_stmt.ColumnCount];
-
-        if (_cachedRowId == 0 && ordinal < _stringCache.Length)
-            return _stringCache[ordinal];
+        EnsureStringCache();
+        if (_stringCached![ordinal])
+            return _stringCache![ordinal];
 
         var result = _stmt.ColumnText(ordinal);
-        if (_cachedRowId == 0 && ordinal < _stringCache.Length)
-            _stringCache[ordinal] = result;
+        _stringCache![ordinal] = result;
+        _stringCached![ordinal] = true;
 
         return result;
     }
@@ -145,6 +172,30 @@ public sealed class SatsaviDataReader : IDisposable
         _stmt.Reset();
     }
 
+    private void InvalidateRowCaches()
+    {
+        if (_stringCached != null)
+            Array.Clear(_stringCached, 0, _stringCached.Length);
+        if (_valueCached != null)
+            Array.Clear(_valueCached, 0, _valueCached.Length);
+    }
+
+    private void EnsureStringCache()
+    {
+        if (_stringCache == null || _stringCache.Length != _stmt.ColumnCount)
+            _stringCache = new string?[_stmt.ColumnCount];
+        if (_stringCached == null || _stringCached.Length != _stmt.ColumnCount)
+            _stringCached = new bool[_stmt.ColumnCount];
+    }
+
+    private void EnsureValueCache()
+    {
+        if (_valueCache == null || _valueCache.Length != _stmt.ColumnCount)
+            _valueCache = new object?[_stmt.ColumnCount];
+        if (_valueCached == null || _valueCached.Length != _stmt.ColumnCount)
+            _valueCached = new bool[_stmt.ColumnCount];
+    }
+
     public DataTable GetSchemaTable()
     {
         var dt = new DataTable("SchemaTable");
@@ -179,4 +230,3 @@ public sealed class SatsaviDataReader : IDisposable
         return dt;
     }
 }
-
