@@ -212,7 +212,7 @@ public sealed class SatsaviConnection : IDisposable
         TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
     {
         EnsureOpen();
-        if (_currentTransaction?.IsActive == true)
+        if (InExplicitTransaction || _currentTransaction?.IsActive == true)
             throw new InvalidOperationException("A transaction is already active.");
 
         string mode = level switch
@@ -227,6 +227,18 @@ public sealed class SatsaviConnection : IDisposable
     }
 
     internal void ClearTransaction() => _currentTransaction = null;
+
+    internal void OnExplicitTransactionStarted()
+    {
+        InExplicitTransaction = true;
+    }
+
+    internal void OnExplicitTransactionEnded()
+    {
+        InExplicitTransaction = false;
+        _currentTransaction?.CompleteExternally();
+        _currentTransaction = null;
+    }
 
     public SatsaviStatement Prepare(string sql)
     {
@@ -385,4 +397,3 @@ public sealed class SatsaviConnection : IDisposable
         attached.Dispose();
     }
 }
-

@@ -2201,11 +2201,29 @@ public sealed partial class VdbeExecutor
                         {
                             if (op.P1 == 0)
                             {
-                                acConn.InExplicitTransaction = true;
+                                if (acConn.InExplicitTransaction)
+                                {
+                                    _v.ZErrMsg = "cannot start a transaction within a transaction";
+                                    _v.Rc = (int)ResultCode.Error;
+                                    _v.EVdbeState = VdbeState.Halt;
+                                    return StepResult.Error;
+                                }
+
+                                acConn.OnExplicitTransactionStarted();
                             }
                             else
                             {
-                                acConn.InExplicitTransaction = false;
+                                if (!acConn.InExplicitTransaction)
+                                {
+                                    _v.ZErrMsg = op.P2 == 1
+                                        ? "cannot rollback - no transaction is active"
+                                        : "cannot commit - no transaction is active";
+                                    _v.Rc = (int)ResultCode.Error;
+                                    _v.EVdbeState = VdbeState.Halt;
+                                    return StepResult.Error;
+                                }
+
+                                acConn.OnExplicitTransactionEnded();
                                 if (op.P2 == 1)
                                 {
                                     acConn.DeferredFkViolations = 0;

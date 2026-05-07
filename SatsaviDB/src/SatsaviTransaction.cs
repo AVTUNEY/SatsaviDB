@@ -3,7 +3,6 @@ namespace SatsaviDB;
 public sealed class SatsaviTransaction : IDisposable
 {
     private readonly SatsaviConnection _conn;
-    private bool _completed;
 
     public SatsaviConnection Connection => _conn;
     public TransactionIsolationLevel IsolationLevel { get; }
@@ -59,8 +58,12 @@ public sealed class SatsaviTransaction : IDisposable
     private void Finish()
     {
         IsActive = false;
-        _completed = true;
         _conn.ClearTransaction();
+    }
+
+    internal void CompleteExternally()
+    {
+        IsActive = false;
     }
 
     public void Dispose()
@@ -75,4 +78,3 @@ public enum TransactionIsolationLevel
     Immediate,
     Exclusive,
 }
-
