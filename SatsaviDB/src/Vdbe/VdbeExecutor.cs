@@ -1366,7 +1366,7 @@ public sealed partial class VdbeExecutor
 
                             if (op.P2 < docVals.Length)
                             {
-                                var docBytes = Encoding.UTF8.GetBytes(docVals[op.P2]);
+                                var docBytes = Utf8BufferPool.EncodeToHybrid(docVals[op.P2]);
                                 aMem[op.P3].SetString(docBytes, docBytes.Length);
                             }
                             else
@@ -1402,7 +1402,7 @@ public sealed partial class VdbeExecutor
                                 {
                                     case 0:
                                         {
-                                            var termBytes = Encoding.UTF8.GetBytes(vr.term);
+                                            var termBytes = Utf8BufferPool.EncodeToHybrid(vr.term);
                                             aMem[op.P3].SetString(termBytes, termBytes.Length);
                                             break;
                                         }
