@@ -406,8 +406,13 @@ public static class StatementSerializer
         if (ins.Values != null)
         {
             sb.Append(" VALUES ");
-            sb.Append(string.Join(", ", ins.Values.ConvertAll(row =>
-                "(" + string.Join(", ", row.ConvertAll(ExprToSql)) + ")")));
+            for (int _ri = 0; _ri < ins.Values.Count; _ri++)
+            {
+                if (_ri > 0) sb.Append(", ");
+                sb.Append('(');
+                AppendJoined(sb, ins.Values[_ri], ExprToSql);
+                sb.Append(')');
+            }
         }
         return sb.ToString();
     }
@@ -415,7 +420,7 @@ public static class StatementSerializer
     private static string UpdateToSql(UpdateStmt upd)
     {
         var sb = new System.Text.StringBuilder($"UPDATE {Q(upd.Table)} SET ");
-        sb.Append(string.Join(", ", upd.Sets.ConvertAll(s => $"{s.Col} = {ExprToSql(s.Val)}")));
+        AppendJoined(sb, upd.Sets, s => $"{s.Col} = {ExprToSql(s.Val)}");
         if (upd.Where != null) sb.Append($" WHERE {ExprToSql(upd.Where)}");
         return sb.ToString();
     }
@@ -447,7 +452,7 @@ public static class StatementSerializer
             ExprKind.IsNull => $"({ExprToSql(e.Args?[0])} IS NULL)",
             ExprKind.IsNotNull => $"({ExprToSql(e.Args?[0])} IS NOT NULL)",
             ExprKind.Between => $"({ExprToSql(e.Args?[0])} BETWEEN {ExprToSql(e.Args?[1])} AND {ExprToSql(e.Args?[2])})",
-            ExprKind.In_List => $"({ExprToSql(e.Args?[0])} IN ({string.Join(", ", (e.Args ?? new System.Collections.Generic.List<Expr>()).Skip(1).Select(ExprToSql))}))",
+            ExprKind.In_List => BuildInListSql(e),
             ExprKind.In_Select => $"({ExprToSql(e.Args?[0])} IN ({SelectToSql(e.SubSelect!)}))",
             ExprKind.Subquery => $"({SelectToSql(e.SubSelect!)})",
             ExprKind.Exists => $"EXISTS ({SelectToSql(e.SubSelect!)})",
@@ -458,6 +463,18 @@ public static class StatementSerializer
             ExprKind.Case => BuildCaseSql(e),
             _ => e.StrVal ?? e.Name ?? "?"
         };
+    }
+
+    private static string BuildInListSql(Expr e)
+    {
+        var sb = new System.Text.StringBuilder("(").Append(ExprToSql(e.Args?[0])).Append(" IN (");
+        if (e.Args != null)
+            for (int _i = 1; _i < e.Args.Count; _i++)
+            {
+                if (_i > 1) sb.Append(", ");
+                sb.Append(ExprToSql(e.Args[_i]));
+            }
+        return sb.Append("))").ToString();
     }
 
     private static string BuildCaseSql(Expr e)
@@ -476,23 +493,25 @@ public static class StatementSerializer
 
     private static string BuildFunctionSql(Expr e)
     {
-        var args = string.Join(", ", (e.Args ?? new()).ConvertAll(ExprToSql));
         var sb = new System.Text.StringBuilder();
-        sb.Append(e.Name).Append('(').Append(args).Append(')');
+        sb.Append(e.Name).Append('(');
+        if (e.Args != null) AppendJoined(sb, e.Args, ExprToSql);
+        sb.Append(')');
         if (e.Over != null)
         {
             sb.Append(" OVER (");
             bool needSpace = false;
             if (e.Over.PartitionBy?.Count > 0)
             {
-                sb.Append("PARTITION BY ").Append(string.Join(", ", e.Over.PartitionBy.ConvertAll(ExprToSql)));
+                sb.Append("PARTITION BY ");
+                AppendJoined(sb, e.Over.PartitionBy, ExprToSql);
                 needSpace = true;
             }
             if (e.Over.OrderBy?.Count > 0)
             {
                 if (needSpace) sb.Append(' ');
-                sb.Append("ORDER BY ").Append(string.Join(", ",
-                    e.Over.OrderBy.ConvertAll(o => ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""))));
+                sb.Append("ORDER BY ");
+                AppendJoined(sb, e.Over.OrderBy, o => ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""));
                 needSpace = true;
             }
             if (e.Over.FrameType != WindowFrameType.Range ||
@@ -555,11 +574,11 @@ public static class StatementSerializer
     {
         sb.Append("SELECT ");
         if (sel.Distinct) sb.Append("DISTINCT ");
-        sb.Append(string.Join(", ", sel.Columns.ConvertAll(c =>
+        AppendJoined(sb, sel.Columns, c =>
         {
             string expr = ExprToSql(c.Expression);
             return c.Alias != null ? $"{expr} AS {c.Alias}" : expr;
-        })));
+        });
 
         if (sel.From.Count > 0)
         {
@@ -583,16 +602,30 @@ public static class StatementSerializer
         }
         if (sel.Where != null) sb.Append($" WHERE {ExprToSql(sel.Where)}");
         if (sel.GroupBy?.Count > 0)
-            sb.Append(" GROUP BY " + string.Join(", ", sel.GroupBy.ConvertAll(ExprToSql)));
+        {
+            sb.Append(" GROUP BY ");
+            AppendJoined(sb, sel.GroupBy, ExprToSql);
+        }
         if (sel.Having != null) sb.Append($" HAVING {ExprToSql(sel.Having)}");
         if (sel.OrderBy?.Count > 0)
-            sb.Append(" ORDER BY " + string.Join(", ", sel.OrderBy.ConvertAll(o =>
-                ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""))));
+        {
+            sb.Append(" ORDER BY ");
+            AppendJoined(sb, sel.OrderBy, o => ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""));
+        }
         if (sel.Limit != null) sb.Append($" LIMIT {ExprToSql(sel.Limit)}");
         if (sel.WithTies) sb.Append(" WITH TIES");
         if (sel.Offset != null) sb.Append($" OFFSET {ExprToSql(sel.Offset)}");
     }
 
     private static string Q(string name) => name.Contains('.') ? name : name;
+
+    private static void AppendJoined<T>(System.Text.StringBuilder sb, List<T> list, Func<T, string> selector)
+    {
+        for (int _j = 0; _j < list.Count; _j++)
+        {
+            if (_j > 0) sb.Append(", ");
+            sb.Append(selector(list[_j]));
+        }
+    }
 }
 

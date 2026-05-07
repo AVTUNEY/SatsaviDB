@@ -261,11 +261,17 @@ public static partial class SelectCompiler
 
                 if (processedCteDefs.Count > 0)
                 {
-                    var withParts = processedCteDefs
-                        .Select(pc => $"{pc.Name} AS ({StatementSerializer.SelectToSql(pc.Body)})");
-                    string withStr = string.Join(", ", withParts);
-                    if (!string.IsNullOrEmpty(withStr))
-                        cteBodySql = "WITH " + withStr + " " + cteBodySql;
+                    var withSb = new System.Text.StringBuilder();
+                    for (int _wi = 0; _wi < processedCteDefs.Count; _wi++)
+                    {
+                        if (_wi > 0) withSb.Append(", ");
+                        withSb.Append(processedCteDefs[_wi].Name)
+                              .Append(" AS (")
+                              .Append(StatementSerializer.SelectToSql(processedCteDefs[_wi].Body))
+                              .Append(')');
+                    }
+                    if (withSb.Length > 0)
+                        cteBodySql = "WITH " + withSb + " " + cteBodySql;
                 }
                 b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, cteBodySql);
 
@@ -305,9 +311,12 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.OpenEphemeral, cursor, 0);
         }
 
-        var rTreeCursors = pendingOpens
-            .Where(p => p.ti.IsRTree)
-            .ToDictionary(p => p.cursor, p => (p.ti, p.alias));
+        var rTreeCursors = new Dictionary<int, (TableInfo ti, string? alias)>();
+        for (int _ri = 0; _ri < pendingOpens.Count; _ri++)
+        {
+            var p = pendingOpens[_ri];
+            if (p.ti.IsRTree) rTreeCursors[p.cursor] = (p.ti, p.alias);
+        }
 
         foreach (var (vCur, rows, nvc) in pendingValues)
         {

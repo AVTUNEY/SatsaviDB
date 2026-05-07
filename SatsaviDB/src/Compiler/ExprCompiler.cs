@@ -271,16 +271,38 @@ public static partial class ExprCompiler
 
             case ExprKind.Between:
                 {
-
                     var x = expr.Args![0];
                     var lo = expr.Args[1];
                     var hi = expr.Args[2];
-                    var geExpr = new Expr { Kind = ExprKind.Binary, Name = ">=", Args = new List<Expr> { x, lo } };
-                    var leExpr = new Expr { Kind = ExprKind.Binary, Name = "<=", Args = new List<Expr> { x, hi } };
-                    var andExpr = new Expr { Kind = ExprKind.Binary, Name = "AND", Args = new List<Expr> { geExpr, leExpr } };
+
+                    int xReg = ctx.AllocTemp();
+                    int loReg = ctx.AllocTemp();
+                    int hiReg = ctx.AllocTemp();
+                    int geReg = ctx.AllocTemp();
+                    int leReg = ctx.AllocTemp();
+
+                    Compile(x, xReg, ctx);
+                    Compile(lo, loReg, ctx);
+                    Compile(hi, hiReg, ctx);
+
+                    string? xColl = GetCollation(x, ctx);
+                    string? loColl = GetCollation(lo, ctx);
+                    string? hiColl = GetCollation(hi, ctx);
+                    bool isNocase = string.Equals(xColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(loColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(hiColl, "NOCASE", StringComparison.OrdinalIgnoreCase);
+                    if (isNocase)
+                    {
+                        b.AddOp4Str(Opcode.Function, 1, xReg, xReg, "lower");
+                        b.AddOp4Str(Opcode.Function, 1, loReg, loReg, "lower");
+                        b.AddOp4Str(Opcode.Function, 1, hiReg, hiReg, "lower");
+                    }
+
+                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx);
+                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx);
+                    b.AddOp3(Opcode.And, geReg, leReg, targetReg);
                     if (expr.Negated)
-                        andExpr = new Expr { Kind = ExprKind.Unary, Name = "NOT", Args = new List<Expr> { andExpr } };
-                    Compile(andExpr, targetReg, ctx);
+                        b.AddOp2(Opcode.Not, targetReg, targetReg);
                     break;
                 }
 

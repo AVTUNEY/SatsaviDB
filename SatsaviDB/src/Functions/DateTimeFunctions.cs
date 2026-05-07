@@ -8,6 +8,8 @@ namespace SatsaviDB.Functions;
 
 internal static class DateTimeFunctions
 {
+    private static readonly DateTime _epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     internal static void RegisterAll()
     {
         R("date", -1, Date);
@@ -52,12 +54,12 @@ internal static class DateTimeFunctions
     private static DateTime JulianDayToDateTime(double jd)
     {
         double unixSec = (jd - 2440587.5) * 86400.0;
-        return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(unixSec);
+        return _epoch.AddSeconds(unixSec);
     }
 
     private static double DateTimeToJulianDay(DateTime dt)
     {
-        double unixSec = (dt - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        double unixSec = (dt - _epoch).TotalSeconds;
         return unixSec / 86400.0 + 2440587.5;
     }
 
@@ -196,7 +198,7 @@ internal static class DateTimeFunctions
                             week.TryFormat(buf, out w, "D2", CultureInfo.InvariantCulture); sb.Append(buf[..w]);
                             break;
                         }
-                    case 's': sb.Append((long)(dt - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds); break;
+                    case 's': sb.Append((long)(dt - _epoch).TotalSeconds); break;
                     case 'J': DateTimeToJulianDay(dt).TryFormat(buf, out w, "F6", CultureInfo.InvariantCulture); sb.Append(buf[..w]); break;
                     case '%': sb.Append('%'); break;
                     default: sb.Append('%'); sb.Append(fmt[i]); break;
@@ -239,7 +241,7 @@ internal static class DateTimeFunctions
     {
         var dt = ComputeDateTime(args);
         if (dt == null) { ctx.SetNull(); return; }
-        var secs = (long)(dt.Value - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        var secs = (long)(dt.Value - _epoch).TotalSeconds;
         ctx.SetInt64(secs);
     }
 

@@ -422,13 +422,26 @@ internal static class JsonFunctions
         JsonValueKind.False => false,
         JsonValueKind.Number => el.TryGetInt64(out long lv) ? (object)lv : el.GetDouble(),
         JsonValueKind.String => el.GetString(),
-        JsonValueKind.Array => el.EnumerateArray()
-                                   .Select(x => CloneElement(x))
-                                   .ToList<object?>(),
-        JsonValueKind.Object => el.EnumerateObject()
-                                   .ToDictionary(p => p.Name, p => CloneElement(p.Value)),
+        JsonValueKind.Array => CloneJsonArray(el),
+        JsonValueKind.Object => CloneJsonObject(el),
         _ => null,
     };
+
+    private static List<object?> CloneJsonArray(JsonElement el)
+    {
+        var list = new List<object?>();
+        foreach (var x in el.EnumerateArray())
+            list.Add(CloneElement(x));
+        return list;
+    }
+
+    private static Dictionary<string, object?> CloneJsonObject(JsonElement el)
+    {
+        var dict = new Dictionary<string, object?>();
+        foreach (var prop in el.EnumerateObject())
+            dict[prop.Name] = CloneElement(prop.Value);
+        return dict;
+    }
 
     private static object? RemoveAtPath(object? root, List<(bool isIndex, string? key, int index)> parts)
     {

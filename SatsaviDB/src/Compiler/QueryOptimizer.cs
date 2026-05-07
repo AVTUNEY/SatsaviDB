@@ -123,7 +123,7 @@ public static class QueryOptimizer
 
         var where = HoistScalarSubqueriesInExpr(select.Where, select, out var hoistedSubqueries);
 
-        if (hoistedSubqueries.Count == 0)
+        if (hoistedSubqueries is null || hoistedSubqueries.Count == 0)
             return select;
 
         if (where != select.Where)
@@ -136,9 +136,9 @@ public static class QueryOptimizer
     private static Expr HoistScalarSubqueriesInExpr(
         Expr expr,
         Select outerSelect,
-        out List<(string Name, Select SubSelect)> hoisted)
+        out List<(string Name, Select SubSelect)>? hoisted)
     {
-        hoisted = new List<(string Name, Select SubSelect)>();
+        hoisted = null;
 
         if (expr == null)
             return expr;
@@ -150,6 +150,7 @@ public static class QueryOptimizer
 
             if (!isCorrelated && isScalar)
             {
+                hoisted ??= new List<(string Name, Select SubSelect)>();
                 expr.Name = $"_hoisted_scalar_{hoisted.Count}";
                 hoisted.Add((expr.Name, expr.SubSelect));
             }
@@ -162,8 +163,10 @@ public static class QueryOptimizer
                 var left = HoistScalarSubqueriesInExpr(expr.Args[0], outerSelect, out var leftHoisted);
                 var right = HoistScalarSubqueriesInExpr(expr.Args[1], outerSelect, out var rightHoisted);
 
-                hoisted.AddRange(leftHoisted);
-                hoisted.AddRange(rightHoisted);
+                if (leftHoisted != null)
+                    (hoisted ??= new List<(string Name, Select SubSelect)>(leftHoisted.Count + (rightHoisted?.Count ?? 0))).AddRange(leftHoisted);
+                if (rightHoisted != null)
+                    (hoisted ??= new List<(string Name, Select SubSelect)>(rightHoisted.Count)).AddRange(rightHoisted);
 
                 if (left != expr.Args[0] || right != expr.Args[1])
                 {
