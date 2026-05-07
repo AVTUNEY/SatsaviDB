@@ -37,7 +37,7 @@ internal static class TriggerCompiler
     internal static void EmitTriggers(string table, TriggerEvent evt, TriggerTiming timing,
         DatabaseSchema schema, VdbeBuilder b,
         int newRowBase = 0, int nCols = 0, int oldRowBase = 0,
-        IEnumerable<string>? updatedCols = null)
+        IReadOnlyList<string>? updatedCols = null)
     {
         foreach (var trig in schema.TriggersForTable(table, evt, timing, updatedCols))
         {

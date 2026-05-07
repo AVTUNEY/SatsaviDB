@@ -101,21 +101,29 @@ public class DatabaseSchema
     }
 
     public IEnumerable<TriggerInfo> TriggersForTable(string table, TriggerEvent evt, TriggerTiming timing,
-        IEnumerable<string>? updatedCols = null)
+        IReadOnlyList<string>? updatedCols = null)
     {
         if (!_triggersByTable.TryGetValue(table, out var candidates))
             yield break;
 
-        var updatedColSet = updatedCols != null
-            ? new System.Collections.Generic.HashSet<string>(updatedCols, StringComparer.OrdinalIgnoreCase)
-            : null;
+        HashSet<string>? updatedColSet = null;
         foreach (var tr in candidates)
         {
             if (tr.Event != evt || tr.Timing != timing) continue;
             if (evt == TriggerEvent.Update && tr.UpdateCols != null && tr.UpdateCols.Count > 0
-                && updatedColSet != null
-                && !tr.UpdateCols.Any(c => updatedColSet.Contains(c)))
-                continue;
+                && updatedCols != null && updatedCols.Count > 0)
+            {
+                if (updatedColSet == null)
+                {
+                    updatedColSet = new HashSet<string>(updatedCols.Count, StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < updatedCols.Count; i++)
+                        updatedColSet.Add(updatedCols[i]);
+                }
+                bool found = false;
+                for (int i = 0; i < tr.UpdateCols.Count; i++)
+                    if (updatedColSet.Contains(tr.UpdateCols[i])) { found = true; break; }
+                if (!found) continue;
+            }
             yield return tr;
         }
     }

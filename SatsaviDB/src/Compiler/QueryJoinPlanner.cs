@@ -206,19 +206,21 @@ public class QueryJoinPlanner
             return null;
 
 
-        var tableIndices = schema.IndexesForTable(ti.Name ?? "").ToList();
+        var tableIndices = schema.IndexesForTable(ti.Name ?? "");
         if (tableIndices.Count == 0)
             return null;
-
-
 
         if (equalityPredicates.Count == 1)
         {
             var pred = equalityPredicates[0];
-            var index = tableIndices
-                .FirstOrDefault(idx =>
-                    idx.Columns.Count == 1 &&
-                    string.Equals(idx.Columns[0], pred.ColumnName, StringComparison.OrdinalIgnoreCase));
+            IndexInfo? index = null;
+            for (int i = 0; i < tableIndices.Count; i++)
+            {
+                var idx = tableIndices[i];
+                if (idx.Columns.Count == 1 &&
+                    string.Equals(idx.Columns[0], pred.ColumnName, StringComparison.OrdinalIgnoreCase))
+                { index = idx; break; }
+            }
 
             if (index != null)
             {
@@ -231,23 +233,21 @@ public class QueryJoinPlanner
             }
         }
 
-
         if (equalityPredicates.Count > 1)
         {
-            var index = tableIndices
-                .FirstOrDefault(idx =>
+            IndexInfo? index = null;
+            for (int i = 0; i < tableIndices.Count; i++)
+            {
+                var idx = tableIndices[i];
+                if (idx.Columns.Count < equalityPredicates.Count) continue;
+                bool match = true;
+                for (int j = 0; j < equalityPredicates.Count; j++)
                 {
-                    if (idx.Columns.Count < equalityPredicates.Count)
-                        return false;
-
-
-                    for (int i = 0; i < equalityPredicates.Count; i++)
-                    {
-                        if (!string.Equals(idx.Columns[i], equalityPredicates[i].ColumnName, StringComparison.OrdinalIgnoreCase))
-                            return false;
-                    }
-                    return true;
-                });
+                    if (!string.Equals(idx.Columns[j], equalityPredicates[j].ColumnName, StringComparison.OrdinalIgnoreCase))
+                    { match = false; break; }
+                }
+                if (match) { index = idx; break; }
+            }
 
             if (index != null)
             {

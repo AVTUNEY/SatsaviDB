@@ -17,10 +17,14 @@ internal static partial class DmlCompiler
         int rootPage = table?.RootPage > 0 ? table.RootPage : 1;
         int cursor = 0;
 
+        var updatedColNames = new string[upd.Sets.Count];
+        for (int _i = 0; _i < upd.Sets.Count; _i++)
+            updatedColNames[_i] = upd.Sets[_i].Col;
+
         if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
         {
             if (schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf,
-                upd.Sets.Select(s => s.Col)).Any())
+                updatedColNames).Any())
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
                 int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : upd.Sets.Count;
@@ -54,14 +58,14 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condReg, skipLbl);
                     TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
-                        updatedCols: upd.Sets.Select(s => s.Col));
+                        updatedCols: updatedColNames);
                     b.ResolveLabel(skipLbl);
                 }
                 else
                 {
                     TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
-                        updatedCols: upd.Sets.Select(s => s.Col));
+                        updatedCols: updatedColNames);
                 }
                 b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
                 b.AddOp0(Opcode.Halt);
@@ -81,7 +85,7 @@ internal static partial class DmlCompiler
         }
 
         var updatedColSet = new HashSet<string>(
-            upd.Sets.Select(s => s.Col), StringComparer.OrdinalIgnoreCase);
+            updatedColNames, StringComparer.OrdinalIgnoreCase);
         var updIndexes = schema.IndexesForTable(upd.Table)
             .Where(idx => idx.ColumnExprs.Any(e => e != null) ||
                           idx.Columns.Any(c => updatedColSet.Contains(c)))
@@ -216,7 +220,7 @@ internal static partial class DmlCompiler
                 EmitStrictTypeChecks(table, newRowBase2, b);
             TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
-                updatedCols: upd.Sets.Select(s => s.Col));
+                updatedCols: updatedColNames);
             for (int ii = 0; ii < updIndexes.Count; ii++)
             {
                 var idx2 = updIndexes[ii];
@@ -248,7 +252,7 @@ internal static partial class DmlCompiler
             }
             TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
-                updatedCols: upd.Sets.Select(s => s.Col));
+                updatedCols: updatedColNames);
 
             if (upd.Returning != null && upd.Returning.Count > 0)
                 EmitReturningFromRegs(upd.Returning, newRowBase2, nUpdCols2, rowidReg, table, ctx, b);
@@ -308,7 +312,7 @@ internal static partial class DmlCompiler
                     EmitStrictTypeChecks(table, newRowBase, b);
                 TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
-                    updatedCols: upd.Sets.Select(s => s.Col));
+                    updatedCols: updatedColNames);
                 b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                 {
@@ -334,7 +338,7 @@ internal static partial class DmlCompiler
                 EmitForeignKeyUpdateCheck(upd.Table, rowidReg, rowidReg, ctx, b, schema);
                 TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
-                    updatedCols: upd.Sets.Select(s => s.Col));
+                    updatedCols: updatedColNames);
                 if (upd.Returning != null && upd.Returning.Count > 0)
                     EmitReturningFromRegs(upd.Returning, newRowBase, nUpdCols, rowidReg, table, ctx, b);
             }
