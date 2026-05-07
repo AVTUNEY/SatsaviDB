@@ -379,7 +379,7 @@ public sealed class DatabasePerformanceTests : IDisposable
 
                 for (int i = 0; i < 100; i++)
                 {
-                    idParam.SetInt64(batch * 1000 + i);
+                    idParam.SetInt64(setupCount + 1L + (batch * 1000L) + i);
                     amountParam.SetDouble(10.0 + i);
                     descParam.SetText($"batch_{batch}_{i}");
                     cmd.ExecuteNonQuery();

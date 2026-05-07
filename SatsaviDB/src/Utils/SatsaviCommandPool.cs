@@ -62,7 +62,7 @@ namespace SatsaviDB.Utils
 
                 if (_available.Count < _maxPoolSize)
                 {
-                    ResetCommand(cmd);
+                    cmd.PrepareForPoolStorage();
                     _available.Push(cmd);
                 }
             }
@@ -70,10 +70,7 @@ namespace SatsaviDB.Utils
 
         private static void ResetCommand(SatsaviCommand cmd)
         {
-            cmd.CommandText = string.Empty;
-            cmd.Connection = null;
-            cmd.Transaction = null;
-            cmd.Parameters.Clear();
+            cmd.ResetForReuse();
         }
 
         public void Dispose()
@@ -91,4 +88,3 @@ namespace SatsaviDB.Utils
         }
     }
 }
-

@@ -146,10 +146,20 @@ public sealed class LimitPushdownTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY, val INT)");
         const int rowCount = 10000;
-        for (int i = 1; i <= rowCount; i++)
+        DbHelper.Exec(_conn, "BEGIN");
+        using (var insert = _conn.CreateCommand("INSERT INTO t1 VALUES (?1, ?2)"))
         {
-            DbHelper.Exec(_conn, $"INSERT INTO t1 VALUES ({i}, {rowCount - i})");
+            var idParam = insert.Parameters.Add(new SatsaviParameter { ParameterIndex = 1 });
+            var valParam = insert.Parameters.Add(new SatsaviParameter { ParameterIndex = 2 });
+            insert.Prepare();
+            for (int i = 1; i <= rowCount; i++)
+            {
+                idParam.SetInt64(i);
+                valParam.SetInt64(rowCount - i);
+                insert.ExecuteNonQuery();
+            }
         }
+        DbHelper.Exec(_conn, "COMMIT");
 
         var sw = Stopwatch.StartNew();
         int resultCount = 0;

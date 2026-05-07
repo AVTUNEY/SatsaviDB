@@ -36,7 +36,16 @@ public sealed class SatsaviCommand : IDisposable
     public string CommandText
     {
         get => _commandText;
-        set { if (_commandText != value) { _commandText = value; _compiled?.Dispose(); _compiled = null; } }
+        set
+        {
+            ThrowIfDisposed();
+            if (_commandText != value)
+            {
+                _commandText = value;
+                _compiled?.Dispose();
+                _compiled = null;
+            }
+        }
     }
     public SatsaviConnection? Connection { get; set; }
     public SatsaviTransaction? Transaction { get; set; }
@@ -44,6 +53,7 @@ public sealed class SatsaviCommand : IDisposable
 
     public void Prepare()
     {
+        ThrowIfDisposed();
         EnsureConnection();
         _compiled?.Dispose();
         _compiled = Connection!.Prepare(CommandText);
@@ -51,6 +61,7 @@ public sealed class SatsaviCommand : IDisposable
 
     public SatsaviDataReader ExecuteReader()
     {
+        ThrowIfDisposed();
         EnsureCompiled();
         BindParameters(_compiled!);
         if (_cachedReader == null)
@@ -66,6 +77,10 @@ public sealed class SatsaviCommand : IDisposable
 
     public int ExecuteNonQuery()
     {
+        ThrowIfDisposed();
+        if (TryExecuteScriptNonQuery(out int scriptChanges))
+            return scriptChanges;
+
         EnsureCompiled();
         BindParameters(_compiled!);
         var result = _compiled!.Step();
@@ -83,6 +98,51 @@ public sealed class SatsaviCommand : IDisposable
         }
 
         return (int)changes;
+    }
+
+    private bool TryExecuteScriptNonQuery(out int totalChanges)
+    {
+        totalChanges = 0;
+        if (string.IsNullOrWhiteSpace(_commandText) || _commandText.IndexOf(';') < 0)
+            return false;
+
+        EnsureConnection();
+        var parser = new Parser(_commandText);
+        var statements = parser.ParseAll();
+        if (statements.Count <= 1)
+            return false;
+
+        if (Parameters.InternalList.Count != 0)
+            throw new InvalidOperationException("Parameters are not supported for multi-statement ExecuteNonQuery scripts.");
+
+        bool invalidateCaches = false;
+        foreach (var ast in statements)
+        {
+            using var stmt = SelectCompiler.Compile(ast, Connection!.Schema);
+            stmt.InternalVdbe.ZSql = _commandText;
+            stmt.InternalVdbe.Btree = Connection.Btree;
+            stmt.InternalVdbe.Db = Connection;
+
+            var result = stmt.Step();
+            long changes = stmt.Changes;
+            string? errMsg = stmt.ErrMsg;
+            stmt.Reset();
+
+            if (result == StepResult.Error)
+                throw new SatsaviException(errMsg ?? "Error executing statement.");
+
+            totalChanges += (int)changes;
+            invalidateCaches |= IsSchemaChangingOrMutation(ast);
+        }
+
+        if (invalidateCaches)
+        {
+            GlobalConfig.Instance.QueryPlanCache.Clear();
+            GlobalConfig.Instance.ResultSetCache.Clear();
+            Connection!.QueryPlanCache.Clear();
+        }
+
+        return true;
     }
 
     private static bool IsDdlStatement(string sql)
@@ -107,8 +167,15 @@ public sealed class SatsaviCommand : IDisposable
             || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsSchemaChangingOrMutation(Statement stmt) =>
+        stmt is InsertStmt or UpdateStmt or DeleteStmt or
+            CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
+            CreateTriggerStmt or DropTriggerStmt or AlterTableStmt or
+            PragmaStmt or AnalyzeStmt;
+
     public object? ExecuteScalar()
     {
+        ThrowIfDisposed();
         EnsureCompiled();
         BindParameters(_compiled!);
         object? value = null;
@@ -171,10 +238,40 @@ public sealed class SatsaviCommand : IDisposable
 
     private void EnsureConnection()
     {
+        ThrowIfDisposed();
         if (Connection == null)
             throw new InvalidOperationException("SatsaviCommand has no Connection.");
         if (!Connection.IsOpen)
             throw new InvalidOperationException("Connection is not open.");
+    }
+
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    internal void ResetForReuse()
+    {
+        ClearState();
+        _disposed = false;
+    }
+
+    internal void PrepareForPoolStorage()
+    {
+        ClearState();
+        _disposed = true;
+    }
+
+    private void ClearState()
+    {
+        _compiled?.Dispose();
+        _compiled = null;
+        _cachedReader?.Dispose();
+        _cachedReader = null;
+        _commandText = string.Empty;
+        Connection = null;
+        Transaction = null;
+        Parameters.Clear();
     }
 
     private void EnsureCompiled()
@@ -189,8 +286,9 @@ public sealed class SatsaviCommand : IDisposable
         if (_disposed) return;
         _compiled?.Dispose();
         _compiled = null;
-        _disposed = false;
+        _cachedReader?.Dispose();
+        _cachedReader = null;
+        _disposed = true;
         SatsaviCommandPool.Return(this);
     }
 }
-

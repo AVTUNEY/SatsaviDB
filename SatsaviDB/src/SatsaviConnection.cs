@@ -67,6 +67,7 @@ public sealed class SatsaviConnection : IDisposable
     }
 
     public bool IsOpen => _open && !_disposed;
+    internal BTree? Btree => _btree;
 
     public void Open()
     {
