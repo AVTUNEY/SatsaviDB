@@ -38,8 +38,6 @@ public sealed class SatsaviStatement : IDisposable
         if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
     }
 
-    // Soft-reset all PSorters: return their row byte[] arrays to s_bytePool while
-    // keeping Buf (Mem[]) capacity alive for reuse on the next warm run.
     private void ReleaseSorterRows()
     {
         if (_v.ApCsr == null) return;
@@ -60,6 +58,7 @@ public sealed class SatsaviStatement : IDisposable
             if (c.EphRows is EphemeralRowList erl) erl.Reset();
             EphemeralRowListPool.Return(c.EphRows);
             c.EphRows = null;
+            c.EphRowHashes = null;
         }
     }
 
@@ -83,6 +82,7 @@ public sealed class SatsaviStatement : IDisposable
                     if (c.EphRows is EphemeralRowList erl) erl.Reset();
                     EphemeralRowListPool.Return(c.EphRows);
                     c.EphRows = null;
+                    c.EphRowHashes = null;
                 }
             }
         }
@@ -241,4 +241,3 @@ public enum ColumnType : int
     Blob = 4,
     Null = 5,
 }
-

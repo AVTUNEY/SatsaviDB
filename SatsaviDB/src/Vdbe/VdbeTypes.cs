@@ -322,6 +322,7 @@ public sealed class VdbeCursor
     public SorterState? PSorter;
     public object? PVCur;
     public List<byte[]>? EphRows;
+    public List<string>? EphRowHashes;
     public int EphReadIdx = -1;
     public int EphScanEnd = int.MaxValue;
     public HashSet<string>? EphValueSet;
