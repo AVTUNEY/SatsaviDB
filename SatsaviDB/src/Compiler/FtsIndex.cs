@@ -6,6 +6,8 @@ public class FtsIndex
     public Dictionary<string, SortedSet<long>> Inverted =
         new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<long, string[]> Docs = new();
+    private readonly Dictionary<long, string[][]> _docTokens = new();
+    private readonly Dictionary<long, Dictionary<string, int>> _docTermFrequencies = new();
     public Dictionary<long, int> DocLengths = new();
     public double AvgDocLength;
     private int _totalDocLength;
@@ -13,6 +15,9 @@ public class FtsIndex
 
     private List<(string term, long doc, long cnt)>? _sortedVocabCache;
     private int _vocabCacheVersion = -1;
+    private readonly Dictionary<string, string[]> _matchingTokenCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private int _matchingTokenCacheVersion = -1;
 
     public List<(string term, long doc, long cnt)> GetSortedVocab()
     {
@@ -29,46 +34,81 @@ public class FtsIndex
 
     public void Index(long rowid, string[] vals)
     {
+        Remove(rowid);
+
         Docs[rowid] = vals;
         if (rowid > MaxRowid) MaxRowid = rowid;
+        var tokenizedCols = new string[vals.Length][];
+        var termFrequencies = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int tokCount = 0;
-        foreach (var val in vals)
+        for (int i = 0; i < vals.Length; i++)
         {
+            var val = vals[i];
             if (val == null) continue;
-            foreach (var token in Tokenize(val))
+            var tokens = TokenizeToArray(val);
+            tokenizedCols[i] = tokens;
+            foreach (var token in tokens)
             {
                 if (!Inverted.TryGetValue(token, out var set))
                     Inverted[token] = set = new SortedSet<long>();
                 set.Add(rowid);
+                termFrequencies[token] = termFrequencies.TryGetValue(token, out var freq) ? freq + 1 : 1;
                 tokCount++;
             }
         }
-        if (DocLengths.TryGetValue(rowid, out var prevLen))
-            _totalDocLength -= prevLen;
+        _docTokens[rowid] = tokenizedCols;
+        _docTermFrequencies[rowid] = termFrequencies;
         DocLengths[rowid] = tokCount;
         _totalDocLength += tokCount;
         AvgDocLength = DocLengths.Count == 0 ? 0 : (double)_totalDocLength / DocLengths.Count;
+        InvalidateCaches();
     }
 
     public void Remove(long rowid)
     {
         if (!Docs.TryGetValue(rowid, out var vals)) return;
         Docs.Remove(rowid);
+        _docTermFrequencies.Remove(rowid);
         if (DocLengths.TryGetValue(rowid, out var prevLen))
         {
             _totalDocLength -= prevLen;
             DocLengths.Remove(rowid);
         }
-        foreach (var val in vals)
+        if (_docTokens.TryGetValue(rowid, out var tokenizedVals))
         {
-            if (val == null) continue;
-            foreach (var token in Tokenize(val))
+            foreach (var tokens in tokenizedVals)
             {
-                if (Inverted.TryGetValue(token, out var set))
-                    set.Remove(rowid);
+                if (tokens == null) continue;
+                foreach (var token in tokens)
+                {
+                    if (Inverted.TryGetValue(token, out var set))
+                    {
+                        set.Remove(rowid);
+                        if (set.Count == 0)
+                            Inverted.Remove(token);
+                    }
+                }
             }
         }
+        else
+        {
+            foreach (var val in vals)
+            {
+                if (val == null) continue;
+                foreach (var token in Tokenize(val))
+                {
+                    if (Inverted.TryGetValue(token, out var set))
+                    {
+                        set.Remove(rowid);
+                        if (set.Count == 0)
+                            Inverted.Remove(token);
+                    }
+                }
+            }
+        }
+        _docTokens.Remove(rowid);
         AvgDocLength = DocLengths.Count == 0 ? 0 : (double)_totalDocLength / DocLengths.Count;
+        InvalidateCaches();
     }
 
     public HashSet<long> Match(string query)
@@ -84,22 +124,19 @@ public class FtsIndex
         int docLen = DocLengths.TryGetValue(rowid, out var dl) ? dl : 0;
         int N = Docs.Count;
         if (N == 0) return 0.0;
-        var toksSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!_docTermFrequencies.TryGetValue(rowid, out var termFrequencies))
+            return 0.0;
         foreach (var term in queryTerms)
         {
-            toksSet.Clear();
-            foreach (var tok in MatchingTokens(term)) toksSet.Add(tok);
+            var matchingTokens = MatchingTokens(term);
             int tf = 0;
-            if (Docs.TryGetValue(rowid, out var vals))
-            {
-                foreach (var val in vals)
-                    if (val != null)
-                        foreach (var t in Tokenize(val))
-                            if (toksSet.Contains(t)) tf++;
-            }
             int df = 0;
-            foreach (var tok in toksSet)
+            foreach (var tok in matchingTokens)
+            {
+                if (termFrequencies.TryGetValue(tok, out var termCount))
+                    tf += termCount;
                 if (Inverted.TryGetValue(tok, out var s)) df += s.Count;
+            }
             if (df == 0 || tf == 0) continue;
             double idf = Math.Log((N - df + 0.5) / (df + 0.5) + 1.0);
             double normTf = tf * (k1 + 1) / (tf + k1 * (1 - b + b * docLen / Math.Max(1, AvgDocLength)));
@@ -161,17 +198,31 @@ public class FtsIndex
 
     private IReadOnlyList<string> MatchingTokens(string term)
     {
+        if (_matchingTokenCacheVersion != Inverted.Count)
+        {
+            _matchingTokenCache.Clear();
+            _matchingTokenCacheVersion = Inverted.Count;
+        }
+        if (_matchingTokenCache.TryGetValue(term, out var cached))
+            return cached;
+
+        string[] result;
         if (term.EndsWith("*", StringComparison.Ordinal))
         {
             var prefix = PorterStem(term[..^1].ToLowerInvariant());
-            var result = new List<string>();
+            var matches = new List<string>();
             foreach (var k in Inverted.Keys)
                 if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    result.Add(k);
-            return result;
+                    matches.Add(k);
+            result = matches.ToArray();
         }
-        var stemmed = PorterStem(term.ToLowerInvariant());
-        return Inverted.ContainsKey(stemmed) ? new[] { stemmed } : Array.Empty<string>();
+        else
+        {
+            var stemmed = PorterStem(term.ToLowerInvariant());
+            result = Inverted.ContainsKey(stemmed) ? new[] { stemmed } : Array.Empty<string>();
+        }
+        _matchingTokenCache[term] = result;
+        return result;
     }
 
     private HashSet<long> EvalQuery(QueryNode node)
@@ -215,14 +266,13 @@ public class FtsIndex
 
     private HashSet<long> EvalPhrase(List<string> terms)
     {
-        // Build stemmedPhraseTerms and candidates in a single pass — no double ToLowerInvariant
-        var stemmedPhraseTerms = new List<string>(terms.Count);
+        var phraseTerms = new List<string>(terms.Count);
         HashSet<long>? candidates = null;
         foreach (var t in terms)
         {
-            var stemmed = PorterStem(t.ToLowerInvariant());
-            stemmedPhraseTerms.Add(stemmed);
-            if (!Inverted.TryGetValue(stemmed, out var set))
+            var normalized = t.ToLowerInvariant();
+            phraseTerms.Add(normalized);
+            if (!Inverted.TryGetValue(normalized, out var set))
                 return new HashSet<long>();
             if (candidates == null)
                 candidates = new HashSet<long>(set);
@@ -235,16 +285,15 @@ public class FtsIndex
         var result = new HashSet<long>();
         foreach (var rowid in candidates)
         {
-            if (!Docs.TryGetValue(rowid, out var vals)) continue;
-            foreach (var val in vals)
+            if (!_docTokens.TryGetValue(rowid, out var tokenizedVals)) continue;
+            foreach (var tokens in tokenizedVals)
             {
-                if (val == null) continue;
-                var tokens = Tokenize(val).ToArray();
-                for (int i = 0; i <= tokens.Length - stemmedPhraseTerms.Count; i++)
+                if (tokens == null || tokens.Length == 0) continue;
+                for (int i = 0; i <= tokens.Length - phraseTerms.Count; i++)
                 {
                     bool match = true;
-                    for (int j = 0; j < stemmedPhraseTerms.Count; j++)
-                        if (!string.Equals(tokens[i + j], stemmedPhraseTerms[j], StringComparison.OrdinalIgnoreCase))
+                    for (int j = 0; j < phraseTerms.Count; j++)
+                        if (!string.Equals(tokens[i + j], phraseTerms[j], StringComparison.OrdinalIgnoreCase))
                         { match = false; break; }
                     if (match) { result.Add(rowid); goto nextDoc; }
                 }
@@ -252,6 +301,25 @@ public class FtsIndex
         nextDoc:;
         }
         return result;
+    }
+
+    private void InvalidateCaches()
+    {
+        _sortedVocabCache = null;
+        _vocabCacheVersion = -1;
+        _matchingTokenCache.Clear();
+        _matchingTokenCacheVersion = -1;
+    }
+
+    private static string[] TokenizeToArray(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return Array.Empty<string>();
+
+        var tokens = new List<string>();
+        foreach (var token in Tokenize(text))
+            tokens.Add(token);
+        return tokens.ToArray();
     }
 
     private enum QueryNodeKind { Term, Phrase, And, Or, Not }
@@ -339,7 +407,7 @@ public class FtsIndex
             var phrase = toks[pos].Trim('"');
             pos++;
             var phraseTerms = new List<string>();
-            foreach (var pt in Tokenize(phrase)) phraseTerms.Add(PorterStem(pt));
+            foreach (var pt in Tokenize(phrase)) phraseTerms.Add(pt);
             return new QueryNode { Kind = QueryNodeKind.Phrase, PhraseTerms = phraseTerms };
         }
         var t = toks[pos++];

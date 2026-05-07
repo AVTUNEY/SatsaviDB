@@ -214,7 +214,11 @@ internal static partial class BuiltinFunctions
         if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetInt64(1); return; }
         var ti = conn.Schema.FindTable(tableName);
         if (ti?.FtsIndex == null) { ctx.SetInt64(1); return; }
-        var matches = ti.FtsIndex.Match(query);
+        if (!conn.TryGetCachedFtsMatch(tableName, query, out var matches))
+        {
+            matches = ti.FtsIndex.Match(query);
+            conn.CacheFtsMatch(tableName, query, matches);
+        }
         bool matched = matches.Contains(rowid.Value);
 
         conn.LastFtsQuery = query;

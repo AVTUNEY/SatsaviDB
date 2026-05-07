@@ -79,6 +79,20 @@ public class VirtualTableTests : IDisposable
     }
 
     [Fact]
+    public void Fts5_MatchCacheInvalidatesAfterInsert()
+    {
+        DbHelper.Exec(_conn, "CREATE VIRTUAL TABLE docs USING fts5(title, body)");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (1, 'Hello World', 'test document')");
+
+        var before = DbHelper.Column(_conn, "SELECT title FROM docs WHERE docs MATCH 'fresh'", col: 0);
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (2, 'Fresh Doc', 'fresh content only')");
+        var after = DbHelper.Column(_conn, "SELECT title FROM docs WHERE docs MATCH 'fresh'", col: 0);
+
+        Assert.Empty(before);
+        Assert.Equal(new[] { "Fresh Doc" }, after);
+    }
+
+    [Fact]
     public void RTree_CreateAndInsert()
     {
         DbHelper.Exec(_conn, "CREATE VIRTUAL TABLE pts USING rtree(id, minX, maxX, minY, maxY)");
@@ -413,4 +427,3 @@ public class JsonEachTests : IDisposable
         Assert.Equal(new[] { "a", "b", "c" }, vals);
     }
 }
-

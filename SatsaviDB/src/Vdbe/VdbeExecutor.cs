@@ -1556,6 +1556,7 @@ public sealed partial class VdbeExecutor
                             _v.NChange++;
                             if (_v.Db is SatsaviConnection connFts)
                             {
+                                connFts.InvalidateFtsCaches();
                                 connFts.LastInsertRowid = rowid;
                                 connFts.Changes++;
                                 connFts.TotalChanges++;
@@ -1629,6 +1630,7 @@ public sealed partial class VdbeExecutor
                             _v.NChange++;
                             if (_v.Db is SatsaviConnection connFtsDel)
                             {
+                                connFtsDel.InvalidateFtsCaches();
                                 connFtsDel.Changes++;
                                 connFtsDel.TotalChanges++;
                             }

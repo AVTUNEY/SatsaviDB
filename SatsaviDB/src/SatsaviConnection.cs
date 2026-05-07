@@ -46,6 +46,8 @@ public sealed class SatsaviConnection : IDisposable
 
     public string? LastFtsQuery { get; internal set; }
     public long? LastFtsRowid { get; internal set; }
+    internal string? LastFtsMatchTable { get; private set; }
+    internal HashSet<long>? LastFtsMatchRows { get; private set; }
 
     public SatsaviConnection(string connectionString)
     {
@@ -107,6 +109,7 @@ public sealed class SatsaviConnection : IDisposable
     private void Close()
     {
         if (!_open) return;
+        InvalidateFtsCaches();
         _currentTransaction?.Rollback();
         _btree?.Close();
         _btree = null;
@@ -190,6 +193,34 @@ public sealed class SatsaviConnection : IDisposable
             return ti;
         }
         catch { return null; }
+    }
+
+    internal bool TryGetCachedFtsMatch(string tableName, string query, out HashSet<long>? matches)
+    {
+        if (string.Equals(LastFtsMatchTable, tableName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(LastFtsQuery, query, StringComparison.Ordinal))
+        {
+            matches = LastFtsMatchRows;
+            return matches != null;
+        }
+
+        matches = null;
+        return false;
+    }
+
+    internal void CacheFtsMatch(string tableName, string query, HashSet<long> matches)
+    {
+        LastFtsMatchTable = tableName;
+        LastFtsQuery = query;
+        LastFtsMatchRows = matches;
+    }
+
+    internal void InvalidateFtsCaches()
+    {
+        LastFtsQuery = null;
+        LastFtsRowid = null;
+        LastFtsMatchTable = null;
+        LastFtsMatchRows = null;
     }
 
     public SatsaviCommand CreateCommand()

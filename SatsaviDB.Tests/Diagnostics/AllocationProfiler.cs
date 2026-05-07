@@ -51,13 +51,13 @@ namespace SatsaviDB.Tests
             GC.Collect(2, GCCollectionMode.Forced);
             GC.WaitForPendingFinalizers();
             _gcBefore = _gcBefore with { Gen0Collections = GC.CollectionCount(0) };
-            _baseline = GC.GetTotalMemory(false);
+            _baseline = GC.GetAllocatedBytesForCurrentThread();
             _currentTotal = _baseline;
         }
 
         public void Checkpoint(string label)
         {
-            var current = GC.GetTotalMemory(false);
+            var current = GC.GetAllocatedBytesForCurrentThread();
             var delta = current - _currentTotal;
 
             if (!_stats.ContainsKey(label))
@@ -75,7 +75,7 @@ namespace SatsaviDB.Tests
 
         public void Snapshot(string label, int count)
         {
-            var current = GC.GetTotalMemory(false);
+            var current = GC.GetAllocatedBytesForCurrentThread();
             var delta = current - _baseline;
 
             if (!_stats.ContainsKey(label))
@@ -93,7 +93,7 @@ namespace SatsaviDB.Tests
             GC.Collect(2, GCCollectionMode.Forced);
             GC.WaitForPendingFinalizers();
             _stats.Clear();
-            _baseline = GC.GetTotalMemory(false);
+            _baseline = GC.GetAllocatedBytesForCurrentThread();
             _currentTotal = _baseline;
         }
 
@@ -179,16 +179,16 @@ namespace SatsaviDB.Tests
             GC.WaitForPendingFinalizers();
 
             var gc0Before = GC.CollectionCount(0);
-            var memBefore = GC.GetTotalMemory(false);
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
 
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < iterations; i++)
                 body(i);
             sw.Stop();
 
-            var memAfter = GC.GetTotalMemory(false);
+            var allocAfter = GC.GetAllocatedBytesForCurrentThread();
             var gc0After = GC.CollectionCount(0);
-            var allocated = Math.Max(0, memAfter - memBefore);
+            var allocated = Math.Max(0, allocAfter - allocBefore);
 
             var result = new BenchResult
             {
@@ -218,4 +218,3 @@ namespace SatsaviDB.Tests
         }
     }
 }
-

@@ -7,22 +7,22 @@ public sealed class PerformanceMetrics
 {
     public string Name { get; set; }
     public long ElapsedMs { get; set; }
-    public long MemoryBeforeMB { get; set; }
-    public long MemoryAfterMB { get; set; }
-    public long MemoryAllocatedMB => MemoryAfterMB - MemoryBeforeMB;
+    public long AllocatedBytes { get; set; }
+    public double AllocatedKB => AllocatedBytes / 1024.0;
     public int RowCount { get; set; }
     public double ThroughputRowsPerSecond => RowCount > 0 ? (RowCount * 1000.0) / (ElapsedMs + 1) : 0;
+    public long BytesPerRow => RowCount > 0 ? AllocatedBytes / RowCount : 0;
 
     public override string ToString()
     {
-        return $"{Name:50} | Time: {ElapsedMs,6}ms | Mem: {MemoryAllocatedMB,5}MB | Rows: {RowCount,6} | Throughput: {ThroughputRowsPerSecond,10:F0} rows/sec";
+        return $"{Name:50} | Time: {ElapsedMs,6}ms | Alloc: {AllocatedKB,9:N1} KB | Rows: {RowCount,6} | B/row: {BytesPerRow,6} | Throughput: {ThroughputRowsPerSecond,10:F0} rows/sec";
     }
 }
 
 public sealed class PerformanceProfiler : IDisposable
 {
     private readonly Stopwatch _stopwatch;
-    private long _memoryBefore;
+    private long _allocatedBefore;
     private readonly string _name;
 
     private PerformanceProfiler(string name)
@@ -44,22 +44,21 @@ public sealed class PerformanceProfiler : IDisposable
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
-        
-        _memoryBefore = GC.GetTotalMemory(false) / (1024 * 1024);
+
+        _allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
         _stopwatch.Restart();
     }
 
     public PerformanceMetrics Stop(int rowCount = 0)
     {
         _stopwatch.Stop();
-        long memoryAfter = GC.GetTotalMemory(false) / (1024 * 1024);
+        long allocatedAfter = GC.GetAllocatedBytesForCurrentThread();
 
         return new PerformanceMetrics
         {
             Name = _name,
             ElapsedMs = _stopwatch.ElapsedMilliseconds,
-            MemoryBeforeMB = _memoryBefore,
-            MemoryAfterMB = memoryAfter,
+            AllocatedBytes = Math.Max(0, allocatedAfter - _allocatedBefore),
             RowCount = rowCount
         };
     }
