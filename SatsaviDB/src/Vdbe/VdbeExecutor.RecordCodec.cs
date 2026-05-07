@@ -325,7 +325,7 @@ public sealed partial class VdbeExecutor
         return 9;
     }
 
-    private static byte[] SerializeMemRow(Mem[] row)
+    private static byte[] SerializeMemRow(ReadOnlySpan<Mem> row)
     {
         int nField = row.Length;
         Span<uint> types = nField <= 64 ? stackalloc uint[64] : new uint[nField];

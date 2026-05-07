@@ -188,62 +188,88 @@ public sealed partial class VdbeExecutor
                                 if (trigTable != null)
                                 {
                                     trigConn.Schema.TriggerTableInfo = trigTable;
+                                    using var newRowRented = newBase > 0 ? MemArrayPool.RentRaii(nCols2) : default;
+                                    using var oldRowRented = oldBase > 0 ? MemArrayPool.RentRaii(nCols2) : default;
+
                                     if (newBase > 0)
                                     {
-                                        var newRow = MemArrayPool.Rent(nCols2);
+                                        var newRow = newRowRented.Array;
                                         for (int ni = 0; ni < nCols2; ni++)
                                         {
                                             int ri = newBase + ni;
                                             newRow[ni] = ri < aMem.Length ? aMem[ri] : new Mem();
                                         }
-
                                         trigConn.Schema.TriggerNewRow = newRow;
                                     }
 
                                     if (oldBase > 0)
                                     {
-                                        var oldRow = MemArrayPool.Rent(nCols2);
+                                        var oldRow = oldRowRented.Array;
                                         for (int oi = 0; oi < nCols2; oi++)
                                         {
                                             int ri = oldBase + oi;
                                             oldRow[oi] = ri < aMem.Length ? aMem[ri] : new Mem();
                                         }
-
                                         trigConn.Schema.TriggerOldRow = oldRow;
+                                    }
+
+                                    bool shouldFire = true;
+                                    if (!string.IsNullOrEmpty(whenSql))
+                                    {
+                                        using var whenCmd = trigConn.CreateCommand();
+                                        whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
+                                        var whenResult = whenCmd.ExecuteScalar();
+                                        shouldFire = whenResult switch
+                                        {
+                                            null => false,
+                                            long l => l != 0,
+                                            int iv => iv != 0,
+                                            double d => d != 0.0,
+                                            _ => whenResult.ToString() != "0"
+                                        };
+                                    }
+
+                                    try
+                                    {
+                                        if (shouldFire && !string.IsNullOrEmpty(sql))
+                                        {
+                                            using var trigCmd = trigConn.CreateCommand();
+                                            trigCmd.CommandText = sql;
+                                            trigCmd.ExecuteNonQuery();
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        trigConn.Schema.TriggerNewRow = null;
+                                        trigConn.Schema.TriggerOldRow = null;
+                                        trigConn.Schema.TriggerTableInfo = null;
                                     }
                                 }
                             }
-
-                            bool shouldFire = true;
-                            if (!string.IsNullOrEmpty(whenSql))
+                            else
                             {
-                                using var whenCmd = trigConn.CreateCommand();
-                                whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
-                                var whenResult = whenCmd.ExecuteScalar();
-                                shouldFire = whenResult switch
+                                bool shouldFire = true;
+                                if (!string.IsNullOrEmpty(whenSql))
                                 {
-                                    null => false,
-                                    long l => l != 0,
-                                    int iv => iv != 0,
-                                    double d => d != 0.0,
-                                    _ => whenResult.ToString() != "0"
-                                };
-                            }
+                                    using var whenCmd = trigConn.CreateCommand();
+                                    whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
+                                    var whenResult = whenCmd.ExecuteScalar();
+                                    shouldFire = whenResult switch
+                                    {
+                                        null => false,
+                                        long l => l != 0,
+                                        int iv => iv != 0,
+                                        double d => d != 0.0,
+                                        _ => whenResult.ToString() != "0"
+                                    };
+                                }
 
-                            try
-                            {
                                 if (shouldFire && !string.IsNullOrEmpty(sql))
                                 {
                                     using var trigCmd = trigConn.CreateCommand();
                                     trigCmd.CommandText = sql;
                                     trigCmd.ExecuteNonQuery();
                                 }
-                            }
-                            finally
-                            {
-                                trigConn.Schema.TriggerNewRow = null;
-                                trigConn.Schema.TriggerOldRow = null;
-                                trigConn.Schema.TriggerTableInfo = null;
                             }
                         }
 
@@ -2889,10 +2915,10 @@ public sealed partial class VdbeExecutor
                                 var ptiTbl = ptiConn.Schema.FindTable(tblArg, "main");
                                 if (ptiTbl != null)
                                 {
+                                    var row2 = new Mem[6];
                                     for (int ci2 = 0; ci2 < ptiTbl.Columns.Count; ci2++)
                                     {
                                         var col2 = ptiTbl.Columns[ci2];
-                                        var row2 = new Mem[6];
                                         row2[0] = new Mem { Flags = MemFlags.Int, I = ci2 };
                                         row2[1] = StringMem(col2.Name);
                                         row2[2] = StringMem(col2.TypeName ?? "");
@@ -2926,12 +2952,14 @@ public sealed partial class VdbeExecutor
                                 if (step == 0) step = 1;
                             }
 
+                            var oneMem = new Mem[1];
+                            oneMem[0].Flags = MemFlags.Int;
                             if (step > 0)
                                 for (long v = start; v <= stop; v += step)
-                                    tvfCur.EphRows.Add(SerializeMemRow(new[] { new Mem { Flags = MemFlags.Int, I = v } }));
+                                { oneMem[0].I = v; tvfCur.EphRows.Add(SerializeMemRow(oneMem)); }
                             else
                                 for (long v = start; v >= stop; v += step)
-                                    tvfCur.EphRows.Add(SerializeMemRow(new[] { new Mem { Flags = MemFlags.Int, I = v } }));
+                                { oneMem[0].I = v; tvfCur.EphRows.Add(SerializeMemRow(oneMem)); }
                         }
 
                         break;

@@ -477,9 +477,10 @@ internal static class DdlCompiler
                     table.Name = newName;
                     schema.AddTable(table);
 
-                    foreach (var v in schema.AllTables().Where(t => t.IsView && t.ViewSql != null).ToList())
+                    foreach (var v in schema.AllTables())
                     {
-                        v.ViewSql = ReplaceTableNameInSql(v.ViewSql!, oldName, newName);
+                        if (!v.IsView || v.ViewSql == null) continue;
+                        v.ViewSql = ReplaceTableNameInSql(v.ViewSql, oldName, newName);
                     }
                     break;
                 }

@@ -253,6 +253,8 @@ internal static class AggregateFunctions
         ctx.SetText(JsonSerializer.Serialize(st.Items));
     }
 
+    [ThreadStatic] private static StringBuilder? _jsonObjSb;
+
     private sealed class JsonGroupObjectState { public readonly List<(string Key, object? Val)> Pairs = new(); }
 
     private static void JsonGroupObjectStep(SatsaviAggContext agg, Mem[] args)
@@ -268,10 +270,20 @@ internal static class AggregateFunctions
     {
         var st = agg.UserData as JsonGroupObjectState;
         if (st == null) { ctx.SetText("{}"); return; }
-        var dict = new Dictionary<string, object?>();
+        var sb = _jsonObjSb ??= new StringBuilder(256);
+        sb.Clear();
+        sb.Append('{');
+        bool first = true;
         foreach (var (k, v) in st.Pairs)
-            dict[k] = v;
-        ctx.SetText(JsonSerializer.Serialize(dict));
+        {
+            if (!first) sb.Append(',');
+            sb.Append(JsonSerializer.Serialize(k));
+            sb.Append(':');
+            sb.Append(v == null ? "null" : JsonSerializer.Serialize(v));
+            first = false;
+        }
+        sb.Append('}');
+        ctx.SetText(sb.ToString());
     }
     private sealed class SortedValuesState { public readonly List<double> Values = new(); }
 

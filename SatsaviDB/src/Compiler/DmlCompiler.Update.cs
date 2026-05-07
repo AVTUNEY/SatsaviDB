@@ -86,10 +86,19 @@ internal static partial class DmlCompiler
 
         var updatedColSet = new HashSet<string>(
             updatedColNames, StringComparer.OrdinalIgnoreCase);
-        var updIndexes = schema.IndexesForTable(upd.Table)
-            .Where(idx => idx.ColumnExprs.Any(e => e != null) ||
-                          idx.Columns.Any(c => updatedColSet.Contains(c)))
-            .ToList();
+        var allIndexes = schema.IndexesForTable(upd.Table);
+        var updIndexes = new System.Collections.Generic.List<IndexInfo>(allIndexes.Count);
+        for (int i = 0; i < allIndexes.Count; i++)
+        {
+            var idx = allIndexes[i];
+            bool match = false;
+            for (int j = 0; j < idx.ColumnExprs.Count; j++)
+                if (idx.ColumnExprs[j] != null) { match = true; break; }
+            if (!match)
+                for (int j = 0; j < idx.Columns.Count; j++)
+                    if (updatedColSet.Contains(idx.Columns[j])) { match = true; break; }
+            if (match) updIndexes.Add(idx);
+        }
         const int updIdxBase = 100;
         for (int ii = 0; ii < updIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, updIdxBase + ii, 0, 0, updIndexes[ii].Name);
