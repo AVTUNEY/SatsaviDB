@@ -7,6 +7,12 @@ namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
+    [ThreadStatic]
+    private static Dictionary<long, string>? _intMemStringCache;
+
+    [ThreadStatic]
+    private static Dictionary<string, string>? _textMemStringCache;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Mem[] RentArgsBuf(int n)
     {
@@ -27,6 +33,35 @@ public sealed partial class VdbeExecutor
     {
         var bytes = s_utf8Cache.GetOrAdd(s, static k => Encoding.UTF8.GetBytes(k));
         return new Mem { Flags = MemFlags.Str | MemFlags.Static, Z = bytes, N = bytes.Length };
+    }
+
+    private static string CacheIntMemString(long value)
+    {
+        var cache = _intMemStringCache ??= new Dictionary<long, string>(capacity: 256);
+        if (cache.TryGetValue(value, out var cached))
+            return cached;
+
+        Span<char> buf = stackalloc char[22];
+        buf[0] = 'I';
+        value.TryFormat(buf[1..], out int written);
+        var str = new string(buf[0..(written + 1)]);
+        if (cache.Count >= 4096)
+            cache.Clear();
+        cache[value] = str;
+        return str;
+    }
+
+    private static string CacheTextMemString(string value)
+    {
+        var cache = _textMemStringCache ??= new Dictionary<string, string>(capacity: 64, StringComparer.Ordinal);
+        if (cache.TryGetValue(value, out var cached))
+            return cached;
+
+        var str = "S" + value;
+        if (cache.Count >= 512)
+            cache.Clear();
+        cache[value] = str;
+        return str;
     }
 
     private static string GetMemTypeName(Mem m)
@@ -189,12 +224,7 @@ public sealed partial class VdbeExecutor
     {
         if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-        {
-            Span<char> buf = stackalloc char[22];
-            buf[0] = 'I';
-            m.I.TryFormat(buf[1..], out int written);
-            return new string(buf[0..(written + 1)]);
-        }
+            return CacheIntMemString(m.I);
         if ((m.Flags & MemFlags.Real) != 0)
         {
             Span<char> buf = stackalloc char[33];
@@ -218,7 +248,7 @@ public sealed partial class VdbeExecutor
             });
         }
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-            return "S" + Utf8Cache.GetOrCreate(m.Z, 0, m.N);
+            return CacheTextMemString(Utf8Cache.GetOrCreate(m.Z, 0, m.N));
         return "\x00N";
     }
 
