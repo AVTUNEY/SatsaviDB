@@ -4,6 +4,71 @@ namespace SatsaviDB.Compiler;
 
 public static partial class ExprCompiler
 {
+    private static bool TryCompileScalarCountInline(Select innerSel, int targetReg, CompileContext ctx)
+    {
+        if (innerSel.Prior != null) return false;
+        if (innerSel.From.Count != 1) return false;
+        var fromItem = innerSel.From[0];
+        if (fromItem.TableName == null) return false;
+        var innerTable = ctx.Schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main");
+        if (innerTable == null || innerTable.RootPage <= 0) return false;
+        if (innerTable.IsView || innerTable.IsFts5 || innerTable.IsRTree) return false;
+        if (innerSel.GroupBy != null || innerSel.Having != null || innerSel.Limit != null) return false;
+        if (innerSel.Columns.Count != 1 || innerSel.Where == null) return false;
+
+        var resultExpr = innerSel.Columns[0].Expression;
+        if (resultExpr?.Kind != ExprKind.Function) return false;
+        if (!string.Equals(resultExpr.Name, "COUNT", StringComparison.OrdinalIgnoreCase)) return false;
+        bool isCountStar = resultExpr.Args == null || resultExpr.Args.Count == 0
+            || (resultExpr.Args.Count == 1 && (resultExpr.Args[0].Kind == ExprKind.Star
+                || resultExpr.Args[0].Kind == ExprKind.Lit_Int));
+        if (!isCountStar) return false;
+
+        string innerAlias = fromItem.Alias ?? fromItem.TableName;
+        var conjuncts = new List<Expr>();
+        CollectAndConjuncts(innerSel.Where, conjuncts);
+
+        foreach (var conj in conjuncts)
+        {
+            if (!TryExtractInnerEqOuter(conj, innerAlias, innerTable, ctx, out var innerCol, out var outerExpr))
+                continue;
+
+            IndexInfo? matchIdx = null;
+            foreach (var idx in ctx.Schema.IndexesForTable(innerTable.Name))
+            {
+                if (idx.WhereExpr != null) continue;
+                if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
+                { matchIdx = idx; break; }
+            }
+            if (matchIdx == null) continue;
+
+            if (conjuncts.Count > 1) continue;
+
+            var b = ctx.Builder;
+
+            int idxCsr = b.NextCursorSlot;
+            b.AllocCursor(idxCsr + 1);
+            b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, matchIdx.Name);
+
+            b.AddOp2(Opcode.Integer, 0, targetReg);
+
+            int keyReg = ctx.AllocTemp();
+            Compile(outerExpr!, keyReg, ctx);
+
+            int exitLabel = b.MakeLabel();
+            b.AddOp4Int(Opcode.SeekGE, idxCsr, exitLabel, keyReg, 1);
+
+            int loopTop = b.Vdbe.NOp;
+            b.AddOp4Int(Opcode.IdxGT, idxCsr, exitLabel, keyReg, 1);
+            b.AddOp2(Opcode.AddImm, targetReg, 1);
+            b.AddOp2(Opcode.Next, idxCsr, loopTop);
+
+            b.ResolveLabel(exitLabel);
+            return true;
+        }
+        return false;
+    }
+
     private static bool TryCompileExistsInline(Select innerSel, bool negated, int targetReg, CompileContext ctx)
     {
 

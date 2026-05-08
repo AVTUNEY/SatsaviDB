@@ -706,9 +706,13 @@ public static partial class ExprCompiler
 
             case ExprKind.Subquery:
                 {
-
-                    string scalarSql = ctx.CtePrefix + StatementSerializer.SelectToSql(expr.SubSelect!);
-                    b.AddOp4Str(Opcode.SubQueryEval, targetReg, 2, 0, scalarSql);
+                    var innerSel = expr.SubSelect!;
+                    bool inlinedScalar = TryCompileScalarCountInline(innerSel, targetReg, ctx);
+                    if (!inlinedScalar)
+                    {
+                        string scalarSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
+                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 2, 0, scalarSql);
+                    }
                     break;
                 }
 

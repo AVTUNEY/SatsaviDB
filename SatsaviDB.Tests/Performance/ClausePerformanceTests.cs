@@ -500,9 +500,10 @@ public sealed class ClausePerformanceTests : IDisposable
         var ddl = new[]
         {
             "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price REAL, category TEXT, stock INTEGER)",
-            "CREATE INDEX idx_prod_cat   ON products(category)",
-            "CREATE INDEX idx_prod_price ON products(price)",
-            "CREATE INDEX idx_prod_name  ON products(name)",
+            "CREATE INDEX idx_prod_cat          ON products(category)",
+            "CREATE INDEX idx_prod_price        ON products(price)",
+            "CREATE INDEX idx_prod_name         ON products(name)",
+            "CREATE INDEX idx_prod_cat_price    ON products(category ASC, price DESC)",
 
             "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, region TEXT)",
 
