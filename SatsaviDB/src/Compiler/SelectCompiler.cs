@@ -2498,7 +2498,168 @@ public static partial class SelectCompiler
                 if (hk != null) { hashJoinKeyA[i] = hk; hashJoinHtIdA[i] = nextHtIdA++; }
             }
 
-            if (hasGroupBy)
+            IndexInfo? streamingGroupByIndex = null;
+            bool isStreamingGroupBy = false;
+            if (hasGroupBy && !hasAggOrderBy && cursorMap.Count == 1 && sel.Where == null
+                && hiddenWrappedAggs.Count == 0 && wrappedAggColSet.Count == 0
+                && filterSlotMap.Count == 0 && nGroupBy > 0)
+            {
+                bool allGroupBySimple = sel.GroupBy!.All(g => g.Kind == ExprKind.Column && g.Name != null);
+                if (allGroupBySimple)
+                {
+                    var gbCols = sel.GroupBy!.Select(g => g.Name!).ToList();
+                    var (_, tInfo0, _) = ctx.Tables[0];
+                    foreach (var idx in schema.IndexesForTable(tInfo0.Name))
+                    {
+                        if (idx.Columns.Count >= gbCols.Count && idx.Descending.Count >= gbCols.Count)
+                        {
+                            bool matches = true;
+                            for (int i = 0; i < gbCols.Count; i++)
+                            {
+                                if (!string.Equals(idx.Columns[i], gbCols[i], StringComparison.OrdinalIgnoreCase))
+                                { matches = false; break; }
+                            }
+                            if (matches) { streamingGroupByIndex = idx; isStreamingGroupBy = true; break; }
+                        }
+                    }
+                }
+            }
+
+            // Covering index: all aggregates are zero-arg (COUNT(*)) and all non-agg SELECT
+            // columns are GROUP BY columns present in the index — skip table row fetch entirely.
+            bool isCoveringGroupBy = isStreamingGroupBy;
+            if (isCoveringGroupBy)
+            {
+                foreach (var (_, _, na, star, _) in aggInfoList)
+                    if (!(star || na == 0)) { isCoveringGroupBy = false; break; }
+                if (isCoveringGroupBy)
+                {
+                    foreach (var (ci2c, _) in nonAggInfoList)
+                    {
+                        var e2c = resultExprs[ci2c].Expression;
+                        if (e2c?.Kind != ExprKind.Column) { isCoveringGroupBy = false; break; }
+                        bool found = false;
+                        for (int k = 0; k < nGroupBy; k++)
+                            if (string.Equals(sel.GroupBy![k].Name, e2c.Name, StringComparison.OrdinalIgnoreCase))
+                            { found = true; break; }
+                        if (!found) { isCoveringGroupBy = false; break; }
+                    }
+                }
+            }
+
+            if (isStreamingGroupBy)
+            {
+                int gbIdxCsr = cursorCount++;
+                b.AllocCursor(gbIdxCsr + 1);
+                b.AddOp4Str(Opcode.OpenIndex, gbIdxCsr, 0, 0, streamingGroupByIndex!.Name);
+
+                foreach (var (ci, _, _, _, _) in aggInfoList)
+                    b.AddOp2(Opcode.Null, 0, resultBase + ci);
+
+                int prevGbBase    = ctx.AllocTemp(nGroupBy);
+                int curGbBase     = ctx.AllocTemp(nGroupBy);
+                int firstRowFlagS = ctx.AllocTemp();
+                for (int k = 0; k < nGroupBy; k++) b.AddOp2(Opcode.Null, 0, prevGbBase + k);
+                b.AddOp2(Opcode.Integer, 1, firstRowFlagS);
+
+                var havingMapS = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (ciH, _, _, _, _) in aggInfoList)
+                {
+                    string hk = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
+                    havingMapS[hk] = resultBase + ciH;
+                    string? ha = resultExprs[ciH].Alias;
+                    if (!string.IsNullOrEmpty(ha)) havingMapS[ha] = resultBase + ciH;
+                }
+                for (int k = 0; k < nGroupBy; k++)
+                {
+                    string hk = StatementSerializer.ExprToSql(sel.GroupBy![k]);
+                    havingMapS[hk] = prevGbBase + k;
+                    if (sel.GroupBy![k].Name != null) havingMapS[sel.GroupBy![k].Name!] = prevGbBase + k;
+                }
+
+                int gbEndLabel = b.MakeLabel();
+                b.AddOp2(Opcode.Rewind, gbIdxCsr, gbEndLabel);
+                int gbLoopTop = b.Vdbe.NOp;
+
+                if (isCoveringGroupBy)
+                {
+                    // All needed data is in the index — read keys directly from index cursor.
+                    for (int k = 0; k < nGroupBy; k++)
+                        b.AddOp3(Opcode.Column, gbIdxCsr, k, curGbBase + k);
+                }
+                else
+                {
+                    // Fetch table row via index rowid, then read columns from the table cursor.
+                    int gbRowidTmp = ctx.AllocTemp();
+                    b.AddOp2(Opcode.IdxRowid, gbIdxCsr, gbRowidTmp);
+                    b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, gbEndLabel, gbRowidTmp);
+                    for (int k = 0; k < nGroupBy; k++)
+                        ExprCompiler.Compile(sel.GroupBy![k], curGbBase + k, ctx);
+                }
+
+                int gbAccLabel = b.MakeLabel();
+                b.AddOp2(Opcode.If, firstRowFlagS, gbAccLabel);
+
+                int gbChangedLabel = b.MakeLabel();
+                for (int k = 0; k < nGroupBy; k++)
+                    b.AddOp3(Opcode.Ne, curGbBase + k, gbChangedLabel, prevGbBase + k);
+                b.AddOp2(Opcode.Goto, 0, gbAccLabel);
+
+                b.ResolveLabel(gbChangedLabel);
+                foreach (var (ci3, fn3, _, _, _) in aggInfoList)
+                    b.AddOp4Str(Opcode.AggFinal, resultBase + ci3, resultBase + ci3, 0, fn3);
+                EmitHavingAndResult(sel, resultBase, nCols, gbEndLabel, ctx, b, havingMapS,
+                    -1, 0, -1, null, aggLimitReg, aggOffsetReg);
+                foreach (var (ci3, _, _, _, _) in aggInfoList)
+                    b.AddOp2(Opcode.Null, 0, resultBase + ci3);
+
+                b.ResolveLabel(gbAccLabel);
+                b.AddOp2(Opcode.Integer, 0, firstRowFlagS);
+                for (int k = 0; k < nGroupBy; k++)
+                    b.AddOp2(Opcode.SCopy, curGbBase + k, prevGbBase + k);
+                if (isCoveringGroupBy)
+                {
+                    // Non-agg columns are GROUP BY keys already in curGbBase
+                    foreach (var (ci2, _) in nonAggInfoList)
+                    {
+                        var e2 = resultExprs[ci2].Expression;
+                        int gbSlot = 0;
+                        for (int k = 0; k < nGroupBy; k++)
+                            if (string.Equals(sel.GroupBy![k].Name, e2?.Name, StringComparison.OrdinalIgnoreCase))
+                            { gbSlot = k; break; }
+                        b.AddOp2(Opcode.SCopy, curGbBase + gbSlot, resultBase + ci2);
+                    }
+                }
+                else
+                {
+                    foreach (var (ci2, _) in nonAggInfoList)
+                        ExprCompiler.Compile(resultExprs[ci2].Expression!, resultBase + ci2, ctx);
+                }
+                foreach (var (ci4, fn4, na4, star4, _) in aggInfoList)
+                {
+                    int actualNA = star4 ? 0 : na4;
+                    if (actualNA > 0)
+                    {
+                        int argReg = ctx.AllocTemp(actualNA);
+                        for (int j = 0; j < actualNA; j++)
+                            ExprCompiler.Compile(resultExprs[ci4].Expression!.Args![j], argReg + j, ctx);
+                        b.AddOp4Str(Opcode.AggStep, actualNA, argReg, resultBase + ci4, fn4);
+                    }
+                    else
+                        b.AddOp4Str(Opcode.AggStep, 0, 0, resultBase + ci4, fn4);
+                }
+                b.AddOp2(Opcode.Next, gbIdxCsr, gbLoopTop);
+
+                int afterFinalSL = b.MakeLabel();
+                b.AddOp2(Opcode.If, firstRowFlagS, afterFinalSL);
+                foreach (var (ci6, fn6, _, _, _) in aggInfoList)
+                    b.AddOp4Str(Opcode.AggFinal, resultBase + ci6, resultBase + ci6, 0, fn6);
+                EmitHavingAndResult(sel, resultBase, nCols, afterFinalSL, ctx, b, havingMapS,
+                    -1, 0, -1, null, aggLimitReg, aggOffsetReg);
+                b.ResolveLabel(afterFinalSL);
+                b.ResolveLabel(gbEndLabel);
+            }
+            else if (hasGroupBy)
             {
 
                 int groupSorterCur = cursorCount++;

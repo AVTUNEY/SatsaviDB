@@ -1505,6 +1505,16 @@ public sealed partial class VdbeExecutor
 
                         if (cur.PBtCursor == null)
                         {
+                            if (cur.IndexData != null && !cur.NullRow)
+                            {
+                                var entry = cur.IndexData.Entries[cur.IndexReadIdx];
+                                int idxCol = op.P2;
+                                if (idxCol < entry.Keys.Length)
+                                    Copy(entry.Keys[idxCol], ref aMem[op.P3]);
+                                else
+                                    aMem[op.P3].SetNull();
+                                break;
+                            }
                             aMem[op.P3].SetNull();
                             break;
                         }
