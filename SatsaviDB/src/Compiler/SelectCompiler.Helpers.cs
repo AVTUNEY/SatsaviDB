@@ -13,7 +13,9 @@ public static partial class SelectCompiler
                                              Dictionary<string, int>? havingMap = null,
                                              int aggOutSorterCur = -1, int nAggOrderBy = 0,
                                              int aggOutSortBase = -1,
-                                             List<OrderByItem>? orderBy = null)
+                                             List<OrderByItem>? orderBy = null,
+                                             int limitReg = -1,
+                                             int offsetReg = -1)
     {
         void EmitOutput()
         {
@@ -30,7 +32,19 @@ public static partial class SelectCompiler
             }
             else
             {
+                if (limitReg >= 0)
+                    b.AddOp2(Opcode.IfNot, limitReg, skipTarget);
+                if (offsetReg >= 0)
+                {
+                    int dontSkip = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
+                    b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                    b.AddOp2(Opcode.Goto, 0, skipTarget);
+                    b.ResolveLabel(dontSkip);
+                }
                 b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+                if (limitReg >= 0)
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, skipTarget);
             }
         }
 

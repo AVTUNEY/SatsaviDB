@@ -716,8 +716,8 @@ public class QueryOptimizationTests : IDisposable
 
         var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
         var optimized = QueryOptimizer.Optimize(select);
-        var derived = optimized.From[1].SubSelect;
 
+        var derived = optimized.From[1].SubSelect;
         Assert.NotNull(derived);
         Assert.Null(optimized.Where);
         Assert.NotNull(derived!.Having);
@@ -828,5 +828,46 @@ public class QueryOptimizationTests : IDisposable
         Assert.Equal(2, rows.Count);
         Assert.Equal(["B", "110.0", "3"], rows[0]);
         Assert.Equal(["A", "20.0", "3"], rows[1]);
+    }
+
+    [Fact]
+    public void AggregateQuery_WithOrderByAndLimit_RespectsLimit()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales (category TEXT, amount INTEGER)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO sales VALUES
+            ('A', 10), ('A', 15),
+            ('B', 100), ('B', 25),
+            ('C', 30), ('C', 35)");
+
+        var rows = DbHelper.Query(_conn, @"
+            SELECT category, SUM(amount) AS total
+            FROM sales
+            GROUP BY category
+            ORDER BY total DESC
+            LIMIT 1");
+
+        Assert.Single(rows);
+        Assert.Equal(["B", "125"], rows[0]);
+    }
+
+    [Fact]
+    public void AggregateQuery_WithHavingAndLimit_RespectsLimit()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales2 (category TEXT, amount INTEGER)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO sales2 VALUES
+            ('A', 10), ('A', 15),
+            ('B', 100), ('B', 25),
+            ('C', 30), ('C', 35)");
+
+        var rows = DbHelper.Query(_conn, @"
+            SELECT category, SUM(amount) AS total
+            FROM sales2
+            GROUP BY category
+            HAVING SUM(amount) > 20
+            LIMIT 1");
+
+        Assert.Single(rows);
     }
 }

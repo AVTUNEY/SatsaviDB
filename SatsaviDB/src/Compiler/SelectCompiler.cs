@@ -2324,6 +2324,19 @@ public static partial class SelectCompiler
             for (int i = 0; i < nCols; i++)
                 b.AddOp2(Opcode.Null, 0, resultBase + i);
 
+            int aggLimitReg = -1;
+            int aggOffsetReg = -1;
+            if (sel.Limit != null)
+            {
+                aggLimitReg = ctx.AllocTemp();
+                ExprCompiler.Compile(sel.Limit, aggLimitReg, ctx);
+            }
+            if (sel.Offset != null)
+            {
+                aggOffsetReg = ctx.AllocTemp();
+                ExprCompiler.Compile(sel.Offset, aggOffsetReg, ctx);
+            }
+
 
             bool hasAggOrderBy = sel.OrderBy != null && sel.OrderBy.Count > 0;
             int nAggOrderBy = hasAggOrderBy ? sel.OrderBy!.Count : 0;
@@ -2804,7 +2817,7 @@ public static partial class SelectCompiler
                     ctx.HavingResultMap = savedMap;
                 }
                 EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
-                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy);
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
 
                 for (int i = 0; i < nCols; i++) b.AddOp2(Opcode.Null, 0, resultBase + i);
 
@@ -2862,7 +2875,7 @@ public static partial class SelectCompiler
                     ctx.HavingResultMap = savedMap6;
                 }
                 EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
-                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy);
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
                 b.ResolveLabel(grpEndLabel);
             }
             else
@@ -3183,8 +3196,20 @@ public static partial class SelectCompiler
                 int aggDrainTop = b.Vdbe.NOp;
                 int drainBase = ctx.AllocTemp(nCols);
 
+                if (aggLimitReg >= 0)
+                    b.AddOp2(Opcode.IfNot, aggLimitReg, aggDrainEndLabel);
+                if (aggOffsetReg >= 0)
+                {
+                    int aggDrainDontSkip = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, aggOffsetReg, aggDrainDontSkip);
+                    b.AddOp2(Opcode.AddImm, aggOffsetReg, -1);
+                    b.AddOp2(Opcode.SorterNext, aggOutSorterCur, aggDrainTop);
+                    b.ResolveLabel(aggDrainDontSkip);
+                }
                 b.AddOp3(Opcode.SorterData, aggOutSorterCur, drainBase, nCols);
                 b.AddOp2(Opcode.ResultRow, drainBase, nCols);
+                if (aggLimitReg >= 0)
+                    b.AddOp2(Opcode.DecrJumpZero, aggLimitReg, aggDrainEndLabel);
                 b.AddOp2(Opcode.SorterNext, aggOutSorterCur, aggDrainTop);
                 b.ResolveLabel(aggDrainEndLabel);
             }
@@ -3203,4 +3228,3 @@ public static partial class SelectCompiler
     }
 
 }
-

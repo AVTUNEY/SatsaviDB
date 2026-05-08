@@ -454,6 +454,7 @@ public static class QueryOptimizer
         return outputMap.Count > 0;
     }
 
+
     private static Expr OptimizeWhereExpr(Expr expr, Select select)
     {
         if (expr == null)
