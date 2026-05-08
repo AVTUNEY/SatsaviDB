@@ -79,6 +79,10 @@ public sealed class BigDataAllocationTests : IDisposable
         MeasureQuery("cte-self-join",
             "WITH ranked AS (SELECT id, region, amount, ROW_NUMBER() OVER (PARTITION BY region ORDER BY amount DESC) rn FROM sales) " +
             "SELECT id, region, amount FROM ranked WHERE rn <= 3", expectedRows: null);
+
+        MeasureQuery("cte-recursive-sequence",
+            "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<2000) " +
+            "SELECT SUM(n) FROM cnt", expectedRows: 1);
     }
 
     [Fact]

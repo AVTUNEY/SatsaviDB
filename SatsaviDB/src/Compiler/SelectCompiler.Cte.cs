@@ -118,26 +118,21 @@ public static partial class SelectCompiler
         }
 
         int scanStartReg = ctx.AllocTemp();
-        int prevCountReg = ctx.AllocTemp();
+        int frontierEndReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, scanStartReg);
-        b.AddOp2(Opcode.EphCount, cteCursor, prevCountReg);
+        b.AddOp2(Opcode.SCopy, cteRowidReg, frontierEndReg);
 
         int loopTop = b.MakeLabel();
         int loopEnd = b.MakeLabel();
         b.ResolveLabel(loopTop);
         int loopTopPc = b.Vdbe.NOp;
 
-        int curCountReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.EphCount, cteCursor, curCountReg);
-
-        b.AddOp3(Opcode.Ge, scanStartReg, loopEnd, curCountReg);
-
-        b.AddOp2(Opcode.SCopy, curCountReg, prevCountReg);
+        b.AddOp3(Opcode.Ge, scanStartReg, loopEnd, frontierEndReg);
 
         int innerEnd = b.MakeLabel();
         int ephSeekAddr = b.AddOp3(Opcode.EphSeekFrom, cteCursor, scanStartReg, innerEnd);
 
-        b.Vdbe.AOp[ephSeekAddr].P5 = (ushort)prevCountReg;
+        b.Vdbe.AOp[ephSeekAddr].P5 = (ushort)frontierEndReg;
         int innerTop = b.Vdbe.NOp;
 
         var recCtx = new CompileContext(ctx);
@@ -253,7 +248,8 @@ public static partial class SelectCompiler
         b.AddOp2(Opcode.Next, cteCursor, innerTop);
         b.ResolveLabel(innerEnd);
 
-        b.AddOp2(Opcode.SCopy, prevCountReg, scanStartReg);
+        b.AddOp2(Opcode.SCopy, frontierEndReg, scanStartReg);
+        b.AddOp2(Opcode.SCopy, cteRowidReg, frontierEndReg);
         b.AddOp2(Opcode.Goto, 0, loopTopPc);
         b.ResolveLabel(loopEnd);
 

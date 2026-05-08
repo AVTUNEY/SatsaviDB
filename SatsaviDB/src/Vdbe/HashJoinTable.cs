@@ -7,14 +7,19 @@ namespace SatsaviDB.Vdbe;
 public class HashJoinTable
 {
     private static readonly ArrayPool<object?> s_valuesPool = ArrayPool<object?>.Shared;
+    private static readonly ArrayPool<RowData> s_rowPool = ArrayPool<RowData>.Shared;
+    private static readonly ArrayPool<int> s_indexPool = ArrayPool<int>.Shared;
 
-    private readonly Dictionary<ulong, List<RowData>> _buckets;
-    private readonly int _bucketCount;
+    private readonly Dictionary<ulong, BucketState> _buckets;
+    private RowData[] _rows;
+    private int[] _next;
+    private int _rowCapacity;
     private long _rowCount;
     private long _memoryUsage;
 
-    private List<RowData>? _currentMatchList;
-    private int _currentMatchIndex;
+    private BucketState? _currentMatchBucket;
+    private int _currentMatchNode;
+    private int _currentMatchOrdinal;
     private ulong _currentHashKey;
 
     private readonly HashSet<(ulong hashKey, int index)> _matchedRows;
@@ -31,77 +36,103 @@ public class HashJoinTable
 
     public HashJoinTable(int estimatedRows = 10_000)
     {
-        _buckets = new Dictionary<ulong, List<RowData>>(estimatedRows / 2);
-        _currentMatchList = null;
-        _currentMatchIndex = 0;
+        _buckets = new Dictionary<ulong, BucketState>(estimatedRows / 2);
+        _rowCapacity = Math.Max(estimatedRows, 16);
+        _rows = s_rowPool.Rent(_rowCapacity);
+        _next = s_indexPool.Rent(_rowCapacity);
+        Array.Fill(_next, -1);
+        _currentMatchBucket = null;
+        _currentMatchNode = -1;
+        _currentMatchOrdinal = -1;
         _matchedRows = new HashSet<(ulong, int)>();
         _isOuterJoin = false;
     }
 
     public void Insert(ulong hashKey, RowData row)
     {
-        if (!_buckets.TryGetValue(hashKey, out var list))
+        EnsureRowCapacity();
+        int node = (int)_rowCount;
+        _rows[node] = row;
+        _next[node] = -1;
+
+        if (_buckets.TryGetValue(hashKey, out var bucket))
         {
-            list = new List<RowData>(4);
-            _buckets[hashKey] = list;
+            _next[bucket.Tail] = node;
+            _buckets[hashKey] = new BucketState(bucket.Head, node, bucket.Count + 1);
+        }
+        else
+        {
+            _buckets[hashKey] = new BucketState(node);
         }
 
-        list.Add(row);
         _rowCount++;
         _memoryUsage += row.EstimatedMemoryUsage;
     }
 
     public static object?[] RentValues(int count) => s_valuesPool.Rent(count);
 
-    public List<RowData>? Lookup(ulong hashKey)
+    public IReadOnlyList<RowData>? Lookup(ulong hashKey)
     {
-        return _buckets.TryGetValue(hashKey, out var list) ? list : null;
+        return _buckets.TryGetValue(hashKey, out var bucket) ? new BucketView(this, bucket) : null;
     }
 
     public long ProbeFirst(ulong hashKey)
     {
         _currentHashKey = hashKey;
-        _currentMatchList = Lookup(hashKey);
-        _currentMatchIndex = 0;
-
-        if (_currentMatchList == null || _currentMatchList.Count == 0)
+        if (!_buckets.TryGetValue(hashKey, out var bucket) || bucket.Count == 0)
+        {
+            _currentMatchBucket = null;
+            _currentMatchNode = -1;
+            _currentMatchOrdinal = -1;
             return 0;
+        }
+
+        _currentMatchBucket = bucket;
+        _currentMatchNode = bucket.Head;
+        _currentMatchOrdinal = 0;
 
         if (_isOuterJoin)
             _matchedRows.Add((hashKey, 0));
 
-        return _currentMatchList[0].RowId;
+        return _rows[_currentMatchNode].RowId;
     }
 
     public long ProbeNext()
     {
-        if (_currentMatchList == null || _currentMatchIndex >= _currentMatchList.Count - 1)
+        if (_currentMatchBucket == null || _currentMatchNode < 0)
             return 0;
 
-        _currentMatchIndex++;
+        int nextNode = _next[_currentMatchNode];
+        if (nextNode < 0)
+            return 0;
+
+        _currentMatchNode = nextNode;
+        _currentMatchOrdinal++;
 
         if (_isOuterJoin)
-            _matchedRows.Add((_currentHashKey, _currentMatchIndex));
+            _matchedRows.Add((_currentHashKey, _currentMatchOrdinal));
 
-        return _currentMatchList[_currentMatchIndex].RowId;
+        return _rows[_currentMatchNode].RowId;
     }
+
     public void MarkMatched(ulong hashKey, int index)
     {
         _matchedRows.Add((hashKey, index));
     }
+
     public IEnumerable<RowData> GetUnmatchedRows()
     {
         foreach (var kvp in _buckets)
         {
             var hashKey = kvp.Key;
-            var rows = kvp.Value;
+            var bucket = kvp.Value;
+            int node = bucket.Head;
 
-            for (int i = 0; i < rows.Count; i++)
+            for (int i = 0; i < bucket.Count && node >= 0; i++)
             {
                 if (!_matchedRows.Contains((hashKey, i)))
-                {
-                    yield return rows[i];
-                }
+                    yield return _rows[node];
+                node = _next[node];
             }
         }
     }
@@ -126,26 +157,42 @@ public class HashJoinTable
 
     public void Clear()
     {
-        foreach (var kvp in _buckets)
-            foreach (var row in kvp.Value)
-                if (row.Values is { Length: > 0 })
-                    s_valuesPool.Return(row.Values, clearArray: true);
+        for (int i = 0; i < _rowCount; i++)
+        {
+            var row = _rows[i];
+            if (row.Values is { Length: > 0 })
+                s_valuesPool.Return(row.Values, clearArray: true);
+        }
+
         _buckets.Clear();
         _rowCount = 0;
         _memoryUsage = 0;
-        _currentMatchList = null;
-        _currentMatchIndex = 0;
+        _currentMatchBucket = null;
+        _currentMatchNode = -1;
+        _currentMatchOrdinal = -1;
         _currentHashKey = 0;
         _matchedRows.Clear();
         _isOuterJoin = false;
+        Array.Clear(_rows, 0, _rows.Length);
+        Array.Fill(_next, -1);
     }
 
-    private static int RoundToPowerOfTwo(int value)
+    private void EnsureRowCapacity()
     {
-        int power = 1;
-        while (power < value)
-            power *= 2;
-        return power;
+        if (_rowCount < _rowCapacity)
+            return;
+
+        int newCapacity = _rowCapacity * 2;
+        var newRows = s_rowPool.Rent(newCapacity);
+        var newNext = s_indexPool.Rent(newCapacity);
+        Array.Copy(_rows, 0, newRows, 0, _rowCapacity);
+        Array.Copy(_next, 0, newNext, 0, _rowCapacity);
+        Array.Fill(newNext, -1, _rowCapacity, newCapacity - _rowCapacity);
+        s_rowPool.Return(_rows, clearArray: true);
+        s_indexPool.Return(_next, clearArray: true);
+        _rows = newRows;
+        _next = newNext;
+        _rowCapacity = newCapacity;
     }
     
     public static ulong HashMem(Mem m)
@@ -259,6 +306,67 @@ public class HashJoinTable
         }
         combined ^= combined >> 33;
         return combined;
+    }
+
+    private readonly struct BucketState
+    {
+        public readonly int Head;
+        public readonly int Tail;
+        public readonly int Count;
+
+        public BucketState(int head)
+        {
+            Head = head;
+            Tail = head;
+            Count = 1;
+        }
+
+        public BucketState(int head, int tail, int count)
+        {
+            Head = head;
+            Tail = tail;
+            Count = count;
+        }
+    }
+
+    private sealed class BucketView : IReadOnlyList<RowData>
+    {
+        private readonly HashJoinTable _table;
+        private readonly BucketState _bucket;
+
+        public BucketView(HashJoinTable table, BucketState bucket)
+        {
+            _table = table;
+            _bucket = bucket;
+        }
+
+        public int Count => _bucket.Count;
+
+        public RowData this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)_bucket.Count)
+                    throw new ArgumentOutOfRangeException(nameof(index));
+
+                int node = _bucket.Head;
+                for (int i = 0; i < index; i++)
+                    node = _table._next[node];
+                return _table._rows[node];
+            }
+        }
+
+        public IEnumerator<RowData> GetEnumerator()
+        {
+            int node = _bucket.Head;
+            for (int i = 0; i < _bucket.Count && node >= 0; i++)
+            {
+                yield return _table._rows[node];
+                node = _table._next[node];
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }
 

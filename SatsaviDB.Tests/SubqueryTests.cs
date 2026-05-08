@@ -138,5 +138,14 @@ public sealed class RecursiveCteTests : IDisposable
               ) SELECT id FROM tree ORDER BY id");
         Assert.Equal(new[] { "1", "2", "3", "4" }, rows);
     }
-}
 
+    [Fact]
+    public void RecursiveCte_Explain_UsesFrontierRegistersInsteadOfEphCount()
+    {
+        var rows = DbHelper.Query(_conn,
+            "EXPLAIN WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<5) SELECT n FROM cnt");
+
+        Assert.Contains(rows, row => row.Length > 1 && row[1] == "EphSeekFrom");
+        Assert.DoesNotContain(rows, row => row.Length > 1 && row[1] == "EphCount");
+    }
+}

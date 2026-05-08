@@ -286,6 +286,43 @@ public class AggregateExecutorTests
     }
 
     [Fact]
+    public void Integration_GroupByWithManyGroupsPromotesAggIndex()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.db");
+        using (var db = OpenFile(dbPath))
+        {
+            try
+            {
+                DbHelper.Exec(db, "CREATE TABLE t(category TEXT, amount INT)");
+                DbHelper.Exec(db, "BEGIN");
+                for (int i = 0; i < 96; i++)
+                {
+                    DbHelper.Exec(db, $"INSERT INTO t VALUES ('g{i:000}', {i})");
+                    DbHelper.Exec(db, $"INSERT INTO t VALUES ('g{i:000}', {i + 1})");
+                }
+                DbHelper.Exec(db, "COMMIT");
+
+                var rows = DbHelper.Query(db,
+                    "SELECT category, COUNT(*) as cnt, SUM(amount) as total FROM t GROUP BY category ORDER BY category");
+
+                Assert.Equal(96, rows.Count);
+                Assert.Equal("g000", rows[0][0]?.ToString());
+                Assert.Equal("2", rows[0][1]?.ToString());
+                Assert.Equal("1", rows[0][2]?.ToString());
+                Assert.Equal("g095", rows[^1][0]?.ToString());
+                Assert.Equal("2", rows[^1][1]?.ToString());
+                Assert.Equal("191", rows[^1][2]?.ToString());
+            }
+            finally
+            {
+                DeleteDirectoryRecursive(tempDir);
+            }
+        }
+    }
+
+    [Fact]
     public void Integration_AvgAggregate()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");

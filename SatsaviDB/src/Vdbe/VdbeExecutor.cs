@@ -30,6 +30,7 @@ public sealed partial class VdbeExecutor
 
     private AggSlot[] _aggSlots = null!;
     private int _aggCount = 0;
+    private Dictionary<int, int>? _aggSlotIndex;
 
 
     private readonly SatsaviContext _funcCtx = new();
@@ -87,7 +88,7 @@ public sealed partial class VdbeExecutor
             {
                 AggSlotArrayPool.Return(_aggSlots);
                 _aggSlots = null!;
-                _aggCount = 0;
+                ResetAggState();
             }
 
             if (_v.EVdbeState == VdbeState.Halt)

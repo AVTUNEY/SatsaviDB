@@ -16,6 +16,20 @@ namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
+    private const int AggIndexPromotionThreshold = 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EnsureAggIndex()
+    {
+        if (_aggCount < AggIndexPromotionThreshold || _aggSlotIndex != null)
+            return;
+
+        var index = new Dictionary<int, int>(_aggCount);
+        for (int i = 0; i < _aggCount; i++)
+            index[_aggSlots[i].Key] = i;
+        _aggSlotIndex = index;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetAgg(int key, out SatsaviAggContext? agg)
     {
@@ -23,6 +37,12 @@ public sealed partial class VdbeExecutor
         {
             agg = null;
             return false;
+        }
+
+        if (_aggSlotIndex != null && _aggSlotIndex.TryGetValue(key, out int slotIdx))
+        {
+            agg = _aggSlots[slotIdx].Val;
+            return true;
         }
 
         for (int i = 0; i < _aggCount; i++)
@@ -39,19 +59,29 @@ public sealed partial class VdbeExecutor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetAgg(int key, SatsaviAggContext val)
     {
-
         if (_aggSlots == null)
         {
             _aggSlots = AggSlotArrayPool.Rent(8);
             _aggCount = 0;
         }
 
-        for (int i = 0; i < _aggCount; i++)
-            if (_aggSlots[i].Key == key)
+        if (_aggSlotIndex != null)
+        {
+            if (_aggSlotIndex.TryGetValue(key, out int slotIdx))
             {
-                _aggSlots[i].Val = val;
+                _aggSlots[slotIdx].Val = val;
                 return;
             }
+        }
+        else
+        {
+            for (int i = 0; i < _aggCount; i++)
+                if (_aggSlots[i].Key == key)
+                {
+                    _aggSlots[i].Val = val;
+                    return;
+                }
+        }
 
         if (_aggCount == _aggSlots.Length)
         {
@@ -62,23 +92,65 @@ public sealed partial class VdbeExecutor
             _aggSlots = newArray;
         }
 
-        _aggSlots[_aggCount++] = new AggSlot { Key = key, Val = val };
+        _aggSlots[_aggCount] = new AggSlot { Key = key, Val = val };
+        if (_aggSlotIndex != null)
+            _aggSlotIndex[key] = _aggCount;
+        _aggCount++;
+        EnsureAggIndex();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RemoveAgg(int key)
     {
-        for (int i = 0; i < _aggCount; i++)
+        int idx = -1;
+        if (_aggSlotIndex != null)
         {
-            if (_aggSlots[i].Key == key)
-            {
-                var agg = _aggSlots[i].Val;
-                _aggSlots[i] = _aggSlots[--_aggCount];
-                _aggSlots[_aggCount] = default;
-                AggregateContextPool.Return(agg);
+            if (!_aggSlotIndex.TryGetValue(key, out idx))
                 return;
+        }
+        else
+        {
+            for (int i = 0; i < _aggCount; i++)
+            {
+                if (_aggSlots[i].Key == key)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0)
+                return;
+        }
+
+        var agg = _aggSlots[idx].Val;
+        int lastIdx = --_aggCount;
+        if (idx != lastIdx)
+        {
+            _aggSlots[idx] = _aggSlots[lastIdx];
+            if (_aggSlotIndex != null)
+                _aggSlotIndex[_aggSlots[idx].Key] = idx;
+        }
+
+        _aggSlots[lastIdx] = default;
+        if (_aggSlotIndex != null)
+        {
+            _aggSlotIndex.Remove(key);
+            if (_aggCount == 0)
+            {
+                _aggSlotIndex.Clear();
+                _aggSlotIndex = null;
             }
         }
+
+        AggregateContextPool.Return(agg);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ResetAggState()
+    {
+        _aggCount = 0;
+        _aggSlotIndex?.Clear();
+        _aggSlotIndex = null;
     }
 
     private void CleanupHashTables()
