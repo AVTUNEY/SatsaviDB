@@ -2732,7 +2732,6 @@ public sealed partial class VdbeExecutor
                             cur.EphRowHashes?.Clear();
                             cur.EphReadIdx = 0;
                             cur.NullRow = true;
-                            cur.ARow = null;
                         }
 
                         break;

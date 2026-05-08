@@ -10,16 +10,273 @@ public static class QueryOptimizer
     {
         var optimized = select;
 
+        optimized = PushPredicatesIntoDerivedSubqueries(optimized);
+
         optimized = FlattenNonCorrelatedSubqueries(optimized);
 
         optimized = HoistScalarSubqueries(optimized);
 
         optimized = OptimizeInSubqueries(optimized);
 
-        // Reorder WHERE predicates by cost for better short-circuit evaluation
         optimized = ReorderPredicates(optimized);
 
         return optimized;
+    }
+
+    private static Select PushPredicatesIntoDerivedSubqueries(Select select)
+    {
+        if (select.From != null)
+        {
+            foreach (var from in select.From)
+            {
+                if (from.SubSelect != null)
+                    from.SubSelect = Optimize(from.SubSelect);
+            }
+        }
+
+        if (select.Where == null || select.From == null || select.From.Count == 0)
+            return select;
+
+        var conjuncts = SplitConjuncts(select.Where);
+        if (conjuncts.Count == 0)
+            return select;
+
+        var remaining = new List<Expr>(conjuncts.Count);
+        foreach (var predicate in conjuncts)
+        {
+            bool pushed = false;
+            for (int i = 0; i < select.From.Count; i++)
+            {
+                var from = select.From[i];
+                if (from.SubSelect == null)
+                    continue;
+
+                if (!CanPushIntoDerived(from, select, predicate, out var pushedExpr, out var targetHaving))
+                    continue;
+
+                if (targetHaving)
+                {
+                    from.SubSelect.Having = from.SubSelect.Having == null
+                        ? pushedExpr
+                        : And(from.SubSelect.Having, pushedExpr);
+                }
+                else
+                {
+                    from.SubSelect.Where = from.SubSelect.Where == null
+                        ? pushedExpr
+                        : And(from.SubSelect.Where, pushedExpr);
+                }
+
+                pushed = true;
+                break;
+            }
+
+            if (!pushed)
+                remaining.Add(predicate);
+        }
+
+        select.Where = CombineConjuncts(remaining);
+        return select;
+    }
+
+    private static bool CanPushIntoDerived(
+        FromItem from,
+        Select outerSelect,
+        Expr predicate,
+        out Expr pushedExpr,
+        out bool targetHaving)
+    {
+        pushedExpr = null!;
+        targetHaving = false;
+
+        var sub = from.SubSelect;
+        if (sub == null)
+            return false;
+
+        if (sub.CompoundOp != CompoundOp.None || sub.Prior != null || sub.Distinct || sub.Limit != null || sub.Offset != null)
+            return false;
+
+        var alias = from.Alias;
+        var outputMap = BuildDerivedOutputMap(sub);
+        if (outputMap.Count == 0)
+            return false;
+
+        bool allowUnqualified = outerSelect.From.Count == 1;
+        if (!ReferencesOnlyDerivedOutputs(predicate, alias, outputMap, allowUnqualified))
+            return false;
+
+        var substituted = SubstituteDerivedOutputs(predicate, alias, outputMap, allowUnqualified);
+        if (substituted == null)
+            return false;
+
+        targetHaving = sub.GroupBy != null && sub.GroupBy.Count > 0;
+        if (!targetHaving && SqlCompilerUtilities.ContainsAggCall(substituted))
+            targetHaving = true;
+
+        pushedExpr = substituted;
+        return true;
+    }
+
+    private static Dictionary<string, Expr> BuildDerivedOutputMap(Select sub)
+    {
+        var map = new Dictionary<string, Expr>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < sub.Columns.Count; i++)
+        {
+            var rc = sub.Columns[i];
+            if (rc.Expression == null)
+                continue;
+            var name = rc.Alias ?? ExprToName(rc.Expression) ?? $"col{i}";
+            map[name] = rc.Expression;
+        }
+        return map;
+    }
+
+    private static bool ReferencesOnlyDerivedOutputs(
+        Expr expr,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap,
+        bool allowUnqualified)
+    {
+        if (expr.Kind == ExprKind.Column)
+        {
+            if (!string.IsNullOrEmpty(expr.TableName))
+            {
+                if (!string.Equals(expr.TableName, derivedAlias, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            else if (!allowUnqualified)
+            {
+                return false;
+            }
+
+            return outputMap.ContainsKey(expr.Name ?? "");
+        }
+
+        if (expr.SubSelect != null)
+            return false;
+
+        if (expr.Args != null)
+        {
+            foreach (var arg in expr.Args)
+            {
+                if (!ReferencesOnlyDerivedOutputs(arg, derivedAlias, outputMap, allowUnqualified))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static Expr? SubstituteDerivedOutputs(
+        Expr expr,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap,
+        bool allowUnqualified)
+    {
+        if (expr.Kind == ExprKind.Column)
+        {
+            bool matches = !string.IsNullOrEmpty(expr.TableName)
+                ? string.Equals(expr.TableName, derivedAlias, StringComparison.OrdinalIgnoreCase)
+                : allowUnqualified;
+            if (!matches)
+                return null;
+            if (!outputMap.TryGetValue(expr.Name ?? "", out var replacement))
+                return null;
+            return CloneExpr(replacement);
+        }
+
+        var clone = CloneExpr(expr);
+        if (clone.Args != null)
+        {
+            for (int i = 0; i < clone.Args.Count; i++)
+            {
+                var rewritten = SubstituteDerivedOutputs(clone.Args[i], derivedAlias, outputMap, allowUnqualified);
+                if (rewritten == null && clone.Args[i].Kind == ExprKind.Column)
+                    return null;
+                if (rewritten != null)
+                    clone.Args[i] = rewritten;
+            }
+        }
+        return clone;
+    }
+
+    private static List<Expr> SplitConjuncts(Expr expr)
+    {
+        var result = new List<Expr>();
+        CollectConjuncts(expr, result);
+        return result;
+    }
+
+    private static void CollectConjuncts(Expr expr, List<Expr> result)
+    {
+        if (expr.Kind == ExprKind.Binary &&
+            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            expr.Args?.Count == 2)
+        {
+            CollectConjuncts(expr.Args[0], result);
+            CollectConjuncts(expr.Args[1], result);
+            return;
+        }
+
+        result.Add(expr);
+    }
+
+    private static Expr? CombineConjuncts(List<Expr> conjuncts)
+    {
+        if (conjuncts.Count == 0)
+            return null;
+        Expr acc = conjuncts[0];
+        for (int i = 1; i < conjuncts.Count; i++)
+            acc = And(acc, conjuncts[i]);
+        return acc;
+    }
+
+    private static Expr And(Expr left, Expr right) =>
+        new()
+        {
+            Kind = ExprKind.Binary,
+            Name = "AND",
+            Args = new List<Expr> { left, right }
+        };
+
+    private static string? ExprToName(Expr? e)
+    {
+        if (e == null) return null;
+        return e.Kind switch
+        {
+            ExprKind.Column => e.Name,
+            ExprKind.Function => e.Name,
+            ExprKind.Rowid => "rowid",
+            ExprKind.Variable => e.VarName ?? $"?{e.VarNumber}",
+            _ => null,
+        };
+    }
+
+    private static Expr CloneExpr(Expr expr)
+    {
+        return new Expr
+        {
+            Kind = expr.Kind,
+            Name = expr.Name,
+            TableName = expr.TableName,
+            IntVal = expr.IntVal,
+            FloatVal = expr.FloatVal,
+            StrVal = expr.StrVal,
+            Args = expr.Args != null ? expr.Args.Select(CloneExpr).ToList() : null,
+            SubSelect = expr.SubSelect,
+            CastType = expr.CastType,
+            Negated = expr.Negated,
+            Distinct = expr.Distinct,
+            Collation = expr.Collation,
+            VarNumber = expr.VarNumber,
+            VarName = expr.VarName,
+            Over = expr.Over,
+            Filter = expr.Filter != null ? CloneExpr(expr.Filter) : null,
+            RaiseHow = expr.RaiseHow,
+            LeftExpr = expr.LeftExpr != null ? CloneExpr(expr.LeftExpr) : null
+        ,
+            Alias = expr.Alias
+        };
     }
 
     private static Select FlattenNonCorrelatedSubqueries(Select select)

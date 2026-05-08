@@ -702,4 +702,45 @@ public class QueryOptimizationTests : IDisposable
         Assert.Equal(20, prices[1]);
         Assert.Equal(30, prices[2]);
     }
+
+    [Fact]
+    public void QueryOptimizer_Pushes_Derived_Aggregate_Filter_Into_Having()
+    {
+        var sql = @"
+            SELECT c.id, c.region, s.order_total
+            FROM customers c
+            JOIN (SELECT customer_id, SUM(total) as order_total FROM orders GROUP BY customer_id) s
+                 ON c.id = s.customer_id
+            WHERE s.order_total > 1000
+            LIMIT 500";
+
+        var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
+        var optimized = QueryOptimizer.Optimize(select);
+        var derived = optimized.From[1].SubSelect;
+
+        Assert.NotNull(derived);
+        Assert.Null(optimized.Where);
+        Assert.NotNull(derived!.Having);
+        Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(derived.Having!), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void QueryOptimizer_Pushes_Unqualified_Derived_Filter_Into_Having()
+    {
+        var sql = @"
+            SELECT category, avg_price, product_count
+            FROM (SELECT category, AVG(price) as avg_price, COUNT(*) as product_count
+                  FROM products GROUP BY category) sub
+            WHERE product_count > 50
+            ORDER BY avg_price DESC";
+
+        var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
+        var optimized = QueryOptimizer.Optimize(select);
+        var derived = optimized.From[0].SubSelect;
+
+        Assert.NotNull(derived);
+        Assert.Null(optimized.Where);
+        Assert.NotNull(derived!.Having);
+        Assert.Contains("COUNT(*)", StatementSerializer.ExprToSql(derived.Having!), StringComparison.OrdinalIgnoreCase);
+    }
 }
