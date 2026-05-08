@@ -1203,6 +1203,7 @@ public static partial class SelectCompiler
 
             IndexInfo? matchingCompositeIndex = null;
             bool canSkipSorter = false;
+            bool reverseIndexScan = false;
             if (hasOrderBy && sel.Where == null && cursorMap.Count == 1 && ctx.Tables.Count >= 1 &&
                 (sel.GroupBy == null || sel.GroupBy.Count == 0))
             {
@@ -1256,6 +1257,36 @@ public static partial class SelectCompiler
                             {
                                 matchingCompositeIndex = idx;
                                 break;
+                            }
+                        }
+                    }
+
+                    // If no exact match, try reverse direction (ORDER BY col DESC vs ASC index, etc.)
+                    if (allColumnsSimple && orderByColumns.Count > 0 && !canSkipSorter && matchingCompositeIndex == null)
+                    {
+                        var tableIndexesR = schema.IndexesForTable(tInfo.Name);
+                        foreach (var idx in tableIndexesR)
+                        {
+                            if (idx.Columns.Count >= orderByColumns.Count &&
+                                idx.Descending.Count >= orderByColumns.Count)
+                            {
+                                bool reverseMatches = true;
+                                for (int i = 0; i < orderByColumns.Count; i++)
+                                {
+                                    if (idx.Columns[i] != orderByColumns[i] ||
+                                        idx.Descending[i] == orderByDesc[i])
+                                    {
+                                        reverseMatches = false;
+                                        break;
+                                    }
+                                }
+
+                                if (reverseMatches)
+                                {
+                                    matchingCompositeIndex = idx;
+                                    reverseIndexScan = true;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -2177,7 +2208,7 @@ public static partial class SelectCompiler
             if (matchingCompositeIndex != null)
             {
                 b.AddOp4Str(Opcode.OpenIndex, indexCursorForOrder, 0, 0, matchingCompositeIndex.Name);
-                b.AddOp2(Opcode.Rewind, indexCursorForOrder, sortEndLabel);
+                b.AddOp2(reverseIndexScan ? Opcode.Last : Opcode.Rewind, indexCursorForOrder, sortEndLabel);
             }
             else
             {
@@ -2240,7 +2271,7 @@ public static partial class SelectCompiler
                 if (offsetReg >= 0) b.ResolveLabel(sortSkipLabel);
 
                 b.ResolveLabel(idxSkipL);
-                b.AddOp2(Opcode.Next, indexCursorForOrder, sortLoopTop);
+                b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, indexCursorForOrder, sortLoopTop);
                 b.ResolveLabel(sortEndLabel);
                 if (limitReg >= 0) b.ResolveLabel(sortLimitHitLabel);
             }

@@ -1288,6 +1288,23 @@ public sealed partial class VdbeExecutor
                 case Opcode.Prev:
                     {
                         var cur = _v.Cursor(op.P1);
+
+                        if (cur?.IndexData != null)
+                        {
+                            if (cur.NullRow) break;
+                            cur.IndexReadIdx--;
+                            if (cur.IndexReadIdx >= 0)
+                            {
+                                cur.NullRow = false;
+                                _v.CacheCtr++;
+                                pc = op.P2;
+                                continue;
+                            }
+
+                            cur.NullRow = true;
+                            break;
+                        }
+
                         if (cur?.PBtCursor == null || cur.NullRow) break;
                         var rc2 = cur.PBtCursor.Previous(0);
                         if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
@@ -1306,13 +1323,28 @@ public sealed partial class VdbeExecutor
                 case Opcode.Last:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.PBtCursor == null)
+                        if (cur?.PBtCursor == null && cur?.IndexData == null)
                         {
                             pc = op.P2;
                             continue;
                         }
 
-                        var rc2 = cur.PBtCursor.Last(out int pRes);
+                        if (cur!.IndexData != null)
+                        {
+                            int count = cur.IndexData.Entries.Count;
+                            if (count == 0)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+
+                            cur.IndexReadIdx = count - 1;
+                            cur.NullRow = false;
+                            break;
+                        }
+
+                        var rc2 = cur.PBtCursor!.Last(out int pRes);
                         if (rc2 != ResultCode.OK || pRes != 0)
                         {
                             cur.NullRow = true;

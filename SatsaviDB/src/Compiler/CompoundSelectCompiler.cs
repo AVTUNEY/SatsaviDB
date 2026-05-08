@@ -39,7 +39,7 @@ internal static class CompoundSelectCompiler
         bool canStreamUnion = !hasOrderBy &&
                              !hasIntersectOrExcept &&
                              !rightmost.Distinct &&
-                             branches.All(br => br.Op == CompoundOp.UnionAll);
+                             branches.Skip(1).All(br => br.Op == CompoundOp.UnionAll);
 
         if (canStreamUnion)
         {
@@ -279,48 +279,52 @@ internal static class CompoundSelectCompiler
             ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
         }
 
+        // haltLabel is the single exit point resolved ONCE after all branches.
         int haltLabel = b.MakeLabel();
+        int baseReg = ctx.AllocTemp(nCols);
+        const int streamCsr = 0;
+
+        // The rightmost branch (last in the list) carries the LIMIT/OFFSET/ORDER BY from
+        // the compound select.  Strip them before serializing each branch SQL so they don't
+        // get embedded into the sub-query for that branch (they are applied here instead).
+        var rightmost = branches[^1].Sel;
+        var savedLimit  = rightmost.Limit;
+        var savedOffset = rightmost.Offset;
+        rightmost.Limit  = null;
+        rightmost.Offset = null;
 
         for (int branchIdx = 0; branchIdx < branches.Count; branchIdx++)
         {
             string branchSql = StatementSerializer.SelectBranchToSql(branches[branchIdx].Sel);
-            const int streamCsr = 0;
+            // Re-initialize the ephemeral cursor for this branch (clears rows from the previous branch).
+            b.AddOp2(Opcode.OpenEphemeral, streamCsr, nCols);
             b.AddOp4Str(Opcode.SubQueryEval, streamCsr, 0, 0, branchSql);
 
-            b.AddOp2(Opcode.Rewind, streamCsr, haltLabel);
+            // If this branch is empty, skip to the next branch.
+            int nextBranchLabel = b.MakeLabel();
+            b.AddOp2(Opcode.Rewind, streamCsr, nextBranchLabel);
             int loopTop = b.Vdbe.NOp;
-
-            int baseReg = ctx.AllocTemp(nCols);
 
             if (offsetReg >= 0)
             {
+                // skipToNext: both the "still in offset" path and the "normal post-emit" path
+                // converge here before advancing the cursor.
+                int skipToNext = b.MakeLabel();
                 int dontSkip = b.MakeLabel();
-                int skipRow = b.MakeLabel();
-                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
-                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, skipRow);
-                b.ResolveLabel(dontSkip);
 
+                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);  // if offset==0, jump to emit
+                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                b.AddOp2(Opcode.Goto, 0, skipToNext);          // advance cursor without emitting
+
+                b.ResolveLabel(dontSkip);
                 for (int i = 0; i < nCols; i++)
                     b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
                 b.AddOp2(Opcode.ResultRow, baseReg, nCols);
 
                 if (limitReg >= 0)
-                {
-                    int limHit = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
-                    b.ResolveLabel(skipRow);
-                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                    b.ResolveLabel(limHit);
-                    return;
-                }
-                else
-                {
-                    b.ResolveLabel(skipRow);
-                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                }
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
+
+                b.ResolveLabel(skipToNext);
             }
             else
             {
@@ -329,22 +333,18 @@ internal static class CompoundSelectCompiler
                 b.AddOp2(Opcode.ResultRow, baseReg, nCols);
 
                 if (limitReg >= 0)
-                {
-                    int limHit = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
-                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                    b.ResolveLabel(limHit);
-                    return;
-                }
-                else
-                {
-                    b.AddOp2(Opcode.Next, streamCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                }
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
             }
+
+            b.AddOp2(Opcode.Next, streamCsr, loopTop);
+            b.ResolveLabel(nextBranchLabel);
         }
 
+        // Restore limit/offset so they remain in the AST for any later inspection.
+        rightmost.Limit  = savedLimit;
+        rightmost.Offset = savedOffset;
+
+        b.ResolveLabel(haltLabel);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(nCols);
 
