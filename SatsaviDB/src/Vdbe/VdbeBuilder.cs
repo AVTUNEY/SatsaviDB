@@ -188,6 +188,8 @@ public sealed class VdbeBuilder
         Opcode.EphSeekFrom => true,
         Opcode.IdxConflict => true,
         Opcode.NeNull => true,
+        Opcode.GroupAggRewind => true,
+        Opcode.GroupAggNext => true,
         _ => false
     };
 

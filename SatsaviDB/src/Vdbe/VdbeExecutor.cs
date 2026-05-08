@@ -94,6 +94,7 @@ public sealed partial class VdbeExecutor
             if (_v.EVdbeState == VdbeState.Halt)
             {
                 CleanupHashTables();
+                CleanupGroupAggStates();
             }
         }
     }
@@ -2551,6 +2552,47 @@ public sealed partial class VdbeExecutor
                 case Opcode.IncMaxid:
                     aMem[op.P2].SetInt64(1);
                     break;
+
+                case Opcode.GroupAggOpen:
+                    {
+                        if (op.P4.P is GroupAggSpec spec)
+                            OpenGroupAgg(spec);
+                        break;
+                    }
+
+                case Opcode.GroupAggStep:
+                    {
+                        if (op.P4.P is GroupAggSpec spec)
+                            StepGroupAgg(spec, aMem, op.P2, op.P3);
+                        break;
+                    }
+
+                case Opcode.GroupAggRewind:
+                    {
+                        if (!RewindGroupAgg(op.P1))
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+                        break;
+                    }
+
+                case Opcode.GroupAggLoad:
+                    {
+                        if (op.P4.P is GroupAggSpec spec)
+                            LoadGroupAgg(spec, aMem, op.P2);
+                        break;
+                    }
+
+                case Opcode.GroupAggNext:
+                    {
+                        if (NextGroupAgg(op.P1))
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+                        break;
+                    }
 
                 case Opcode.SorterOpen:
                     {

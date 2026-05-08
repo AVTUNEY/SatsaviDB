@@ -116,6 +116,40 @@ public sealed class SorterCompareTests : IDisposable
         Assert.Equal(new[] { "apple", "4" }, rows[0]);
         Assert.Equal(new[] { "banana", "6" }, rows[1]);
     }
+
+    [Fact]
+    public void GroupBy_MultiAgg_WithWhere_OrderByLimit()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales (cat TEXT, amount INTEGER)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO sales VALUES
+            ('a', 10), ('a', 20), ('a', 30),
+            ('b', 100), ('b', 10),
+            ('c', 5), ('c', 15), ('c', 25)");
+
+        var rows = DbHelper.Query(_conn, @"
+            SELECT cat, COUNT(*), AVG(amount), SUM(amount)
+            FROM sales
+            WHERE amount >= 10
+            GROUP BY cat
+            ORDER BY SUM(amount) DESC
+            LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "b", "2", "55.0", "110" }, rows[0]);
+        Assert.Equal(new[] { "a", "3", "20.0", "60" }, rows[1]);
+    }
+
+    [Fact]
+    public void Explain_GroupBy_FastPath_UsesGroupAggOpcodes()
+    {
+        var rows = DbHelper.Query(_conn,
+            "EXPLAIN SELECT grp, COUNT(*), AVG(val) FROM t WHERE val >= 10 GROUP BY grp ORDER BY AVG(val) DESC LIMIT 2");
+
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggStep"));
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggLoad"));
+    }
 }
 
 public sealed class AggInverseTests : IDisposable
@@ -235,4 +269,3 @@ public sealed class AggInverseTests : IDisposable
         Assert.Equal(new[] { "10", "30", "50", "100", "300" }, rows);
     }
 }
-

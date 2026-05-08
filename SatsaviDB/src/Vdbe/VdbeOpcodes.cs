@@ -265,6 +265,11 @@ public enum Opcode : int
     GetUnmatchedOuterRow = 344,
 
     NeNull = 345,
+    GroupAggOpen = 346,
+    GroupAggStep = 347,
+    GroupAggRewind = 348,
+    GroupAggLoad = 349,
+    GroupAggNext = 350,
 }
 
 public enum P4Type : sbyte
@@ -289,5 +294,5 @@ public enum P4Type : sbyte
     SubrtnSig = -17,
     Index = -18,
     HashTableSpec = -19,
+    GroupAggSpec = -20,
 }
-

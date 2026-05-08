@@ -2667,6 +2667,35 @@ public static partial class SelectCompiler
                 totalStoredNonAggSlots++;
             }
 
+            var groupKeyResultColumns = new int[nGroupBy];
+            Array.Fill(groupKeyResultColumns, -1);
+            foreach (var (ci, groupKeySlot) in groupedNonAggGroupKeyMap)
+                if ((uint)groupKeySlot < (uint)groupKeyResultColumns.Length && groupKeyResultColumns[groupKeySlot] < 0)
+                    groupKeyResultColumns[groupKeySlot] = ci;
+
+            bool allGroupKeysProjected = true;
+            for (int k = 0; k < groupKeyResultColumns.Length; k++)
+                if (groupKeyResultColumns[k] < 0)
+                {
+                    allGroupKeysProjected = false;
+                    break;
+                }
+
+            bool hasHiddenHavingAggs = false;
+            if (sel.Having != null)
+            {
+                var havingAggExprsProbe = new List<Expr>();
+                CollectAggCalls(sel.Having, havingAggExprsProbe);
+                foreach (var aggExpr in havingAggExprsProbe)
+                {
+                    if (!aggExprKeySet.Contains(StatementSerializer.ExprToSql(aggExpr)))
+                    {
+                        hasHiddenHavingAggs = true;
+                        break;
+                    }
+                }
+            }
+
             var filterSlotMap = new Dictionary<int, int>();
             int totalFilterSlots = 0;
             foreach (var (ci, _, _, _, _) in aggInfoList)
@@ -2803,6 +2832,18 @@ public static partial class SelectCompiler
                 }
             }
 
+            bool canUseHashGroupByFastPath =
+                hasGroupBy &&
+                cursorMap.Count == 1 &&
+                !isStreamingGroupBy &&
+                hiddenWrappedAggs.Count == 0 &&
+                wrappedAggColSet.Count == 0 &&
+                filterSlotMap.Count == 0 &&
+                !sel.Distinct &&
+                groupedStoredNonAggInfoList.Count == 0 &&
+                allGroupKeysProjected &&
+                !hasHiddenHavingAggs;
+
             if (isStreamingGroupBy)
             {
                 int gbIdxCsr = cursorCount++;
@@ -2911,6 +2952,90 @@ public static partial class SelectCompiler
                     -1, 0, -1, null, aggLimitReg, aggOffsetReg);
                 b.ResolveLabel(afterFinalSL);
                 b.ResolveLabel(gbEndLabel);
+            }
+            else if (canUseHashGroupByFastPath)
+            {
+                int groupAggStateId = cursorCount++;
+                var groupAggSpec = new GroupAggSpec
+                {
+                    StateId = groupAggStateId,
+                    KeyCount = nGroupBy,
+                    Functions = aggInfoList.Select(ai => new GroupAggFuncSpec
+                    {
+                        FunctionName = ai.fn,
+                        ArgCount = ai.star ? 0 : ai.na,
+                        ArgOffset = ai.slot,
+                        ResultColumnIndex = ai.ci
+                    }).ToArray(),
+                    GroupKeyResultColumns = groupKeyResultColumns
+                };
+
+                b.AddOp4(Opcode.GroupAggOpen, groupAggStateId, 0, 0,
+                    new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+
+                int groupKeyBase = ctx.AllocTemp(nGroupBy);
+                int groupArgBase = totalAggSlots > 0 ? ctx.AllocTemp(totalAggSlots) : 0;
+
+                b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                int hashLoopTop = b.Vdbe.NOp;
+
+                int hashSkipLabel = b.MakeLabel();
+                if (sel.Where != null)
+                {
+                    int condReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(sel.Where, condReg, ctx);
+                    b.AddOp2(Opcode.IfNot, condReg, hashSkipLabel);
+                }
+
+                for (int k = 0; k < nGroupBy; k++)
+                    ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
+
+                foreach (var (ci, _, na, star, slot) in aggInfoList)
+                {
+                    int actualNA = star ? 0 : na;
+                    for (int j = 0; j < actualNA; j++)
+                        ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j], groupArgBase + slot + j, ctx);
+                }
+
+                b.AddOp4(Opcode.GroupAggStep, groupAggStateId, groupKeyBase, groupArgBase,
+                    new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+                b.ResolveLabel(hashSkipLabel);
+
+                b.AddOp2(Opcode.Next, cursorMap[0].cursor, hashLoopTop);
+                b.ResolveLabel(cursorMap[0].endLabel);
+
+                var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (ciH, _, _, _, _) in aggInfoList)
+                {
+                    string aggKey = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
+                    hashHavingMap[aggKey] = resultBase + ciH;
+                    string? aggAlias = resultExprs[ciH].Alias;
+                    if (!string.IsNullOrEmpty(aggAlias))
+                        hashHavingMap[aggAlias] = resultBase + ciH;
+                }
+                for (int k = 0; k < nGroupBy; k++)
+                {
+                    int resultCol = groupKeyResultColumns[k];
+                    if (resultCol < 0) continue;
+                    string keySql = StatementSerializer.ExprToSql(sel.GroupBy![k]);
+                    hashHavingMap[keySql] = resultBase + resultCol;
+                    if (!string.IsNullOrEmpty(resultExprs[resultCol].Alias))
+                        hashHavingMap[resultExprs[resultCol].Alias!] = resultBase + resultCol;
+                    if (sel.GroupBy![k].Kind == ExprKind.Column && !string.IsNullOrEmpty(sel.GroupBy![k].Name))
+                        hashHavingMap[sel.GroupBy![k].Name!] = resultBase + resultCol;
+                }
+
+                int hashEndLabel = b.MakeLabel();
+                b.AddOp2(Opcode.GroupAggRewind, groupAggStateId, hashEndLabel);
+                int hashReadTop = b.Vdbe.NOp;
+                for (int i = 0; i < nCols; i++)
+                    b.AddOp2(Opcode.Null, 0, resultBase + i);
+                b.AddOp4(Opcode.GroupAggLoad, groupAggStateId, resultBase, 0,
+                    new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+                EmitHavingAndResult(sel, resultBase, nCols, hashEndLabel, ctx, b, hashHavingMap,
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
+                b.AddOp2(Opcode.GroupAggNext, groupAggStateId, hashReadTop);
+                b.ResolveLabel(hashEndLabel);
             }
             else if (hasGroupBy)
             {
