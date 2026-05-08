@@ -67,6 +67,61 @@ public static partial class SelectCompiler
         }
     }
 
+    private static void EmitGroupAggStep(
+        Select sel,
+        VdbeBuilder b,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int nGroupBy,
+        int groupKeyBase,
+        int groupArgBase,
+        int groupAggStateId,
+        GroupAggSpec groupAggSpec)
+    {
+        for (int k = 0; k < nGroupBy; k++)
+            ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
+
+        foreach (var (ci, _, na, star, slot) in aggInfoList)
+        {
+            int actualNA = star ? 0 : na;
+            for (int j = 0; j < actualNA; j++)
+                ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j], groupArgBase + slot + j, ctx);
+        }
+
+        b.AddOp4(Opcode.GroupAggStep, groupAggStateId, groupKeyBase, groupArgBase,
+            new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+    }
+
+    private static void EmitGroupAggResults(
+        Select sel,
+        int resultBase,
+        int nCols,
+        int groupAggStateId,
+        CompileContext ctx,
+        VdbeBuilder b,
+        GroupAggSpec groupAggSpec,
+        Dictionary<string, int> havingMap,
+        int aggOutSorterCur = -1,
+        int nAggOrderBy = 0,
+        int aggOutSortBase = -1,
+        List<OrderByItem>? orderBy = null,
+        int limitReg = -1,
+        int offsetReg = -1)
+    {
+        int hashEndLabel = b.MakeLabel();
+        b.AddOp2(Opcode.GroupAggRewind, groupAggStateId, hashEndLabel);
+        int hashReadTop = b.Vdbe.NOp;
+        for (int i = 0; i < nCols; i++)
+            b.AddOp2(Opcode.Null, 0, resultBase + i);
+        b.AddOp4(Opcode.GroupAggLoad, groupAggStateId, resultBase, 0,
+            new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+        EmitHavingAndResult(sel, resultBase, nCols, hashEndLabel, ctx, b, havingMap,
+            aggOutSorterCur, nAggOrderBy, aggOutSortBase, orderBy, limitReg, offsetReg);
+        b.AddOp2(Opcode.GroupAggNext, groupAggStateId, hashReadTop);
+        b.ResolveLabel(hashEndLabel);
+    }
+
     internal static string? ExprLiteralString(Expr e)
     {
         if (e.Kind == ExprKind.Lit_String) return e.StrVal;

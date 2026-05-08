@@ -150,6 +150,29 @@ public sealed class SorterCompareTests : IDisposable
         Assert.Contains(rows, r => r.Any(c => c == "GroupAggStep"));
         Assert.Contains(rows, r => r.Any(c => c == "GroupAggLoad"));
     }
+
+    [Fact]
+    public void Explain_GroupBy_ThreeWayJoin_UsesGroupAggOpcodes()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER, region TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE orders (id INTEGER, customer_id INTEGER, product_id INTEGER, total INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_orders_customer_id ON orders(customer_id)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_orders_product_id ON orders(product_id)");
+
+        var rows = DbHelper.Query(_conn, @"
+            EXPLAIN
+            SELECT c.region, p.category, COUNT(*) cnt, SUM(o.total) tot
+            FROM customers c
+            JOIN orders o ON c.id = o.customer_id
+            JOIN products p ON o.product_id = p.id
+            GROUP BY c.region, p.category
+            ORDER BY tot DESC");
+
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggStep"));
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggLoad"));
+    }
 }
 
 public sealed class AggInverseTests : IDisposable
