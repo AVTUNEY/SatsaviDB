@@ -14,6 +14,8 @@ public static class QueryOptimizer
 
         optimized = PushPredicatesIntoDerivedSubqueries(optimized);
 
+        optimized = CollapseSingleDerivedWrappers(optimized);
+
         optimized = FlattenNonCorrelatedSubqueries(optimized);
 
         optimized = HoistScalarSubqueries(optimized);
@@ -23,6 +25,46 @@ public static class QueryOptimizer
         optimized = ReorderPredicates(optimized);
 
         return optimized;
+    }
+
+    private static Select CollapseSingleDerivedWrappers(Select select)
+    {
+        if (select.From == null || select.From.Count != 1)
+            return select;
+        if (select.Distinct || select.CompoundOp != CompoundOp.None || select.Prior != null)
+            return select;
+        if (select.GroupBy != null || select.Having != null || select.Where != null)
+            return select;
+        if (select.Ctes != null || select.WindowDefs != null)
+            return select;
+
+        var from = select.From[0];
+        var sub = from.SubSelect;
+        if (sub == null || from.Join != JoinType.None)
+            return select;
+
+        var outputMap = BuildDerivedOutputMap(sub);
+        if (outputMap.Count == 0)
+            return select;
+        if (!CanCollapseWrapperColumns(select.Columns, from.Alias, outputMap))
+            return select;
+        if (select.OrderBy != null && !CanRewriteOrderBy(select.OrderBy, from.Alias, outputMap))
+            return select;
+        if ((select.Limit != null || select.Offset != null) && (sub.Limit != null || sub.Offset != null))
+            return select;
+        if (select.OrderBy != null && sub.OrderBy != null)
+            return select;
+
+        var collapsed = CloneSelect(sub);
+        collapsed.Columns = RewriteResultColumns(select.Columns, from.Alias, outputMap, true);
+        if (select.OrderBy != null)
+            collapsed.OrderBy = RewriteOrderBy(select.OrderBy, from.Alias, outputMap, true);
+        collapsed.Limit = select.Limit != null ? CloneExpr(select.Limit) : collapsed.Limit;
+        collapsed.Offset = select.Offset != null ? CloneExpr(select.Offset) : collapsed.Offset;
+        collapsed.WithTies = select.WithTies;
+        if (!string.IsNullOrEmpty(select.OriginalSql))
+            collapsed.OriginalSql = select.OriginalSql;
+        return collapsed;
     }
 
     private static Select FlattenSimpleDerivedTables(Select select)
@@ -327,6 +369,40 @@ public static class QueryOptimizer
         };
     }
 
+    private static Select CloneSelect(Select select)
+    {
+        return new Select
+        {
+            OriginalSql = select.OriginalSql,
+            Distinct = select.Distinct,
+            All = select.All,
+            Columns = select.Columns.Select(c => new ResultColumn
+            {
+                Expression = c.Expression == null ? null : CloneExpr(c.Expression),
+                Alias = c.Alias,
+                IsStar = c.IsStar,
+                TableStar = c.TableStar
+            }).ToList(),
+            From = select.From.Select(CloneFromItem).ToList(),
+            Where = select.Where == null ? null : CloneExpr(select.Where),
+            GroupBy = select.GroupBy == null ? null : select.GroupBy.Select(CloneExpr).ToList(),
+            Having = select.Having == null ? null : CloneExpr(select.Having),
+            OrderBy = select.OrderBy == null ? null : select.OrderBy.Select(o => new OrderByItem
+            {
+                Expr = CloneExpr(o.Expr),
+                Desc = o.Desc,
+                NullsLast = o.NullsLast
+            }).ToList(),
+            Limit = select.Limit == null ? null : CloneExpr(select.Limit),
+            Offset = select.Offset == null ? null : CloneExpr(select.Offset),
+            WithTies = select.WithTies,
+            CompoundOp = select.CompoundOp,
+            Prior = select.Prior == null ? null : CloneSelect(select.Prior),
+            Ctes = select.Ctes,
+            WindowDefs = select.WindowDefs
+        };
+    }
+
     private static FromItem CloneFromItem(FromItem from)
     {
         return new FromItem
@@ -623,6 +699,34 @@ public static class QueryOptimizer
         }
 
         return false;
+    }
+
+    private static bool CanCollapseWrapperColumns(
+        List<ResultColumn> columns,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap)
+    {
+        foreach (var col in columns)
+        {
+            if (col.IsStar || col.Expression == null)
+                return false;
+            if (!ReferencesOnlyDerivedOutputs(col.Expression, derivedAlias, outputMap, true))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool CanRewriteOrderBy(
+        List<OrderByItem> orderBy,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap)
+    {
+        foreach (var item in orderBy)
+        {
+            if (!ReferencesOnlyDerivedOutputs(item.Expr, derivedAlias, outputMap, true))
+                return false;
+        }
+        return true;
     }
 
     private static List<ResultColumn> RewriteResultColumns(

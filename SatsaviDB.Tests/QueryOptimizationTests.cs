@@ -736,12 +736,12 @@ public class QueryOptimizationTests : IDisposable
 
         var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
         var optimized = QueryOptimizer.Optimize(select);
-        var derived = optimized.From[0].SubSelect;
 
-        Assert.NotNull(derived);
+        Assert.Single(optimized.From);
+        Assert.Null(optimized.From[0].SubSelect);
         Assert.Null(optimized.Where);
-        Assert.NotNull(derived!.Having);
-        Assert.Contains("COUNT(*)", StatementSerializer.ExprToSql(derived.Having!), StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(optimized.Having);
+        Assert.Contains("COUNT(*)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -784,5 +784,49 @@ public class QueryOptimizationTests : IDisposable
         Assert.Equal(2, rows.Count);
         Assert.Equal(["b", "80"], rows[0]);
         Assert.Equal(["a", "120"], rows[1]);
+    }
+
+    [Fact]
+    public void QueryOptimizer_Collapses_Single_Derived_Aggregate_Wrapper()
+    {
+        var sql = @"
+            SELECT category, avg_price, product_count
+            FROM (SELECT category, AVG(price) as avg_price, COUNT(*) as product_count
+                  FROM products GROUP BY category) sub
+            WHERE product_count > 50
+            ORDER BY avg_price DESC";
+
+        var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
+        var optimized = QueryOptimizer.Optimize(select);
+
+        Assert.Single(optimized.From);
+        Assert.Null(optimized.From[0].SubSelect);
+        Assert.Equal("products", optimized.From[0].TableName, ignoreCase: true);
+        Assert.NotNull(optimized.GroupBy);
+        Assert.NotNull(optimized.Having);
+        Assert.NotNull(optimized.OrderBy);
+        Assert.Contains("COUNT(*)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Aggregate_Derived_Wrapper_Collapse_Preserves_Result()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT, price REAL)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO products VALUES
+            (1, 'A', 10.0), (2, 'A', 20.0), (3, 'A', 30.0),
+            (4, 'B', 100.0), (5, 'B', 110.0), (6, 'B', 120.0),
+            (7, 'C', 5.0), (8, 'C', 15.0)");
+
+        var rows = DbHelper.Query(_conn, @"
+            SELECT category, avg_price, product_count
+            FROM (SELECT category, AVG(price) as avg_price, COUNT(*) as product_count
+                  FROM products GROUP BY category) sub
+            WHERE product_count >= 3
+            ORDER BY avg_price DESC");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["B", "110.0", "3"], rows[0]);
+        Assert.Equal(["A", "20.0", "3"], rows[1]);
     }
 }
