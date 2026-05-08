@@ -87,6 +87,30 @@ public static class QueryPlanningHelpers
             return null;
         }
 
+        if (e.Kind == ExprKind.Like && !e.Negated)
+        {
+            var col = e.Args?.Count > 0 ? e.Args[0] : null;
+            var pat = e.Args?.Count > 1 ? e.Args[1] : null;
+            if (col?.Kind == ExprKind.Column && pat?.Kind == ExprKind.Lit_String)
+            {
+                string pattern = pat.StrVal ?? "";
+                int pctPos = pattern.IndexOf('%');
+                if (pctPos > 0 && pctPos == pattern.Length - 1 &&
+                    pattern.IndexOf('_') < 0)
+                {
+                    string prefix = pattern[..pctPos];
+                    return new WhereTerm
+                    {
+                        ColName    = col.Name ?? "",
+                        TableAlias = col.TableName ?? "",
+                        Op         = "LIKE_PREFIX",
+                        ValueExpr  = new Expr { Kind = ExprKind.Lit_String, StrVal = prefix }
+                    };
+                }
+            }
+            return null;
+        }
+
         if (e.Kind == ExprKind.IsNull)
         {
             var arg = e.Args?.Count > 0 ? e.Args[0] : null;

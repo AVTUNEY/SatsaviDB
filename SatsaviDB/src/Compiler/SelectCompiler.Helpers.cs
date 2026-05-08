@@ -503,6 +503,7 @@ public static partial class SelectCompiler
             WhereTerm? ubTerm = null;
             WhereTerm? nullTerm = null;
             WhereTerm? inTerm = null;
+            WhereTerm? likePrefixTerm = null;
 
             foreach (var t in terms)
             {
@@ -519,6 +520,7 @@ public static partial class SelectCompiler
                 else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
                 else if (t.Op == "IS NULL" && nullTerm == null) { nullTerm = t; }
                 else if (t.Op == "IN" && inTerm == null) { inTerm = t; }
+                else if (t.Op == "LIKE_PREFIX" && likePrefixTerm == null) { likePrefixTerm = t; }
             }
 
             if (eqTerm != null)
@@ -572,9 +574,54 @@ public static partial class SelectCompiler
                     return plan;
                 }
             }
+
+            if (likePrefixTerm != null)
+            {
+                string prefix = likePrefixTerm.Value.ValueExpr.StrVal ?? "";
+                string? nextPrefix = IncrementString(prefix);
+                plan.Type     = QueryPlan.PlanType.IndexRange;
+                plan.IndexName = idx.Name;
+                plan.LowerBound = new WhereTerm
+                {
+                    ColName = likePrefixTerm.Value.ColName,
+                    TableAlias = likePrefixTerm.Value.TableAlias,
+                    Op = ">=",
+                    ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = prefix }
+                };
+                plan.LowerOp = ">=";
+                if (nextPrefix != null)
+                {
+                    plan.UpperBound = new WhereTerm
+                    {
+                        ColName = likePrefixTerm.Value.ColName,
+                        TableAlias = likePrefixTerm.Value.TableAlias,
+                        Op = "<",
+                        ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = nextPrefix }
+                    };
+                    plan.UpperOp = "<";
+                }
+                plan.UsedTerms.Add(likePrefixTerm.Value);
+                plan.RemainingTerms.Remove(likePrefixTerm.Value);
+                return plan;
+            }
         }
 
         return plan;
+    }
+
+    private static string? IncrementString(string s)
+    {
+        if (s.Length == 0) return null;
+        var chars = s.ToCharArray();
+        for (int i = chars.Length - 1; i >= 0; i--)
+        {
+            if (chars[i] < char.MaxValue)
+            {
+                chars[i]++;
+                return new string(chars, 0, i + 1);
+            }
+        }
+        return null;
     }
 
     private static bool PartialIndexCompatible(Expr whereExpr, List<WhereTerm> queryTerms, string alias)

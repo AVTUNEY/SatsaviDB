@@ -96,7 +96,7 @@ public sealed class ClausePerformanceTests : IDisposable
             "SELECT id FROM products WHERE category = 'Cat_10' AND price > 30 AND stock < 800");
 
         Compare("WHERE LIKE  (prefix scan)",
-            "SELECT id FROM products WHERE name LIKE 'Product_1%'");
+            "SELECT id FROM products WHERE name LIKE 'Prod001%'");
 
         Compare("WHERE IN (literal list)",
             "SELECT id FROM products WHERE category IN ('Cat_1','Cat_2','Cat_3','Cat_4','Cat_5')");
@@ -502,6 +502,7 @@ public sealed class ClausePerformanceTests : IDisposable
             "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price REAL, category TEXT, stock INTEGER)",
             "CREATE INDEX idx_prod_cat   ON products(category)",
             "CREATE INDEX idx_prod_price ON products(price)",
+            "CREATE INDEX idx_prod_name  ON products(name)",
 
             "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, region TEXT)",
 
@@ -536,7 +537,7 @@ public sealed class ClausePerformanceTests : IDisposable
             {
                 var p = cmd.Parameters;
                 ((SatsaviParameter)p[0]).SetInt64(i);
-                ((SatsaviParameter)p[1]).SetText($"Product_{i}");
+                ((SatsaviParameter)p[1]).SetText($"Prod{i:D5}");
                 ((SatsaviParameter)p[2]).SetDouble(10.0 + (i % 200) * 0.5);
                 ((SatsaviParameter)p[3]).SetText($"Cat_{i % 50}");
                 ((SatsaviParameter)p[4]).SetInt64(i % 1000);
@@ -556,7 +557,7 @@ public sealed class ClausePerformanceTests : IDisposable
             sqliteSetRow: (cmd, i) =>
             {
                 cmd.Parameters["@id"].Value = (long)i;
-                cmd.Parameters["@name"].Value = $"Product_{i}";
+                cmd.Parameters["@name"].Value = $"Prod{i:D5}";
                 cmd.Parameters["@price"].Value = 10.0 + (i % 200) * 0.5;
                 cmd.Parameters["@cat"].Value = $"Cat_{i % 50}";
                 cmd.Parameters["@stock"].Value = (long)(i % 1000);
