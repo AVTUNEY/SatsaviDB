@@ -1346,6 +1346,11 @@ public static partial class SelectCompiler
             {
                 var (tAlias, tInfo, tCursor) = ctx.Tables[0];
                 var terms = CollectWhereTerms(sel.Where);
+                if (terms.Count == 0 && sel.Where != null)
+                {
+                    var orInTerm = TryExtractOrAsInList(sel.Where);
+                    if (orInTerm != null) terms.Add(orInTerm.Value);
+                }
                 var qplan = SelectQueryPlan(terms, tAlias, tInfo, schema);
 
                 if (qplan.Type == QueryPlan.PlanType.RowidEquality)
@@ -1581,6 +1586,129 @@ public static partial class SelectCompiler
                             {
                                 string cn4 = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
                                 b.SetColName(i, 0, cn4);
+                            }
+                            return;
+                        }
+                    }
+                }
+                else if (qplan.Type == QueryPlan.PlanType.IndexMultiPoint)
+                {
+                    var idxInfoMP = schema.FindIndex(qplan.IndexName!);
+                    if (idxInfoMP != null && qplan.InValues != null)
+                    {
+                        int idxCsrMP = cursorCount++;
+                        b.AllocCursor(idxCsrMP + 1);
+                        b.AddOp4Str(Opcode.OpenIndex, idxCsrMP, 0, 0, qplan.IndexName!);
+
+                        int nKeyColsMP = 1;
+                        int keyRegMP = ctx.AllocTemp(nKeyColsMP);
+                        int idxRowidRegMP = ctx.AllocTemp();
+
+                        // Shared label to jump to when LIMIT is exhausted mid-loop
+                        int earlyExitMP = limitReg >= 0 ? b.MakeLabel() : -1;
+
+                        foreach (var valExpr in qplan.InValues)
+                        {
+                            int nextValLabel = b.MakeLabel();
+
+                            ExprCompiler.Compile(valExpr, keyRegMP, ctx);
+                            b.AddOp4Int(Opcode.SeekGE, idxCsrMP, nextValLabel, keyRegMP, nKeyColsMP);
+
+                            int loopTopMP = b.Vdbe.NOp;
+                            b.AddOp4Int(Opcode.IdxGT, idxCsrMP, nextValLabel, keyRegMP, nKeyColsMP);
+
+                            b.AddOp2(Opcode.IdxRowid, idxCsrMP, idxRowidRegMP);
+                            int idxSkipLMP = b.MakeLabel();
+                            b.AddOp3(Opcode.NotExists, tCursor, idxSkipLMP, idxRowidRegMP);
+
+                            int skipLblMP = -1;
+                            if (sel.Where != null)
+                            {
+                                int condRegMP = ctx.AllocTemp();
+                                ExprCompiler.Compile(sel.Where, condRegMP, ctx);
+                                skipLblMP = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, condRegMP, skipLblMP);
+                            }
+
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipMP = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipMP);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                if (skipLblMP < 0) skipLblMP = b.MakeLabel();
+                                b.AddOp2(Opcode.Goto, 0, skipLblMP);
+                                b.ResolveLabel(dontSkipMP);
+                            }
+
+                            if (!hasOrderBy)
+                            {
+                                int baseRegMP = ctx.AllocTemp(Math.Max(nCols, 1));
+                                for (int i = 0; i < nCols; i++)
+                                    ExprCompiler.Compile(resultExprs[i].Expression!, baseRegMP + i, ctx);
+                                b.AddOp2(Opcode.ResultRow, baseRegMP, nCols);
+
+                                if (limitReg >= 0)
+                                    b.AddOp2(Opcode.DecrJumpZero, limitReg, earlyExitMP);
+                            }
+                            else
+                            {
+                                for (int k = 0; k < nOrderBy; k++)
+                                    ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
+                                for (int k = 0; k < nCols; k++)
+                                    ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
+                                b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                            }
+
+                            if (skipLblMP != -1) b.ResolveLabel(skipLblMP);
+                            b.ResolveLabel(idxSkipLMP);
+                            b.AddOp2(Opcode.Next, idxCsrMP, loopTopMP);
+                            b.ResolveLabel(nextValLabel);
+                        }
+
+                        if (earlyExitMP >= 0) b.ResolveLabel(earlyExitMP);
+
+                        if (!hasOrderBy)
+                        {
+                            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
+                            b.AddOp0(Opcode.Halt);
+                            b.SetNumCols(nCols);
+                            for (int i = 0; i < nCols; i++)
+                            {
+                                string cnMP = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+                                b.SetColName(i, 0, cnMP);
+                            }
+                            return;
+                        }
+                        else
+                        {
+                            b.AddOp1(Opcode.SorterSort, sorterCursor);
+                            int drainEndMP = b.MakeLabel();
+                            int drainBaseMP = ctx.AllocTemp(Math.Max(nCols, 1));
+                            b.AddOp2(Opcode.Rewind, sorterCursor, drainEndMP);
+                            int drainLoopTopMP = b.Vdbe.NOp;
+
+                            b.AddOp3(Opcode.SorterData, sorterCursor, drainBaseMP, nCols);
+                            b.AddOp2(Opcode.ResultRow, drainBaseMP, nCols);
+                            if (limitReg >= 0)
+                            {
+                                int limHitDMP = b.MakeLabel();
+                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limHitDMP);
+                                b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTopMP);
+                                b.ResolveLabel(drainEndMP);
+                                b.ResolveLabel(limHitDMP);
+                            }
+                            else
+                            {
+                                b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTopMP);
+                                b.ResolveLabel(drainEndMP);
+                            }
+                            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
+                            b.AddOp0(Opcode.Halt);
+                            b.SetNumCols(nCols);
+                            for (int i = 0; i < nCols; i++)
+                            {
+                                string cnMP = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+                                b.SetColName(i, 0, cnMP);
                             }
                             return;
                         }

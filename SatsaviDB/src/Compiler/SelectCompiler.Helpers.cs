@@ -229,6 +229,57 @@ public static partial class SelectCompiler
     private static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx) => QueryPlanningHelpers.ExprRefsOnlyOuterCursors(e, innerCursor, ctx);
     private static Expr? TryGetRowidJoinProbe(Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx) => QueryPlanningHelpers.TryGetRowidJoinProbe(joinOn, innerCursor, innerTable, ctx);
 
+    internal static WhereTerm? TryExtractOrAsInList(Expr? where)
+    {
+        if (where == null) return null;
+        var leaves = new List<Expr>();
+        CollectOrLeaves(where, leaves);
+        if (leaves.Count < 2) return null;
+
+        string? colName = null;
+        string tableAlias = "";
+        var values = new List<Expr>();
+        foreach (var leaf in leaves)
+        {
+            if (leaf.Kind != ExprKind.Binary || leaf.Name != "=") return null;
+            var lhs2 = leaf.Args?.Count > 0 ? leaf.Args[0] : null;
+            var rhs2 = leaf.Args?.Count > 1 ? leaf.Args[1] : null;
+            if (lhs2 == null || rhs2 == null) return null;
+
+            Expr colExpr; Expr valExpr;
+            if (lhs2.Kind == ExprKind.Column && IsLiteralOrParam(rhs2)) { colExpr = lhs2; valExpr = rhs2; }
+            else if (rhs2.Kind == ExprKind.Column && IsLiteralOrParam(lhs2)) { colExpr = rhs2; valExpr = lhs2; }
+            else return null;
+
+            var cname = colExpr.Name ?? "";
+            var calias = colExpr.TableName ?? "";
+            if (colName == null) { colName = cname; tableAlias = calias; }
+            else if (!string.Equals(colName, cname, StringComparison.OrdinalIgnoreCase)
+                  || !string.Equals(tableAlias, calias, StringComparison.OrdinalIgnoreCase)) return null;
+            values.Add(valExpr);
+        }
+        if (colName == null || values.Count < 2) return null;
+
+        var colRef = new Expr { Kind = ExprKind.Column, Name = colName, TableName = tableAlias == "" ? null : tableAlias };
+        var inArgs = new List<Expr> { colRef };
+        inArgs.AddRange(values);
+        var inExpr = new Expr { Kind = ExprKind.In_List, Args = inArgs };
+        return new WhereTerm { ColName = colName, TableAlias = tableAlias, Op = "IN", ValueExpr = inExpr };
+    }
+
+    private static void CollectOrLeaves(Expr e, List<Expr> result)
+    {
+        if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "OR", StringComparison.OrdinalIgnoreCase))
+        {
+            if (e.Args?.Count > 0) CollectOrLeaves(e.Args[0], result);
+            if (e.Args?.Count > 1) CollectOrLeaves(e.Args[1], result);
+        }
+        else
+        {
+            result.Add(e);
+        }
+    }
+
 
 
 
@@ -451,6 +502,7 @@ public static partial class SelectCompiler
             WhereTerm? lbTerm = null;
             WhereTerm? ubTerm = null;
             WhereTerm? nullTerm = null;
+            WhereTerm? inTerm = null;
 
             foreach (var t in terms)
             {
@@ -466,6 +518,7 @@ public static partial class SelectCompiler
                 else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) { lbTerm = t; }
                 else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
                 else if (t.Op == "IS NULL" && nullTerm == null) { nullTerm = t; }
+                else if (t.Op == "IN" && inTerm == null) { inTerm = t; }
             }
 
             if (eqTerm != null)
@@ -495,10 +548,29 @@ public static partial class SelectCompiler
             {
                 plan.Type = QueryPlan.PlanType.IndexIsNull;
                 plan.IndexName = idx.Name;
-                plan.EqualityTerm = nullTerm; // ColName/TableAlias stored here
+                plan.EqualityTerm = nullTerm;
                 plan.UsedTerms.Add(nullTerm.Value);
                 plan.RemainingTerms.Remove(nullTerm.Value);
                 return plan;
+            }
+
+            if (inTerm != null)
+            {
+                var inListExpr = inTerm.Value.ValueExpr;
+                var values = new List<Expr>();
+                if (inListExpr.Args != null)
+                    for (int vi = 1; vi < inListExpr.Args.Count; vi++)
+                        values.Add(inListExpr.Args[vi]);
+                if (values.Count > 0)
+                {
+                    plan.Type = QueryPlan.PlanType.IndexMultiPoint;
+                    plan.IndexName = idx.Name;
+                    plan.EqualityTerm = inTerm;
+                    plan.InValues = values;
+                    plan.UsedTerms.Add(inTerm.Value);
+                    plan.RemainingTerms.Remove(inTerm.Value);
+                    return plan;
+                }
             }
         }
 

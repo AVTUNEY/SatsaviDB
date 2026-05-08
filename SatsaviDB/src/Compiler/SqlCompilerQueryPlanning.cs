@@ -17,7 +17,7 @@ public struct WhereTerm
 
 public sealed class QueryPlan
 {
-    public enum PlanType { FullScan, RowidEquality, IndexEquality, IndexRange, IndexIsNull }
+    public enum PlanType { FullScan, RowidEquality, IndexEquality, IndexRange, IndexIsNull, IndexMultiPoint }
     public PlanType Type = PlanType.FullScan;
     public WhereTerm? EqualityTerm;
     public WhereTerm? LowerBound;
@@ -27,6 +27,7 @@ public sealed class QueryPlan
     public string? IndexName;
     public List<WhereTerm> UsedTerms = new();
     public List<WhereTerm> RemainingTerms = new();
+    public List<Expr>? InValues;
 }
 
 public struct IndexJoinProbe
@@ -72,6 +73,20 @@ public static class QueryPlanningHelpers
 
     private static WhereTerm? TryExtractColTerm(Expr e)
     {
+        if (e.Kind == ExprKind.In_List && !e.Negated)
+        {
+            var col = e.Args?.Count > 0 ? e.Args[0] : null;
+            if (col?.Kind == ExprKind.Column && e.Args!.Count >= 2)
+            {
+                bool allLiteral = true;
+                for (int i = 1; i < e.Args.Count; i++)
+                    if (!IsLiteralOrParam(e.Args[i])) { allLiteral = false; break; }
+                if (allLiteral)
+                    return new WhereTerm { ColName = col.Name ?? "", TableAlias = col.TableName ?? "", Op = "IN", ValueExpr = e };
+            }
+            return null;
+        }
+
         if (e.Kind == ExprKind.IsNull)
         {
             var arg = e.Args?.Count > 0 ? e.Args[0] : null;
