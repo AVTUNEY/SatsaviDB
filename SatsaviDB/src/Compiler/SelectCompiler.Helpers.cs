@@ -450,6 +450,7 @@ public static partial class SelectCompiler
             WhereTerm? eqTerm = null;
             WhereTerm? lbTerm = null;
             WhereTerm? ubTerm = null;
+            WhereTerm? nullTerm = null;
 
             foreach (var t in terms)
             {
@@ -464,6 +465,7 @@ public static partial class SelectCompiler
                 if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
                 else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) { lbTerm = t; }
                 else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
+                else if (t.Op == "IS NULL" && nullTerm == null) { nullTerm = t; }
             }
 
             if (eqTerm != null)
@@ -486,6 +488,16 @@ public static partial class SelectCompiler
                 plan.UpperOp = ubTerm?.Op;
                 if (lbTerm != null) { plan.UsedTerms.Add(lbTerm.Value); plan.RemainingTerms.Remove(lbTerm.Value); }
                 if (ubTerm != null) { plan.UsedTerms.Add(ubTerm.Value); plan.RemainingTerms.Remove(ubTerm.Value); }
+                return plan;
+            }
+
+            if (nullTerm != null)
+            {
+                plan.Type = QueryPlan.PlanType.IndexIsNull;
+                plan.IndexName = idx.Name;
+                plan.EqualityTerm = nullTerm; // ColName/TableAlias stored here
+                plan.UsedTerms.Add(nullTerm.Value);
+                plan.RemainingTerms.Remove(nullTerm.Value);
                 return plan;
             }
         }

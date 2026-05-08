@@ -1390,7 +1390,8 @@ public static partial class SelectCompiler
                     return;
                 }
                 else if (qplan.Type == QueryPlan.PlanType.IndexEquality ||
-                         qplan.Type == QueryPlan.PlanType.IndexRange)
+                         qplan.Type == QueryPlan.PlanType.IndexRange ||
+                         qplan.Type == QueryPlan.PlanType.IndexIsNull)
                 {
 
                     var idxInfo3 = schema.FindIndex(qplan.IndexName!);
@@ -1408,6 +1409,13 @@ public static partial class SelectCompiler
                         {
                             ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, keyReg3, ctx);
                             b.AddOp4Int(Opcode.SeekGE, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);
+                        }
+                        else if (qplan.Type == QueryPlan.PlanType.IndexIsNull)
+                        {
+                            // NULLs sort first in B-tree; Rewind positions at start;
+                            // IdxGT(NULL) exits on first non-NULL key
+                            b.AddOp2(Opcode.Null, 0, keyReg3);
+                            b.AddOp2(Opcode.Rewind, idxCsr3, idxExitL);
                         }
                         else
                         {
@@ -1428,7 +1436,8 @@ public static partial class SelectCompiler
                         int idxLoopTop = b.Vdbe.NOp;
 
                         int ubKeyReg = -1;
-                        if (qplan.Type == QueryPlan.PlanType.IndexEquality)
+                        if (qplan.Type == QueryPlan.PlanType.IndexEquality ||
+                            qplan.Type == QueryPlan.PlanType.IndexIsNull)
                         {
 
                             b.AddOp4Int(Opcode.IdxGT, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);

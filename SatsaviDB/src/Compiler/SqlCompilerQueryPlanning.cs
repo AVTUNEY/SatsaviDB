@@ -17,7 +17,7 @@ public struct WhereTerm
 
 public sealed class QueryPlan
 {
-    public enum PlanType { FullScan, RowidEquality, IndexEquality, IndexRange }
+    public enum PlanType { FullScan, RowidEquality, IndexEquality, IndexRange, IndexIsNull }
     public PlanType Type = PlanType.FullScan;
     public WhereTerm? EqualityTerm;
     public WhereTerm? LowerBound;
@@ -72,6 +72,20 @@ public static class QueryPlanningHelpers
 
     private static WhereTerm? TryExtractColTerm(Expr e)
     {
+        if (e.Kind == ExprKind.IsNull)
+        {
+            var arg = e.Args?.Count > 0 ? e.Args[0] : null;
+            if (arg?.Kind == ExprKind.Column)
+                return new WhereTerm
+                {
+                    ColName = arg.Name ?? "",
+                    TableAlias = arg.TableName ?? "",
+                    Op = "IS NULL",
+                    ValueExpr = new Expr { Kind = ExprKind.Lit_Null }
+                };
+            return null;
+        }
+
         if (e.Kind != ExprKind.Binary) return null;
         string? op = e.Name switch
         {
