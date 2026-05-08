@@ -2482,18 +2482,17 @@ public static partial class SelectCompiler
                     indexProbeA[i] = TryGetIndexJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx, schema);
             }
 
-            // Hash join for agg path.
             var hashJoinKeyA = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count];
             var hashJoinHtIdA = new int[cursorMap.Count];
             var hashJoinMatchTopA = new int[cursorMap.Count];
             var hashJoinMatchRegA = new int[cursorMap.Count];
-            int nextHtIdA = 100; // offset to avoid collision with non-agg path ids
+            var hashJoinNoMatchLabelA = new int[cursorMap.Count];
+            int nextHtIdA = 100;
             for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
             {
                 if (rowidProbeExprA[i] != null || indexProbeA[i] != null) continue;
                 if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
                 if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
-                if (matchedRegsA[i] >= 0) continue;
                 var hk = TryGetHashJoinKey(joinOnCondsA[i], cursorMap[i].cursor, ctx);
                 if (hk != null) { hashJoinKeyA[i] = hk; hashJoinHtIdA[i] = nextHtIdA++; }
             }
@@ -2525,8 +2524,42 @@ public static partial class SelectCompiler
                 }
             }
 
-            // Covering index: all aggregates are zero-arg (COUNT(*)) and all non-agg SELECT
-            // columns are GROUP BY columns present in the index — skip table row fetch entirely.
+            bool isOuterKeyStreamingGroupBy = false;
+            if (hasGroupBy && !hasAggOrderBy && cursorMap.Count == 2
+                && hiddenWrappedAggs.Count == 0 && wrappedAggColSet.Count == 0
+                && filterSlotMap.Count == 0 && nGroupBy > 0)
+            {
+                var outerTblEntry = ctx.Tables.Find(t => t.Cursor == cursorMap[0].cursor);
+                if (outerTblEntry.Table != null)
+                {
+                    bool allGbOuter = true;
+                    bool hasOuterPk = false;
+                    for (int k = 0; k < nGroupBy && allGbOuter; k++)
+                    {
+                        var gbExpr = sel.GroupBy![k];
+                        if (gbExpr.Kind != ExprKind.Column || gbExpr.Name == null)
+                        { allGbOuter = false; break; }
+                        var tblQual = gbExpr.TableName;
+                        string outerRefName = outerTblEntry.Alias ?? outerTblEntry.Table.Name;
+                        if (tblQual != null
+                            && !string.Equals(tblQual, outerRefName, StringComparison.OrdinalIgnoreCase))
+                        { allGbOuter = false; break; }
+                        if (tblQual == null)
+                        {
+                            for (int ti2 = 1; ti2 < ctx.Tables.Count && allGbOuter; ti2++)
+                                if (ctx.Tables[ti2].Table?.Columns.Any(c =>
+                                        string.Equals(c.Name, gbExpr.Name,
+                                            StringComparison.OrdinalIgnoreCase)) == true)
+                                    allGbOuter = false;
+                        }
+                        var outerCol = outerTblEntry.Table.Columns.FirstOrDefault(c =>
+                            string.Equals(c.Name, gbExpr.Name, StringComparison.OrdinalIgnoreCase));
+                        if (outerCol != null && IsIntegerPrimaryKey(outerCol)) hasOuterPk = true;
+                    }
+                    isOuterKeyStreamingGroupBy = allGbOuter && hasOuterPk;
+                }
+            }
+
             bool isCoveringGroupBy = isStreamingGroupBy;
             if (isCoveringGroupBy)
             {
@@ -2583,13 +2616,11 @@ public static partial class SelectCompiler
 
                 if (isCoveringGroupBy)
                 {
-                    // All needed data is in the index — read keys directly from index cursor.
                     for (int k = 0; k < nGroupBy; k++)
                         b.AddOp3(Opcode.Column, gbIdxCsr, k, curGbBase + k);
                 }
                 else
                 {
-                    // Fetch table row via index rowid, then read columns from the table cursor.
                     int gbRowidTmp = ctx.AllocTemp();
                     b.AddOp2(Opcode.IdxRowid, gbIdxCsr, gbRowidTmp);
                     b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, gbEndLabel, gbRowidTmp);
@@ -2619,7 +2650,6 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.SCopy, curGbBase + k, prevGbBase + k);
                 if (isCoveringGroupBy)
                 {
-                    // Non-agg columns are GROUP BY keys already in curGbBase
                     foreach (var (ci2, _) in nonAggInfoList)
                     {
                         var e2 = resultExprs[ci2].Expression;
@@ -2662,12 +2692,16 @@ public static partial class SelectCompiler
             else if (hasGroupBy)
             {
 
-                int groupSorterCur = cursorCount++;
-                b.AllocCursor(groupSorterCur + 1);
-                b.AddOp4(Opcode.SorterOpen, groupSorterCur, nGroupBy, 0,
-                         new P4Union { Ai = new int[nGroupBy] }, P4Type.IntArray);
-
-                int grpSortBase = ctx.AllocTemp(Math.Max(totalSorterCols, 1));
+                int groupSorterCur = -1;
+                int grpSortBase = -1;
+                if (!isOuterKeyStreamingGroupBy)
+                {
+                    groupSorterCur = cursorCount++;
+                    b.AllocCursor(groupSorterCur + 1);
+                    b.AddOp4(Opcode.SorterOpen, groupSorterCur, nGroupBy, 0,
+                             new P4Union { Ai = new int[nGroupBy] }, P4Type.IntArray);
+                    grpSortBase = ctx.AllocTemp(Math.Max(totalSorterCols, 1));
+                }
 
                 var grpLoopTops = new List<int>();
                 if (cursorMap.Count > 0)
@@ -2683,7 +2717,6 @@ public static partial class SelectCompiler
                         }
                     }
 
-                    // Build hash tables for agg hash joins before outer scan.
                     for (int i = 1; i < cursorMap.Count; i++)
                     {
                         if (hashJoinKeyA[i] == null) continue;
@@ -2701,6 +2734,9 @@ public static partial class SelectCompiler
 
                     b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
                     grpLoopTops.Add(b.Vdbe.NOp);
+                    if (isOuterKeyStreamingGroupBy)
+                        foreach (var (ci0, _, _, _, _) in aggInfoList)
+                            b.AddOp2(Opcode.Null, 0, resultBase + ci0);
                     for (int i = 1; i < cursorMap.Count; i++)
                     {
                         if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 0, matchedRegsA[i]);
@@ -2729,7 +2765,15 @@ public static partial class SelectCompiler
                             int probeKeyRegA = ctx.AllocTemp();
                             ExprCompiler.Compile(hashJoinKeyA[i]!.Value.OuterKey, probeKeyRegA, ctx);
                             b.AddOp3(Opcode.ProbeHashTable, hashJoinHtIdA[i], probeKeyRegA, hashJoinMatchRegA[i]);
-                            b.AddOp2(Opcode.IfNot, hashJoinMatchRegA[i], cursorMap[i].endLabel);
+                            if (matchedRegsA[i] >= 0)
+                            {
+                                hashJoinNoMatchLabelA[i] = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, hashJoinMatchRegA[i], hashJoinNoMatchLabelA[i]);
+                            }
+                            else
+                            {
+                                b.AddOp2(Opcode.IfNot, hashJoinMatchRegA[i], cursorMap[i].endLabel);
+                            }
                             grpLoopTops.Add(-2);
                         }
                         else
@@ -2776,7 +2820,6 @@ public static partial class SelectCompiler
                     {
                         hashJoinMatchTopA[i] = b.Vdbe.NOp;
                         b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, hashJoinMatchRegA[i]);
-                        // Re-evaluate full join condition: handles hash collisions + multi-key joins.
                         if (joinOnCondsA[i] != null)
                         {
                             int condRHA = ctx.AllocTemp();
@@ -2800,33 +2843,52 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.IfNot, cR, grpSkipLabel);
                 }
 
-                for (int k = 0; k < nGroupBy; k++)
-                    ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
-                foreach (var (ci, fn, na, star, slot) in aggInfoList)
+                if (isOuterKeyStreamingGroupBy)
                 {
-                    int actualNA = star ? 0 : na;
-                    for (int j = 0; j < actualNA; j++)
-                        ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
-                                             grpSortBase + nGroupBy + slot + j, ctx);
+                    foreach (var (ci, fn, na, star, _) in aggInfoList)
+                    {
+                        int actualNA = star ? 0 : na;
+                        if (actualNA > 0)
+                        {
+                            int argR = ctx.AllocTemp(actualNA);
+                            for (int j = 0; j < actualNA; j++)
+                                ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j], argR + j, ctx);
+                            b.AddOp4Str(Opcode.AggStep, actualNA, argR, resultBase + ci, fn);
+                        }
+                        else
+                            b.AddOp4Str(Opcode.AggStep, 0, 0, resultBase + ci, fn);
+                    }
                 }
-                foreach (var (ci2, slot2) in nonAggInfoList)
-                    ExprCompiler.Compile(resultExprs[ci2].Expression!,
-                                         grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
-
-                foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
+                else
                 {
-                    if (!wStarPh1 && wAggExprPh1.Args != null)
-                        for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
-                            ExprCompiler.Compile(wAggExprPh1.Args[j],
-                                grpSortBase + nGroupBy + totalAggSlots + totalNonAggSlots + wArgSlotPh1 + j, ctx);
+                    for (int k = 0; k < nGroupBy; k++)
+                        ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
+                    foreach (var (ci, fn, na, star, slot) in aggInfoList)
+                    {
+                        int actualNA = star ? 0 : na;
+                        for (int j = 0; j < actualNA; j++)
+                            ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
+                                                 grpSortBase + nGroupBy + slot + j, ctx);
+                    }
+                    foreach (var (ci2, slot2) in nonAggInfoList)
+                        ExprCompiler.Compile(resultExprs[ci2].Expression!,
+                                             grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
+
+                    foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
+                    {
+                        if (!wStarPh1 && wAggExprPh1.Args != null)
+                            for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
+                                ExprCompiler.Compile(wAggExprPh1.Args[j],
+                                    grpSortBase + nGroupBy + totalAggSlots + totalNonAggSlots + wArgSlotPh1 + j, ctx);
+                    }
+
+                    int filterBaseOffset = nGroupBy + totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
+                    foreach (var (ciF, fSlotF) in filterSlotMap)
+                        ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
+                            grpSortBase + filterBaseOffset + fSlotF, ctx);
+
+                    b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
                 }
-
-                int filterBaseOffset = nGroupBy + totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
-                foreach (var (ciF, fSlotF) in filterSlotMap)
-                    ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
-                        grpSortBase + filterBaseOffset + fSlotF, ctx);
-
-                b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
                 b.ResolveLabel(grpSkipLabel);
 
                 for (int i = cursorMap.Count - 1; i >= 0; i--)
@@ -2836,6 +2898,49 @@ public static partial class SelectCompiler
                     {
                         b.AddOp2(Opcode.NextHashMatch, hashJoinHtIdA[i], hashJoinMatchRegA[i]);
                         b.AddOp2(Opcode.If, hashJoinMatchRegA[i], hashJoinMatchTopA[i]);
+                        if (matchedRegsA[i] >= 0)
+                        {
+                            if (!isOuterKeyStreamingGroupBy)
+                            {
+                                int afterNullLHA = b.MakeLabel();
+                                b.AddOp2(Opcode.If, matchedRegsA[i], afterNullLHA);
+                                b.ResolveLabel(hashJoinNoMatchLabelA[i]);
+                                b.AddOp2(Opcode.NullRow, cur, 0);
+                                if (sel.Where != null)
+                                {
+                                    int nullCondR = ctx.AllocTemp();
+                                    ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                                    b.AddOp2(Opcode.IfNot, nullCondR, afterNullLHA);
+                                }
+                                for (int k = 0; k < nGroupBy; k++)
+                                    ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
+                                foreach (var (ci, fn, na, star, slot) in aggInfoList)
+                                {
+                                    int actualNA = star ? 0 : na;
+                                    for (int j = 0; j < actualNA; j++)
+                                        ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
+                                                             grpSortBase + nGroupBy + slot + j, ctx);
+                                }
+                                foreach (var (ci2, slot2) in nonAggInfoList)
+                                    ExprCompiler.Compile(resultExprs[ci2].Expression!,
+                                                         grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
+                                foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
+                                {
+                                    if (!wStarPh1 && wAggExprPh1.Args != null)
+                                        for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
+                                            ExprCompiler.Compile(wAggExprPh1.Args[j],
+                                                grpSortBase + nGroupBy + totalAggSlots + totalNonAggSlots + wArgSlotPh1 + j, ctx);
+                                }
+                                int filterBaseOffsetHA = nGroupBy + totalAggSlots + totalNonAggSlots + hiddenWrappedArgSlots;
+                                foreach (var (ciF, fSlotF) in filterSlotMap)
+                                    ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
+                                        grpSortBase + filterBaseOffsetHA + fSlotF, ctx);
+                                b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
+                                b.ResolveLabel(afterNullLHA);
+                            }
+                            else
+                                b.ResolveLabel(hashJoinNoMatchLabelA[i]); // OKS: no action; accumulators stay null
+                        }
                         b.ResolveLabel(endLbl);
                         continue;
                     }
@@ -2845,10 +2950,38 @@ public static partial class SelectCompiler
                         continue;
                     }
                     int nextCursorG = (i > 0 && indexProbeA[i] != null) ? idxProbeCursorA[i] : cur;
+                    if (isOuterKeyStreamingGroupBy && i == 0)
+                    {
+                        var oksHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var (ciH, _, _, _, _) in aggInfoList)
+                        {
+                            string hKey = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
+                            oksHavingMap[hKey] = resultBase + ciH;
+                            string? hAlias = resultExprs[ciH].Alias;
+                            if (!string.IsNullOrEmpty(hAlias)) oksHavingMap[hAlias] = resultBase + ciH;
+                        }
+
+                        if (matchedRegsA[1] >= 0)
+                        {
+                            int afterNullOKS = b.MakeLabel();
+                            b.AddOp2(Opcode.If, matchedRegsA[1], afterNullOKS);
+                            foreach (var (ci, fn, na, star, _) in aggInfoList)
+                                if (star || na == 0)
+                                    b.AddOp4Str(Opcode.AggStep, 0, 0, resultBase + ci, fn);
+                            b.ResolveLabel(afterNullOKS);
+                        }
+
+                        foreach (var (ci, fn, _, _, _) in aggInfoList)
+                            b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
+                        foreach (var (ci2, _) in nonAggInfoList)
+                            ExprCompiler.Compile(resultExprs[ci2].Expression!, resultBase + ci2, ctx);
+                        EmitHavingAndResult(sel, resultBase, nCols, endLbl, ctx, b, oksHavingMap,
+                            -1, 0, -1, null, aggLimitReg, aggOffsetReg);
+                    }
                     b.AddOp2(Opcode.Next, nextCursorG, grpLoopTops[i]);
                     b.ResolveLabel(endLbl);
 
-                    if (i > 0 && matchedRegsA[i] >= 0)
+                    if (i > 0 && matchedRegsA[i] >= 0 && !isOuterKeyStreamingGroupBy)
                     {
                         int afterNullL = b.MakeLabel();
                         b.AddOp2(Opcode.If, matchedRegsA[i], afterNullL);
@@ -2887,6 +3020,8 @@ public static partial class SelectCompiler
                     }
                 }
 
+                if (!isOuterKeyStreamingGroupBy)
+                {
                 b.AddOp1(Opcode.SorterSort, groupSorterCur);
                 int grpEndLabel = b.MakeLabel();
                 b.AddOp2(Opcode.Rewind, groupSorterCur, grpEndLabel);
@@ -3069,6 +3204,7 @@ public static partial class SelectCompiler
                 EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
                     aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
                 b.ResolveLabel(grpEndLabel);
+                } // end if (!isOuterKeyStreamingGroupBy) — sort phase
             }
             else
             {
