@@ -10,6 +10,8 @@ public static class QueryOptimizer
     {
         var optimized = select;
 
+        optimized = FlattenSimpleDerivedTables(optimized);
+
         optimized = PushPredicatesIntoDerivedSubqueries(optimized);
 
         optimized = FlattenNonCorrelatedSubqueries(optimized);
@@ -21,6 +23,52 @@ public static class QueryOptimizer
         optimized = ReorderPredicates(optimized);
 
         return optimized;
+    }
+
+    private static Select FlattenSimpleDerivedTables(Select select)
+    {
+        if (select.From == null || select.From.Count == 0)
+            return select;
+
+        bool allowUnqualified = select.From.Count == 1;
+
+        for (int i = 0; i < select.From.Count; i++)
+        {
+            var from = select.From[i];
+            if (from.SubSelect == null)
+                continue;
+
+            from.SubSelect = Optimize(from.SubSelect);
+
+            if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
+                continue;
+
+            var replacement = CloneFromItem(from.SubSelect.From[0]);
+            replacement.Join = from.Join;
+            replacement.JoinUsing = from.JoinUsing != null ? new List<string>(from.JoinUsing) : null;
+            replacement.JoinOn = RewriteExprWithDerivedMap(from.JoinOn, from.Alias, outputMap, false);
+            if (!string.IsNullOrEmpty(from.Alias) && string.IsNullOrEmpty(replacement.Alias))
+                replacement.Alias = from.Alias;
+
+            select.Columns = RewriteResultColumns(select.Columns, from.Alias, outputMap, allowUnqualified);
+            select.Where = RewriteExprWithDerivedMap(select.Where, from.Alias, outputMap, allowUnqualified);
+            if (from.SubSelect.Where != null)
+                select.Where = select.Where == null ? CloneExpr(from.SubSelect.Where) : And(CloneExpr(from.SubSelect.Where), select.Where);
+            select.GroupBy = RewriteExprList(select.GroupBy, from.Alias, outputMap, allowUnqualified);
+            select.Having = RewriteExprWithDerivedMap(select.Having, from.Alias, outputMap, allowUnqualified);
+            select.OrderBy = RewriteOrderBy(select.OrderBy, from.Alias, outputMap, allowUnqualified);
+
+            for (int j = 0; j < select.From.Count; j++)
+            {
+                if (j == i)
+                    continue;
+                select.From[j].JoinOn = RewriteExprWithDerivedMap(select.From[j].JoinOn, from.Alias, outputMap, false);
+            }
+
+            select.From[i] = replacement;
+        }
+
+        return select;
     }
 
     private static Select PushPredicatesIntoDerivedSubqueries(Select select)
@@ -279,6 +327,24 @@ public static class QueryOptimizer
         };
     }
 
+    private static FromItem CloneFromItem(FromItem from)
+    {
+        return new FromItem
+        {
+            TableName = from.TableName,
+            SchemaName = from.SchemaName,
+            Alias = from.Alias,
+            SubSelect = from.SubSelect == null ? null : Optimize(from.SubSelect),
+            ValuesList = from.ValuesList == null ? null : from.ValuesList.Select(r => r.Select(CloneExpr).ToList()).ToList(),
+            ValuesColumns = from.ValuesColumns == null ? null : new List<string>(from.ValuesColumns),
+            Join = from.Join,
+            JoinOn = from.JoinOn == null ? null : CloneExpr(from.JoinOn),
+            JoinUsing = from.JoinUsing == null ? null : new List<string>(from.JoinUsing),
+            FuncName = from.FuncName,
+            FuncArgs = from.FuncArgs == null ? null : from.FuncArgs.Select(CloneExpr).ToList(),
+        };
+    }
+
     private static Select FlattenNonCorrelatedSubqueries(Select select)
     {
         if (select.Where == null)
@@ -291,6 +357,25 @@ public static class QueryOptimizer
             select.Where = where;
         }
         return select;
+    }
+
+    private static bool CanFlattenSimpleDerivedTable(Select sub, out Dictionary<string, Expr> outputMap)
+    {
+        outputMap = new Dictionary<string, Expr>(StringComparer.OrdinalIgnoreCase);
+
+        if (sub.From == null || sub.From.Count != 1)
+            return false;
+        if (sub.CompoundOp != CompoundOp.None || sub.Prior != null)
+            return false;
+        if (sub.Distinct || sub.GroupBy != null || sub.Having != null)
+            return false;
+        if (sub.OrderBy != null || sub.Limit != null || sub.Offset != null)
+            return false;
+        if (sub.Ctes != null || sub.WindowDefs != null)
+            return false;
+
+        outputMap = BuildDerivedOutputMap(sub);
+        return outputMap.Count > 0;
     }
 
     private static Expr OptimizeWhereExpr(Expr expr, Select select)
@@ -538,6 +623,105 @@ public static class QueryOptimizer
         }
 
         return false;
+    }
+
+    private static List<ResultColumn> RewriteResultColumns(
+        List<ResultColumn> columns,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap,
+        bool allowUnqualified)
+    {
+        var rewritten = new List<ResultColumn>(columns.Count);
+        foreach (var col in columns)
+        {
+            rewritten.Add(new ResultColumn
+            {
+                Alias = col.Alias,
+                IsStar = col.IsStar,
+                TableStar = col.TableStar,
+                Expression = col.Expression == null ? null : RewriteExprWithDerivedMap(col.Expression, derivedAlias, outputMap, allowUnqualified)
+            });
+        }
+        return rewritten;
+    }
+
+    private static List<Expr>? RewriteExprList(
+        List<Expr>? expressions,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap,
+        bool allowUnqualified)
+    {
+        if (expressions == null)
+            return null;
+
+        var rewritten = new List<Expr>(expressions.Count);
+        foreach (var expr in expressions)
+            rewritten.Add(RewriteExprWithDerivedMap(expr, derivedAlias, outputMap, allowUnqualified)!);
+        return rewritten;
+    }
+
+    private static List<OrderByItem>? RewriteOrderBy(
+        List<OrderByItem>? orderBy,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap,
+        bool allowUnqualified)
+    {
+        if (orderBy == null)
+            return null;
+
+        var rewritten = new List<OrderByItem>(orderBy.Count);
+        foreach (var item in orderBy)
+        {
+            rewritten.Add(new OrderByItem
+            {
+                Expr = RewriteExprWithDerivedMap(item.Expr, derivedAlias, outputMap, allowUnqualified)!,
+                Desc = item.Desc,
+                NullsLast = item.NullsLast
+            });
+        }
+        return rewritten;
+    }
+
+    private static Expr? RewriteExprWithDerivedMap(
+        Expr? expr,
+        string? derivedAlias,
+        Dictionary<string, Expr> outputMap,
+        bool allowUnqualified)
+    {
+        if (expr == null)
+            return null;
+
+        var substituted = SubstituteDerivedOutputs(expr, derivedAlias, outputMap, allowUnqualified);
+        if (substituted != null)
+            return substituted;
+
+        var clone = CloneExpr(expr);
+        if (clone.Args != null)
+        {
+            for (int i = 0; i < clone.Args.Count; i++)
+                clone.Args[i] = RewriteExprWithDerivedMap(clone.Args[i], derivedAlias, outputMap, allowUnqualified)!;
+        }
+
+        if (clone.Filter != null)
+            clone.Filter = RewriteExprWithDerivedMap(clone.Filter, derivedAlias, outputMap, allowUnqualified);
+        if (clone.LeftExpr != null)
+            clone.LeftExpr = RewriteExprWithDerivedMap(clone.LeftExpr, derivedAlias, outputMap, allowUnqualified);
+        if (clone.Over != null)
+        {
+            clone.Over = new WindowSpec
+            {
+                WindowName = clone.Over.WindowName,
+                PartitionBy = RewriteExprList(clone.Over.PartitionBy, derivedAlias, outputMap, allowUnqualified),
+                OrderBy = RewriteOrderBy(clone.Over.OrderBy, derivedAlias, outputMap, allowUnqualified),
+                FrameType = clone.Over.FrameType,
+                FrameStart = clone.Over.FrameStart,
+                FrameStartOffset = RewriteExprWithDerivedMap(clone.Over.FrameStartOffset, derivedAlias, outputMap, allowUnqualified),
+                FrameEnd = clone.Over.FrameEnd,
+                FrameEndOffset = RewriteExprWithDerivedMap(clone.Over.FrameEndOffset, derivedAlias, outputMap, allowUnqualified),
+            };
+        }
+
+        return clone;
     }
 
     private static Select ReorderPredicates(Select select)

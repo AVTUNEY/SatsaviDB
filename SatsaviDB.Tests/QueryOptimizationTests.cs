@@ -743,4 +743,46 @@ public class QueryOptimizationTests : IDisposable
         Assert.NotNull(derived!.Having);
         Assert.Contains("COUNT(*)", StatementSerializer.ExprToSql(derived.Having!), StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void QueryOptimizer_Flattens_Simple_Derived_Table()
+    {
+        var sql = @"
+            SELECT sub.customer_id, sub.total
+            FROM (SELECT customer_id, total FROM orders WHERE total > 10) sub
+            WHERE sub.total < 100";
+
+        var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
+        var optimized = QueryOptimizer.Optimize(select);
+        var from = Assert.Single(optimized.From);
+
+        Assert.Null(from.SubSelect);
+        Assert.Equal("orders", from.TableName, ignoreCase: true);
+        Assert.NotNull(optimized.Where);
+
+        var whereSql = StatementSerializer.ExprToSql(optimized.Where!);
+        Assert.Contains("total > 10", whereSql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("total < 100", whereSql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Simple_Derived_Table_Flattening_Preserves_Join_Result()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO customers VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, "INSERT INTO orders VALUES (1, 1, 50), (2, 1, 120), (3, 2, 80), (4, 3, 200)");
+
+        var rows = DbHelper.Query(_conn, @"
+            SELECT c.name, sub.total
+            FROM customers c
+            JOIN (SELECT customer_id, total FROM orders WHERE total >= 80) sub
+                 ON c.id = sub.customer_id
+            WHERE sub.total < 150
+            ORDER BY sub.total");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["b", "80"], rows[0]);
+        Assert.Equal(["a", "120"], rows[1]);
+    }
 }
