@@ -2577,6 +2577,7 @@ public static partial class SelectCompiler
                 var descFlagsOut = new int[nAggOrderBy];
                 for (int k = 0; k < nAggOrderBy; k++)
                     descFlagsOut[k] = sel.OrderBy![k].Desc ? 1 : 0;
+
                 b.AddOp4(Opcode.SorterOpen, aggOutSorterCur, nAggOrderBy, 0,
                          new P4Union { Ai = descFlagsOut }, P4Type.IntArray);
                 aggOutSortBase = ctx.AllocTemp(nAggOrderBy + nCols);

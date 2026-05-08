@@ -39,6 +39,7 @@ internal static class CompoundSelectCompiler
         bool canStreamUnion = !hasOrderBy &&
                              !hasIntersectOrExcept &&
                              !rightmost.Distinct &&
+                             branches.All(br => br.Sel.From.Count > 0) &&
                              branches.Skip(1).All(br => br.Op == CompoundOp.UnionAll);
 
         if (canStreamUnion)
@@ -117,6 +118,21 @@ internal static class CompoundSelectCompiler
             var descFlags = new int[nOrderBy];
             for (int k = 0; k < nOrderBy; k++)
                 descFlags[k] = orderBy[k].Desc ? 1 : 0;
+
+            if (limitExpr is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && offsetExpr == null)
+            {
+                var sortMeta = new SortMetadata
+                {
+                    SorterCursor = sortCsr,
+                    UseExternalSort = true,
+                    Limit = (int)limitExpr.IntVal,
+                    SortColumnCount = nOrderBy,
+                    SortDescending = descFlags.Length > 0 && descFlags[0] == 1
+                };
+                b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+                b.Vdbe.SortMetadata[sortCsr] = sortMeta;
+            }
+
             b.AddOp4(Opcode.SorterOpen, sortCsr, nOrderBy, 0,
                      new P4Union { Ai = descFlags }, P4Type.IntArray);
 
@@ -360,4 +376,3 @@ internal static class CompoundSelectCompiler
         => SelectCompiler.ResolveCompoundOrderByCol(obExpr, cols);
 
 }
-

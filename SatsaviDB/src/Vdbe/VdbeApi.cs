@@ -59,6 +59,11 @@ public sealed class SatsaviStatement : IDisposable
             EphemeralRowListPool.Return(c.EphRows);
             c.EphRows = null;
             c.EphRowHashes = null;
+            c.EphRowFingerprints = null;
+            EphemeralSetPool.Return(c.EphValueSet as EphemeralStringSet);
+            c.EphValueSet = null;
+            EphemeralRowFingerprintSetPool.Return(c.EphFingerprintSet as EphemeralRowFingerprintSet);
+            c.EphFingerprintSet = null;
         }
     }
 
@@ -83,6 +88,11 @@ public sealed class SatsaviStatement : IDisposable
                     EphemeralRowListPool.Return(c.EphRows);
                     c.EphRows = null;
                     c.EphRowHashes = null;
+                    c.EphRowFingerprints = null;
+                    EphemeralSetPool.Return(c.EphValueSet as EphemeralStringSet);
+                    c.EphValueSet = null;
+                    EphemeralRowFingerprintSetPool.Return(c.EphFingerprintSet as EphemeralRowFingerprintSet);
+                    c.EphFingerprintSet = null;
                 }
             }
         }

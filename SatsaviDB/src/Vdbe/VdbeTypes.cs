@@ -323,9 +323,11 @@ public sealed class VdbeCursor
     public object? PVCur;
     public List<byte[]>? EphRows;
     public List<string>? EphRowHashes;
+    public List<RowFingerprint>? EphRowFingerprints;
     public int EphReadIdx = -1;
     public int EphScanEnd = int.MaxValue;
     public HashSet<string>? EphValueSet;
+    public HashSet<RowFingerprint>? EphFingerprintSet;
     public SatsaviDB.Compiler.IndexInfo? IndexData;
     public int IndexReadIdx;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
@@ -354,6 +356,26 @@ public sealed class VdbeCursor
     public uint SzRow;
     public uint[]? AType;
     public int PseudoReg;
+}
+
+public readonly struct RowFingerprint : IEquatable<RowFingerprint>
+{
+    public readonly ulong A;
+    public readonly ulong B;
+    public readonly int Count;
+
+    public RowFingerprint(ulong a, ulong b, int count)
+    {
+        A = a;
+        B = b;
+        Count = count;
+    }
+
+    public bool Equals(RowFingerprint other) => A == other.A && B == other.B && Count == other.Count;
+
+    public override bool Equals(object? obj) => obj is RowFingerprint other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(A, B, Count);
 }
 
 public sealed class SorterState

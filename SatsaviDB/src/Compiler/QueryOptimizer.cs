@@ -42,6 +42,8 @@ public static class QueryOptimizer
         var sub = from.SubSelect;
         if (sub == null || from.Join != JoinType.None)
             return select;
+        if (sub.CompoundOp != CompoundOp.None || sub.Prior != null)
+            return select;
 
         var outputMap = BuildDerivedOutputMap(sub);
         if (outputMap.Count == 0)

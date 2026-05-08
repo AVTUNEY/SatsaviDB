@@ -356,85 +356,93 @@ public sealed partial class VdbeExecutor
                         {
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
-                            var subSet = EphemeralSetPool.Rent();
+                            var subSet = EphemeralRowFingerprintSetPool.Rent();
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
                                 if (row != null && row.Length > 0)
-                                    subSet.Add(MakeRowHash(row));
+                                    subSet.Add(MakeRowFingerprint(row));
                             }
 
                             for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
                             {
                                 var r = eph.EphRows[_i];
-                                string hash = eph.EphRowHashes != null && _i < eph.EphRowHashes.Count
-                                    ? eph.EphRowHashes[_i]
-                                    : MakeRowHash(DeserializeEphRow(r));
-                                if (!subSet.Contains(hash))
+                                var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
+                                    ? eph.EphRowFingerprints[_i]
+                                    : MakeRowFingerprint(DeserializeEphRow(r));
+                                if (!subSet.Contains(fp))
                                 {
                                     ArrayPool<byte>.Shared.Return(r);
                                     eph.EphRows.RemoveAt(_i);
                                     if (eph.EphRowHashes != null && _i < eph.EphRowHashes.Count)
                                         eph.EphRowHashes.RemoveAt(_i);
+                                    if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
+                                        eph.EphRowFingerprints.RemoveAt(_i);
                                 }
                             }
-                            var ephValueSet = EphemeralSetPool.Rent();
-                            if (eph.EphRowHashes != null && eph.EphRowHashes.Count == eph.EphRows.Count)
+                            var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
+                            if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRows.Count)
                             {
-                                foreach (var hash in eph.EphRowHashes)
-                                    ephValueSet.Add(hash);
+                                foreach (var fp in eph.EphRowFingerprints)
+                                    ephFingerprintSet.Add(fp);
                             }
                             else
                             {
                                 foreach (var r in eph.EphRows)
-                                    ephValueSet.Add(MakeRowHash(DeserializeEphRow(r)));
+                                    ephFingerprintSet.Add(MakeRowFingerprint(DeserializeEphRow(r)));
                             }
 
                             EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
-                            eph.EphValueSet = ephValueSet;
-                            EphemeralSetPool.Return(subSet);
+                            eph.EphValueSet = null;
+                            EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                            eph.EphFingerprintSet = ephFingerprintSet;
+                            EphemeralRowFingerprintSetPool.Return(subSet);
                         }
                         else if (mode == 6)
                         {
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
-                            var subSet = EphemeralSetPool.Rent();
+                            var subSet = EphemeralRowFingerprintSetPool.Rent();
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
                                 if (row != null && row.Length > 0)
-                                    subSet.Add(MakeRowHash(row));
+                                    subSet.Add(MakeRowFingerprint(row));
                             }
 
                             for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
                             {
                                 var r = eph.EphRows[_i];
-                                string hash = eph.EphRowHashes != null && _i < eph.EphRowHashes.Count
-                                    ? eph.EphRowHashes[_i]
-                                    : MakeRowHash(DeserializeEphRow(r));
-                                if (subSet.Contains(hash))
+                                var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
+                                    ? eph.EphRowFingerprints[_i]
+                                    : MakeRowFingerprint(DeserializeEphRow(r));
+                                if (subSet.Contains(fp))
                                 {
                                     ArrayPool<byte>.Shared.Return(r);
                                     eph.EphRows.RemoveAt(_i);
                                     if (eph.EphRowHashes != null && _i < eph.EphRowHashes.Count)
                                         eph.EphRowHashes.RemoveAt(_i);
+                                    if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
+                                        eph.EphRowFingerprints.RemoveAt(_i);
                                 }
                             }
-                            var ephValueSet = EphemeralSetPool.Rent();
-                            if (eph.EphRowHashes != null && eph.EphRowHashes.Count == eph.EphRows.Count)
+                            var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
+                            if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRows.Count)
                             {
-                                foreach (var hash in eph.EphRowHashes)
-                                    ephValueSet.Add(hash);
+                                foreach (var fp in eph.EphRowFingerprints)
+                                    ephFingerprintSet.Add(fp);
                             }
                             else
                             {
                                 foreach (var r in eph.EphRows)
-                                    ephValueSet.Add(MakeRowHash(DeserializeEphRow(r)));
+                                    ephFingerprintSet.Add(MakeRowFingerprint(DeserializeEphRow(r)));
                             }
 
                             EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
-                            eph.EphValueSet = ephValueSet;
-                            EphemeralSetPool.Return(subSet);
+                            eph.EphValueSet = null;
+                            EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                            eph.EphFingerprintSet = ephFingerprintSet;
+                            EphemeralRowFingerprintSetPool.Return(subSet);
                         }
                         else if (mode == 7)
                         {
@@ -442,19 +450,19 @@ public sealed partial class VdbeExecutor
                             if (eph?.EphRows == null) break;
 
 
-                            var mergeSet = EphemeralSetPool.Rent();
+                            var mergeSet = EphemeralRowFingerprintSetPool.Rent();
                             var dedupedRows = EphemeralRowListPool.Rent();
-                            var dedupedHashes = new List<string>(eph.EphRows.Count);
+                            var dedupedFingerprints = new List<RowFingerprint>(eph.EphRows.Count);
                             for (int i = 0; i < eph.EphRows.Count; i++)
                             {
                                 var existRow = eph.EphRows[i];
-                                string hash = eph.EphRowHashes != null && i < eph.EphRowHashes.Count
-                                    ? eph.EphRowHashes[i]
-                                    : MakeRowHash(DeserializeEphRow(existRow));
-                                if (mergeSet.Add(hash))
+                                var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
+                                    ? eph.EphRowFingerprints[i]
+                                    : MakeRowFingerprint(DeserializeEphRow(existRow));
+                                if (mergeSet.Add(fp))
                                 {
                                     dedupedRows.Add(existRow);
-                                    dedupedHashes.Add(hash);
+                                    dedupedFingerprints.Add(fp);
                                 }
                                 else
                                     ArrayPool<byte>.Shared.Return(existRow); // return duplicate row bytes to pool
@@ -464,19 +472,22 @@ public sealed partial class VdbeExecutor
                             if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
                             EphemeralRowListPool.Return(eph.EphRows);
                             eph.EphRows = dedupedRows;
-                            eph.EphRowHashes = dedupedHashes;
+                            eph.EphRowHashes = null;
+                            eph.EphRowFingerprints = dedupedFingerprints;
                             EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
-                            eph.EphValueSet = mergeSet;
+                            eph.EphValueSet = null;
+                            EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                            eph.EphFingerprintSet = mergeSet;
 
 
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
                                 if (row == null || row.Length == 0) continue;
-                                string hash = MakeRowHash(row);
-                                if (!eph.EphValueSet.Add(hash)) continue;
+                                var fp = MakeRowFingerprint(row);
+                                if (!eph.EphFingerprintSet.Add(fp)) continue;
                                 eph.EphRows.Add(SerializeMemRow(row));
-                                eph.EphRowHashes.Add(hash);
+                                eph.EphRowFingerprints.Add(fp);
                             }
                         }
                         else
@@ -484,8 +495,13 @@ public sealed partial class VdbeExecutor
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
                             bool dedup = mode == 1;
-                            if (dedup && eph.EphValueSet == null)
-                                eph.EphValueSet = EphemeralSetPool.Rent();
+                            if (dedup && eph.EphFingerprintSet == null)
+                            {
+                                EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                                eph.EphValueSet = null;
+                                eph.EphRowHashes = null;
+                                eph.EphFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
+                            }
 
                             while (sub.Step() == StepResult.Row)
                             {
@@ -494,9 +510,9 @@ public sealed partial class VdbeExecutor
 
                                 if (dedup)
                                 {
-                                    string hash = MakeRowHash(row);
-                                    if (!eph.EphValueSet!.Add(hash)) continue;
-                                    (eph.EphRowHashes ??= new List<string>()).Add(hash);
+                                    var fp = MakeRowFingerprint(row);
+                                    if (!eph.EphFingerprintSet!.Add(fp)) continue;
+                                    (eph.EphRowFingerprints ??= new List<RowFingerprint>()).Add(fp);
                                 }
 
                                 byte[] record = SerializeMemRow(row);
@@ -1001,6 +1017,11 @@ public sealed partial class VdbeExecutor
                         }
                         _v.ApCsr[csr].EphRows = EphemeralRowListPool.Rent();
                         _v.ApCsr[csr].EphRowHashes = null;
+                        _v.ApCsr[csr].EphRowFingerprints = null;
+                        EphemeralSetPool.Return(_v.ApCsr[csr].EphValueSet as EphemeralStringSet);
+                        _v.ApCsr[csr].EphValueSet = null;
+                        EphemeralRowFingerprintSetPool.Return(_v.ApCsr[csr].EphFingerprintSet as EphemeralRowFingerprintSet);
+                        _v.ApCsr[csr].EphFingerprintSet = null;
                         _v.ApCsr[csr].EphReadIdx = -1;
                         break;
                     }
@@ -1666,6 +1687,11 @@ public sealed partial class VdbeExecutor
                             recDataBuf.AsSpan(0, recDataLen).CopyTo(recDataEph);
                             cur.EphRows.Add(recDataEph);
                             cur.EphRowHashes = null;
+                            cur.EphRowFingerprints = null;
+                            EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
+                            cur.EphValueSet = null;
+                            EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
+                            cur.EphFingerprintSet = null;
                             _v.NChange++;
                             break;
                         }
@@ -2772,6 +2798,11 @@ public sealed partial class VdbeExecutor
                             if (cur.EphRows is EphemeralRowList erl) erl.Reset();
                             else cur.EphRows.Clear();
                             cur.EphRowHashes?.Clear();
+                            cur.EphRowFingerprints?.Clear();
+                            EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
+                            cur.EphValueSet = null;
+                            EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
+                            cur.EphFingerprintSet = null;
                             cur.EphReadIdx = 0;
                             cur.NullRow = true;
                         }
@@ -2899,6 +2930,11 @@ public sealed partial class VdbeExecutor
                         if (cur.EphRows is EphemeralRowList erlJ) erlJ.Reset();
                         else cur.EphRows.Clear();
                         cur.EphRowHashes?.Clear();
+                        cur.EphRowFingerprints?.Clear();
+                        EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
+                        cur.EphValueSet = null;
+                        EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
+                        cur.EphFingerprintSet = null;
                         cur.EphReadIdx = -1;
 
                         string? jsonText = null;
@@ -2956,6 +2992,11 @@ public sealed partial class VdbeExecutor
                         if (tvfCur.EphRows is EphemeralRowList erlT) erlT.Reset();
                         else tvfCur.EphRows.Clear();
                         tvfCur.EphRowHashes?.Clear();
+                        tvfCur.EphRowFingerprints?.Clear();
+                        EphemeralSetPool.Return(tvfCur.EphValueSet as EphemeralStringSet);
+                        tvfCur.EphValueSet = null;
+                        EphemeralRowFingerprintSetPool.Return(tvfCur.EphFingerprintSet as EphemeralRowFingerprintSet);
+                        tvfCur.EphFingerprintSet = null;
                         tvfCur.EphReadIdx = -1;
 
                         if (string.Equals(tvfName, "json_each", StringComparison.OrdinalIgnoreCase) ||
@@ -3824,6 +3865,8 @@ public sealed partial class VdbeExecutor
                         dst.IsEphemeral = src.IsEphemeral;
                         dst.EphRows = src.EphRows;
                         dst.EphRowHashes = src.EphRowHashes;
+                        dst.EphRowFingerprints = src.EphRowFingerprints;
+                        dst.EphFingerprintSet = src.EphFingerprintSet;
                         dst.NullRow = src.NullRow;
                         dst.IsTable = src.IsTable;
                         dst.PgnoRoot = src.PgnoRoot;

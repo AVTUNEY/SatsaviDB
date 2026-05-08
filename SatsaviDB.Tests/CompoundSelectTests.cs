@@ -106,6 +106,39 @@ public class CompoundSelectTests : IDisposable
             "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 10 OFFSET 1");
         Assert.Equal(new List<string> { "2", "3" }, rows);
     }
+
+    [Fact]
+    public void CompoundSelect_Union_Deduplicates_MultiColumnRows()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT a || ':' || b FROM (" +
+            "SELECT 1 AS a, 'x' AS b " +
+            "UNION SELECT 1, 'x' " +
+            "UNION SELECT 2, 'y'" +
+            ") ORDER BY 1");
+
+        Assert.Equal(new List<string> { "1:x", "2:y" }, rows);
+    }
+
+    [Fact]
+    public void CompoundSelect_Intersect_And_Except_Work_For_MultiColumnRows()
+    {
+        var intersectRows = DbHelper.Column(_conn,
+            "SELECT a || ':' || b FROM (" +
+            "SELECT 1 AS a, 'x' AS b " +
+            "UNION ALL SELECT 2, 'y' " +
+            "INTERSECT SELECT 2, 'y'" +
+            ") ORDER BY 1");
+        Assert.Equal(new List<string> { "2:y" }, intersectRows);
+
+        var exceptRows = DbHelper.Column(_conn,
+            "SELECT a || ':' || b FROM (" +
+            "SELECT 1 AS a, 'x' AS b " +
+            "UNION ALL SELECT 2, 'y' " +
+            "EXCEPT SELECT 2, 'y'" +
+            ") ORDER BY 1");
+        Assert.Equal(new List<string> { "1:x" }, exceptRows);
+    }
 }
 
 public class InsertOrIgnoreUniqueTests : IDisposable
@@ -178,4 +211,3 @@ public class InsertOrIgnoreUniqueTests : IDisposable
         Assert.Equal("2", count);
     }
 }
-

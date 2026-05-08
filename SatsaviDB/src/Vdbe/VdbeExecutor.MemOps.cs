@@ -302,6 +302,28 @@ public sealed partial class VdbeExecutor
         return sb.ToString();
     }
 
+    private static RowFingerprint MakeRowFingerprint(ReadOnlySpan<Mem> row)
+    {
+        unchecked
+        {
+            ulong h1 = 1469598103934665603UL;
+            ulong h2 = 1099511628211UL;
+
+            for (int i = 0; i < row.Length; i++)
+            {
+                var m = row[i];
+                h1 ^= (ulong)HashMem(m, (long)(0x9E3779B185EBCA87UL + (uint)i));
+                h1 *= 1099511628211UL;
+
+                h2 ^= (ulong)HashMem(m, (long)(0xC2B2AE3D27D4EB4FUL + (uint)(i * 1315423911)));
+                h2 = (h2 << 13) | (h2 >> 51);
+                h2 *= 0x9E3779B185EBCA87UL;
+            }
+
+            return new RowFingerprint(h1, h2, row.Length);
+        }
+    }
+
     private static Mem MakeStrMem(string s)
     {
         var bytes = s_utf8Cache.GetOrAdd(s, static k => Encoding.UTF8.GetBytes(k));
