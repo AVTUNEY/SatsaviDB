@@ -145,9 +145,18 @@ public sealed partial class VdbeExecutor
         AggregateContextPool.Return(agg);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ResetAggState()
+    private void ClearAggState()
     {
+        if (_aggSlots != null)
+        {
+            for (int i = 0; i < _aggCount; i++)
+            {
+                AggregateContextPool.Return(_aggSlots[i].Val);
+                _aggSlots[i] = default;
+            }
+            AggSlotArrayPool.Return(_aggSlots);
+            _aggSlots = null!;
+        }
         _aggCount = 0;
         _aggSlotIndex?.Clear();
         _aggSlotIndex = null;

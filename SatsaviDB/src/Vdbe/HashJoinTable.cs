@@ -22,16 +22,24 @@ public class HashJoinTable
     private int _currentMatchOrdinal;
     private ulong _currentHashKey;
 
-    private readonly HashSet<(ulong hashKey, int index)> _matchedRows;
+    private HashSet<(ulong hashKey, int index)>? _matchedRows;
     private bool _isOuterJoin;
 
     public long RowCount => _rowCount;
     public long MemoryUsage => _memoryUsage;
-    public IReadOnlySet<(ulong hashKey, int index)> MatchedRows => _matchedRows;
+    private static readonly IReadOnlySet<(ulong hashKey, int index)> s_emptyMatchedRows =
+        new HashSet<(ulong, int)>(0);
+
+    public IReadOnlySet<(ulong hashKey, int index)> MatchedRows => _matchedRows ?? s_emptyMatchedRows;
     public bool IsOuterJoin
     {
         get => _isOuterJoin;
-        set => _isOuterJoin = value;
+        set
+        {
+            _isOuterJoin = value;
+            if (value)
+                _matchedRows ??= new HashSet<(ulong, int)>();
+        }
     }
 
     public HashJoinTable(int estimatedRows = 10_000)
@@ -44,7 +52,6 @@ public class HashJoinTable
         _currentMatchBucket = null;
         _currentMatchNode = -1;
         _currentMatchOrdinal = -1;
-        _matchedRows = new HashSet<(ulong, int)>();
         _isOuterJoin = false;
     }
 
@@ -92,7 +99,7 @@ public class HashJoinTable
         _currentMatchOrdinal = 0;
 
         if (_isOuterJoin)
-            _matchedRows.Add((hashKey, 0));
+            _matchedRows!.Add((hashKey, 0));
 
         return _rows[_currentMatchNode].RowId;
     }
@@ -110,14 +117,14 @@ public class HashJoinTable
         _currentMatchOrdinal++;
 
         if (_isOuterJoin)
-            _matchedRows.Add((_currentHashKey, _currentMatchOrdinal));
+            _matchedRows!.Add((_currentHashKey, _currentMatchOrdinal));
 
         return _rows[_currentMatchNode].RowId;
     }
 
     public void MarkMatched(ulong hashKey, int index)
     {
-        _matchedRows.Add((hashKey, index));
+        (_matchedRows ??= new HashSet<(ulong, int)>()).Add((hashKey, index));
     }
 
     public IEnumerable<RowData> GetUnmatchedRows()
@@ -130,7 +137,7 @@ public class HashJoinTable
 
             for (int i = 0; i < bucket.Count && node >= 0; i++)
             {
-                if (!_matchedRows.Contains((hashKey, i)))
+                if (_matchedRows == null || !_matchedRows.Contains((hashKey, i)))
                     yield return _rows[node];
                 node = _next[node];
             }
@@ -171,7 +178,7 @@ public class HashJoinTable
         _currentMatchNode = -1;
         _currentMatchOrdinal = -1;
         _currentHashKey = 0;
-        _matchedRows.Clear();
+        _matchedRows?.Clear();
         _isOuterJoin = false;
         Array.Clear(_rows, 0, _rows.Length);
         Array.Fill(_next, -1);

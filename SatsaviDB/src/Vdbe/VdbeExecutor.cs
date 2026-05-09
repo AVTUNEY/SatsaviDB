@@ -84,15 +84,9 @@ public sealed partial class VdbeExecutor
         }
         finally
         {
-            if (_v.EVdbeState == VdbeState.Halt && _aggSlots != null)
-            {
-                AggSlotArrayPool.Return(_aggSlots);
-                _aggSlots = null!;
-                ResetAggState();
-            }
-
             if (_v.EVdbeState == VdbeState.Halt)
             {
+                ClearAggState();
                 CleanupHashTables();
                 CleanupGroupAggStates();
             }
