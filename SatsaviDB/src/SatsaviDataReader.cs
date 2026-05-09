@@ -107,6 +107,8 @@ public sealed class SatsaviDataReader : IDisposable
     public bool IsDBNull(int ordinal)
         => _stmt.GetColumnType(ordinal) == ColumnType.Null;
 
+    public ColumnType GetColumnType(int ordinal) => _stmt.GetColumnType(ordinal);
+
     public object? GetValue(int ordinal)
     {
         EnsureValueCache();

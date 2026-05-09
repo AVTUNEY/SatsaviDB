@@ -64,7 +64,59 @@ public sealed class AllocationDiagnosticsTests : IDisposable
         DbHelper.Exec(_db, "COMMIT");
     }
     
-    [Fact(Skip = "bench")]
+    [Fact]
+    public void Pinpoint_WindowRankAllocationSources()
+    {
+        const string sql = "SELECT id, price, RANK() OVER (PARTITION BY category ORDER BY price DESC) FROM products LIMIT 500";
+
+        for (int i = 0; i < 5; i++) DbHelper.Query(_db, sql);
+        GC.Collect(2, GCCollectionMode.Forced);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced);
+
+        long beforeA = GC.GetTotalAllocatedBytes(precise: true);
+        for (int r = 0; r < 5; r++)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = sql;
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read()) { }  // advance but don't call GetValue
+        }
+        long engineOnly = GC.GetTotalAllocatedBytes(precise: true) - beforeA;
+
+        GC.Collect(2, GCCollectionMode.Forced);
+        long beforeB = GC.GetTotalAllocatedBytes(precise: true);
+        for (int r = 0; r < 5; r++)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = sql;
+            using var rdr = cmd.ExecuteReader();
+            while (rdr.Read())
+            {
+                long id = rdr.GetInt64(0);
+                double price = rdr.GetDouble(1);
+                long rank = rdr.GetInt64(2);
+                _ = id + (long)price + rank;  // prevent optimizer elision
+            }
+        }
+        long typedRead = GC.GetTotalAllocatedBytes(precise: true) - beforeB;
+
+        GC.Collect(2, GCCollectionMode.Forced);
+        long beforeC = GC.GetTotalAllocatedBytes(precise: true);
+        for (int r = 0; r < 5; r++) DbHelper.Query(_db, sql);
+        long fullDbHelper = GC.GetTotalAllocatedBytes(precise: true) - beforeC;
+
+        _out.WriteLine("");
+        _out.WriteLine("=== WINDOW-RANK ALLOCATION PINPOINT (5 runs each) ===");
+        _out.WriteLine($"  Phase A - engine only (Read loop, no GetValue):  {Fmt(engineOnly),12}  ({Fmt(engineOnly/5)}/run)");
+        _out.WriteLine($"  Phase B - engine + typed reads (no boxing):       {Fmt(typedRead),12}  ({Fmt(typedRead/5)}/run)");
+        _out.WriteLine($"  Phase C - full DbHelper.Query overhead:           {Fmt(fullDbHelper),12}  ({Fmt(fullDbHelper/5)}/run)");
+        _out.WriteLine($"  B - A  (GetInt64/GetDouble overhead):             {Fmt(typedRead - engineOnly),12}");
+        _out.WriteLine($"  C - B  (boxing + string allocs):                  {Fmt(fullDbHelper - typedRead),12}");
+        _out.WriteLine("====================================================");
+    }
+
+    [Fact]
     public void Report_AllocationsByQueryPattern()
     {
         var results = new List<AllocResult>();
@@ -145,6 +197,9 @@ public sealed class AllocationDiagnosticsTests : IDisposable
             "SELECT category, COUNT(*) FROM products GROUP BY category",
             "SELECT id, price FROM products ORDER BY price DESC LIMIT 50",
             "SELECT id, name FROM products WHERE category = 'Cat_10'",
+            "SELECT id, price, RANK() OVER (PARTITION BY category ORDER BY price DESC) FROM products LIMIT 500",
+            "SELECT p.id, p.name, o.total FROM products p LEFT JOIN orders o ON p.id = o.product_id",
+            "SELECT id, price FROM products ORDER BY price DESC",
         ];
 
         foreach (var sql in warmupQueries)

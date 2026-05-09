@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using SatsaviDB.Compiler;
 
 namespace SatsaviDB.Utils;
 
@@ -207,5 +209,127 @@ public static class SqlNormalizer
         using var sha = SHA256.Create();
         byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(normalizedSql));
         return BitConverter.ToString(hash, 0, 8).Replace("-", "");
+    }
+
+    public static string NormalizeWithParams(
+        string sql,
+        out List<object?>? extractedLiterals,
+        out int explicitParamCount)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            extractedLiterals = null;
+            explicitParamCount = 0;
+            return sql;
+        }
+
+        var sb = _normSb ??= new StringBuilder(sql.Length + 16);
+        sb.Clear();
+
+        List<object?>? literals = null;
+        int explicitCount = 0;
+        bool skipLiteralExtraction = false;   // true for DDL, PRAGMA, and similar
+        bool firstToken = true;
+        bool skipNextLiteral = false;
+        TokenType prevType = TokenType.Eof;
+
+        var tok = new Tokenizer(sql);
+        while (true)
+        {
+            var t = tok.Next();
+            if (t.Type is TokenType.Eof or TokenType.Semi)
+                break;
+
+            if (firstToken)
+            {
+                firstToken = false;
+                skipLiteralExtraction = t.Type is TokenType.Pragma
+                                              or TokenType.Create
+                                              or TokenType.Drop
+                                              or TokenType.Alter
+                                              or TokenType.Attach
+                                              or TokenType.Detach
+                                              or TokenType.Vacuum
+                                              or TokenType.Analyze
+                                              or TokenType.Reindex;
+            }
+
+            if (sb.Length > 0)
+            {
+                bool noSpaceBefore = t.Type is TokenType.Comma or TokenType.RParen
+                                              or TokenType.Dot or TokenType.Semi;
+                bool noSpaceAfterPrev = prevType is TokenType.LParen or TokenType.Dot;
+                if (!noSpaceBefore && !noSpaceAfterPrev)
+                    sb.Append(' ');
+            }
+
+            bool isLiteral = t.Type is TokenType.String or TokenType.Integer
+                                    or TokenType.Float  or TokenType.Null
+                                    or TokenType.Blob;
+
+            if (isLiteral && !skipLiteralExtraction && !skipNextLiteral)
+            {
+                sb.Append('?');
+                object? value = t.Type switch
+                {
+                    TokenType.Integer => ParseInt64Literal(t.Value),
+                    TokenType.Float   => ParseDoubleLiteral(t.Value),
+                    TokenType.String  => t.Value,          // Tokenizer already unescapes
+                    TokenType.Null    => null,
+                    TokenType.Blob    => ParseBlobLiteral(t.Value),
+                    _                 => null
+                };
+                (literals ??= new List<object?>()).Add(value);
+                prevType = TokenType.Variable;
+            }
+            else if (t.Type == TokenType.Variable)
+            {
+                sb.Append('?');
+                explicitCount++;
+                prevType = TokenType.Variable;
+            }
+            else
+            {
+                sb.Append(t.Value.ToLowerInvariant());
+                prevType = t.Type;
+            }
+
+            skipNextLiteral = t.Type is TokenType.Limit or TokenType.Offset
+                || (skipNextLiteral && t.Type == TokenType.Minus);
+        }
+
+        extractedLiterals = literals;
+        explicitParamCount = explicitCount;
+        return sb.ToString().Trim();
+    }
+
+    private static object? ParseInt64Literal(string text)
+    {
+        ReadOnlySpan<char> span = text;
+        if (span.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            if (long.TryParse(span[2..], NumberStyles.HexNumber, null, out long hex))
+                return hex;
+        }
+        if (long.TryParse(span, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n))
+            return n;
+        if (double.TryParse(span, NumberStyles.Any, CultureInfo.InvariantCulture, out double d))
+            return d;
+        return text;
+    }
+
+    private static double ParseDoubleLiteral(string text) =>
+        double.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out double d)
+            ? d : 0.0;
+
+    private static byte[] ParseBlobLiteral(string hexText)
+    {
+        if (string.IsNullOrEmpty(hexText))
+            return [];
+        int byteCount = hexText.Length / 2;
+        var bytes = new byte[byteCount];
+        for (int i = 0; i < byteCount; i++)
+            bytes[i] = Convert.ToByte(hexText.Substring(i * 2, 2), 16);
+        return bytes;
     }
 }

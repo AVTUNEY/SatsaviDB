@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using SatsaviDB;
 using SatsaviDB.Compiler;
+using SatsaviDB.Vdbe;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -81,11 +82,22 @@ internal static class DbHelper
         using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
         using var rdr = cmd.ExecuteReader();
+        int n = rdr.FieldCount;
         while (rdr.Read())
         {
-            var cols = new string[rdr.FieldCount];
-            for (var i = 0; i < rdr.FieldCount; i++)
-                cols[i] = rdr.IsDBNull(i) ? "null" : (rdr.GetValue(i)?.ToString() ?? "null");
+            var cols = new string[n];
+            for (var i = 0; i < n; i++)
+            {
+                cols[i] = rdr.GetColumnType(i) switch
+                {
+                    ColumnType.Null    => "null",
+                    ColumnType.Integer => rdr.GetInt64(i).ToString(),
+                    ColumnType.Float   => rdr.GetDouble(i).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ColumnType.Text    => rdr.GetString(i) ?? "null",
+                    ColumnType.Blob    => "(blob)",
+                    _                  => "null",
+                };
+            }
             rows.Add(cols);
         }
         return rows;

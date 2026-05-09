@@ -35,6 +35,9 @@ public static class VdbeMem
     internal static readonly Action<object?> s_returnByteArrayToPool =
         static _ => { };
 
+    internal static readonly Action<object?> s_returnByteArrayToSharedPool =
+        static obj => ArrayPool<byte>.Shared.Return((byte[])obj!);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -109,11 +112,11 @@ public static class VdbeMem
             Span<byte> tmp = stackalloc byte[24];
             if (Utf8Formatter.TryFormat(m.I, tmp, out int written))
             {
-                byte[] bytes = new byte[written];
+                byte[] bytes = ArrayPool<byte>.Shared.Rent(written);
                 tmp.Slice(0, written).CopyTo(bytes);
                 m.Z = bytes;
                 m.N = written;
-                m.XDel = null;
+                m.XDel = s_returnByteArrayToSharedPool;
                 m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
                 m.Enc = TextEncoding.Utf8;
                 return;
@@ -145,12 +148,12 @@ public static class VdbeMem
                 if (c == (byte)'.' || c == (byte)'E' || c == (byte)'e') { needsDot = false; break; }
             }
             int total = written + (needsDot ? 2 : 0);
-            byte[] bytes = new byte[total];
+            byte[] bytes = ArrayPool<byte>.Shared.Rent(total);
             tmp.Slice(0, written).CopyTo(bytes);
             if (needsDot) { bytes[written] = (byte)'.'; bytes[written + 1] = (byte)'0'; }
             m.Z = bytes;
             m.N = total;
-            m.XDel = null;
+            m.XDel = s_returnByteArrayToSharedPool;
             m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
             m.Enc = TextEncoding.Utf8;
             return;

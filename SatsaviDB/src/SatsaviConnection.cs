@@ -330,49 +330,70 @@ public sealed class SatsaviConnection : IDisposable
 
         if (EnableQueryPlanCache)
         {
-            string normalized = SqlNormalizer.Normalize(sql);
+            string normalized = SqlNormalizer.NormalizeWithParams(
+                sql, out var extractedLiterals, out int explicitCount);
             string schemaKey = GetSchemaKey();
-            string cacheKey = $"{schemaKey}:{normalized}";
+            string cacheKey  = $"{schemaKey}:{normalized}";
 
+            SatsaviStatement stmt;
             if (_queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
             {
-                cachedVdbe!.Btree = _btree;
-                cachedVdbe.Db = this;
-                cachedVdbe.Pc = 0;
-                cachedVdbe.Rc = 0;
-                cachedVdbe.NChange = 0;
+                cachedVdbe!.Btree     = _btree;
+                cachedVdbe.Db         = this;
+                cachedVdbe.Pc         = 0;
+                cachedVdbe.Rc         = 0;
+                cachedVdbe.NChange    = 0;
                 cachedVdbe.EVdbeState = VdbeState.Init;
-                cachedVdbe.ZErrMsg = null;
-                return new SatsaviStatement(cachedVdbe);
+                cachedVdbe.ZErrMsg    = null;
+                stmt = new SatsaviStatement(cachedVdbe);
             }
+            else
+            {
+                Statement ast;
+                try
+                {
+                    var parser = new Parser(normalized, _stringPool);
+                    ast = parser.ParseOne();
+                }
+                catch (SatsaviParseException ex)
+                {
+                    throw new SatsaviException($"Parse error: {ex.Message}");
+                }
+
+                ast.OriginalSql = sql;
+                stmt = SelectCompiler.Compile(ast, Schema, _stringPool);
+                stmt.Vdbe.ZSql   = normalized;
+                stmt.Vdbe.Btree  = _btree;
+                stmt.Vdbe.Db     = this;
+                _queryPlanCache.CachePlan(cacheKey, stmt.Vdbe);
+            }
+
+            if (extractedLiterals != null)
+            {
+                for (int i = 0; i < extractedLiterals.Count; i++)
+                    stmt.BindLiteralValue(explicitCount + i + 1, extractedLiterals[i]);
+            }
+
+            return stmt;
         }
 
-        Statement ast;
+        Statement ast2;
         try
         {
             var parser = new Parser(sql, _stringPool);
-            ast = parser.ParseOne();
+            ast2 = parser.ParseOne();
         }
         catch (SatsaviParseException ex)
         {
             throw new SatsaviException($"Parse error: {ex.Message}");
         }
 
-        ast.OriginalSql = sql;
-        var stmt = SelectCompiler.Compile(ast, Schema, _stringPool);
-        stmt.Vdbe.ZSql = sql;
-        stmt.Vdbe.Btree = _btree;
-        stmt.Vdbe.Db = this;
-
-        if (EnableQueryPlanCache)
-        {
-            string normalized = SqlNormalizer.Normalize(sql);
-            string schemaKey = GetSchemaKey();
-            string cacheKey = $"{schemaKey}:{normalized}";
-            _queryPlanCache.CachePlan(cacheKey, stmt.Vdbe);
-        }
-
-        return stmt;
+        ast2.OriginalSql = sql;
+        var stmt2 = SelectCompiler.Compile(ast2, Schema, _stringPool);
+        stmt2.Vdbe.ZSql  = sql;
+        stmt2.Vdbe.Btree = _btree;
+        stmt2.Vdbe.Db    = this;
+        return stmt2;
     }
 
     private string GetSchemaKey()

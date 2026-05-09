@@ -147,6 +147,18 @@ public sealed class SatsaviStatement : IDisposable
         _v.AVar[s].SetBlob(value, value.Length);
     }
 
+    internal void BindLiteralValue(int index, object? value)
+    {
+        switch (value)
+        {
+            case null:    BindNull(index);          break;
+            case long l:  BindInt64(index, l);      break;
+            case double d: BindDouble(index, d);    break;
+            case string s: BindText(index, s);      break;
+            case byte[] b: BindBlob(index, b);      break;
+        }
+    }
+
     private bool TryVarSlot(int index, out int slot)
     {
         int i = index - 1;
