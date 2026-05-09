@@ -78,6 +78,8 @@ public sealed class SatsaviCommand : IDisposable
     public int ExecuteNonQuery()
     {
         ThrowIfDisposed();
+        if (TryExecuteTclDirectNonQuery(out int tclChanges))
+            return tclChanges;
         if (TryExecuteScriptNonQuery(out int scriptChanges))
             return scriptChanges;
 
@@ -143,6 +145,80 @@ public sealed class SatsaviCommand : IDisposable
         }
 
         return true;
+    }
+
+    private bool TryExecuteTclDirectNonQuery(out int totalChanges)
+    {
+        totalChanges = 0;
+        if (string.IsNullOrWhiteSpace(_commandText))
+            return false;
+
+        var trimmed = _commandText.AsSpan().Trim();
+        if (trimmed.Length == 0 || trimmed.IndexOf(';') >= 0)
+            return false;
+
+        if (Parameters.InternalList.Count != 0)
+            return false;
+
+        if (!trimmed.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("COMMIT", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("END", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("ROLLBACK", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        EnsureConnection();
+
+        Statement ast;
+        try
+        {
+            var parser = new Parser(_commandText);
+            ast = parser.ParseOne();
+        }
+        catch (SatsaviParseException)
+        {
+            return false;
+        }
+
+        switch (ast)
+        {
+            case BeginStmt beg:
+                try
+                {
+                    Connection!.BeginTransactionDirect(beg.Mode switch
+                    {
+                        TransactionMode.Immediate => TransactionIsolationLevel.Immediate,
+                        TransactionMode.Exclusive => TransactionIsolationLevel.Exclusive,
+                        _ => TransactionIsolationLevel.Deferred,
+                    });
+                    return true;
+                }
+                catch (InvalidOperationException)
+                {
+                    throw new SatsaviException("cannot start a transaction within a transaction");
+                }
+            case CommitStmt:
+                try
+                {
+                    Connection!.CommitTransactionDirect();
+                    return true;
+                }
+                catch (InvalidOperationException)
+                {
+                    throw new SatsaviException("cannot commit - no transaction is active");
+                }
+            case RollbackStmt rb when rb.Savepoint == null:
+                try
+                {
+                    Connection!.RollbackTransactionDirect();
+                    return true;
+                }
+                catch (InvalidOperationException)
+                {
+                    throw new SatsaviException("cannot rollback - no transaction is active");
+                }
+            default:
+                return false;
+        }
     }
 
     private static bool IsDdlStatement(string sql)

@@ -19,14 +19,14 @@ public sealed class SatsaviTransaction : IDisposable
     public void Commit()
     {
         CheckActive();
-        _conn.ExecuteNonQuery("COMMIT");
+        _conn.CommitTransactionDirect();
         Finish();
     }
 
     public void Rollback()
     {
         if (!IsActive) return;
-        try { _conn.ExecuteNonQuery("ROLLBACK"); }
+        try { _conn.RollbackTransactionDirect(); }
         catch { }
         Finish();
     }

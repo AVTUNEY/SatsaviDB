@@ -247,13 +247,7 @@ public sealed class SatsaviConnection : IDisposable
         if (InExplicitTransaction || _currentTransaction?.IsActive == true)
             throw new InvalidOperationException("A transaction is already active.");
 
-        string mode = level switch
-        {
-            TransactionIsolationLevel.Immediate => "IMMEDIATE",
-            TransactionIsolationLevel.Exclusive => "EXCLUSIVE",
-            _ => "DEFERRED",
-        };
-        ExecuteNonQuery($"BEGIN {mode}");
+        BeginTransactionDirect(level);
         _currentTransaction = new SatsaviTransaction(this, level);
         return _currentTransaction;
     }
@@ -270,6 +264,63 @@ public sealed class SatsaviConnection : IDisposable
         InExplicitTransaction = false;
         _currentTransaction?.CompleteExternally();
         _currentTransaction = null;
+    }
+
+    internal void BeginTransactionDirect(TransactionIsolationLevel level)
+    {
+        EnsureOpen();
+        if (InExplicitTransaction || _currentTransaction?.IsActive == true)
+            throw new InvalidOperationException("A transaction is already active.");
+
+        int wrflag = level switch
+        {
+            TransactionIsolationLevel.Immediate => 1,
+            TransactionIsolationLevel.Exclusive => 2,
+            _ => 0,
+        };
+
+        var rc = _btree?.BeginTrans(wrflag, out _ ) ?? ResultCode.OK;
+        if (rc != ResultCode.OK)
+            throw new SatsaviException("Cannot begin transaction.", rc);
+
+        OnExplicitTransactionStarted();
+    }
+
+    internal void CommitTransactionDirect()
+    {
+        EnsureOpen();
+        if (!InExplicitTransaction && _currentTransaction?.IsActive != true)
+            throw new InvalidOperationException("No transaction is active.");
+
+        OnExplicitTransactionEnded();
+        if (DeferredFkViolations > 0)
+        {
+            DeferredFkViolations = 0;
+            _btree?.Rollback(0, 0);
+            throw new SatsaviException("FOREIGN KEY constraint failed", (int)ResultCode.Constraint, ExtendedResultCode.ConstraintForeignKey);
+        }
+
+        var rc = _btree?.Commit() ?? ResultCode.OK;
+        if (rc == ResultCode.OK)
+        {
+            DeferredFkViolations = 0;
+            return;
+        }
+
+        DeferredFkViolations = 0;
+        _btree?.Rollback(0, 0);
+        throw new SatsaviException("Cannot commit transaction.", rc);
+    }
+
+    internal void RollbackTransactionDirect()
+    {
+        EnsureOpen();
+        if (!InExplicitTransaction && _currentTransaction?.IsActive != true)
+            throw new InvalidOperationException("No transaction is active.");
+
+        DeferredFkViolations = 0;
+        _btree?.Rollback(0, 0);
+        OnExplicitTransactionEnded();
     }
 
     public SatsaviStatement Prepare(string sql)
