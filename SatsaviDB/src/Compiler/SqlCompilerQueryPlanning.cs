@@ -17,7 +17,7 @@ public struct WhereTerm
 
 public sealed class QueryPlan
 {
-    public enum PlanType { FullScan, RowidEquality, IndexEquality, IndexRange, IndexIsNull, IndexMultiPoint }
+    public enum PlanType { FullScan, RowidEquality, RowidRange, IndexEquality, IndexRange, IndexIsNull, IndexMultiPoint }
     public PlanType Type = PlanType.FullScan;
     public WhereTerm? EqualityTerm;
     public WhereTerm? LowerBound;
@@ -243,4 +243,3 @@ public static class QueryPlanningHelpers
         return null;
     }
 }
-

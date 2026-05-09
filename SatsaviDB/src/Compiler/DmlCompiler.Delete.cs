@@ -225,6 +225,64 @@ internal static partial class DmlCompiler
                 EmitDeleteRow(cursor);
                 b.ResolveLabel(exitLD);
             }
+            else if (delQPlan.Type == QueryPlan.PlanType.RowidRange)
+            {
+                int exitLD = b.MakeLabel();
+
+                if (delQPlan.LowerBound != null)
+                {
+                    int rowidRegD = ctx.AllocTemp();
+                    ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, rowidRegD, ctx);
+                    var seekOp = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+                    b.AddOp4Int(seekOp, cursor, exitLD, rowidRegD, 1);
+                }
+                else
+                {
+                    b.AddOp2(Opcode.Rewind, cursor, exitLD);
+                }
+
+                int loopTopD = b.Vdbe.NOp;
+
+                if (delQPlan.UpperBound != null)
+                {
+                    int rowidRegD2 = ctx.AllocTemp();
+                    int upperRegD = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Rowid, cursor, rowidRegD2);
+                    ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, upperRegD, ctx);
+                    var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
+                    b.AddOp3(stopOpD, rowidRegD2, exitLD, upperRegD);
+                }
+
+                if (delQPlan.RemainingTerms.Count > 0 && del.Where != null)
+                {
+                    int condRegD = ctx.AllocTemp();
+                    ExprCompiler.Compile(del.Where, condRegD, ctx);
+                    int skipLD = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, condRegD, skipLD);
+                    if (delLimitReg >= 0)
+                    {
+                        b.AddOp3(Opcode.Ge, delLimitCountReg, exitLD, delLimitReg);
+                        b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
+                    }
+                    EmitDeleteRow(cursor);
+                    b.ResolveLabel(skipLD);
+                }
+                else
+                {
+                    if (delLimitReg >= 0)
+                    {
+                        b.AddOp3(Opcode.Ge, delLimitCountReg, exitLD, delLimitReg);
+                        b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
+                    }
+                    int currentRowidReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Rowid, cursor, currentRowidReg);
+                    EmitDeleteRow(cursor);
+                    b.AddOp4Int(Opcode.SeekGT, cursor, exitLD, currentRowidReg, 1);
+                    b.AddOp2(Opcode.Goto, 0, loopTopD);
+                }
+
+                b.ResolveLabel(exitLD);
+            }
             else if ((delQPlan.Type == QueryPlan.PlanType.IndexEquality ||
                       delQPlan.Type == QueryPlan.PlanType.IndexRange) &&
                      schema.FindIndex(delQPlan.IndexName!) != null)

@@ -375,6 +375,56 @@ internal static partial class DmlCompiler
                 EmitUpdateBody();
                 b.ResolveLabel(exitLU);
             }
+            else if (updQPlan.Type == QueryPlan.PlanType.RowidRange)
+            {
+                int exitLU = b.MakeLabel();
+
+                if (updQPlan.LowerBound != null)
+                {
+                    int rowidRegU = ctx.AllocTemp();
+                    ExprCompiler.Compile(updQPlan.LowerBound.Value.ValueExpr, rowidRegU, ctx);
+                    var seekOpU = updQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+                    b.AddOp4Int(seekOpU, cursor, exitLU, rowidRegU, 1);
+                }
+                else
+                {
+                    b.AddOp2(Opcode.Rewind, cursor, exitLU);
+                }
+
+                int loopTopU = b.Vdbe.NOp;
+
+                if (updQPlan.UpperBound != null)
+                {
+                    int rowidRegU2 = ctx.AllocTemp();
+                    int upperRegU = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Rowid, cursor, rowidRegU2);
+                    ExprCompiler.Compile(updQPlan.UpperBound.Value.ValueExpr, upperRegU, ctx);
+                    var stopOpU = updQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
+                    b.AddOp3(stopOpU, rowidRegU2, exitLU, upperRegU);
+                }
+
+                if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
+                {
+                    int condRegU = ctx.AllocTemp();
+                    ExprCompiler.Compile(upd.Where, condRegU, ctx);
+                    int skipLU = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, condRegU, skipLU);
+                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+                    EmitUpdateBody();
+                    b.ResolveLabel(skipLU);
+                }
+                else
+                {
+                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+                    int currentRowidReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Rowid, cursor, currentRowidReg);
+                    EmitUpdateBody();
+                    b.AddOp4Int(Opcode.SeekGT, cursor, exitLU, currentRowidReg, 1);
+                    b.AddOp2(Opcode.Goto, 0, loopTopU);
+                }
+
+                b.ResolveLabel(exitLU);
+            }
             else if ((updQPlan.Type == QueryPlan.PlanType.IndexEquality ||
                       updQPlan.Type == QueryPlan.PlanType.IndexRange) &&
                      schema.FindIndex(updQPlan.IndexName!) != null)

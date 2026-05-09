@@ -2580,6 +2580,19 @@ public static partial class SelectCompiler
 
                 b.AddOp4(Opcode.SorterOpen, aggOutSorterCur, nAggOrderBy, 0,
                          new P4Union { Ai = descFlagsOut }, P4Type.IntArray);
+                if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null && !sel.WithTies)
+                {
+                    var sortMeta = new SortMetadata
+                    {
+                        SorterCursor = aggOutSorterCur,
+                        UseExternalSort = true,
+                        Limit = (int)sel.Limit.IntVal,
+                        SortColumnCount = nAggOrderBy,
+                        SortDescending = descFlagsOut.Length > 0 && descFlagsOut[0] == 1
+                    };
+                    b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+                    b.Vdbe.SortMetadata[aggOutSorterCur] = sortMeta;
+                }
                 aggOutSortBase = ctx.AllocTemp(nAggOrderBy + nCols);
             }
 

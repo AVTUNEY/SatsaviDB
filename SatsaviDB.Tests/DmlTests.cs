@@ -386,6 +386,19 @@ public sealed class DmlEdgeCaseTests : IDisposable
     }
 
     [Fact]
+    public void DeletePrimaryKeyRange_UsesSeekPath()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE pkdel (id INTEGER PRIMARY KEY, val TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO pkdel VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')");
+
+        DbHelper.Exec(_conn, "DELETE FROM pkdel WHERE id > 3");
+        Assert.Equal(["1", "2", "3"], DbHelper.Column(_conn, "SELECT id FROM pkdel ORDER BY id"));
+
+        var explainRows = DbHelper.Query(_conn, "EXPLAIN DELETE FROM pkdel WHERE id > 3");
+        Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "SeekGT" || c?.ToString() == "SeekGE"));
+    }
+
+    [Fact]
     public void UpdateFrom()
     {
         DbHelper.Exec(_conn, "CREATE TABLE bonus (id INTEGER, extra REAL)");
@@ -395,4 +408,3 @@ public sealed class DmlEdgeCaseTests : IDisposable
         Assert.Equal("9.0", DbHelper.Scalar(_conn, "SELECT score FROM t WHERE id=2"));
     }
 }
-

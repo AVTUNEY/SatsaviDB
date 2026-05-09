@@ -527,11 +527,19 @@ public static partial class SelectCompiler
         if (pkCol != null)
         {
             WhereTerm? eqTerm = null;
+            WhereTerm? lbTerm = null;
+            WhereTerm? ubTerm = null;
             foreach (var t in terms)
             {
-                if (string.Equals(t.ColName, pkCol.Name, StringComparison.OrdinalIgnoreCase)
-                    && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
-                    && t.Op == "=") { eqTerm = t; break; }
+                if (!string.Equals(t.ColName, pkCol.Name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!string.IsNullOrEmpty(t.TableAlias)
+                    && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (t.Op == "=") { eqTerm = t; break; }
+                if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) lbTerm = t;
+                else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) ubTerm = t;
             }
 
             if (eqTerm != null)
@@ -540,6 +548,18 @@ public static partial class SelectCompiler
                 plan.EqualityTerm = eqTerm;
                 plan.UsedTerms.Add(eqTerm.Value);
                 plan.RemainingTerms.Remove(eqTerm.Value);
+                return plan;
+            }
+
+            if (lbTerm != null || ubTerm != null)
+            {
+                plan.Type = QueryPlan.PlanType.RowidRange;
+                plan.LowerBound = lbTerm;
+                plan.UpperBound = ubTerm;
+                plan.LowerOp = lbTerm?.Op;
+                plan.UpperOp = ubTerm?.Op;
+                if (lbTerm != null) { plan.UsedTerms.Add(lbTerm.Value); plan.RemainingTerms.Remove(lbTerm.Value); }
+                if (ubTerm != null) { plan.UsedTerms.Add(ubTerm.Value); plan.RemainingTerms.Remove(ubTerm.Value); }
                 return plan;
             }
         }

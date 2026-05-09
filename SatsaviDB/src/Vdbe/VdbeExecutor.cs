@@ -1882,70 +1882,110 @@ public sealed partial class VdbeExecutor
                 case Opcode.SeekGE:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.IndexData == null) break;
                         int nCols = op.P4.I;
-                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                        if (cur?.IndexData != null)
+                        {
+                            var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                            cur.IndexReadIdx = cur.IndexData.FindFirstGE(keys, nCols);
+                            if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
 
+                            cur.NullRow = false;
 
-                        cur.IndexReadIdx = cur.IndexData.FindFirstGE(keys, nCols);
-                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                            if (GlobalConfig.Instance.EnableIndexSeekBatching &&
+                                cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
+                            {
+                                int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
+                                for (int i = 1; i <= prefetchCount; i++)
+                                {
+                                    if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
+                                    {
+                                        _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
+                                    }
+                                }
+                            }
+                            break;
+                        }
+
+                        if (cur?.PBtCursor == null) break;
+                        long rid = IntVal(aMem[op.P3]);
+                        var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                        if (rc2 != ResultCode.OK || pRes == 1)
                         {
                             cur.NullRow = true;
                             pc = op.P2;
                             continue;
                         }
 
+                        cur.ARow = null;
                         cur.NullRow = false;
-
-
-                        if (GlobalConfig.Instance.EnableIndexSeekBatching &&
-                            cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
-                        {
-                            int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
-                            for (int i = 1; i <= prefetchCount; i++)
-                            {
-                                if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
-                                {
-
-
-                                    _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
-                                }
-                            }
-                        }
                         break;
                     }
 
                 case Opcode.SeekGT:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.IndexData == null) break;
                         int nCols = op.P4.I;
-                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                        if (cur?.IndexData != null)
+                        {
+                            var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
+                            cur.IndexReadIdx = cur.IndexData.FindFirstGT(keys, nCols);
+                            if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
 
+                            cur.NullRow = false;
 
-                        cur.IndexReadIdx = cur.IndexData.FindFirstGT(keys, nCols);
-                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                            if (GlobalConfig.Instance.EnableIndexSeekBatching &&
+                                cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
+                            {
+                                int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
+                                for (int i = 1; i <= prefetchCount; i++)
+                                {
+                                    if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
+                                    {
+                                        _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
+                                    }
+                                }
+                            }
+                            break;
+                        }
+
+                        if (cur?.PBtCursor == null) break;
+                        long rid = IntVal(aMem[op.P3]);
+                        var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                        if (rc2 != ResultCode.OK)
                         {
                             cur.NullRow = true;
                             pc = op.P2;
                             continue;
                         }
-
-                        cur.NullRow = false;
-
-
-                        if (GlobalConfig.Instance.EnableIndexSeekBatching &&
-                            cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
+                        if (pRes == 1)
                         {
-                            int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
-                            for (int i = 1; i <= prefetchCount; i++)
+                            cur.NullRow = true;
+                            pc = op.P2;
+                            continue;
+                        }
+                        if (pRes == 0)
+                        {
+                            var nrc = cur.PBtCursor.Next(0);
+                            if (nrc != ResultCode.OK || cur.PBtCursor.Eof())
                             {
-                                if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
-                                {
-                                    _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
-                                }
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
                             }
                         }
+
+                        cur.ARow = null;
+                        cur.NullRow = false;
                         break;
                     }
 
