@@ -1,18 +1,25 @@
+using System.Buffers;
 using SatsaviDB.Functions;
+using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
+    private static readonly ArrayPool<SatsaviAggContext> s_groupAggContextArrayPool = ArrayPool<SatsaviAggContext>.Shared;
+
     private sealed class GroupAggEntry
     {
-        public required Mem[] Keys { get; init; }
-        public required SatsaviAggContext[] Aggs { get; init; }
+        public required Mem[] Keys;
+        public required int KeyCount;
+        public required SatsaviAggContext[] Aggs;
+        public required int AggCount;
+        public GroupAggEntry? CollisionNext;
     }
 
     private sealed class GroupAggState
     {
-        public readonly Dictionary<RowFingerprint, List<GroupAggEntry>> Buckets = new();
+        public readonly Dictionary<RowFingerprint, GroupAggEntry> Buckets = new();
         public readonly List<GroupAggEntry> Entries = new();
         public int ReadIndex = -1;
     }
@@ -41,42 +48,53 @@ public sealed partial class VdbeExecutor
         var keys = aMem.AsSpan(keyBase, spec.KeyCount);
         var fp = MakeRowFingerprint(keys);
         GroupAggEntry? entry = null;
-        if (state.Buckets.TryGetValue(fp, out var bucket))
+        if (state.Buckets.TryGetValue(fp, out var head))
         {
-            foreach (var candidate in bucket)
+            for (var candidate = head; candidate != null; candidate = candidate.CollisionNext)
             {
-                if (GroupAggKeysEqual(candidate.Keys, keys))
+                if (GroupAggKeysEqual(candidate.Keys, candidate.KeyCount, keys))
                 {
                     entry = candidate;
                     break;
                 }
             }
         }
-        else
-        {
-            bucket = new List<GroupAggEntry>(1);
-            state.Buckets[fp] = bucket;
-        }
 
         if (entry == null)
         {
-            var keyCopies = new Mem[spec.KeyCount];
+            var keyCopies = MemArrayPool.Rent(spec.KeyCount);
             for (int i = 0; i < spec.KeyCount; i++)
                 BuiltinFunctions.Copy(keys[i], ref keyCopies[i]);
 
-            var aggs = new SatsaviAggContext[spec.Functions.Length];
-            for (int i = 0; i < aggs.Length; i++)
+            var aggs = s_groupAggContextArrayPool.Rent(spec.Functions.Length);
+            for (int i = 0; i < spec.Functions.Length; i++)
                 aggs[i] = AggregateContextPool.Rent();
 
-            entry = new GroupAggEntry { Keys = keyCopies, Aggs = aggs };
-            bucket.Add(entry);
+            entry = new GroupAggEntry
+            {
+                Keys = keyCopies,
+                KeyCount = spec.KeyCount,
+                Aggs = aggs,
+                AggCount = spec.Functions.Length,
+            };
+
+            if (head != null)
+            {
+                entry.CollisionNext = head;
+                state.Buckets[fp] = entry;
+            }
+            else
+            {
+                state.Buckets[fp] = entry;
+            }
+
             state.Entries.Add(entry);
         }
 
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
-            var func = FunctionRegistry.Lookup(fn.FunctionName);
+            var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
             if (func?.Step == null)
                 continue;
 
@@ -125,7 +143,7 @@ public sealed partial class VdbeExecutor
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
-            var func = FunctionRegistry.Lookup(fn.FunctionName);
+            var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
             if (func?.Final == null)
             {
                 aMem[resultBase + fn.ResultColumnIndex].SetNull();
@@ -144,12 +162,12 @@ public sealed partial class VdbeExecutor
         _groupAggStates.Clear();
     }
 
-    private static bool GroupAggKeysEqual(Mem[] storedKeys, ReadOnlySpan<Mem> currentKeys)
+    private static bool GroupAggKeysEqual(Mem[] storedKeys, int storedKeyCount, ReadOnlySpan<Mem> currentKeys)
     {
-        if (storedKeys.Length != currentKeys.Length)
+        if (storedKeyCount != currentKeys.Length)
             return false;
 
-        for (int i = 0; i < storedKeys.Length; i++)
+        for (int i = 0; i < storedKeyCount; i++)
         {
             if (BuiltinFunctions.MemCompare(storedKeys[i], currentKeys[i]) != 0)
                 return false;
@@ -162,10 +180,16 @@ public sealed partial class VdbeExecutor
     {
         foreach (var entry in state.Entries)
         {
-            for (int i = 0; i < entry.Keys.Length; i++)
+            for (int i = 0; i < entry.KeyCount; i++)
                 entry.Keys[i].Release();
-            for (int i = 0; i < entry.Aggs.Length; i++)
+            Array.Clear(entry.Keys, 0, entry.KeyCount);
+            MemArrayPool.Return(entry.Keys, clearBuffer: false);
+
+            for (int i = 0; i < entry.AggCount; i++)
                 AggregateContextPool.Return(entry.Aggs[i]);
+            Array.Clear(entry.Aggs, 0, entry.AggCount);
+            s_groupAggContextArrayPool.Return(entry.Aggs, clearArray: false);
+            entry.CollisionNext = null;
         }
 
         state.Buckets.Clear();

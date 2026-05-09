@@ -14,8 +14,7 @@ public static class AggregateContextPool
         if (Pool.TryPop(out var context))
         {
             Interlocked.Decrement(ref _pooledCount);
-            context.UserData = null;
-            context.ArgCount = 0;
+            context.Reset();
             return context;
         }
 
@@ -27,8 +26,7 @@ public static class AggregateContextPool
         if (context == null)
             return;
 
-        context.UserData = null;
-        context.ArgCount = 0;
+        context.Reset();
 
         if (Volatile.Read(ref _pooledCount) >= MaxPoolSize)
             return;

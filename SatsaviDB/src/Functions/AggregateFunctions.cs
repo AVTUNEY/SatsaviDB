@@ -33,93 +33,72 @@ internal static class AggregateFunctions
     private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
         => FunctionRegistry.Register(new FuncDef(name, nArg, step, final, inverse));
 
-    private sealed class CountState { public long N; }
-
     private static void CountStep(SatsaviAggContext agg, Mem[] args)
     {
-        agg.UserData ??= new CountState();
-        var st = (CountState)agg.UserData;
-
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) == 0)
-            st.N++;
+            agg.Long0++;
     }
 
     private static void CountFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
-        var st = agg.UserData as CountState;
-        ctx.SetInt64(st?.N ?? 0);
+        ctx.SetInt64(agg.Long0);
     }
 
     private static void CountInverse(SatsaviAggContext agg, Mem[] args)
     {
-        var st = agg.UserData as CountState;
-        if (st == null) return;
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) == 0)
-            if (st.N > 0) st.N--;
-    }
-
-    private sealed class SumState
-    {
-        public double Sum;
-        public bool HasReal;
-        public bool HasValue;
-        public long ISum;
-        public bool Overflow;
+            if (agg.Long0 > 0) agg.Long0--;
     }
 
     private static void SumStep(SatsaviAggContext agg, Mem[] args)
     {
-        agg.UserData ??= new SumState();
-        var st = (SumState)agg.UserData;
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-        st.HasValue = true;
+        agg.Bool1 = true;
         if ((args[0].Flags & MemFlags.Real) != 0)
         {
-            st.HasReal = true;
-            st.Sum += args[0].R;
+            agg.Bool0 = true;
+            agg.Double0 += args[0].R;
         }
         else if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
         {
-            if (!st.Overflow)
+            if (!agg.Bool2)
             {
-                try { st.ISum = checked(st.ISum + args[0].I); }
-                catch { st.Overflow = true; }
+                try { agg.Long0 = checked(agg.Long0 + args[0].I); }
+                catch { agg.Bool2 = true; }
             }
-            st.Sum += (double)args[0].I;
+            agg.Double0 += (double)args[0].I;
         }
         else
         {
             double v = BuiltinFunctions.ParseDouble(args[0]);
-            st.HasReal = true;
-            st.Sum += v;
+            agg.Bool0 = true;
+            agg.Double0 += v;
         }
     }
 
     private static void SumFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
-        var st = agg.UserData as SumState;
-        if (st == null || !st.HasValue) { ctx.SetNull(); return; }
-        if (!st.HasReal && !st.Overflow) ctx.SetInt64(st.ISum);
-        else ctx.SetDouble(st.Sum);
+        if (!agg.Bool1) { ctx.SetNull(); return; }
+        if (!agg.Bool0 && !agg.Bool2) ctx.SetInt64(agg.Long0);
+        else ctx.SetDouble(agg.Double0);
     }
 
     private static void SumInverse(SatsaviAggContext agg, Mem[] args)
     {
-        var st = agg.UserData as SumState;
-        if (st == null || args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (!agg.Bool1 || args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
         if ((args[0].Flags & MemFlags.Real) != 0)
-            st.Sum -= args[0].R;
+            agg.Double0 -= args[0].R;
         else if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
         {
-            if (!st.Overflow)
+            if (!agg.Bool2)
             {
-                try { st.ISum = checked(st.ISum - args[0].I); }
-                catch { st.Overflow = true; }
+                try { agg.Long0 = checked(agg.Long0 - args[0].I); }
+                catch { agg.Bool2 = true; }
             }
-            st.Sum -= (double)args[0].I;
+            agg.Double0 -= (double)args[0].I;
         }
         else
-            st.Sum -= BuiltinFunctions.ParseDouble(args[0]);
+            agg.Double0 -= BuiltinFunctions.ParseDouble(args[0]);
     }
 
     private static void TotalStep(SatsaviAggContext agg, Mem[] args)
@@ -127,42 +106,35 @@ internal static class AggregateFunctions
 
     private static void TotalFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
-        var st = agg.UserData as SumState;
         double total = 0.0;
-        if (st != null && st.HasValue)
-            total = (!st.HasReal && !st.Overflow) ? (double)st.ISum : st.Sum;
+        if (agg.Bool1)
+            total = (!agg.Bool0 && !agg.Bool2) ? (double)agg.Long0 : agg.Double0;
         ctx.SetDouble(total);
     }
 
-    private sealed class AvgState { public double Sum; public long Count; }
-
     private static void AvgStep(SatsaviAggContext agg, Mem[] args)
     {
-        agg.UserData ??= new AvgState();
-        var st = (AvgState)agg.UserData;
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-        st.Sum += (args[0].Flags & MemFlags.Real) != 0 ? args[0].R :
-                  (args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)args[0].I :
-                  BuiltinFunctions.ParseDouble(args[0]);
-        st.Count++;
+        agg.Double0 += (args[0].Flags & MemFlags.Real) != 0 ? args[0].R :
+                       (args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)args[0].I :
+                       BuiltinFunctions.ParseDouble(args[0]);
+        agg.Long0++;
     }
 
     private static void AvgFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
-        var st = agg.UserData as AvgState;
-        if (st == null || st.Count == 0) { ctx.SetNull(); return; }
-        ctx.SetDouble(st.Sum / st.Count);
+        if (agg.Long0 == 0) { ctx.SetNull(); return; }
+        ctx.SetDouble(agg.Double0 / agg.Long0);
     }
 
     private static void AvgInverse(SatsaviAggContext agg, Mem[] args)
     {
-        var st = agg.UserData as AvgState;
-        if (st == null || args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (agg.Long0 == 0 || args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
         var v = (args[0].Flags & MemFlags.Real) != 0 ? args[0].R :
                 (args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)args[0].I :
                 BuiltinFunctions.ParseDouble(args[0]);
-        st.Sum -= v;
-        if (st.Count > 0) st.Count--;
+        agg.Double0 -= v;
+        agg.Long0--;
     }
 
     private sealed class MinMaxState { public Mem Best = new() { Flags = MemFlags.Null }; public bool HasBest; public bool IsMax; }
@@ -441,4 +413,3 @@ internal static class AggregateFunctions
         BuiltinFunctions.CopyMemToCtx(st.Value, ctx);
     }
 }
-

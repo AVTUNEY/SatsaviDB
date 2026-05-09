@@ -49,6 +49,23 @@ public sealed class SatsaviAggContext
 {
     public object? UserData;
     public int ArgCount { get; set; }
+    public long Long0;
+    public double Double0;
+    public bool Bool0;
+    public bool Bool1;
+    public bool Bool2;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Reset()
+    {
+        UserData = null;
+        ArgCount = 0;
+        Long0 = 0;
+        Double0 = 0;
+        Bool0 = false;
+        Bool1 = false;
+        Bool2 = false;
+    }
 }
 
 public delegate void SatsaviScalarFunc(SatsaviContext ctx, Mem[] args);
@@ -109,4 +126,3 @@ public static class FunctionRegistry
         return _funcs.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
     }
 }
-
