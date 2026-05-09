@@ -429,7 +429,7 @@ public sealed class SorterState
         EnsureCapacity(RowCount + 1, n);
         int dst = RowCount * n;
         for (int k = 0; k < n; k++)
-            SorterCloneInto(ref Buf[dst + k], aMem[srcBase + k]);
+            SorterCloneInto(ref Buf[dst + k], in aMem[srcBase + k]);
         RowCount++;
     }
 
@@ -444,7 +444,7 @@ public sealed class SorterState
             SorterReleaseMem(ref Buf[start + i]);
     }
 
-    private static void SorterCloneInto(ref Mem dst, Mem src)
+    private static void SorterCloneInto(ref Mem dst, in Mem src)
     {
         var prev = dst.Z;
         var prevFlags = dst.Flags;

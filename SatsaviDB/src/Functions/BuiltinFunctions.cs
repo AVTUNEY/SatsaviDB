@@ -178,9 +178,9 @@ internal static partial class BuiltinFunctions
         return 0;
     }
 
-    private static bool IsNull(Mem m) => (m.Flags & MemFlags.Null) != 0;
+    private static bool IsNull(in Mem m) => (m.Flags & MemFlags.Null) != 0;
 
-    internal static double ParseDouble(Mem m)
+    internal static double ParseDouble(in Mem m)
     {
         if ((m.Flags & MemFlags.Real) != 0) return m.R;
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
@@ -190,9 +190,9 @@ internal static partial class BuiltinFunctions
         return 0.0;
     }
 
-    internal static string? StrVal(Mem m) => Str(m);
+    internal static string? StrVal(in Mem m) => Str(m);
 
-    internal static void CopyMemToCtx(Mem m, SatsaviContext ctx)
+    internal static void CopyMemToCtx(in Mem m, SatsaviContext ctx)
     {
         if ((m.Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
         if ((m.Flags & MemFlags.Real) != 0) { ctx.SetDouble(m.R); return; }
@@ -206,7 +206,7 @@ internal static partial class BuiltinFunctions
         ctx.SetText(Str(m) ?? "");
     }
 
-    internal static void Copy(Mem src, ref Mem dst)
+    internal static void Copy(in Mem src, ref Mem dst)
     {
         dst.Release();
         dst.Flags = src.Flags & ~MemFlags.Dyn;
@@ -227,7 +227,7 @@ internal static partial class BuiltinFunctions
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static void ShallowCopyMem(Mem src, ref Mem dst)
+    private static void ShallowCopyMem(in Mem src, ref Mem dst)
     {
         dst.Release();
         dst.I = src.I;
@@ -244,7 +244,7 @@ internal static partial class BuiltinFunctions
         dst.Flags = f;
     }
 
-    internal static int MemCompare(Mem a, Mem b)
+    internal static int MemCompare(in Mem a, in Mem b)
     {
         bool aN = (a.Flags & MemFlags.Null) != 0;
         bool bN = (b.Flags & MemFlags.Null) != 0;
@@ -282,10 +282,10 @@ internal static partial class BuiltinFunctions
                 a.Z.AsSpan(0, a.N), b.Z.AsSpan(0, b.N));
         }
 
-        int TypeOrd(Mem m) =>
+        static int TypeOrd(in Mem m) =>
             (m.Flags & MemFlags.Null) != 0 ? 0 :
             (m.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0 ? 1 :
             (m.Flags & MemFlags.Str) != 0 ? 2 : 3;
-        return TypeOrd(a).CompareTo(TypeOrd(b));
+        return TypeOrd(in a).CompareTo(TypeOrd(in b));
     }
 }

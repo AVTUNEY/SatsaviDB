@@ -195,7 +195,7 @@ public class HashJoinTable
         _rowCapacity = newCapacity;
     }
     
-    public static ulong HashMem(Mem m)
+    public static ulong HashMem(in Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0)
             return 0;

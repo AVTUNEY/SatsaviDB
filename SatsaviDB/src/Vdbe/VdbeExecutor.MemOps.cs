@@ -64,7 +64,7 @@ public sealed partial class VdbeExecutor
         return str;
     }
 
-    private static string GetMemTypeName(Mem m)
+    private static string GetMemTypeName(in Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0) return "NULL";
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return "integer";
@@ -75,7 +75,7 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static long IntVal(Mem m)
+    private static long IntVal(in Mem m)
     {
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
         if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
@@ -89,7 +89,7 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Copy(Mem src, ref Mem dst)
+    private static void Copy(in Mem src, ref Mem dst)
     {
         dst.Release();
         dst.I = src.I;
@@ -107,7 +107,7 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ShallowCopy(Mem src, ref Mem dst)
+    private static void ShallowCopy(in Mem src, ref Mem dst)
     {
         dst.Release();
         dst.I = src.I;
@@ -125,7 +125,7 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ArithOp(Mem a, Mem b, ref Mem res, char op)
+    private static void ArithOp(in Mem a, in Mem b, ref Mem res, char op)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
         {
@@ -200,7 +200,7 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void LogicOp(Mem a, Mem b, ref Mem res, bool isOr)
+    private static void LogicOp(in Mem a, in Mem b, ref Mem res, bool isOr)
     {
         bool aNul = (a.Flags & MemFlags.Null) != 0;
         bool bNul = (b.Flags & MemFlags.Null) != 0;
@@ -220,7 +220,7 @@ public sealed partial class VdbeExecutor
         }
     }
 
-    private string MemToString(Mem m)
+    private string MemToString(in Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0) return "\x00N";
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
@@ -252,7 +252,7 @@ public sealed partial class VdbeExecutor
         return "\x00N";
     }
 
-    private void AppendMemToSb(Mem m, StringBuilder sb)
+    private void AppendMemToSb(in Mem m, StringBuilder sb)
     {
         if ((m.Flags & MemFlags.Null) != 0) { sb.Append("\x00N"); return; }
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { sb.Append('I'); sb.Append(m.I); return; }
@@ -311,11 +311,10 @@ public sealed partial class VdbeExecutor
 
             for (int i = 0; i < row.Length; i++)
             {
-                var m = row[i];
-                h1 ^= (ulong)HashMem(m, (long)(0x9E3779B185EBCA87UL + (uint)i));
+                h1 ^= (ulong)HashMem(in row[i], (long)(0x9E3779B185EBCA87UL + (uint)i));
                 h1 *= 1099511628211UL;
 
-                h2 ^= (ulong)HashMem(m, (long)(0xC2B2AE3D27D4EB4FUL + (uint)(i * 1315423911)));
+                h2 ^= (ulong)HashMem(in row[i], (long)(0xC2B2AE3D27D4EB4FUL + (uint)(i * 1315423911)));
                 h2 = (h2 << 13) | (h2 >> 51);
                 h2 *= 0x9E3779B185EBCA87UL;
             }
@@ -330,7 +329,7 @@ public sealed partial class VdbeExecutor
         return new Mem { Flags = MemFlags.Str | MemFlags.Static, Z = bytes, N = bytes.Length };
     }
 
-    private static long HashMem(Mem m, long seed)
+    private static long HashMem(in Mem m, long seed)
     {
         unchecked
         {
