@@ -94,6 +94,9 @@ public sealed partial class VdbeExecutor
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
+            if (TryStepGroupAggFast(fn, entry.Aggs[i], aMem, argBase))
+                continue;
+
             var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
             if (func?.Step == null)
                 continue;
@@ -143,6 +146,9 @@ public sealed partial class VdbeExecutor
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
+            if (TryLoadGroupAggFast(fn, entry.Aggs[i], ref aMem[resultBase + fn.ResultColumnIndex]))
+                continue;
+
             var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
             if (func?.Final == null)
             {
@@ -174,6 +180,106 @@ public sealed partial class VdbeExecutor
         }
 
         return true;
+    }
+
+    private static bool TryStepGroupAggFast(GroupAggFuncSpec fn, SatsaviAggContext agg, Mem[] aMem, int argBase)
+    {
+        switch (ResolveGroupAggFastKind(fn))
+        {
+            case GroupAggFastKind.CountAll:
+                agg.Long0++;
+                return true;
+
+            case GroupAggFastKind.CountNonNull:
+                if ((aMem[argBase + fn.ArgOffset].Flags & MemFlags.Null) == 0)
+                    agg.Long0++;
+                return true;
+
+            case GroupAggFastKind.Sum:
+                StepGroupAggSum(agg, in aMem[argBase + fn.ArgOffset]);
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryLoadGroupAggFast(GroupAggFuncSpec fn, SatsaviAggContext agg, ref Mem dest)
+    {
+        switch (ResolveGroupAggFastKind(fn))
+        {
+            case GroupAggFastKind.CountAll:
+            case GroupAggFastKind.CountNonNull:
+                dest.SetInt64(agg.Long0);
+                return true;
+
+            case GroupAggFastKind.Sum:
+                if (!agg.Bool1)
+                    dest.SetNull();
+                else if (!agg.Bool0 && !agg.Bool2)
+                    dest.SetInt64(agg.Long0);
+                else
+                    dest.SetDouble(agg.Double0);
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static GroupAggFastKind ResolveGroupAggFastKind(GroupAggFuncSpec fn)
+    {
+        var kind = fn.FastKind;
+        if (kind != GroupAggFastKind.Unresolved)
+            return kind;
+
+        kind = GroupAggFastKind.None;
+        if (string.Equals(fn.FunctionName, "count", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = fn.ArgCount == 0 ? GroupAggFastKind.CountAll :
+                fn.ArgCount == 1 ? GroupAggFastKind.CountNonNull : GroupAggFastKind.None;
+        }
+        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "sum", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = GroupAggFastKind.Sum;
+        }
+
+        fn.FastKind = kind;
+        return kind;
+    }
+
+    private static void StepGroupAggSum(SatsaviAggContext agg, in Mem arg)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+            return;
+
+        agg.Bool1 = true;
+        if ((arg.Flags & MemFlags.Real) != 0)
+        {
+            agg.Bool0 = true;
+            agg.Double0 += arg.R;
+        }
+        else if ((arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (!agg.Bool2)
+            {
+                try
+                {
+                    agg.Long0 = checked(agg.Long0 + arg.I);
+                }
+                catch (OverflowException)
+                {
+                    agg.Bool2 = true;
+                }
+            }
+
+            agg.Double0 += (double)arg.I;
+        }
+        else
+        {
+            agg.Bool0 = true;
+            agg.Double0 += BuiltinFunctions.ParseDouble(in arg);
+        }
     }
 
     private static void ClearGroupAggState(GroupAggState state)

@@ -38,7 +38,7 @@ public sealed partial class VdbeExecutor
     private Mem[]? _searchKeyBuf = null;
 
     private readonly Dictionary<int, HashJoinTable> _hashTables = new();
-    private HashJoinTablePool? _hashTablePool;
+    private static readonly HashJoinTablePool s_hashTablePool = new(50);
 
     private readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)> _subqueryCache = new();
     private readonly Dictionary<string, SatsaviStatement> _preparedStatements = new();
@@ -50,7 +50,7 @@ public sealed partial class VdbeExecutor
     }
 
     private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 32);
-    private HashJoinTablePool HashTablePool => _hashTablePool ??= new HashJoinTablePool(50);
+    private static HashJoinTablePool HashTablePool => s_hashTablePool;
 
 
     public StepResult Step()

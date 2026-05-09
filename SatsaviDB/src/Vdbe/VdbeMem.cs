@@ -29,6 +29,9 @@ public enum Affinity : byte
 
 public static class VdbeMem
 {
+    [ThreadStatic]
+    private static Dictionary<ulong, byte[]>? s_shortTextCache;
+
     internal static readonly Action<object?> s_returnByteArrayToPool =
         static _ => { };
 
@@ -429,7 +432,7 @@ public static class VdbeMem
         if (len > 0)
         {
             if ((serialType & 1) != 0)
-                m.SetStringSpan(buf[..len]);
+                SetDecodedText(ref m, buf[..len]);
             else
                 m.SetBlobSpan(buf[..len]);
         }
@@ -440,5 +443,59 @@ public static class VdbeMem
         }
         return len;
     }
-}
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SetDecodedText(ref Mem m, ReadOnlySpan<byte> data)
+    {
+        const int MaxCachedBytes = 64;
+        const int MaxCachedValues = 1024;
+
+        if (data.Length == 0)
+        {
+            m.SetString(Array.Empty<byte>(), 0);
+            return;
+        }
+
+        if (data.Length > MaxCachedBytes)
+        {
+            m.SetStringSpan(data);
+            return;
+        }
+
+        var cache = s_shortTextCache ??= new Dictionary<ulong, byte[]>(128);
+        ulong key = ShortTextKey(data);
+        if (cache.TryGetValue(key, out var cached) && cached.AsSpan().SequenceEqual(data))
+        {
+            m.Release();
+            m.Z = cached;
+            m.N = cached.Length;
+            m.Flags = MemFlags.Str | MemFlags.Static | MemFlags.Term;
+            m.Enc = TextEncoding.Utf8;
+            return;
+        }
+
+        var copy = data.ToArray();
+        if (cache.Count >= MaxCachedValues)
+            cache.Clear();
+        if (!cache.ContainsKey(key))
+            cache.Add(key, copy);
+
+        m.Release();
+        m.Z = copy;
+        m.N = copy.Length;
+        m.Flags = MemFlags.Str | MemFlags.Static | MemFlags.Term;
+        m.Enc = TextEncoding.Utf8;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ShortTextKey(ReadOnlySpan<byte> data)
+    {
+        ulong hash = 14695981039346656037UL ^ (uint)data.Length;
+        for (int i = 0; i < data.Length; i++)
+        {
+            hash ^= data[i];
+            hash *= 1099511628211UL;
+        }
+        return hash;
+    }
+}

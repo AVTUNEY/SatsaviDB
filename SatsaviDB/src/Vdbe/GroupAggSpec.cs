@@ -1,5 +1,14 @@
 namespace SatsaviDB.Vdbe;
 
+public enum GroupAggFastKind : byte
+{
+    Unresolved = 0,
+    None = 1,
+    CountAll = 2,
+    CountNonNull = 3,
+    Sum = 4,
+}
+
 public sealed class GroupAggFuncSpec
 {
     public required string FunctionName { get; init; }
@@ -7,6 +16,7 @@ public sealed class GroupAggFuncSpec
     public required int ArgOffset { get; init; }
     public required int ResultColumnIndex { get; init; }
     public SatsaviDB.Functions.FuncDef? ResolvedFunction { get; set; }
+    public GroupAggFastKind FastKind { get; set; }
 }
 
 public sealed class GroupAggSpec

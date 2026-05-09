@@ -390,6 +390,7 @@ public class HashJoinTablePool
 {
     private readonly Stack<HashJoinTable> _available;
     private readonly int _maxPoolSize;
+    private readonly object _gate = new();
     private int _created;
 
     public HashJoinTablePool(int maxPoolSize = 100)
@@ -400,12 +401,14 @@ public class HashJoinTablePool
 
     public HashJoinTable Rent(int estimatedRows = 10_000)
     {
-        if (_available.TryPop(out var table))
+        lock (_gate)
         {
-            return table;
+            if (_available.TryPop(out var table))
+                return table;
+
+            _created++;
         }
 
-        _created++;
         return new HashJoinTable(estimatedRows);
     }
 
@@ -413,12 +416,13 @@ public class HashJoinTablePool
     {
         table.Clear();
 
-        if (_available.Count < _maxPoolSize)
+        lock (_gate)
         {
-            _available.Push(table);
+            if (_available.Count < _maxPoolSize)
+                _available.Push(table);
         }
     }
 
-    public int PoolSize => _available.Count;
-    public int TotalCreated => _created;
+    public int PoolSize { get { lock (_gate) return _available.Count; } }
+    public int TotalCreated { get { lock (_gate) return _created; } }
 }
