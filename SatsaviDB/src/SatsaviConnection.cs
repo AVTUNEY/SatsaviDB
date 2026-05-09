@@ -17,6 +17,7 @@ public sealed class SatsaviConnection : IDisposable
     private SatsaviTransaction? _currentTransaction;
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
+    private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     public bool EnableQueryPlanCache { get; set; } = true;
     public QueryPlanCache QueryPlanCache => _queryPlanCache;
@@ -389,6 +390,29 @@ public sealed class SatsaviConnection : IDisposable
     }
 
     internal void InvalidateSchemaKey() => _cachedSchemaKey = null;
+
+    internal bool TryTakeCachedNextRowid(uint rootPage, out long rowid)
+    {
+        if (_nextRowidCache.TryGetValue(rootPage, out rowid))
+        {
+            _nextRowidCache[rootPage] = rowid + 1;
+            return true;
+        }
+
+        rowid = 0;
+        return false;
+    }
+
+    internal void NoteInsertedRowid(uint rootPage, long rowid)
+    {
+        if (!_nextRowidCache.TryGetValue(rootPage, out var next) || rowid >= next)
+            _nextRowidCache[rootPage] = rowid + 1;
+    }
+
+    internal void InvalidateRowidCache(uint rootPage)
+    {
+        _nextRowidCache.Remove(rootPage);
+    }
 
     internal SatsaviStatement GetOrPrepareSubquery(string sql)
     {

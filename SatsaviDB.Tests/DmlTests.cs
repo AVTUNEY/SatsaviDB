@@ -399,6 +399,20 @@ public sealed class DmlEdgeCaseTests : IDisposable
     }
 
     [Fact]
+    public void GeneratedRowidCache_InvalidatesAfterDelete()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE rowid_cache (v TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO rowid_cache VALUES ('a')");
+        DbHelper.Exec(_conn, "INSERT INTO rowid_cache VALUES ('b')");
+        Assert.Equal(["1", "2"], DbHelper.Column(_conn, "SELECT rowid FROM rowid_cache ORDER BY rowid"));
+
+        DbHelper.Exec(_conn, "DELETE FROM rowid_cache");
+        DbHelper.Exec(_conn, "INSERT INTO rowid_cache VALUES ('c')");
+
+        Assert.Equal(["1"], DbHelper.Column(_conn, "SELECT rowid FROM rowid_cache"));
+    }
+
+    [Fact]
     public void UpdateFrom()
     {
         DbHelper.Exec(_conn, "CREATE TABLE bonus (id INTEGER, extra REAL)");

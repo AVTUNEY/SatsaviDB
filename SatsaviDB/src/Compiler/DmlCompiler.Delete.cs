@@ -364,7 +364,18 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
                 }
 
-                EmitDeleteRow(cursor);
+                if (del.Where == null)
+                {
+                    int currentRowidReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Rowid, cursor, currentRowidReg);
+                    EmitDeleteRow(cursor);
+                    b.AddOp4Int(Opcode.SeekGT, cursor, endLabel, currentRowidReg, 1);
+                    b.AddOp2(Opcode.Goto, 0, loopTop);
+                }
+                else
+                {
+                    EmitDeleteRow(cursor);
+                }
 
                 if (del.Where != null) b.ResolveLabel(skipLabel);
 

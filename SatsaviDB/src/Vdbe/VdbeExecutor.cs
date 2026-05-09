@@ -1416,9 +1416,19 @@ public sealed partial class VdbeExecutor
                         }
                         else if (cur?.PBtCursor != null)
                         {
-                            var lrc = cur.PBtCursor.Last(out int pRes);
-                            if (lrc == ResultCode.OK && pRes == 0 && !cur.PBtCursor.Eof())
-                                rowid = cur.PBtCursor.IntegerKey() + 1;
+                            var rowidConn = _v.Db as SatsaviConnection;
+                            if (rowidConn != null &&
+                                rowidConn.TryTakeCachedNextRowid(cur.PgnoRoot, out var cachedRowid))
+                            {
+                                rowid = cachedRowid;
+                            }
+                            else
+                            {
+                                var lrc = cur.PBtCursor.Last(out int pRes);
+                                if (lrc == ResultCode.OK && pRes == 0 && !cur.PBtCursor.Eof())
+                                    rowid = cur.PBtCursor.IntegerKey() + 1;
+                                rowidConn?.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                            }
                         }
                         else if (cur != null)
                             rowid = ++cur.SeqCount;
@@ -1708,6 +1718,8 @@ public sealed partial class VdbeExecutor
                             var irc = cur.PBtCursor.Insert(payload, 0, 0);
                             if (irc != ResultCode.OK)
                                 _v.ZErrMsg = $"Insert failed: {irc}";
+                            else if (_v.Db is SatsaviConnection rowidConn)
+                                rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
                         }
 
                         cur.ARow = null;
@@ -1758,6 +1770,8 @@ public sealed partial class VdbeExecutor
                             var drc = cur.PBtCursor.Delete(op.P2);
                             if (drc == ResultCode.OK)
                             {
+                                if (_v.Db is SatsaviConnection rowidConn)
+                                    rowidConn.InvalidateRowidCache(cur.PgnoRoot);
                                 _v.NChange++;
                                 if (_v.Db is SatsaviConnection connDel)
                                 {
@@ -1914,7 +1928,7 @@ public sealed partial class VdbeExecutor
                         if (cur?.PBtCursor == null) break;
                         long rid = IntVal(aMem[op.P3]);
                         var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                        if (rc2 != ResultCode.OK || pRes == 1)
+                        if (rc2 != ResultCode.OK || pRes == 1 || cur.PBtCursor.Eof())
                         {
                             cur.NullRow = true;
                             pc = op.P2;
@@ -1961,13 +1975,7 @@ public sealed partial class VdbeExecutor
                         if (cur?.PBtCursor == null) break;
                         long rid = IntVal(aMem[op.P3]);
                         var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                        if (rc2 != ResultCode.OK)
-                        {
-                            cur.NullRow = true;
-                            pc = op.P2;
-                            continue;
-                        }
-                        if (pRes == 1)
+                        if (rc2 != ResultCode.OK || pRes == 1 || cur.PBtCursor.Eof())
                         {
                             cur.NullRow = true;
                             pc = op.P2;
