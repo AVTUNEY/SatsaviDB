@@ -46,6 +46,18 @@ public class IndexInfo
     public int FindInsertPos(SatsaviDB.Vdbe.Mem[] keys, long rowid, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
+        if (hi == 0) return 0;
+
+        var last = Entries[hi - 1];
+        int lastCmp = CompareKeys(last.Keys, keys, nSearch);
+        if (lastCmp < 0 || (lastCmp == 0 && last.Rowid < rowid))
+            return hi;
+
+        var first = Entries[0];
+        int firstCmp = CompareKeys(first.Keys, keys, nSearch);
+        if (firstCmp > 0 || (firstCmp == 0 && first.Rowid >= rowid))
+            return 0;
+
         while (lo < hi)
         {
             int mid = (lo + hi) >> 1;
@@ -56,6 +68,33 @@ public class IndexInfo
                 hi = mid;
         }
         return lo;
+    }
+
+    public int FindExact(SatsaviDB.Vdbe.Mem[] keys, long rowid, int nSearch)
+    {
+        int lo = 0, hi = Entries.Count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            var entry = Entries[mid];
+            int cmp = CompareKeys(entry.Keys, keys, nSearch);
+            if (cmp == 0)
+                cmp = entry.Rowid < rowid ? -1 : (entry.Rowid > rowid ? 1 : 0);
+
+            if (cmp < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        if (lo < Entries.Count)
+        {
+            var entry = Entries[lo];
+            if (entry.Rowid == rowid && CompareKeys(entry.Keys, keys, nSearch) == 0)
+                return lo;
+        }
+
+        return -1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

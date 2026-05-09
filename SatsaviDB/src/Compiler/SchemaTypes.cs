@@ -110,10 +110,10 @@ public class RTreeIndex
     }
 }
 
-public class IndexEntry
+public readonly struct IndexEntry
 {
-    public SatsaviDB.Vdbe.Mem[] Keys;
-    public long Rowid;
+    public readonly SatsaviDB.Vdbe.Mem[] Keys;
+    public readonly long Rowid;
     public IndexEntry(SatsaviDB.Vdbe.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
 }
 

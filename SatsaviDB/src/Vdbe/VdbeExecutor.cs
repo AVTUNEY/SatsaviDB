@@ -2172,20 +2172,9 @@ public sealed partial class VdbeExecutor
                         int nCols = op.P3;
                         var keys = FillSearchKeyBuf(aMem, op.P2, nCols);
                         long rowid = IntVal(aMem[op.P2 + nCols]);
-                        int pos = cur.IndexData.FindFirstGE(keys, nCols);
-                        while (pos < cur.IndexData.Entries.Count)
-                        {
-                            var e = cur.IndexData.Entries[pos];
-                            int cmp = IndexInfo.CompareKeys(e.Keys, keys, nCols);
-                            if (cmp != 0) break;
-                            if (e.Rowid == rowid)
-                            {
-                                cur.IndexData.Entries.RemoveAt(pos);
-                                break;
-                            }
-
-                            pos++;
-                        }
+                        int pos = cur.IndexData.FindExact(keys, rowid, nCols);
+                        if (pos >= 0)
+                            cur.IndexData.Entries.RemoveAt(pos);
 
                         break;
                     }
