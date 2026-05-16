@@ -538,6 +538,13 @@ public static class QueryOptimizer
             expr.Name = expr.Name ?? "IN";
         }
 
+        if (expr.SubSelect.Distinct &&
+            expr.SubSelect.Limit == null &&
+            expr.SubSelect.Offset == null)
+        {
+            expr.SubSelect.Distinct = false;
+        }
+
         return expr;
     }
 

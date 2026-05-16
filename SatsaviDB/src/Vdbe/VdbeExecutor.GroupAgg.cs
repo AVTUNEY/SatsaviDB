@@ -24,6 +24,12 @@ public sealed partial class VdbeExecutor
         public int ReadIndex = -1;
     }
 
+    private sealed class GroupAggMinMaxState
+    {
+        public Mem Best = new() { Flags = MemFlags.Null };
+        public bool HasBest;
+    }
+
     private readonly Dictionary<int, GroupAggState> _groupAggStates = new();
 
     private void OpenGroupAgg(GroupAggSpec spec)
@@ -199,6 +205,18 @@ public sealed partial class VdbeExecutor
                 StepGroupAggSum(agg, in aMem[argBase + fn.ArgOffset]);
                 return true;
 
+            case GroupAggFastKind.Avg:
+                StepGroupAggAvg(agg, in aMem[argBase + fn.ArgOffset]);
+                return true;
+
+            case GroupAggFastKind.Min:
+                StepGroupAggMinMax(agg, in aMem[argBase + fn.ArgOffset], isMax: false);
+                return true;
+
+            case GroupAggFastKind.Max:
+                StepGroupAggMinMax(agg, in aMem[argBase + fn.ArgOffset], isMax: true);
+                return true;
+
             default:
                 return false;
         }
@@ -222,6 +240,21 @@ public sealed partial class VdbeExecutor
                     dest.SetDouble(agg.Double0);
                 return true;
 
+            case GroupAggFastKind.Avg:
+                if (agg.Long0 == 0)
+                    dest.SetNull();
+                else
+                    dest.SetDouble(agg.Double0 / agg.Long0);
+                return true;
+
+            case GroupAggFastKind.Min:
+            case GroupAggFastKind.Max:
+                if (agg.UserData is GroupAggMinMaxState { HasBest: true } state)
+                    BuiltinFunctions.Copy(state.Best, ref dest);
+                else
+                    dest.SetNull();
+                return true;
+
             default:
                 return false;
         }
@@ -242,6 +275,18 @@ public sealed partial class VdbeExecutor
         else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "sum", StringComparison.OrdinalIgnoreCase))
         {
             kind = GroupAggFastKind.Sum;
+        }
+        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "avg", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = GroupAggFastKind.Avg;
+        }
+        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "min", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = GroupAggFastKind.Min;
+        }
+        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "max", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = GroupAggFastKind.Max;
         }
 
         fn.FastKind = kind;
@@ -282,6 +327,41 @@ public sealed partial class VdbeExecutor
         }
     }
 
+    private static void StepGroupAggAvg(SatsaviAggContext agg, in Mem arg)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+            return;
+
+        agg.Double0 += (arg.Flags & MemFlags.Real) != 0 ? arg.R :
+            (arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)arg.I :
+            BuiltinFunctions.ParseDouble(in arg);
+        agg.Long0++;
+    }
+
+    private static void StepGroupAggMinMax(SatsaviAggContext agg, in Mem arg, bool isMax)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+            return;
+
+        var state = agg.UserData as GroupAggMinMaxState;
+        if (state == null)
+        {
+            state = new GroupAggMinMaxState();
+            agg.UserData = state;
+        }
+
+        if (!state.HasBest)
+        {
+            state.HasBest = true;
+            BuiltinFunctions.Copy(arg, ref state.Best);
+            return;
+        }
+
+        int cmp = BuiltinFunctions.MemCompare(arg, state.Best);
+        if ((isMax && cmp > 0) || (!isMax && cmp < 0))
+            BuiltinFunctions.Copy(arg, ref state.Best);
+    }
+
     private static void ClearGroupAggState(GroupAggState state)
     {
         foreach (var entry in state.Entries)
@@ -292,7 +372,11 @@ public sealed partial class VdbeExecutor
             MemArrayPool.Return(entry.Keys, clearBuffer: false);
 
             for (int i = 0; i < entry.AggCount; i++)
+            {
+                if (entry.Aggs[i].UserData is GroupAggMinMaxState minMaxState)
+                    minMaxState.Best.Release();
                 AggregateContextPool.Return(entry.Aggs[i]);
+            }
             Array.Clear(entry.Aggs, 0, entry.AggCount);
             s_groupAggContextArrayPool.Return(entry.Aggs, clearArray: false);
             entry.CollisionNext = null;

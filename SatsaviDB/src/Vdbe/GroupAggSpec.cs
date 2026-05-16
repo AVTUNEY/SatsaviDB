@@ -7,6 +7,9 @@ public enum GroupAggFastKind : byte
     CountAll = 2,
     CountNonNull = 3,
     Sum = 4,
+    Avg = 5,
+    Min = 6,
+    Max = 7,
 }
 
 public sealed class GroupAggFuncSpec

@@ -49,7 +49,7 @@ public sealed partial class VdbeExecutor
         _v = v;
     }
 
-    private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 32);
+    private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 128);
     private static HashJoinTablePool HashTablePool => s_hashTablePool;
 
 
