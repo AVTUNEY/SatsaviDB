@@ -513,7 +513,11 @@ public static partial class SelectCompiler
     }
 
     internal static QueryPlan SelectQueryPlan(
-        List<WhereTerm> terms, string alias, TableInfo ti, DatabaseSchema schema)
+        List<WhereTerm> terms,
+        string alias,
+        TableInfo ti,
+        DatabaseSchema schema,
+        bool caseSensitiveLike = false)
     {
         var plan = new QueryPlan();
         plan.RemainingTerms.AddRange(terms);
@@ -650,7 +654,7 @@ public static partial class SelectCompiler
                 }
             }
 
-            if (likePrefixTerm != null)
+            if (likePrefixTerm != null && caseSensitiveLike)
             {
                 string prefix = likePrefixTerm.Value.ValueExpr.StrVal ?? "";
                 string? nextPrefix = IncrementString(prefix);

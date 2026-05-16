@@ -333,7 +333,7 @@ public sealed class SatsaviConnection : IDisposable
             string normalized = SqlNormalizer.NormalizeWithParams(
                 sql, out var extractedLiterals, out int explicitCount);
             string schemaKey = GetSchemaKey();
-            string cacheKey  = $"{schemaKey}:{normalized}";
+            string cacheKey  = $"{schemaKey}:like={(CaseSensitiveLike ? 1 : 0)}:{normalized}";
 
             SatsaviStatement stmt;
             if (_queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
@@ -361,7 +361,7 @@ public sealed class SatsaviConnection : IDisposable
                 }
 
                 ast.OriginalSql = sql;
-                stmt = SelectCompiler.Compile(ast, Schema, _stringPool);
+                stmt = SelectCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
                 stmt.Vdbe.ZSql   = normalized;
                 stmt.Vdbe.Btree  = _btree;
                 stmt.Vdbe.Db     = this;
@@ -389,7 +389,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast2.OriginalSql = sql;
-        var stmt2 = SelectCompiler.Compile(ast2, Schema, _stringPool);
+        var stmt2 = SelectCompiler.Compile(ast2, Schema, _stringPool, CaseSensitiveLike);
         stmt2.Vdbe.ZSql  = sql;
         stmt2.Vdbe.Btree = _btree;
         stmt2.Vdbe.Db    = this;
@@ -451,7 +451,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast.OriginalSql = sql;
-        var stmt = SelectCompiler.Compile(ast, Schema, _stringPool);
+        var stmt = SelectCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
         stmt.Vdbe.ZSql = sql;
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;

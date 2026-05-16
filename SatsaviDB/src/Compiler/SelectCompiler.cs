@@ -8,7 +8,11 @@ namespace SatsaviDB.Compiler;
 
 public static partial class SelectCompiler
 {
-    public static SatsaviStatement Compile(Statement stmt, DatabaseSchema schema, StringInterningPool? pool = null)
+    public static SatsaviStatement Compile(
+        Statement stmt,
+        DatabaseSchema schema,
+        StringInterningPool? pool = null,
+        bool caseSensitiveLike = false)
     {
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);
@@ -16,7 +20,7 @@ public static partial class SelectCompiler
         switch (stmt)
         {
             case Select sel:
-                CompileSelect(sel, b, schema, pool);
+                CompileSelect(sel, b, schema, pool, caseSensitiveLike);
                 break;
             case InsertStmt ins:
                 DmlCompiler.Compile(ins, b, schema);
@@ -58,7 +62,7 @@ public static partial class SelectCompiler
                 PragmaCompiler.Compile(pr, b, schema);
                 break;
             case ExplainStmt ex:
-                return CompileExplain(ex, schema);
+                return CompileExplain(ex, schema, pool, caseSensitiveLike);
             case AlterTableStmt alt:
                 DdlCompiler.Compile(alt, b, schema);
                 break;
@@ -119,7 +123,12 @@ public static partial class SelectCompiler
         return false;
     }
 
-    private static void CompileSelect(Select sel, VdbeBuilder b, DatabaseSchema schema, StringInterningPool? pool)
+    private static void CompileSelect(
+        Select sel,
+        VdbeBuilder b,
+        DatabaseSchema schema,
+        StringInterningPool? pool,
+        bool caseSensitiveLike)
     {
 
         if (sel.Prior != null)
@@ -128,7 +137,7 @@ public static partial class SelectCompiler
             return;
         }
 
-        sel = QueryOptimizer.Optimize(sel);
+        sel = QueryOptimizer.Optimize(sel, caseSensitiveLike);
 
         NormalizeRightJoins(sel);
 
@@ -1413,7 +1422,7 @@ public static partial class SelectCompiler
                     var orInTerm = TryExtractOrAsInList(sel.Where);
                     if (orInTerm != null) terms.Add(orInTerm.Value);
                 }
-                var qplan = SelectQueryPlan(terms, tAlias, tInfo, schema);
+                var qplan = SelectQueryPlan(terms, tAlias, tInfo, schema, caseSensitiveLike);
 
                 if (qplan.Type == QueryPlan.PlanType.RowidEquality)
                 {

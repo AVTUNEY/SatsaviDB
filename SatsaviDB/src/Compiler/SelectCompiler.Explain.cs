@@ -1,13 +1,18 @@
-﻿using SatsaviDB.Vdbe;
+﻿using SatsaviDB.Utils.Caching;
+using SatsaviDB.Vdbe;
 using VdbeType = SatsaviDB.Vdbe.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
 public static partial class SelectCompiler
 {
-    private static SatsaviStatement CompileExplain(ExplainStmt ex, DatabaseSchema schema)
+    private static SatsaviStatement CompileExplain(
+        ExplainStmt ex,
+        DatabaseSchema schema,
+        StringInterningPool? pool,
+        bool caseSensitiveLike)
     {
-        var innerStmt = Compile(ex.Inner, schema);
+        var innerStmt = Compile(ex.Inner, schema, pool, caseSensitiveLike);
         var innerVdbe = innerStmt.InternalVdbe;
 
         var vdbe = new VdbeType { ZSql = ex.QueryPlan ? "EXPLAIN QUERY PLAN" : "EXPLAIN" };

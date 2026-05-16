@@ -88,6 +88,57 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void LikePrefix_UsesIndexRange()
+    {
+        DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_products_name ON products(name)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO products VALUES
+                (1, 'Prod00100'),
+                (2, 'Prod00101'),
+                (3, 'Prod00200'),
+                (4, 'Other')
+        """);
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM products WHERE name LIKE 'Prod001%' ORDER BY id");
+        Assert.Equal(["1", "2"], rows);
+
+        var plan = DbHelper.Column(_conn,
+            "EXPLAIN QUERY PLAN SELECT id FROM products WHERE name LIKE 'Prod001%'", col: 3);
+        Assert.Contains(plan, p => p.Contains("idx_products_name", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void LikePrefix_DefaultCaseInsensitive_PreservesMixedCaseMatches()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_products_name ON products(name)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 'Prod00100'), (2, 'prod00101'), (3, 'Other')");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM products WHERE name LIKE 'prod001%' ORDER BY id");
+        Assert.Equal(["1", "2"], rows);
+    }
+
+    [Fact]
+    public void IsNull_UsesIndex()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_products_category ON products(category)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 'Cat_1'), (2, NULL), (3, 'Cat_2')");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM products WHERE category IS NULL ORDER BY id");
+        Assert.Equal(["2"], rows);
+
+        var plan = DbHelper.Column(_conn,
+            "EXPLAIN QUERY PLAN SELECT id FROM products WHERE category IS NULL", col: 3);
+        Assert.Contains(plan, p => p.Contains("idx_products_category", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void GroupByQueries_WorkCorrectly()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER, category TEXT, val INTEGER)");

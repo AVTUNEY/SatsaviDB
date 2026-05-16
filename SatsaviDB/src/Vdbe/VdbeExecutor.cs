@@ -2716,14 +2716,8 @@ public sealed partial class VdbeExecutor
 
                         if (s.UseExternalSort && s.TopKHeapInstance != null)
                         {
-                            var sortedIndices = s.TopKHeapInstance.ExtractSorted();
-
                             s.EnsureSortedIdx();
-                            for (int i = 0; i < sortedIndices.Length; i++)
-                                s.SortedIdx[i] = sortedIndices[i];
-
-                            for (int i = sortedIndices.Length; i < s.SortedIdx.Length; i++)
-                                s.SortedIdx[i] = i;
+                            s.TopKHeapInstance.ExtractSortedInto(s.SortedIdx);
                         }
                         else
                         {

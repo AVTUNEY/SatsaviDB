@@ -6,17 +6,17 @@ namespace SatsaviDB.Compiler;
 
 public static class QueryOptimizer
 {
-    public static Select Optimize(Select select)
+    public static Select Optimize(Select select, bool caseSensitiveLike = false)
     {
         var optimized = select;
 
-        optimized = FlattenSimpleDerivedTables(optimized);
+        optimized = FlattenSimpleDerivedTables(optimized, caseSensitiveLike);
 
-        optimized = PushPredicatesIntoDerivedSubqueries(optimized);
+        optimized = PushPredicatesIntoDerivedSubqueries(optimized, caseSensitiveLike);
 
         optimized = CollapseSingleDerivedWrappers(optimized);
 
-        optimized = FlattenNonCorrelatedSubqueries(optimized);
+        optimized = FlattenNonCorrelatedSubqueries(optimized, caseSensitiveLike);
 
         optimized = HoistScalarSubqueries(optimized);
 
@@ -69,7 +69,7 @@ public static class QueryOptimizer
         return collapsed;
     }
 
-    private static Select FlattenSimpleDerivedTables(Select select)
+    private static Select FlattenSimpleDerivedTables(Select select, bool caseSensitiveLike)
     {
         if (select.From == null || select.From.Count == 0)
             return select;
@@ -82,12 +82,12 @@ public static class QueryOptimizer
             if (from.SubSelect == null)
                 continue;
 
-            from.SubSelect = Optimize(from.SubSelect);
+            from.SubSelect = Optimize(from.SubSelect, caseSensitiveLike);
 
             if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
                 continue;
 
-            var replacement = CloneFromItem(from.SubSelect.From[0]);
+            var replacement = CloneFromItem(from.SubSelect.From[0], caseSensitiveLike);
             replacement.Join = from.Join;
             replacement.JoinUsing = from.JoinUsing != null ? new List<string>(from.JoinUsing) : null;
             replacement.JoinOn = RewriteExprWithDerivedMap(from.JoinOn, from.Alias, outputMap, false);
@@ -115,14 +115,14 @@ public static class QueryOptimizer
         return select;
     }
 
-    private static Select PushPredicatesIntoDerivedSubqueries(Select select)
+    private static Select PushPredicatesIntoDerivedSubqueries(Select select, bool caseSensitiveLike)
     {
         if (select.From != null)
         {
             foreach (var from in select.From)
             {
                 if (from.SubSelect != null)
-                    from.SubSelect = Optimize(from.SubSelect);
+                    from.SubSelect = Optimize(from.SubSelect, caseSensitiveLike);
             }
         }
 
@@ -371,7 +371,7 @@ public static class QueryOptimizer
         };
     }
 
-    private static Select CloneSelect(Select select)
+    private static Select CloneSelect(Select select, bool caseSensitiveLike = false)
     {
         return new Select
         {
@@ -385,7 +385,7 @@ public static class QueryOptimizer
                 IsStar = c.IsStar,
                 TableStar = c.TableStar
             }).ToList(),
-            From = select.From.Select(CloneFromItem).ToList(),
+            From = select.From.Select(f => CloneFromItem(f, caseSensitiveLike)).ToList(),
             Where = select.Where == null ? null : CloneExpr(select.Where),
             GroupBy = select.GroupBy == null ? null : select.GroupBy.Select(CloneExpr).ToList(),
             Having = select.Having == null ? null : CloneExpr(select.Having),
@@ -399,20 +399,20 @@ public static class QueryOptimizer
             Offset = select.Offset == null ? null : CloneExpr(select.Offset),
             WithTies = select.WithTies,
             CompoundOp = select.CompoundOp,
-            Prior = select.Prior == null ? null : CloneSelect(select.Prior),
+            Prior = select.Prior == null ? null : CloneSelect(select.Prior, caseSensitiveLike),
             Ctes = select.Ctes,
             WindowDefs = select.WindowDefs
         };
     }
 
-    private static FromItem CloneFromItem(FromItem from)
+    private static FromItem CloneFromItem(FromItem from, bool caseSensitiveLike = false)
     {
         return new FromItem
         {
             TableName = from.TableName,
             SchemaName = from.SchemaName,
             Alias = from.Alias,
-            SubSelect = from.SubSelect == null ? null : Optimize(from.SubSelect),
+            SubSelect = from.SubSelect == null ? null : Optimize(from.SubSelect, caseSensitiveLike),
             ValuesList = from.ValuesList == null ? null : from.ValuesList.Select(r => r.Select(CloneExpr).ToList()).ToList(),
             ValuesColumns = from.ValuesColumns == null ? null : new List<string>(from.ValuesColumns),
             Join = from.Join,
@@ -423,12 +423,12 @@ public static class QueryOptimizer
         };
     }
 
-    private static Select FlattenNonCorrelatedSubqueries(Select select)
+    private static Select FlattenNonCorrelatedSubqueries(Select select, bool caseSensitiveLike)
     {
         if (select.Where == null)
             return select;
 
-        var where = OptimizeWhereExpr(select.Where, select);
+        var where = OptimizeWhereExpr(select.Where, select, caseSensitiveLike);
 
         if (where != select.Where)
         {
@@ -457,7 +457,7 @@ public static class QueryOptimizer
     }
 
 
-    private static Expr OptimizeWhereExpr(Expr expr, Select select)
+    private static Expr OptimizeWhereExpr(Expr expr, Select select, bool caseSensitiveLike)
     {
         if (expr == null)
             return expr;
@@ -467,14 +467,18 @@ public static class QueryOptimizer
             case ExprKind.In_Select:
                 return OptimizeInSelectExpr(expr, select);
 
-            case ExprKind.Binary when string.Equals(expr.Name, "LIKE", StringComparison.OrdinalIgnoreCase):
+            case ExprKind.Like when caseSensitiveLike:
+                return OptimizeLikeExpr(expr);
+
+            case ExprKind.Binary when caseSensitiveLike &&
+                                      string.Equals(expr.Name, "LIKE", StringComparison.OrdinalIgnoreCase):
                 return OptimizeLikeExpr(expr);
 
             case ExprKind.Binary when string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase):
                 if (expr.Args?.Count >= 2)
                 {
-                    var left = OptimizeWhereExpr(expr.Args[0], select);
-                    var right = OptimizeWhereExpr(expr.Args[1], select);
+                    var left = OptimizeWhereExpr(expr.Args[0], select, caseSensitiveLike);
+                    var right = OptimizeWhereExpr(expr.Args[1], select, caseSensitiveLike);
 
                     if (left != expr.Args[0] || right != expr.Args[1])
                     {
@@ -491,7 +495,7 @@ public static class QueryOptimizer
             case ExprKind.Subquery:
                 if (expr.SubSelect != null)
                 {
-                    expr.SubSelect = Optimize(expr.SubSelect);
+                    expr.SubSelect = Optimize(expr.SubSelect, caseSensitiveLike);
                 }
                 break;
         }

@@ -120,7 +120,7 @@ public sealed class SatsaviCommand : IDisposable
         bool invalidateCaches = false;
         foreach (var ast in statements)
         {
-            using var stmt = SelectCompiler.Compile(ast, Connection!.Schema);
+            using var stmt = SelectCompiler.Compile(ast, Connection!.Schema, caseSensitiveLike: Connection.CaseSensitiveLike);
             stmt.InternalVdbe.ZSql = _commandText;
             stmt.InternalVdbe.Btree = Connection.Btree;
             stmt.InternalVdbe.Db = Connection;

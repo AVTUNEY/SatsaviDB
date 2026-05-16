@@ -282,6 +282,11 @@ public static class SqlNormalizer
                 (literals ??= new List<object?>()).Add(value);
                 prevType = TokenType.Variable;
             }
+            else if (isLiteral && skipNextLiteral)
+            {
+                AppendLiteralToken(sb, t);
+                prevType = t.Type;
+            }
             else if (t.Type == TokenType.Variable)
             {
                 sb.Append('?');
@@ -294,13 +299,33 @@ public static class SqlNormalizer
                 prevType = t.Type;
             }
 
-            skipNextLiteral = t.Type is TokenType.Limit or TokenType.Offset
-                || (skipNextLiteral && t.Type == TokenType.Minus);
+            skipNextLiteral = t.Type is TokenType.Limit or TokenType.Offset or TokenType.Like or TokenType.Glob or TokenType.Is
+                || (skipNextLiteral && t.Type is TokenType.Minus or TokenType.Not);
         }
 
         extractedLiterals = literals;
         explicitParamCount = explicitCount;
         return sb.ToString().Trim();
+    }
+
+    private static void AppendLiteralToken(StringBuilder sb, Token t)
+    {
+        if (t.Type == TokenType.String)
+        {
+            sb.Append('\'');
+            sb.Append((t.Value ?? string.Empty).Replace("'", "''"));
+            sb.Append('\'');
+        }
+        else if (t.Type == TokenType.Blob)
+        {
+            sb.Append("x'");
+            sb.Append(t.Value ?? string.Empty);
+            sb.Append('\'');
+        }
+        else
+        {
+            sb.Append((t.Value ?? string.Empty).ToLowerInvariant());
+        }
     }
 
     private static object? ParseInt64Literal(string text)

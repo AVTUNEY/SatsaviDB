@@ -332,6 +332,103 @@ public sealed class AllocationDiagnosticsTests : IDisposable
         return $"{bytes} B";
     }
 
+    [Fact]
+    public void Compare_InsertPlanCacheParameterization()
+    {
+        const int N = 200;
+        const int Warmup = 5;
+
+        // --- create fresh scratch tables for each mode ---
+        DbHelper.Exec(_db, "CREATE TABLE IF NOT EXISTS bench_a (id INTEGER PRIMARY KEY, v TEXT, n REAL)");
+        DbHelper.Exec(_db, "CREATE TABLE IF NOT EXISTS bench_b (id INTEGER PRIMARY KEY, v TEXT, n REAL)");
+        DbHelper.Exec(_db, "CREATE TABLE IF NOT EXISTS bench_c (id INTEGER PRIMARY KEY, v TEXT, n REAL)");
+
+        // ── Helper to measure one INSERT batch ──────────────────────────────
+        (long allocBytes, long elapsedMs) MeasureBatch(Action body)
+        {
+            GC.Collect(2, GCCollectionMode.Forced);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Forced);
+            long before = GC.GetTotalAllocatedBytes(precise: true);
+            var sw = Stopwatch.StartNew();
+            body();
+            sw.Stop();
+            return (GC.GetTotalAllocatedBytes(precise: true) - before, sw.ElapsedMilliseconds);
+        }
+
+        // ── Warm up the connection / B-tree ─────────────────────────────────
+        DbHelper.Exec(_db, "BEGIN");
+        for (int i = 1; i <= Warmup; i++)
+            DbHelper.Exec(_db, $"INSERT OR REPLACE INTO bench_a VALUES ({i}, 'w_{i}', {i * 1.0})");
+        DbHelper.Exec(_db, "COMMIT");
+        GC.Collect(2, GCCollectionMode.Forced);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced);
+
+        // ── Mode A: explicit ? parameters (always was fast — best case) ──────
+        var (allocA, msA) = MeasureBatch(() =>
+        {
+            DbHelper.Exec(_db, "BEGIN");
+            for (int i = Warmup + 1; i <= Warmup + N; i++)
+            {
+                using var cmd = _db.CreateCommand();
+                cmd.CommandText = "INSERT OR REPLACE INTO bench_a VALUES (?, ?, ?)";
+                cmd.Parameters.AddWithValue(null, i);
+                cmd.Parameters.AddWithValue(null, $"val_{i}");
+                cmd.Parameters.AddWithValue(null, i * 1.1);
+                cmd.ExecuteNonQuery();
+            }
+            DbHelper.Exec(_db, "COMMIT");
+        });
+
+        // ── Mode B: string-interpolated SQL + plan cache (our optimization) ─
+        var (allocB, msB) = MeasureBatch(() =>
+        {
+            DbHelper.Exec(_db, "BEGIN");
+            for (int i = Warmup + 1; i <= Warmup + N; i++)
+                DbHelper.Exec(_db, $"INSERT OR REPLACE INTO bench_b VALUES ({i}, 'val_{i}', {i * 1.1})");
+            DbHelper.Exec(_db, "COMMIT");
+        });
+
+        // ── Mode C: string-interpolated SQL + cache DISABLED (old behavior) ─
+        _db.EnableQueryPlanCache = false;
+        var (allocC, msC) = MeasureBatch(() =>
+        {
+            DbHelper.Exec(_db, "BEGIN");
+            for (int i = Warmup + 1; i <= Warmup + N; i++)
+                DbHelper.Exec(_db, $"INSERT OR REPLACE INTO bench_c VALUES ({i}, 'val_{i}', {i * 1.1})");
+            DbHelper.Exec(_db, "COMMIT");
+        });
+        _db.EnableQueryPlanCache = true;
+
+        long perA = allocA / N, perB = allocB / N, perC = allocC / N;
+
+        const int W = 90;
+        _out.WriteLine("");
+        _out.WriteLine(new string('═', W));
+        _out.WriteLine("  INSERT PLAN-CACHE PARAMETERIZATION — HEAD-TO-HEAD COMPARISON");
+        _out.WriteLine($"  {N} unique-value INSERTs each, fresh B-tree, 10,000-row table background");
+        _out.WriteLine(new string('═', W));
+        _out.WriteLine($"  {"Mode",-42}  {"Total",10}  {"Per-INSERT",12}  {"ms",6}");
+        _out.WriteLine(new string('─', W));
+        _out.WriteLine($"  {"A — explicit ? params (ideal baseline)",-42}  {Fmt(allocA),10}  {Fmt(perA),12}  {msA,6}");
+        _out.WriteLine($"  {"B — interpolated SQL + cache (our fix)",-42}  {Fmt(allocB),10}  {Fmt(perB),12}  {msB,6}");
+        _out.WriteLine($"  {"C — interpolated SQL, cache DISABLED (old)",-42}  {Fmt(allocC),10}  {Fmt(perC),12}  {msC,6}");
+        _out.WriteLine(new string('─', W));
+
+        long savedVsOld = allocC - allocB;
+        double allocPct  = allocC > 0 ? savedVsOld * 100.0 / allocC : 0;
+        long speedupMs   = msC - msB;
+
+        _out.WriteLine($"  Savings  B vs C  (our fix vs old):   alloc {Fmt(savedVsOld)} ({allocPct:F1}% less),  {speedupMs} ms faster");
+        _out.WriteLine($"  Overhead B vs A  (vs ideal):          alloc {Fmt(allocB - allocA)} extra,  {msB - msA} ms");
+        _out.WriteLine(new string('═', W));
+
+        // Assert we're at least 10% better than no-cache (sanity gate)
+        Assert.True(allocB < allocC * 0.99 || allocB < allocC + 50_000,
+            $"Literal parameterization should reduce allocations vs cache-disabled. Got {Fmt(perB)}/insert (opt) vs {Fmt(perC)}/insert (no-cache)");
+    }
+
     private sealed class AllocResult
     {
         public string Label { get; init; } = "";

@@ -56,6 +56,9 @@ public sealed class TopKHeap
 
     public bool TryAddRow(int rowIndex)
     {
+        if (_k <= 0)
+            return false;
+
         if (_heapCount < _k)
         {
             _heap[_heapCount++] = rowIndex;
@@ -83,21 +86,31 @@ public sealed class TopKHeap
             return Array.Empty<int>();
 
         int[] result = new int[_heapCount];
+        ExtractSortedInto(result);
+        return result;
+    }
+
+    public int ExtractSortedInto(Span<int> destination)
+    {
+        if (_heapCount == 0)
+            return 0;
+
+        int count = Math.Min(_heapCount, destination.Length);
         int[] temp = ArrayPool<int>.Shared.Rent(_heapCount);
         _heap.AsSpan(0, _heapCount).CopyTo(temp);
         int size = _heapCount;
 
-        for (int i = 0; i < result.Length; i++)
+        for (int i = 0; i < count; i++)
         {
-            result[i] = temp[0];
+            destination[i] = temp[0];
             temp[0] = temp[--size];
             if (size > 0)
                 SiftDownArray(temp, 0, size);
         }
 
         ArrayPool<int>.Shared.Return(temp);
-        Array.Reverse(result);
-        return result;
+        destination[..count].Reverse();
+        return count;
     }
 
     private void SiftDownArray(int[] heap, int idx, int size)
