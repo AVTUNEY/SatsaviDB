@@ -372,7 +372,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
         using var rdr = cmd.ExecuteReader();
         Assert.True(rdr.Read());
         Assert.Equal("1", rdr.GetValue(0)?.ToString());
-        Assert.Equal("10.0", rdr.GetValue(1)?.ToString());
+        Assert.Equal(10.0, rdr.GetDouble(1));
     }
 
     [Fact]

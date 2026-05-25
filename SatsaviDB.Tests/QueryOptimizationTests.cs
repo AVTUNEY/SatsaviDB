@@ -160,9 +160,9 @@ public class QueryOptimizationTests : IDisposable
             "SELECT id, price FROM products WHERE price BETWEEN 20 AND 70 ORDER BY price DESC LIMIT 3");
 
         Assert.Equal(3, rows.Count);
-        Assert.Equal(["7", "70"], rows[0]);
-        Assert.Equal(["6", "60"], rows[1]);
-        Assert.Equal(["5", "50"], rows[2]);
+        Assert.Equal(["7", "70.0"], rows[0]);
+        Assert.Equal(["6", "60.0"], rows[1]);
+        Assert.Equal(["5", "50.0"], rows[2]);
 
         var plan = DbHelper.Column(_conn,
             "EXPLAIN QUERY PLAN SELECT id, price FROM products WHERE price BETWEEN 20 AND 70 ORDER BY price DESC LIMIT 3",

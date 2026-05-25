@@ -243,7 +243,7 @@ public sealed class SatsaviStatement : IDisposable
         ref var m = ref _v.PResultRow![s];
         if ((m.Flags & MemFlags.Null) != 0) return ColumnType.Null;
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return ColumnType.Integer;
-        if ((m.Flags & MemFlags.Real) != 0) return ColumnType.Text;
+        if ((m.Flags & MemFlags.Real) != 0) return ColumnType.Float;
         if ((m.Flags & MemFlags.Str) != 0) return ColumnType.Text;
         if ((m.Flags & MemFlags.Blob) != 0) return ColumnType.Blob;
         return ColumnType.Null;

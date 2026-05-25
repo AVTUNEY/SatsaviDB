@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using SatsaviDB;
@@ -73,7 +74,7 @@ internal static class DbHelper
         cmd.CommandText = sql;
         using var rdr = cmd.ExecuteReader();
         if (!rdr.Read()) return null;
-        return rdr.IsDBNull(0) ? null : rdr.GetValue(0)?.ToString();
+        return FormatColumnValue(rdr, 0);
     }
 
     public static List<string[]> Query(SatsaviConnection conn, string sql)
@@ -92,7 +93,7 @@ internal static class DbHelper
                 {
                     ColumnType.Null    => "null",
                     ColumnType.Integer => rdr.GetInt64(i).ToString(),
-                    ColumnType.Float   => rdr.GetDouble(i).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ColumnType.Float   => FormatDouble(rdr.GetDouble(i)),
                     ColumnType.Text    => rdr.GetString(i) ?? "null",
                     ColumnType.Blob    => "(blob)",
                     _                  => "null",
@@ -110,7 +111,7 @@ internal static class DbHelper
         cmd.CommandText = sql;
         using var rdr = cmd.ExecuteReader();
         while (rdr.Read())
-            rows.Add(rdr.IsDBNull(col) ? "null" : (rdr.GetValue(col)?.ToString() ?? "null"));
+            rows.Add(FormatColumnValue(rdr, col) ?? "null");
         return rows;
     }
 
@@ -140,6 +141,33 @@ internal static class DbHelper
         if (!t.Wait(ms)) throw new TimeoutException($"Query timed out: {sql}");
         if (ex != null) throw ex;
         return result;
+    }
+
+    private static string? FormatColumnValue(SatsaviDataReader rdr, int col)
+    {
+        return rdr.GetColumnType(col) switch
+        {
+            ColumnType.Null => null,
+            ColumnType.Integer => rdr.GetInt64(col).ToString(CultureInfo.InvariantCulture),
+            ColumnType.Float => FormatDouble(rdr.GetDouble(col)),
+            ColumnType.Text => rdr.GetString(col),
+            ColumnType.Blob => "(blob)",
+            _ => rdr.GetValue(col)?.ToString(),
+        };
+    }
+
+    private static string FormatDouble(double value)
+    {
+        if (double.IsInfinity(value))
+            return value > 0 ? "Inf" : "-Inf";
+        if (double.IsNaN(value))
+            return "NaN";
+
+        var text = value.ToString("G15", CultureInfo.InvariantCulture);
+        if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e') &&
+            !text.Contains('N') && !text.Contains('I'))
+            text += ".0";
+        return text;
     }
 }
 
