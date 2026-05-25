@@ -117,6 +117,7 @@ public enum Opcode : int
     RowData = 133,
     Rowid = 134,
     NullRow = 135,
+    FastColumn = 136,
 
     Insert = 140,
     Delete = 141,
@@ -270,6 +271,7 @@ public enum Opcode : int
     GroupAggRewind = 348,
     GroupAggLoad = 349,
     GroupAggNext = 350,
+    GroupIndexCount = 351,
 }
 
 public enum P4Type : sbyte

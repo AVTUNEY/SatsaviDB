@@ -92,12 +92,7 @@ public sealed class SatsaviCommand : IDisposable
         if (result == StepResult.Error)
             throw new SatsaviException(errMsg ?? "Error executing statement.");
 
-        if (IsDdlStatement(_commandText) || IsDmlStatement(_commandText))
-        {
-            GlobalConfig.Instance.QueryPlanCache.Clear();
-            GlobalConfig.Instance.ResultSetCache.Clear();
-            Connection?.QueryPlanCache.Clear();
-        }
+        InvalidateCachesAfterExecution(IsDdlStatement(_commandText), IsDmlStatement(_commandText));
 
         return (int)changes;
     }
@@ -117,7 +112,8 @@ public sealed class SatsaviCommand : IDisposable
         if (Parameters.InternalList.Count != 0)
             throw new InvalidOperationException("Parameters are not supported for multi-statement ExecuteNonQuery scripts.");
 
-        bool invalidateCaches = false;
+        bool invalidatePlanCaches = false;
+        bool invalidateResultCaches = false;
         foreach (var ast in statements)
         {
             using var stmt = SelectCompiler.Compile(ast, Connection!.Schema, caseSensitiveLike: Connection.CaseSensitiveLike);
@@ -134,15 +130,11 @@ public sealed class SatsaviCommand : IDisposable
                 throw new SatsaviException(errMsg ?? "Error executing statement.");
 
             totalChanges += (int)changes;
-            invalidateCaches |= IsSchemaChangingOrMutation(ast);
+            invalidatePlanCaches |= IsSchemaChangingStatement(ast);
+            invalidateResultCaches |= IsSchemaChangingStatement(ast) || IsMutationStatement(ast);
         }
 
-        if (invalidateCaches)
-        {
-            GlobalConfig.Instance.QueryPlanCache.Clear();
-            GlobalConfig.Instance.ResultSetCache.Clear();
-            Connection!.QueryPlanCache.Clear();
-        }
+        InvalidateCachesAfterExecution(invalidatePlanCaches, invalidateResultCaches);
 
         return true;
     }
@@ -243,11 +235,31 @@ public sealed class SatsaviCommand : IDisposable
             || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsSchemaChangingOrMutation(Statement stmt) =>
-        stmt is InsertStmt or UpdateStmt or DeleteStmt or
-            CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
-            CreateTriggerStmt or DropTriggerStmt or AlterTableStmt or
-            PragmaStmt or AnalyzeStmt;
+    private void InvalidateCachesAfterExecution(bool planAffecting, bool dataAffecting)
+    {
+        if (!planAffecting && !dataAffecting)
+            return;
+
+        if (dataAffecting)
+        {
+            GlobalConfig.Instance.ResultSetCache.Clear();
+            Connection?.InvalidateFtsCaches();
+        }
+
+        if (planAffecting)
+        {
+            GlobalConfig.Instance.QueryPlanCache.Clear();
+            Connection?.QueryPlanCache.Clear();
+            Connection?.InvalidateSchemaKey();
+        }
+    }
+
+    private static bool IsSchemaChangingStatement(Statement stmt) =>
+        stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
+            CreateTriggerStmt or DropTriggerStmt or AlterTableStmt or PragmaStmt or AnalyzeStmt;
+
+    private static bool IsMutationStatement(Statement stmt) =>
+        stmt is InsertStmt or UpdateStmt or DeleteStmt;
 
     public object? ExecuteScalar()
     {

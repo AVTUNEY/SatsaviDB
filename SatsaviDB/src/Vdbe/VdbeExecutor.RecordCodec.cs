@@ -230,6 +230,84 @@ public sealed partial class VdbeExecutor
         cur.NField = (short)fieldCount;
     }
 
+    private static bool TryReadColumnFast(VdbeCursor cur, int column, ref Mem dest)
+    {
+        if (cur.PBtCursor == null || cur.NullRow || column < 0)
+            return false;
+
+        const int StackSize = 128;
+        Span<byte> header = stackalloc byte[StackSize];
+        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+            return false;
+        if (payloadSize == 0)
+        {
+            dest.SetNull();
+            return true;
+        }
+
+        uint firstRead = copied;
+
+        int pos = BTree.ReadVarInt(header, 0, out uint hdrSize);
+        if (hdrSize > firstRead)
+            return false;
+
+        int headerEnd = (int)hdrSize;
+        uint dataOffset = hdrSize;
+        uint serialType = 0;
+        bool found = false;
+        for (int field = 0; pos < headerEnd; field++)
+        {
+            int nb = BTree.ReadVarInt(header, pos, out uint st);
+            pos += nb;
+            if (field == column)
+            {
+                serialType = st;
+                found = true;
+                break;
+            }
+
+            dataOffset += (uint)VdbeMem.SerialTypeLen(st);
+        }
+
+        if (!found)
+        {
+            dest.SetNull();
+            return true;
+        }
+
+        int len = VdbeMem.SerialTypeLen(serialType);
+        if (len == 0)
+        {
+            VdbeMem.SerialGet(ReadOnlySpan<byte>.Empty, serialType, ref dest);
+            return true;
+        }
+
+        if (dataOffset + len <= firstRead)
+        {
+            VdbeMem.SerialGet(header.Slice((int)dataOffset, len), serialType, ref dest);
+            return true;
+        }
+
+        Span<byte> stackValue = stackalloc byte[16];
+        byte[]? rented = null;
+        Span<byte> value = len <= stackValue.Length
+            ? stackValue[..len]
+            : (rented = ArrayPool<byte>.Shared.Rent(len)).AsSpan(0, len);
+
+        try
+        {
+            if (cur.PBtCursor.Payload(dataOffset, (uint)len, value) != ResultCode.OK)
+                return false;
+            VdbeMem.SerialGet(value, serialType, ref dest);
+            return true;
+        }
+        finally
+        {
+            if (rented != null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
     private static Mem[] DeserializeEphRow(byte[] data)
     {
         var (hdrSize, pos) = BTree.ReadVarInt(data, 0);

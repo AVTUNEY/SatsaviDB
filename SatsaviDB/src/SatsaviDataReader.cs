@@ -9,11 +9,12 @@ public sealed class SatsaviDataReader : IDisposable
     private bool _open;
     private bool _hasRow;
     private bool _done;
+    private int _rowVersion;
     private string?[]? _nameCache;
     private string?[]? _stringCache;
-    private bool[]? _stringCached;
+    private int[]? _stringCacheVersions;
     private object?[]? _valueCache;
-    private bool[]? _valueCached;
+    private int[]? _valueCacheVersions;
 
     internal SatsaviDataReader(SatsaviStatement stmt)
     {
@@ -28,11 +29,12 @@ public sealed class SatsaviDataReader : IDisposable
         _open = true;
         _hasRow = false;
         _done = false;
+        _rowVersion = 0;
         _nameCache = null;
         _stringCache = null;
-        _stringCached = null;
+        _stringCacheVersions = null;
         _valueCache = null;
-        _valueCached = null;
+        _valueCacheVersions = null;
         Advance();
     }
 
@@ -89,7 +91,7 @@ public sealed class SatsaviDataReader : IDisposable
     public int GetOrdinal(string name)
     {
         for (int i = 0; i < _stmt.ColumnCount; i++)
-            if (string.Equals(_stmt.ColumnName(i), name, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(GetName(i), name, StringComparison.OrdinalIgnoreCase))
                 return i;
         throw new IndexOutOfRangeException($"Column '{name}' not found.");
     }
@@ -112,13 +114,13 @@ public sealed class SatsaviDataReader : IDisposable
     public object? GetValue(int ordinal)
     {
         EnsureValueCache();
-        if (_valueCached![ordinal])
+        if (_valueCacheVersions![ordinal] == _rowVersion)
             return _valueCache![ordinal];
 
         object? value = _stmt.ColumnValue(ordinal);
 
         _valueCache![ordinal] = value;
-        _valueCached![ordinal] = true;
+        _valueCacheVersions![ordinal] = _rowVersion;
         return value;
     }
 
@@ -128,12 +130,12 @@ public sealed class SatsaviDataReader : IDisposable
     public string? GetString(int ordinal)
     {
         EnsureStringCache();
-        if (_stringCached![ordinal])
+        if (_stringCacheVersions![ordinal] == _rowVersion)
             return _stringCache![ordinal];
 
         var result = _stmt.ColumnText(ordinal);
         _stringCache![ordinal] = result;
-        _stringCached![ordinal] = true;
+        _stringCacheVersions![ordinal] = _rowVersion;
 
         return result;
     }
@@ -159,7 +161,7 @@ public sealed class SatsaviDataReader : IDisposable
         do
         {
             if (!_hasRow) yield break;
-            var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            var row = new Dictionary<string, object?>(_stmt.ColumnCount, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < _stmt.ColumnCount; i++)
                 row[GetName(i)] = GetValue(i);
             yield return row;
@@ -176,26 +178,31 @@ public sealed class SatsaviDataReader : IDisposable
 
     private void InvalidateRowCaches()
     {
-        if (_stringCached != null)
-            Array.Clear(_stringCached, 0, _stringCached.Length);
-        if (_valueCached != null)
-            Array.Clear(_valueCached, 0, _valueCached.Length);
+        _rowVersion++;
+        if (_rowVersion != int.MaxValue)
+            return;
+
+        _rowVersion = 1;
+        if (_stringCacheVersions != null)
+            Array.Clear(_stringCacheVersions, 0, _stringCacheVersions.Length);
+        if (_valueCacheVersions != null)
+            Array.Clear(_valueCacheVersions, 0, _valueCacheVersions.Length);
     }
 
     private void EnsureStringCache()
     {
         if (_stringCache == null || _stringCache.Length != _stmt.ColumnCount)
             _stringCache = new string?[_stmt.ColumnCount];
-        if (_stringCached == null || _stringCached.Length != _stmt.ColumnCount)
-            _stringCached = new bool[_stmt.ColumnCount];
+        if (_stringCacheVersions == null || _stringCacheVersions.Length != _stmt.ColumnCount)
+            _stringCacheVersions = new int[_stmt.ColumnCount];
     }
 
     private void EnsureValueCache()
     {
         if (_valueCache == null || _valueCache.Length != _stmt.ColumnCount)
             _valueCache = new object?[_stmt.ColumnCount];
-        if (_valueCached == null || _valueCached.Length != _stmt.ColumnCount)
-            _valueCached = new bool[_stmt.ColumnCount];
+        if (_valueCacheVersions == null || _valueCacheVersions.Length != _stmt.ColumnCount)
+            _valueCacheVersions = new int[_stmt.ColumnCount];
     }
 
     public DataTable GetSchemaTable()

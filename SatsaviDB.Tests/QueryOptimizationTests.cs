@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using Xunit;
 using SatsaviDB.Compiler;
 using SatsaviDB.Vdbe;
@@ -136,6 +137,37 @@ public class QueryOptimizationTests : IDisposable
         var plan = DbHelper.Column(_conn,
             "EXPLAIN QUERY PLAN SELECT id FROM products WHERE category IS NULL", col: 3);
         Assert.Contains(plan, p => p.Contains("idx_products_category", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void BetweenRange_OrderBySameIndexDesc_ReturnsOrderedLimitedRows()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, price REAL)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_products_price ON products(price)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO products VALUES
+                (1, 10.0),
+                (2, 20.0),
+                (3, 30.0),
+                (4, 40.0),
+                (5, 50.0),
+                (6, 60.0),
+                (7, 70.0),
+                (8, 80.0)
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, price FROM products WHERE price BETWEEN 20 AND 70 ORDER BY price DESC LIMIT 3");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(["7", "70"], rows[0]);
+        Assert.Equal(["6", "60"], rows[1]);
+        Assert.Equal(["5", "50"], rows[2]);
+
+        var plan = DbHelper.Column(_conn,
+            "EXPLAIN QUERY PLAN SELECT id, price FROM products WHERE price BETWEEN 20 AND 70 ORDER BY price DESC LIMIT 3",
+            col: 3);
+        Assert.Contains(plan, p => p.Contains("idx_products_price", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -877,8 +909,12 @@ public class QueryOptimizationTests : IDisposable
             ORDER BY avg_price DESC");
 
         Assert.Equal(2, rows.Count);
-        Assert.Equal(["B", "110.0", "3"], rows[0]);
-        Assert.Equal(["A", "20.0", "3"], rows[1]);
+        Assert.Equal("B", rows[0][0]);
+        Assert.Equal(110.0, double.Parse(rows[0][1], CultureInfo.InvariantCulture));
+        Assert.Equal("3", rows[0][2]);
+        Assert.Equal("A", rows[1][0]);
+        Assert.Equal(20.0, double.Parse(rows[1][1], CultureInfo.InvariantCulture));
+        Assert.Equal("3", rows[1][2]);
     }
 
     [Fact]

@@ -210,6 +210,10 @@ public static partial class ExprCompiler
                     {
                         Compile(colInfo.GeneratedExpr, targetReg, ctx);
                     }
+                    else if (colInfo != null && QueryPlanningHelpers.IsIntegerPrimaryKey(colInfo))
+                    {
+                        b.AddOp2(Opcode.Rowid, cursor, targetReg);
+                    }
                     else
                     {
                         b.AddOp3(Opcode.Column, cursor, col, targetReg);

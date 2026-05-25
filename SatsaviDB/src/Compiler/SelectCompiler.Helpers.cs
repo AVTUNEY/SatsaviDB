@@ -8,6 +8,266 @@ namespace SatsaviDB.Compiler;
 
 public static partial class SelectCompiler
 {
+    private static bool TryCompileSimpleCountStar(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount,
+        List<(int cursor, int endLabel)> cursorMap)
+    {
+        if (resultExprs.Count != 1 ||
+            sel.Distinct ||
+            sel.Where != null ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1)
+        {
+            return false;
+        }
+
+        var expr = resultExprs[0].Expression;
+        if (expr?.Kind != ExprKind.Function ||
+            !string.Equals(expr.Name, "count", StringComparison.OrdinalIgnoreCase) ||
+            expr.Filter != null ||
+            expr.Distinct ||
+            expr.Args?.Count != 1 ||
+            expr.Args[0].Kind != ExprKind.Star)
+        {
+            return false;
+        }
+
+        int countCursor = cursorMap[0].cursor;
+        var table = ctx.Tables[0].Table;
+        if (!table.IsFts5 && !table.IsRTree && !table.IsFts5Vocab)
+        {
+            IndexInfo? fullIndex = null;
+            foreach (var index in schema.IndexesForTable(table.Name))
+            {
+                if (index.WhereExpr == null)
+                {
+                    fullIndex = index;
+                    break;
+                }
+            }
+
+            if (fullIndex != null)
+            {
+                countCursor = cursorCount++;
+                b.AllocCursor(countCursor + 1);
+                b.AddOp4Str(Opcode.OpenIndex, countCursor, 0, 0, fullIndex.Name);
+            }
+        }
+
+        int resultReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Count, countCursor, resultReg);
+        b.AddOp2(Opcode.ResultRow, resultReg, 1);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        b.SetColName(0, 0, resultExprs[0].Alias ?? "COUNT(*)");
+        return true;
+    }
+
+    private static bool TryCompileIndexedCountGroupBy(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount)
+    {
+        if (sel.Distinct ||
+            sel.Where != null ||
+            sel.Having != null ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            sel.GroupBy is not { Count: 1 } ||
+            resultExprs.Count != 2 ||
+            ctx.Tables.Count != 1)
+        {
+            return false;
+        }
+
+        var groupExpr = sel.GroupBy[0];
+        if (groupExpr.Kind != ExprKind.Column || groupExpr.Name == null)
+            return false;
+
+        int groupResultIndex = -1;
+        int countResultIndex = -1;
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (expr?.Kind == ExprKind.Column &&
+                string.Equals(expr.Name, groupExpr.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                groupResultIndex = i;
+            }
+            else if (IsCountStarExpr(expr))
+            {
+                countResultIndex = i;
+            }
+        }
+
+        if (groupResultIndex != 0 || countResultIndex != 1)
+            return false;
+
+        if (sel.OrderBy is { Count: > 0 })
+        {
+            if (sel.OrderBy.Count != 1 || !sel.OrderBy[0].Desc || !IsCountStarExpr(sel.OrderBy[0].Expr))
+                return false;
+        }
+
+        var table = ctx.Tables[0].Table;
+        if (table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        IndexInfo? index = null;
+        foreach (var candidate in schema.IndexesForTable(table.Name))
+        {
+            if (candidate.WhereExpr != null ||
+                candidate.Columns.Count == 0 ||
+                (candidate.ColumnExprs.Count > 0 && candidate.ColumnExprs[0] != null))
+            {
+                continue;
+            }
+
+            if (string.Equals(candidate.Columns[0], groupExpr.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                index = candidate;
+                break;
+            }
+        }
+
+        if (index == null)
+            return false;
+
+        int sorterCursor = cursorCount++;
+        b.AllocCursor(sorterCursor + 1);
+        b.AddOp4(Opcode.SorterOpen, sorterCursor, 1, 0,
+            new P4Union { Ai = new[] { sel.OrderBy?[0].Desc == true ? 1 : 0 } }, P4Type.IntArray);
+
+        int indexCursor = cursorCount++;
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, index.Name);
+
+        int tempBase = ctx.AllocTemp(3);
+        b.AddOp3(Opcode.GroupIndexCount, indexCursor, sorterCursor, tempBase);
+        b.AddOp1(Opcode.SorterSort, sorterCursor);
+
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, sorterCursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+
+        int resultBase = ctx.AllocTemp(2);
+        b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, 2);
+        b.AddOp2(Opcode.ResultRow, resultBase, 2);
+        b.AddOp2(Opcode.SorterNext, sorterCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+
+        b.SetNumCols(2);
+        b.SetColName(0, 0, resultExprs[0].Alias ?? ExprToName(resultExprs[0].Expression) ?? "column0");
+        b.SetColName(1, 0, resultExprs[1].Alias ?? ExprToName(resultExprs[1].Expression) ?? "column1");
+        return true;
+    }
+
+    private static bool IsCountStarExpr(Expr? expr)
+    {
+        return expr?.Kind == ExprKind.Function &&
+            string.Equals(expr.Name, "count", StringComparison.OrdinalIgnoreCase) &&
+            expr.Filter == null &&
+            !expr.Distinct &&
+            expr.Args?.Count == 1 &&
+            expr.Args[0].Kind == ExprKind.Star;
+    }
+
+    private static bool TryEmitCoveredIndexResult(
+        IndexInfo index,
+        TableInfo table,
+        List<ResultColumn> resultExprs,
+        int indexCursor,
+        int rowidReg,
+        int resultBase,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (expr?.Kind != ExprKind.Column || expr.Name == null)
+                return false;
+
+            if (expr.TableName != null)
+            {
+                bool tableMatches = false;
+                foreach (var (alias, ti, _) in ctx.Tables)
+                {
+                    if (!ReferenceEquals(ti, table))
+                        continue;
+                    tableMatches =
+                        string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+                    break;
+                }
+                if (!tableMatches)
+                    return false;
+            }
+
+            var colInfo = table.Columns.FirstOrDefault(c =>
+                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+            if (colInfo != null && IsIntegerPrimaryKey(colInfo))
+                continue;
+
+            int indexColumn = -1;
+            for (int k = 0; k < index.Columns.Count; k++)
+            {
+                if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
+                    continue;
+                if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    indexColumn = k;
+                    break;
+                }
+            }
+            if (indexColumn < 0)
+                return false;
+        }
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression!;
+            var colInfo = table.Columns.FirstOrDefault(c =>
+                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+            if (colInfo != null && IsIntegerPrimaryKey(colInfo))
+            {
+                b.AddOp2(Opcode.SCopy, rowidReg, resultBase + i);
+                continue;
+            }
+
+            for (int k = 0; k < index.Columns.Count; k++)
+            {
+                if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
+                    continue;
+                if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    b.AddOp3(Opcode.Column, indexCursor, k, resultBase + i);
+                    break;
+                }
+            }
+        }
+
+        return true;
+    }
+
     private static void EmitHavingAndResult(Select sel, int resultBase, int nCols,
                                              int skipTarget, CompileContext ctx, VdbeBuilder b,
                                              Dictionary<string, int>? havingMap = null,
@@ -775,5 +1035,33 @@ public static partial class SelectCompiler
             }
         }
         return -1;
+    }
+
+    internal static bool TryUseIndexForSingleColumnOrder(
+        IndexInfo index,
+        List<OrderByItem>? orderBy,
+        bool withTies,
+        bool distinct,
+        out bool reverseScan)
+    {
+        reverseScan = false;
+        if (withTies || distinct)
+            return false;
+        if (orderBy == null || orderBy.Count != 1)
+            return false;
+        if (index.Columns.Count == 0)
+            return false;
+        if (index.ColumnExprs.Count > 0 && index.ColumnExprs[0] != null)
+            return false;
+
+        var expr = orderBy[0].Expr;
+        if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+            return false;
+        if (!string.Equals(index.Columns[0], expr.Name, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        bool indexDesc = index.Descending.Count > 0 && index.Descending[0];
+        reverseScan = indexDesc != orderBy[0].Desc;
+        return true;
     }
 }

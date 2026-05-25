@@ -257,6 +257,42 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
+    public static ResultCode PayloadPrefix(this BtCursor cur, Span<byte> dest, out uint payloadSize, out uint copied)
+    {
+        payloadSize = 0;
+        copied = 0;
+        if (cur.EState != CursorState.Valid) return ResultCode.Abort;
+
+        var page = cur.PPage!;
+        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        var ci = BTree.ParseCellStatic(page, cellOff);
+        payloadSize = ci.NPayload;
+        if (payloadSize == 0 || dest.Length == 0)
+            return ResultCode.OK;
+
+        uint amt = Math.Min((uint)dest.Length, payloadSize);
+        uint available = ci.NLocal;
+        if (available > 0)
+        {
+            uint take = Math.Min(amt, available);
+            page.Data!.AsSpan(cellOff + ci.PayloadOffset, (int)take).CopyTo(dest);
+            copied += take;
+            if (copied >= amt) return ResultCode.OK;
+            dest = dest[(int)take..];
+        }
+
+        if (ci.NPayload > ci.NLocal)
+        {
+            int ovflOffset = cellOff + ci.PayloadOffset + ci.NLocal;
+            uint ovflPgno = BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(ovflOffset));
+            var rc = ReadOverflow(cur, ovflPgno, 0, amt - copied, dest);
+            if (rc == ResultCode.OK) copied = amt;
+            return rc;
+        }
+
+        return ResultCode.OK;
+    }
+
     private static ResultCode ReadOverflow(BtCursor cur, uint ovflPgno,
         uint offset, uint amt, Span<byte> dest)
     {

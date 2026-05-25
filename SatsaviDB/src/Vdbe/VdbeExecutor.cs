@@ -1431,6 +1431,21 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.FastColumn:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow)
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
+
+                        if (TryReadColumnFast(cur, op.P2, ref aMem[op.P3]))
+                            break;
+
+                        goto case Opcode.Column;
+                    }
+
                 case Opcode.Column:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -2631,6 +2646,35 @@ public sealed partial class VdbeExecutor
                         {
                             pc = op.P2;
                             continue;
+                        }
+                        break;
+                    }
+
+                case Opcode.GroupIndexCount:
+                    {
+                        var idxCur = _v.Cursor(op.P1);
+                        var sorterCur = _v.Cursor(op.P2);
+                        var index = idxCur?.IndexData;
+                        var sorter = sorterCur?.PSorter;
+                        if (index == null || sorter == null || index.Entries.Count == 0)
+                            break;
+
+                        int tempBase = op.P3;
+                        int groupStart = 0;
+                        var entries = index.Entries;
+                        for (int i = 1; i <= entries.Count; i++)
+                        {
+                            bool groupEnded = i == entries.Count ||
+                                IndexInfo.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
+                            if (!groupEnded)
+                                continue;
+
+                            long count = i - groupStart;
+                            aMem[tempBase].SetInt64(count);
+                            Copy(entries[groupStart].Keys[0], ref aMem[tempBase + 1]);
+                            aMem[tempBase + 2].SetInt64(count);
+                            sorter.AddRow(aMem, tempBase, 3);
+                            groupStart = i;
                         }
                         break;
                     }

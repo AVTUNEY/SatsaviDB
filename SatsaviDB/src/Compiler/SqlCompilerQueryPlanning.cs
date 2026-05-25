@@ -67,6 +67,30 @@ public static class QueryPlanningHelpers
             if (e.Args?.Count > 1 && e.Args[1] != null) CollectWhereTermsRec(e.Args[1], result);
             return;
         }
+        if (e.Kind == ExprKind.Between && !e.Negated && e.Args?.Count == 3)
+        {
+            var col = e.Args[0];
+            var lower = e.Args[1];
+            var upper = e.Args[2];
+            if (col.Kind == ExprKind.Column && IsLiteralOrParam(lower) && IsLiteralOrParam(upper))
+            {
+                result.Add(new WhereTerm
+                {
+                    ColName = col.Name ?? "",
+                    TableAlias = col.TableName ?? "",
+                    Op = ">=",
+                    ValueExpr = lower
+                });
+                result.Add(new WhereTerm
+                {
+                    ColName = col.Name ?? "",
+                    TableAlias = col.TableName ?? "",
+                    Op = "<=",
+                    ValueExpr = upper
+                });
+                return;
+            }
+        }
         var term = TryExtractColTerm(e);
         if (term != null) result.Add(term.Value);
     }

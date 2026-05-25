@@ -125,6 +125,136 @@ public static partial class ExprCompiler
         b.ResolveLabel(doneL);
     }
 
+    internal static bool TryEmitJumpIfFalse(
+        Expr expr,
+        int falseLabel,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
+    {
+        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
+            return false;
+
+        var op = expr.Name ?? "";
+        if (string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase))
+        {
+            return TryEmitJumpIfFalse(expr.Args[0], falseLabel, ctx, columnRegs) &&
+                   TryEmitJumpIfFalse(expr.Args[1], falseLabel, ctx, columnRegs);
+        }
+
+        if (string.Equals(op, "OR", StringComparison.OrdinalIgnoreCase))
+        {
+            int trueLabel = ctx.Builder.MakeLabel();
+            if (!TryEmitJumpIfTrue(expr.Args[0], trueLabel, ctx, columnRegs))
+                return false;
+            if (!TryEmitJumpIfFalse(expr.Args[1], falseLabel, ctx, columnRegs))
+                return false;
+            ctx.Builder.ResolveLabel(trueLabel);
+            return true;
+        }
+
+        var falseOp = op switch
+        {
+            "=" or "==" => Opcode.Ne,
+            "!=" or "<>" => Opcode.Eq,
+            "<" => Opcode.Ge,
+            "<=" => Opcode.Gt,
+            ">" => Opcode.Le,
+            ">=" => Opcode.Lt,
+            _ => (Opcode)0
+        };
+        if (falseOp == 0)
+            return false;
+
+        int lReg = ctx.AllocTemp();
+        int rReg = ctx.AllocTemp();
+        CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
+        CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
+
+        int addr = ctx.Builder.AddOp3(falseOp, lReg, falseLabel, rReg);
+        ctx.Builder.Vdbe.AOp[addr].P5 = 0x10;
+        return true;
+    }
+
+    private static bool TryEmitJumpIfTrue(
+        Expr expr,
+        int trueLabel,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
+            return false;
+
+        var op = expr.Name ?? "";
+        var trueOp = op switch
+        {
+            "=" or "==" => Opcode.Eq,
+            "!=" or "<>" => Opcode.Ne,
+            "<" => Opcode.Lt,
+            "<=" => Opcode.Le,
+            ">" => Opcode.Gt,
+            ">=" => Opcode.Ge,
+            _ => (Opcode)0
+        };
+        if (trueOp == 0)
+            return false;
+
+        int lReg = ctx.AllocTemp();
+        int rReg = ctx.AllocTemp();
+        CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
+        CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
+        ctx.Builder.AddOp3(trueOp, lReg, trueLabel, rReg);
+        return true;
+    }
+
+    private static void CompileForPredicate(
+        Expr expr,
+        int targetReg,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (expr.Kind != ExprKind.Column)
+        {
+            Compile(expr, targetReg, ctx);
+            return;
+        }
+
+        var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
+        {
+            Compile(colInfo.GeneratedExpr, targetReg, ctx);
+            return;
+        }
+
+        if (colInfo != null && QueryPlanningHelpers.IsIntegerPrimaryKey(colInfo))
+        {
+            ctx.Builder.AddOp2(Opcode.Rowid, cursor, targetReg);
+            columnRegs?[(cursor, col)] = targetReg;
+            return;
+        }
+
+        ctx.Builder.AddOp3(Opcode.FastColumn, cursor, col, targetReg);
+        columnRegs?[(cursor, col)] = targetReg;
+    }
+
+    internal static bool TryCopyCachedColumn(
+        Expr expr,
+        int targetReg,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (columnRegs == null || expr.Kind != ExprKind.Column)
+            return false;
+
+        var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        if (colInfo?.IsGenerated == true && !colInfo.IsStored)
+            return false;
+        if (!columnRegs.TryGetValue((cursor, col), out int sourceReg))
+            return false;
+
+        ctx.Builder.AddOp2(Opcode.SCopy, sourceReg, targetReg);
+        return true;
+    }
+
     private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx)
     {
         var b = ctx.Builder;
