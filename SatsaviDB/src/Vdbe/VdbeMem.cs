@@ -435,7 +435,7 @@ public static class VdbeMem
         if (len > 0)
         {
             if ((serialType & 1) != 0)
-                SetDecodedText(ref m, buf[..len]);
+                m.SetStringSpan(buf[..len]);
             else
                 m.SetBlobSpan(buf[..len]);
         }

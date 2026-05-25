@@ -1,16 +1,12 @@
 using System.Diagnostics;
+using System.Reflection;
 using Microsoft.Data.Sqlite;
+using SatsaviDB.Vdbe;
 using Xunit;
 using Xunit.Abstractions;
 
 namespace SatsaviDB.Tests;
 
-/// <summary>
-/// Head-to-head performance comparison: SQLite (Microsoft.Data.Sqlite) vs SatsaviDB.
-/// Each scenario seeds identical data into both engines and measures elapsed time,
-/// GC allocations, and Gen0 collections for the same SQL statement.
-/// Results are printed as a table to the test output.
-/// </summary>
 public sealed class SqliteVsSatsaviTests : IDisposable
 {
     private readonly ITestOutputHelper _out;
@@ -44,8 +40,6 @@ public sealed class SqliteVsSatsaviTests : IDisposable
         try { _sqlite.Dispose(); } catch { }
         try { DbHelper.DeleteDirectoryRecursive(_tempDir); } catch { }
     }
-
-    // ── Tests ─────────────────────────────────────────────────────────────────
 
     [Fact]
     public void Compare_BulkInsert()
@@ -187,6 +181,37 @@ public sealed class SqliteVsSatsaviTests : IDisposable
 
         CompareQuery("ORDER computed expr LIMIT 1000",
             "SELECT id, category, price, stock FROM products ORDER BY (price * stock) DESC LIMIT 1000");
+    }
+
+    [Fact]
+    public void Diagnose_ComplexQueryBreakdown()
+    {
+        PrintHeader($"Complex query breakdown – {RowCount:N0} product rows");
+        SeedProducts();
+        SeedOrders();
+        SeedCustomers();
+
+        DiagnoseQuery("full-scan filter",
+            "SELECT id, stock FROM products WHERE stock = 500");
+
+        DiagnoseQuery("ORDER multi-column LIMIT 5000",
+            "SELECT id, category, price, stock FROM products ORDER BY category ASC, price DESC LIMIT 5000");
+
+        DiagnoseQuery("2-way JOIN aggregate",
+            @"SELECT c.region, COUNT(*) as orders, SUM(o.total) as revenue
+              FROM customers c
+              JOIN orders o ON o.customer_id = c.id
+              GROUP BY c.region
+              ORDER BY revenue DESC");
+
+        DiagnoseQuery("derived table join",
+            @"SELECT c.id, c.region, s.order_total
+              FROM customers c
+              JOIN (SELECT customer_id, SUM(total) as order_total
+                    FROM orders GROUP BY customer_id) s
+                ON c.id = s.customer_id
+              WHERE s.order_total > 1000
+              LIMIT 500");
     }
 
     // ── Seeding helpers ───────────────────────────────────────────────────────
@@ -393,7 +418,7 @@ public sealed class SqliteVsSatsaviTests : IDisposable
 
     private BenchResult BenchmarkSatsavi(string sql)
     {
-        DbHelper.Query(_satsavi, sql); // warm-up
+        SatsaviQueryRows(sql); // warm-up
 
         var runs = new List<(double ms, int rows, long alloc, int gen0)>(Iterations);
         for (int i = 0; i < Iterations; i++)
@@ -401,10 +426,10 @@ public sealed class SqliteVsSatsaviTests : IDisposable
             ForceGc();
             var before = GcSnap();
             var sw = Stopwatch.StartNew();
-            var rowList = DbHelper.Query(_satsavi, sql);
+            int rows = SatsaviQueryRows(sql);
             sw.Stop();
             var after = GcSnap();
-            runs.Add((sw.Elapsed.TotalMilliseconds, rowList.Count,
+            runs.Add((sw.Elapsed.TotalMilliseconds, rows,
                       Math.Max(0L, after.alloc - before.alloc),
                       after.gen0 - before.gen0));
         }
@@ -436,6 +461,23 @@ public sealed class SqliteVsSatsaviTests : IDisposable
         var sq = BenchmarkSqlite(sql);
         var sa = BenchmarkSatsavi(sql);
         PrintRow(label, sq, sa);
+    }
+
+    private void DiagnoseQuery(string label, string sql)
+    {
+        SqliteQueryRows(sql);
+        SatsaviQueryRows(sql);
+
+        var sqlite = DiagnoseSqlite(sql);
+        var satsavi = DiagnoseSatsavi(sql);
+        var ratio = sqlite.TotalMs > 0 ? satsavi.TotalMs / sqlite.TotalMs : double.NaN;
+
+        _out.WriteLine(
+            $"  {label,-32} | rows {sqlite.Rows,6} | ratio {ratio,6:N2}x | " +
+            $"SQLite total {sqlite.TotalMs,7:N2} ms alloc {sqlite.AllocBytes / 1024.0,7:N1}KB | " +
+            $"Satsavi total {satsavi.TotalMs,7:N2} ms prep {satsavi.PrepareMs,6:N2} ms " +
+            $"first {satsavi.FirstRowMs,6:N2} ms read {satsavi.ReadMs,7:N2} ms " +
+            $"ops {satsavi.OpCount,4} alloc {satsavi.AllocBytes / 1024.0,7:N1}KB");
     }
 
     private void CompareMutation(string label, string sql)
@@ -514,6 +556,115 @@ public sealed class SqliteVsSatsaviTests : IDisposable
             rows++;
         }
         return rows;
+    }
+
+    private int SatsaviQueryRows(string sql)
+    {
+        using var cmd = _satsavi.CreateCommand();
+        cmd.CommandText = sql;
+        using var rdr = cmd.ExecuteReader();
+        int rows = 0;
+        while (rdr.Read())
+        {
+            for (int c = 0; c < rdr.FieldCount; c++) _ = rdr.GetValue(c);
+            rows++;
+        }
+        return rows;
+    }
+
+    private record PhaseResult(
+        double PrepareMs,
+        double FirstRowMs,
+        double ReadMs,
+        double TotalMs,
+        int Rows,
+        long AllocBytes,
+        int OpCount);
+
+    private PhaseResult DiagnoseSqlite(string sql)
+    {
+        ForceGc();
+        var before = GcSnap();
+        var totalSw = Stopwatch.StartNew();
+        var prepSw = Stopwatch.StartNew();
+        using var cmd = _sqlite.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Prepare();
+        prepSw.Stop();
+
+        using var rdr = cmd.ExecuteReader();
+        var firstSw = Stopwatch.StartNew();
+        bool hasRow = rdr.Read();
+        firstSw.Stop();
+
+        int rows = 0;
+        var readSw = Stopwatch.StartNew();
+        if (hasRow)
+        {
+            ConsumeSqliteRow(rdr);
+            rows = 1;
+            while (rdr.Read())
+            {
+                ConsumeSqliteRow(rdr);
+                rows++;
+            }
+        }
+        readSw.Stop();
+        totalSw.Stop();
+        var after = GcSnap();
+        return new PhaseResult(prepSw.Elapsed.TotalMilliseconds, firstSw.Elapsed.TotalMilliseconds,
+            readSw.Elapsed.TotalMilliseconds, totalSw.Elapsed.TotalMilliseconds, rows,
+            Math.Max(0L, after.alloc - before.alloc), 0);
+    }
+
+    private PhaseResult DiagnoseSatsavi(string sql)
+    {
+        ForceGc();
+        var before = GcSnap();
+        var totalSw = Stopwatch.StartNew();
+        var prepSw = Stopwatch.StartNew();
+        using var stmt = _satsavi.Prepare(sql);
+        prepSw.Stop();
+
+        var firstSw = Stopwatch.StartNew();
+        var first = stmt.Step();
+        firstSw.Stop();
+
+        int rows = 0;
+        var readSw = Stopwatch.StartNew();
+        if (first == StepResult.Row)
+        {
+            ConsumeSatsaviRow(stmt);
+            rows = 1;
+            while (stmt.Step() == StepResult.Row)
+            {
+                ConsumeSatsaviRow(stmt);
+                rows++;
+            }
+        }
+        readSw.Stop();
+        totalSw.Stop();
+        var after = GcSnap();
+        return new PhaseResult(prepSw.Elapsed.TotalMilliseconds, firstSw.Elapsed.TotalMilliseconds,
+            readSw.Elapsed.TotalMilliseconds, totalSw.Elapsed.TotalMilliseconds, rows,
+            Math.Max(0L, after.alloc - before.alloc), GetVdbeOpCount(stmt));
+    }
+
+    private static void ConsumeSqliteRow(SqliteDataReader rdr)
+    {
+        for (int c = 0; c < rdr.FieldCount; c++) _ = rdr.GetValue(c);
+    }
+
+    private static void ConsumeSatsaviRow(SatsaviStatement stmt)
+    {
+        for (int c = 0; c < stmt.ColumnCount; c++) _ = stmt.ColumnValue(c);
+    }
+
+    private static int GetVdbeOpCount(SatsaviStatement stmt)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var vdbe = typeof(SatsaviStatement).GetField("_v", flags)?.GetValue(stmt);
+        return vdbe is Vdbe.Vdbe v ? v.NOp : 0;
     }
 
     private static (long alloc, int gen0) GcSnap() =>

@@ -216,4 +216,223 @@ public sealed partial class VdbeExecutor
 
         hashTable.Insert(hashKey, rowData);
     }
+
+    private static bool TryStepAggFast(SatsaviAggFastKind kind, int argCount, Mem[] aMem, int argBase, SatsaviAggContext agg)
+    {
+        switch (kind)
+        {
+            case SatsaviAggFastKind.Count:
+                if (argCount == 0 || (aMem[argBase].Flags & MemFlags.Null) == 0)
+                    agg.Long0++;
+                return true;
+
+            case SatsaviAggFastKind.Sum:
+            case SatsaviAggFastKind.Total:
+                if (argCount != 1)
+                    return false;
+                StepFastSum(agg, in aMem[argBase]);
+                return true;
+
+            case SatsaviAggFastKind.Avg:
+                if (argCount != 1)
+                    return false;
+                StepFastAvg(agg, in aMem[argBase]);
+                return true;
+
+            case SatsaviAggFastKind.Min:
+                if (argCount != 1)
+                    return false;
+                return TryStepFastNumericMinMax(agg, in aMem[argBase], isMax: false);
+
+            case SatsaviAggFastKind.Max:
+                if (argCount != 1)
+                    return false;
+                return TryStepFastNumericMinMax(agg, in aMem[argBase], isMax: true);
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryFinalAggFast(SatsaviAggFastKind kind, SatsaviAggContext agg, ref Mem dest)
+    {
+        switch (kind)
+        {
+            case SatsaviAggFastKind.Count:
+                dest.SetInt64(agg.Long0);
+                return true;
+
+            case SatsaviAggFastKind.Sum:
+                if (!agg.Bool1)
+                    dest.SetNull();
+                else if (!agg.Bool0 && !agg.Bool2)
+                    dest.SetInt64(agg.Long0);
+                else
+                    dest.SetDouble(agg.Double0);
+                return true;
+
+            case SatsaviAggFastKind.Total:
+                double total = 0.0;
+                if (agg.Bool1)
+                    total = (!agg.Bool0 && !agg.Bool2) ? agg.Long0 : agg.Double0;
+                dest.SetDouble(total);
+                return true;
+
+            case SatsaviAggFastKind.Avg:
+                if (agg.Long0 == 0)
+                    dest.SetNull();
+                else
+                    dest.SetDouble(agg.Double0 / agg.Long0);
+                return true;
+
+            case SatsaviAggFastKind.Min:
+            case SatsaviAggFastKind.Max:
+                if (agg.UserData is FastMinMaxState { HasBest: true } state)
+                    BuiltinFunctions.Copy(state.Best, ref dest);
+                else if (!agg.Bool1)
+                    dest.SetNull();
+                else if (agg.Bool0)
+                    dest.SetDouble(agg.Double0);
+                else
+                    dest.SetInt64(agg.Long0);
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static void StepFastSum(SatsaviAggContext agg, in Mem arg)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+            return;
+
+        agg.Bool1 = true;
+        if ((arg.Flags & MemFlags.Real) != 0)
+        {
+            agg.Bool0 = true;
+            agg.Double0 += arg.R;
+        }
+        else if ((arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (!agg.Bool2)
+            {
+                try
+                {
+                    agg.Long0 = checked(agg.Long0 + arg.I);
+                }
+                catch (OverflowException)
+                {
+                    agg.Bool2 = true;
+                }
+            }
+
+            agg.Double0 += arg.I;
+        }
+        else
+        {
+            agg.Bool0 = true;
+            agg.Double0 += BuiltinFunctions.ParseDouble(in arg);
+        }
+    }
+
+    private static void StepFastAvg(SatsaviAggContext agg, in Mem arg)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+            return;
+
+        agg.Double0 += (arg.Flags & MemFlags.Real) != 0 ? arg.R :
+            (arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? arg.I :
+            BuiltinFunctions.ParseDouble(in arg);
+        agg.Long0++;
+    }
+
+    private static bool TryStepFastNumericMinMax(SatsaviAggContext agg, in Mem arg, bool isMax)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+            return true;
+
+        if (agg.UserData is FastMinMaxState state)
+        {
+            StepFastMinMaxState(state, in arg, isMax);
+            return true;
+        }
+
+        if ((arg.Flags & MemFlags.Real) != 0)
+        {
+            if (!agg.Bool1)
+            {
+                agg.Bool1 = true;
+                agg.Bool0 = true;
+                agg.Double0 = arg.R;
+                return true;
+            }
+
+            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
+            if ((isMax && arg.R > best) || (!isMax && arg.R < best))
+            {
+                agg.Bool0 = true;
+                agg.Double0 = arg.R;
+            }
+            return true;
+        }
+
+        if ((arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (!agg.Bool1)
+            {
+                agg.Bool1 = true;
+                agg.Bool0 = false;
+                agg.Long0 = arg.I;
+                return true;
+            }
+
+            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
+            if ((isMax && arg.I > best) || (!isMax && arg.I < best))
+            {
+                agg.Bool0 = false;
+                agg.Long0 = arg.I;
+            }
+            return true;
+        }
+
+        state = new FastMinMaxState();
+        if (agg.Bool1)
+        {
+            state.HasBest = true;
+            if (agg.Bool0)
+                state.Best.SetDouble(agg.Double0);
+            else
+                state.Best.SetInt64(agg.Long0);
+        }
+
+        StepFastMinMaxState(state, in arg, isMax);
+        agg.UserData = state;
+        return true;
+    }
+
+    private static void StepFastMinMaxState(FastMinMaxState state, in Mem arg, bool isMax)
+    {
+        if (!state.HasBest)
+        {
+            state.HasBest = true;
+            BuiltinFunctions.Copy(arg, ref state.Best);
+            return;
+        }
+
+        int cmp = BuiltinFunctions.MemCompare(arg, state.Best);
+        if ((isMax && cmp > 0) || (!isMax && cmp < 0))
+            BuiltinFunctions.Copy(arg, ref state.Best);
+    }
+
+    private sealed class FastMinMaxState : IDisposable
+    {
+        public Mem Best = new() { Flags = MemFlags.Null };
+        public bool HasBest;
+
+        public void Dispose()
+        {
+            Best.Release();
+        }
+    }
 }

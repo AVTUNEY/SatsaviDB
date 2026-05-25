@@ -2552,20 +2552,24 @@ public sealed partial class VdbeExecutor
                             op.P4.FuncCache = func;
                         }
 
-                        if (func?.Step == null) break;
-
                         if (!TryGetAgg(accReg, out var agg))
                         {
                             agg = AggregateContextPool.Rent();
                             SetAgg(accReg, agg);
                         }
+                        var aggContext = agg!;
+
+                        if (TryStepAggFast(func?.AggFastKind ?? SatsaviAggFastKind.None, nArgs, aMem, baseArg, aggContext))
+                            break;
+
+                        if (func?.Step == null) break;
 
                         var stepArgsBuf = RentArgsBuf(nArgs);
                         for (int ai = 0; ai < nArgs; ai++)
                             stepArgsBuf[ai] = aMem[baseArg + ai];
 
-                        agg.ArgCount = nArgs;
-                        func.Step(agg, stepArgsBuf);
+                        aggContext.ArgCount = nArgs;
+                        func.Step(aggContext, stepArgsBuf);
                         break;
                     }
 
@@ -2594,12 +2598,22 @@ public sealed partial class VdbeExecutor
                             agg = AggregateContextPool.Rent();
                             rentedForFinalOnly = true;
                         }
+                        var aggContext = agg!;
+
+                        if (TryFinalAggFast(func.AggFastKind, aggContext, ref aMem[resReg]))
+                        {
+                            if (rentedForFinalOnly)
+                                AggregateContextPool.Return(aggContext);
+                            else
+                                RemoveAgg(accReg);
+                            break;
+                        }
 
                         _funcCtx.Reset(aMem, resReg, 0);
-                        func.Final(agg, _funcCtx);
+                        func.Final(aggContext, _funcCtx);
 
                         if (rentedForFinalOnly)
-                            AggregateContextPool.Return(agg);
+                            AggregateContextPool.Return(aggContext);
                         else
                             RemoveAgg(accReg);
                         break;

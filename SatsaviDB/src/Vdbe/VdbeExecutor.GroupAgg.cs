@@ -251,6 +251,13 @@ public sealed partial class VdbeExecutor
             case GroupAggFastKind.Max:
                 if (agg.UserData is GroupAggMinMaxState { HasBest: true } state)
                     BuiltinFunctions.Copy(state.Best, ref dest);
+                else if (agg.Bool1)
+                {
+                    if (agg.Bool0)
+                        dest.SetDouble(agg.Double0);
+                    else
+                        dest.SetInt64(agg.Long0);
+                }
                 else
                     dest.SetNull();
                 return true;
@@ -344,10 +351,21 @@ public sealed partial class VdbeExecutor
             return;
 
         var state = agg.UserData as GroupAggMinMaxState;
+        if (state == null && TryStepGroupAggNumericMinMax(agg, in arg, isMax))
+            return;
+
         if (state == null)
         {
             state = new GroupAggMinMaxState();
             agg.UserData = state;
+            if (agg.Bool1)
+            {
+                state.HasBest = true;
+                if (agg.Bool0)
+                    state.Best.SetDouble(agg.Double0);
+                else
+                    state.Best.SetInt64(agg.Long0);
+            }
         }
 
         if (!state.HasBest)
@@ -360,6 +378,49 @@ public sealed partial class VdbeExecutor
         int cmp = BuiltinFunctions.MemCompare(arg, state.Best);
         if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             BuiltinFunctions.Copy(arg, ref state.Best);
+    }
+
+    private static bool TryStepGroupAggNumericMinMax(SatsaviAggContext agg, in Mem arg, bool isMax)
+    {
+        if ((arg.Flags & MemFlags.Real) != 0)
+        {
+            if (!agg.Bool1)
+            {
+                agg.Bool1 = true;
+                agg.Bool0 = true;
+                agg.Double0 = arg.R;
+                return true;
+            }
+
+            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
+            if ((isMax && arg.R > best) || (!isMax && arg.R < best))
+            {
+                agg.Bool0 = true;
+                agg.Double0 = arg.R;
+            }
+            return true;
+        }
+
+        if ((arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (!agg.Bool1)
+            {
+                agg.Bool1 = true;
+                agg.Bool0 = false;
+                agg.Long0 = arg.I;
+                return true;
+            }
+
+            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
+            if ((isMax && arg.I > best) || (!isMax && arg.I < best))
+            {
+                agg.Bool0 = false;
+                agg.Long0 = arg.I;
+            }
+            return true;
+        }
+
+        return false;
     }
 
     private static void ClearGroupAggState(GroupAggState state)

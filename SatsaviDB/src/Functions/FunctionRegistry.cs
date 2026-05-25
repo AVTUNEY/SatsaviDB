@@ -58,6 +58,8 @@ public sealed class SatsaviAggContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Reset()
     {
+        if (UserData is IDisposable disposable)
+            disposable.Dispose();
         UserData = null;
         ArgCount = 0;
         Long0 = 0;
@@ -66,6 +68,17 @@ public sealed class SatsaviAggContext
         Bool1 = false;
         Bool2 = false;
     }
+}
+
+public enum SatsaviAggFastKind : byte
+{
+    None = 0,
+    Count,
+    Sum,
+    Total,
+    Avg,
+    Min,
+    Max
 }
 
 public delegate void SatsaviScalarFunc(SatsaviContext ctx, Mem[] args);
@@ -85,6 +98,7 @@ public sealed class FuncDef
     public SatsaviAggStepFunc? Step;
     public SatsaviAggFinalFunc? Final;
     public SatsaviAggInverseFunc? Inverse;
+    public SatsaviAggFastKind AggFastKind;
 
     public FuncDef(string name, int nArg, SatsaviScalarFunc scalar)
     {
@@ -93,6 +107,16 @@ public sealed class FuncDef
     public FuncDef(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
     {
         Name = name; NArg = nArg; Step = step; Final = final; Inverse = inverse;
+        AggFastKind = name.ToLowerInvariant() switch
+        {
+            "count" => SatsaviAggFastKind.Count,
+            "sum" => SatsaviAggFastKind.Sum,
+            "total" => SatsaviAggFastKind.Total,
+            "avg" => SatsaviAggFastKind.Avg,
+            "min" => SatsaviAggFastKind.Min,
+            "max" => SatsaviAggFastKind.Max,
+            _ => SatsaviAggFastKind.None,
+        };
     }
 }
 

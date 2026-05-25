@@ -1603,6 +1603,61 @@ public static partial class SelectCompiler
 
                         int idxRowidReg = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxCsr3, idxRowidReg);
+
+                        if (qplan.RemainingTerms.Count == 0 &&
+                            (!hasOrderBy || canUseIndexOrder) &&
+                            CanUseCoveredIndexResult(idxInfo3, tInfo, resultExprs, ctx))
+                        {
+                            int coveredSkipLabel = -1;
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipCovered = b.MakeLabel();
+                                coveredSkipLabel = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipCovered);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                b.AddOp2(Opcode.Goto, 0, coveredSkipLabel);
+                                b.ResolveLabel(dontSkipCovered);
+                            }
+
+                            int baseRegCovered = ctx.AllocTemp(Math.Max(nCols, 1));
+                            TryEmitCoveredIndexResult(
+                                idxInfo3,
+                                tInfo,
+                                resultExprs,
+                                idxCsr3,
+                                idxRowidReg,
+                                baseRegCovered,
+                                ctx,
+                                b);
+                            b.AddOp2(Opcode.ResultRow, baseRegCovered, nCols);
+
+                            if (limitReg >= 0)
+                            {
+                                int limitHitCovered = b.MakeLabel();
+                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitCovered);
+                                if (coveredSkipLabel != -1) b.ResolveLabel(coveredSkipLabel);
+                                b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, idxCsr3, idxLoopTop);
+                                b.ResolveLabel(idxExitL);
+                                b.ResolveLabel(limitHitCovered);
+                            }
+                            else
+                            {
+                                if (coveredSkipLabel != -1) b.ResolveLabel(coveredSkipLabel);
+                                b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, idxCsr3, idxLoopTop);
+                                b.ResolveLabel(idxExitL);
+                            }
+
+                            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
+                            b.AddOp0(Opcode.Halt);
+                            b.SetNumCols(nCols);
+                            for (int i = 0; i < nCols; i++)
+                            {
+                                string cn4 = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+                                b.SetColName(i, 0, cn4);
+                            }
+                            return;
+                        }
+
                         int idxSkipL = b.MakeLabel();
                         b.AddOp3(Opcode.NotExists, tCursor, idxSkipL, idxRowidReg);
 
@@ -1761,6 +1816,10 @@ public static partial class SelectCompiler
 
                         // Shared label to jump to when LIMIT is exhausted mid-loop
                         int earlyExitMP = limitReg >= 0 ? b.MakeLabel() : -1;
+                        bool canUseCoveredMP =
+                            qplan.RemainingTerms.Count == 0 &&
+                            !hasOrderBy &&
+                            CanUseCoveredIndexResult(idxInfoMP, tInfo, resultExprs, ctx);
 
                         foreach (var valExpr in qplan.InValues)
                         {
@@ -1773,6 +1832,41 @@ public static partial class SelectCompiler
                             b.AddOp4Int(Opcode.IdxGT, idxCsrMP, nextValLabel, keyRegMP, nKeyColsMP);
 
                             b.AddOp2(Opcode.IdxRowid, idxCsrMP, idxRowidRegMP);
+
+                            if (canUseCoveredMP)
+                            {
+                                int skipLblCoveredMP = -1;
+                                if (offsetReg >= 0)
+                                {
+                                    int dontSkipCoveredMP = b.MakeLabel();
+                                    skipLblCoveredMP = b.MakeLabel();
+                                    b.AddOp2(Opcode.IfNot, offsetReg, dontSkipCoveredMP);
+                                    b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                    b.AddOp2(Opcode.Goto, 0, skipLblCoveredMP);
+                                    b.ResolveLabel(dontSkipCoveredMP);
+                                }
+
+                                int baseRegCoveredMP = ctx.AllocTemp(Math.Max(nCols, 1));
+                                TryEmitCoveredIndexResult(
+                                    idxInfoMP,
+                                    tInfo,
+                                    resultExprs,
+                                    idxCsrMP,
+                                    idxRowidRegMP,
+                                    baseRegCoveredMP,
+                                    ctx,
+                                    b);
+                                b.AddOp2(Opcode.ResultRow, baseRegCoveredMP, nCols);
+
+                                if (limitReg >= 0)
+                                    b.AddOp2(Opcode.DecrJumpZero, limitReg, earlyExitMP);
+
+                                if (skipLblCoveredMP != -1) b.ResolveLabel(skipLblCoveredMP);
+                                b.AddOp2(Opcode.Next, idxCsrMP, loopTopMP);
+                                b.ResolveLabel(nextValLabel);
+                                continue;
+                            }
+
                             int idxSkipLMP = b.MakeLabel();
                             b.AddOp3(Opcode.NotExists, tCursor, idxSkipLMP, idxRowidRegMP);
 

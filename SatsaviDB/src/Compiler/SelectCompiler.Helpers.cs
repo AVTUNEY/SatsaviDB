@@ -268,6 +268,57 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static bool CanUseCoveredIndexResult(
+        IndexInfo index,
+        TableInfo table,
+        List<ResultColumn> resultExprs,
+        CompileContext ctx)
+    {
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (expr?.Kind != ExprKind.Column || expr.Name == null)
+                return false;
+
+            if (expr.TableName != null)
+            {
+                bool tableMatches = false;
+                foreach (var (alias, ti, _) in ctx.Tables)
+                {
+                    if (!ReferenceEquals(ti, table))
+                        continue;
+                    tableMatches =
+                        string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+                    break;
+                }
+                if (!tableMatches)
+                    return false;
+            }
+
+            var colInfo = table.Columns.FirstOrDefault(c =>
+                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+            if (colInfo != null && IsIntegerPrimaryKey(colInfo))
+                continue;
+
+            bool found = false;
+            for (int k = 0; k < index.Columns.Count; k++)
+            {
+                if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
+                    continue;
+                if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                return false;
+        }
+
+        return true;
+    }
+
     private static void EmitHavingAndResult(Select sel, int resultBase, int nCols,
                                              int skipTarget, CompileContext ctx, VdbeBuilder b,
                                              Dictionary<string, int>? havingMap = null,

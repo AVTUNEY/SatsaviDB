@@ -100,6 +100,20 @@ internal static partial class BuiltinFunctions
             if (esc.HasValue && esc.Value < 0x80) escByte = (byte)esc.Value;
         }
 
+        if (!hasEsc
+            && (pa.Flags & MemFlags.Str) != 0 && pa.Z != null
+            && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null)
+        {
+            var pSpan = pa.Z.AsSpan(0, pa.N);
+            if (TryGetSimpleLikePrefix(pSpan, out var prefix))
+            {
+                var sSpan = sa.Z.AsSpan(0, sa.N);
+                bool fastResult = LikePrefixMatch(prefix, sSpan, caseSensitive);
+                ctx.SetInt64(fastResult ? 1 : 0);
+                return;
+            }
+        }
+
         string pattern = Str(pa) ?? "";
         string str = Str(sa) ?? "";
 
@@ -140,6 +154,46 @@ internal static partial class BuiltinFunctions
     {
         for (int i = 0; i < s.Length; i++)
             if (s[i] >= 0x80) return false;
+        return true;
+    }
+
+    private static bool TryGetSimpleLikePrefix(ReadOnlySpan<byte> pattern, out ReadOnlySpan<byte> prefix)
+    {
+        prefix = default;
+        if (pattern.Length == 0 || pattern[^1] != (byte)'%')
+            return false;
+
+        for (int i = 0; i < pattern.Length - 1; i++)
+        {
+            byte b = pattern[i];
+            if (b == (byte)'%' || b == (byte)'_' || b >= 0x80)
+                return false;
+        }
+
+        prefix = pattern[..^1];
+        return true;
+    }
+
+    private static bool LikePrefixMatch(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> text, bool caseSensitive)
+    {
+        if (prefix.Length > text.Length)
+            return false;
+
+        if (caseSensitive)
+            return text[..prefix.Length].SequenceEqual(prefix);
+
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            byte a = prefix[i];
+            byte b = text[i];
+            if (b >= 0x80)
+                return false;
+            if (a >= (byte)'A' && a <= (byte)'Z') a = (byte)(a + 32);
+            if (b >= (byte)'A' && b <= (byte)'Z') b = (byte)(b + 32);
+            if (a != b)
+                return false;
+        }
+
         return true;
     }
 
