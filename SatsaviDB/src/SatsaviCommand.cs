@@ -102,6 +102,8 @@ public sealed class SatsaviCommand : IDisposable
         totalChanges = 0;
         if (string.IsNullOrWhiteSpace(_commandText) || _commandText.IndexOf(';') < 0)
             return false;
+        if (_commandText.TrimStart().StartsWith("CREATE TRIGGER", StringComparison.OrdinalIgnoreCase))
+            return false;
 
         EnsureConnection();
         var parser = new Parser(_commandText);

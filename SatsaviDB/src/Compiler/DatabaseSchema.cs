@@ -35,6 +35,7 @@ public class DatabaseSchema
 
     public IEnumerable<TableInfo> Tables => _tables.Values;
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
+    public bool HasTriggers => _triggers.Count != 0;
 
     public void AddTableWithSchema(TableInfo t, string schemaName)
     {

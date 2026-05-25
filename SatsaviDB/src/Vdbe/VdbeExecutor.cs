@@ -296,7 +296,7 @@ public sealed partial class VdbeExecutor
                             while (inSub.Step() == StepResult.Row)
                             {
                                 var inRow = inSub.Vdbe.PResultRow;
-                                if (inRow?.Length > 0)
+                                if (inRow != null && inSub.Vdbe.NResColumn > 0)
                                     inSet.Add(MemToString(inRow[0]));
                             }
 
@@ -321,7 +321,7 @@ public sealed partial class VdbeExecutor
                             if (sub2.Step() == StepResult.Row)
                             {
                                 var row = sub2.Vdbe.PResultRow;
-                                if (row?.Length > 0)
+                                if (row != null && sub2.Vdbe.NResColumn > 0)
                                 {
                                     Copy(row[0], ref aMem[op.P1]);
                                     _subqueryCache[cacheKey] = (null, row[0], true);
@@ -355,8 +355,8 @@ public sealed partial class VdbeExecutor
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
-                                if (row != null && row.Length > 0)
-                                    subSet.Add(MakeRowFingerprint(row));
+                                if (row != null && sub.Vdbe.NResColumn > 0)
+                                    subSet.Add(MakeRowFingerprint(row.AsSpan(0, sub.Vdbe.NResColumn)));
                             }
 
                             for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
@@ -401,8 +401,8 @@ public sealed partial class VdbeExecutor
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
-                                if (row != null && row.Length > 0)
-                                    subSet.Add(MakeRowFingerprint(row));
+                                if (row != null && sub.Vdbe.NResColumn > 0)
+                                    subSet.Add(MakeRowFingerprint(row.AsSpan(0, sub.Vdbe.NResColumn)));
                             }
 
                             for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
@@ -478,10 +478,11 @@ public sealed partial class VdbeExecutor
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
-                                if (row == null || row.Length == 0) continue;
-                                var fp = MakeRowFingerprint(row);
+                                if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                                var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
+                                var fp = MakeRowFingerprint(rowSpan);
                                 if (!eph.EphFingerprintSet.Add(fp)) continue;
-                                eph.EphRows.Add(SerializeMemRow(row));
+                                eph.EphRows.Add(SerializeMemRow(rowSpan));
                                 eph.EphRowFingerprints.Add(fp);
                             }
                         }
@@ -501,23 +502,24 @@ public sealed partial class VdbeExecutor
                             while (sub.Step() == StepResult.Row)
                             {
                                 var row = sub.Vdbe.PResultRow;
-                                if (row == null || row.Length == 0) continue;
+                                if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                                var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
 
                                 if (dedup)
                                 {
-                                    var fp = MakeRowFingerprint(row);
+                                    var fp = MakeRowFingerprint(rowSpan);
                                     if (!eph.EphFingerprintSet!.Add(fp)) continue;
                                     (eph.EphRowFingerprints ??= new List<RowFingerprint>()).Add(fp);
                                 }
 
-                                byte[] record = SerializeMemRow(row);
+                                byte[] record = SerializeMemRow(rowSpan);
                                 eph.EphRows.Add(record);
 
                                 if (!dedup)
                                 {
                                     if (eph.EphValueSet == null)
                                         eph.EphValueSet = EphemeralSetPool.Rent();
-                                    eph.EphValueSet.Add(MemToString(row[0]));
+                                    eph.EphValueSet.Add(MemToString(rowSpan[0]));
                                 }
                             }
                         }
@@ -1018,6 +1020,8 @@ public sealed partial class VdbeExecutor
                         EphemeralRowFingerprintSetPool.Return(_v.ApCsr[csr].EphFingerprintSet as EphemeralRowFingerprintSet);
                         _v.ApCsr[csr].EphFingerprintSet = null;
                         _v.ApCsr[csr].EphReadIdx = -1;
+                        _v.ApCsr[csr].ARow = null;
+                        _v.ApCsr[csr].CacheStatus = uint.MaxValue;
                         break;
                     }
 
@@ -1166,7 +1170,7 @@ public sealed partial class VdbeExecutor
                             cur.EphScanEnd = int.MaxValue;
                             cur.NullRow = false;
                             cur.ARow = cur.EphRows[0];
-                            cur.CacheStatus = 0;
+                            cur.CacheStatus = uint.MaxValue;
                             break;
                         }
 
@@ -1276,7 +1280,7 @@ public sealed partial class VdbeExecutor
                             {
                                 cur.NullRow = false;
                                 cur.ARow = cur.EphRows[cur.EphReadIdx];
-                                cur.CacheStatus = 0;
+                                cur.CacheStatus = uint.MaxValue;
                                 _v.CacheCtr++;
                                 pc = op.P2;
                                 continue;

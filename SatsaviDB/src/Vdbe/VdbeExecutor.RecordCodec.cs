@@ -357,7 +357,7 @@ public sealed partial class VdbeExecutor
             count++;
         }
 
-        var mems = MemArrayPool.Rent(count);
+        var mems = new Mem[count];
         if (typesHeap == null)
         {
             for (int i = 0; i < count; i++)

@@ -42,7 +42,7 @@ public sealed class QueryPlanCache : IDisposable
                 }
                 cached.HitCount++;
                 _hits++;
-                vdbe = cached.Vdbe;
+                vdbe = cached.Vdbe.CloneTemplate();
                 return true;
             }
             _misses++;
@@ -64,7 +64,7 @@ public sealed class QueryPlanCache : IDisposable
 
             if (_cache.TryGetValue(normalizedSql, out var existing))
             {
-                existing.Vdbe = vdbe;
+                existing.Vdbe = vdbe.CloneTemplate();
                 existing.HitCount++;
             }
             else
@@ -72,7 +72,7 @@ public sealed class QueryPlanCache : IDisposable
                 var node = _lruOrder.AddLast(normalizedSql);
                 _cache[normalizedSql] = new CachedPlan
                 {
-                    Vdbe = vdbe,
+                    Vdbe = vdbe.CloneTemplate(),
                     LruNode = node,
                     HitCount = 1,
                     CreatedAt = DateTime.UtcNow.Ticks

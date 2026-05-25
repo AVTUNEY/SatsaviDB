@@ -328,10 +328,22 @@ public sealed class SatsaviConnection : IDisposable
     {
         EnsureOpen();
 
-        if (EnableQueryPlanCache)
+        if (EnableQueryPlanCache && Schema.TriggerNewRow == null && Schema.TriggerOldRow == null)
         {
-            string normalized = SqlNormalizer.NormalizeWithParams(
-                sql, out var extractedLiterals, out int explicitCount);
+            string normalized;
+            List<object?>? extractedLiterals;
+            int explicitCount;
+            if (!Schema.HasTriggers && CanExtractInsertLiterals(sql))
+            {
+                normalized = SqlNormalizer.NormalizeWithParams(
+                    sql, out extractedLiterals, out explicitCount);
+            }
+            else
+            {
+                normalized = SqlNormalizer.Normalize(sql);
+                extractedLiterals = null;
+                explicitCount = 0;
+            }
             string schemaKey = GetSchemaKey();
             string cacheKey  = $"{schemaKey}:like={(CaseSensitiveLike ? 1 : 0)}:{normalized}";
 
@@ -411,6 +423,25 @@ public sealed class SatsaviConnection : IDisposable
     }
 
     internal void InvalidateSchemaKey() => _cachedSchemaKey = null;
+
+    private static bool CanExtractInsertLiterals(string sql)
+    {
+        var tok = new Tokenizer(sql);
+        var first = tok.Next();
+        if (first.Type is not (TokenType.Insert or TokenType.Replace))
+            return false;
+
+        while (true)
+        {
+            var t = tok.Next();
+            if (t.Type is TokenType.Eof or TokenType.Semi)
+                return true;
+            if (t.Type is TokenType.Select or TokenType.With)
+                return false;
+            if (string.Equals(t.Value, "RAISE", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+    }
 
     internal bool TryTakeCachedNextRowid(uint rootPage, out long rowid)
     {

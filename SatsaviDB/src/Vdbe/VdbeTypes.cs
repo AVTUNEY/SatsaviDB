@@ -50,8 +50,8 @@ public struct Mem
     public object? ToObject()
     {
         if ((Flags & MemFlags.Null) != 0) return null;
-        if ((Flags & MemFlags.Int) != 0) return I;
         if ((Flags & MemFlags.IntReal) != 0) return (double)I;
+        if ((Flags & MemFlags.Int) != 0) return I;
         if ((Flags & MemFlags.Real) != 0) return FormatDouble(R);
         if ((Flags & MemFlags.Str) != 0) return Z != null ? System.Text.Encoding.UTF8.GetString(Z, 0, N) : string.Empty;
         if ((Flags & MemFlags.Blob) != 0) return Z != null ? Z[..N] : Array.Empty<byte>();
@@ -663,5 +663,68 @@ public sealed class Vdbe
         {
             RegPool.Return(AMem);
         }
+    }
+
+    public Vdbe CloneTemplate()
+    {
+        var clone = new Vdbe
+        {
+            NVar = NVar,
+            NMem = NMem,
+            NCursor = NCursor,
+            AOp = AOp,
+            NOp = NOp,
+            NOpAlloc = NOpAlloc,
+            NResColumn = NResColumn,
+            ErrorAction = ErrorAction,
+            MinWriteFileFormat = MinWriteFileFormat,
+            PrepFlags = PrepFlags,
+            ReadOnly = ReadOnly,
+            BIsReader = BIsReader,
+            ChangeCntOn = ChangeCntOn,
+            UsesStmtJournal = UsesStmtJournal,
+            ZSql = ZSql,
+            PProgram = PProgram,
+            SortMetadata = SortMetadata != null
+                ? new Dictionary<int, SatsaviDB.Compiler.SortMetadata>(SortMetadata.Count)
+                : null
+        };
+
+        clone.AMem = new Mem[AMem.Length];
+        for (int i = 0; i < clone.AMem.Length; i++)
+            clone.AMem[i] = new Mem();
+
+        clone.AVar = new Mem[AVar.Length];
+        for (int i = 0; i < clone.AVar.Length; i++)
+            clone.AVar[i] = new Mem();
+
+        clone.ApCsr = new VdbeCursor[ApCsr.Length];
+        for (int i = 0; i < clone.ApCsr.Length; i++)
+            clone.ApCsr[i] = new VdbeCursor();
+
+        if (AColName != null)
+        {
+            clone.AColName = new Mem[AColName.Length];
+            for (int i = 0; i < AColName.Length; i++)
+                clone.AColName[i] = AColName[i].Clone();
+        }
+
+        if (SortMetadata != null && clone.SortMetadata != null)
+        {
+            foreach (var kvp in SortMetadata)
+            {
+                var meta = kvp.Value;
+                clone.SortMetadata[kvp.Key] = new SatsaviDB.Compiler.SortMetadata
+                {
+                    SorterCursor = meta.SorterCursor,
+                    UseExternalSort = meta.UseExternalSort,
+                    Limit = meta.Limit,
+                    SortColumnCount = meta.SortColumnCount,
+                    SortDescending = meta.SortDescending
+                };
+            }
+        }
+
+        return clone;
     }
 }

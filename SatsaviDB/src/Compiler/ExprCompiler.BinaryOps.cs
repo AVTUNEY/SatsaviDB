@@ -169,6 +169,11 @@ public static partial class ExprCompiler
         int rReg = ctx.AllocTemp();
         CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
         CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
+        if (UsesNoCaseCollation(expr.Args[0], expr.Args[1], ctx))
+        {
+            ctx.Builder.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
+            ctx.Builder.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
+        }
 
         int addr = ctx.Builder.AddOp3(falseOp, lReg, falseLabel, rReg);
         ctx.Builder.Vdbe.AOp[addr].P5 = 0x10;
@@ -202,9 +207,18 @@ public static partial class ExprCompiler
         int rReg = ctx.AllocTemp();
         CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
         CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
+        if (UsesNoCaseCollation(expr.Args[0], expr.Args[1], ctx))
+        {
+            ctx.Builder.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
+            ctx.Builder.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
+        }
         ctx.Builder.AddOp3(trueOp, lReg, trueLabel, rReg);
         return true;
     }
+
+    private static bool UsesNoCaseCollation(Expr lhs, Expr rhs, CompileContext ctx)
+        => string.Equals(GetCollation(lhs, ctx), "NOCASE", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(GetCollation(rhs, ctx), "NOCASE", StringComparison.OrdinalIgnoreCase);
 
     private static void CompileForPredicate(
         Expr expr,
