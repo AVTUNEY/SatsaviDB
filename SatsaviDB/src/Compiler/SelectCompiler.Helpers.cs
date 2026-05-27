@@ -36,6 +36,7 @@ public static partial class SelectCompiler
         var expr = resultExprs[0].Expression;
         if (expr?.Kind != ExprKind.Function ||
             !string.Equals(expr.Name, "count", StringComparison.OrdinalIgnoreCase) ||
+            expr.Over != null ||
             expr.Filter != null ||
             expr.Distinct ||
             expr.Args?.Count != 1 ||
