@@ -800,11 +800,58 @@ public class QueryOptimizationTests : IDisposable
         var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
         var optimized = QueryOptimizer.Optimize(select);
 
-        var derived = optimized.From[1].SubSelect;
-        Assert.NotNull(derived);
         Assert.Null(optimized.Where);
-        Assert.NotNull(derived!.Having);
-        Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(derived.Having!), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(optimized.From[1].SubSelect);
+        Assert.Equal("orders", optimized.From[1].TableName, ignoreCase: true);
+        Assert.NotNull(optimized.Having);
+        Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void QueryOptimizer_Flattens_Aggregate_Derived_Join()
+    {
+        var sql = @"
+            SELECT c.id, c.region, s.order_total
+            FROM customers c
+            JOIN (SELECT customer_id, SUM(total) as order_total FROM orders GROUP BY customer_id) s
+                 ON c.id = s.customer_id
+            WHERE s.order_total > 1000
+            LIMIT 500";
+
+        var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
+        var optimized = QueryOptimizer.Optimize(select);
+
+        Assert.Equal(2, optimized.From.Count);
+        Assert.Null(optimized.From[1].SubSelect);
+        Assert.Equal("orders", optimized.From[1].TableName, ignoreCase: true);
+        Assert.NotNull(optimized.GroupBy);
+        Assert.NotNull(optimized.Having);
+        Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Aggregate_Derived_Join_Flattening_Preserves_Result()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL)");
+        DbHelper.Exec(_conn, "INSERT INTO customers VALUES (1, 'east'), (2, 'west'), (3, 'north')");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO orders VALUES
+            (1, 1, 600.0), (2, 1, 700.0),
+            (3, 2, 300.0), (4, 2, 400.0),
+            (5, 3, 1500.0)");
+
+        var rows = DbHelper.Query(_conn, @"
+            SELECT c.id, c.region, s.order_total
+            FROM customers c
+            JOIN (SELECT customer_id, SUM(total) as order_total FROM orders GROUP BY customer_id) s
+                 ON c.id = s.customer_id
+            WHERE s.order_total > 1000
+            ORDER BY c.id");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["1", "east", "1300.0"], rows[0]);
+        Assert.Equal(["3", "north", "1500.0"], rows[1]);
     }
 
     [Fact]
@@ -846,6 +893,41 @@ public class QueryOptimizationTests : IDisposable
         var whereSql = StatementSerializer.ExprToSql(optimized.Where!);
         Assert.Contains("total > 10", whereSql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("total < 100", whereSql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void QueryOptimizer_Inlines_SingleUse_Simple_Cte()
+    {
+        var sql = @"
+            WITH cheap AS (SELECT id, name, price FROM products WHERE price < 30)
+            SELECT * FROM cheap ORDER BY price LIMIT 500";
+
+        var select = Assert.IsType<Select>(new Parser(sql).ParseOne());
+        var optimized = QueryOptimizer.Optimize(select);
+        var from = Assert.Single(optimized.From);
+
+        Assert.Null(optimized.Ctes);
+        Assert.Null(from.SubSelect);
+        Assert.Equal("products", from.TableName, ignoreCase: true);
+        Assert.NotNull(optimized.Where);
+        Assert.Contains("price < 30", StatementSerializer.ExprToSql(optimized.Where!), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SingleUse_Cte_Inlining_Preserves_Result()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price REAL)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO products VALUES
+            (1, 'a', 10.0), (2, 'b', 40.0), (3, 'c', 20.0), (4, 'd', 5.0)");
+
+        var rows = DbHelper.Query(_conn, @"
+            WITH cheap AS (SELECT id, name, price FROM products WHERE price < 30)
+            SELECT id, name FROM cheap ORDER BY price LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["4", "d"], rows[0]);
+        Assert.Equal(["1", "a"], rows[1]);
     }
 
     [Fact]

@@ -10,9 +10,13 @@ public static class QueryOptimizer
     {
         var optimized = select;
 
+        optimized = InlineSingleUseCtes(optimized, caseSensitiveLike);
+
         optimized = FlattenSimpleDerivedTables(optimized, caseSensitiveLike);
 
         optimized = PushPredicatesIntoDerivedSubqueries(optimized, caseSensitiveLike);
+
+        optimized = FlattenAggregateDerivedJoins(optimized, caseSensitiveLike);
 
         optimized = CollapseSingleDerivedWrappers(optimized);
 
@@ -25,6 +29,238 @@ public static class QueryOptimizer
         optimized = ReorderPredicates(optimized);
 
         return optimized;
+    }
+
+    private static Select FlattenAggregateDerivedJoins(Select select, bool caseSensitiveLike)
+    {
+        if (select.From == null || select.From.Count < 2)
+            return select;
+        if (select.GroupBy != null || select.Having != null || select.Where != null)
+            return select;
+        if (select.Distinct || select.Prior != null || select.CompoundOp != CompoundOp.None)
+            return select;
+
+        for (int i = 1; i < select.From.Count; i++)
+        {
+            var from = select.From[i];
+            var sub = from.SubSelect;
+            if (sub == null || !CanFlattenAggregateDerivedJoin(from, sub))
+                continue;
+
+            var outputMap = BuildDerivedOutputMap(sub);
+            var replacement = CloneFromItem(sub.From[0], caseSensitiveLike);
+            replacement.Join = from.Join;
+            replacement.JoinUsing = from.JoinUsing == null ? null : new List<string>(from.JoinUsing);
+            replacement.JoinOn = RewriteExprWithDerivedMap(from.JoinOn, from.Alias, outputMap, false);
+
+            select.Columns = RewriteResultColumns(select.Columns, from.Alias, outputMap, false);
+            select.OrderBy = RewriteOrderBy(select.OrderBy, from.Alias, outputMap, false);
+            select.Having = sub.Having == null ? null : RewriteExprWithDerivedMap(sub.Having, from.Alias, outputMap, false);
+            select.GroupBy = BuildOuterAggregateGroupBy(select.Columns, sub.GroupBy);
+            if (sub.Where != null)
+                select.Where = CloneExpr(sub.Where);
+
+            select.From[i] = replacement;
+            return select;
+        }
+
+        return select;
+    }
+
+    private static bool CanFlattenAggregateDerivedJoin(FromItem from, Select sub)
+    {
+        if (from.Join != JoinType.Inner && from.Join != JoinType.None)
+            return false;
+        if (from.JoinOn == null || string.IsNullOrEmpty(from.Alias))
+            return false;
+        if (sub.From == null || sub.From.Count != 1)
+            return false;
+        if (sub.GroupBy == null || sub.GroupBy.Count == 0)
+            return false;
+        if (sub.Distinct || sub.Prior != null || sub.CompoundOp != CompoundOp.None)
+            return false;
+        if (sub.OrderBy != null || sub.Limit != null || sub.Offset != null)
+            return false;
+        if (sub.Ctes != null || sub.WindowDefs != null)
+            return false;
+        return true;
+    }
+
+    private static List<Expr> BuildOuterAggregateGroupBy(List<ResultColumn> columns, List<Expr>? derivedGroupBy)
+    {
+        var groupBy = new List<Expr>();
+        foreach (var col in columns)
+        {
+            if (col.Expression == null || SqlCompilerUtilities.ContainsAggCall(col.Expression))
+                continue;
+            groupBy.Add(CloneExpr(col.Expression));
+        }
+
+        if (groupBy.Count == 0 && derivedGroupBy != null)
+        {
+            foreach (var expr in derivedGroupBy)
+                groupBy.Add(CloneExpr(expr));
+        }
+
+        return groupBy;
+    }
+
+    private static Select InlineSingleUseCtes(Select select, bool caseSensitiveLike)
+    {
+        if (select.Ctes == null || select.Ctes.Count != 1 || select.From == null || select.From.Count == 0)
+            return select;
+
+        var remaining = new List<CteDefinition>(select.Ctes.Count);
+        bool changed = false;
+
+        foreach (var cte in select.Ctes)
+        {
+            if (IsRecursiveCte(cte) || CteReferencedByOtherCtes(cte.Name, select.Ctes))
+            {
+                remaining.Add(cte);
+                continue;
+            }
+
+            int fromRef = -1;
+            int refCount = 0;
+            for (int i = 0; i < select.From.Count; i++)
+            {
+                if (string.Equals(select.From[i].TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    refCount++;
+                    fromRef = i;
+                }
+            }
+
+            if (refCount != 1 || !CanInlineCteBody(cte.Body))
+            {
+                remaining.Add(cte);
+                continue;
+            }
+
+            var original = select.From[fromRef];
+            var body = CloneSelect(cte.Body, caseSensitiveLike);
+            ApplyCteColumnAliases(body, cte.ColumnNames);
+            select.From[fromRef] = new FromItem
+            {
+                Alias = original.Alias ?? cte.Name,
+                SubSelect = body,
+                Join = original.Join,
+                JoinOn = original.JoinOn == null ? null : CloneExpr(original.JoinOn),
+                JoinUsing = original.JoinUsing == null ? null : new List<string>(original.JoinUsing),
+            };
+            changed = true;
+        }
+
+        if (!changed)
+            return select;
+
+        select.Ctes = remaining.Count == 0 ? null : remaining;
+        return select;
+    }
+
+    private static bool CanInlineCteBody(Select body)
+    {
+        if (body.Prior != null || body.CompoundOp != CompoundOp.None)
+            return false;
+        if (body.Ctes != null || body.WindowDefs != null)
+            return false;
+        if (body.Distinct || body.GroupBy != null || body.Having != null)
+            return false;
+        if (body.OrderBy != null || body.Limit != null || body.Offset != null)
+            return false;
+        foreach (var column in body.Columns)
+        {
+            if (column.Expression != null && SqlCompilerUtilities.ContainsAggCall(column.Expression))
+                return false;
+            if (column.Expression != null && ContainsWindowCall(column.Expression))
+                return false;
+        }
+        if (body.Where != null && ContainsWindowCall(body.Where))
+            return false;
+        if (body.GroupBy != null && body.GroupBy.Any(ContainsWindowCall))
+            return false;
+        if (body.Having != null && ContainsWindowCall(body.Having))
+            return false;
+        if (body.OrderBy != null && body.OrderBy.Any(o => ContainsWindowCall(o.Expr)))
+            return false;
+        return true;
+    }
+
+    private static bool ContainsWindowCall(Expr expr)
+    {
+        if (expr.Over != null)
+            return true;
+        if (expr.Args != null && expr.Args.Any(ContainsWindowCall))
+            return true;
+        if (expr.Filter != null && ContainsWindowCall(expr.Filter))
+            return true;
+        if (expr.LeftExpr != null && ContainsWindowCall(expr.LeftExpr))
+            return true;
+        if (expr.SubSelect != null)
+            return SelectContainsWindowCall(expr.SubSelect);
+        return false;
+    }
+
+    private static bool SelectContainsWindowCall(Select select)
+    {
+        if (select.WindowDefs != null && select.WindowDefs.Count > 0)
+            return true;
+        if (select.Columns.Any(c => c.Expression != null && ContainsWindowCall(c.Expression)))
+            return true;
+        if (select.Where != null && ContainsWindowCall(select.Where))
+            return true;
+        if (select.GroupBy != null && select.GroupBy.Any(ContainsWindowCall))
+            return true;
+        if (select.Having != null && ContainsWindowCall(select.Having))
+            return true;
+        if (select.OrderBy != null && select.OrderBy.Any(o => ContainsWindowCall(o.Expr)))
+            return true;
+        return select.Prior != null && SelectContainsWindowCall(select.Prior);
+    }
+
+    private static bool IsRecursiveCte(CteDefinition cte) =>
+        cte.Body.CompoundOp == CompoundOp.UnionAll &&
+        cte.Body.Prior != null &&
+        SelectReferencesTable(cte.Body, cte.Name);
+
+    private static bool CteReferencedByOtherCtes(string cteName, List<CteDefinition> ctes)
+    {
+        foreach (var cte in ctes)
+        {
+            if (string.Equals(cte.Name, cteName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (SelectReferencesTable(cte.Body, cteName))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool SelectReferencesTable(Select select, string tableName)
+    {
+        if (select.From != null)
+        {
+            foreach (var from in select.From)
+            {
+                if (string.Equals(from.TableName, tableName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (from.SubSelect != null && SelectReferencesTable(from.SubSelect, tableName))
+                    return true;
+            }
+        }
+        if (select.Prior != null && SelectReferencesTable(select.Prior, tableName))
+            return true;
+        return false;
+    }
+
+    private static void ApplyCteColumnAliases(Select body, List<string>? columnNames)
+    {
+        if (columnNames == null || columnNames.Count == 0)
+            return;
+
+        int n = Math.Min(columnNames.Count, body.Columns.Count);
+        for (int i = 0; i < n; i++)
+            body.Columns[i].Alias = columnNames[i];
     }
 
     private static Select CollapseSingleDerivedWrappers(Select select)
