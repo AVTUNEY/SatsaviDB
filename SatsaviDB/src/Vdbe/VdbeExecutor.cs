@@ -1602,7 +1602,10 @@ public sealed partial class VdbeExecutor
                         int nField = op.P2;
                         int regBase = op.P1;
 
-                        uint[] types = ArrayPool<uint>.Shared.Rent(nField);
+                        uint[]? rentedTypes = null;
+                        Span<uint> types = nField <= 32
+                            ? stackalloc uint[nField]
+                            : (rentedTypes = ArrayPool<uint>.Shared.Rent(nField));
 
                         int total = 0;
                         int hdrLen = 0;
@@ -1643,7 +1646,8 @@ public sealed partial class VdbeExecutor
                         aMem[op.P3].SetBlobSpan(recordBuf.AsSpan(0, pos));
                         if (!aliased)
                             ArrayPool<byte>.Shared.Return(recordBuf);
-                        ArrayPool<uint>.Shared.Return(types);
+                        if (rentedTypes != null)
+                            ArrayPool<uint>.Shared.Return(rentedTypes);
                         break;
                     }
 

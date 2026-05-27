@@ -622,6 +622,8 @@ public sealed class Vdbe
     public bool BIsReader;
     public bool ChangeCntOn;
     public bool UsesStmtJournal;
+    public bool HasEphemeralCursors;
+    public bool HasSorterCursors;
 
     public string? ZSql;
 
@@ -671,6 +673,8 @@ public sealed class Vdbe
             BIsReader = BIsReader,
             ChangeCntOn = ChangeCntOn,
             UsesStmtJournal = UsesStmtJournal,
+            HasEphemeralCursors = HasEphemeralCursors,
+            HasSorterCursors = HasSorterCursors,
             ZSql = ZSql,
             PProgram = PProgram,
             SortMetadata = SortMetadata != null

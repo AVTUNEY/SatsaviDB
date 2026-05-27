@@ -32,8 +32,10 @@ public sealed class SatsaviStatement : IDisposable
         _v.EVdbeState = VdbeState.Init;
         _v.ZErrMsg = null;
 
-        ReleaseEphRows();
-        ReleaseSorterRows();
+        if (_v.HasEphemeralCursors)
+            ReleaseEphRows();
+        if (_v.HasSorterCursors)
+            ReleaseSorterRows();
 
         if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
     }
@@ -81,8 +83,8 @@ public sealed class SatsaviStatement : IDisposable
             for (int i = 0; i < _v.ApCsr.Length; i++)
             {
                 var c = _v.ApCsr[i];
-                if (c?.PSorter != null) { c.PSorter.ReleaseBuffers(); c.PSorter = null; }
-                if (c?.EphRows != null)
+                if (_v.HasSorterCursors && c?.PSorter != null) { c.PSorter.ReleaseBuffers(); c.PSorter = null; }
+                if (_v.HasEphemeralCursors && c?.EphRows != null)
                 {
                     if (c.EphRows is EphemeralRowList erl) erl.Reset();
                     EphemeralRowListPool.Return(c.EphRows);

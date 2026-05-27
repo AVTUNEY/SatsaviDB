@@ -11,6 +11,8 @@ public sealed class SatsaviCommand : IDisposable
     private SatsaviStatement? _compiled;
     private SatsaviDataReader? _cachedReader;
     private bool _disposed;
+    private bool _isDdlStatement;
+    private bool _isDmlStatement;
 
     public SatsaviCommand() { }
 
@@ -42,6 +44,8 @@ public sealed class SatsaviCommand : IDisposable
             if (_commandText != value)
             {
                 _commandText = value;
+                _isDdlStatement = IsDdlStatement(value);
+                _isDmlStatement = IsDmlStatement(value);
                 _compiled?.Dispose();
                 _compiled = null;
             }
@@ -92,7 +96,7 @@ public sealed class SatsaviCommand : IDisposable
         if (result == StepResult.Error)
             throw new SatsaviException(errMsg ?? "Error executing statement.");
 
-        InvalidateCachesAfterExecution(IsDdlStatement(_commandText), IsDmlStatement(_commandText));
+        InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
 
         return (int)changes;
     }
@@ -244,7 +248,6 @@ public sealed class SatsaviCommand : IDisposable
 
         if (dataAffecting)
         {
-            GlobalConfig.Instance.ResultSetCache.Clear();
             Connection?.InvalidateFtsCaches();
         }
 
@@ -359,6 +362,8 @@ public sealed class SatsaviCommand : IDisposable
         _cachedReader?.Dispose();
         _cachedReader = null;
         _commandText = string.Empty;
+        _isDdlStatement = false;
+        _isDmlStatement = false;
         Connection = null;
         Transaction = null;
         Parameters.Clear();

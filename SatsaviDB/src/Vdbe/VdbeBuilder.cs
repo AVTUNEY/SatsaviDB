@@ -68,8 +68,17 @@ public sealed class VdbeBuilder
         return _v.NOp++;
     }
 
+    private void TrackOpFeatures(Opcode op)
+    {
+        if (op == Opcode.OpenEphemeral || op == Opcode.OpenAutoindex)
+            _v.HasEphemeralCursors = true;
+        else if (op == Opcode.SorterOpen)
+            _v.HasSorterCursors = true;
+    }
+
     public int AddOp0(Opcode op)
     {
+        TrackOpFeatures(op);
         int addr = GrowOps();
         _v.AOp[addr] = new VdbeOp { Opcode = op };
         return addr;
@@ -77,6 +86,7 @@ public sealed class VdbeBuilder
 
     public int AddOp1(Opcode op, int p1)
     {
+        TrackOpFeatures(op);
         int addr = GrowOps();
         _v.AOp[addr] = new VdbeOp { Opcode = op, P1 = p1 };
         return addr;
@@ -84,6 +94,7 @@ public sealed class VdbeBuilder
 
     public int AddOp2(Opcode op, int p1, int p2)
     {
+        TrackOpFeatures(op);
         int addr = GrowOps();
         _v.AOp[addr] = new VdbeOp { Opcode = op, P1 = p1, P2 = p2 };
         return addr;
@@ -91,6 +102,7 @@ public sealed class VdbeBuilder
 
     public int AddOp3(Opcode op, int p1, int p2, int p3)
     {
+        TrackOpFeatures(op);
         int addr = GrowOps();
         _v.AOp[addr] = new VdbeOp { Opcode = op, P1 = p1, P2 = p2, P3 = p3 };
         return addr;
@@ -98,6 +110,7 @@ public sealed class VdbeBuilder
 
     public int AddOp4(Opcode op, int p1, int p2, int p3, P4Union p4, P4Type p4type = P4Type.NotUsed)
     {
+        TrackOpFeatures(op);
         int addr = GrowOps();
         _v.AOp[addr] = new VdbeOp { Opcode = op, P1 = p1, P2 = p2, P3 = p3, P4 = p4, P4Type = p4type };
         return addr;
