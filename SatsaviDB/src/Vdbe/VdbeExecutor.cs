@@ -2680,6 +2680,13 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.TableAgg:
+                    {
+                        if (op.P4.P is TableAggSpec spec)
+                            ExecuteTableAgg(spec, op.P1, op.P2);
+                        break;
+                    }
+
                 case Opcode.GroupIndexCount:
                     {
                         var idxCur = _v.Cursor(op.P1);

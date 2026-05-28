@@ -272,6 +272,7 @@ public enum Opcode : int
     GroupAggLoad = 349,
     GroupAggNext = 350,
     GroupIndexCount = 351,
+    TableAgg = 352,
 }
 
 public enum P4Type : sbyte
@@ -297,4 +298,5 @@ public enum P4Type : sbyte
     Index = -18,
     HashTableSpec = -19,
     GroupAggSpec = -20,
+    TableAggSpec = -21,
 }

@@ -172,6 +172,61 @@ public sealed partial class VdbeExecutor
         _hashTables.Clear();
     }
 
+    private void ExecuteTableAgg(TableAggSpec spec, int cursor, int resultBase)
+    {
+        var cur = _v.Cursor(cursor);
+        int nFunc = spec.Functions.Length;
+        var contexts = ArrayPool<SatsaviAggContext>.Shared.Rent(nFunc);
+        var argBuf = ArrayPool<Mem>.Shared.Rent(1);
+
+        try
+        {
+            for (int i = 0; i < nFunc; i++)
+                contexts[i] = AggregateContextPool.Rent();
+
+            if (cur?.PBtCursor != null)
+            {
+                var rc = cur.PBtCursor.First(out int pRes);
+                while (rc == ResultCode.OK && pRes == 0 && !cur.PBtCursor.Eof())
+                {
+                    cur.NullRow = false;
+                    cur.CacheStatus = uint.MaxValue;
+
+                    for (int i = 0; i < nFunc; i++)
+                    {
+                        var fn = spec.Functions[i];
+                        if (fn.ArgCount == 0)
+                        {
+                            TryStepAggFast(fn.FastKind, 0, argBuf, 0, contexts[i]);
+                            continue;
+                        }
+
+                        argBuf[0].Release();
+                        if (!TryReadColumnFast(cur, fn.ColumnIndex, ref argBuf[0]))
+                            argBuf[0].SetNull();
+                        TryStepAggFast(fn.FastKind, 1, argBuf, 0, contexts[i]);
+                    }
+
+                    rc = cur.PBtCursor.Next(0);
+                }
+            }
+
+            for (int i = 0; i < nFunc; i++)
+            {
+                var fn = spec.Functions[i];
+                TryFinalAggFast(fn.FastKind, contexts[i], ref _v.AMem[resultBase + fn.ResultColumnIndex]);
+            }
+        }
+        finally
+        {
+            argBuf[0].Release();
+            ArrayPool<Mem>.Shared.Return(argBuf, clearArray: true);
+            for (int i = 0; i < nFunc; i++)
+                AggregateContextPool.Return(contexts[i]);
+            ArrayPool<SatsaviAggContext>.Shared.Return(contexts, clearArray: true);
+        }
+    }
+
     private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
     {
         if (!_hashTables.TryGetValue(spec.HashTableId, out _))

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using SatsaviDB.Functions;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
 using VdbeType = SatsaviDB.Vdbe.Vdbe;
@@ -73,6 +74,118 @@ public static partial class SelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
         b.SetColName(0, 0, resultExprs[0].Alias ?? "COUNT(*)");
+        return true;
+    }
+
+    private static bool TryCompileSimpleTableAggregates(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        CompileContext ctx,
+        VdbeBuilder b,
+        List<(int cursor, int endLabel)> cursorMap)
+    {
+        if (resultExprs.Count == 0 ||
+            sel.Distinct ||
+            sel.Where != null ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1)
+        {
+            return false;
+        }
+
+        var table = ctx.Tables[0].Table;
+        if (table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        var funcs = new TableAggFuncSpec[resultExprs.Count];
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (expr?.Kind != ExprKind.Function ||
+                expr.Over != null ||
+                expr.Filter != null ||
+                expr.Distinct)
+            {
+                return false;
+            }
+
+            string fn = expr.Name ?? "";
+            var kind = fn.ToLowerInvariant() switch
+            {
+                "count" => SatsaviAggFastKind.Count,
+                "sum" => SatsaviAggFastKind.Sum,
+                "total" => SatsaviAggFastKind.Total,
+                "avg" => SatsaviAggFastKind.Avg,
+                "min" => SatsaviAggFastKind.Min,
+                "max" => SatsaviAggFastKind.Max,
+                _ => SatsaviAggFastKind.None
+            };
+
+            if (kind == SatsaviAggFastKind.None)
+                return false;
+
+            int argCount;
+            int columnIndex;
+            if (kind == SatsaviAggFastKind.Count &&
+                expr.Args?.Count == 1 &&
+                expr.Args[0].Kind == ExprKind.Star)
+            {
+                argCount = 0;
+                columnIndex = -1;
+            }
+            else
+            {
+                if (expr.Args?.Count != 1 || expr.Args[0].Kind != ExprKind.Column)
+                    return false;
+
+                var colExpr = expr.Args[0];
+                if (!string.IsNullOrEmpty(colExpr.TableName) &&
+                    !string.Equals(colExpr.TableName, ctx.Tables[0].Alias, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                columnIndex = -1;
+                foreach (var col in table.Columns)
+                {
+                    if (string.Equals(col.Name, colExpr.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        columnIndex = col.Index;
+                        break;
+                    }
+                }
+
+                if (columnIndex < 0)
+                    return false;
+
+                argCount = 1;
+            }
+
+            funcs[i] = new TableAggFuncSpec
+            {
+                FastKind = kind,
+                ArgCount = argCount,
+                ColumnIndex = columnIndex,
+                ResultColumnIndex = i
+            };
+        }
+
+        int resultBase = ctx.AllocTemp(resultExprs.Count);
+        b.AddOp4(Opcode.TableAgg, cursorMap[0].cursor, resultBase, resultExprs.Count,
+            new P4Union { P = new TableAggSpec { Functions = funcs } }, P4Type.TableAggSpec);
+        b.AddOp2(Opcode.ResultRow, resultBase, resultExprs.Count);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(resultExprs.Count);
+        for (int i = 0; i < resultExprs.Count; i++)
+            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
         return true;
     }
 

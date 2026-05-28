@@ -406,6 +406,11 @@ public static partial class SelectCompiler
             return;
         }
 
+        if (TryCompileSimpleTableAggregates(sel, resultExprs, ctx, b, cursorMap))
+        {
+            return;
+        }
+
         if (TryCompileIndexedCountGroupBy(sel, resultExprs, schema, ctx, b, ref cursorCount))
         {
             return;
