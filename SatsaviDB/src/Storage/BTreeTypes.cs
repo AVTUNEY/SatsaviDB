@@ -167,6 +167,12 @@ internal sealed class BtCursor
     public MemPage? PPage;
     public MemPage?[] ApPage = new MemPage?[BTreeConstants.MaxDepth - 1];
 
+    public MemPage? CachedCellPage;
+    public ushort CachedCellIndex;
+    public int CachedCellOffset;
+    public CellInfo CachedCellInfo;
+    public bool HasCachedCellInfo;
+
     public const byte BTCF_WriteFlag = 0x01;
     public const byte BTCF_ValidNKey = 0x02;
     public const byte BTCF_ValidOvfl = 0x04;
@@ -306,6 +312,11 @@ internal class BtCursorPool
         cursor.Ix = 0;
         cursor.PKeyInfo = null;
         cursor.PPage = null;
+        cursor.CachedCellPage = null;
+        cursor.CachedCellIndex = 0;
+        cursor.CachedCellOffset = 0;
+        cursor.CachedCellInfo = default;
+        cursor.HasCachedCellInfo = false;
 
         Array.Clear(cursor.AiIdx, 0, cursor.AiIdx.Length);
         Array.Clear(cursor.ApPage, 0, cursor.ApPage.Length);

@@ -232,8 +232,7 @@ internal static class BtCursorExt
     {
         if (cur.EState != CursorState.Valid) return ResultCode.Abort;
         var page = cur.PPage!;
-        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
-        var ci = BTree.ParseCellStatic(page, cellOff);
+        var (cellOff, ci) = GetCurrentCell(cur);
 
         uint available = ci.NLocal;
         if (offset < available)
@@ -264,8 +263,7 @@ internal static class BtCursorExt
         if (cur.EState != CursorState.Valid) return ResultCode.Abort;
 
         var page = cur.PPage!;
-        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
-        var ci = BTree.ParseCellStatic(page, cellOff);
+        var (cellOff, ci) = GetCurrentCell(cur);
         payloadSize = ci.NPayload;
         if (payloadSize == 0 || dest.Length == 0)
             return ResultCode.OK;
@@ -331,26 +329,42 @@ internal static class BtCursorExt
     public static uint PayloadSize(this BtCursor cur)
     {
         if (cur.EState != CursorState.Valid) return 0;
-        var page = cur.PPage!;
-        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
-        var ci = BTree.ParseCellStatic(page, cellOff);
-        return ci.NPayload;
+        return GetCurrentCell(cur).Info.NPayload;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long IntegerKey(this BtCursor cur)
     {
         if (cur.EState != CursorState.Valid) return 0;
+        return GetCurrentCell(cur).Info.NKey;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (int CellOffset, CellInfo Info) GetCurrentCell(BtCursor cur)
+    {
         var page = cur.PPage!;
-        var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+        if (cur.HasCachedCellInfo &&
+            ReferenceEquals(cur.CachedCellPage, page) &&
+            cur.CachedCellIndex == cur.Ix)
+        {
+            return (cur.CachedCellOffset, cur.CachedCellInfo);
+        }
+
+        int cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
         var ci = BTree.ParseCellStatic(page, cellOff);
-        return ci.NKey;
+        cur.CachedCellPage = page;
+        cur.CachedCellIndex = cur.Ix;
+        cur.CachedCellOffset = cellOff;
+        cur.CachedCellInfo = ci;
+        cur.HasCachedCellInfo = true;
+        return (cellOff, ci);
     }
 
     public static ResultCode Insert(this BtCursor cur, in BtreePayload payload, int flags, int seekResult)
     {
         if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
         if ((cur.CurFlags & CursorFlags.Write) == 0) return ResultCode.ReadOnly;
+        cur.HasCachedCellInfo = false;
 
         var owner = cur.Pbtree!;
         var bt = cur.Bt!;
@@ -396,6 +410,7 @@ internal static class BtCursorExt
     {
         if (cur.EState != CursorState.Valid) return ResultCode.Abort;
         if ((cur.CurFlags & CursorFlags.Write) == 0) return ResultCode.ReadOnly;
+        cur.HasCachedCellInfo = false;
 
         var pager = cur.Bt!.Pager!;
         var page = cur.PPage!;

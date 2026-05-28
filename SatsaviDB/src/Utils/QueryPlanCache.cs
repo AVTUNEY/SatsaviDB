@@ -38,7 +38,7 @@ public sealed class QueryPlanCache : IDisposable
                 if (cached.LruNode != null)
                 {
                     _lruOrder.Remove(cached.LruNode);
-                    cached.LruNode = _lruOrder.AddLast(normalizedSql);
+                    _lruOrder.AddLast(cached.LruNode);
                 }
                 cached.HitCount++;
                 _hits++;
