@@ -193,7 +193,10 @@ public sealed partial class VdbeExecutor
                                         for (int ni = 0; ni < nCols2; ni++)
                                         {
                                             int ri = newBase + ni;
-                                            newRow[ni] = ri < aMem.Length ? aMem[ri] : new Mem();
+                                            if (ri < aMem.Length)
+                                                ShallowCopy(aMem[ri], ref newRow[ni]);
+                                            else
+                                                newRow[ni].SetNull();
                                         }
                                         trigConn.Schema.TriggerNewRow = newRow;
                                     }
@@ -204,7 +207,10 @@ public sealed partial class VdbeExecutor
                                         for (int oi = 0; oi < nCols2; oi++)
                                         {
                                             int ri = oldBase + oi;
-                                            oldRow[oi] = ri < aMem.Length ? aMem[ri] : new Mem();
+                                            if (ri < aMem.Length)
+                                                ShallowCopy(aMem[ri], ref oldRow[oi]);
+                                            else
+                                                oldRow[oi].SetNull();
                                         }
                                         trigConn.Schema.TriggerOldRow = oldRow;
                                     }
@@ -367,8 +373,13 @@ public sealed partial class VdbeExecutor
                                     : MakeRowFingerprint(DeserializeEphRow(r));
                                 if (!subSet.Contains(fp))
                                 {
-                                    ArrayPool<byte>.Shared.Return(r);
-                                    eph.EphRows.RemoveAt(_i);
+                                    if (eph.EphRows is EphemeralRowList erl)
+                                        erl.ReturnAndRemoveAt(_i);
+                                    else
+                                    {
+                                        ArrayPool<byte>.Shared.Return(r);
+                                        eph.EphRows.RemoveAt(_i);
+                                    }
                                     if (eph.EphRowHashes != null && _i < eph.EphRowHashes.Count)
                                         eph.EphRowHashes.RemoveAt(_i);
                                     if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
@@ -413,8 +424,13 @@ public sealed partial class VdbeExecutor
                                     : MakeRowFingerprint(DeserializeEphRow(r));
                                 if (subSet.Contains(fp))
                                 {
-                                    ArrayPool<byte>.Shared.Return(r);
-                                    eph.EphRows.RemoveAt(_i);
+                                    if (eph.EphRows is EphemeralRowList erl)
+                                        erl.ReturnAndRemoveAt(_i);
+                                    else
+                                    {
+                                        ArrayPool<byte>.Shared.Return(r);
+                                        eph.EphRows.RemoveAt(_i);
+                                    }
                                     if (eph.EphRowHashes != null && _i < eph.EphRowHashes.Count)
                                         eph.EphRowHashes.RemoveAt(_i);
                                     if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
@@ -456,11 +472,23 @@ public sealed partial class VdbeExecutor
                                     : MakeRowFingerprint(DeserializeEphRow(existRow));
                                 if (mergeSet.Add(fp))
                                 {
-                                    dedupedRows.Add(existRow);
+                                    bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);
+                                    if (dedupedRows is EphemeralRowList destRows)
+                                        destRows.AddTracked(existRow, pooled);
+                                    else
+                                        dedupedRows.Add(existRow);
                                     dedupedFingerprints.Add(fp);
                                 }
                                 else
-                                    ArrayPool<byte>.Shared.Return(existRow); // return duplicate row bytes to pool
+                                {
+                                    if (eph.EphRows is EphemeralRowList sourceRows)
+                                    {
+                                        if (sourceRows.IsPooled(i))
+                                            ArrayPool<byte>.Shared.Return(existRow);
+                                    }
+                                    else
+                                        ArrayPool<byte>.Shared.Return(existRow);
+                                }
                             }
 
                             // Items in dedupedRows were moved out — clear without returning them again
@@ -482,7 +510,7 @@ public sealed partial class VdbeExecutor
                                 var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                                 var fp = MakeRowFingerprint(rowSpan);
                                 if (!eph.EphFingerprintSet.Add(fp)) continue;
-                                eph.EphRows.Add(SerializeMemRow(rowSpan));
+                                AddSerializedEphRow(eph.EphRows, rowSpan);
                                 eph.EphRowFingerprints.Add(fp);
                             }
                         }
@@ -512,8 +540,7 @@ public sealed partial class VdbeExecutor
                                     (eph.EphRowFingerprints ??= new List<RowFingerprint>()).Add(fp);
                                 }
 
-                                byte[] record = SerializeMemRow(rowSpan);
-                                eph.EphRows.Add(record);
+                                AddSerializedEphRow(eph.EphRows, rowSpan);
 
                             }
                         }
@@ -899,7 +926,7 @@ public sealed partial class VdbeExecutor
                             _v.PResultRow = MemArrayPool.Rent(n);
                         var row = _v.PResultRow;
                         for (int i = 0; i < n; i++)
-                            row[i] = aMem[op.P1 + i];
+                            ShallowCopy(aMem[op.P1 + i], ref row[i]);
                         _v.Pc = nextPc;
                         return StepResult.Row;
                     }
@@ -1707,7 +1734,10 @@ public sealed partial class VdbeExecutor
                         {
                             byte[] recDataEph = ArrayPool<byte>.Shared.Rent(recDataLen);
                             recDataBuf.AsSpan(0, recDataLen).CopyTo(recDataEph);
-                            cur.EphRows.Add(recDataEph);
+                            if (cur.EphRows is EphemeralRowList ephRows)
+                                ephRows.AddPooled(recDataEph);
+                            else
+                                cur.EphRows.Add(recDataEph);
                             cur.EphRowHashes = null;
                             cur.EphRowFingerprints = null;
                             EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
@@ -2962,6 +2992,9 @@ public sealed partial class VdbeExecutor
                             EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
                             cur.EphFingerprintSet = null;
                             cur.EphReadIdx = 0;
+                            cur.EphScanEnd = int.MaxValue;
+                            cur.ARow = null;
+                            cur.CacheStatus = uint.MaxValue;
                             cur.NullRow = true;
                         }
 
@@ -3094,6 +3127,9 @@ public sealed partial class VdbeExecutor
                         EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
                         cur.EphFingerprintSet = null;
                         cur.EphReadIdx = -1;
+                        cur.EphScanEnd = int.MaxValue;
+                        cur.ARow = null;
+                        cur.CacheStatus = uint.MaxValue;
 
                         string? jsonText = null;
                         var jm = _v.AMem[argR];
@@ -3156,6 +3192,9 @@ public sealed partial class VdbeExecutor
                         EphemeralRowFingerprintSetPool.Return(tvfCur.EphFingerprintSet as EphemeralRowFingerprintSet);
                         tvfCur.EphFingerprintSet = null;
                         tvfCur.EphReadIdx = -1;
+                        tvfCur.EphScanEnd = int.MaxValue;
+                        tvfCur.ARow = null;
+                        tvfCur.CacheStatus = uint.MaxValue;
 
                         if (string.Equals(tvfName, "json_each", StringComparison.OrdinalIgnoreCase) ||
                             string.Equals(tvfName, "json_tree", StringComparison.OrdinalIgnoreCase) ||
@@ -3221,7 +3260,7 @@ public sealed partial class VdbeExecutor
                                         row2[3] = new Mem { Flags = MemFlags.Int, I = col2.NotNull ? 1 : 0 };
                                         row2[4] = new Mem { Flags = MemFlags.Null };
                                         row2[5] = new Mem { Flags = MemFlags.Int, I = col2.PrimaryKey ? 1 : 0 };
-                                        tvfCur.EphRows.Add(SerializeMemRow(row2));
+                                        AddSerializedEphRow(tvfCur.EphRows, row2);
                                         (tvfCur.EphRowHashes ??= new List<string>()).Add(MakeRowHash(row2));
                                     }
                                 }
@@ -3253,10 +3292,10 @@ public sealed partial class VdbeExecutor
                             oneMem[0].Flags = MemFlags.Int;
                             if (step > 0)
                                 for (long v = start; v <= stop; v += step)
-                                { oneMem[0].I = v; tvfCur.EphRows.Add(SerializeMemRow(oneMem)); (tvfCur.EphRowHashes ??= new List<string>()).Add(MakeRowHash(oneMem)); }
+                                { oneMem[0].I = v; AddSerializedEphRow(tvfCur.EphRows, oneMem); (tvfCur.EphRowHashes ??= new List<string>()).Add(MakeRowHash(oneMem)); }
                             else
                                 for (long v = start; v >= stop; v += step)
-                                { oneMem[0].I = v; tvfCur.EphRows.Add(SerializeMemRow(oneMem)); (tvfCur.EphRowHashes ??= new List<string>()).Add(MakeRowHash(oneMem)); }
+                                { oneMem[0].I = v; AddSerializedEphRow(tvfCur.EphRows, oneMem); (tvfCur.EphRowHashes ??= new List<string>()).Add(MakeRowHash(oneMem)); }
                         }
 
                         break;
@@ -3554,10 +3593,10 @@ public sealed partial class VdbeExecutor
                                 Copy(fkRow[ri], ref aMem[fkBase + ri]);
 
                             var fkResultBuf = MemArrayPool.Rent(4);
-                            fkResultBuf[0] = aMem[fkBase];
-                            fkResultBuf[1] = aMem[fkBase + 1];
-                            fkResultBuf[2] = aMem[fkBase + 2];
-                            fkResultBuf[3] = aMem[fkBase + 3];
+                            ShallowCopy(aMem[fkBase], ref fkResultBuf[0]);
+                            ShallowCopy(aMem[fkBase + 1], ref fkResultBuf[1]);
+                            ShallowCopy(aMem[fkBase + 2], ref fkResultBuf[2]);
+                            ShallowCopy(aMem[fkBase + 3], ref fkResultBuf[3]);
                             _v.PResultRow = fkResultBuf;
 
                             _v.Pc = nextPc;
@@ -3570,7 +3609,7 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.SetSubtype:
                     {
-                        aMem[op.P2] = aMem[op.P1];
+                        ShallowCopy(aMem[op.P1], ref aMem[op.P2]);
                         aMem[op.P2].ESubtype = (byte)op.P3;
                         break;
                     }

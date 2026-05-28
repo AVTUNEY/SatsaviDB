@@ -457,6 +457,18 @@ public sealed partial class VdbeExecutor
     }
 
     private static byte[] SerializeMemRow(ReadOnlySpan<Mem> row)
+        => SerializeMemRowOwned(row).Record;
+
+    private static void AddSerializedEphRow(List<byte[]> rows, ReadOnlySpan<Mem> row)
+    {
+        var (record, pooled) = SerializeMemRowOwned(row);
+        if (rows is EphemeralRowList ephRows)
+            ephRows.AddTracked(record, pooled);
+        else
+            rows.Add(record);
+    }
+
+    private static (byte[] Record, bool Pooled) SerializeMemRowOwned(ReadOnlySpan<Mem> row)
     {
         int nField = row.Length;
         Span<uint> types = nField <= 64 ? stackalloc uint[64] : new uint[nField];
@@ -488,13 +500,12 @@ public sealed partial class VdbeExecutor
         }
         if (aliased)
         {
-            ArrayPool<byte>.Shared.Return(record);
             record = new byte[totalSize];
         }
         var span = record.AsSpan();
         int pos = WriteVarint(span, (ulong)hdrTotal);
         for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);
         for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(span.Slice(pos), row[i], types[i]);
-        return record;
+        return (record, !aliased);
     }
 }

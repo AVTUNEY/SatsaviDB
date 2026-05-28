@@ -210,6 +210,39 @@ public sealed partial class VdbeExecutor
                     rc = cur.PBtCursor.Next(0);
                 }
             }
+            else if (cur?.IsEphemeral == true && cur.EphRows != null)
+            {
+                int rowLimit = Math.Min(cur.EphScanEnd, cur.EphRows.Count);
+                for (int rowIdx = 0; rowIdx < rowLimit; rowIdx++)
+                {
+                    var rowBytes = cur.EphRows[rowIdx];
+                    cur.EphReadIdx = rowIdx;
+                    cur.NullRow = false;
+                    cur.ARow = rowBytes;
+                    ParseRowHeader(cur, rowBytes);
+                    cur.CacheStatus = uint.MaxValue;
+
+                    for (int i = 0; i < nFunc; i++)
+                    {
+                        var fn = spec.Functions[i];
+                        if (fn.ArgCount == 0)
+                        {
+                            TryStepAggFast(fn.FastKind, 0, argBuf, 0, contexts[i]);
+                            continue;
+                        }
+
+                        argBuf[0].Release();
+                        int col = fn.ColumnIndex;
+                        if (cur.AType != null && cur.AOffset != null && col >= 0 && col < cur.NField)
+                            VdbeMem.SerialGet(rowBytes.AsSpan((int)cur.AOffset[col]), cur.AType[col], ref argBuf[0]);
+                        else
+                            argBuf[0].SetNull();
+                        TryStepAggFast(fn.FastKind, 1, argBuf, 0, contexts[i]);
+                    }
+                }
+
+                cur.NullRow = true;
+            }
 
             for (int i = 0; i < nFunc; i++)
             {

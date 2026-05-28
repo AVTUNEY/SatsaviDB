@@ -5,14 +5,54 @@ namespace SatsaviDB.Vdbe;
 
 public class EphemeralRowList : List<byte[]>, IPoolable
 {
+    private List<bool>? _pooledRows;
+
+    public void AddPooled(byte[] row) => AddTracked(row, pooled: true);
+
+    public void AddUnpooled(byte[] row) => AddTracked(row, pooled: false);
+
+    public void AddTracked(byte[] row, bool pooled)
+    {
+        Add(row);
+        if (_pooledRows != null || !pooled)
+            (_pooledRows ??= new List<bool>(Capacity)).Add(pooled);
+    }
+
+    public bool IsPooled(int index)
+        => _pooledRows == null || index >= _pooledRows.Count || _pooledRows[index];
+
+    public void ReturnAndRemoveAt(int index)
+    {
+        if (IsPooled(index))
+            ArrayPool<byte>.Shared.Return(this[index]);
+        RemoveAt(index);
+        if (_pooledRows != null && index < _pooledRows.Count)
+            _pooledRows.RemoveAt(index);
+    }
+
+    public void RemoveAtNoReturn(int index)
+    {
+        RemoveAt(index);
+        if (_pooledRows != null && index < _pooledRows.Count)
+            _pooledRows.RemoveAt(index);
+    }
+
     public void Reset()
     {
         for (int i = 0; i < Count; i++)
-            ArrayPool<byte>.Shared.Return(this[i]);
+        {
+            if (IsPooled(i))
+                ArrayPool<byte>.Shared.Return(this[i]);
+        }
         Clear();
+        _pooledRows?.Clear();
     }
 
-    public void ClearNoReturn() => this.Clear();
+    public void ClearNoReturn()
+    {
+        Clear();
+        _pooledRows?.Clear();
+    }
 }
 
 public static class EphemeralRowListPool

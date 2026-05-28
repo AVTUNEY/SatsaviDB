@@ -27,7 +27,7 @@ public sealed partial class VdbeExecutor
             {
                 int myId = ++id;
                 string fk = $"{path}[{idx}]";
-                rows.Add(SerializeMemRow(BuildJsonRow(idx, el, myId, parentId, fk, path)));
+                AddSerializedEphRow(rows, BuildJsonRow(idx, el, myId, parentId, fk, path));
                 if (isTree && (el.ValueKind == System.Text.Json.JsonValueKind.Array ||
                                el.ValueKind == System.Text.Json.JsonValueKind.Object))
                     JsonEachPopulate(el, rows, ref id, myId, fk, isTree);
@@ -40,7 +40,7 @@ public sealed partial class VdbeExecutor
             {
                 int myId = ++id;
                 string fk = $"{path}.{prop.Name}";
-                rows.Add(SerializeMemRow(BuildJsonRow(prop.Name, prop.Value, myId, parentId, fk, path)));
+                AddSerializedEphRow(rows, BuildJsonRow(prop.Name, prop.Value, myId, parentId, fk, path));
                 if (isTree && (prop.Value.ValueKind == System.Text.Json.JsonValueKind.Array ||
                                prop.Value.ValueKind == System.Text.Json.JsonValueKind.Object))
                     JsonEachPopulate(prop.Value, rows, ref id, myId, fk, isTree);
