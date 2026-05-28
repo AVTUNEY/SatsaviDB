@@ -411,6 +411,11 @@ public static partial class SelectCompiler
             return;
         }
 
+        if (hasWindowFuncs && TryCompileStreamingOrderedRunningWindow(sel, resultExprs, ctx, b, cursorMap))
+        {
+            return;
+        }
+
         if (TryCompileIndexedCountGroupBy(sel, resultExprs, schema, ctx, b, ref cursorCount))
         {
             return;
@@ -923,21 +928,16 @@ public static partial class SelectCompiler
                 b.ResolveLabel(notChangedLabel);
             }
 
+            int nAllStoredData = nStoredData;
+            int wDataBase = ctx.AllocTemp(Math.Max(nAllStoredData, 1));
+            if (nAllStoredData > 0)
+                b.AddOp3(Opcode.SorterData, wSorterCur, wDataBase, nAllStoredData);
+
             if (windowAggRegs.Count > 0)
             {
 
                 int nAggArgCols = aggWinArgExprs.Count;
-                int aggArgBase = nAggArgCols > 0 ? ctx.AllocTemp(nAggArgCols) : -1;
-                if (nAggArgCols > 0)
-                {
-
-                    int fullDataCount = nNonWin + nAggArgCols;
-                    int fullDataBase = ctx.AllocTemp(Math.Max(fullDataCount, 1));
-                    if (fullDataCount > 0)
-                        b.AddOp3(Opcode.SorterData, wSorterCur, fullDataBase, fullDataCount);
-                    for (int k = 0; k < nAggArgCols; k++)
-                        b.AddOp2(Opcode.SCopy, fullDataBase + nNonWin + k, aggArgBase + k);
-                }
+                int aggArgBase = nAggArgCols > 0 ? wDataBase + nNonWin : -1;
 
                 foreach (var (aggExpr, aggFn, argDataCol) in aggWinFuncs)
                 {
@@ -1070,12 +1070,6 @@ public static partial class SelectCompiler
                     ctx, b);
             }
 
-
-
-            int nAllStoredData = nStoredData;
-            int wDataBase = ctx.AllocTemp(Math.Max(nAllStoredData, 1));
-            if (nAllStoredData > 0)
-                b.AddOp3(Opcode.SorterData, wSorterCur, wDataBase, nAllStoredData);
 
 
             var winResultMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);

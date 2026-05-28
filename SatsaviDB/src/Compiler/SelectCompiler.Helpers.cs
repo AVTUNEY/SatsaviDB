@@ -189,6 +189,190 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static bool TryCompileStreamingOrderedRunningWindow(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        CompileContext ctx,
+        VdbeBuilder b,
+        List<(int cursor, int endLabel)> cursorMap)
+    {
+        if (sel.Distinct ||
+            sel.Where != null ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1)
+            return false;
+
+        var table = ctx.Tables[0].Table;
+        if (table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        Expr? windowExpr = null;
+        string windowFn = "";
+        Expr? windowArg = null;
+        int windowResultIndex = -1;
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (!HasWindowFunc(expr))
+                continue;
+            if (!TryGetStreamingRunningWindow(expr, out var fn, out var arg))
+                return false;
+            if (windowExpr != null)
+                return false;
+            windowExpr = expr;
+            windowFn = fn;
+            windowArg = arg;
+            windowResultIndex = i;
+        }
+
+        if (windowExpr == null || windowResultIndex < 0)
+            return false;
+
+        var orderBy = windowExpr.Over!.OrderBy!;
+        var orderExpr = orderBy[0].Expr;
+        if (!IsRowidOrderedExpr(orderExpr, ctx, table))
+            return false;
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            if (i == windowResultIndex)
+                continue;
+            var expr = resultExprs[i].Expression;
+            if (expr == null || HasWindowFunc(expr))
+                return false;
+            if (expr.Kind != ExprKind.Column && expr.Kind != ExprKind.Rowid)
+                return false;
+        }
+
+        if (windowArg != null && windowArg.Kind != ExprKind.Column && windowArg.Kind != ExprKind.Rowid)
+            return false;
+
+        int cursor = cursorMap[0].cursor;
+        int resultBase = ctx.AllocTemp(resultExprs.Count);
+        int runningReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, runningReg);
+
+        int limitReg = -1;
+        int limitZeroLabel = -1;
+        if (sel.Limit != null)
+        {
+            limitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            limitZeroLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
+        }
+
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, cursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+
+        if (windowFn == "COUNT")
+        {
+            if (windowArg == null)
+            {
+                b.AddOp2(Opcode.AddImm, runningReg, 1);
+            }
+            else
+            {
+                int argReg = ctx.AllocTemp();
+                ExprCompiler.Compile(windowArg, argReg, ctx);
+                int skipNull = b.MakeLabel();
+                b.AddOp2(Opcode.IsNull, argReg, skipNull);
+                b.AddOp2(Opcode.AddImm, runningReg, 1);
+                b.ResolveLabel(skipNull);
+            }
+        }
+        else
+        {
+            int argReg = ctx.AllocTemp();
+            ExprCompiler.Compile(windowArg!, argReg, ctx);
+            int skipNull = b.MakeLabel();
+            b.AddOp2(Opcode.IsNull, argReg, skipNull);
+            b.AddOp3(Opcode.Add, runningReg, argReg, runningReg);
+            b.ResolveLabel(skipNull);
+        }
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            if (i == windowResultIndex)
+                b.AddOp2(Opcode.SCopy, runningReg, resultBase + i);
+            else
+                ExprCompiler.Compile(resultExprs[i].Expression!, resultBase + i, ctx);
+        }
+
+        b.AddOp2(Opcode.ResultRow, resultBase, resultExprs.Count);
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.DecrJumpZero, limitReg, endLabel);
+        b.AddOp2(Opcode.Next, cursor, loopTop);
+        b.ResolveLabel(endLabel);
+        if (limitZeroLabel >= 0)
+            b.ResolveLabel(limitZeroLabel);
+        b.AddOp0(Opcode.Halt);
+
+        b.SetNumCols(resultExprs.Count);
+        for (int i = 0; i < resultExprs.Count; i++)
+            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+        return true;
+    }
+
+    private static bool TryGetStreamingRunningWindow(Expr? expr, out string fn, out Expr? arg)
+    {
+        fn = "";
+        arg = null;
+        if (expr == null ||
+            expr.Kind != ExprKind.Function ||
+            expr.Over == null ||
+            expr.Filter != null ||
+            expr.Distinct)
+            return false;
+
+        var spec = expr.Over;
+        if (spec.PartitionBy is { Count: > 0 } ||
+            spec.OrderBy == null ||
+            spec.OrderBy.Count != 1 ||
+            spec.OrderBy[0].Desc ||
+            !IsDefaultFrame(spec))
+            return false;
+
+        fn = (expr.Name ?? "").ToUpperInvariant();
+        if (fn == "COUNT")
+        {
+            if (expr.Args == null || expr.Args.Count == 0 || expr.Args[0].Kind == ExprKind.Star)
+                return true;
+            if (expr.Args.Count == 1)
+            {
+                arg = expr.Args[0];
+                return true;
+            }
+            return false;
+        }
+
+        if (fn is "SUM" or "TOTAL" && expr.Args?.Count == 1)
+        {
+            arg = expr.Args[0];
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsRowidOrderedExpr(Expr expr, CompileContext ctx, TableInfo table)
+    {
+        if (expr.Kind == ExprKind.Rowid)
+            return true;
+        if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+            return false;
+
+        var (_, _, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name);
+        return colInfo != null && ReferenceEquals(colInfo, table.FindColumn(expr.Name)) && IsIntegerPrimaryKey(colInfo);
+    }
+
     private static bool TryCompileIndexedCountGroupBy(
         Select sel,
         List<ResultColumn> resultExprs,

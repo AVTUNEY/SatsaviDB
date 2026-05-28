@@ -196,6 +196,21 @@ public sealed class WindowFrameTests : IDisposable
     }
 
     [Fact]
+    public void Frame_Rows_UnboundedPreceding_CurrentRow_PrimaryKeyOrder_Streams()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE pk_sales(id INTEGER PRIMARY KEY, amount INT)");
+        DbHelper.Exec(_conn, "INSERT INTO pk_sales VALUES(3,30),(1,10),(2,20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, amount, SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) " +
+            "FROM pk_sales LIMIT 3");
+
+        Assert.Equal(new[] { "1", "10", "10" }, rows[0]);
+        Assert.Equal(new[] { "2", "20", "30" }, rows[1]);
+        Assert.Equal(new[] { "3", "30", "60" }, rows[2]);
+    }
+
+    [Fact]
     public void Frame_Rows_1Preceding_1Following_Count()
     {
         var rows = DbHelper.Column(_conn,
