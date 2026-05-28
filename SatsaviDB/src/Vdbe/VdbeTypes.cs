@@ -677,9 +677,8 @@ public sealed class Vdbe
             HasSorterCursors = HasSorterCursors,
             ZSql = ZSql,
             PProgram = PProgram,
-            SortMetadata = SortMetadata != null
-                ? new Dictionary<int, SatsaviDB.Compiler.SortMetadata>(SortMetadata.Count)
-                : null
+            AColName = AColName,
+            SortMetadata = SortMetadata
         };
 
         clone.AMem = new Mem[AMem.Length];
@@ -693,29 +692,6 @@ public sealed class Vdbe
         clone.ApCsr = new VdbeCursor[ApCsr.Length];
         for (int i = 0; i < clone.ApCsr.Length; i++)
             clone.ApCsr[i] = new VdbeCursor();
-
-        if (AColName != null)
-        {
-            clone.AColName = new Mem[AColName.Length];
-            for (int i = 0; i < AColName.Length; i++)
-                clone.AColName[i] = AColName[i].Clone();
-        }
-
-        if (SortMetadata != null && clone.SortMetadata != null)
-        {
-            foreach (var kvp in SortMetadata)
-            {
-                var meta = kvp.Value;
-                clone.SortMetadata[kvp.Key] = new SatsaviDB.Compiler.SortMetadata
-                {
-                    SorterCursor = meta.SorterCursor,
-                    UseExternalSort = meta.UseExternalSort,
-                    Limit = meta.Limit,
-                    SortColumnCount = meta.SortColumnCount,
-                    SortDescending = meta.SortDescending
-                };
-            }
-        }
 
         return clone;
     }
