@@ -515,12 +515,6 @@ public sealed partial class VdbeExecutor
                                 byte[] record = SerializeMemRow(rowSpan);
                                 eph.EphRows.Add(record);
 
-                                if (!dedup)
-                                {
-                                    if (eph.EphValueSet == null)
-                                        eph.EphValueSet = EphemeralSetPool.Rent();
-                                    eph.EphValueSet.Add(MemToString(rowSpan[0]));
-                                }
                             }
                         }
 
@@ -2198,7 +2192,11 @@ public sealed partial class VdbeExecutor
                         }
 
                         int pos = cur.IndexData.FindInsertPos(keys, rowid, nCols);
-                        cur.IndexData.Entries.Insert(pos, new IndexEntry(keys, rowid));
+                        var entry = new IndexEntry(keys, rowid);
+                        if (pos == cur.IndexData.Entries.Count)
+                            cur.IndexData.Entries.Add(entry);
+                        else
+                            cur.IndexData.Entries.Insert(pos, entry);
                         break;
                     }
 

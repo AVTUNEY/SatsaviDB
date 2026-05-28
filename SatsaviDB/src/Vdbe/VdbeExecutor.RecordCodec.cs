@@ -187,7 +187,13 @@ public sealed partial class VdbeExecutor
         cur.ARow = data;
 
         ReadOnlySpan<byte> span = data;
-        int pos = BTree.ReadVarInt(span, 0, out uint hdrSize);
+        if (!TryReadRecordVarInt(span, 0, span.Length, out uint hdrSize, out int pos) ||
+            hdrSize > (uint)span.Length)
+        {
+            cur.NField = 0;
+            return;
+        }
+
         int headerEnd = (int)hdrSize;
 
         var aType = cur.AType;
@@ -209,7 +215,11 @@ public sealed partial class VdbeExecutor
 
         while (pos < headerEnd)
         {
-            int nb = BTree.ReadVarInt(span, pos, out uint st);
+            if (!TryReadRecordVarInt(span, pos, headerEnd, out uint st, out int nb))
+            {
+                cur.NField = 0;
+                return;
+            }
             pos += nb;
 
             if (fieldCount >= aType.Length)
@@ -228,6 +238,46 @@ public sealed partial class VdbeExecutor
         }
 
         cur.NField = (short)fieldCount;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryReadRecordVarInt(
+        ReadOnlySpan<byte> data,
+        int pos,
+        int limit,
+        out uint value,
+        out int bytesConsumed)
+    {
+        value = 0;
+        bytesConsumed = 0;
+        if ((uint)pos >= (uint)data.Length || pos >= limit)
+            return false;
+
+        ulong v = 0;
+        int max = Math.Min(9, Math.Min(data.Length, limit) - pos);
+        for (int n = 0; n < max; n++)
+        {
+            byte b = data[pos + n];
+            if (n < 8)
+            {
+                v = (v << 7) | (byte)(b & 0x7f);
+                if ((b & 0x80) == 0)
+                {
+                    value = (uint)v;
+                    bytesConsumed = n + 1;
+                    return true;
+                }
+            }
+            else
+            {
+                v = (v << 8) | b;
+                value = (uint)v;
+                bytesConsumed = 9;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryReadColumnFast(VdbeCursor cur, int column, ref Mem dest)
@@ -310,7 +360,9 @@ public sealed partial class VdbeExecutor
 
     private static Mem[] DeserializeEphRow(byte[] data)
     {
-        var (hdrSize, pos) = BTree.ReadVarInt(data, 0);
+        if (!TryReadRecordVarInt(data, 0, data.Length, out uint hdrSize, out int pos) ||
+            hdrSize > (uint)data.Length)
+            return Array.Empty<Mem>();
         var headerEnd = (int)hdrSize;
         const int StackMax = 64;
         Span<uint> typesSpan = stackalloc uint[StackMax];
@@ -321,7 +373,8 @@ public sealed partial class VdbeExecutor
         uint dataOff = (uint)headerEnd;
         while (pos < headerEnd)
         {
-            var (st, nb) = BTree.ReadVarInt(data, pos);
+            if (!TryReadRecordVarInt(data, pos, headerEnd, out uint st, out int nb))
+                return Array.Empty<Mem>();
             pos += nb;
             if (count < StackMax)
             {
