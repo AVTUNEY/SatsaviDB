@@ -1916,6 +1916,7 @@ public sealed partial class VdbeExecutor
                         int nCols = op.P4.I;
                         if (cur?.IndexData != null)
                         {
+                                // Indexed joins often advance to the first row for the next outer key before seeking it.
                             cur.IndexReadIdx = nCols == 1
                                 ? cur.IndexData.FindFirstGE(in aMem[op.P3])
                                 : cur.IndexData.FindFirstGE(FillSearchKeyBuf(aMem, op.P3, nCols), nCols);
