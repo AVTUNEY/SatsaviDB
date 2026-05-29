@@ -247,6 +247,110 @@ public static partial class SelectCompiler
         return false;
     }
 
+    private static bool InnerCursorRefsRequireOnlyRowid(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        List<(int ci, int slot)> nonAggInfoList,
+        int innerCursor,
+        CompileContext ctx)
+    {
+        if (ExprRefsCursor(sel.Where, innerCursor, ctx))
+            return false;
+        if (sel.GroupBy != null)
+            foreach (var groupExpr in sel.GroupBy)
+                if (ExprRefsCursor(groupExpr, innerCursor, ctx))
+                    return false;
+
+        foreach (var (ci, _) in nonAggInfoList)
+            if (ExprRefsCursor(resultExprs[ci].Expression, innerCursor, ctx))
+                return false;
+
+        foreach (var (ci, _, _, star, _) in aggInfoList)
+        {
+            if (star)
+                continue;
+            var args = resultExprs[ci].Expression?.Args;
+            if (args == null)
+                continue;
+            foreach (var arg in args)
+                if (!ExprRefsCursorOnlyAsRowid(arg, innerCursor, ctx))
+                    return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryCompileIndexProbeRowidArg(
+        Expr? expr,
+        int innerCursor,
+        int indexCursor,
+        int targetReg,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        if (!ExprIsCursorRowid(expr, innerCursor, ctx))
+            return false;
+        b.AddOp2(Opcode.IdxRowid, indexCursor, targetReg);
+        return true;
+    }
+
+    private static bool ExprRefsCursorOnlyAsRowid(Expr? expr, int cursor, CompileContext ctx)
+    {
+        if (expr == null)
+            return true;
+        if (expr.Kind == ExprKind.Column || expr.Kind == ExprKind.Rowid)
+            return !ExprRefsCursor(expr, cursor, ctx) || ExprIsCursorRowid(expr, cursor, ctx);
+        if (expr.Args == null)
+            return true;
+        foreach (var arg in expr.Args)
+            if (!ExprRefsCursorOnlyAsRowid(arg, cursor, ctx))
+                return false;
+        return true;
+    }
+
+    private static bool ExprIsCursorRowid(Expr? expr, int cursor, CompileContext ctx)
+    {
+        if (expr == null)
+            return false;
+        if (expr.Kind == ExprKind.Rowid)
+        {
+            if (expr.TableName == null)
+                return false;
+            var (rowidCursor, _) = ctx.ResolveColumn(expr.TableName, "rowid");
+            return rowidCursor == cursor;
+        }
+        if (expr.Kind != ExprKind.Column)
+            return false;
+
+        var (colCursor, _, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        return colCursor == cursor && colInfo != null && IsIntegerPrimaryKey(colInfo);
+    }
+
+    private static bool ExprRefsCursor(Expr? expr, int cursor, CompileContext ctx)
+    {
+        if (expr == null)
+            return false;
+        if (expr.Kind == ExprKind.Column)
+        {
+            var (colCursor, _) = ctx.ResolveColumn(expr.TableName, expr.Name ?? "");
+            return colCursor == cursor;
+        }
+        if (expr.Kind == ExprKind.Rowid)
+        {
+            if (expr.TableName == null)
+                return false;
+            var (rowidCursor, _) = ctx.ResolveColumn(expr.TableName, "rowid");
+            return rowidCursor == cursor;
+        }
+        if (expr.Args == null)
+            return false;
+        foreach (var arg in expr.Args)
+            if (ExprRefsCursor(arg, cursor, ctx))
+                return true;
+        return false;
+    }
+
     private static bool HasSelfRef(List<FromItem> froms, string cteName)
     {
         foreach (var f in froms)
@@ -3127,6 +3231,7 @@ public static partial class SelectCompiler
 
             var rowidProbeExprA = new Expr?[cursorMap.Count];
             var indexProbeA = new IndexJoinProbe?[cursorMap.Count];
+            var indexProbeRowidOnlyA = new bool[cursorMap.Count];
             var idxProbeCursorA = new int[cursorMap.Count];
             var idxProbeKeyRegA = new int[cursorMap.Count];
             for (int i = 0; i < cursorMap.Count; i++) { idxProbeCursorA[i] = -1; idxProbeKeyRegA[i] = -1; }
@@ -3141,6 +3246,15 @@ public static partial class SelectCompiler
                     rowidProbeExprA[i] = TryGetRowidJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx);
                 if (rowidProbeExprA[i] == null)
                     indexProbeA[i] = TryGetIndexJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx, schema);
+            }
+
+            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+            {
+                if (indexProbeA[i] == null || indexProbeA[i]!.Value.Residual != null)
+                    continue;
+                if (InnerCursorRefsRequireOnlyRowid(sel, resultExprs, aggInfoList, nonAggInfoList,
+                        cursorMap[i].cursor, ctx))
+                    indexProbeRowidOnlyA[i] = true;
             }
 
             var hashJoinKeyA = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count];
@@ -3186,7 +3300,7 @@ public static partial class SelectCompiler
             }
 
             bool isOuterKeyStreamingGroupBy = false;
-            if (hasGroupBy && !hasAggOrderBy && cursorMap.Count == 2
+            if (hasGroupBy && cursorMap.Count == 2
                 && hiddenWrappedAggs.Count == 0 && wrappedAggColSet.Count == 0
                 && filterSlotMap.Count == 0 && nGroupBy > 0)
             {
@@ -3626,7 +3740,8 @@ public static partial class SelectCompiler
                         b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
                         int rowidR3 = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
-                        b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
+                        if (!indexProbeRowidOnlyA[i])
+                            b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
                         if (indexProbeA[i]!.Value.Residual != null)
                         {
                             int cRr = ctx.AllocTemp();
@@ -3673,7 +3788,13 @@ public static partial class SelectCompiler
                         {
                             int argR = ctx.AllocTemp(actualNA);
                             for (int j = 0; j < actualNA; j++)
-                                ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j], argR + j, ctx);
+                            {
+                                var argExpr = resultExprs[ci].Expression!.Args![j];
+                                if (indexProbeRowidOnlyA[1] && TryCompileIndexProbeRowidArg(argExpr, cursorMap[1].cursor,
+                                        idxProbeCursorA[1], argR + j, ctx, b))
+                                    continue;
+                                ExprCompiler.Compile(argExpr, argR + j, ctx);
+                            }
                             b.AddOp4Str(Opcode.AggStep, actualNA, argR, resultBase + ci, fn);
                         }
                         else
@@ -3810,7 +3931,7 @@ public static partial class SelectCompiler
                         foreach (var (ci2, _) in nonAggInfoList)
                             ExprCompiler.Compile(resultExprs[ci2].Expression!, resultBase + ci2, ctx);
                         EmitHavingAndResult(sel, resultBase, nCols, endLbl, ctx, b, oksHavingMap,
-                            -1, 0, -1, null, aggLimitReg, aggOffsetReg);
+                            aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
                     }
                     b.AddOp2(Opcode.Next, nextCursorG, grpLoopTops[i]);
                     b.ResolveLabel(endLbl);
