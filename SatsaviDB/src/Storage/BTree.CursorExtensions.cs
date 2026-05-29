@@ -182,6 +182,35 @@ internal static class BtCursorExt
         if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
 
         var owner = cur.Pbtree!;
+        if (cur.EState == CursorState.Valid && cur.PPage?.Leaf == true)
+        {
+            const int maxLocalAdvance = 8;
+            for (int steps = 0; steps <= maxLocalAdvance && cur.EState == CursorState.Valid && cur.PPage?.Leaf == true; steps++)
+            {
+                var currentPage = cur.PPage;
+                if (cur.Ix >= currentPage.NCell)
+                    break;
+
+                var currentOff = BTree.GetCellOffsetStatic(currentPage, cur.Ix);
+                long currentKey = BTree.ReadCellIntKey(currentPage, currentOff);
+                if (currentKey == intKey)
+                {
+                    pRes = 0;
+                    return ResultCode.OK;
+                }
+
+                if (currentKey > intKey)
+                    break;
+
+                if (steps == maxLocalAdvance)
+                    break;
+
+                var nextRc = cur.Next(0);
+                if (nextRc != ResultCode.OK)
+                    return nextRc;
+            }
+        }
+
         var rc = owner.MoveToRootPub(cur);
         if (rc == ResultCode.Empty) { pRes = -1; return ResultCode.OK; }
         if (rc != ResultCode.OK) return rc;

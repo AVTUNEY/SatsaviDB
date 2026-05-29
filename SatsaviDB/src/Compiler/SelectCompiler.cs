@@ -115,6 +115,138 @@ public static partial class SelectCompiler
     private static bool ContainsAggCall(Expr? e) => SqlCompilerUtilities.ContainsAggCall(e);
     private static void CollectAggCalls(Expr? expr, List<Expr> result) => SqlCompilerUtilities.CollectAggCalls(expr, result);
 
+    private static void TryReorderTwoTableAggregateJoin(Select sel, DatabaseSchema schema)
+    {
+        if (sel.From.Count != 2 || sel.GroupBy == null || sel.GroupBy.Count == 0)
+            return;
+        if (sel.Columns.Any(c => c.IsStar || c.TableStar != null))
+            return;
+        if (!sel.Columns.Any(c => ContainsAggCall(c.Expression)))
+            return;
+
+        var dim = sel.From[0];
+        var fact = sel.From[1];
+        if (!IsPlainTable(dim) || !IsPlainTable(fact))
+            return;
+        if (dim.Join != JoinType.None || dim.JoinOn != null || dim.JoinUsing != null)
+            return;
+        if ((fact.Join & (JoinType.Left | JoinType.Right | JoinType.Full | JoinType.Cross | JoinType.Natural | JoinType.Outer)) != 0)
+            return;
+        if (fact.JoinOn == null || fact.JoinUsing != null)
+            return;
+
+        string dimAlias = dim.Alias ?? dim.TableName!;
+        string factAlias = fact.Alias ?? fact.TableName!;
+        if (!sel.GroupBy.All(g => IsColumnFromAlias(g, dimAlias)))
+            return;
+
+        var aggCalls = new List<Expr>();
+        foreach (var col in sel.Columns)
+            CollectAggCalls(col.Expression, aggCalls);
+        if (!aggCalls.Any(a => a.Args?.Any(arg => ExprRefsAlias(arg, factAlias)) == true))
+            return;
+
+        var dimTable = schema.FindTable(dim.TableName!, dim.SchemaName ?? "main");
+        var factTable = schema.FindTable(fact.TableName!, fact.SchemaName ?? "main");
+        if (dimTable == null || factTable == null)
+            return;
+
+        if (!TryGetDimensionFactJoin(fact.JoinOn, dimAlias, factAlias, dimTable, factTable,
+                out var factJoinColumn))
+            return;
+        if (!schema.IndexesForTable(factTable.Name).Any(idx =>
+                idx.WhereExpr == null &&
+                idx.Columns.Count > 0 &&
+                string.Equals(idx.Columns[0], factJoinColumn, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        sel.From[0] = CloneFromItem(fact, JoinType.None, null);
+        sel.From[1] = CloneFromItem(dim, JoinType.Inner, fact.JoinOn);
+    }
+
+    private static bool IsPlainTable(FromItem item)
+        => item.TableName != null &&
+           item.SubSelect == null &&
+           item.ValuesList == null &&
+           item.FuncName == null;
+
+    private static FromItem CloneFromItem(FromItem item, JoinType join, Expr? joinOn)
+        => new()
+        {
+            TableName = item.TableName,
+            SchemaName = item.SchemaName,
+            Alias = item.Alias,
+            SubSelect = item.SubSelect,
+            ValuesList = item.ValuesList,
+            ValuesColumns = item.ValuesColumns,
+            Join = join,
+            JoinOn = joinOn,
+            JoinUsing = null,
+            FuncName = item.FuncName,
+            FuncArgs = item.FuncArgs
+        };
+
+    private static bool TryGetDimensionFactJoin(
+        Expr joinOn,
+        string dimAlias,
+        string factAlias,
+        TableInfo dimTable,
+        TableInfo factTable,
+        out string factJoinColumn)
+    {
+        factJoinColumn = "";
+        if (joinOn.Kind != ExprKind.Binary || joinOn.Name != "=" ||
+            joinOn.Args == null || joinOn.Args.Count != 2)
+            return false;
+
+        return TryMatchDimensionFactJoinSide(joinOn.Args[0], joinOn.Args[1],
+                   dimAlias, factAlias, dimTable, factTable, out factJoinColumn) ||
+               TryMatchDimensionFactJoinSide(joinOn.Args[1], joinOn.Args[0],
+                   dimAlias, factAlias, dimTable, factTable, out factJoinColumn);
+    }
+
+    private static bool TryMatchDimensionFactJoinSide(
+        Expr factExpr,
+        Expr dimExpr,
+        string dimAlias,
+        string factAlias,
+        TableInfo dimTable,
+        TableInfo factTable,
+        out string factJoinColumn)
+    {
+        factJoinColumn = "";
+        if (!IsColumnFromAlias(factExpr, factAlias) || !IsColumnFromAlias(dimExpr, dimAlias))
+            return false;
+
+        var factCol = factTable.Columns.FirstOrDefault(c =>
+            string.Equals(c.Name, factExpr.Name, StringComparison.OrdinalIgnoreCase));
+        var dimCol = dimTable.Columns.FirstOrDefault(c =>
+            string.Equals(c.Name, dimExpr.Name, StringComparison.OrdinalIgnoreCase));
+        if (factCol == null || dimCol == null || !IsIntegerPrimaryKey(dimCol) || IsIntegerPrimaryKey(factCol))
+            return false;
+
+        factJoinColumn = factCol.Name;
+        return true;
+    }
+
+    private static bool IsColumnFromAlias(Expr? expr, string alias)
+        => expr?.Kind == ExprKind.Column &&
+           string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+
+    private static bool ExprRefsAlias(Expr? expr, string alias)
+    {
+        if (expr == null)
+            return false;
+        if (IsColumnFromAlias(expr, alias))
+            return true;
+        if (expr.Args == null)
+            return false;
+        foreach (var arg in expr.Args)
+            if (ExprRefsAlias(arg, alias))
+                return true;
+        return false;
+    }
+
     private static bool HasSelfRef(List<FromItem> froms, string cteName)
     {
         foreach (var f in froms)
@@ -140,6 +272,7 @@ public static partial class SelectCompiler
         sel = QueryOptimizer.Optimize(sel, caseSensitiveLike);
 
         NormalizeRightJoins(sel);
+        TryReorderTwoTableAggregateJoin(sel, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
 
@@ -2083,6 +2216,7 @@ public static partial class SelectCompiler
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     if (hashJoinKey[i] == null) continue;
+                    if (indexProbe[i] != null || rowidProbeExpr[i] != null) continue;
                     var spec = new HashJoinSpec(cursorMap[i].cursor, 0, 0, hashJoinHtId[i]);
                     b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = spec }, P4Type.HashTableSpec);
                     int endBuildL = b.MakeLabel();
@@ -3406,6 +3540,7 @@ public static partial class SelectCompiler
                     for (int i = 1; i < cursorMap.Count; i++)
                     {
                         if (hashJoinKeyA[i] == null) continue;
+                        if (indexProbeA[i] != null || rowidProbeExprA[i] != null) continue;
                         var specA = new HashJoinSpec(cursorMap[i].cursor, 0, 0, hashJoinHtIdA[i]);
                         b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = specA }, P4Type.HashTableSpec);
                         int endBuildLA = b.MakeLabel();
