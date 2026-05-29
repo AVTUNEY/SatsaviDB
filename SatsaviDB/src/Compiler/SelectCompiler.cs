@@ -164,6 +164,78 @@ public static partial class SelectCompiler
         sel.From[1] = CloneFromItem(dim, JoinType.Inner, fact.JoinOn);
     }
 
+    private static void TryReorderThreeTableAggregateJoin(Select sel, DatabaseSchema schema)
+    {
+        if (sel.From.Count != 3 || sel.GroupBy == null || sel.GroupBy.Count == 0)
+            return;
+        if (sel.Columns.Any(c => c.IsStar || c.TableStar != null))
+            return;
+        if (!sel.Columns.Any(c => ContainsAggCall(c.Expression)))
+            return;
+
+        var dimA = sel.From[0];
+        var fact = sel.From[1];
+        var dimB = sel.From[2];
+        if (!IsPlainTable(dimA) || !IsPlainTable(fact) || !IsPlainTable(dimB))
+            return;
+        if (dimA.Join != JoinType.None || dimA.JoinOn != null || dimA.JoinUsing != null)
+            return;
+        if (!IsSimpleInnerJoin(fact) || !IsSimpleInnerJoin(dimB))
+            return;
+
+        string dimAAlias = dimA.Alias ?? dimA.TableName!;
+        string factAlias = fact.Alias ?? fact.TableName!;
+        string dimBAlias = dimB.Alias ?? dimB.TableName!;
+        if (string.Equals(dimAAlias, factAlias, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(dimAAlias, dimBAlias, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(factAlias, dimBAlias, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (!sel.GroupBy.All(g => IsColumnFromAlias(g, dimAAlias) || IsColumnFromAlias(g, dimBAlias)))
+            return;
+
+        var aggCalls = new List<Expr>();
+        foreach (var col in sel.Columns)
+            CollectAggCalls(col.Expression, aggCalls);
+        bool hasFactMeasure = false;
+        foreach (var agg in aggCalls)
+        {
+            if (agg.Args == null || agg.Args.Count == 0)
+                continue;
+            foreach (var arg in agg.Args)
+            {
+                if (ExprRefsAlias(arg, dimAAlias) || ExprRefsAlias(arg, dimBAlias))
+                    return;
+                if (ExprRefsAlias(arg, factAlias))
+                    hasFactMeasure = true;
+            }
+        }
+        if (!hasFactMeasure && !aggCalls.Any(a => a.Args == null || a.Args.Count == 0))
+            return;
+
+        var dimATable = schema.FindTable(dimA.TableName!, dimA.SchemaName ?? "main");
+        var factTable = schema.FindTable(fact.TableName!, fact.SchemaName ?? "main");
+        var dimBTable = schema.FindTable(dimB.TableName!, dimB.SchemaName ?? "main");
+        if (dimATable == null || factTable == null || dimBTable == null)
+            return;
+
+        if (!TryGetDimensionFactJoin(fact.JoinOn!, dimAAlias, factAlias, dimATable, factTable,
+                out _))
+            return;
+        if (!TryGetDimensionFactJoin(dimB.JoinOn!, dimBAlias, factAlias, dimBTable, factTable,
+                out _))
+            return;
+
+        sel.From[0] = CloneFromItem(fact, JoinType.None, null);
+        sel.From[1] = CloneFromItem(dimA, JoinType.Inner, fact.JoinOn);
+        sel.From[2] = CloneFromItem(dimB, JoinType.Inner, dimB.JoinOn);
+    }
+
+    private static bool IsSimpleInnerJoin(FromItem item)
+        => (item.Join & (JoinType.Left | JoinType.Right | JoinType.Full | JoinType.Cross | JoinType.Natural | JoinType.Outer)) == 0 &&
+           item.JoinOn != null &&
+           item.JoinUsing == null;
+
     private static bool IsPlainTable(FromItem item)
         => item.TableName != null &&
            item.SubSelect == null &&
@@ -245,6 +317,97 @@ public static partial class SelectCompiler
             if (ExprRefsAlias(arg, alias))
                 return true;
         return false;
+    }
+
+    private static void SplitWhereForCursor(
+        Expr where,
+        int cursor,
+        CompileContext ctx,
+        out Expr? cursorOnlyWhere,
+        out Expr? remainingWhere)
+    {
+        var cursorOnly = new List<Expr>();
+        var remaining = new List<Expr>();
+        SplitAndConjuncts(where, cursorOnly, remaining, e => ExprReferencesOnlyCursor(e, cursor, ctx));
+        cursorOnlyWhere = CombineAndConjuncts(cursorOnly);
+        remainingWhere = CombineAndConjuncts(remaining);
+    }
+
+    private static void SplitAndConjuncts(
+        Expr expr,
+        List<Expr> matches,
+        List<Expr> remaining,
+        Func<Expr, bool> predicate)
+    {
+        if (expr.Kind == ExprKind.Binary &&
+            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            expr.Args?.Count == 2)
+        {
+            SplitAndConjuncts(expr.Args[0], matches, remaining, predicate);
+            SplitAndConjuncts(expr.Args[1], matches, remaining, predicate);
+            return;
+        }
+
+        if (predicate(expr))
+            matches.Add(expr);
+        else
+            remaining.Add(expr);
+    }
+
+    private static Expr? CombineAndConjuncts(List<Expr> conjuncts)
+    {
+        if (conjuncts.Count == 0)
+            return null;
+        Expr acc = conjuncts[0];
+        for (int i = 1; i < conjuncts.Count; i++)
+        {
+            acc = new Expr
+            {
+                Kind = ExprKind.Binary,
+                Name = "AND",
+                Args = new List<Expr> { acc, conjuncts[i] }
+            };
+        }
+        return acc;
+    }
+
+    private static bool ExprReferencesOnlyCursor(Expr expr, int cursor, CompileContext ctx)
+    {
+        bool sawReference = false;
+        return ExprReferencesOnlyCursor(expr, cursor, ctx, ref sawReference) && sawReference;
+    }
+
+    private static bool ExprReferencesOnlyCursor(Expr? expr, int cursor, CompileContext ctx, ref bool sawReference)
+    {
+        if (expr == null)
+            return true;
+
+        if (expr.Kind == ExprKind.Subquery || expr.Kind == ExprKind.In_Select || expr.Kind == ExprKind.Exists)
+            return false;
+
+        if (expr.Kind == ExprKind.Column)
+        {
+            var (colCursor, _) = ctx.ResolveColumn(expr.TableName, expr.Name ?? "");
+            sawReference = true;
+            return colCursor == cursor;
+        }
+
+        if (expr.Kind == ExprKind.Rowid)
+        {
+            if (expr.TableName == null)
+                return false;
+            var (rowidCursor, _) = ctx.ResolveColumn(expr.TableName, "rowid");
+            sawReference = true;
+            return rowidCursor == cursor;
+        }
+
+        if (!ExprReferencesOnlyCursor(expr.LeftExpr, cursor, ctx, ref sawReference))
+            return false;
+        if (expr.Args != null)
+            foreach (var arg in expr.Args)
+                if (!ExprReferencesOnlyCursor(arg, cursor, ctx, ref sawReference))
+                    return false;
+        return true;
     }
 
     private static bool InnerCursorRefsRequireOnlyRowid(
@@ -377,6 +540,7 @@ public static partial class SelectCompiler
 
         NormalizeRightJoins(sel);
         TryReorderTwoTableAggregateJoin(sel, schema);
+        TryReorderThreeTableAggregateJoin(sel, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
 
@@ -3638,6 +3802,12 @@ public static partial class SelectCompiler
                 }
 
                 var grpLoopTops = new List<int>();
+                Expr? earlyWhereA = null;
+                Expr? lateWhereA = sel.Where;
+                if (sel.Where != null && cursorMap.Count > 1 && matchedRegsA.All(r => r < 0))
+                    SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out lateWhereA);
+
+                int grpSkipLabel = b.MakeLabel();
                 if (cursorMap.Count > 0)
                 {
                     for (int i = 1; i < cursorMap.Count; i++)
@@ -3672,6 +3842,12 @@ public static partial class SelectCompiler
                     if (isOuterKeyStreamingGroupBy)
                         foreach (var (ci0, _, _, _, _) in aggInfoList)
                             b.AddOp2(Opcode.Null, 0, resultBase + ci0);
+                    if (earlyWhereA != null)
+                    {
+                        int earlyCondR = ctx.AllocTemp();
+                        ExprCompiler.Compile(earlyWhereA, earlyCondR, ctx);
+                        b.AddOp2(Opcode.IfNot, earlyCondR, grpSkipLabel);
+                    }
                     for (int i = 1; i < cursorMap.Count; i++)
                     {
                         if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 0, matchedRegsA[i]);
@@ -3719,7 +3895,6 @@ public static partial class SelectCompiler
                     }
                 }
 
-                int grpSkipLabel = b.MakeLabel();
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     if (joinOnCondsA[i] == null)
@@ -3772,10 +3947,10 @@ public static partial class SelectCompiler
                     if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
                 }
 
-                if (sel.Where != null)
+                if (lateWhereA != null)
                 {
                     int cR = ctx.AllocTemp();
-                    ExprCompiler.Compile(sel.Where, cR, ctx);
+                    ExprCompiler.Compile(lateWhereA, cR, ctx);
                     b.AddOp2(Opcode.IfNot, cR, grpSkipLabel);
                 }
 
@@ -3853,10 +4028,10 @@ public static partial class SelectCompiler
                                 b.AddOp2(Opcode.If, matchedRegsA[i], afterNullLHA);
                                 b.ResolveLabel(hashJoinNoMatchLabelA[i]);
                                 b.AddOp2(Opcode.NullRow, cur, 0);
-                                if (sel.Where != null)
+                                if (lateWhereA != null)
                                 {
                                     int nullCondR = ctx.AllocTemp();
-                                    ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                                    ExprCompiler.Compile(lateWhereA, nullCondR, ctx);
                                     b.AddOp2(Opcode.IfNot, nullCondR, afterNullLHA);
                                 }
                                 if (useJoinHashAgg)
@@ -3941,10 +4116,10 @@ public static partial class SelectCompiler
                         int afterNullL = b.MakeLabel();
                         b.AddOp2(Opcode.If, matchedRegsA[i], afterNullL);
                         b.AddOp2(Opcode.NullRow, cur, 0);
-                        if (sel.Where != null)
+                        if (lateWhereA != null)
                         {
                             int nullCondR = ctx.AllocTemp();
-                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                            ExprCompiler.Compile(lateWhereA, nullCondR, ctx);
                             b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
                         }
                         if (useJoinHashAgg)

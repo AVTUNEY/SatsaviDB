@@ -64,6 +64,51 @@ public class JoinTests : IDisposable
         var count = DbHelper.ColumnTimeout(_conn, "SELECT COUNT(*) FROM emp e JOIN dept d ON e.dept_id = d.id WHERE d.name = 'Engineering'");
         Assert.Equal(["2"], count);
     }
+
+    [Fact]
+    public void ThreeWayAggregateJoin_ScansFactAndRowidProbesDimensions()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, product_id INTEGER, total INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_orders_customer_id ON orders(customer_id)");
+        DbHelper.Exec(_conn, "INSERT INTO customers VALUES (10,'east'),(20,'west')");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (100,'tools'),(200,'books')");
+        DbHelper.Exec(_conn, "INSERT INTO orders VALUES (1,10,100,75),(2,10,200,40),(3,20,100,80)");
+
+        var rows = DbHelper.Query(_conn, @"
+            SELECT c.region, p.category, COUNT(*) cnt, SUM(o.total) total
+            FROM customers c
+            JOIN orders o ON c.id = o.customer_id
+            JOIN products p ON o.product_id = p.id
+            WHERE o.total > 50
+            GROUP BY c.region, p.category
+            ORDER BY total DESC");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["west", "tools", "1", "80"], rows[0]);
+        Assert.Equal(["east", "tools", "1", "75"], rows[1]);
+
+        var explain = DbHelper.Query(_conn, @"
+            EXPLAIN
+            SELECT c.region, p.category, COUNT(*) cnt, SUM(o.total) total
+            FROM customers c
+            JOIN orders o ON c.id = o.customer_id
+            JOIN products p ON o.product_id = p.id
+            WHERE o.total > 50
+            GROUP BY c.region, p.category
+            ORDER BY total DESC");
+
+        Assert.DoesNotContain(explain, r => r.Any(c => c.Contains("idx_orders_customer_id", StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains(explain, r => r.Any(c => c == "GroupAggStep"));
+        Assert.True(explain.Count(r => r.Any(c => c == "NotExists")) >= 2);
+
+        var firstFilterJump = explain.FindIndex(r =>
+            r.Length > 3 && r[1] == "Column" && r[2] == "0" && r[3] == "3");
+        var firstDimensionProbe = explain.FindIndex(r => r.Any(c => c == "NotExists"));
+        Assert.True(firstFilterJump >= 0);
+        Assert.True(firstDimensionProbe > firstFilterJump);
+    }
 }
 
 public sealed class RightJoinTests : IDisposable
@@ -143,4 +188,3 @@ public sealed class FullOuterJoinTests : IDisposable
         Assert.Equal("3", r);
     }
 }
-
