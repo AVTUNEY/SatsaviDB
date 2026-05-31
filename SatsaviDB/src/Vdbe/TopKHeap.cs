@@ -54,6 +54,33 @@ public sealed class TopKHeap
         return _comparer;
     }
 
+    public bool ShouldKeepCandidate(Mem[] aMem, int srcBase)
+    {
+        if (_k <= 0)
+            return false;
+        if (_heapCount < _k)
+            return true;
+
+        int worstIdx = _heap[0];
+        Mem[] buf = _sorterState != null ? _sorterState.Buf : _bufGetter!();
+        int stride = _sorterState != null ? _sorterState.Stride : _strideGetter!();
+        int worstBase = worstIdx * stride;
+
+        for (int k = 0; k < _nOrderBy && k < stride; k++)
+        {
+            string? coll = _collations != null && k < _collations.Length ? _collations[k] : null;
+            int cmp = VdbeMem.Compare(aMem[srcBase + k], buf[worstBase + k], coll);
+            if (cmp != 0)
+            {
+                if (_desc.Length > k && _desc[k])
+                    cmp = -cmp;
+                return cmp < 0;
+            }
+        }
+
+        return false;
+    }
+
     public bool TryAddRow(int rowIndex)
     {
         if (_k <= 0)

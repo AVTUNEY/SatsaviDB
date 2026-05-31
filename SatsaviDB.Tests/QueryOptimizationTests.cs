@@ -219,6 +219,39 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void InListOrderByIndexedColumnAndPk_StreamsInOrder()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT, price REAL)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_products_category ON products(category)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO products VALUES
+                (1, 'Cat_3', 10.0),
+                (2, 'Cat_11', 20.0),
+                (3, 'Cat_7', 30.0),
+                (4, 'Cat_3', 40.0),
+                (5, 'Cat_19', 50.0),
+                (6, 'Cat_11', 60.0)
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, category FROM products WHERE category IN ('Cat_3','Cat_7','Cat_11','Cat_19') ORDER BY category, id");
+
+        Assert.Equal(6, rows.Count);
+        Assert.Equal(["2", "Cat_11"], rows[0]);
+        Assert.Equal(["6", "Cat_11"], rows[1]);
+        Assert.Equal(["5", "Cat_19"], rows[2]);
+        Assert.Equal(["1", "Cat_3"], rows[3]);
+        Assert.Equal(["4", "Cat_3"], rows[4]);
+        Assert.Equal(["3", "Cat_7"], rows[5]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, category FROM products WHERE category IN ('Cat_3','Cat_7','Cat_11','Cat_19') ORDER BY category, id");
+        Assert.Contains(explain, r => r.Any(c => c == "OpenIndex") &&
+                                      r.Any(c => c.Contains("idx_products_category", StringComparison.OrdinalIgnoreCase)));
+        Assert.DoesNotContain(explain, r => r.Any(c => c == "SorterOpen"));
+    }
+
+    [Fact]
     public void GroupByQueries_WorkCorrectly()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER, category TEXT, val INTEGER)");

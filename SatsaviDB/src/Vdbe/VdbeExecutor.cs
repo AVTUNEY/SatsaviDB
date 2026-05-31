@@ -2811,8 +2811,6 @@ public sealed partial class VdbeExecutor
 
                         if (sorter.UseExternalSort && sorter.ExternalSortLimit.HasValue)
                         {
-                            sorter.AddRow(aMem, op.P2, nCols2);
-
                             if (sorter.TopKHeapInstance == null)
                             {
                                 sorter.TopKHeapInstance = new TopKHeap(
@@ -2824,6 +2822,10 @@ public sealed partial class VdbeExecutor
                                 );
                             }
 
+                            if (!sorter.TopKHeapInstance.ShouldKeepCandidate(aMem, op.P2))
+                                break;
+
+                            sorter.AddRow(aMem, op.P2, nCols2);
                             int rowIndex = sorter.RowCount - 1;
                             if (!sorter.TopKHeapInstance.TryAddRow(rowIndex))
                                 sorter.RemoveLastRow();

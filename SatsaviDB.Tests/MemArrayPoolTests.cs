@@ -51,18 +51,13 @@ namespace SatsaviDB.Tests
         [Fact]
         public void RentRaii_AutomaticallyReturns()
         {
-            var initialMem = GC.GetTotalMemory(true);
+            var rented = MemArrayPool.RentRaii(20);
+            var arr = rented.Array;
+            Assert.NotNull(arr);
+            Assert.True(arr.Length >= 20);
 
-            using (var rented = MemArrayPool.RentRaii(20))
-            {
-                var arr = rented.Array;
-                Assert.NotNull(arr);
-                Assert.True(arr.Length >= 20);
-            }
-
-            GC.Collect();
-            var finalMem = GC.GetTotalMemory(false);
-            Assert.True(finalMem <= initialMem + 1_000_000, "Should have cleaned up");
+            rented.Dispose();
+            Assert.Empty(rented.Array);
         }
 
         [Fact]
@@ -259,4 +254,3 @@ namespace SatsaviDB.Tests
         }
     }
 }
-

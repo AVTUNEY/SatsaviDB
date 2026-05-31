@@ -1800,17 +1800,32 @@ public static partial class SelectCompiler
                 singleTablePlan = SelectQueryPlan(singleTableTerms, tAlias, tInfo, schema, caseSensitiveLike);
                 if (singleTablePlan.Type == QueryPlan.PlanType.IndexEquality ||
                     singleTablePlan.Type == QueryPlan.PlanType.IndexRange ||
-                    singleTablePlan.Type == QueryPlan.PlanType.IndexIsNull)
+                    singleTablePlan.Type == QueryPlan.PlanType.IndexIsNull ||
+                    singleTablePlan.Type == QueryPlan.PlanType.IndexMultiPoint)
                 {
                     var plannedIndex = schema.FindIndex(singleTablePlan.IndexName!);
                     if (plannedIndex != null)
                     {
-                        plannedIndexProvidesOrder = TryUseIndexForSingleColumnOrder(
-                            plannedIndex,
-                            sel.OrderBy,
-                            sel.WithTies,
-                            sel.Distinct,
-                            out _);
+                        if (singleTablePlan.Type == QueryPlan.PlanType.IndexMultiPoint)
+                        {
+                            plannedIndexProvidesOrder = TryOrderLiteralInValuesForIndexOrder(
+                                plannedIndex,
+                                tInfo,
+                                sel.OrderBy,
+                                singleTablePlan.InValues,
+                                sel.WithTies,
+                                sel.Distinct,
+                                out _);
+                        }
+                        else
+                        {
+                            plannedIndexProvidesOrder = TryUseIndexForSingleColumnOrder(
+                                plannedIndex,
+                                sel.OrderBy,
+                                sel.WithTies,
+                                sel.Distinct,
+                                out _);
+                        }
                     }
                 }
             }
@@ -1841,7 +1856,7 @@ public static partial class SelectCompiler
                     for (int k = 0; k < nOrderBy; k++)
                         collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
 
-                    if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null && !sel.WithTies)
+                    if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } && sel.Offset == null && !sel.WithTies)
                     {
                         var sortMeta = new SortMetadata
                         {
@@ -2291,10 +2306,28 @@ public static partial class SelectCompiler
                         int earlyExitMP = limitReg >= 0 ? b.MakeLabel() : -1;
                         bool canUseCoveredMP =
                             qplan.RemainingTerms.Count == 0 &&
-                            !hasOrderBy &&
+                            (!hasOrderBy || TryOrderLiteralInValuesForIndexOrder(
+                                idxInfoMP,
+                                tInfo,
+                                sel.OrderBy,
+                                qplan.InValues,
+                                sel.WithTies,
+                                sel.Distinct,
+                                out _)) &&
                             CanUseCoveredIndexResult(idxInfoMP, tInfo, resultExprs, ctx);
 
-                        foreach (var valExpr in qplan.InValues)
+                        List<Expr>? orderedInValuesMP = null;
+                        bool canStreamOrderedMP = hasOrderBy && TryOrderLiteralInValuesForIndexOrder(
+                            idxInfoMP,
+                            tInfo,
+                            sel.OrderBy,
+                            qplan.InValues,
+                            sel.WithTies,
+                            sel.Distinct,
+                            out orderedInValuesMP);
+                        var inValuesToScanMP = orderedInValuesMP ?? qplan.InValues;
+
+                        foreach (var valExpr in inValuesToScanMP)
                         {
                             int nextValLabel = b.MakeLabel();
 
@@ -2344,7 +2377,7 @@ public static partial class SelectCompiler
                             b.AddOp3(Opcode.NotExists, tCursor, idxSkipLMP, idxRowidRegMP);
 
                             int skipLblMP = -1;
-                            if (sel.Where != null)
+                            if (sel.Where != null && qplan.RemainingTerms.Count > 0)
                             {
                                 int condRegMP = ctx.AllocTemp();
                                 ExprCompiler.Compile(sel.Where, condRegMP, ctx);
@@ -2362,7 +2395,7 @@ public static partial class SelectCompiler
                                 b.ResolveLabel(dontSkipMP);
                             }
 
-                            if (!hasOrderBy)
+                            if (!hasOrderBy || canStreamOrderedMP)
                             {
                                 int baseRegMP = ctx.AllocTemp(Math.Max(nCols, 1));
                                 for (int i = 0; i < nCols; i++)
@@ -2389,7 +2422,7 @@ public static partial class SelectCompiler
 
                         if (earlyExitMP >= 0) b.ResolveLabel(earlyExitMP);
 
-                        if (!hasOrderBy)
+                        if (!hasOrderBy || canStreamOrderedMP)
                         {
                             if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
                             b.AddOp0(Opcode.Halt);

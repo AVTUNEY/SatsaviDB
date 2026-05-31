@@ -1413,4 +1413,79 @@ public static partial class SelectCompiler
         reverseScan = indexDesc != orderBy[0].Desc;
         return true;
     }
+
+    internal static bool TryOrderLiteralInValuesForIndexOrder(
+        IndexInfo index,
+        TableInfo table,
+        List<OrderByItem>? orderBy,
+        List<Expr>? inValues,
+        bool withTies,
+        bool distinct,
+        out List<Expr>? orderedValues)
+    {
+        orderedValues = null;
+        if (withTies || distinct || orderBy == null || inValues == null || inValues.Count == 0)
+            return false;
+        if (index.Columns.Count == 0 || (index.Descending.Count > 0 && index.Descending[0]))
+            return false;
+        if (orderBy.Count is < 1 or > 2)
+            return false;
+
+        var first = orderBy[0];
+        if (first.Desc || first.Expr.Kind != ExprKind.Column || first.Expr.Name == null)
+            return false;
+        if (!string.Equals(first.Expr.Name, index.Columns[0], StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (orderBy.Count == 2)
+        {
+            var second = orderBy[1];
+            if (second.Desc || second.Expr.Kind != ExprKind.Column || second.Expr.Name == null)
+                return false;
+            int secondColIdx = table.ColumnIndex(second.Expr.Name);
+            bool rowidOrder = string.Equals(second.Expr.Name, "rowid", StringComparison.OrdinalIgnoreCase)
+                || (table.PkColumnIndex >= 0 &&
+                    string.Equals(second.Expr.Name, table.Columns[table.PkColumnIndex].Name, StringComparison.OrdinalIgnoreCase))
+                || (secondColIdx >= 0 && table.Columns[secondColIdx].PrimaryKey);
+            if (!rowidOrder)
+                return false;
+        }
+
+        foreach (var value in inValues)
+        {
+            if (value.Kind is not (ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String))
+                return false;
+        }
+
+        orderedValues = inValues
+            .OrderBy(v => v, LiteralExprComparer.Instance)
+            .ToList();
+        return true;
+    }
+
+    private sealed class LiteralExprComparer : IComparer<Expr>
+    {
+        internal static readonly LiteralExprComparer Instance = new();
+
+        public int Compare(Expr? x, Expr? y)
+        {
+            if (ReferenceEquals(x, y)) return 0;
+            if (x == null) return -1;
+            if (y == null) return 1;
+
+            bool xNum = x.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float;
+            bool yNum = y.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float;
+            if (xNum && yNum)
+            {
+                double xd = x.Kind == ExprKind.Lit_Int ? x.IntVal : x.FloatVal;
+                double yd = y.Kind == ExprKind.Lit_Int ? y.IntVal : y.FloatVal;
+                return xd.CompareTo(yd);
+            }
+
+            if (x.Kind == ExprKind.Lit_String && y.Kind == ExprKind.Lit_String)
+                return string.CompareOrdinal(x.StrVal, y.StrVal);
+
+            return x.Kind.CompareTo(y.Kind);
+        }
+    }
 }
