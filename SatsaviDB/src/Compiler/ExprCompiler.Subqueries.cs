@@ -4,6 +4,101 @@ namespace SatsaviDB.Compiler;
 
 public static partial class ExprCompiler
 {
+    private static bool TryCompileScalarSumInline(Select innerSel, int targetReg, CompileContext ctx)
+    {
+        if (innerSel.Prior != null) return false;
+        if (innerSel.From.Count != 1) return false;
+        var fromItem = innerSel.From[0];
+        if (fromItem.TableName == null) return false;
+        var innerTable = ctx.Schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main");
+        if (innerTable == null || innerTable.RootPage <= 0) return false;
+        if (innerTable.IsView || innerTable.IsFts5 || innerTable.IsRTree) return false;
+        if (innerSel.GroupBy != null || innerSel.Having != null || innerSel.Limit != null) return false;
+        if (innerSel.Columns.Count != 1 || innerSel.Where == null) return false;
+
+        var resultExpr = innerSel.Columns[0].Expression;
+        if (resultExpr?.Kind != ExprKind.Function) return false;
+        if (!string.Equals(resultExpr.Name, "SUM", StringComparison.OrdinalIgnoreCase)) return false;
+        if (resultExpr.Args == null || resultExpr.Args.Count != 1) return false;
+
+        string innerAlias = fromItem.Alias ?? fromItem.TableName;
+        if (!TryAsInnerCol(resultExpr.Args[0], innerAlias, innerTable, out _))
+            return false;
+
+        var conjuncts = new List<Expr>();
+        CollectAndConjuncts(innerSel.Where, conjuncts);
+        if (conjuncts.Count != 1)
+            return false;
+
+        var conj = conjuncts[0];
+        if (!TryExtractInnerEqOuter(conj, innerAlias, innerTable, ctx, out var innerCol, out var outerExpr))
+            return false;
+
+        IndexInfo? matchIdx = null;
+        foreach (var idx in ctx.Schema.IndexesForTable(innerTable.Name))
+        {
+            if (idx.WhereExpr != null) continue;
+            if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
+            { matchIdx = idx; break; }
+        }
+        if (matchIdx == null)
+            return false;
+
+        var b = ctx.Builder;
+
+        int innerCursor = b.NextCursorSlot;
+        b.AllocCursor(innerCursor + 1);
+        int openReadDone = b.MakeLabel();
+        b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
+        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        b.ResolveLabel(openReadDone);
+
+        int idxCsr = b.NextCursorSlot;
+        b.AllocCursor(idxCsr + 1);
+        int openIndexDone = b.MakeLabel();
+        b.AddOp2(Opcode.Once, b.Vdbe.NOp, openIndexDone);
+        b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, matchIdx.Name);
+        b.ResolveLabel(openIndexDone);
+
+        ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+
+        b.AddOp2(Opcode.Integer, 0, targetReg);
+        int seenReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, seenReg);
+
+        int keyReg = ctx.AllocTemp();
+        Compile(outerExpr!, keyReg, ctx);
+
+        int exitLabel = b.MakeLabel();
+        b.AddOp4Int(Opcode.SeekGE, idxCsr, exitLabel, keyReg, 1);
+
+        int loopTop = b.Vdbe.NOp;
+        b.AddOp4Int(Opcode.IdxGT, idxCsr, exitLabel, keyReg, 1);
+
+        int rowidReg = ctx.AllocTemp();
+        int nextLabel = b.MakeLabel();
+        b.AddOp2(Opcode.IdxRowid, idxCsr, rowidReg);
+        b.AddOp3(Opcode.NotExists, innerCursor, nextLabel, rowidReg);
+
+        int valueReg = ctx.AllocTemp();
+        Compile(resultExpr.Args[0], valueReg, ctx);
+        b.AddOp2(Opcode.IsNull, valueReg, nextLabel);
+        b.AddOp3(Opcode.Add, valueReg, targetReg, targetReg);
+        b.AddOp2(Opcode.Integer, 1, seenReg);
+
+        b.ResolveLabel(nextLabel);
+        b.AddOp2(Opcode.Next, idxCsr, loopTop);
+
+        b.ResolveLabel(exitLabel);
+        int doneLabel = b.MakeLabel();
+        b.AddOp2(Opcode.If, seenReg, doneLabel);
+        b.AddOp2(Opcode.Null, 0, targetReg);
+        b.ResolveLabel(doneLabel);
+
+        ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+        return true;
+    }
+
     private static bool TryCompileScalarCountInline(Select innerSel, int targetReg, CompileContext ctx)
     {
         if (innerSel.Prior != null) return false;
@@ -48,7 +143,10 @@ public static partial class ExprCompiler
 
             int idxCsr = b.NextCursorSlot;
             b.AllocCursor(idxCsr + 1);
+            int openIndexDone = b.MakeLabel();
+            b.AddOp2(Opcode.Once, b.Vdbe.NOp, openIndexDone);
             b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, matchIdx.Name);
+            b.ResolveLabel(openIndexDone);
 
             b.AddOp2(Opcode.Integer, 0, targetReg);
 
@@ -86,7 +184,10 @@ public static partial class ExprCompiler
 
         int innerCursor = b.NextCursorSlot;
         b.AllocCursor(innerCursor + 1);
+        int openReadDone = b.MakeLabel();
+        b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
         b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        b.ResolveLabel(openReadDone);
 
         ctx.Tables.Add((innerAlias, innerTable, innerCursor));
 
@@ -134,7 +235,10 @@ public static partial class ExprCompiler
 
                 int idxCsr = b.NextCursorSlot;
                 b.AllocCursor(idxCsr + 1);
+                int openIndexDone = b.MakeLabel();
+                b.AddOp2(Opcode.Once, b.Vdbe.NOp, openIndexDone);
                 b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, matchIdx.Name);
+                b.ResolveLabel(openIndexDone);
 
                 int keyReg = ctx.AllocTemp(1);
                 Compile(outerExpr!, keyReg, ctx);

@@ -184,6 +184,79 @@ public sealed class SqliteVsSatsaviTests : IDisposable
     }
 
     [Fact]
+    public void Compare_ClauseMatrix()
+    {
+        PrintHeader($"Clause matrix – {RowCount:N0} product rows");
+        SeedProducts();
+        SeedOrders();
+        SeedCustomers();
+
+        CompareQuery("WHERE indexed + residual",
+            "SELECT id, name, price FROM products WHERE category = 'Cat_10' AND stock BETWEEN 100 AND 700 AND price > 30 ORDER BY id LIMIT 250");
+
+        CompareQuery("WHERE OR disjunction",
+            "SELECT id, category, stock FROM products WHERE category = 'Cat_10' OR category = 'Cat_20' OR stock = 777 ORDER BY id LIMIT 500");
+
+        CompareQuery("WHERE IN literal list",
+            "SELECT id, category, price FROM products WHERE category IN ('Cat_3','Cat_7','Cat_11','Cat_19') ORDER BY category, id LIMIT 500");
+
+        CompareQuery("WHERE expression predicate",
+            "SELECT id, price, stock FROM products WHERE (stock + id) % 97 = 0 ORDER BY id LIMIT 500");
+
+        CompareQuery("DISTINCT single column",
+            "SELECT DISTINCT category FROM products ORDER BY category");
+
+        CompareQuery("GROUP BY + HAVING",
+            @"SELECT category, COUNT(*) cnt, AVG(price) avg_price
+              FROM products
+              GROUP BY category
+              HAVING COUNT(*) > 50 AND AVG(price) > 25
+              ORDER BY avg_price DESC");
+
+        CompareQuery("GROUP BY computed bucket",
+            @"SELECT (stock / 100) bucket, COUNT(*) cnt, SUM(price) total_price
+              FROM products
+              GROUP BY (stock / 100)
+              ORDER BY bucket");
+
+        CompareQuery("ORDER range LIMIT OFFSET",
+            "SELECT id, name, price FROM products WHERE price BETWEEN 15 AND 55 ORDER BY price DESC, id ASC LIMIT 200 OFFSET 100");
+
+        CompareQuery("JOIN WHERE before aggregate",
+            @"SELECT c.region, COUNT(*) cnt, SUM(o.total) total
+              FROM orders o
+              JOIN customers c ON c.id = o.customer_id
+              WHERE o.total BETWEEN 100 AND 800
+              GROUP BY c.region
+              HAVING SUM(o.total) > 10000
+              ORDER BY total DESC");
+
+        CompareQuery("JOIN ORDER LIMIT",
+            @"SELECT o.id, c.region, p.category, o.total
+              FROM orders o
+              JOIN customers c ON c.id = o.customer_id
+              JOIN products p ON p.id = o.product_id
+              WHERE o.total > 500
+              ORDER BY o.total DESC, o.id ASC
+              LIMIT 500");
+
+        CompareQuery("EXISTS correlated",
+            @"SELECT p.id, p.category
+              FROM products p
+              WHERE EXISTS (SELECT 1 FROM orders o WHERE o.product_id = p.id AND o.total > 900)
+              ORDER BY p.id
+              LIMIT 500");
+
+        CompareQuery("scalar correlated subquery",
+            @"SELECT p.id,
+                     (SELECT SUM(o.total) FROM orders o WHERE o.product_id = p.id) total
+              FROM products p
+              WHERE p.category = 'Cat_10'
+              ORDER BY total DESC
+              LIMIT 250");
+    }
+
+    [Fact]
     public void Diagnose_ComplexQueryBreakdown()
     {
         PrintHeader($"Complex query breakdown – {RowCount:N0} product rows");

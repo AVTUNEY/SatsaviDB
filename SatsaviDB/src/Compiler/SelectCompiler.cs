@@ -319,6 +319,30 @@ public static partial class SelectCompiler
         return false;
     }
 
+    private static bool DistinctOrderByMatchesProjection(List<OrderByItem>? orderBy, List<ResultColumn> resultExprs)
+    {
+        if (orderBy == null || orderBy.Count != resultExprs.Count)
+            return false;
+
+        for (int i = 0; i < orderBy.Count; i++)
+        {
+            if (orderBy[i].Desc)
+                return false;
+
+            var orderExpr = orderBy[i].Expr;
+            var resultExpr = resultExprs[i].Expression;
+            if (orderExpr.Kind != ExprKind.Column ||
+                resultExpr?.Kind != ExprKind.Column ||
+                !string.Equals(orderExpr.Name, resultExpr.Name, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(orderExpr.TableName, resultExpr.TableName, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void SplitWhereForCursor(
         Expr where,
         int cursor,
@@ -1845,7 +1869,8 @@ public static partial class SelectCompiler
             {
                 var (tAlias, tInfo, tCursor) = ctx.Tables[0];
 
-                if (sel.Distinct && !isAgg && !hasWindowFuncs && !hasOrderBy &&
+                bool distinctCanSatisfyOrder = !hasOrderBy || DistinctOrderByMatchesProjection(sel.OrderBy, resultExprs);
+                if (sel.Distinct && !isAgg && !hasWindowFuncs && distinctCanSatisfyOrder &&
                     sel.Where == null && (sel.GroupBy == null || sel.GroupBy.Count == 0) &&
                     sel.Having == null && sel.Offset == null)
                 {
@@ -1868,6 +1893,8 @@ public static partial class SelectCompiler
                             for (int k = 0; k < distinctColNames.Count; k++)
                             {
                                 if (!string.Equals(idx.Columns[k], distinctColNames[k], StringComparison.OrdinalIgnoreCase))
+                                { colsMatch = false; break; }
+                                if (hasOrderBy && idx.Descending.Count > k && idx.Descending[k])
                                 { colsMatch = false; break; }
                             }
                             if (colsMatch) { distinctIdx = idx; break; }
@@ -2123,18 +2150,17 @@ public static partial class SelectCompiler
                             }
                         }
 
-                        if (offsetReg >= 0)
-                        {
-                            int dontSkipL2 = b.MakeLabel();
-                            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL2);
-                            b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                            if (skipLbl3 < 0) skipLbl3 = b.MakeLabel();
-                            b.AddOp2(Opcode.Goto, 0, skipLbl3);
-                            b.ResolveLabel(dontSkipL2);
-                        }
-
                         if (!hasOrderBy || canUseIndexOrder)
                         {
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipL2 = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL2);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                if (skipLbl3 < 0) skipLbl3 = b.MakeLabel();
+                                b.AddOp2(Opcode.Goto, 0, skipLbl3);
+                                b.ResolveLabel(dontSkipL2);
+                            }
 
                             int baseReg4 = ctx.AllocTemp(Math.Max(nCols, 1));
                             for (int i = 0; i < nCols; i++)

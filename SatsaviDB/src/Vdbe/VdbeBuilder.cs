@@ -168,6 +168,7 @@ public sealed class VdbeBuilder
     {
         Opcode.Goto => true,
         Opcode.Gosub => true,
+        Opcode.Once => true,
         Opcode.If => true,
         Opcode.IfNot => true,
         Opcode.IfNullRow => true,

@@ -171,6 +171,54 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void DistinctOrderBySameColumn_StreamsFromIndex()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_products_category ON products(category)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO products VALUES
+                (1, 'Cat_2'),
+                (2, 'Cat_1'),
+                (3, 'Cat_2'),
+                (4, 'Cat_3'),
+                (5, 'Cat_1')
+        """);
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT DISTINCT category FROM products ORDER BY category");
+        Assert.Equal(["Cat_1", "Cat_2", "Cat_3"], rows);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT DISTINCT category FROM products ORDER BY category");
+        Assert.Contains(explain, r => r.Any(c => c == "OpenIndex") &&
+                                      r.Any(c => c.Contains("idx_products_category", StringComparison.OrdinalIgnoreCase)));
+        Assert.DoesNotContain(explain, r => r.Any(c => c == "SorterOpen"));
+        Assert.DoesNotContain(explain, r => r.Any(c => c == "OpenEphemeral"));
+    }
+
+    [Fact]
+    public void IndexedRangeOrderBySorter_AppliesOffsetAfterSort()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, price REAL)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_products_price ON products(price)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO products VALUES
+                (1, 10.0),
+                (2, 20.0),
+                (3, 30.0),
+                (4, 40.0),
+                (5, 50.0)
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, price FROM products WHERE price BETWEEN 10 AND 50 ORDER BY price DESC, id ASC LIMIT 2 OFFSET 1");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["4", "40.0"], rows[0]);
+        Assert.Equal(["3", "30.0"], rows[1]);
+    }
+
+    [Fact]
     public void GroupByQueries_WorkCorrectly()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER, category TEXT, val INTEGER)");

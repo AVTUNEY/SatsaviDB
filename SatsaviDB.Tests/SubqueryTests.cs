@@ -57,6 +57,19 @@ public class UnionSubqueryTests : IDisposable
             DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE v > (SELECT MIN(v) FROM ua)"));
 
     [Fact]
+    public void CorrelatedScalarSumSubquery_UsesIndexedProbeSemantics()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, ua_v INTEGER, amount REAL)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_ua_v ON sales(ua_v)");
+        DbHelper.Exec(_conn, "INSERT INTO sales VALUES (1, 1, 10.5), (2, 1, 4.5), (3, 3, 7.0), (4, 3, NULL)");
+
+        var rows = DbHelper.ColumnTimeout(_conn,
+            "SELECT (SELECT SUM(s.amount) FROM sales s WHERE s.ua_v = ua.v) FROM ua ORDER BY ua.v");
+
+        Assert.Equal(["15.0", "null", "7.0"], rows);
+    }
+
+    [Fact]
     public void InSubquery()
         => Assert.Equal(["3"],
             DbHelper.ColumnTimeout(_conn, "SELECT v FROM ub WHERE v IN (SELECT v FROM ua)"));

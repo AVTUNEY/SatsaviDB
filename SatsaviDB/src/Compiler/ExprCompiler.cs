@@ -711,7 +711,8 @@ public static partial class ExprCompiler
             case ExprKind.Subquery:
                 {
                     var innerSel = expr.SubSelect!;
-                    bool inlinedScalar = TryCompileScalarCountInline(innerSel, targetReg, ctx);
+                    bool inlinedScalar = TryCompileScalarSumInline(innerSel, targetReg, ctx) ||
+                                         TryCompileScalarCountInline(innerSel, targetReg, ctx);
                     if (!inlinedScalar)
                     {
                         string scalarSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);

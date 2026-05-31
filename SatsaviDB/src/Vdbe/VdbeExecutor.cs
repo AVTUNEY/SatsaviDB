@@ -42,6 +42,7 @@ public sealed partial class VdbeExecutor
 
     private readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)> _subqueryCache = new();
     private readonly Dictionary<string, SatsaviStatement> _preparedStatements = new();
+    private byte[]? _onceFlags;
 
 
     public VdbeExecutor(Vdbe v)
@@ -65,6 +66,7 @@ public sealed partial class VdbeExecutor
 
             _aggSlots = AggSlotArrayPool.Rent(4);
             _aggCount = 0;
+            _onceFlags = null;
 
             if (_v.Db is SatsaviConnection listingConn && listingConn.VdbeListing)
             {
@@ -2662,7 +2664,22 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.Once:
+                    {
+                        int onceIdx = op.P1 >= 0 ? op.P1 : pc;
+                        if (_onceFlags == null || onceIdx >= _onceFlags.Length)
+                        {
+                            int newLen = Math.Max(onceIdx + 1, _onceFlags?.Length * 2 ?? 16);
+                            Array.Resize(ref _onceFlags, newLen);
+                        }
 
+                        if (_onceFlags[onceIdx] != 0)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        _onceFlags[onceIdx] = 1;
+                    }
                     break;
 
                 case Opcode.IncMaxid:
