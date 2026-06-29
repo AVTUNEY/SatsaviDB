@@ -411,6 +411,109 @@ public static partial class ExprCompiler
         columnRegs?[(cursor, col)] = targetReg;
     }
 
+    internal static void CompileWithColumnCache(
+        Expr expr,
+        int targetReg,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (expr.Kind == ExprKind.Column)
+        {
+            var (_, _, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+            if (colInfo?.DefaultExpr != null && !colInfo.IsGenerated)
+            {
+                Compile(expr, targetReg, ctx);
+                return;
+            }
+
+            CompileForPredicate(expr, targetReg, ctx, columnRegs);
+            return;
+        }
+
+        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
+        {
+            Compile(expr, targetReg, ctx);
+            return;
+        }
+
+        var b = ctx.Builder;
+        var op = expr.Name ?? "";
+        var lhs = expr.Args[0];
+        var rhs = expr.Args[1];
+        if (!CanCompileBinaryWithColumnCache(op))
+        {
+            Compile(expr, targetReg, ctx);
+            return;
+        }
+
+        if (op == "AND" || op == "OR")
+        {
+            int r1 = ctx.AllocTemp();
+            int r2 = ctx.AllocTemp();
+            CompileWithColumnCache(lhs, r1, ctx, columnRegs);
+            CompileWithColumnCache(rhs, r2, ctx, columnRegs);
+            b.AddOp3(op == "AND" ? Opcode.And : Opcode.Or, r1, r2, targetReg);
+            return;
+        }
+
+        int lReg = ctx.AllocTemp();
+        int rReg = ctx.AllocTemp();
+        CompileWithColumnCache(lhs, lReg, ctx, columnRegs);
+        CompileWithColumnCache(rhs, rReg, ctx, columnRegs);
+
+        string? lColl = GetCollation(lhs, ctx);
+        string? rColl = GetCollation(rhs, ctx);
+        if (string.Equals(lColl, "NOCASE", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(rColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
+        {
+            b.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
+            b.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
+        }
+
+        switch (op)
+        {
+            case "+": b.AddOp3(Opcode.Add, lReg, rReg, targetReg); break;
+            case "-": b.AddOp3(Opcode.Subtract, lReg, rReg, targetReg); break;
+            case "*": b.AddOp3(Opcode.Multiply, lReg, rReg, targetReg); break;
+            case "/": b.AddOp3(Opcode.Divide, lReg, rReg, targetReg); break;
+            case "%": b.AddOp3(Opcode.Remainder, lReg, rReg, targetReg); break;
+            case "||": b.AddOp3(Opcode.Concat, lReg, rReg, targetReg); break;
+            case "&": b.AddOp3(Opcode.BitAnd, lReg, rReg, targetReg); break;
+            case "|": b.AddOp3(Opcode.BitOr, lReg, rReg, targetReg); break;
+            case "<<": b.AddOp3(Opcode.ShiftLeft, lReg, rReg, targetReg); break;
+            case ">>": b.AddOp3(Opcode.ShiftRight, lReg, rReg, targetReg); break;
+            case "=":
+            case "==":
+                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx); break;
+            case "!=":
+            case "<>":
+                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx); break;
+            case "<":
+                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx); break;
+            case "<=":
+                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx); break;
+            case ">":
+                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx); break;
+            case ">=":
+                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx); break;
+            case "IS":
+                EmitIsComparison(false, lReg, rReg, targetReg, ctx); break;
+            case "IS NOT":
+                EmitIsComparison(true, lReg, rReg, targetReg, ctx); break;
+        }
+    }
+
+    private static bool CanCompileBinaryWithColumnCache(string op) => op switch
+    {
+        "AND" or "OR" or
+        "+" or "-" or "*" or "/" or "%" or "||" or
+        "&" or "|" or "<<" or ">>" or
+        "=" or "==" or "!=" or "<>" or
+        "<" or "<=" or ">" or ">=" or
+        "IS" or "IS NOT" => true,
+        _ => false,
+    };
+
     internal static bool TryCopyCachedColumn(
         Expr expr,
         int targetReg,

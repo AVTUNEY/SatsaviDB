@@ -2916,9 +2916,27 @@ public sealed partial class VdbeExecutor
                         {
                             aMem[targetReg].SetNull();
                         }
-                        else if (!TryReadColumnProductFast(tableCur, spec[0], spec[1], ref aMem[targetReg]))
+                        else
                         {
-                            aMem[targetReg].SetNull();
+                            var lhs = new Mem();
+                            var rhs = new Mem();
+                            try
+                            {
+                                if (TryReadColumnFast(tableCur, spec[0], ref lhs) &&
+                                    TryReadColumnFast(tableCur, spec[1], ref rhs))
+                                {
+                                    ArithOp(lhs, rhs, ref aMem[targetReg], '*');
+                                }
+                                else
+                                {
+                                    aMem[targetReg].SetNull();
+                                }
+                            }
+                            finally
+                            {
+                                lhs.Release();
+                                rhs.Release();
+                            }
                         }
 
                         var sorter = cur.PSorter;

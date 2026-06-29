@@ -177,7 +177,8 @@ public sealed partial class VdbeExecutor
         var cur = _v.Cursor(cursor);
         int nFunc = spec.Functions.Length;
         var contexts = ArrayPool<SatsaviAggContext>.Shared.Rent(nFunc);
-        var argBuf = ArrayPool<Mem>.Shared.Rent(1);
+        int argSlotCount = spec.ColumnIndexes.Length;
+        var argBuf = ArrayPool<Mem>.Shared.Rent(Math.Max(1, argSlotCount));
 
         try
         {
@@ -192,19 +193,17 @@ public sealed partial class VdbeExecutor
                     cur.NullRow = false;
                     cur.CacheStatus = uint.MaxValue;
 
+                    for (int i = 0; i < argSlotCount; i++)
+                    {
+                        argBuf[i].Release();
+                        if (!TryReadColumnFast(cur, spec.ColumnIndexes[i], ref argBuf[i]))
+                            argBuf[i].SetNull();
+                    }
+
                     for (int i = 0; i < nFunc; i++)
                     {
                         var fn = spec.Functions[i];
-                        if (fn.ArgCount == 0)
-                        {
-                            TryStepAggFast(fn.FastKind, 0, argBuf, 0, contexts[i]);
-                            continue;
-                        }
-
-                        argBuf[0].Release();
-                        if (!TryReadColumnFast(cur, fn.ColumnIndex, ref argBuf[0]))
-                            argBuf[0].SetNull();
-                        TryStepAggFast(fn.FastKind, 1, argBuf, 0, contexts[i]);
+                        TryStepAggFast(fn.FastKind, fn.ArgCount, argBuf, fn.ArgSlot < 0 ? 0 : fn.ArgSlot, contexts[i]);
                     }
 
                     rc = cur.PBtCursor.Next(0);
@@ -222,22 +221,20 @@ public sealed partial class VdbeExecutor
                     ParseRowHeader(cur, rowBytes);
                     cur.CacheStatus = uint.MaxValue;
 
+                    for (int i = 0; i < argSlotCount; i++)
+                    {
+                        argBuf[i].Release();
+                        int col = spec.ColumnIndexes[i];
+                        if (cur.AType != null && cur.AOffset != null && col >= 0 && col < cur.NField)
+                            VdbeMem.SerialGet(rowBytes.AsSpan((int)cur.AOffset[col]), cur.AType[col], ref argBuf[i]);
+                        else
+                            argBuf[i].SetNull();
+                    }
+
                     for (int i = 0; i < nFunc; i++)
                     {
                         var fn = spec.Functions[i];
-                        if (fn.ArgCount == 0)
-                        {
-                            TryStepAggFast(fn.FastKind, 0, argBuf, 0, contexts[i]);
-                            continue;
-                        }
-
-                        argBuf[0].Release();
-                        int col = fn.ColumnIndex;
-                        if (cur.AType != null && cur.AOffset != null && col >= 0 && col < cur.NField)
-                            VdbeMem.SerialGet(rowBytes.AsSpan((int)cur.AOffset[col]), cur.AType[col], ref argBuf[0]);
-                        else
-                            argBuf[0].SetNull();
-                        TryStepAggFast(fn.FastKind, 1, argBuf, 0, contexts[i]);
+                        TryStepAggFast(fn.FastKind, fn.ArgCount, argBuf, fn.ArgSlot < 0 ? 0 : fn.ArgSlot, contexts[i]);
                     }
                 }
 
@@ -252,7 +249,8 @@ public sealed partial class VdbeExecutor
         }
         finally
         {
-            argBuf[0].Release();
+            for (int i = 0; i < argSlotCount; i++)
+                argBuf[i].Release();
             ArrayPool<Mem>.Shared.Return(argBuf, clearArray: true);
             for (int i = 0; i < nFunc; i++)
                 AggregateContextPool.Return(contexts[i]);

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using SatsaviDB.Functions;
 using SatsaviDB.Utils.Memory;
 
@@ -7,13 +8,16 @@ namespace SatsaviDB.Vdbe;
 public sealed partial class VdbeExecutor
 {
     private static readonly ArrayPool<SatsaviAggContext> s_groupAggContextArrayPool = ArrayPool<SatsaviAggContext>.Shared;
+    private const int MaxGroupAggEntryPoolSize = 2048;
+    private static readonly ConcurrentStack<GroupAggEntry> s_groupAggEntryPool = new();
+    private static int s_groupAggEntryPoolCount;
 
     private sealed class GroupAggEntry
     {
-        public required Mem[] Keys;
-        public required int KeyCount;
-        public required SatsaviAggContext[] Aggs;
-        public required int AggCount;
+        public Mem[]? Keys;
+        public int KeyCount;
+        public SatsaviAggContext[]? Aggs;
+        public int AggCount;
         public GroupAggEntry? CollisionNext;
     }
 
@@ -76,13 +80,11 @@ public sealed partial class VdbeExecutor
             for (int i = 0; i < spec.Functions.Length; i++)
                 aggs[i] = AggregateContextPool.Rent();
 
-            entry = new GroupAggEntry
-            {
-                Keys = keyCopies,
-                KeyCount = spec.KeyCount,
-                Aggs = aggs,
-                AggCount = spec.Functions.Length,
-            };
+            entry = RentGroupAggEntry();
+            entry.Keys = keyCopies;
+            entry.KeyCount = spec.KeyCount;
+            entry.Aggs = aggs;
+            entry.AggCount = spec.Functions.Length;
 
             if (head != null)
             {
@@ -100,7 +102,8 @@ public sealed partial class VdbeExecutor
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
-            if (TryStepGroupAggFast(fn, entry.Aggs[i], aMem, argBase))
+            var agg = entry.Aggs![i];
+            if (TryStepGroupAggFast(fn, agg, aMem, argBase))
                 continue;
 
             var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
@@ -111,8 +114,8 @@ public sealed partial class VdbeExecutor
             for (int ai = 0; ai < fn.ArgCount; ai++)
                 stepArgsBuf[ai] = aMem[argBase + fn.ArgOffset + ai];
 
-            entry.Aggs[i].ArgCount = fn.ArgCount;
-            func.Step(entry.Aggs[i], stepArgsBuf);
+            agg.ArgCount = fn.ArgCount;
+            func.Step(agg, stepArgsBuf);
         }
     }
 
@@ -146,13 +149,14 @@ public sealed partial class VdbeExecutor
         {
             int resultCol = spec.GroupKeyResultColumns[i];
             if (resultCol >= 0)
-                BuiltinFunctions.Copy(entry.Keys[i], ref aMem[resultBase + resultCol]);
+                BuiltinFunctions.Copy(entry.Keys![i], ref aMem[resultBase + resultCol]);
         }
 
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
-            if (TryLoadGroupAggFast(fn, entry.Aggs[i], ref aMem[resultBase + fn.ResultColumnIndex]))
+            var agg = entry.Aggs![i];
+            if (TryLoadGroupAggFast(fn, agg, ref aMem[resultBase + fn.ResultColumnIndex]))
                 continue;
 
             var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
@@ -163,7 +167,7 @@ public sealed partial class VdbeExecutor
             }
 
             _funcCtx.Reset(aMem, resultBase + fn.ResultColumnIndex, 0, _v.Db);
-            func.Final(entry.Aggs[i], _funcCtx);
+            func.Final(agg, _funcCtx);
         }
     }
 
@@ -434,17 +438,43 @@ public sealed partial class VdbeExecutor
 
             for (int i = 0; i < entry.AggCount; i++)
             {
-                if (entry.Aggs[i].UserData is GroupAggMinMaxState minMaxState)
+                if (entry.Aggs![i].UserData is GroupAggMinMaxState minMaxState)
                     minMaxState.Best.Release();
                 AggregateContextPool.Return(entry.Aggs[i]);
             }
-            Array.Clear(entry.Aggs, 0, entry.AggCount);
-            s_groupAggContextArrayPool.Return(entry.Aggs, clearArray: false);
-            entry.CollisionNext = null;
+            Array.Clear(entry.Aggs!, 0, entry.AggCount);
+            s_groupAggContextArrayPool.Return(entry.Aggs!, clearArray: false);
+            ReturnGroupAggEntry(entry);
         }
 
         state.Buckets.Clear();
         state.Entries.Clear();
         state.ReadIndex = -1;
+    }
+
+    private static GroupAggEntry RentGroupAggEntry()
+    {
+        if (s_groupAggEntryPool.TryPop(out var entry))
+        {
+            Interlocked.Decrement(ref s_groupAggEntryPoolCount);
+            return entry;
+        }
+
+        return new GroupAggEntry();
+    }
+
+    private static void ReturnGroupAggEntry(GroupAggEntry entry)
+    {
+        entry.Keys = null;
+        entry.KeyCount = 0;
+        entry.Aggs = null;
+        entry.AggCount = 0;
+        entry.CollisionNext = null;
+
+        if (Volatile.Read(ref s_groupAggEntryPoolCount) >= MaxGroupAggEntryPoolSize)
+            return;
+
+        s_groupAggEntryPool.Push(entry);
+        Interlocked.Increment(ref s_groupAggEntryPoolCount);
     }
 }

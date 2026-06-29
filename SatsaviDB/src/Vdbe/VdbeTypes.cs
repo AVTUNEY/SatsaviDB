@@ -378,7 +378,15 @@ public readonly struct RowFingerprint : IEquatable<RowFingerprint>
 
     public override bool Equals(object? obj) => obj is RowFingerprint other && Equals(other);
 
-    public override int GetHashCode() => HashCode.Combine(A, B, Count);
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            ulong h = A ^ (B * 0x9E3779B185EBCA87UL) ^ (uint)Count;
+            h ^= h >> 32;
+            return (int)h;
+        }
+    }
 }
 
 public sealed class SorterState

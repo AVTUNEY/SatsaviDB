@@ -152,6 +152,19 @@ public sealed class SorterCompareTests : IDisposable
     }
 
     [Fact]
+    public void Explain_NonCoveringIndexedGroupBy_UsesHashGroupAgg()
+    {
+        DbHelper.Exec(_conn, "CREATE INDEX idx_t_grp ON t(grp)");
+
+        var rows = DbHelper.Query(_conn,
+            "EXPLAIN SELECT grp, COUNT(*), AVG(val), MAX(val), MIN(val) FROM t GROUP BY grp");
+
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggStep"));
+        Assert.Contains(rows, r => r.Any(c => c == "GroupAggLoad"));
+    }
+
+    [Fact]
     public void Explain_GroupBy_ThreeWayJoin_UsesGroupAggOpcodes()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER, region TEXT)");

@@ -105,6 +105,8 @@ public static partial class SelectCompiler
             return false;
 
         var funcs = new TableAggFuncSpec[resultExprs.Count];
+        var columnSlots = new Dictionary<int, int>();
+        var columnIndexes = new List<int>();
         for (int i = 0; i < resultExprs.Count; i++)
         {
             var expr = resultExprs[i].Expression;
@@ -169,18 +171,30 @@ public static partial class SelectCompiler
                 argCount = 1;
             }
 
+            int argSlot = -1;
+            if (argCount > 0)
+            {
+                if (!columnSlots.TryGetValue(columnIndex, out argSlot))
+                {
+                    argSlot = columnIndexes.Count;
+                    columnSlots[columnIndex] = argSlot;
+                    columnIndexes.Add(columnIndex);
+                }
+            }
+
             funcs[i] = new TableAggFuncSpec
             {
                 FastKind = kind,
                 ArgCount = argCount,
                 ColumnIndex = columnIndex,
+                ArgSlot = argSlot,
                 ResultColumnIndex = i
             };
         }
 
         int resultBase = ctx.AllocTemp(resultExprs.Count);
         b.AddOp4(Opcode.TableAgg, cursorMap[0].cursor, resultBase, resultExprs.Count,
-            new P4Union { P = new TableAggSpec { Functions = funcs } }, P4Type.TableAggSpec);
+            new P4Union { P = new TableAggSpec { Functions = funcs, ColumnIndexes = columnIndexes.ToArray() } }, P4Type.TableAggSpec);
         b.AddOp2(Opcode.ResultRow, resultBase, resultExprs.Count);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(resultExprs.Count);
@@ -681,7 +695,6 @@ public static partial class SelectCompiler
         VdbeBuilder b,
         CompileContext ctx,
         List<ResultColumn> resultExprs,
-        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
         int nGroupBy,
         int groupKeyBase,
         int groupArgBase,
@@ -691,15 +704,75 @@ public static partial class SelectCompiler
         for (int k = 0; k < nGroupBy; k++)
             ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
 
-        foreach (var (ci, _, na, star, slot) in aggInfoList)
+        var emittedArgSlots = groupAggSpec.ArgSlotCount > 0 ? new bool[groupAggSpec.ArgSlotCount] : [];
+        foreach (var fn in groupAggSpec.Functions)
         {
-            int actualNA = star ? 0 : na;
-            for (int j = 0; j < actualNA; j++)
-                ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j], groupArgBase + slot + j, ctx);
+            if (fn.ArgCount <= 0)
+                continue;
+
+            var args = resultExprs[fn.ResultColumnIndex].Expression!.Args!;
+            for (int j = 0; j < fn.ArgCount; j++)
+            {
+                int slot = fn.ArgOffset + j;
+                if ((uint)slot >= (uint)emittedArgSlots.Length || emittedArgSlots[slot])
+                    continue;
+                emittedArgSlots[slot] = true;
+                ExprCompiler.Compile(args[j], groupArgBase + slot, ctx);
+            }
         }
 
         b.AddOp4(Opcode.GroupAggStep, groupAggStateId, groupKeyBase, groupArgBase,
             new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+    }
+
+    private static GroupAggSpec BuildGroupAggSpec(
+        int stateId,
+        int nGroupBy,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int[] groupKeyResultColumns)
+    {
+        var argSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int nextArgSlot = 0;
+        var funcs = new GroupAggFuncSpec[aggInfoList.Count];
+
+        for (int i = 0; i < aggInfoList.Count; i++)
+        {
+            var ai = aggInfoList[i];
+            int actualNA = ai.star ? 0 : ai.na;
+            int argOffset = 0;
+            if (actualNA == 1)
+            {
+                string argKey = StatementSerializer.ExprToSql(resultExprs[ai.ci].Expression!.Args![0]);
+                if (!argSlots.TryGetValue(argKey, out argOffset))
+                {
+                    argOffset = nextArgSlot++;
+                    argSlots[argKey] = argOffset;
+                }
+            }
+            else if (actualNA > 1)
+            {
+                argOffset = nextArgSlot;
+                nextArgSlot += actualNA;
+            }
+
+            funcs[i] = new GroupAggFuncSpec
+            {
+                FunctionName = ai.fn,
+                ArgCount = actualNA,
+                ArgOffset = argOffset,
+                ResultColumnIndex = ai.ci
+            };
+        }
+
+        return new GroupAggSpec
+        {
+            StateId = stateId,
+            KeyCount = nGroupBy,
+            ArgSlotCount = nextArgSlot,
+            Functions = funcs,
+            GroupKeyResultColumns = groupKeyResultColumns
+        };
     }
 
     private static void EmitGroupAggResults(

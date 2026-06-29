@@ -26,6 +26,7 @@ public sealed class GroupAggSpec
 {
     public required int StateId { get; init; }
     public required int KeyCount { get; init; }
+    public required int ArgSlotCount { get; init; }
     public required GroupAggFuncSpec[] Functions { get; init; }
     public required int[] GroupKeyResultColumns { get; init; }
 }

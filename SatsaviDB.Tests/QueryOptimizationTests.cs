@@ -137,6 +137,62 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void OrderByProjection_ReusesSortKeyColumnRegister()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 'b'), (2, 'a')");
+
+        var rows = DbHelper.Column(_conn, "SELECT name FROM products ORDER BY name");
+        Assert.Equal(["a", "b"], rows);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT name FROM products ORDER BY name", col: 1);
+        int firstColumn = opcodes.IndexOf("FastColumn");
+        if (firstColumn < 0)
+            firstColumn = opcodes.IndexOf("Column");
+        int copy = opcodes.IndexOf("SCopy");
+        int sorterInsert = opcodes.IndexOf("SorterInsert");
+
+        Assert.True(firstColumn >= 0);
+        Assert.True(copy > firstColumn);
+        Assert.True(sorterInsert > copy);
+    }
+
+    [Fact]
+    public void Projection_ReusesEarlierProjectedColumnRegister()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 'a')");
+
+        var row = DbHelper.Query(_conn, "SELECT name, name FROM products").Single();
+        Assert.Equal("a", row[0]?.ToString());
+        Assert.Equal("a", row[1]?.ToString());
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT name, name FROM products", col: 1);
+        int firstColumn = opcodes.IndexOf("FastColumn");
+        if (firstColumn < 0)
+            firstColumn = opcodes.IndexOf("Column");
+        int copy = opcodes.IndexOf("SCopy");
+        int resultRow = opcodes.IndexOf("ResultRow");
+
+        Assert.True(firstColumn >= 0);
+        Assert.True(copy > firstColumn);
+        Assert.True(resultRow > copy);
+    }
+
+    [Fact]
+    public void ProjectionCache_DoesNotBypassDefaultExpressionFallback()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE defaults (id INTEGER PRIMARY KEY, score INTEGER DEFAULT 7)");
+        DbHelper.Exec(_conn, "INSERT INTO defaults(id, score) VALUES (1, NULL)");
+
+        var row = DbHelper.Query(_conn, "SELECT score, score FROM defaults").Single();
+        Assert.Equal("7", row[0]?.ToString());
+        Assert.Equal("7", row[1]?.ToString());
+    }
+
+    [Fact]
     public void LikePrefix_UsesIndexRange()
     {
         DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");

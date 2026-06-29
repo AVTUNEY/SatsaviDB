@@ -2286,10 +2286,11 @@ public static partial class SelectCompiler
                             }
 
                             int baseReg4 = ctx.AllocTemp(Math.Max(nCols, 1));
+                            var projectionColumnRegs4 = predicateColumnRegs3 ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
                             for (int i = 0; i < nCols; i++)
                             {
-                                if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg4 + i, ctx, predicateColumnRegs3))
-                                    ExprCompiler.Compile(resultExprs[i].Expression!, baseReg4 + i, ctx);
+                                if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg4 + i, ctx, projectionColumnRegs4))
+                                    ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, baseReg4 + i, ctx, projectionColumnRegs4);
                             }
                             b.AddOp2(Opcode.ResultRow, baseReg4, nCols);
 
@@ -2878,6 +2879,7 @@ public static partial class SelectCompiler
                 else
                 {
                     bool emittedSorterCheck = false;
+                    var sorterColumnRegs = predicateColumnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nOrderBy * 2));
                     if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
                         sel.Offset == null &&
                         !sel.WithTies &&
@@ -2891,7 +2893,7 @@ public static partial class SelectCompiler
                     else
                     {
                         for (int k = 0; k < nOrderBy; k++)
-                            ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
+                            ExprCompiler.CompileWithColumnCache(sel.OrderBy![k].Expr, sortBase + k, ctx, sorterColumnRegs);
                     }
 
                     if (!emittedSorterCheck &&
@@ -2904,8 +2906,8 @@ public static partial class SelectCompiler
 
                     for (int k = 0; k < nCols; k++)
                     {
-                        if (!ExprCompiler.TryCopyCachedColumn(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx, predicateColumnRegs))
-                            ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
+                        if (!ExprCompiler.TryCopyCachedColumn(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx, sorterColumnRegs))
+                            ExprCompiler.CompileWithColumnCache(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx, sorterColumnRegs);
                     }
 
                     b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
@@ -2923,10 +2925,11 @@ public static partial class SelectCompiler
                     b.ResolveLabel(dontSkipL);
                 }
 
+                var directProjectionColumnRegs = predicateColumnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
                 for (int i = 0; i < nCols; i++)
                 {
-                    if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, directBaseReg + i, ctx, predicateColumnRegs))
-                        ExprCompiler.Compile(resultExprs[i].Expression!, directBaseReg + i, ctx);
+                    if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs))
+                        ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs);
                 }
 
                 if (sel.Distinct)
@@ -3043,10 +3046,11 @@ public static partial class SelectCompiler
                     b.ResolveLabel(dontSkipL);
                 }
 
+                var projectionColumnRegs = predicateColumnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
                 for (int i = 0; i < nCols; i++)
                 {
-                    if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg + i, ctx, predicateColumnRegs))
-                        ExprCompiler.Compile(resultExprs[i].Expression!, baseReg + i, ctx);
+                    if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs))
+                        ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs);
                 }
 
                 if (sel.Distinct)
@@ -3787,6 +3791,11 @@ public static partial class SelectCompiler
                     }
                 }
             }
+            if (isStreamingGroupBy && !isCoveringGroupBy)
+            {
+                isStreamingGroupBy = false;
+                streamingGroupByIndex = null;
+            }
 
             bool canUseHashGroupByFastPath =
                 hasGroupBy &&
@@ -3948,25 +3957,14 @@ public static partial class SelectCompiler
             else if (canUseHashGroupByFastPath)
             {
                 int groupAggStateId = cursorCount++;
-                var groupAggSpec = new GroupAggSpec
-                {
-                    StateId = groupAggStateId,
-                    KeyCount = nGroupBy,
-                    Functions = aggInfoList.Select(ai => new GroupAggFuncSpec
-                    {
-                        FunctionName = ai.fn,
-                        ArgCount = ai.star ? 0 : ai.na,
-                        ArgOffset = ai.slot,
-                        ResultColumnIndex = ai.ci
-                    }).ToArray(),
-                    GroupKeyResultColumns = groupKeyResultColumns
-                };
+                var groupAggSpec = BuildGroupAggSpec(groupAggStateId, nGroupBy, resultExprs,
+                    aggInfoList, groupKeyResultColumns);
 
                 b.AddOp4(Opcode.GroupAggOpen, groupAggStateId, 0, 0,
                     new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
 
                 int groupKeyBase = ctx.AllocTemp(nGroupBy);
-                int groupArgBase = totalAggSlots > 0 ? ctx.AllocTemp(totalAggSlots) : 0;
+                int groupArgBase = groupAggSpec.ArgSlotCount > 0 ? ctx.AllocTemp(groupAggSpec.ArgSlotCount) : 0;
 
                 b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
                 int hashLoopTop = b.Vdbe.NOp;
@@ -3982,11 +3980,21 @@ public static partial class SelectCompiler
                 for (int k = 0; k < nGroupBy; k++)
                     ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
 
-                foreach (var (ci, _, na, star, slot) in aggInfoList)
+                var emittedHashArgSlots = groupAggSpec.ArgSlotCount > 0 ? new bool[groupAggSpec.ArgSlotCount] : [];
+                foreach (var fn in groupAggSpec.Functions)
                 {
-                    int actualNA = star ? 0 : na;
-                    for (int j = 0; j < actualNA; j++)
-                        ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j], groupArgBase + slot + j, ctx);
+                    if (fn.ArgCount <= 0)
+                        continue;
+
+                    var args = resultExprs[fn.ResultColumnIndex].Expression!.Args!;
+                    for (int j = 0; j < fn.ArgCount; j++)
+                    {
+                        int slot = fn.ArgOffset + j;
+                        if ((uint)slot >= (uint)emittedHashArgSlots.Length || emittedHashArgSlots[slot])
+                            continue;
+                        emittedHashArgSlots[slot] = true;
+                        ExprCompiler.Compile(args[j], groupArgBase + slot, ctx);
+                    }
                 }
 
                 b.AddOp4(Opcode.GroupAggStep, groupAggStateId, groupKeyBase, groupArgBase,
@@ -4039,24 +4047,13 @@ public static partial class SelectCompiler
                 if (useJoinHashAgg)
                 {
                     groupAggStateId = cursorCount++;
-                    groupAggSpec = new GroupAggSpec
-                    {
-                        StateId = groupAggStateId,
-                        KeyCount = nGroupBy,
-                        Functions = aggInfoList.Select(ai => new GroupAggFuncSpec
-                        {
-                            FunctionName = ai.fn,
-                            ArgCount = ai.star ? 0 : ai.na,
-                            ArgOffset = ai.slot,
-                            ResultColumnIndex = ai.ci
-                        }).ToArray(),
-                        GroupKeyResultColumns = groupKeyResultColumns
-                    };
+                    groupAggSpec = BuildGroupAggSpec(groupAggStateId, nGroupBy, resultExprs,
+                        aggInfoList, groupKeyResultColumns);
 
                     b.AddOp4(Opcode.GroupAggOpen, groupAggStateId, 0, 0,
                         new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
                     groupKeyBase = ctx.AllocTemp(nGroupBy);
-                    groupArgBase = totalAggSlots > 0 ? ctx.AllocTemp(totalAggSlots) : 0;
+                    groupArgBase = groupAggSpec.ArgSlotCount > 0 ? ctx.AllocTemp(groupAggSpec.ArgSlotCount) : 0;
                 }
 
                 int groupSorterCur = -1;
@@ -4247,7 +4244,7 @@ public static partial class SelectCompiler
                 }
                 else if (useJoinHashAgg)
                 {
-                    EmitGroupAggStep(sel, b, ctx, resultExprs, aggInfoList, nGroupBy,
+                    EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
                         groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec!);
                 }
                 else
@@ -4305,7 +4302,7 @@ public static partial class SelectCompiler
                                 }
                                 if (useJoinHashAgg)
                                 {
-                                    EmitGroupAggStep(sel, b, ctx, resultExprs, aggInfoList, nGroupBy,
+                                    EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
                                         groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec!);
                                 }
                                 else
@@ -4393,7 +4390,7 @@ public static partial class SelectCompiler
                         }
                         if (useJoinHashAgg)
                         {
-                            EmitGroupAggStep(sel, b, ctx, resultExprs, aggInfoList, nGroupBy,
+                            EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
                                 groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec!);
                         }
                         else
