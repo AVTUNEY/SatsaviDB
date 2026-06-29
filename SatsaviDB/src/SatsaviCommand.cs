@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Compiler;
 using SatsaviDB.Utils;
+using SatsaviDB.Utils.Memory;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB;
@@ -89,7 +90,11 @@ public sealed class SatsaviCommand : IDisposable
 
         EnsureCompiled();
         BindParameters(_compiled!);
-        var result = _compiled!.Step();
+        StepResult result;
+        do
+        {
+            result = _compiled!.Step();
+        } while (result == StepResult.Row);
         long changes = _compiled.Changes;
         string? errMsg = _compiled.ErrMsg;
         _compiled.Reset();
@@ -249,6 +254,9 @@ public sealed class SatsaviCommand : IDisposable
         if (dataAffecting)
         {
             Connection?.InvalidateFtsCaches();
+            QueryResultCache.Invalidate();
+            GlobalConfig.Instance.QueryPlanCache.Clear();
+            Connection?.QueryPlanCache.Clear();
         }
 
         if (planAffecting)

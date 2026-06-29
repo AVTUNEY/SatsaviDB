@@ -190,6 +190,7 @@ public sealed class VdbeBuilder
         Opcode.Found => true,
         Opcode.NotFound => true,
         Opcode.NotExists => true,
+        Opcode.SeekRowid => true,
         Opcode.IdxGE => true,
         Opcode.IdxGT => true,
         Opcode.IdxLE => true,

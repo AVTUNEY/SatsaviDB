@@ -1860,6 +1860,12 @@ public sealed partial class VdbeExecutor
                                     connDel.TotalChanges++;
                                 }
                             }
+                            else
+                            {
+                                _v.Rc = (int)drc;
+                                _v.ZErrMsg = $"Delete failed: {drc}";
+                                return StepResult.Error;
+                            }
 
                             cur.ARow = null;
                             _v.CacheCtr++;

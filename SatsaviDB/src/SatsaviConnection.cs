@@ -328,7 +328,7 @@ public sealed class SatsaviConnection : IDisposable
     {
         EnsureOpen();
 
-        if (EnableQueryPlanCache && Schema.TriggerNewRow == null && Schema.TriggerOldRow == null)
+        if (EnableQueryPlanCache && Schema.TriggerNewRow == null && Schema.TriggerOldRow == null && !IsMutationSql(sql))
         {
             string normalized;
             List<object?>? extractedLiterals;
@@ -423,6 +423,16 @@ public sealed class SatsaviConnection : IDisposable
     }
 
     internal void InvalidateSchemaKey() => _cachedSchemaKey = null;
+
+    private static bool IsMutationSql(string sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql)) return false;
+        var trimmed = sql.AsSpan().TrimStart();
+        return trimmed.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("REPLACE", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool CanExtractInsertLiterals(string sql)
     {

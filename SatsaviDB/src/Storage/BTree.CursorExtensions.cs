@@ -413,6 +413,12 @@ internal static class BtCursorExt
 
         if (seekResult == 0)
         {
+            if (!CanDropCell(page, cur.Ix))
+            {
+                cur.EState = CursorState.Invalid;
+                return ResultCode.Corrupt;
+            }
+
             DropCell(page, cur.Ix);
             page.NCell--;
             int hdrOff = page.HdrOffset;
@@ -447,14 +453,22 @@ internal static class BtCursorExt
         var rc = pager.Write(page.DbPage!);
         if (rc != ResultCode.OK) return rc;
 
+        if (!CanDropCell(page, cur.Ix))
+        {
+            cur.EState = CursorState.Invalid;
+            return ResultCode.Corrupt;
+        }
+
         DropCell(page, cur.Ix);
         page.NCell--;
 
         int hdr = page.HdrOffset;
         BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdr + 3), page.NCell);
 
-        if (page.NCell == 0)
+        if (page.NCell == 0 || cur.Ix >= page.NCell)
             cur.EState = CursorState.Invalid;
+        else
+            cur.EState = CursorState.Valid;
 
         return ResultCode.OK;
     }
@@ -568,6 +582,10 @@ internal static class BtCursorExt
     private static ResultCode InsertCell(BtCursor cur, MemPage page,
         ushort idx, byte[] cell, int cellLen, int seekResult)
         => InsertCellSpan(cur, page, idx, cell.AsSpan(), cellLen, seekResult);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanDropCell(MemPage page, int idx)
+        => page.NCell > 0 && (uint)idx < page.NCell;
 
     private static void DropCell(MemPage page, int idx)
     {

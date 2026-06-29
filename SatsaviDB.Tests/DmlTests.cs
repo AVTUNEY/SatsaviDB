@@ -399,6 +399,44 @@ public sealed class DmlEdgeCaseTests : IDisposable
     }
 
     [Fact]
+    public void DeletePrimaryKeyRange_AfterBulkInsertWithIndexes_DoesNotCorruptCursor()
+    {
+        const int rowCount = 1_000;
+        const int highId = 10_000;
+
+        DbHelper.Exec(_conn, "CREATE TABLE range_products (id INTEGER PRIMARY KEY, price REAL)");
+        DbHelper.Exec(_conn, "CREATE TABLE range_orders (id INTEGER PRIMARY KEY, customer_id INTEGER, product_id INTEGER, total REAL)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_range_orders_customer ON range_orders(customer_id)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_range_orders_product ON range_orders(product_id)");
+
+        for (int i = 1; i <= rowCount; i++)
+        {
+            DbHelper.Exec(_conn, $"INSERT INTO range_products VALUES ({i}, {i * 1.25})");
+            DbHelper.Exec(_conn, $"INSERT INTO range_orders VALUES ({i}, {i % 100}, {i}, {i * 2.5})");
+        }
+
+        DbHelper.Exec(_conn, $"DELETE FROM range_orders WHERE id > {highId}");
+        Assert.Equal(rowCount.ToString(), DbHelper.Scalar(_conn, "SELECT count(*) FROM range_orders"));
+
+        for (int i = 1; i <= 500; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO range_orders VALUES ({highId + i}, {i % 100}, {i}, {i * 3.75})");
+
+        Assert.Equal((rowCount + 500).ToString(), DbHelper.Scalar(_conn, "SELECT count(*) FROM range_orders"));
+        Assert.Equal("500", DbHelper.Scalar(_conn, $"SELECT count(*) FROM range_orders WHERE id > {highId}"));
+        Assert.Equal("500", DbHelper.Scalar(_conn, $"SELECT count(*) FROM range_orders WHERE rowid > {highId}"));
+
+        using (var cmd = _conn.CreateCommand())
+        {
+            cmd.CommandText = $"DELETE FROM range_orders WHERE id > {highId}";
+            var changes = cmd.ExecuteNonQuery();
+            Assert.Equal(500, changes);
+        }
+
+        Assert.Equal("0", DbHelper.Scalar(_conn, $"SELECT count(*) FROM range_orders WHERE id > {highId} AND 1 = 1"));
+        Assert.Equal(rowCount.ToString(), DbHelper.Scalar(_conn, "SELECT count(*) FROM range_orders"));
+    }
+
+    [Fact]
     public void GeneratedRowidCache_InvalidatesAfterDelete()
     {
         DbHelper.Exec(_conn, "CREATE TABLE rowid_cache (v TEXT)");
