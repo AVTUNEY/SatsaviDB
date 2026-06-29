@@ -14,6 +14,7 @@ public sealed class TopKHeap
     private readonly int _nOrderBy;
     private readonly bool[] _desc;
     private readonly string?[]? _collations;
+    private readonly bool _singleKeyNoCollation;
     private SorterComparer? _comparer;
     private Mem[]? _comparerBuf;
     private int _comparerStride;
@@ -25,6 +26,7 @@ public sealed class TopKHeap
         _nOrderBy = nOrderBy;
         _desc = desc;
         _collations = collations;
+        _singleKeyNoCollation = nOrderBy == 1 && (collations == null || collations.Length == 0 || collations[0] == null);
         _heap = new int[k + 1];
     }
 
@@ -37,6 +39,7 @@ public sealed class TopKHeap
         _nOrderBy = nOrderBy;
         _desc = desc;
         _collations = collations;
+        _singleKeyNoCollation = nOrderBy == 1 && (collations == null || collations.Length == 0 || collations[0] == null);
         _heap = new int[k + 1];
     }
 
@@ -62,10 +65,12 @@ public sealed class TopKHeap
             return true;
 
         int worstIdx = _heap[0];
+        if (_singleKeyNoCollation)
+            return CompareCandidateToRow(aMem, srcBase, worstIdx) < 0;
+
         Mem[] buf = _sorterState != null ? _sorterState.Buf : _bufGetter!();
         int stride = _sorterState != null ? _sorterState.Stride : _strideGetter!();
         int worstBase = worstIdx * stride;
-
         for (int k = 0; k < _nOrderBy && k < stride; k++)
         {
             string? coll = _collations != null && k < _collations.Length ? _collations[k] : null;
@@ -79,6 +84,52 @@ public sealed class TopKHeap
         }
 
         return false;
+    }
+
+    private int CompareCandidateToRow(Mem[] aMem, int srcBase, int rowIndex)
+    {
+        Mem[] buf = _sorterState != null ? _sorterState.Buf : _bufGetter!();
+        int stride = _sorterState != null ? _sorterState.Stride : _strideGetter!();
+        int rowBase = rowIndex * stride;
+        int cmp = CompareMemFast(in aMem[srcBase], in buf[rowBase]);
+        return _desc.Length > 0 && _desc[0] ? -cmp : cmp;
+    }
+
+    private int CompareRows(int leftRow, int rightRow)
+    {
+        if (!_singleKeyNoCollation)
+            return GetComparer().Compare(leftRow, rightRow);
+
+        Mem[] buf = _sorterState != null ? _sorterState.Buf : _bufGetter!();
+        int stride = _sorterState != null ? _sorterState.Stride : _strideGetter!();
+        int cmp = CompareMemFast(in buf[leftRow * stride], in buf[rightRow * stride]);
+        return _desc.Length > 0 && _desc[0] ? -cmp : cmp;
+    }
+
+    private static int CompareMemFast(in Mem lhs, in Mem rhs)
+    {
+        bool lNull = (lhs.Flags & MemFlags.Null) != 0;
+        bool rNull = (rhs.Flags & MemFlags.Null) != 0;
+        if (lNull || rNull)
+        {
+            if (lNull && rNull) return 0;
+            return lNull ? -1 : 1;
+        }
+
+        bool lNum = (lhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
+        bool rNum = (rhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
+        if (lNum && rNum)
+        {
+            bool lInt = (lhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+            bool rInt = (rhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+            if (lInt && rInt) return lhs.I.CompareTo(rhs.I);
+
+            double ld = lInt ? lhs.I : lhs.R;
+            double rd = rInt ? rhs.I : rhs.R;
+            return ld.CompareTo(rd);
+        }
+
+        return VdbeMem.Compare(lhs, rhs, null);
     }
 
     public bool TryAddRow(int rowIndex)
@@ -95,7 +146,7 @@ public sealed class TopKHeap
         }
 
         int worstIdx = _heap[0];
-        int cmp = GetComparer().Compare(rowIndex, worstIdx);
+        int cmp = CompareRows(rowIndex, worstIdx);
 
         if (cmp < 0)
         {
@@ -105,6 +156,33 @@ public sealed class TopKHeap
         }
 
         return false;
+    }
+
+    public bool TryAddOrReplaceRow(Mem[] aMem, int srcBase, int nCols)
+    {
+        if (_sorterState == null)
+            throw new InvalidOperationException("TopK row replacement requires a sorter state.");
+        if (_k <= 0)
+            return false;
+
+        if (_heapCount < _k)
+        {
+            _sorterState.AddRow(aMem, srcBase, nCols);
+            _heap[_heapCount++] = _sorterState.RowCount - 1;
+            if (_heapCount == _k)
+                BuildHeap();
+            return true;
+        }
+
+        int worstIdx = _heap[0];
+        if (_singleKeyNoCollation
+                ? CompareCandidateToRow(aMem, srcBase, worstIdx) >= 0
+                : !ShouldKeepCandidate(aMem, srcBase))
+            return false;
+
+        _sorterState.CopyRowInto(worstIdx, aMem, srcBase, nCols);
+        SiftDown(0);
+        return true;
     }
 
     public int[] ExtractSorted()
@@ -142,17 +220,16 @@ public sealed class TopKHeap
 
     private void SiftDownArray(int[] heap, int idx, int size)
     {
-        var cmp = GetComparer();
         while (true)
         {
             int smallest = idx;
             int left = 2 * idx + 1;
             int right = 2 * idx + 2;
 
-            if (left < size && -cmp.Compare(heap[left], heap[smallest]) < 0)
+            if (left < size && -CompareRows(heap[left], heap[smallest]) < 0)
                 smallest = left;
 
-            if (right < size && -cmp.Compare(heap[right], heap[smallest]) < 0)
+            if (right < size && -CompareRows(heap[right], heap[smallest]) < 0)
                 smallest = right;
 
             if (smallest == idx) break;
@@ -170,7 +247,6 @@ public sealed class TopKHeap
 
     private void SiftDown(int idx)
     {
-        var cmp = GetComparer();
         int size = _heapCount;
         while (true)
         {
@@ -178,10 +254,10 @@ public sealed class TopKHeap
             int left = 2 * idx + 1;
             int right = 2 * idx + 2;
 
-            if (left < size && -cmp.Compare(_heap[left], _heap[smallest]) < 0)
+            if (left < size && -CompareRows(_heap[left], _heap[smallest]) < 0)
                 smallest = left;
 
-            if (right < size && -cmp.Compare(_heap[right], _heap[smallest]) < 0)
+            if (right < size && -CompareRows(_heap[right], _heap[smallest]) < 0)
                 smallest = right;
 
             if (smallest == idx) break;

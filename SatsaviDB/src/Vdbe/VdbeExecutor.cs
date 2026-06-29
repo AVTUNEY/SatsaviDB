@@ -843,6 +843,44 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.EqInt:
+                case Opcode.NeInt:
+                case Opcode.LtInt:
+                case Opcode.LeInt:
+                case Opcode.GtInt:
+                case Opcode.GeInt:
+                    {
+                        ref readonly var m = ref aMem[op.P1];
+                        bool isNull = (m.Flags & MemFlags.Null) != 0;
+                        bool isInt = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+                        bool isReal = (m.Flags & MemFlags.Real) != 0;
+                        int cmp = 1;
+                        if (!isNull && isInt)
+                            cmp = m.I.CompareTo((long)op.P3);
+                        else if (!isNull && isReal)
+                            cmp = m.R.CompareTo((double)op.P3);
+
+                        bool jump = op.Opcode switch
+                        {
+                            Opcode.EqInt => cmp == 0,
+                            Opcode.NeInt => cmp != 0,
+                            Opcode.LtInt => cmp < 0,
+                            Opcode.LeInt => cmp <= 0,
+                            Opcode.GtInt => cmp > 0,
+                            Opcode.GeInt => cmp >= 0,
+                            _ => false,
+                        };
+
+                        if (isNull)
+                            jump = (op.P5 & 0x10) != 0;
+                        if (jump)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+                        break;
+                    }
+
                 case Opcode.Compare:
 
                     _lastCompare = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null);
@@ -2822,17 +2860,86 @@ public sealed partial class VdbeExecutor
                                 );
                             }
 
-                            if (!sorter.TopKHeapInstance.ShouldKeepCandidate(aMem, op.P2))
-                                break;
-
-                            sorter.AddRow(aMem, op.P2, nCols2);
-                            int rowIndex = sorter.RowCount - 1;
-                            if (!sorter.TopKHeapInstance.TryAddRow(rowIndex))
-                                sorter.RemoveLastRow();
+                            sorter.TopKHeapInstance.TryAddOrReplaceRow(aMem, op.P2, nCols2);
                         }
                         else
                         {
                             sorter.AddRow(aMem, op.P2, nCols2);
+                        }
+
+                        break;
+                    }
+
+                case Opcode.SorterCheck:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null)
+                            break;
+
+                        var sorter = cur.PSorter;
+                        if (!sorter.UseExternalSort || !sorter.ExternalSortLimit.HasValue)
+                            break;
+
+                        if (sorter.TopKHeapInstance == null)
+                        {
+                            sorter.TopKHeapInstance = new TopKHeap(
+                                k: sorter.ExternalSortLimit.Value,
+                                sorterState: sorter,
+                                nOrderBy: sorter.NOrderBy,
+                                desc: sorter.Desc,
+                                collations: sorter.Collations
+                            );
+                        }
+
+                        if (!sorter.TopKHeapInstance.ShouldKeepCandidate(aMem, op.P3))
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                case Opcode.SorterCheckColumnProduct:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PSorter == null)
+                            break;
+
+                        var spec = op.P4.Ai;
+                        if (spec == null || spec.Length < 3)
+                            break;
+
+                        var tableCur = _v.Cursor(op.P3);
+                        int targetReg = spec[2];
+                        if (tableCur == null || tableCur.NullRow)
+                        {
+                            aMem[targetReg].SetNull();
+                        }
+                        else if (!TryReadColumnProductFast(tableCur, spec[0], spec[1], ref aMem[targetReg]))
+                        {
+                            aMem[targetReg].SetNull();
+                        }
+
+                        var sorter = cur.PSorter;
+                        if (!sorter.UseExternalSort || !sorter.ExternalSortLimit.HasValue)
+                            break;
+
+                        if (sorter.TopKHeapInstance == null)
+                        {
+                            sorter.TopKHeapInstance = new TopKHeap(
+                                k: sorter.ExternalSortLimit.Value,
+                                sorterState: sorter,
+                                nOrderBy: sorter.NOrderBy,
+                                desc: sorter.Desc,
+                                collations: sorter.Collations
+                            );
+                        }
+
+                        if (!sorter.TopKHeapInstance.ShouldKeepCandidate(aMem, targetReg))
+                        {
+                            pc = op.P2;
+                            continue;
                         }
 
                         break;

@@ -17,7 +17,7 @@ public struct WhereTerm
 
 public sealed class QueryPlan
 {
-    public enum PlanType { FullScan, RowidEquality, RowidRange, IndexEquality, IndexRange, IndexIsNull, IndexMultiPoint }
+    public enum PlanType { FullScan, RowidEquality, RowidRange, IndexEquality, IndexRange, IndexIsNull, IndexMultiPoint, IndexLikePrefixRange }
     public PlanType Type = PlanType.FullScan;
     public WhereTerm? EqualityTerm;
     public WhereTerm? LowerBound;
@@ -25,9 +25,11 @@ public sealed class QueryPlan
     public string? LowerOp;
     public string? UpperOp;
     public string? IndexName;
+    public List<WhereTerm>? IndexPrefixTerms;
     public List<WhereTerm> UsedTerms = new();
     public List<WhereTerm> RemainingTerms = new();
     public List<Expr>? InValues;
+    public List<string>? LikePrefixes;
 }
 
 public struct IndexJoinProbe

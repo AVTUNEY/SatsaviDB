@@ -136,6 +136,8 @@ public enum Opcode : int
     IdxGT = 155,
     IdxLT = 156,
     IdxGE = 157,
+    SorterCheck = 158,
+    SorterCheckColumnProduct = 159,
 
     SorterCompare = 160,
     SorterData = 161,
@@ -273,6 +275,12 @@ public enum Opcode : int
     GroupAggNext = 350,
     GroupIndexCount = 351,
     TableAgg = 352,
+    EqInt = 353,
+    NeInt = 354,
+    LtInt = 355,
+    LeInt = 356,
+    GtInt = 357,
+    GeInt = 358,
 }
 
 public enum P4Type : sbyte

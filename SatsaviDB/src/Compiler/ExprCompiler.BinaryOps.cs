@@ -152,6 +152,13 @@ public static partial class ExprCompiler
             return true;
         }
 
+        if (TryEmitScaledIntegerColumnJumpIfFalse(expr.Args[0], expr.Args[1], op, falseLabel, ctx, columnRegs) ||
+            TryEmitIntegerImmediateJumpIfFalse(expr.Args[0], expr.Args[1], op, falseLabel, ctx, columnRegs) ||
+            TryEmitIntegerImmediateJumpIfFalse(expr.Args[1], expr.Args[0], FlipComparisonOp(op), falseLabel, ctx, columnRegs))
+        {
+            return true;
+        }
+
         var falseOp = op switch
         {
             "=" or "==" => Opcode.Ne,
@@ -179,6 +186,160 @@ public static partial class ExprCompiler
         ctx.Builder.Vdbe.AOp[addr].P5 = 0x10;
         return true;
     }
+
+    private static bool TryEmitIntegerImmediateJumpIfFalse(
+        Expr columnExpr,
+        Expr literalExpr,
+        string op,
+        int falseLabel,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (columnExpr.Kind != ExprKind.Column ||
+            literalExpr.Kind != ExprKind.Lit_Int ||
+            literalExpr.IntVal < int.MinValue ||
+            literalExpr.IntVal > int.MaxValue)
+        {
+            return false;
+        }
+
+        var falseOp = op switch
+        {
+            "=" or "==" => Opcode.NeInt,
+            "!=" or "<>" => Opcode.EqInt,
+            "<" => Opcode.GeInt,
+            "<=" => Opcode.GtInt,
+            ">" => Opcode.LeInt,
+            ">=" => Opcode.LtInt,
+            _ => (Opcode)0
+        };
+        if (falseOp == 0)
+            return false;
+
+        var (_, _, colInfo) = ctx.ResolveColumnFull(columnExpr.TableName, columnExpr.Name ?? "");
+        if (colInfo == null || !IsIntegerColumn(colInfo))
+            return false;
+
+        int lReg = ctx.AllocTemp();
+        CompileForPredicate(columnExpr, lReg, ctx, columnRegs);
+        int addr = ctx.Builder.AddOp3(falseOp, lReg, falseLabel, (int)literalExpr.IntVal);
+        ctx.Builder.Vdbe.AOp[addr].P5 = 0x10;
+        return true;
+    }
+
+    private static bool TryEmitScaledIntegerColumnJumpIfFalse(
+        Expr lhs,
+        Expr rhs,
+        string op,
+        int falseLabel,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (rhs.Kind != ExprKind.Lit_Int ||
+            rhs.IntVal < int.MinValue ||
+            rhs.IntVal > int.MaxValue ||
+            !TryGetPositiveIntegerScale(lhs, out var columnExpr, out long scale))
+        {
+            return false;
+        }
+
+        if (scale <= 0 || scale > int.MaxValue)
+            return false;
+
+        var (_, _, colInfo) = ctx.ResolveColumnFull(columnExpr.TableName, columnExpr.Name ?? "");
+        if (colInfo == null || !IsIntegerColumn(colInfo))
+            return false;
+
+        long rhsVal = rhs.IntVal;
+        long threshold;
+        Opcode falseOp;
+        switch (op)
+        {
+            case ">":
+                threshold = FloorDiv(rhsVal, scale);
+                falseOp = Opcode.LeInt;
+                break;
+            case ">=":
+                threshold = CeilDiv(rhsVal, scale);
+                falseOp = Opcode.LtInt;
+                break;
+            case "<":
+                threshold = CeilDiv(rhsVal, scale);
+                falseOp = Opcode.GeInt;
+                break;
+            case "<=":
+                threshold = FloorDiv(rhsVal, scale);
+                falseOp = Opcode.GtInt;
+                break;
+            default:
+                return false;
+        }
+
+        if (threshold < int.MinValue || threshold > int.MaxValue)
+            return false;
+
+        int lReg = ctx.AllocTemp();
+        CompileForPredicate(columnExpr, lReg, ctx, columnRegs);
+        int addr = ctx.Builder.AddOp3(falseOp, lReg, falseLabel, (int)threshold);
+        ctx.Builder.Vdbe.AOp[addr].P5 = 0x10;
+        return true;
+    }
+
+    private static bool TryGetPositiveIntegerScale(Expr expr, out Expr columnExpr, out long scale)
+    {
+        columnExpr = null!;
+        scale = 0;
+        if (expr.Kind != ExprKind.Binary ||
+            expr.Name != "*" ||
+            expr.Args == null ||
+            expr.Args.Count != 2)
+        {
+            return false;
+        }
+
+        if (expr.Args[0].Kind == ExprKind.Column && expr.Args[1].Kind == ExprKind.Lit_Int)
+        {
+            columnExpr = expr.Args[0];
+            scale = expr.Args[1].IntVal;
+            return scale > 0;
+        }
+
+        if (expr.Args[1].Kind == ExprKind.Column && expr.Args[0].Kind == ExprKind.Lit_Int)
+        {
+            columnExpr = expr.Args[1];
+            scale = expr.Args[0].IntVal;
+            return scale > 0;
+        }
+
+        return false;
+    }
+
+    private static long FloorDiv(long value, long divisor)
+    {
+        long q = value / divisor;
+        long r = value % divisor;
+        return r != 0 && ((r < 0) != (divisor < 0)) ? q - 1 : q;
+    }
+
+    private static long CeilDiv(long value, long divisor)
+    {
+        long q = value / divisor;
+        long r = value % divisor;
+        return r != 0 && ((r > 0) == (divisor > 0)) ? q + 1 : q;
+    }
+
+    private static string FlipComparisonOp(string op) => op switch
+    {
+        "<" => ">",
+        "<=" => ">=",
+        ">" => "<",
+        ">=" => "<=",
+        _ => op,
+    };
+
+    private static bool IsIntegerColumn(ColumnInfo col)
+        => QueryPlanningHelpers.IsIntegerPrimaryKey(col) ||
+           (col.TypeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryEmitJumpIfTrue(
         Expr expr,

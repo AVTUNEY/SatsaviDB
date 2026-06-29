@@ -89,6 +89,54 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void IntegerScaledPredicate_PreservesBoundarySemantics()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE inventory (id INTEGER PRIMARY KEY, stock INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO inventory VALUES (1, 499), (2, 500), (3, 501), (4, NULL), (5, -1)");
+
+        Assert.Equal(["3"], DbHelper.Column(_conn,
+            "SELECT id FROM inventory WHERE stock * 2 > 1000 ORDER BY id"));
+        Assert.Equal(["2", "3"], DbHelper.Column(_conn,
+            "SELECT id FROM inventory WHERE stock * 2 >= 1000 ORDER BY id"));
+        Assert.Equal(["1", "5"], DbHelper.Column(_conn,
+            "SELECT id FROM inventory WHERE stock * 2 < 1000 ORDER BY id"));
+        Assert.Equal(["1", "2", "5"], DbHelper.Column(_conn,
+            "SELECT id FROM inventory WHERE stock * 2 <= 1000 ORDER BY id"));
+        Assert.Equal(["3"], DbHelper.Column(_conn,
+            "SELECT id FROM inventory WHERE 2 * stock > 1000 ORDER BY id"));
+    }
+
+    [Fact]
+    public void OrderByLimit_UsesSorterCheckBeforeResultMaterialization()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, price REAL, stock INTEGER)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO products VALUES
+                (1, 10.0, 5),
+                (2, 4.0, 20),
+                (3, 7.5, 10),
+                (4, 2.0, 100)
+        """);
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM products ORDER BY price * stock DESC LIMIT 2");
+        Assert.Equal(["4", "2"], rows);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id FROM products ORDER BY price * stock DESC LIMIT 2", col: 1);
+        int sorterCheck = opcodes.IndexOf("SorterCheckColumnProduct");
+        int rowid = opcodes.IndexOf("Rowid");
+        Assert.True(sorterCheck >= 0);
+        Assert.True(rowid > sorterCheck);
+        Assert.DoesNotContain("Multiply", opcodes);
+
+        var offsetOpcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id FROM products ORDER BY price * stock DESC LIMIT 2 OFFSET 1", col: 1);
+        Assert.DoesNotContain("SorterCheck", offsetOpcodes);
+        Assert.DoesNotContain("SorterCheckColumnProduct", offsetOpcodes);
+    }
+
+    [Fact]
     public void LikePrefix_UsesIndexRange()
     {
         DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
@@ -121,6 +169,10 @@ public class QueryOptimizationTests : IDisposable
         var rows = DbHelper.Column(_conn,
             "SELECT id FROM products WHERE name LIKE 'prod001%' ORDER BY id");
         Assert.Equal(["1", "2"], rows);
+
+        var plan = DbHelper.Column(_conn,
+            "EXPLAIN QUERY PLAN SELECT id FROM products WHERE name LIKE 'prod001%'", col: 3);
+        Assert.Contains(plan, p => p.Contains("idx_products_name", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

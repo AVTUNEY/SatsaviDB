@@ -1181,6 +1181,8 @@ public static partial class SelectCompiler
         {
             if (idx.Columns.Count == 0) continue;
             if (idx.WhereExpr != null && !PartialIndexCompatible(idx.WhereExpr, terms, alias)) continue;
+            if (TryBuildCompositeIndexPlan(idx, terms, alias, plan, out var compositePlan))
+                return compositePlan;
             string firstCol = idx.Columns[0];
             var firstExpr = idx.ColumnExprs.Count > 0 ? idx.ColumnExprs[0] : null;
             bool isExprIdx = firstExpr != null;
@@ -1292,9 +1294,105 @@ public static partial class SelectCompiler
                 plan.RemainingTerms.Remove(likePrefixTerm.Value);
                 return plan;
             }
+
+            if (likePrefixTerm != null && TryBuildAsciiCaseLikePrefixes(
+                    likePrefixTerm.Value.ValueExpr.StrVal ?? "",
+                    out var likePrefixes))
+            {
+                plan.Type = QueryPlan.PlanType.IndexLikePrefixRange;
+                plan.IndexName = idx.Name;
+                plan.EqualityTerm = likePrefixTerm;
+                plan.LikePrefixes = likePrefixes;
+                return plan;
+            }
         }
 
         return plan;
+    }
+
+    private static bool TryBuildCompositeIndexPlan(
+        IndexInfo idx,
+        List<WhereTerm> terms,
+        string alias,
+        QueryPlan basePlan,
+        out QueryPlan compositePlan)
+    {
+        compositePlan = basePlan;
+        if (idx.Columns.Count < 2)
+            return false;
+
+        for (int i = 0; i < idx.Columns.Count; i++)
+            if (idx.ColumnExprs.Count > i && idx.ColumnExprs[i] != null)
+                return false;
+
+        var prefixTerms = new List<WhereTerm>(idx.Columns.Count);
+        for (int i = 0; i < idx.Columns.Count; i++)
+        {
+            string col = idx.Columns[i];
+            WhereTerm? eqTerm = null;
+            WhereTerm? lbTerm = null;
+            WhereTerm? ubTerm = null;
+
+            foreach (var t in terms)
+            {
+                if (!string.Equals(t.ColName, col, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!string.IsNullOrEmpty(t.TableAlias) &&
+                    !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (t.Op == "=" && eqTerm == null) eqTerm = t;
+                else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) lbTerm = t;
+                else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) ubTerm = t;
+            }
+
+            if (eqTerm != null)
+            {
+                prefixTerms.Add(eqTerm.Value);
+                continue;
+            }
+
+            if (prefixTerms.Count == 0 || (lbTerm == null && ubTerm == null))
+                break;
+
+            compositePlan = new QueryPlan
+            {
+                Type = QueryPlan.PlanType.IndexRange,
+                IndexName = idx.Name,
+                IndexPrefixTerms = prefixTerms,
+                LowerBound = lbTerm,
+                UpperBound = ubTerm,
+                LowerOp = lbTerm?.Op,
+                UpperOp = ubTerm?.Op
+            };
+            compositePlan.RemainingTerms.AddRange(basePlan.RemainingTerms);
+            foreach (var t in prefixTerms)
+            {
+                compositePlan.UsedTerms.Add(t);
+                compositePlan.RemainingTerms.Remove(t);
+            }
+            if (lbTerm != null) { compositePlan.UsedTerms.Add(lbTerm.Value); compositePlan.RemainingTerms.Remove(lbTerm.Value); }
+            if (ubTerm != null) { compositePlan.UsedTerms.Add(ubTerm.Value); compositePlan.RemainingTerms.Remove(ubTerm.Value); }
+            return true;
+        }
+
+        if (prefixTerms.Count < 2)
+            return false;
+
+        compositePlan = new QueryPlan
+        {
+            Type = QueryPlan.PlanType.IndexEquality,
+            IndexName = idx.Name,
+            EqualityTerm = prefixTerms[0],
+            IndexPrefixTerms = prefixTerms
+        };
+        compositePlan.RemainingTerms.AddRange(basePlan.RemainingTerms);
+        foreach (var t in prefixTerms)
+        {
+            compositePlan.UsedTerms.Add(t);
+            compositePlan.RemainingTerms.Remove(t);
+        }
+        return true;
     }
 
     private static string? IncrementString(string s)
@@ -1311,6 +1409,60 @@ public static partial class SelectCompiler
         }
         return null;
     }
+
+    private static bool TryBuildAsciiCaseLikePrefixes(string prefix, out List<string> prefixes)
+    {
+        prefixes = new List<string>(1);
+        if (prefix.Length == 0)
+            return false;
+
+        int alphaCount = 0;
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            char c = prefix[i];
+            if (c > 0x7f)
+                return false;
+            if (IsAsciiLetter(c))
+                alphaCount++;
+        }
+
+        const int MaxCaseVariants = 64;
+        if (alphaCount >= 31 || (1 << alphaCount) > MaxCaseVariants)
+            return false;
+
+        int variantCount = 1 << alphaCount;
+        var chars = prefix.ToCharArray();
+        for (int mask = 0; mask < variantCount; mask++)
+        {
+            int bit = 0;
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char c = prefix[i];
+                if (!IsAsciiLetter(c))
+                {
+                    chars[i] = c;
+                    continue;
+                }
+
+                bool upper = ((mask >> bit) & 1) == 0;
+                chars[i] = upper ? ToAsciiUpper(c) : ToAsciiLower(c);
+                bit++;
+            }
+            prefixes.Add(new string(chars));
+        }
+
+        prefixes.Sort(StringComparer.Ordinal);
+        return prefixes.Count > 0;
+    }
+
+    private static bool IsAsciiLetter(char c)
+        => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+
+    private static char ToAsciiUpper(char c)
+        => c >= 'a' && c <= 'z' ? (char)(c - ('a' - 'A')) : c;
+
+    private static char ToAsciiLower(char c)
+        => c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
 
     private static bool PartialIndexCompatible(Expr whereExpr, List<WhereTerm> queryTerms, string alias)
     {

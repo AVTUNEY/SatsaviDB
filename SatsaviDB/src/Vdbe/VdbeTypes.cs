@@ -436,6 +436,14 @@ public sealed class SorterState
         RowCount++;
     }
 
+    public void CopyRowInto(int rowIndex, Mem[] aMem, int srcBase, int n)
+    {
+        EnsureCapacity(rowIndex + 1, n);
+        int dst = rowIndex * n;
+        for (int k = 0; k < n; k++)
+            SorterCloneInto(ref Buf[dst + k], in aMem[srcBase + k]);
+    }
+
     public void RemoveLastRow()
     {
         if (RowCount <= 0 || Stride <= 0)
