@@ -196,7 +196,7 @@ public sealed partial class VdbeExecutor
                     for (int i = 0; i < argSlotCount; i++)
                     {
                         argBuf[i].Release();
-                        if (!TryReadColumnFast(cur, spec.ColumnIndexes[i], ref argBuf[i]))
+                        if (!TryReadColumnFast(cur, spec.ColumnIndexes[i], ref argBuf[i], _v.CacheCtr))
                             argBuf[i].SetNull();
                     }
 

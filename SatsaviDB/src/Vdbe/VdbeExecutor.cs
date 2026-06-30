@@ -1505,7 +1505,7 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
-                        if (TryReadColumnFast(cur, op.P2, ref aMem[op.P3]))
+                        if (TryReadColumnFast(cur, op.P2, ref aMem[op.P3], _v.CacheCtr))
                             break;
 
                         goto case Opcode.Column;
@@ -2918,8 +2918,8 @@ public sealed partial class VdbeExecutor
                             var rhs = new Mem();
                             try
                             {
-                                if (TryReadColumnFast(tableCur, spec[0], ref lhs) &&
-                                    TryReadColumnFast(tableCur, spec[1], ref rhs))
+                                if (TryReadColumnFast(tableCur, spec[0], ref lhs, _v.CacheCtr) &&
+                                    TryReadColumnFast(tableCur, spec[1], ref rhs, _v.CacheCtr))
                                 {
                                     ArithOp(lhs, rhs, ref aMem[targetReg], '*');
                                 }

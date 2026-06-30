@@ -281,9 +281,20 @@ public sealed partial class VdbeExecutor
     }
 
     private static bool TryReadColumnFast(VdbeCursor cur, int column, ref Mem dest)
+        => TryReadColumnFast(cur, column, ref dest, null);
+
+    private static bool TryReadColumnFast(VdbeCursor cur, int column, ref Mem dest, uint? cacheCtr)
     {
         if (cur.PBtCursor == null || cur.NullRow || column < 0)
             return false;
+
+        if (cacheCtr.HasValue &&
+            cur.CacheStatus == cacheCtr.Value &&
+            cur.AType != null &&
+            cur.AOffset != null)
+        {
+            return TryReadColumnFromCachedOffsets(cur, column, ref dest);
+        }
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
@@ -300,6 +311,14 @@ public sealed partial class VdbeExecutor
         int pos = BTree.ReadVarInt(header, 0, out uint hdrSize);
         if (hdrSize > firstRead)
             return false;
+
+        if (cacheCtr.HasValue)
+        {
+            if (!TryCacheRecordHeader(cur, header, (int)hdrSize, pos, cacheCtr.Value))
+                return false;
+
+            return TryReadColumnFromCachedOffsets(cur, column, ref dest);
+        }
 
         int headerEnd = (int)hdrSize;
         uint dataOffset = hdrSize;
@@ -347,6 +366,93 @@ public sealed partial class VdbeExecutor
         try
         {
             if (cur.PBtCursor.Payload(dataOffset, (uint)len, value) != ResultCode.OK)
+                return false;
+            VdbeMem.SerialGet(value, serialType, ref dest);
+            return true;
+        }
+        finally
+        {
+            if (rented != null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static bool TryCacheRecordHeader(VdbeCursor cur, ReadOnlySpan<byte> header, int headerEnd, int pos, uint cacheCtr)
+    {
+        var aType = cur.AType;
+        var aOffset = cur.AOffset;
+        if (aType == null || aType.Length < 8)
+        {
+            aType = new uint[16];
+            cur.AType = aType;
+        }
+
+        if (aOffset == null || aOffset.Length < 8)
+        {
+            aOffset = new uint[16];
+            cur.AOffset = aOffset;
+        }
+
+        uint dataOffset = (uint)headerEnd;
+        int fieldCount = 0;
+        while (pos < headerEnd)
+        {
+            if (!TryReadRecordVarInt(header, pos, headerEnd, out uint serialType, out int bytesRead))
+                return false;
+            pos += bytesRead;
+
+            if (fieldCount >= aType.Length)
+            {
+                int newLen = aType.Length * 2;
+                Array.Resize(ref aType, newLen);
+                Array.Resize(ref aOffset, newLen);
+                cur.AType = aType;
+                cur.AOffset = aOffset;
+            }
+
+            aOffset[fieldCount] = dataOffset;
+            aType[fieldCount] = serialType;
+            dataOffset += (uint)VdbeMem.SerialTypeLen(serialType);
+            fieldCount++;
+        }
+
+        cur.NField = (short)fieldCount;
+        cur.CacheStatus = cacheCtr;
+        return true;
+    }
+
+    private static bool TryReadColumnFromCachedOffsets(VdbeCursor cur, int column, ref Mem dest)
+    {
+        if (cur.AType == null || cur.AOffset == null || column >= cur.NField)
+        {
+            dest.SetNull();
+            return true;
+        }
+
+        uint serialType = cur.AType[column];
+        int len = VdbeMem.SerialTypeLen(serialType);
+        if (len == 0)
+        {
+            VdbeMem.SerialGet(ReadOnlySpan<byte>.Empty, serialType, ref dest);
+            return true;
+        }
+
+        uint dataOffset = cur.AOffset[column];
+        if (cur.ARow != null && dataOffset + len <= cur.ARow.Length)
+        {
+            VdbeMem.SerialGet(cur.ARow.AsSpan((int)dataOffset, len), serialType, ref dest);
+            return true;
+        }
+
+        Span<byte> stackValue = stackalloc byte[16];
+        byte[]? rented = null;
+        Span<byte> value = len <= stackValue.Length
+            ? stackValue[..len]
+            : (rented = ArrayPool<byte>.Shared.Rent(len)).AsSpan(0, len);
+
+        try
+        {
+            if (cur.PBtCursor == null || cur.PBtCursor.Payload(dataOffset, (uint)len, value) != ResultCode.OK)
                 return false;
             VdbeMem.SerialGet(value, serialType, ref dest);
             return true;

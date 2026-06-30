@@ -1272,137 +1272,191 @@ public static partial class SelectCompiler
             }
         }
 
+        QueryPlan? bestIndexPlan = null;
+        int bestIndexCost = int.MaxValue;
+
         foreach (var idx in schema.IndexesForTable(ti.Name))
         {
             if (idx.Columns.Count == 0) continue;
             if (idx.WhereExpr != null && !PartialIndexCompatible(idx.WhereExpr, terms, alias)) continue;
             if (TryBuildCompositeIndexPlan(idx, terms, alias, plan, out var compositePlan))
-                return compositePlan;
-            string firstCol = idx.Columns[0];
-            var firstExpr = idx.ColumnExprs.Count > 0 ? idx.ColumnExprs[0] : null;
-            bool isExprIdx = firstExpr != null;
-            string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr).ToLowerInvariant() : "";
-
-            WhereTerm? eqTerm = null;
-            WhereTerm? lbTerm = null;
-            WhereTerm? ubTerm = null;
-            WhereTerm? nullTerm = null;
-            WhereTerm? inTerm = null;
-            WhereTerm? likePrefixTerm = null;
-
-            foreach (var t in terms)
             {
-                bool colMatch = isExprIdx
-                    ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
-                    : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
-
-
-                if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-
-                if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
-                else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) { lbTerm = t; }
-                else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
-                else if (t.Op == "IS NULL" && nullTerm == null) { nullTerm = t; }
-                else if (t.Op == "IN" && inTerm == null) { inTerm = t; }
-                else if (t.Op == "LIKE_PREFIX" && likePrefixTerm == null) { likePrefixTerm = t; }
-            }
-
-            if (eqTerm != null)
-            {
-                plan.Type = QueryPlan.PlanType.IndexEquality;
-                plan.IndexName = idx.Name;
-                plan.EqualityTerm = eqTerm;
-                plan.UsedTerms.Add(eqTerm.Value);
-                plan.RemainingTerms.Remove(eqTerm.Value);
-                return plan;
-            }
-
-            if (lbTerm != null || ubTerm != null)
-            {
-                plan.Type = QueryPlan.PlanType.IndexRange;
-                plan.IndexName = idx.Name;
-                plan.LowerBound = lbTerm;
-                plan.UpperBound = ubTerm;
-                plan.LowerOp = lbTerm?.Op;
-                plan.UpperOp = ubTerm?.Op;
-                if (lbTerm != null) { plan.UsedTerms.Add(lbTerm.Value); plan.RemainingTerms.Remove(lbTerm.Value); }
-                if (ubTerm != null) { plan.UsedTerms.Add(ubTerm.Value); plan.RemainingTerms.Remove(ubTerm.Value); }
-                return plan;
-            }
-
-            if (nullTerm != null)
-            {
-                plan.Type = QueryPlan.PlanType.IndexIsNull;
-                plan.IndexName = idx.Name;
-                plan.EqualityTerm = nullTerm;
-                plan.UsedTerms.Add(nullTerm.Value);
-                plan.RemainingTerms.Remove(nullTerm.Value);
-                return plan;
-            }
-
-            if (inTerm != null)
-            {
-                var inListExpr = inTerm.Value.ValueExpr;
-                var values = new List<Expr>();
-                if (inListExpr.Args != null)
-                    for (int vi = 1; vi < inListExpr.Args.Count; vi++)
-                        values.Add(inListExpr.Args[vi]);
-                if (values.Count > 0)
+                int cost = ScoreIndexPlan(compositePlan);
+                if (cost < bestIndexCost)
                 {
-                    plan.Type = QueryPlan.PlanType.IndexMultiPoint;
-                    plan.IndexName = idx.Name;
-                    plan.EqualityTerm = inTerm;
-                    plan.InValues = values;
-                    plan.UsedTerms.Add(inTerm.Value);
-                    plan.RemainingTerms.Remove(inTerm.Value);
-                    return plan;
+                    bestIndexCost = cost;
+                    bestIndexPlan = compositePlan;
                 }
             }
 
-            if (likePrefixTerm != null && caseSensitiveLike)
+            if (TryBuildSingleColumnIndexPlan(idx, terms, alias, plan, caseSensitiveLike, out var singlePlan))
             {
-                string prefix = likePrefixTerm.Value.ValueExpr.StrVal ?? "";
-                string? nextPrefix = IncrementString(prefix);
-                plan.Type     = QueryPlan.PlanType.IndexRange;
-                plan.IndexName = idx.Name;
-                plan.LowerBound = new WhereTerm
+                int cost = ScoreIndexPlan(singlePlan);
+                if (cost < bestIndexCost)
                 {
-                    ColName = likePrefixTerm.Value.ColName,
-                    TableAlias = likePrefixTerm.Value.TableAlias,
-                    Op = ">=",
-                    ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = prefix }
-                };
-                plan.LowerOp = ">=";
-                if (nextPrefix != null)
-                {
-                    plan.UpperBound = new WhereTerm
-                    {
-                        ColName = likePrefixTerm.Value.ColName,
-                        TableAlias = likePrefixTerm.Value.TableAlias,
-                        Op = "<",
-                        ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = nextPrefix }
-                    };
-                    plan.UpperOp = "<";
+                    bestIndexCost = cost;
+                    bestIndexPlan = singlePlan;
                 }
-                plan.UsedTerms.Add(likePrefixTerm.Value);
-                plan.RemainingTerms.Remove(likePrefixTerm.Value);
-                return plan;
-            }
-
-            if (likePrefixTerm != null && TryBuildAsciiCaseLikePrefixes(
-                    likePrefixTerm.Value.ValueExpr.StrVal ?? "",
-                    out var likePrefixes))
-            {
-                plan.Type = QueryPlan.PlanType.IndexLikePrefixRange;
-                plan.IndexName = idx.Name;
-                plan.EqualityTerm = likePrefixTerm;
-                plan.LikePrefixes = likePrefixes;
-                return plan;
             }
         }
 
+        return bestIndexPlan ?? plan;
+    }
+
+    private static bool TryBuildSingleColumnIndexPlan(
+        IndexInfo idx,
+        List<WhereTerm> terms,
+        string alias,
+        QueryPlan basePlan,
+        bool caseSensitiveLike,
+        out QueryPlan indexPlan)
+    {
+        indexPlan = basePlan;
+
+        string firstCol = idx.Columns[0];
+        var firstExpr = idx.ColumnExprs.Count > 0 ? idx.ColumnExprs[0] : null;
+        bool isExprIdx = firstExpr != null;
+        string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr).ToLowerInvariant() : "";
+
+        WhereTerm? eqTerm = null;
+        WhereTerm? lbTerm = null;
+        WhereTerm? ubTerm = null;
+        WhereTerm? nullTerm = null;
+        WhereTerm? inTerm = null;
+        WhereTerm? likePrefixTerm = null;
+
+        foreach (var t in terms)
+        {
+            bool colMatch = isExprIdx
+                ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
+
+            if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
+            else if ((t.Op == ">=" || t.Op == ">") && lbTerm == null) { lbTerm = t; }
+            else if ((t.Op == "<=" || t.Op == "<") && ubTerm == null) { ubTerm = t; }
+            else if (t.Op == "IS NULL" && nullTerm == null) { nullTerm = t; }
+            else if (t.Op == "IN" && inTerm == null) { inTerm = t; }
+            else if (t.Op == "LIKE_PREFIX" && likePrefixTerm == null) { likePrefixTerm = t; }
+        }
+
+        if (eqTerm != null)
+        {
+            indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexEquality, idx.Name);
+            indexPlan.EqualityTerm = eqTerm;
+            AddUsedTerm(indexPlan, eqTerm.Value);
+            return true;
+        }
+
+        if (inTerm != null)
+        {
+            var inListExpr = inTerm.Value.ValueExpr;
+            var values = new List<Expr>();
+            if (inListExpr.Args != null)
+                for (int vi = 1; vi < inListExpr.Args.Count; vi++)
+                    values.Add(inListExpr.Args[vi]);
+            if (values.Count > 0)
+            {
+                indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexMultiPoint, idx.Name);
+                indexPlan.EqualityTerm = inTerm;
+                indexPlan.InValues = values;
+                AddUsedTerm(indexPlan, inTerm.Value);
+                return true;
+            }
+        }
+
+        if (nullTerm != null)
+        {
+            indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexIsNull, idx.Name);
+            indexPlan.EqualityTerm = nullTerm;
+            AddUsedTerm(indexPlan, nullTerm.Value);
+            return true;
+        }
+
+        if (lbTerm != null || ubTerm != null)
+        {
+            indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexRange, idx.Name);
+            indexPlan.LowerBound = lbTerm;
+            indexPlan.UpperBound = ubTerm;
+            indexPlan.LowerOp = lbTerm?.Op;
+            indexPlan.UpperOp = ubTerm?.Op;
+            if (lbTerm != null) AddUsedTerm(indexPlan, lbTerm.Value);
+            if (ubTerm != null) AddUsedTerm(indexPlan, ubTerm.Value);
+            return true;
+        }
+
+        if (likePrefixTerm != null && caseSensitiveLike)
+        {
+            string prefix = likePrefixTerm.Value.ValueExpr.StrVal ?? "";
+            string? nextPrefix = IncrementString(prefix);
+            indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexRange, idx.Name);
+            indexPlan.LowerBound = new WhereTerm
+            {
+                ColName = likePrefixTerm.Value.ColName,
+                TableAlias = likePrefixTerm.Value.TableAlias,
+                Op = ">=",
+                ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = prefix }
+            };
+            indexPlan.LowerOp = ">=";
+            if (nextPrefix != null)
+            {
+                indexPlan.UpperBound = new WhereTerm
+                {
+                    ColName = likePrefixTerm.Value.ColName,
+                    TableAlias = likePrefixTerm.Value.TableAlias,
+                    Op = "<",
+                    ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = nextPrefix }
+                };
+                indexPlan.UpperOp = "<";
+            }
+            AddUsedTerm(indexPlan, likePrefixTerm.Value);
+            return true;
+        }
+
+        if (likePrefixTerm != null && TryBuildAsciiCaseLikePrefixes(
+                likePrefixTerm.Value.ValueExpr.StrVal ?? "",
+                out var likePrefixes))
+        {
+            indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexLikePrefixRange, idx.Name);
+            indexPlan.EqualityTerm = likePrefixTerm;
+            indexPlan.LikePrefixes = likePrefixes;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static QueryPlan CreateIndexPlan(QueryPlan basePlan, QueryPlan.PlanType type, string indexName)
+    {
+        var plan = new QueryPlan
+        {
+            Type = type,
+            IndexName = indexName
+        };
+        plan.RemainingTerms.AddRange(basePlan.RemainingTerms);
         return plan;
+    }
+
+    private static void AddUsedTerm(QueryPlan plan, WhereTerm term)
+    {
+        plan.UsedTerms.Add(term);
+        plan.RemainingTerms.Remove(term);
+    }
+
+    private static int ScoreIndexPlan(QueryPlan plan)
+    {
+        int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
+        return plan.Type switch
+        {
+            QueryPlan.PlanType.IndexEquality => 1_000 - (prefixCount * 100),
+            QueryPlan.PlanType.IndexMultiPoint => 1_200,
+            QueryPlan.PlanType.IndexIsNull => 1_400,
+            QueryPlan.PlanType.IndexRange => 2_000 - (prefixCount * 100),
+            QueryPlan.PlanType.IndexLikePrefixRange => 2_200,
+            _ => 10_000,
+        };
     }
 
     private static bool TryBuildCompositeIndexPlan(
