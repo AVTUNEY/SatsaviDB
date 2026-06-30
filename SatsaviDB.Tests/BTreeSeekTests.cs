@@ -108,5 +108,19 @@ public class BTreeSeekTests : IDisposable
             Assert.Equal((long)id, Convert.ToInt64(v));
         }
     }
-}
 
+    [Fact]
+    public void RangeSeek_AcrossPageBoundary_FindsFirstGreaterRowid()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE range_seek(id INTEGER PRIMARY KEY, v INTEGER);");
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 1000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO range_seek VALUES({i},{i});");
+        for (int i = 1; i <= 500; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO range_seek VALUES({10000 + i},{i});");
+        DbHelper.Exec(_conn, "COMMIT");
+
+        Assert.Equal("10001", DbHelper.Scalar(_conn, "SELECT id FROM range_seek WHERE id > 10000 ORDER BY id LIMIT 1"));
+        Assert.Equal("500", DbHelper.Scalar(_conn, "SELECT count(*) FROM range_seek WHERE id > 10000"));
+    }
+}

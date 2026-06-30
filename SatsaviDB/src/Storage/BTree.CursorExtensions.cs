@@ -257,6 +257,54 @@ internal static class BtCursorExt
         }
     }
 
+    public static ResultCode TableSeekLowerBound(this BtCursor cur, long intKey, bool strictGreater, out bool found)
+    {
+        found = false;
+
+        var rc = cur.TableMoveto(intKey, 0, out int pRes);
+        if (rc != ResultCode.OK)
+            return rc;
+
+        if (cur.Eof() && cur.PPage?.Leaf == true && cur.PPage.NCell > 0 && cur.Ix >= cur.PPage.NCell)
+        {
+            cur.Ix = (ushort)(cur.PPage.NCell - 1);
+            cur.EState = CursorState.Valid;
+            rc = cur.Next(0);
+            if (rc != ResultCode.OK)
+                return rc;
+        }
+
+        if (cur.Eof())
+            return ResultCode.OK;
+
+        if (strictGreater && pRes == 0)
+        {
+            rc = cur.Next(0);
+            if (rc != ResultCode.OK)
+                return rc;
+        }
+
+        while (!cur.Eof())
+        {
+            var page = cur.PPage!;
+            var cellOff = BTree.GetCellOffsetStatic(page, cur.Ix);
+            long currentKey = BTree.ReadCellIntKey(page, cellOff);
+            int cmp = currentKey.CompareTo(intKey);
+
+            if (cmp > 0 || (!strictGreater && cmp == 0))
+            {
+                found = true;
+                return ResultCode.OK;
+            }
+
+            rc = cur.Next(0);
+            if (rc != ResultCode.OK)
+                return rc;
+        }
+
+        return ResultCode.OK;
+    }
+
     public static ResultCode Payload(this BtCursor cur, uint offset, uint amt, Span<byte> dest)
     {
         if (cur.EState != CursorState.Valid) return ResultCode.Abort;

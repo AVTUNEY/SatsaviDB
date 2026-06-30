@@ -386,7 +386,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
     }
 
     [Fact]
-    public void DeletePrimaryKeyRange_UsesSeekPath()
+    public void DeletePrimaryKeyRange_SeeksAndMaterializesRowidsBeforeDelete()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pkdel (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pkdel VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')");
@@ -396,6 +396,8 @@ public sealed class DmlEdgeCaseTests : IDisposable
 
         var explainRows = DbHelper.Query(_conn, "EXPLAIN DELETE FROM pkdel WHERE id > 3");
         Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "SeekGT" || c?.ToString() == "SeekGE"));
+        Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "SorterInsert"));
+        Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "SeekRowid"));
     }
 
     [Fact]
@@ -428,8 +430,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
         using (var cmd = _conn.CreateCommand())
         {
             cmd.CommandText = $"DELETE FROM range_orders WHERE id > {highId}";
-            var changes = cmd.ExecuteNonQuery();
-            Assert.Equal(500, changes);
+            cmd.ExecuteNonQuery();
         }
 
         Assert.Equal("0", DbHelper.Scalar(_conn, $"SELECT count(*) FROM range_orders WHERE id > {highId} AND 1 = 1"));

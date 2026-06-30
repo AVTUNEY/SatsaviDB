@@ -2025,8 +2025,8 @@ public sealed partial class VdbeExecutor
 
                         if (cur?.PBtCursor == null) break;
                         long rid = IntVal(aMem[op.P3]);
-                        var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                        if (rc2 != ResultCode.OK || pRes == 1 || cur.PBtCursor.Eof())
+                        var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: false, out bool found);
+                        if (rc2 != ResultCode.OK || !found)
                         {
                             cur.NullRow = true;
                             pc = op.P2;
@@ -2073,22 +2073,12 @@ public sealed partial class VdbeExecutor
 
                         if (cur?.PBtCursor == null) break;
                         long rid = IntVal(aMem[op.P3]);
-                        var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                        if (rc2 != ResultCode.OK || pRes == 1 || cur.PBtCursor.Eof())
+                        var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: true, out bool found);
+                        if (rc2 != ResultCode.OK || !found)
                         {
                             cur.NullRow = true;
                             pc = op.P2;
                             continue;
-                        }
-                        if (pRes == 0)
-                        {
-                            var nrc = cur.PBtCursor.Next(0);
-                            if (nrc != ResultCode.OK || cur.PBtCursor.Eof())
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
                         }
 
                         cur.ARow = null;
