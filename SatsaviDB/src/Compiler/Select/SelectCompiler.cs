@@ -23,9 +23,9 @@ public static partial class SelectCompiler
     {
         if (sel.From.Count != 2 || sel.GroupBy == null || sel.GroupBy.Count == 0)
             return;
-        if (sel.Columns.Any(c => c.IsStar || c.TableStar != null))
+        if (HasStarProjection(sel.Columns))
             return;
-        if (!sel.Columns.Any(c => ContainsAggCall(c.Expression)))
+        if (!HasAggregateProjection(sel.Columns))
             return;
 
         var dim = sel.From[0];
@@ -41,13 +41,13 @@ public static partial class SelectCompiler
 
         string dimAlias = dim.Alias ?? dim.TableName!;
         string factAlias = fact.Alias ?? fact.TableName!;
-        if (!sel.GroupBy.All(g => IsColumnFromAlias(g, dimAlias)))
+        if (!AllGroupByColumnsFromAlias(sel.GroupBy, dimAlias))
             return;
 
         var aggCalls = new List<Expr>();
         foreach (var col in sel.Columns)
             CollectAggCalls(col.Expression, aggCalls);
-        if (!aggCalls.Any(a => a.Args?.Any(arg => ExprRefsAlias(arg, factAlias)) == true))
+        if (!AnyAggregateArgumentReferencesAlias(aggCalls, factAlias))
             return;
 
         var dimTable = schema.FindTable(dim.TableName!, dim.SchemaName ?? "main");
@@ -58,10 +58,7 @@ public static partial class SelectCompiler
         if (!TryGetDimensionFactJoin(fact.JoinOn, dimAlias, factAlias, dimTable, factTable,
                 out var factJoinColumn))
             return;
-        if (!schema.IndexesForTable(factTable.Name).Any(idx =>
-                idx.WhereExpr == null &&
-                idx.Columns.Count > 0 &&
-                string.Equals(idx.Columns[0], factJoinColumn, StringComparison.OrdinalIgnoreCase)))
+        if (!HasUnfilteredIndexStartingWith(schema, factTable.Name, factJoinColumn))
             return;
 
         sel.From[0] = CloneFromItem(fact, JoinType.None, null);
@@ -72,9 +69,9 @@ public static partial class SelectCompiler
     {
         if (sel.From.Count != 3 || sel.GroupBy == null || sel.GroupBy.Count == 0)
             return;
-        if (sel.Columns.Any(c => c.IsStar || c.TableStar != null))
+        if (HasStarProjection(sel.Columns))
             return;
-        if (!sel.Columns.Any(c => ContainsAggCall(c.Expression)))
+        if (!HasAggregateProjection(sel.Columns))
             return;
 
         var dimA = sel.From[0];
@@ -95,7 +92,7 @@ public static partial class SelectCompiler
             string.Equals(factAlias, dimBAlias, StringComparison.OrdinalIgnoreCase))
             return;
 
-        if (!sel.GroupBy.All(g => IsColumnFromAlias(g, dimAAlias) || IsColumnFromAlias(g, dimBAlias)))
+        if (!AllGroupByColumnsFromEitherAlias(sel.GroupBy, dimAAlias, dimBAlias))
             return;
 
         var aggCalls = new List<Expr>();
@@ -114,7 +111,7 @@ public static partial class SelectCompiler
                     hasFactMeasure = true;
             }
         }
-        if (!hasFactMeasure && !aggCalls.Any(a => a.Args == null || a.Args.Count == 0))
+        if (!hasFactMeasure && !HasZeroArgAggregate(aggCalls))
             return;
 
         var dimATable = schema.FindTable(dimA.TableName!, dimA.SchemaName ?? "main");
@@ -194,10 +191,8 @@ public static partial class SelectCompiler
         if (!IsColumnFromAlias(factExpr, factAlias) || !IsColumnFromAlias(dimExpr, dimAlias))
             return false;
 
-        var factCol = factTable.Columns.FirstOrDefault(c =>
-            string.Equals(c.Name, factExpr.Name, StringComparison.OrdinalIgnoreCase));
-        var dimCol = dimTable.Columns.FirstOrDefault(c =>
-            string.Equals(c.Name, dimExpr.Name, StringComparison.OrdinalIgnoreCase));
+        var factCol = FindColumn(factTable, factExpr.Name);
+        var dimCol = FindColumn(dimTable, dimExpr.Name);
         if (factCol == null || dimCol == null || !IsIntegerPrimaryKey(dimCol) || IsIntegerPrimaryKey(factCol))
             return false;
 
@@ -208,6 +203,100 @@ public static partial class SelectCompiler
     private static bool IsColumnFromAlias(Expr? expr, string alias)
         => expr?.Kind == ExprKind.Column &&
            string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasStarProjection(List<ResultColumn> columns)
+    {
+        for (int i = 0; i < columns.Count; i++)
+        {
+            var column = columns[i];
+            if (column.IsStar || column.TableStar != null)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasAggregateProjection(List<ResultColumn> columns)
+    {
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (ContainsAggCall(columns[i].Expression))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool AllGroupByColumnsFromAlias(List<Expr> groupBy, string alias)
+    {
+        for (int i = 0; i < groupBy.Count; i++)
+        {
+            if (!IsColumnFromAlias(groupBy[i], alias))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool AllGroupByColumnsFromEitherAlias(List<Expr> groupBy, string aliasA, string aliasB)
+    {
+        for (int i = 0; i < groupBy.Count; i++)
+        {
+            var expr = groupBy[i];
+            if (!IsColumnFromAlias(expr, aliasA) && !IsColumnFromAlias(expr, aliasB))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool AnyAggregateArgumentReferencesAlias(List<Expr> aggregateCalls, string alias)
+    {
+        for (int i = 0; i < aggregateCalls.Count; i++)
+        {
+            var args = aggregateCalls[i].Args;
+            if (args == null)
+                continue;
+            for (int j = 0; j < args.Count; j++)
+            {
+                if (ExprRefsAlias(args[j], alias))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasZeroArgAggregate(List<Expr> aggregateCalls)
+    {
+        for (int i = 0; i < aggregateCalls.Count; i++)
+        {
+            var args = aggregateCalls[i].Args;
+            if (args == null || args.Count == 0)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasUnfilteredIndexStartingWith(DatabaseSchema schema, string tableName, string columnName)
+    {
+        foreach (var index in schema.IndexesForTable(tableName))
+        {
+            if (index.WhereExpr == null &&
+                index.Columns.Count > 0 &&
+                string.Equals(index.Columns[0], columnName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static ColumnInfo? FindColumn(TableInfo table, string? columnName)
+    {
+        if (columnName == null)
+            return null;
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            var column = table.Columns[i];
+            if (string.Equals(column.Name, columnName, StringComparison.OrdinalIgnoreCase))
+                return column;
+        }
+        return null;
+    }
 
     private static bool ExprRefsAlias(Expr? expr, string alias)
     {
@@ -535,11 +624,7 @@ public static partial class SelectCompiler
             return;
         }
 
-        sel = QueryOptimizer.Optimize(sel, caseSensitiveLike);
-
-        NormalizeRightJoins(sel);
-        TryReorderTwoTableAggregateJoin(sel, schema);
-        TryReorderThreeTableAggregateJoin(sel, schema);
+        sel = NormalizeForCompilation(sel, schema, caseSensitiveLike);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
 
