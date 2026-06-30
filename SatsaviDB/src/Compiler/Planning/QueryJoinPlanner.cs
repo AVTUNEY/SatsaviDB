@@ -253,12 +253,16 @@ public class QueryJoinPlanner
 
             if (index != null)
             {
+                var keyExprs = new List<Expr>(equalityPredicates.Count);
+                for (int i = 0; i < equalityPredicates.Count; i++)
+                    keyExprs.Add(equalityPredicates[i].Expression);
+
                 return new IndexJoinProbe
                 {
                     IndexName = index.Name,
                     OuterKeyExpr = equalityPredicates[0].Expression,
-                    OuterKeyExprs = new List<Expr> { equalityPredicates[0].Expression },
-                    KeyColumnCount = 1,
+                    OuterKeyExprs = keyExprs,
+                    KeyColumnCount = equalityPredicates.Count,
                     Residual = null
                 };
             }

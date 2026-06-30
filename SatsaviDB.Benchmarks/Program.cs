@@ -30,6 +30,7 @@ internal static class Program
             new("order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
             new("group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
             new("join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
+            new("rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("subquery", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
             new("cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
@@ -108,6 +109,16 @@ internal static class Program
         for (int i = 0; i < options.WarmupIterations; i++)
             Execute(conn, benchmark, i);
 
+        SatsaviCommand? preparedCommand = null;
+        SatsaviParameter? preparedParameter = null;
+        if (benchmark.PreparedPointLookup)
+        {
+            preparedCommand = conn.CreateCommand();
+            preparedCommand.CommandText = benchmark.Sql;
+            preparedCommand.Prepare();
+            preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
+        }
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -119,15 +130,33 @@ internal static class Program
         long totalRows = 0;
 
         var sw = Stopwatch.StartNew();
-        for (int i = 0; i < options.Iterations; i++)
-            totalRows += Execute(conn, benchmark, i);
+        if (benchmark.PreparedPointLookup)
+            totalRows = ExecutePreparedRepeated(preparedCommand!, preparedParameter!, options.Iterations);
+        else
+            for (int i = 0; i < options.Iterations; i++)
+                totalRows += Execute(conn, benchmark, i);
         sw.Stop();
+
+        preparedCommand?.Dispose();
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
         double totalMs = sw.Elapsed.TotalMilliseconds;
         double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
         Console.WriteLine(
             $"{benchmark.Name},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
+    }
+
+    private static long ExecutePreparedRepeated(SatsaviCommand cmd, SatsaviParameter idParam, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            idParam.SetInt64(1 + (iteration % 1000));
+            using var reader = cmd.ExecuteReader();
+            rows += ConsumeRows(reader);
+        }
+
+        return rows;
     }
 
     private static long Execute(SatsaviConnection conn, BenchmarkCase benchmark, int iteration)
@@ -139,9 +168,13 @@ internal static class Program
             cmd.Prepare();
             cmd.Parameters.AddWithValue("?1", 1 + (iteration % 1000));
         }
-
-        long rows = 0;
         using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
+    private static long ConsumeRows(SatsaviDataReader reader)
+    {
+        long rows = 0;
         while (reader.Read())
         {
             rows++;

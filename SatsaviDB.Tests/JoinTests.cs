@@ -198,6 +198,78 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void JoinOuterRowidEquality_SeeksOuterTable()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 'cold'),
+                (11, 2, 'hot'),
+                (12, 3, 'warm')
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT e.id, u.name
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id = 11
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["11", "b"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT e.id, u.name
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id = 11
+        """, col: 1);
+
+        Assert.Contains("SeekGE", opcodes);
+    }
+
+    [Fact]
+    public void JoinOuterRowidRange_SeeksOuterTable()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 'cold'),
+                (11, 2, 'hot'),
+                (12, 3, 'warm'),
+                (13, 4, 'cool')
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT e.id, u.name
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+            ORDER BY e.id
+        """);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["11", "b"], rows[0]);
+        Assert.Equal(["12", "c"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT e.id, u.name
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+            ORDER BY e.id
+        """, col: 1);
+
+        Assert.Contains("SeekGE", opcodes);
+    }
+
+    [Fact]
     public void SelectiveInnerJoinFilter_CoveringOuterIndexAvoidsOuterTableLookup()
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
@@ -473,6 +545,46 @@ public class JoinTests : IDisposable
         Assert.Contains("OpenIndex", opcodes);
         Assert.Contains("SeekGE", opcodes);
         Assert.Contains("IdxGT", opcodes);
+    }
+
+    [Fact]
+    public void AggregateJoin_UsesOuterRowidRangeScanForSelectiveOuterWhere()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 5),
+                (11, 2, 7),
+                (12, 3, 11),
+                (13, 4, 13)
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT e.user_id, SUM(e.amount)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+            GROUP BY e.user_id
+            ORDER BY e.user_id
+        """);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["2", "7"], rows[0]);
+        Assert.Equal(["3", "11"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT e.user_id, SUM(e.amount)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+            GROUP BY e.user_id
+            ORDER BY e.user_id
+        """, col: 1);
+
+        Assert.Contains("SeekGE", opcodes);
     }
 
     [Fact]
