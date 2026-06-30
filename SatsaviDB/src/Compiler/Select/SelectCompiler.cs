@@ -132,6 +132,46 @@ public static partial class SelectCompiler
         sel.From[2] = CloneFromItem(dimB, JoinType.Inner, dimB.JoinOn);
     }
 
+    private static void TryReorderTwoTableSelectiveInnerJoin(Select sel, DatabaseSchema schema)
+    {
+        if (sel.From.Count != 2)
+            return;
+        if (HasStarProjection(sel.Columns))
+            return;
+        if (sel.OrderBy == null && sel.GroupBy == null && !HasAggregateProjection(sel.Columns))
+            return;
+
+        var left = sel.From[0];
+        var right = sel.From[1];
+        if (!IsPlainTable(left) || !IsPlainTable(right))
+            return;
+        if (left.Join != JoinType.None || left.JoinOn != null || left.JoinUsing != null)
+            return;
+        if (!IsSimpleInnerJoin(right))
+            return;
+
+        string leftAlias = left.Alias ?? left.TableName!;
+        string rightAlias = right.Alias ?? right.TableName!;
+        if (string.Equals(leftAlias, rightAlias, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var leftTable = schema.FindTable(left.TableName!, left.SchemaName ?? "main");
+        var rightTable = schema.FindTable(right.TableName!, right.SchemaName ?? "main");
+        if (leftTable == null || rightTable == null)
+            return;
+
+        bool leftFiltered = HasLocalSelectiveWhereTerm(sel.Where, leftAlias);
+        bool rightFiltered = HasLocalSelectiveWhereTerm(sel.Where, rightAlias);
+        if (!rightFiltered || leftFiltered)
+            return;
+
+        if (!CanProbeInnerFromJoin(right.JoinOn!, leftAlias, leftTable, schema))
+            return;
+
+        sel.From[0] = CloneFromItem(right, JoinType.None, null);
+        sel.From[1] = CloneFromItem(left, JoinType.Inner, right.JoinOn);
+    }
+
     private static bool IsSimpleInnerJoin(FromItem item)
         => (item.Join & (JoinType.Left | JoinType.Right | JoinType.Full | JoinType.Cross | JoinType.Natural | JoinType.Outer)) == 0 &&
            item.JoinOn != null &&
@@ -203,6 +243,89 @@ public static partial class SelectCompiler
     private static bool IsColumnFromAlias(Expr? expr, string alias)
         => expr?.Kind == ExprKind.Column &&
            string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasLocalSelectiveWhereTerm(Expr? where, string alias)
+    {
+        var terms = QueryPlanningHelpers.CollectWhereTerms(where);
+        for (int i = 0; i < terms.Count; i++)
+        {
+            var term = terms[i];
+            if (!string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (term.Op is "=" or "IN" or "IS NULL" or "LIKE_PREFIX" or ">" or ">=" or "<" or "<=")
+                return true;
+        }
+        return false;
+    }
+
+    private static bool CanProbeInnerFromJoin(
+        Expr joinOn,
+        string innerAlias,
+        TableInfo innerTable,
+        DatabaseSchema schema)
+    {
+        var conjuncts = new List<Expr>();
+        CollectAndConjuncts(joinOn, conjuncts);
+        for (int i = 0; i < conjuncts.Count; i++)
+        {
+            var expr = conjuncts[i];
+            if (expr.Kind != ExprKind.Binary || expr.Name != "=" || expr.Args == null || expr.Args.Count != 2)
+                continue;
+
+            if (TryProbeColumn(expr.Args[0], innerAlias, innerTable, schema) &&
+                ExprRefsOtherAlias(expr.Args[1], innerAlias))
+                return true;
+            if (TryProbeColumn(expr.Args[1], innerAlias, innerTable, schema) &&
+                ExprRefsOtherAlias(expr.Args[0], innerAlias))
+                return true;
+        }
+        return false;
+    }
+
+    private static void CollectAndConjuncts(Expr expr, List<Expr> result)
+    {
+        if (expr.Kind == ExprKind.Binary &&
+            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            expr.Args != null && expr.Args.Count == 2)
+        {
+            CollectAndConjuncts(expr.Args[0], result);
+            CollectAndConjuncts(expr.Args[1], result);
+            return;
+        }
+        result.Add(expr);
+    }
+
+    private static bool TryProbeColumn(
+        Expr expr,
+        string innerAlias,
+        TableInfo innerTable,
+        DatabaseSchema schema)
+    {
+        if (!IsColumnFromAlias(expr, innerAlias))
+            return false;
+
+        var col = FindColumn(innerTable, expr.Name);
+        if (col == null)
+            return false;
+        if (IsIntegerPrimaryKey(col))
+            return true;
+        return HasUnfilteredIndexStartingWith(schema, innerTable.Name, col.Name);
+    }
+
+    private static bool ExprRefsOtherAlias(Expr? expr, string alias)
+    {
+        if (expr == null)
+            return false;
+        if (expr.Kind == ExprKind.Column)
+            return expr.TableName != null &&
+                   !string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+        if (expr.Args == null)
+            return false;
+        for (int i = 0; i < expr.Args.Count; i++)
+            if (ExprRefsOtherAlias(expr.Args[i], alias))
+                return true;
+        return false;
+    }
 
     private static bool HasStarProjection(List<ResultColumn> columns)
     {
@@ -459,6 +582,57 @@ public static partial class SelectCompiler
         }
 
         return true;
+    }
+
+    private static bool TryPlanOuterIndexScan(
+        Expr? outerWhere,
+        CompileContext ctx,
+        DatabaseSchema schema,
+        bool caseSensitiveLike,
+        int outerCursor,
+        out QueryPlan plan)
+    {
+        plan = new QueryPlan();
+        if (outerWhere == null)
+            return false;
+
+        for (int i = 0; i < ctx.Tables.Count; i++)
+        {
+            var (alias, table, cursor) = ctx.Tables[i];
+            if (cursor != outerCursor || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+                continue;
+
+            var terms = CollectWhereTerms(outerWhere);
+            if (terms.Count == 0)
+            {
+                var orInTerm = TryExtractOrAsInList(outerWhere);
+                if (orInTerm != null)
+                    terms.Add(orInTerm.Value);
+            }
+
+            if (terms.Count == 0)
+                return false;
+
+            var candidate = SelectQueryPlan(terms, alias, table, schema, caseSensitiveLike);
+            if (candidate.Type is not (QueryPlan.PlanType.IndexEquality or QueryPlan.PlanType.IndexRange or QueryPlan.PlanType.IndexIsNull))
+                return false;
+            if (candidate.IndexName == null || schema.FindIndex(candidate.IndexName) == null)
+                return false;
+
+            plan = candidate;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void CompileIndexPrefix(QueryPlan plan, int destReg, CompileContext ctx)
+    {
+        if (plan.IndexPrefixTerms == null)
+            return;
+
+        for (int i = 0; i < plan.IndexPrefixTerms.Count; i++)
+            ExprCompiler.Compile(plan.IndexPrefixTerms[i].ValueExpr, destReg + i, ctx);
     }
 
     private static bool TryCompileIndexProbeRowidArg(
@@ -2785,6 +2959,35 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.Null, 0, distinctSetReg);
             }
 
+            Expr? earlyWhere = null;
+            Expr? lateWhere = sel.Where;
+            if (sel.Where != null && cursorMap.Count > 1 && matchedRegs.All(r => r < 0))
+                SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhere, out lateWhere);
+
+            int skipLabel = b.MakeLabel();
+            int outerAdvanceLabel = b.MakeLabel();
+            QueryPlan? outerIndexPlan = null;
+            int outerIndexCursor = -1;
+            int outerIndexKeyReg = -1;
+            int outerIndexKeyCols = 0;
+            int outerIndexRowidReg = -1;
+            if (cursorMap.Count > 1 &&
+                matchedRegs.All(r => r < 0) &&
+                TryPlanOuterIndexScan(earlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScan))
+            {
+                outerIndexPlan = plannedOuterIndexScan;
+                outerIndexCursor = cursorCount++;
+                b.AllocCursor(outerIndexCursor + 1);
+                b.AddOp4Str(Opcode.OpenIndex, outerIndexCursor, 0, 0, outerIndexPlan.IndexName!);
+
+                int prefixKeyCols = outerIndexPlan.IndexPrefixTerms?.Count ?? 0;
+                outerIndexKeyCols = outerIndexPlan.Type == QueryPlan.PlanType.IndexEquality && prefixKeyCols > 0
+                    ? prefixKeyCols
+                    : prefixKeyCols + 1;
+                outerIndexKeyReg = ctx.AllocTemp(Math.Max(outerIndexKeyCols, 1));
+                outerIndexRowidReg = ctx.AllocTemp();
+            }
+
             var loopTops = new List<int>();
             if (cursorMap.Count > 0)
             {
@@ -2817,8 +3020,76 @@ public static partial class SelectCompiler
                 }
 
                 EmitRTreeFilterIfNeeded(cursorMap[0].cursor, rTreeCursors, sel.Where, ctx, b);
-                b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                if (outerIndexPlan != null)
+                {
+                    int prefixKeyCols = outerIndexPlan.IndexPrefixTerms?.Count ?? 0;
+                    if (outerIndexPlan.Type == QueryPlan.PlanType.IndexEquality)
+                    {
+                        if (prefixKeyCols > 0)
+                            CompileIndexPrefix(outerIndexPlan, outerIndexKeyReg, ctx);
+                        else
+                            ExprCompiler.Compile(outerIndexPlan.EqualityTerm!.Value.ValueExpr, outerIndexKeyReg, ctx);
+                        b.AddOp4Int(Opcode.SeekGE, outerIndexCursor, cursorMap[0].endLabel, outerIndexKeyReg, outerIndexKeyCols);
+                    }
+                    else if (outerIndexPlan.Type == QueryPlan.PlanType.IndexIsNull)
+                    {
+                        b.AddOp2(Opcode.Null, 0, outerIndexKeyReg);
+                        b.AddOp2(Opcode.Rewind, outerIndexCursor, cursorMap[0].endLabel);
+                    }
+                    else if (outerIndexPlan.LowerBound != null)
+                    {
+                        CompileIndexPrefix(outerIndexPlan, outerIndexKeyReg, ctx);
+                        ExprCompiler.Compile(outerIndexPlan.LowerBound.Value.ValueExpr, outerIndexKeyReg + prefixKeyCols, ctx);
+                        var seekOp = outerIndexPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+                        b.AddOp4Int(seekOp, outerIndexCursor, cursorMap[0].endLabel, outerIndexKeyReg, outerIndexKeyCols);
+                    }
+                    else if (prefixKeyCols > 0)
+                    {
+                        CompileIndexPrefix(outerIndexPlan, outerIndexKeyReg, ctx);
+                        b.AddOp4Int(Opcode.SeekGE, outerIndexCursor, cursorMap[0].endLabel, outerIndexKeyReg, prefixKeyCols);
+                    }
+                    else
+                    {
+                        b.AddOp2(Opcode.Rewind, outerIndexCursor, cursorMap[0].endLabel);
+                    }
+                }
+                else
+                {
+                    b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                }
                 loopTops.Add(b.Vdbe.NOp);
+                if (outerIndexPlan != null)
+                {
+                    int prefixKeyCols = outerIndexPlan.IndexPrefixTerms?.Count ?? 0;
+                    if (outerIndexPlan.Type == QueryPlan.PlanType.IndexEquality ||
+                        outerIndexPlan.Type == QueryPlan.PlanType.IndexIsNull)
+                    {
+                        b.AddOp4Int(Opcode.IdxGT, outerIndexCursor, cursorMap[0].endLabel, outerIndexKeyReg, outerIndexKeyCols);
+                    }
+                    else if (outerIndexPlan.UpperBound != null)
+                    {
+                        int upperKeyReg = ctx.AllocTemp(outerIndexKeyCols);
+                        CompileIndexPrefix(outerIndexPlan, upperKeyReg, ctx);
+                        ExprCompiler.Compile(outerIndexPlan.UpperBound.Value.ValueExpr, upperKeyReg + prefixKeyCols, ctx);
+                        var stopOp = outerIndexPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
+                        b.AddOp4Int(stopOp, outerIndexCursor, cursorMap[0].endLabel, upperKeyReg, outerIndexKeyCols);
+                    }
+                    else if (prefixKeyCols > 0)
+                    {
+                        int prefixStopKeyReg = ctx.AllocTemp(prefixKeyCols);
+                        CompileIndexPrefix(outerIndexPlan, prefixStopKeyReg, ctx);
+                        b.AddOp4Int(Opcode.IdxGT, outerIndexCursor, cursorMap[0].endLabel, prefixStopKeyReg, prefixKeyCols);
+                    }
+
+                    b.AddOp2(Opcode.IdxRowid, outerIndexCursor, outerIndexRowidReg);
+                    b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, outerAdvanceLabel, outerIndexRowidReg);
+                }
+                if (earlyWhere != null)
+                {
+                    int earlyCondReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(earlyWhere, earlyCondReg, ctx);
+                    b.AddOp2(Opcode.IfNot, earlyCondReg, outerAdvanceLabel);
+                }
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     if (matchedRegs[i] >= 0)
@@ -2871,7 +3142,6 @@ public static partial class SelectCompiler
                 }
             }
 
-            int skipLabel = b.MakeLabel();
             Dictionary<(int Cursor, int Column), int>? predicateColumnRegs = null;
 
             for (int i = 1; i < cursorMap.Count; i++)
@@ -2929,14 +3199,14 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
             }
 
-            if (sel.Where != null)
+            if (lateWhere != null)
             {
                 predicateColumnRegs = new Dictionary<(int Cursor, int Column), int>(4);
-                if (!ExprCompiler.TryEmitJumpIfFalse(sel.Where, skipLabel, ctx, predicateColumnRegs))
+                if (!ExprCompiler.TryEmitJumpIfFalse(lateWhere, skipLabel, ctx, predicateColumnRegs))
                 {
                     predicateColumnRegs = null;
                     int condReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(sel.Where, condReg, ctx);
+                    ExprCompiler.Compile(lateWhere, condReg, ctx);
                     b.AddOp2(Opcode.IfNot, condReg, skipLabel);
                 }
             }
@@ -3063,7 +3333,11 @@ public static partial class SelectCompiler
                         b.ResolveLabel(endLabel);
                         continue;
                     }
-                    int nextCursor1 = (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
+                    if (i == 0)
+                        b.ResolveLabel(outerAdvanceLabel);
+                    int nextCursor1 = i == 0 && outerIndexCursor >= 0
+                        ? outerIndexCursor
+                        : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
                     b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
                     b.ResolveLabel(endLabel);
 
@@ -3184,7 +3458,11 @@ public static partial class SelectCompiler
                         b.ResolveLabel(endLabel);
                         continue;
                     }
-                    int nextCursor1 = (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
+                    if (i == 0)
+                        b.ResolveLabel(outerAdvanceLabel);
+                    int nextCursor1 = i == 0 && outerIndexCursor >= 0
+                        ? outerIndexCursor
+                        : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
                     b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
                     b.ResolveLabel(endLabel);
 
@@ -3320,7 +3598,11 @@ public static partial class SelectCompiler
                     b.ResolveLabel(endLabel);
                     continue;
                 }
-                int nextCursor2 = (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
+                if (i == 0)
+                    b.ResolveLabel(outerAdvanceLabel);
+                int nextCursor2 = i == 0 && outerIndexCursor >= 0
+                    ? outerIndexCursor
+                    : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
                 b.AddOp2(Opcode.Next, nextCursor2, loopTops[i]);
                 b.ResolveLabel(endLabel);
 
