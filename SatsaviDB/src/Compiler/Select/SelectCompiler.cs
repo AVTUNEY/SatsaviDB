@@ -975,6 +975,32 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static void CompileIndexProbeKey(
+        IndexJoinProbe probe,
+        int targetReg,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        var keyExprs = probe.OuterKeyExprs;
+        int keyCount = Math.Max(1, probe.KeyColumnCount);
+        if (keyExprs == null || keyExprs.Count < keyCount)
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(probe.OuterKeyExpr, targetReg, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(probe.OuterKeyExpr, targetReg, ctx);
+            return;
+        }
+
+        for (int i = 0; i < keyCount; i++)
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(keyExprs[i], targetReg + i, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(keyExprs[i], targetReg + i, ctx);
+        }
+    }
+
     private static bool ExprRefsCursorOnlyAsRowid(Expr? expr, int cursor, CompileContext ctx)
     {
         if (expr == null)
@@ -3237,10 +3263,11 @@ public static partial class SelectCompiler
             var indexProbe = new IndexJoinProbe?[cursorMap.Count];
             var idxProbeCursor = new int[cursorMap.Count];
             var idxProbeKeyReg = new int[cursorMap.Count];
+            var idxProbeKeyCols = new int[cursorMap.Count];
             var innerIndexInfo = new IndexInfo?[cursorMap.Count];
             var innerTableInfo = new TableInfo?[cursorMap.Count];
             var innerIndexCoversJoinBody = new bool[cursorMap.Count];
-            for (int i = 0; i < cursorMap.Count; i++) { matchedRegs[i] = -1; idxProbeCursor[i] = -1; idxProbeKeyReg[i] = -1; }
+            for (int i = 0; i < cursorMap.Count; i++) { matchedRegs[i] = -1; idxProbeCursor[i] = -1; idxProbeKeyReg[i] = -1; idxProbeKeyCols[i] = 1; }
             for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
             {
                 var fi = sel.From[i];
@@ -3401,7 +3428,8 @@ public static partial class SelectCompiler
                         idxProbeCursor[i] = cursorCount++;
                         b.AllocCursor(idxProbeCursor[i] + 1);
                         b.AddOp4Str(Opcode.OpenIndex, idxProbeCursor[i], 0, 0, indexProbe[i]!.Value.IndexName);
-                        idxProbeKeyReg[i] = ctx.AllocTemp();
+                        idxProbeKeyCols[i] = Math.Max(1, indexProbe[i]!.Value.KeyColumnCount);
+                        idxProbeKeyReg[i] = ctx.AllocTemp(idxProbeKeyCols[i]);
                     }
                 }
 
@@ -3541,13 +3569,11 @@ public static partial class SelectCompiler
                     }
                     else if (indexProbe[i] != null)
                     {
-                        if (outerCoveredColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(indexProbe[i]!.Value.OuterKeyExpr, idxProbeKeyReg[i], ctx, outerCoveredColumnRegs);
-                        else
-                            ExprCompiler.Compile(indexProbe[i]!.Value.OuterKeyExpr, idxProbeKeyReg[i], ctx);
+                        CompileIndexProbeKey(indexProbe[i]!.Value, idxProbeKeyReg[i], ctx, outerCoveredColumnRegs);
                         if (matchedRegs[i] >= 0)
-                            b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i], cursorMap[i].endLabel);
-                        b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], 1);
+                            for (int keyCol = 0; keyCol < idxProbeKeyCols[i]; keyCol++)
+                                b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i] + keyCol, cursorMap[i].endLabel);
+                        b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], idxProbeKeyCols[i]);
                         loopTops.Add(b.Vdbe.NOp);
                     }
                     else if (hashJoinKey[i] != null)
@@ -3603,7 +3629,7 @@ public static partial class SelectCompiler
                 }
                 if (indexProbe[i] != null)
                 {
-                    b.AddOp4Int(Opcode.IdxGT, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], 1);
+                    b.AddOp4Int(Opcode.IdxGT, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], idxProbeKeyCols[i]);
                     int rowidR2 = ctx.AllocTemp();
                     b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
                     if (innerIndexCoversJoinBody[i] && innerIndexInfo[i] != null && innerTableInfo[i] != null)
@@ -4513,10 +4539,11 @@ public static partial class SelectCompiler
             var indexProbeRowidOnlyA = new bool[cursorMap.Count];
             var idxProbeCursorA = new int[cursorMap.Count];
             var idxProbeKeyRegA = new int[cursorMap.Count];
+            var idxProbeKeyColsA = new int[cursorMap.Count];
             var innerIndexInfoA = new IndexInfo?[cursorMap.Count];
             var innerTableInfoA = new TableInfo?[cursorMap.Count];
             var innerIndexCoversJoinBodyA = new bool[cursorMap.Count];
-            for (int i = 0; i < cursorMap.Count; i++) { idxProbeCursorA[i] = -1; idxProbeKeyRegA[i] = -1; }
+            for (int i = 0; i < cursorMap.Count; i++) { idxProbeCursorA[i] = -1; idxProbeKeyRegA[i] = -1; idxProbeKeyColsA[i] = 1; }
             for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
             {
                 if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
@@ -4828,28 +4855,8 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.IfNot, condReg, hashSkipLabel);
                 }
 
-                for (int k = 0; k < nGroupBy; k++)
-                    ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
-
-                var emittedHashArgSlots = groupAggSpec.ArgSlotCount > 0 ? new bool[groupAggSpec.ArgSlotCount] : [];
-                foreach (var fn in groupAggSpec.Functions)
-                {
-                    if (fn.ArgCount <= 0)
-                        continue;
-
-                    var args = resultExprs[fn.ResultColumnIndex].Expression!.Args!;
-                    for (int j = 0; j < fn.ArgCount; j++)
-                    {
-                        int slot = fn.ArgOffset + j;
-                        if ((uint)slot >= (uint)emittedHashArgSlots.Length || emittedHashArgSlots[slot])
-                            continue;
-                        emittedHashArgSlots[slot] = true;
-                        ExprCompiler.Compile(args[j], groupArgBase + slot, ctx);
-                    }
-                }
-
-                b.AddOp4(Opcode.GroupAggStep, groupAggStateId, groupKeyBase, groupArgBase,
-                    new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+                EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
+                    groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec);
                 b.ResolveLabel(hashSkipLabel);
 
                 b.AddOp2(Opcode.Next, cursorMap[0].cursor, hashLoopTop);
@@ -4923,6 +4930,78 @@ public static partial class SelectCompiler
                 if (sel.Where != null && cursorMap.Count > 1 && matchedRegsA.All(r => r < 0))
                     SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out lateWhereA);
 
+                QueryPlan? outerIndexPlanA = null;
+                int outerIndexCursorA = -1;
+                int outerIndexKeyRegA = -1;
+                int outerIndexKeyColsA = 0;
+                int outerIndexRowidRegA = -1;
+                int outerInValueCursorA = -1;
+                int outerInValueAdvanceLabelA = -1;
+                int outerInValueLoopTopA = -1;
+                IndexInfo? outerIndexInfoA = null;
+                TableInfo? outerTableInfoA = null;
+                bool outerIndexCoversJoinBodyA = false;
+                Dictionary<(int Cursor, int Column), int>? outerCoveredColumnRegsA = null;
+                if (cursorMap.Count > 1 &&
+                    matchedRegsA.All(r => r < 0) &&
+                    TryPlanOuterIndexScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScanA))
+                {
+                    outerIndexPlanA = plannedOuterIndexScanA;
+                    outerIndexInfoA = schema.FindIndex(outerIndexPlanA.IndexName!);
+                    for (int i = 0; i < ctx.Tables.Count; i++)
+                    {
+                        if (ctx.Tables[i].Cursor == cursorMap[0].cursor)
+                        {
+                            outerTableInfoA = ctx.Tables[i].Table;
+                            break;
+                        }
+                    }
+                    if (outerIndexInfoA != null &&
+                        outerTableInfoA != null)
+                    {
+                        outerIndexCoversJoinBodyA = CanUseCoveredAggregateJoinScan(
+                            outerIndexInfoA,
+                            outerTableInfoA,
+                            cursorMap[0].cursor,
+                            earlyWhereA,
+                            lateWhereA,
+                            joinOnCondsA,
+                            sel.OrderBy,
+                            resultExprs,
+                            sel,
+                            ctx);
+                    }
+
+                    outerIndexCursorA = cursorCount++;
+                    b.AllocCursor(outerIndexCursorA + 1);
+                    b.AddOp4Str(Opcode.OpenIndex, outerIndexCursorA, 0, 0, outerIndexPlanA.IndexName!);
+
+                    int prefixKeyColsA = outerIndexPlanA.IndexPrefixTerms?.Count ?? 0;
+                    outerIndexKeyColsA = outerIndexPlanA.Type == QueryPlan.PlanType.IndexEquality && prefixKeyColsA > 0
+                        ? prefixKeyColsA
+                        : prefixKeyColsA + 1;
+                    outerIndexKeyRegA = ctx.AllocTemp(Math.Max(outerIndexKeyColsA, 1));
+                    outerIndexRowidRegA = ctx.AllocTemp();
+
+                    if (outerIndexPlanA.Type == QueryPlan.PlanType.IndexMultiPoint)
+                    {
+                        outerInValueCursorA = cursorCount++;
+                        b.AllocCursor(outerInValueCursorA + 1);
+                        b.AddOp2(Opcode.OpenEphemeral, outerInValueCursorA, 0);
+
+                        int valueRowidRegA = ctx.AllocTemp();
+                        int valueRecordRegA = ctx.AllocTemp();
+                        b.AddOp2(Opcode.Integer, 0, valueRowidRegA);
+                        foreach (var valueExpr in outerIndexPlanA.InValues!)
+                        {
+                            ExprCompiler.Compile(valueExpr, outerIndexKeyRegA, ctx);
+                            b.AddOp3(Opcode.MakeRecord, outerIndexKeyRegA, 1, valueRecordRegA);
+                            b.AddOp2(Opcode.AddImm, valueRowidRegA, 1);
+                            b.AddOp3(Opcode.Insert, outerInValueCursorA, valueRecordRegA, valueRowidRegA);
+                        }
+                    }
+                }
+
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
                     if (indexProbeA[i] == null || innerIndexInfoA[i] == null || innerTableInfoA[i] == null)
@@ -4953,7 +5032,8 @@ public static partial class SelectCompiler
                             idxProbeCursorA[i] = cursorCount++;
                             b.AllocCursor(idxProbeCursorA[i] + 1);
                             b.AddOp4Str(Opcode.OpenIndex, idxProbeCursorA[i], 0, 0, indexProbeA[i]!.Value.IndexName);
-                            idxProbeKeyRegA[i] = ctx.AllocTemp();
+                            idxProbeKeyColsA[i] = Math.Max(1, indexProbeA[i]!.Value.KeyColumnCount);
+                            idxProbeKeyRegA[i] = ctx.AllocTemp(idxProbeKeyColsA[i]);
                         }
                     }
 
@@ -4973,15 +5053,106 @@ public static partial class SelectCompiler
                         b.ResolveLabel(endBuildLA);
                     }
 
-                    b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                    if (outerIndexPlanA != null)
+                    {
+                        int prefixKeyColsA = outerIndexPlanA.IndexPrefixTerms?.Count ?? 0;
+                        if (outerIndexPlanA.Type == QueryPlan.PlanType.IndexMultiPoint)
+                        {
+                            outerInValueAdvanceLabelA = b.MakeLabel();
+                            b.AddOp2(Opcode.Rewind, outerInValueCursorA, cursorMap[0].endLabel);
+                            outerInValueLoopTopA = b.Vdbe.NOp;
+                            b.AddOp3(Opcode.Column, outerInValueCursorA, 0, outerIndexKeyRegA);
+                            b.AddOp4Int(Opcode.SeekGE, outerIndexCursorA, outerInValueAdvanceLabelA, outerIndexKeyRegA, outerIndexKeyColsA);
+                        }
+                        else if (outerIndexPlanA.Type == QueryPlan.PlanType.IndexEquality)
+                        {
+                            if (prefixKeyColsA > 0)
+                                CompileIndexPrefix(outerIndexPlanA, outerIndexKeyRegA, ctx);
+                            else
+                                ExprCompiler.Compile(outerIndexPlanA.EqualityTerm!.Value.ValueExpr, outerIndexKeyRegA, ctx);
+                            b.AddOp4Int(Opcode.SeekGE, outerIndexCursorA, cursorMap[0].endLabel, outerIndexKeyRegA, outerIndexKeyColsA);
+                        }
+                        else if (outerIndexPlanA.Type == QueryPlan.PlanType.IndexIsNull)
+                        {
+                            b.AddOp2(Opcode.Null, 0, outerIndexKeyRegA);
+                            b.AddOp2(Opcode.Rewind, outerIndexCursorA, cursorMap[0].endLabel);
+                        }
+                        else if (outerIndexPlanA.LowerBound != null)
+                        {
+                            CompileIndexPrefix(outerIndexPlanA, outerIndexKeyRegA, ctx);
+                            ExprCompiler.Compile(outerIndexPlanA.LowerBound.Value.ValueExpr, outerIndexKeyRegA + prefixKeyColsA, ctx);
+                            var seekOpA = outerIndexPlanA.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+                            b.AddOp4Int(seekOpA, outerIndexCursorA, cursorMap[0].endLabel, outerIndexKeyRegA, outerIndexKeyColsA);
+                        }
+                        else if (prefixKeyColsA > 0)
+                        {
+                            CompileIndexPrefix(outerIndexPlanA, outerIndexKeyRegA, ctx);
+                            b.AddOp4Int(Opcode.SeekGE, outerIndexCursorA, cursorMap[0].endLabel, outerIndexKeyRegA, prefixKeyColsA);
+                        }
+                        else
+                        {
+                            b.AddOp2(Opcode.Rewind, outerIndexCursorA, cursorMap[0].endLabel);
+                        }
+                    }
+                    else
+                    {
+                        b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                    }
                     grpLoopTops.Add(b.Vdbe.NOp);
+                    if (outerIndexPlanA != null)
+                    {
+                        int prefixKeyColsA = outerIndexPlanA.IndexPrefixTerms?.Count ?? 0;
+                        if (outerIndexPlanA.Type == QueryPlan.PlanType.IndexEquality ||
+                            outerIndexPlanA.Type == QueryPlan.PlanType.IndexIsNull ||
+                            outerIndexPlanA.Type == QueryPlan.PlanType.IndexMultiPoint)
+                        {
+                            int exitLabelA = outerIndexPlanA.Type == QueryPlan.PlanType.IndexMultiPoint
+                                ? outerInValueAdvanceLabelA
+                                : cursorMap[0].endLabel;
+                            b.AddOp4Int(Opcode.IdxGT, outerIndexCursorA, exitLabelA, outerIndexKeyRegA, outerIndexKeyColsA);
+                        }
+                        else if (outerIndexPlanA.UpperBound != null)
+                        {
+                            int upperKeyRegA = ctx.AllocTemp(outerIndexKeyColsA);
+                            CompileIndexPrefix(outerIndexPlanA, upperKeyRegA, ctx);
+                            ExprCompiler.Compile(outerIndexPlanA.UpperBound.Value.ValueExpr, upperKeyRegA + prefixKeyColsA, ctx);
+                            var stopOpA = outerIndexPlanA.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
+                            b.AddOp4Int(stopOpA, outerIndexCursorA, cursorMap[0].endLabel, upperKeyRegA, outerIndexKeyColsA);
+                        }
+                        else if (prefixKeyColsA > 0)
+                        {
+                            int prefixStopKeyRegA = ctx.AllocTemp(prefixKeyColsA);
+                            CompileIndexPrefix(outerIndexPlanA, prefixStopKeyRegA, ctx);
+                            b.AddOp4Int(Opcode.IdxGT, outerIndexCursorA, cursorMap[0].endLabel, prefixStopKeyRegA, prefixKeyColsA);
+                        }
+
+                        b.AddOp2(Opcode.IdxRowid, outerIndexCursorA, outerIndexRowidRegA);
+                        if (outerIndexCoversJoinBodyA && outerIndexInfoA != null && outerTableInfoA != null)
+                        {
+                            outerCoveredColumnRegsA = EmitCoveredIndexColumnCache(
+                                outerIndexInfoA,
+                                outerTableInfoA,
+                                cursorMap[0].cursor,
+                                outerIndexCursorA,
+                                outerIndexRowidRegA,
+                                ctx,
+                                b);
+                        }
+                        else
+                        {
+                            b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, grpSkipLabel, outerIndexRowidRegA);
+                        }
+                    }
                     if (isOuterKeyStreamingGroupBy)
                         foreach (var (ci0, _, _, _, _) in aggInfoList)
                             b.AddOp2(Opcode.Null, 0, resultBase + ci0);
                     if (earlyWhereA != null)
                     {
                         int earlyCondR = ctx.AllocTemp();
-                        ExprCompiler.Compile(earlyWhereA, earlyCondR, ctx);
+                        if (outerCoveredColumnRegsA != null)
+                            ExprCompiler.CompileWithColumnCache(earlyWhereA, earlyCondR, ctx, outerCoveredColumnRegsA);
+                        else
+                            ExprCompiler.Compile(earlyWhereA, earlyCondR, ctx);
                         b.AddOp2(Opcode.IfNot, earlyCondR, grpSkipLabel);
                     }
                     for (int i = 1; i < cursorMap.Count; i++)
@@ -5000,17 +5171,21 @@ public static partial class SelectCompiler
                         }
                         else if (indexProbeA[i] != null)
                         {
-                            ExprCompiler.Compile(indexProbeA[i]!.Value.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
+                            CompileIndexProbeKey(indexProbeA[i]!.Value, idxProbeKeyRegA[i], ctx, outerCoveredColumnRegsA);
                             if (matchedRegsA[i] >= 0)
-                                b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i], cursorMap[i].endLabel);
-                            b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
+                                for (int keyCol = 0; keyCol < idxProbeKeyColsA[i]; keyCol++)
+                                    b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i] + keyCol, cursorMap[i].endLabel);
+                            b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
                             grpLoopTops.Add(b.Vdbe.NOp);
                         }
                         else if (hashJoinKeyA[i] != null)
                         {
                             hashJoinMatchRegA[i] = ctx.AllocTemp();
                             int probeKeyRegA = ctx.AllocTemp();
-                            ExprCompiler.Compile(hashJoinKeyA[i]!.Value.OuterKey, probeKeyRegA, ctx);
+                            if (outerCoveredColumnRegsA != null)
+                                ExprCompiler.CompileWithColumnCache(hashJoinKeyA[i]!.Value.OuterKey, probeKeyRegA, ctx, outerCoveredColumnRegsA);
+                            else
+                                ExprCompiler.Compile(hashJoinKeyA[i]!.Value.OuterKey, probeKeyRegA, ctx);
                             b.AddOp3(Opcode.ProbeHashTable, hashJoinHtIdA[i], probeKeyRegA, hashJoinMatchRegA[i]);
                             if (matchedRegsA[i] >= 0)
                             {
@@ -5031,7 +5206,7 @@ public static partial class SelectCompiler
                     }
                 }
 
-                Dictionary<(int Cursor, int Column), int>? aggregateJoinColumnRegs = null;
+                Dictionary<(int Cursor, int Column), int>? aggregateJoinColumnRegs = outerCoveredColumnRegsA;
 
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
@@ -5043,14 +5218,17 @@ public static partial class SelectCompiler
                     if (rowidProbeExprA[i] != null)
                     {
                         int rowidR = ctx.AllocTemp();
-                        ExprCompiler.Compile(rowidProbeExprA[i]!, rowidR, ctx);
+                        if (outerCoveredColumnRegsA != null)
+                            ExprCompiler.CompileWithColumnCache(rowidProbeExprA[i]!, rowidR, ctx, outerCoveredColumnRegsA);
+                        else
+                            ExprCompiler.Compile(rowidProbeExprA[i]!, rowidR, ctx);
                         b.AddOp2(Opcode.MustBeInt, rowidR, grpSkipLabel);
                         b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR);
                         continue;
                     }
                     if (indexProbeA[i] != null)
                     {
-                        b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
+                        b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
                         int rowidR3 = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
                         if (innerIndexCoversJoinBodyA[i] && innerIndexInfoA[i] != null && innerTableInfoA[i] != null)
@@ -5279,7 +5457,9 @@ public static partial class SelectCompiler
                         b.ResolveLabel(endLbl);
                         continue;
                     }
-                    int nextCursorG = (i > 0 && indexProbeA[i] != null) ? idxProbeCursorA[i] : cur;
+                    int nextCursorG = i == 0 && outerIndexPlanA != null
+                        ? outerIndexCursorA
+                        : (i > 0 && indexProbeA[i] != null) ? idxProbeCursorA[i] : cur;
                     if (isOuterKeyStreamingGroupBy && i == 0)
                     {
                         var oksHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -5314,6 +5494,11 @@ public static partial class SelectCompiler
                             aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, oksHavingExprMap);
                     }
                     b.AddOp2(Opcode.Next, nextCursorG, grpLoopTops[i]);
+                    if (i == 0 && outerInValueCursorA >= 0)
+                    {
+                        b.ResolveLabel(outerInValueAdvanceLabelA);
+                        b.AddOp2(Opcode.Next, outerInValueCursorA, outerInValueLoopTopA);
+                    }
                     b.ResolveLabel(endLbl);
 
                     if (i > 0 && matchedRegsA[i] >= 0 && !isOuterKeyStreamingGroupBy)
@@ -5603,7 +5788,8 @@ public static partial class SelectCompiler
                             idxProbeCursorA[i] = cursorCount++;
                             b.AllocCursor(idxProbeCursorA[i] + 1);
                             b.AddOp4Str(Opcode.OpenIndex, idxProbeCursorA[i], 0, 0, indexProbeA[i]!.Value.IndexName);
-                            idxProbeKeyRegA[i] = ctx.AllocTemp();
+                            idxProbeKeyColsA[i] = Math.Max(1, indexProbeA[i]!.Value.KeyColumnCount);
+                            idxProbeKeyRegA[i] = ctx.AllocTemp(idxProbeKeyColsA[i]);
                         }
                     }
                     b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
@@ -5624,10 +5810,11 @@ public static partial class SelectCompiler
                         }
                         else if (indexProbeA[i] != null)
                         {
-                            ExprCompiler.Compile(indexProbeA[i]!.Value.OuterKeyExpr, idxProbeKeyRegA[i], ctx);
+                            CompileIndexProbeKey(indexProbeA[i]!.Value, idxProbeKeyRegA[i], ctx, null);
                             if (matchedRegsA[i] >= 0)
-                                b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i], cursorMap[i].endLabel);
-                            b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
+                                for (int keyCol = 0; keyCol < idxProbeKeyColsA[i]; keyCol++)
+                                    b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i] + keyCol, cursorMap[i].endLabel);
+                            b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
                             loopTops.Add(b.Vdbe.NOp);
                         }
                         else
@@ -5656,7 +5843,7 @@ public static partial class SelectCompiler
                     }
                     if (indexProbeA[i] != null)
                     {
-                        b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], 1);
+                        b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
                         int rowidR4 = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR4);
                         b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR4);

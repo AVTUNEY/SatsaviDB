@@ -1260,18 +1260,6 @@ public static partial class SelectCompiler
             if (matchCount > 0 && matchCount > bestMatchCount)
             {
 
-                Expr outerKeyExpr = matchedExprs[0];
-                for (int i = 1; i < matchedExprs.Count; i++)
-                {
-                    outerKeyExpr = new Expr
-                    {
-                        Kind = ExprKind.Binary,
-                        Name = ",",
-                        Args = new List<Expr> { outerKeyExpr, matchedExprs[i] }
-                    };
-                }
-
-
                 Expr? residual = null;
                 for (int rj = 0; rj < conjuncts.Count; rj++)
                 {
@@ -1290,7 +1278,9 @@ public static partial class SelectCompiler
                 bestProbe = new IndexJoinProbe
                 {
                     IndexName = idx.Name,
-                    OuterKeyExpr = outerKeyExpr,
+                    OuterKeyExpr = matchedExprs[0],
+                    OuterKeyExprs = matchedExprs,
+                    KeyColumnCount = matchCount,
                     Residual = residual
                 };
                 bestMatchCount = matchCount;

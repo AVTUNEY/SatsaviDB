@@ -70,7 +70,7 @@ public class JoinTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
-        DbHelper.Exec(_conn, "CREATE INDEX idx_events_kind ON events(kind)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_kind_user ON events(kind, user_id)");
         DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
         DbHelper.Exec(_conn, """
             INSERT INTO events VALUES
@@ -115,7 +115,7 @@ public class JoinTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
-        DbHelper.Exec(_conn, "CREATE INDEX idx_events_kind ON events(kind)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_kind_user ON events(kind, user_id)");
         DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')");
         DbHelper.Exec(_conn, """
             INSERT INTO events VALUES
@@ -147,6 +147,51 @@ public class JoinTests : IDisposable
         """, col: 1);
 
         Assert.Contains("OpenEphemeral", opcodes);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Contains("IdxGT", opcodes);
+        int firstNotExists = opcodes.IndexOf("NotExists");
+        int innerRowidProbe = opcodes.IndexOf("MustBeInt");
+        Assert.True(firstNotExists >= 0);
+        Assert.True(innerRowidProbe >= 0);
+        Assert.True(firstNotExists > innerRowidProbe);
+    }
+
+    [Fact]
+    public void CompositeIndexJoinProbe_UsesAllJoinKeyColumns()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE left_rows (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE right_rows (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, value TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_right_ab_value ON right_rows(a, b, value)");
+        DbHelper.Exec(_conn, "INSERT INTO left_rows VALUES (1, 1, 10), (2, 1, 20), (3, 2, 10)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO right_rows VALUES
+                (10, 1, 10, 'a10'),
+                (11, 1, 20, 'a20'),
+                (12, 1, 30, 'a30'),
+                (13, 2, 10, 'b10')
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT l.id, r.value
+            FROM left_rows l
+            JOIN right_rows r ON r.a = l.a AND r.b = l.b
+            ORDER BY l.id
+        """);
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(["1", "a10"], rows[0]);
+        Assert.Equal(["2", "a20"], rows[1]);
+        Assert.Equal(["3", "b10"], rows[2]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT l.id, r.value
+            FROM left_rows l
+            JOIN right_rows r ON r.a = l.a AND r.b = l.b
+            ORDER BY l.id
+        """, col: 1);
+
         Assert.Contains("OpenIndex", opcodes);
         Assert.Contains("SeekGE", opcodes);
         Assert.Contains("IdxGT", opcodes);
@@ -328,6 +373,106 @@ public class JoinTests : IDisposable
         Assert.Contains("OpenIndex", opcodes);
         Assert.Contains("SeekGE", opcodes);
         Assert.Equal(0, notExistsCount);
+    }
+
+    [Fact]
+    public void AggregateJoin_UsesOuterIndexScanForSelectiveOuterWhere()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_users_name ON users(name)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_user_amount ON events(user_id, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 5),
+                (11, 2, 7),
+                (12, 2, 11),
+                (13, 3, 13)
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT e.user_id, SUM(e.amount)
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            WHERE u.name = 'b'
+            GROUP BY e.user_id
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["2", "18"], rows[0]);
+
+        var explain = DbHelper.Query(_conn, """
+            EXPLAIN
+            SELECT e.user_id, SUM(e.amount)
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            WHERE u.name = 'b'
+            GROUP BY e.user_id
+        """);
+
+        var opcodes = new List<string>(explain.Count);
+        for (int i = 0; i < explain.Count; i++)
+            opcodes.Add(explain[i][1]);
+
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGE", opcodes);
+
+        int notExistsCount = 0;
+        for (int i = 0; i < opcodes.Count; i++)
+            if (opcodes[i] == "NotExists")
+                notExistsCount++;
+
+        int firstTableRewind = explain.FindIndex(r => r.Length > 2 && r[1] == "Rewind" && r[2] == "0");
+        int firstSeek = opcodes.IndexOf("SeekGE");
+        Assert.True(firstSeek >= 0);
+        Assert.True(firstTableRewind < 0 || firstSeek < firstTableRewind);
+        Assert.Equal(0, notExistsCount);
+    }
+
+    [Fact]
+    public void AggregateJoin_UsesOuterIndexMultiPointScanForSelectiveOuterInWhere()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_users_name ON users(name)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_user_amount ON events(user_id, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 5),
+                (11, 2, 7),
+                (12, 2, 11),
+                (13, 3, 13)
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT e.user_id, SUM(e.amount)
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            WHERE u.name IN ('b', 'c')
+            GROUP BY e.user_id
+            ORDER BY e.user_id
+        """);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["2", "18"], rows[0]);
+        Assert.Equal(["3", "13"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT e.user_id, SUM(e.amount)
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            WHERE u.name IN ('b', 'c')
+            GROUP BY e.user_id
+            ORDER BY e.user_id
+        """, col: 1);
+
+        Assert.Contains("OpenEphemeral", opcodes);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Contains("IdxGT", opcodes);
     }
 
     [Fact]

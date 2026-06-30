@@ -30,6 +30,7 @@ internal static class Program
             new("order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
             new("group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
             new("join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
+            new("composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("subquery", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
             new("cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
             new("window", "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM bench LIMIT 1000"),
@@ -46,9 +47,11 @@ internal static class Program
     {
         Exec(conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
         Exec(conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY, label TEXT)");
+        Exec(conn, "CREATE TABLE lookup_pair(category INTEGER, bucket INTEGER, label TEXT)");
         Exec(conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
         Exec(conn, "CREATE INDEX idx_bench_category_amount_name ON bench(category, amount, name)");
         Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
+        Exec(conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
 
         Exec(conn, "BEGIN");
         using (var cmd = conn.CreateCommand())
@@ -61,6 +64,23 @@ internal static class Program
                 cmd.Parameters.AddWithValue("?1", i);
                 cmd.Parameters.AddWithValue("?2", "label-" + i);
                 cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO lookup_pair(category, bucket, label) VALUES (?1, ?2, ?3)";
+            cmd.Prepare();
+            for (int category = 0; category < 32; category++)
+            {
+                for (int bucket = 0; bucket < 10; bucket++)
+                {
+                    cmd.Parameters.Clear();
+                    cmd.Parameters.AddWithValue("?1", category);
+                    cmd.Parameters.AddWithValue("?2", bucket);
+                    cmd.Parameters.AddWithValue("?3", "pair-" + category + "-" + bucket);
+                    cmd.ExecuteNonQuery();
+                }
             }
         }
 

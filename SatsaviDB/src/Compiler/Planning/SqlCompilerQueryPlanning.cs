@@ -36,6 +36,8 @@ public struct IndexJoinProbe
 {
     public string IndexName = "";
     public Expr OuterKeyExpr = null!;
+    public List<Expr>? OuterKeyExprs;
+    public int KeyColumnCount;
     public Expr? Residual;
 
     public IndexJoinProbe() { }

@@ -228,6 +228,8 @@ public class QueryJoinPlanner
                 {
                     IndexName = index.Name,
                     OuterKeyExpr = pred.Expression,
+                    OuterKeyExprs = new List<Expr> { pred.Expression },
+                    KeyColumnCount = 1,
                     Residual = null
                 };
             }
@@ -255,6 +257,8 @@ public class QueryJoinPlanner
                 {
                     IndexName = index.Name,
                     OuterKeyExpr = equalityPredicates[0].Expression,
+                    OuterKeyExprs = new List<Expr> { equalityPredicates[0].Expression },
+                    KeyColumnCount = 1,
                     Residual = null
                 };
             }

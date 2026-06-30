@@ -436,6 +436,12 @@ public static partial class ExprCompiler
             return;
         }
 
+        if (expr.Kind == ExprKind.In_List && expr.Args != null && expr.Args.Count > 0)
+        {
+            CompileInListWithColumnCache(expr, targetReg, ctx, columnRegs);
+            return;
+        }
+
         if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
         {
             Compile(expr, targetReg, ctx);
@@ -507,6 +513,75 @@ public static partial class ExprCompiler
             case "IS NOT":
                 EmitIsComparison(true, lReg, rReg, targetReg, ctx); break;
         }
+    }
+
+    private static void CompileInListWithColumnCache(
+        Expr expr,
+        int targetReg,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        var args = expr.Args!;
+        var b = ctx.Builder;
+        int nVals = args.Count - 1;
+        bool allConst = nVals >= 4;
+        if (allConst)
+        {
+            for (int i = 1; i <= nVals; i++)
+            {
+                if (!IsCompileTimeConst(args[i]))
+                {
+                    allConst = false;
+                    break;
+                }
+            }
+        }
+
+        if (allConst)
+        {
+            int setReg = ctx.AllocTemp();
+            int valReg = ctx.AllocTemp();
+            int skipBuild = b.MakeLabel();
+            b.AddOp2(Opcode.NotNull, setReg, skipBuild);
+            for (int i = 1; i <= nVals; i++)
+            {
+                CompileWithColumnCache(args[i], valReg, ctx, columnRegs);
+                b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
+            }
+            b.AddOp2(Opcode.Integer, 1, setReg);
+            b.ResolveLabel(skipBuild);
+
+            int lhsReg = ctx.AllocTemp();
+            CompileWithColumnCache(args[0], lhsReg, ctx, columnRegs);
+            int foundLabel = b.MakeLabel();
+            int endLabel = b.MakeLabel();
+            b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+            b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+            b.AddOp2(Opcode.Goto, 0, endLabel);
+            b.ResolveLabel(foundLabel);
+            b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+            b.ResolveLabel(endLabel);
+            return;
+        }
+
+        int lhsReg2 = ctx.AllocTemp();
+        CompileWithColumnCache(args[0], lhsReg2, ctx, columnRegs);
+
+        int foundLabel2 = b.MakeLabel();
+        int endLabel2 = b.MakeLabel();
+
+        for (int i = 1; i < args.Count; i++)
+        {
+            int valReg = ctx.AllocTemp();
+            CompileWithColumnCache(args[i], valReg, ctx, columnRegs);
+            b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
+        }
+
+        b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, endLabel2);
+        b.ResolveLabel(foundLabel2);
+        b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+        b.ResolveLabel(endLabel2);
     }
 
     private static bool CanCompileBinaryWithColumnCache(string op) => op switch
