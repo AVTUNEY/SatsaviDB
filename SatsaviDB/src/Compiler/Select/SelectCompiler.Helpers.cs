@@ -638,17 +638,21 @@ public static partial class SelectCompiler
                                              int aggOutSortBase = -1,
                                              List<OrderByItem>? orderBy = null,
                                              int limitReg = -1,
-                                             int offsetReg = -1)
+                                             int offsetReg = -1,
+                                             Dictionary<Expr, int>? havingExprMap = null)
     {
         void EmitOutput()
         {
             if (aggOutSorterCur >= 0)
             {
                 var savedMap = ctx.HavingResultMap;
+                var savedExprMap = ctx.HavingResultExprMap;
                 ctx.HavingResultMap = havingMap;
+                ctx.HavingResultExprMap = havingExprMap;
                 for (int k = 0; k < nAggOrderBy; k++)
                     ExprCompiler.Compile(orderBy![k].Expr, aggOutSortBase + k, ctx);
                 ctx.HavingResultMap = savedMap;
+                ctx.HavingResultExprMap = savedExprMap;
                 for (int k = 0; k < nCols; k++)
                     b.AddOp2(Opcode.SCopy, resultBase + k, aggOutSortBase + nAggOrderBy + k);
                 b.AddOp3(Opcode.SorterInsert, aggOutSorterCur, aggOutSortBase, nAggOrderBy + nCols);
@@ -674,10 +678,13 @@ public static partial class SelectCompiler
         if (sel.Having != null)
         {
             var savedMap = ctx.HavingResultMap;
+            var savedExprMap = ctx.HavingResultExprMap;
             ctx.HavingResultMap = havingMap;
+            ctx.HavingResultExprMap = havingExprMap;
             int hav = ctx.AllocTemp();
             ExprCompiler.Compile(sel.Having, hav, ctx);
             ctx.HavingResultMap = savedMap;
+            ctx.HavingResultExprMap = savedExprMap;
 
             int skipEmit = b.MakeLabel();
             b.AddOp2(Opcode.IfNot, hav, skipEmit);
@@ -688,6 +695,20 @@ public static partial class SelectCompiler
         {
             EmitOutput();
         }
+    }
+
+    private static void AddHavingResultMapping(
+        Dictionary<string, int> map,
+        Dictionary<Expr, int>? exprMap,
+        Expr? expr,
+        int register)
+    {
+        if (expr == null)
+            return;
+
+        map[StatementSerializer.ExprToSql(expr)] = register;
+        if (exprMap != null)
+            exprMap[expr] = register;
     }
 
     private static void EmitGroupAggStep(
@@ -789,7 +810,8 @@ public static partial class SelectCompiler
         int aggOutSortBase = -1,
         List<OrderByItem>? orderBy = null,
         int limitReg = -1,
-        int offsetReg = -1)
+        int offsetReg = -1,
+        Dictionary<Expr, int>? havingExprMap = null)
     {
         int hashEndLabel = b.MakeLabel();
         b.AddOp2(Opcode.GroupAggRewind, groupAggStateId, hashEndLabel);
@@ -799,7 +821,7 @@ public static partial class SelectCompiler
         b.AddOp4(Opcode.GroupAggLoad, groupAggStateId, resultBase, 0,
             new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
         EmitHavingAndResult(sel, resultBase, nCols, hashEndLabel, ctx, b, havingMap,
-            aggOutSorterCur, nAggOrderBy, aggOutSortBase, orderBy, limitReg, offsetReg);
+            aggOutSorterCur, nAggOrderBy, aggOutSortBase, orderBy, limitReg, offsetReg, havingExprMap);
         b.AddOp2(Opcode.GroupAggNext, groupAggStateId, hashReadTop);
         b.ResolveLabel(hashEndLabel);
     }

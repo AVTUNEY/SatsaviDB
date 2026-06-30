@@ -66,6 +66,8 @@ public partial class CompileContext
     public Dictionary<Expr, int>? WindowAggRegs;
 
     public Dictionary<string, int>? HavingResultMap;
+    public Dictionary<Expr, int>? HavingResultExprMap;
+    public Dictionary<Expr, string>? ExprSqlKeyCache;
 
     public int AllocCursorNum() => NextCursor++;
 
@@ -93,8 +95,22 @@ public partial class CompileContext
         WindowPartStartReg = parent.WindowPartStartReg;
         WindowCumeDistNumReg = parent.WindowCumeDistNumReg;
         WindowAggRegs = parent.WindowAggRegs;
+        HavingResultMap = parent.HavingResultMap;
+        HavingResultExprMap = parent.HavingResultExprMap;
+        ExprSqlKeyCache = parent.ExprSqlKeyCache;
     }
     public CompileContext() { }
+
+    public string GetExprSqlKey(Expr expr)
+    {
+        ExprSqlKeyCache ??= new Dictionary<Expr, string>();
+        if (!ExprSqlKeyCache.TryGetValue(expr, out var key))
+        {
+            key = StatementSerializer.ExprToSql(expr);
+            ExprSqlKeyCache[expr] = key;
+        }
+        return key;
+    }
 }
 
 public static partial class ExprCompiler
@@ -121,14 +137,24 @@ public static partial class ExprCompiler
     {
         var b = ctx.Builder;
 
-        if (ctx.HavingResultMap != null
+        if ((ctx.HavingResultMap != null || ctx.HavingResultExprMap != null)
             && (expr.Kind == ExprKind.Function || expr.Kind == ExprKind.Column))
         {
-            string key = StatementSerializer.ExprToSql(expr);
-            if (ctx.HavingResultMap.TryGetValue(key, out int precompReg))
+            if (ctx.HavingResultExprMap != null &&
+                ctx.HavingResultExprMap.TryGetValue(expr, out int precompReg))
             {
                 b.AddOp2(Opcode.SCopy, precompReg, targetReg);
                 return targetReg;
+            }
+
+            if (ctx.HavingResultMap != null)
+            {
+                string key = ctx.GetExprSqlKey(expr);
+                if (ctx.HavingResultMap.TryGetValue(key, out precompReg))
+                {
+                    b.AddOp2(Opcode.SCopy, precompReg, targetReg);
+                    return targetReg;
+                }
             }
         }
 

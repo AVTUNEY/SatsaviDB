@@ -1558,27 +1558,26 @@ public static partial class SelectCompiler
 
 
             var winResultMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var winResultExprMap = new Dictionary<Expr, int>();
             for (int k = 0; k < nNonWin; k++)
             {
-                string key = StatementSerializer.ExprToSql(nonWinCols[k].Expression);
-                winResultMap[key] = wDataBase + k;
+                AddHavingResultMapping(winResultMap, winResultExprMap, nonWinCols[k].Expression, wDataBase + k);
             }
 
             for (int k = 0; k < aggWinArgExprs.Count; k++)
             {
-                string key = StatementSerializer.ExprToSql(aggWinArgExprs[k]);
-                winResultMap[key] = wDataBase + nNonWin + k;
+                AddHavingResultMapping(winResultMap, winResultExprMap, aggWinArgExprs[k], wDataBase + nNonWin + k);
             }
 
             for (int k = 0; k < lagLeadArgExprs.Count; k++)
             {
-                string key = StatementSerializer.ExprToSql(lagLeadArgExprs[k]);
-                winResultMap[key] = wDataBase + nNonWin + aggWinArgExprs.Count + k;
+                AddHavingResultMapping(winResultMap, winResultExprMap, lagLeadArgExprs[k], wDataBase + nNonWin + aggWinArgExprs.Count + k);
             }
 
             int wResultBase = ctx.AllocTemp(nCols);
 
             ctx.HavingResultMap = winResultMap.Count > 0 ? winResultMap : null;
+            ctx.HavingResultExprMap = winResultExprMap.Count > 0 ? winResultExprMap : null;
 
             int nonWinIdx = 0;
             for (int i = 0; i < nCols; i++)
@@ -1597,10 +1596,10 @@ public static partial class SelectCompiler
             {
                 if (resultExprs[k].Alias != null)
                     winResultMap[resultExprs[k].Alias!] = wResultBase + k;
-                string eKey = StatementSerializer.ExprToSql(resultExprs[k].Expression);
-                winResultMap[eKey] = wResultBase + k;
+                AddHavingResultMapping(winResultMap, winResultExprMap, resultExprs[k].Expression, wResultBase + k);
             }
             ctx.HavingResultMap = winResultMap.Count > 0 ? winResultMap : null;
+            ctx.HavingResultExprMap = winResultExprMap.Count > 0 ? winResultExprMap : null;
 
             if (hasOuterOrderBy)
             {
@@ -1631,6 +1630,7 @@ public static partial class SelectCompiler
                     b.ResolveLabel(wSkipRowLabel);
             }
             ctx.HavingResultMap = null;
+            ctx.HavingResultExprMap = null;
 
             b.AddOp2(Opcode.SorterNext, wSorterCur, wSortLoopTop);
             if (hasWLimit && !hasOuterOrderBy)
@@ -3833,17 +3833,16 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.Integer, 1, firstRowFlagS);
 
                 var havingMapS = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var havingExprMapS = new Dictionary<Expr, int>();
                 foreach (var (ciH, _, _, _, _) in aggInfoList)
                 {
-                    string hk = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
-                    havingMapS[hk] = resultBase + ciH;
+                    AddHavingResultMapping(havingMapS, havingExprMapS, resultExprs[ciH].Expression, resultBase + ciH);
                     string? ha = resultExprs[ciH].Alias;
                     if (!string.IsNullOrEmpty(ha)) havingMapS[ha] = resultBase + ciH;
                 }
                 for (int k = 0; k < nGroupBy; k++)
                 {
-                    string hk = StatementSerializer.ExprToSql(sel.GroupBy![k]);
-                    havingMapS[hk] = prevGbBase + k;
+                    AddHavingResultMapping(havingMapS, havingExprMapS, sel.GroupBy![k], prevGbBase + k);
                     if (sel.GroupBy![k].Name != null) havingMapS[sel.GroupBy![k].Name!] = prevGbBase + k;
                 }
 
@@ -3880,7 +3879,7 @@ public static partial class SelectCompiler
                         b.AddOp4Str(Opcode.AggFinal, resultBase + ci3, resultBase + ci3, 0, fn3);
                 }
                 EmitHavingAndResult(sel, resultBase, nCols, gbEndLabel, ctx, b, havingMapS,
-                    -1, 0, -1, null, aggLimitReg, aggOffsetReg);
+                    -1, 0, -1, null, aggLimitReg, aggOffsetReg, havingExprMapS);
                 foreach (var (ci3, fn3, _, star3, _) in aggInfoList)
                 {
                     if (star3 && string.Equals(fn3, "count", StringComparison.OrdinalIgnoreCase))
@@ -3939,7 +3938,7 @@ public static partial class SelectCompiler
                         b.AddOp4Str(Opcode.AggFinal, resultBase + ci6, resultBase + ci6, 0, fn6);
                 }
                 EmitHavingAndResult(sel, resultBase, nCols, afterFinalSL, ctx, b, havingMapS,
-                    -1, 0, -1, null, aggLimitReg, aggOffsetReg);
+                    -1, 0, -1, null, aggLimitReg, aggOffsetReg, havingExprMapS);
                 b.ResolveLabel(afterFinalSL);
                 b.ResolveLabel(gbEndLabel);
             }
@@ -3994,10 +3993,10 @@ public static partial class SelectCompiler
                 b.ResolveLabel(cursorMap[0].endLabel);
 
                 var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var hashHavingExprMap = new Dictionary<Expr, int>();
                 foreach (var (ciH, _, _, _, _) in aggInfoList)
                 {
-                    string aggKey = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
-                    hashHavingMap[aggKey] = resultBase + ciH;
+                    AddHavingResultMapping(hashHavingMap, hashHavingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
                     string? aggAlias = resultExprs[ciH].Alias;
                     if (!string.IsNullOrEmpty(aggAlias))
                         hashHavingMap[aggAlias] = resultBase + ciH;
@@ -4006,8 +4005,7 @@ public static partial class SelectCompiler
                 {
                     int resultCol = groupKeyResultColumns[k];
                     if (resultCol < 0) continue;
-                    string keySql = StatementSerializer.ExprToSql(sel.GroupBy![k]);
-                    hashHavingMap[keySql] = resultBase + resultCol;
+                    AddHavingResultMapping(hashHavingMap, hashHavingExprMap, sel.GroupBy![k], resultBase + resultCol);
                     if (!string.IsNullOrEmpty(resultExprs[resultCol].Alias))
                         hashHavingMap[resultExprs[resultCol].Alias!] = resultBase + resultCol;
                     if (sel.GroupBy![k].Kind == ExprKind.Column && !string.IsNullOrEmpty(sel.GroupBy![k].Name))
@@ -4022,7 +4020,7 @@ public static partial class SelectCompiler
                 b.AddOp4(Opcode.GroupAggLoad, groupAggStateId, resultBase, 0,
                     new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
                 EmitHavingAndResult(sel, resultBase, nCols, hashEndLabel, ctx, b, hashHavingMap,
-                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, hashHavingExprMap);
                 b.AddOp2(Opcode.GroupAggNext, groupAggStateId, hashReadTop);
                 b.ResolveLabel(hashEndLabel);
             }
@@ -4338,10 +4336,10 @@ public static partial class SelectCompiler
                     if (isOuterKeyStreamingGroupBy && i == 0)
                     {
                         var oksHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                        var oksHavingExprMap = new Dictionary<Expr, int>();
                         foreach (var (ciH, _, _, _, _) in aggInfoList)
                         {
-                            string hKey = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
-                            oksHavingMap[hKey] = resultBase + ciH;
+                            AddHavingResultMapping(oksHavingMap, oksHavingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
                             string? hAlias = resultExprs[ciH].Alias;
                             if (!string.IsNullOrEmpty(hAlias)) oksHavingMap[hAlias] = resultBase + ciH;
                         }
@@ -4361,7 +4359,7 @@ public static partial class SelectCompiler
                         foreach (var (ci2, _) in nonAggInfoList)
                             ExprCompiler.Compile(resultExprs[ci2].Expression!, resultBase + ci2, ctx);
                         EmitHavingAndResult(sel, resultBase, nCols, endLbl, ctx, b, oksHavingMap,
-                            aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
+                            aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, oksHavingExprMap);
                     }
                     b.AddOp2(Opcode.Next, nextCursorG, grpLoopTops[i]);
                     b.ResolveLabel(endLbl);
@@ -4416,10 +4414,10 @@ public static partial class SelectCompiler
                 if (useJoinHashAgg)
                 {
                     var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var hashHavingExprMap = new Dictionary<Expr, int>();
                     foreach (var (ciH, _, _, _, _) in aggInfoList)
                     {
-                        string aggKey = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
-                        hashHavingMap[aggKey] = resultBase + ciH;
+                        AddHavingResultMapping(hashHavingMap, hashHavingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
                         string? aggAlias = resultExprs[ciH].Alias;
                         if (!string.IsNullOrEmpty(aggAlias))
                             hashHavingMap[aggAlias] = resultBase + ciH;
@@ -4428,8 +4426,7 @@ public static partial class SelectCompiler
                     {
                         int resultCol = groupKeyResultColumns[k];
                         if (resultCol < 0) continue;
-                        string keySql = StatementSerializer.ExprToSql(sel.GroupBy![k]);
-                        hashHavingMap[keySql] = resultBase + resultCol;
+                        AddHavingResultMapping(hashHavingMap, hashHavingExprMap, sel.GroupBy![k], resultBase + resultCol);
                         if (!string.IsNullOrEmpty(resultExprs[resultCol].Alias))
                             hashHavingMap[resultExprs[resultCol].Alias!] = resultBase + resultCol;
                         if (sel.GroupBy![k].Kind == ExprKind.Column && !string.IsNullOrEmpty(sel.GroupBy![k].Name))
@@ -4438,7 +4435,7 @@ public static partial class SelectCompiler
 
                     EmitGroupAggResults(sel, resultBase, nCols, groupAggStateId, ctx, b, groupAggSpec!,
                         hashHavingMap, aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy,
-                        aggLimitReg, aggOffsetReg);
+                        aggLimitReg, aggOffsetReg, hashHavingExprMap);
                 }
 
                 if (!isOuterKeyStreamingGroupBy && !useJoinHashAgg)
@@ -4464,10 +4461,10 @@ public static partial class SelectCompiler
                 }
 
                 var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var havingExprMap = new Dictionary<Expr, int>();
                 foreach (var (ciH, _, _, _, _) in aggInfoList)
                 {
-                    string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
-                    havingMap[k2] = resultBase + ciH;
+                    AddHavingResultMapping(havingMap, havingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
 
                     string? alias2 = resultExprs[ciH].Alias;
                     if (!string.IsNullOrEmpty(alias2))
@@ -4475,15 +4472,13 @@ public static partial class SelectCompiler
                 }
                 for (int k = 0; k < nGroupBy; k++)
                 {
-                    string k2 = StatementSerializer.ExprToSql(sel.GroupBy![k]);
-                    havingMap[k2] = prevKeyBase + k;
+                    AddHavingResultMapping(havingMap, havingExprMap, sel.GroupBy![k], prevKeyBase + k);
                 }
 
 
                 foreach (var (fn, nA, star, argSlot, hidReg, aggExpr) in hiddenWrappedAggs)
                 {
-                    string hKey = StatementSerializer.ExprToSql(aggExpr);
-                    havingMap[hKey] = hidReg;
+                    AddHavingResultMapping(havingMap, havingExprMap, aggExpr, hidReg);
                 }
 
                 foreach (var (naKey, idx) in hiddenWrappedAggKeyMap)
@@ -4529,6 +4524,7 @@ public static partial class SelectCompiler
                                 int hidReg = ctx.AllocTemp();
                                 b.AddOp2(Opcode.Null, 0, hidReg);
                                 havingMap[hKey] = hidReg;
+                                havingExprMap[aggExpr] = hidReg;
                                 hiddenHavingAggs.Add((hFn, hidReg));
                             }
                         }
@@ -4558,14 +4554,17 @@ public static partial class SelectCompiler
                 if (wrappedAggColSet.Count > 0)
                 {
                     var savedMap = ctx.HavingResultMap;
+                    var savedExprMap = ctx.HavingResultExprMap;
                     ctx.HavingResultMap = havingMap;
+                    ctx.HavingResultExprMap = havingExprMap;
                     foreach (var (ci2w, _) in nonAggInfoList)
                         if (wrappedAggColSet.Contains(ci2w))
                             ExprCompiler.Compile(resultExprs[ci2w].Expression!, resultBase + ci2w, ctx);
                     ctx.HavingResultMap = savedMap;
+                    ctx.HavingResultExprMap = savedExprMap;
                 }
                 EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
-                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, havingExprMap);
 
                 for (int i = 0; i < nCols; i++) b.AddOp2(Opcode.Null, 0, resultBase + i);
 
@@ -4618,14 +4617,17 @@ public static partial class SelectCompiler
                 if (wrappedAggColSet.Count > 0)
                 {
                     var savedMap6 = ctx.HavingResultMap;
+                    var savedExprMap6 = ctx.HavingResultExprMap;
                     ctx.HavingResultMap = havingMap;
+                    ctx.HavingResultExprMap = havingExprMap;
                     foreach (var (ci2w6, _) in nonAggInfoList)
                         if (wrappedAggColSet.Contains(ci2w6))
                             ExprCompiler.Compile(resultExprs[ci2w6].Expression!, resultBase + ci2w6, ctx);
                     ctx.HavingResultMap = savedMap6;
+                    ctx.HavingResultExprMap = savedExprMap6;
                 }
                 EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
-                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg);
+                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, havingExprMap);
                 b.ResolveLabel(grpEndLabel);
                 } // end if (!isOuterKeyStreamingGroupBy) — sort phase
             }
@@ -4880,19 +4882,22 @@ public static partial class SelectCompiler
                 if (hiddenWrappedAggs.Count > 0)
                 {
                     var noGrpHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var noGrpHavingExprMap = new Dictionary<Expr, int>();
                     for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
                     {
                         var (wfn6, _, _, _, _, wAggExpr6) = hiddenWrappedAggs[wh];
                         b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn6);
-                        string hKey6 = StatementSerializer.ExprToSql(wAggExpr6);
-                        noGrpHavingMap[hKey6] = noGrpHidRegs[wh];
+                        AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, wAggExpr6, noGrpHidRegs[wh]);
                     }
                     var savedMap6 = ctx.HavingResultMap;
+                    var savedExprMap6 = ctx.HavingResultExprMap;
                     ctx.HavingResultMap = noGrpHavingMap;
+                    ctx.HavingResultExprMap = noGrpHavingExprMap;
                     foreach (var (ci6, _) in nonAggInfoList)
                         if (wrappedAggColSet.Contains(ci6))
                             ExprCompiler.Compile(resultExprs[ci6].Expression!, resultBase + ci6, ctx);
                     ctx.HavingResultMap = savedMap6;
+                    ctx.HavingResultExprMap = savedExprMap6;
                 }
 
                 int havSkip = -1;
@@ -4907,10 +4912,10 @@ public static partial class SelectCompiler
                 {
 
                     var noGrpObMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var noGrpObExprMap = new Dictionary<Expr, int>();
                     foreach (var (ciH, _, _, _, _) in aggInfoList)
                     {
-                        string k2 = StatementSerializer.ExprToSql(resultExprs[ciH].Expression);
-                        noGrpObMap[k2] = resultBase + ciH;
+                        AddHavingResultMapping(noGrpObMap, noGrpObExprMap, resultExprs[ciH].Expression, resultBase + ciH);
                         string? alias2 = resultExprs[ciH].Alias;
                         if (!string.IsNullOrEmpty(alias2))
                             noGrpObMap[alias2] = resultBase + ciH;
@@ -4923,10 +4928,13 @@ public static partial class SelectCompiler
                             noGrpObMap[alias3] = resultBase + ciN;
                     }
                     var savedMapOb = ctx.HavingResultMap;
+                    var savedExprMapOb = ctx.HavingResultExprMap;
                     ctx.HavingResultMap = noGrpObMap;
+                    ctx.HavingResultExprMap = noGrpObExprMap;
                     for (int k = 0; k < nAggOrderBy; k++)
                         ExprCompiler.Compile(sel.OrderBy![k].Expr, aggOutSortBase + k, ctx);
                     ctx.HavingResultMap = savedMapOb;
+                    ctx.HavingResultExprMap = savedExprMapOb;
                     for (int k = 0; k < nCols; k++)
                         b.AddOp2(Opcode.SCopy, resultBase + k, aggOutSortBase + nAggOrderBy + k);
                     b.AddOp3(Opcode.SorterInsert, aggOutSorterCur, aggOutSortBase, nAggOrderBy + nCols);
