@@ -132,6 +132,126 @@ public static partial class SelectCompiler
         sel.From[2] = CloneFromItem(dimB, JoinType.Inner, dimB.JoinOn);
     }
 
+    private static void TryReorderSelectiveInnerJoinGraph(Select sel, DatabaseSchema schema)
+    {
+        if (sel.From.Count < 3 || sel.From.Count > 6)
+            return;
+        if (HasStarProjection(sel.Columns))
+            return;
+        if (sel.OrderBy == null && sel.GroupBy == null && !HasAggregateProjection(sel.Columns))
+            return;
+
+        int count = sel.From.Count;
+        var aliases = new string[count];
+        var tables = new TableInfo?[count];
+        var joinPredicates = new Expr?[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            var item = sel.From[i];
+            if (!IsPlainTable(item))
+                return;
+            if (i == 0)
+            {
+                if (item.Join != JoinType.None || item.JoinOn != null || item.JoinUsing != null)
+                    return;
+            }
+            else if (!IsSimpleInnerJoin(item))
+            {
+                return;
+            }
+
+            aliases[i] = item.Alias ?? item.TableName!;
+            for (int j = 0; j < i; j++)
+                if (string.Equals(aliases[i], aliases[j], StringComparison.OrdinalIgnoreCase))
+                    return;
+
+            tables[i] = schema.FindTable(item.TableName!, item.SchemaName ?? "main");
+            if (tables[i] == null)
+                return;
+            joinPredicates[i] = item.JoinOn;
+        }
+
+        int driver = -1;
+        int bestScore = int.MinValue;
+        for (int i = 1; i < count; i++)
+        {
+            if (!HasLocalSelectiveWhereTerm(sel.Where, aliases[i]))
+                continue;
+
+            int score = ScoreSelectiveJoinDriver(sel.Where, aliases[i]);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                driver = i;
+            }
+        }
+
+        if (driver <= 0)
+            return;
+        if (HasLocalSelectiveWhereTerm(sel.Where, aliases[0]) && bestScore <= ScoreSelectiveJoinDriver(sel.Where, aliases[0]))
+            return;
+
+        var placed = new bool[count];
+        var consumedPredicate = new bool[count];
+        var placedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { aliases[driver] };
+        var reordered = new List<FromItem>(count)
+        {
+            CloneFromItem(sel.From[driver], JoinType.None, null)
+        };
+        placed[driver] = true;
+
+        while (reordered.Count < count)
+        {
+            int bestTable = -1;
+            int bestPredicate = -1;
+            int bestAttachScore = int.MinValue;
+
+            for (int tableIdx = 0; tableIdx < count; tableIdx++)
+            {
+                if (placed[tableIdx])
+                    continue;
+
+                for (int predIdx = 1; predIdx < count; predIdx++)
+                {
+                    if (consumedPredicate[predIdx] || joinPredicates[predIdx] == null)
+                        continue;
+                    if (!ExprRefsAlias(joinPredicates[predIdx], aliases[tableIdx]))
+                        continue;
+                    if (!ExprRefsAnyAlias(joinPredicates[predIdx], placedAliases))
+                        continue;
+                    if (ExprRefsUnplacedAliasExcept(joinPredicates[predIdx], aliases, placed, tableIdx))
+                        continue;
+                    if (!CanProbeInnerFromJoin(joinPredicates[predIdx]!, aliases[tableIdx], tables[tableIdx]!, schema))
+                        continue;
+
+                    int attachScore = ScoreJoinAttachment(sel.Where, aliases[tableIdx], joinPredicates[predIdx]!, tables[tableIdx]!, schema);
+                    if (attachScore > bestAttachScore)
+                    {
+                        bestAttachScore = attachScore;
+                        bestTable = tableIdx;
+                        bestPredicate = predIdx;
+                    }
+                }
+            }
+
+            if (bestTable < 0 || bestPredicate < 0)
+                return;
+
+            reordered.Add(CloneFromItem(sel.From[bestTable], JoinType.Inner, joinPredicates[bestPredicate]));
+            placed[bestTable] = true;
+            consumedPredicate[bestPredicate] = true;
+            placedAliases.Add(aliases[bestTable]);
+        }
+
+        for (int i = 1; i < count; i++)
+            if (!consumedPredicate[i])
+                return;
+
+        for (int i = 0; i < count; i++)
+            sel.From[i] = reordered[i];
+    }
+
     private static void TryReorderTwoTableSelectiveInnerJoin(Select sel, DatabaseSchema schema)
     {
         if (sel.From.Count != 2)
@@ -258,6 +378,54 @@ public static partial class SelectCompiler
         return false;
     }
 
+    private static int ScoreSelectiveJoinDriver(Expr? where, string alias)
+    {
+        int score = 0;
+        var terms = QueryPlanningHelpers.CollectWhereTerms(where);
+        for (int i = 0; i < terms.Count; i++)
+        {
+            var term = terms[i];
+            if (!string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            score += term.Op switch
+            {
+                "=" => 100,
+                "IN" => 90,
+                "IS NULL" => 80,
+                "LIKE_PREFIX" => 70,
+                ">" or ">=" or "<" or "<=" => 60,
+                _ => 0
+            };
+        }
+        return score;
+    }
+
+    private static int ScoreJoinAttachment(
+        Expr? where,
+        string alias,
+        Expr joinOn,
+        TableInfo table,
+        DatabaseSchema schema)
+    {
+        int score = ScoreSelectiveJoinDriver(where, alias);
+        var conjuncts = new List<Expr>();
+        CollectAndConjuncts(joinOn, conjuncts);
+        for (int i = 0; i < conjuncts.Count; i++)
+        {
+            var expr = conjuncts[i];
+            if (expr.Kind != ExprKind.Binary || expr.Name != "=" || expr.Args == null || expr.Args.Count != 2)
+                continue;
+
+            if (TryProbeColumn(expr.Args[0], alias, table, schema) ||
+                TryProbeColumn(expr.Args[1], alias, table, schema))
+            {
+                score += 50;
+            }
+        }
+        return score;
+    }
+
     private static bool CanProbeInnerFromJoin(
         Expr joinOn,
         string innerAlias,
@@ -323,6 +491,48 @@ public static partial class SelectCompiler
             return false;
         for (int i = 0; i < expr.Args.Count; i++)
             if (ExprRefsOtherAlias(expr.Args[i], alias))
+                return true;
+        return false;
+    }
+
+    private static bool ExprRefsAnyAlias(Expr? expr, HashSet<string> aliases)
+    {
+        if (expr == null)
+            return false;
+        if (expr.Kind == ExprKind.Column)
+            return expr.TableName != null && aliases.Contains(expr.TableName);
+        if (expr.Args == null)
+            return false;
+        for (int i = 0; i < expr.Args.Count; i++)
+            if (ExprRefsAnyAlias(expr.Args[i], aliases))
+                return true;
+        return false;
+    }
+
+    private static bool ExprRefsUnplacedAliasExcept(
+        Expr? expr,
+        string[] aliases,
+        bool[] placed,
+        int allowedUnplaced)
+    {
+        if (expr == null)
+            return false;
+        if (expr.Kind == ExprKind.Column)
+        {
+            if (expr.TableName == null)
+                return false;
+            for (int i = 0; i < aliases.Length; i++)
+            {
+                if (!string.Equals(expr.TableName, aliases[i], StringComparison.OrdinalIgnoreCase))
+                    continue;
+                return !placed[i] && i != allowedUnplaced;
+            }
+            return false;
+        }
+        if (expr.Args == null)
+            return false;
+        for (int i = 0; i < expr.Args.Count; i++)
+            if (ExprRefsUnplacedAliasExcept(expr.Args[i], aliases, placed, allowedUnplaced))
                 return true;
         return false;
     }

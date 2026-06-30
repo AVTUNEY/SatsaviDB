@@ -197,6 +197,51 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void SelectiveThreeTableInnerJoin_ReordersFilteredMiddleTableFirst()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE kinds (kind TEXT, label TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_kind_user ON events(kind, user_id)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_kinds_kind ON kinds(kind)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 'cold'),
+                (11, 2, 'hot'),
+                (12, 3, 'cold')
+        """);
+        DbHelper.Exec(_conn, "INSERT INTO kinds VALUES ('cold', 'Cold'), ('hot', 'Hot')");
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT u.name, k.label, e.kind
+            FROM users u
+            JOIN events e ON u.id = e.user_id
+            JOIN kinds k ON k.kind = e.kind
+            WHERE e.kind = 'hot'
+            ORDER BY u.name
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["b", "Hot", "hot"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT u.name, k.label, e.kind
+            FROM users u
+            JOIN events e ON u.id = e.user_id
+            JOIN kinds k ON k.kind = e.kind
+            WHERE e.kind = 'hot'
+            ORDER BY u.name
+        """, col: 1);
+
+        var firstSeek = opcodes.IndexOf("SeekGE");
+        var firstProbe = opcodes.IndexOf("NotExists");
+        Assert.True(firstSeek >= 0);
+        Assert.True(firstProbe > firstSeek);
+    }
+
+    [Fact]
     public void ThreeWayAggregateJoin_ScansFactAndRowidProbesDimensions()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)");
