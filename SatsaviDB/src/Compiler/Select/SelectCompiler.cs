@@ -642,6 +642,81 @@ public static partial class SelectCompiler
             ExprCompiler.Compile(plan.IndexPrefixTerms[i].ValueExpr, destReg + i, ctx);
     }
 
+    private static bool CanUseCoveredOuterIndexJoinScan(
+        IndexInfo index,
+        TableInfo table,
+        int outerCursor,
+        Expr? where,
+        Expr? lateWhere,
+        Expr?[] joinOnConds,
+        List<OrderByItem>? orderBy,
+        List<ResultColumn> resultExprs,
+        CompileContext ctx)
+    {
+        if (!CanEvaluateCursorRefsFromCoveredIndex(index, table, outerCursor, where, ctx) ||
+            !CanEvaluateCursorRefsFromCoveredIndex(index, table, outerCursor, lateWhere, ctx))
+            return false;
+
+        for (int i = 1; i < joinOnConds.Length; i++)
+            if (!CanEvaluateCursorRefsFromCoveredIndex(index, table, outerCursor, joinOnConds[i], ctx))
+                return false;
+
+        if (orderBy != null)
+        {
+            for (int i = 0; i < orderBy.Count; i++)
+                if (!CanEvaluateCursorRefsFromCoveredIndex(index, table, outerCursor, orderBy[i].Expr, ctx))
+                    return false;
+        }
+
+        for (int i = 0; i < resultExprs.Count; i++)
+            if (!CanEvaluateCursorRefsFromCoveredIndex(index, table, outerCursor, resultExprs[i].Expression, ctx))
+                return false;
+
+        return true;
+    }
+
+    private static bool CanEvaluateCursorRefsFromCoveredIndex(
+        IndexInfo index,
+        TableInfo table,
+        int cursor,
+        Expr? expr,
+        CompileContext ctx)
+    {
+        if (expr == null)
+            return true;
+
+        if (expr.Kind == ExprKind.Column)
+        {
+            var (colCursor, _, _) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+            return colCursor != cursor || IsCoveredColumnRef(index, table, expr, ctx);
+        }
+
+        if (expr.Kind == ExprKind.Rowid)
+        {
+            if (expr.TableName == null)
+                return false;
+            var (rowidCursor, _, _) = ctx.ResolveColumnFull(expr.TableName, "rowid");
+            if (rowidCursor != cursor)
+                return true;
+            for (int i = 0; i < table.Columns.Count; i++)
+                if (IsIntegerPrimaryKey(table.Columns[i]))
+                    return true;
+            return false;
+        }
+
+        if (expr.Kind == ExprKind.Subquery || expr.Kind == ExprKind.In_Select || expr.Kind == ExprKind.Exists)
+            return false;
+
+        if (expr.Args != null)
+        {
+            for (int i = 0; i < expr.Args.Count; i++)
+                if (!CanEvaluateCursorRefsFromCoveredIndex(index, table, cursor, expr.Args[i], ctx))
+                    return false;
+        }
+
+        return true;
+    }
+
     private static bool TryCompileIndexProbeRowidArg(
         Expr? expr,
         int innerCursor,
@@ -2981,11 +3056,38 @@ public static partial class SelectCompiler
             int outerInValueCursor = -1;
             int outerInValueAdvanceLabel = -1;
             int outerInValueLoopTop = -1;
+            IndexInfo? outerIndexInfo = null;
+            TableInfo? outerTableInfo = null;
+            bool outerIndexCoversJoinBody = false;
+            Dictionary<(int Cursor, int Column), int>? outerCoveredColumnRegs = null;
             if (cursorMap.Count > 1 &&
                 matchedRegs.All(r => r < 0) &&
                 TryPlanOuterIndexScan(earlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScan))
             {
                 outerIndexPlan = plannedOuterIndexScan;
+                outerIndexInfo = schema.FindIndex(outerIndexPlan.IndexName!);
+                for (int i = 0; i < ctx.Tables.Count; i++)
+                {
+                    if (ctx.Tables[i].Cursor == cursorMap[0].cursor)
+                    {
+                        outerTableInfo = ctx.Tables[i].Table;
+                        break;
+                    }
+                }
+                if (outerIndexInfo != null && outerTableInfo != null)
+                {
+                    outerIndexCoversJoinBody = CanUseCoveredOuterIndexJoinScan(
+                        outerIndexInfo,
+                        outerTableInfo,
+                        cursorMap[0].cursor,
+                        earlyWhere,
+                        lateWhere,
+                        joinOnConds,
+                        sel.OrderBy,
+                        resultExprs,
+                        ctx);
+                }
+
                 outerIndexCursor = cursorCount++;
                 b.AllocCursor(outerIndexCursor + 1);
                 b.AddOp4Str(Opcode.OpenIndex, outerIndexCursor, 0, 0, outerIndexPlan.IndexName!);
@@ -3122,12 +3224,29 @@ public static partial class SelectCompiler
                     }
 
                     b.AddOp2(Opcode.IdxRowid, outerIndexCursor, outerIndexRowidReg);
-                    b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, outerAdvanceLabel, outerIndexRowidReg);
+                    if (outerIndexCoversJoinBody && outerIndexInfo != null && outerTableInfo != null)
+                    {
+                        outerCoveredColumnRegs = EmitCoveredIndexColumnCache(
+                            outerIndexInfo,
+                            outerTableInfo,
+                            cursorMap[0].cursor,
+                            outerIndexCursor,
+                            outerIndexRowidReg,
+                            ctx,
+                            b);
+                    }
+                    else
+                    {
+                        b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, outerAdvanceLabel, outerIndexRowidReg);
+                    }
                 }
                 if (earlyWhere != null)
                 {
                     int earlyCondReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(earlyWhere, earlyCondReg, ctx);
+                    if (outerCoveredColumnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(earlyWhere, earlyCondReg, ctx, outerCoveredColumnRegs);
+                    else
+                        ExprCompiler.Compile(earlyWhere, earlyCondReg, ctx);
                     b.AddOp2(Opcode.IfNot, earlyCondReg, outerAdvanceLabel);
                 }
                 for (int i = 1; i < cursorMap.Count; i++)
@@ -3149,7 +3268,10 @@ public static partial class SelectCompiler
                     }
                     else if (indexProbe[i] != null)
                     {
-                        ExprCompiler.Compile(indexProbe[i]!.Value.OuterKeyExpr, idxProbeKeyReg[i], ctx);
+                        if (outerCoveredColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(indexProbe[i]!.Value.OuterKeyExpr, idxProbeKeyReg[i], ctx, outerCoveredColumnRegs);
+                        else
+                            ExprCompiler.Compile(indexProbe[i]!.Value.OuterKeyExpr, idxProbeKeyReg[i], ctx);
                         if (matchedRegs[i] >= 0)
                             b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i], cursorMap[i].endLabel);
                         b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], 1);
@@ -3160,7 +3282,10 @@ public static partial class SelectCompiler
                         // Hash join probe: look up first matching inner rowid for current outer key.
                         hashJoinMatchReg[i] = ctx.AllocTemp();
                         int probeKeyReg = ctx.AllocTemp();
-                        ExprCompiler.Compile(hashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx);
+                        if (outerCoveredColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(hashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx, outerCoveredColumnRegs);
+                        else
+                            ExprCompiler.Compile(hashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx);
                         b.AddOp3(Opcode.ProbeHashTable, hashJoinHtId[i], probeKeyReg, hashJoinMatchReg[i]);
                         if (matchedRegs[i] >= 0)
                         {
@@ -3182,7 +3307,7 @@ public static partial class SelectCompiler
                 }
             }
 
-            Dictionary<(int Cursor, int Column), int>? predicateColumnRegs = null;
+            Dictionary<(int Cursor, int Column), int>? predicateColumnRegs = outerCoveredColumnRegs;
 
             for (int i = 1; i < cursorMap.Count; i++)
             {
@@ -3195,7 +3320,10 @@ public static partial class SelectCompiler
                 if (rowidProbeExpr[i] != null)
                 {
                     int rowidR = ctx.AllocTemp();
-                    ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
+                    if (outerCoveredColumnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(rowidProbeExpr[i]!, rowidR, ctx, outerCoveredColumnRegs);
+                    else
+                        ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
                     b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
                     b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
                     continue;
@@ -3209,7 +3337,10 @@ public static partial class SelectCompiler
                     if (indexProbe[i]!.Value.Residual != null)
                     {
                         int condRr = ctx.AllocTemp();
-                        ExprCompiler.Compile(indexProbe[i]!.Value.Residual!, condRr, ctx);
+                        if (outerCoveredColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(indexProbe[i]!.Value.Residual!, condRr, ctx, outerCoveredColumnRegs);
+                        else
+                            ExprCompiler.Compile(indexProbe[i]!.Value.Residual!, condRr, ctx);
                         b.AddOp2(Opcode.IfNot, condRr, skipLabel);
                     }
                     if (matchedRegs[i] >= 0)
@@ -3225,7 +3356,10 @@ public static partial class SelectCompiler
                     if (joinOnConds[i] != null)
                     {
                         int condRH = ctx.AllocTemp();
-                        ExprCompiler.Compile(joinOnConds[i]!, condRH, ctx);
+                        if (outerCoveredColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(joinOnConds[i]!, condRH, ctx, outerCoveredColumnRegs);
+                        else
+                            ExprCompiler.Compile(joinOnConds[i]!, condRH, ctx);
                         b.AddOp2(Opcode.IfNot, condRH, skipLabel);
                     }
                     if (matchedRegs[i] >= 0)
@@ -3233,7 +3367,10 @@ public static partial class SelectCompiler
                     continue;
                 }
                 int condR = ctx.AllocTemp();
-                ExprCompiler.Compile(joinOnConds[i]!, condR, ctx);
+                if (outerCoveredColumnRegs != null)
+                    ExprCompiler.CompileWithColumnCache(joinOnConds[i]!, condR, ctx, outerCoveredColumnRegs);
+                else
+                    ExprCompiler.Compile(joinOnConds[i]!, condR, ctx);
                 b.AddOp2(Opcode.IfNot, condR, skipLabel);
                 if (matchedRegs[i] >= 0)
                     b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
@@ -3241,12 +3378,17 @@ public static partial class SelectCompiler
 
             if (lateWhere != null)
             {
-                predicateColumnRegs = new Dictionary<(int Cursor, int Column), int>(4);
+                predicateColumnRegs = outerCoveredColumnRegs != null
+                    ? new Dictionary<(int Cursor, int Column), int>(outerCoveredColumnRegs)
+                    : new Dictionary<(int Cursor, int Column), int>(4);
                 if (!ExprCompiler.TryEmitJumpIfFalse(lateWhere, skipLabel, ctx, predicateColumnRegs))
                 {
-                    predicateColumnRegs = null;
+                    predicateColumnRegs = outerCoveredColumnRegs;
                     int condReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(lateWhere, condReg, ctx);
+                    if (outerCoveredColumnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(lateWhere, condReg, ctx, outerCoveredColumnRegs);
+                    else
+                        ExprCompiler.Compile(lateWhere, condReg, ctx);
                     b.AddOp2(Opcode.IfNot, condReg, skipLabel);
                 }
             }
