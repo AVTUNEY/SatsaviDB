@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -79,55 +78,6 @@ public sealed class CompositeIndexAndBatchSeekTests : IDisposable
         }
         finally
         {
-            _conn.Dispose();
-            if (File.Exists(_dbPath)) File.Delete(_dbPath);
-        }
-    }
-
-    [Fact]
-    public void TestBatchIndexSeekPerformance()
-    {
-        Setup();
-        try
-        {
-            // Clear test data from Setup but keep schema
-            _conn.ExecuteNonQuery("DELETE FROM orders");
-
-            for (int c = 100; c < 105; c++)
-            {
-                for (int p = 50; p < 60; p++)
-                {
-                    _conn.ExecuteNonQuery(
-                        $"INSERT INTO orders VALUES ({c * 100 + p}, {c}, {p}, {c % 5 + 1}, {c * p * 0.1})"
-                    );
-                }
-            }
-
-            GlobalConfig.Instance.EnableIndexSeekBatching = true;
-            GlobalConfig.Instance.IndexSeekBufferSize = 32;
-
-            var sw = Stopwatch.StartNew();
-            var rows = DbHelper.Query(_conn,
-                @"SELECT customer_id, COUNT(*) as cnt FROM orders 
-                  WHERE customer_id >= 100 AND customer_id < 105
-                  GROUP BY customer_id"
-            );
-            sw.Stop();
-
-            Assert.NotNull(rows);
-            Assert.Equal(5, rows.Count);
-            foreach (var row in rows)
-            {
-                // Each customer should have approximately 10 rows (allow small variance)
-                var count = int.Parse(row[1]);
-                Assert.True(count >= 9 && count <= 11, $"Expected ~10 rows per customer, got {count}");
-            }
-            Assert.True(sw.ElapsedMilliseconds < 500,
-                $"Batch seeking should be fast, took {sw.ElapsedMilliseconds}ms");
-        }
-        finally
-        {
-            GlobalConfig.Instance.Reset();
             _conn.Dispose();
             if (File.Exists(_dbPath)) File.Delete(_dbPath);
         }

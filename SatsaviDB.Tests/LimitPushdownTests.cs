@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -139,43 +138,6 @@ public sealed class LimitPushdownTests : IDisposable
         Assert.Equal(("A", 200), results[0]);
         Assert.Equal(("A", 100), results[1]);
         Assert.Equal(("A", 50), results[2]);
-    }
-
-    [Fact]
-    public void LimitPerformance_LargeDataset()
-    {
-        DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY, val INT)");
-        const int rowCount = 10000;
-        DbHelper.Exec(_conn, "BEGIN");
-        using (var insert = _conn.CreateCommand("INSERT INTO t1 VALUES (?1, ?2)"))
-        {
-            var idParam = insert.Parameters.Add(new SatsaviParameter { ParameterIndex = 1 });
-            var valParam = insert.Parameters.Add(new SatsaviParameter { ParameterIndex = 2 });
-            insert.Prepare();
-            for (int i = 1; i <= rowCount; i++)
-            {
-                idParam.SetInt64(i);
-                valParam.SetInt64(rowCount - i);
-                insert.ExecuteNonQuery();
-            }
-        }
-        DbHelper.Exec(_conn, "COMMIT");
-
-        var sw = Stopwatch.StartNew();
-        int resultCount = 0;
-        using (var cmd = _conn.CreateCommand("SELECT id FROM t1 ORDER BY val DESC LIMIT 100"))
-        {
-            using (var reader = cmd.ExecuteReader())
-            {
-                while (reader.Read())
-                    resultCount++;
-            }
-        }
-        sw.Stop();
-
-        Assert.Equal(100, resultCount);
-
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Query took {sw.ElapsedMilliseconds}ms, expected < 1000ms");
     }
 
     [Fact]

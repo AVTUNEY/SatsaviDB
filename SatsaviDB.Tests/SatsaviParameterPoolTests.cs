@@ -157,40 +157,6 @@ namespace SatsaviDB.Tests
         }
 
         [Fact]
-        public void AllocationBenchmark_PoolVsNew()
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-
-            var mem1 = GC.GetTotalMemory(true);
-            for (int i = 0; i < 1000; i++)
-            {
-                var p = SatsaviParameterPool.Rent();
-                p.SetInt64(i);
-                SatsaviParameterPool.Return(p);
-            }
-            var mem2 = GC.GetTotalMemory(false);
-            var poolAlloc = Math.Max(0, mem2 - mem1);
-
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-
-            mem1 = GC.GetTotalMemory(true);
-            for (int i = 0; i < 1000; i++)
-            {
-                var p = new SatsaviParameter();
-                p.SetInt64(i);
-            }
-            mem2 = GC.GetTotalMemory(false);
-            var newAlloc = Math.Max(0, mem2 - mem1);
-
-            Assert.True(poolAlloc >= 0);
-            Assert.True(newAlloc >= 0);
-        }
-
-        [Fact]
         public void RentedParameter_CanBeModified()
         {
             var p = SatsaviParameterPool.Rent();

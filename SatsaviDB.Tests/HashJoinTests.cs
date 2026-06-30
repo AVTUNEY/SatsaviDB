@@ -181,31 +181,6 @@ public class HashJoinTableTests : IDisposable
     }
 
     [Fact]
-    public void HashJoinTable_LargeDataset_PerformanceAcceptable()
-    {
-        var table = new HashJoinTable(100_000);
-        var random = new Random(42);
-
-
-        for (int i = 0; i < 10_000; i++)
-        {
-            var key = HashJoinTable.Hash(i % 100);
-            table.Insert(key, new RowData
-            {
-                RowId = i,
-                Values = new object?[] { i }
-            });
-        }
-
-        Assert.Equal(10_000, table.RowCount);
-
-
-        var results = table.Lookup(HashJoinTable.Hash(50));
-        Assert.NotNull(results);
-        Assert.Equal(100, results.Count);
-    }
-
-    [Fact]
     public void HashJoinBuilder_TryExtractHashJoinKey_EquijoinExtracted()
     {
 

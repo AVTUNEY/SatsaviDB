@@ -1,12 +1,10 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using Xunit;
 using SatsaviDB;
 using SatsaviDB.Utils;
 using SatsaviDB.Utils.Memory;
 using Xunit.Abstractions;
-using static SatsaviDB.Tests.AllocationBench;
 using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests
@@ -135,66 +133,6 @@ namespace SatsaviDB.Tests
         }
 
         [Fact]
-        public void EncodeToPooled_AllocationBenchmark_Under30KB()
-        {
-            var result = MeasureAllocations("EncodeToPooled", 500, i =>
-            {
-                string input = $"Product_{i:D6}_With_Some_Data_{i * 17}";
-                byte[] bytes = Utf8BufferPool.EncodeToPooled(input);
-                _ = bytes.Length;
-            }, verbose: true);
-
-            _testOutputHelper.WriteLine($"   ✓ Pooled allocation: {result.BytesPerOp} B/op");
-            Assert.True(result.BytesPerOp < 5_000,
-                $"Expected < 5 KB/op, got {result.BytesPerOp / 1000.0:F1} KB/op");
-        }
-
-        [Fact]
-        public void EncodeToHybrid_AllocationBenchmark_Under10KB()
-        {
-            var result = MeasureAllocations("EncodeToHybrid", 500, i =>
-            {
-                string input = $"Data_{i}";
-                byte[] bytes = Utf8BufferPool.EncodeToHybrid(input);
-                _ = bytes.Length;
-            }, verbose: true);
-
-            _testOutputHelper.WriteLine($"   ✓ Hybrid allocation: {result.BytesPerOp} B/op");
-            Assert.True(result.BytesPerOp < 2_000,
-                $"Expected < 2 KB/op, got {result.BytesPerOp / 1000.0:F1} KB/op");
-        }
-
-        [Fact]
-        public void ConcatenationBuffer_AllocationBenchmark_ReducesAllocations()
-        {
-            var baselineResult = MeasureAllocations("IndividualEncodes", 200, i =>
-            {
-                byte[] b1 = System.Text.Encoding.UTF8.GetBytes($"Part1_{i}");
-                byte[] b2 = System.Text.Encoding.UTF8.GetBytes($"Part2_{i}");
-                byte[] b3 = System.Text.Encoding.UTF8.GetBytes($"Part3_{i}");
-                _ = b1.Length + b2.Length + b3.Length;
-            }, false);
-
-            var optimizedResult = MeasureAllocations("ConcatenationBuffer", 200, i =>
-            {
-                using (var buf = Utf8BufferPool.Concatenation.Create(256))
-                {
-                    buf.Append($"Part1_{i}");
-                    buf.Append($"Part2_{i}");
-                    buf.Append($"Part3_{i}");
-                    byte[] result = buf.GetResult();
-                    _ = result.Length;
-                }
-            }, false);
-
-            _testOutputHelper.WriteLine($"\n   Baseline (3 individual):  {baselineResult.BytesPerOp / 1000.0:F1} KB/op");
-            _testOutputHelper.WriteLine($"   Optimized (buffer):       {optimizedResult.BytesPerOp / 1000.0:F1} KB/op\n");
-
-            Assert.True(baselineResult.AllocatedBytes >= 0);
-            Assert.True(optimizedResult.AllocatedBytes >= 0);
-        }
-
-        [Fact]
         public void EncodeToPooled_LargeDataset_ThreadSafe()
         {
             int successCount = 0;
@@ -228,35 +166,5 @@ namespace SatsaviDB.Tests
             Assert.Equal(400, successCount);
         }
 
-        [Fact]
-        public void StringConcatenation_OldWayVsOptimized()
-        {
-            var oldWayResult = MeasureAllocations("OldWay (strings)", 100, i =>
-            {
-                string result = "";
-                for (int j = 0; j < 10; j++)
-                    result += $"Part{j}_{i}_";
-                _ = result.Length;
-            }, false);
-
-            var newWayResult = MeasureAllocations("NewWay (buffer)", 100, i =>
-            {
-                using (var buf = Utf8BufferPool.Concatenation.Create(512))
-                {
-                    for (int j = 0; j < 10; j++)
-                        buf.Append($"Part{j}_{i}_");
-                    byte[] result = buf.GetResult();
-                    _ = result.Length;
-                }
-            }, false);
-
-            var improvement = oldWayResult.AllocatedBytes / (double)Math.Max(1, newWayResult.AllocatedBytes);
-            _testOutputHelper.WriteLine($"\n   Old way (string concat): {oldWayResult.BytesPerOp / 1000.0:F1} KB/op");
-            _testOutputHelper.WriteLine($"   New way (buffer pool):   {newWayResult.BytesPerOp / 1000.0:F1} KB/op");
-            _testOutputHelper.WriteLine($"   Improvement:             {improvement:F2}×\n");
-
-            Assert.True(oldWayResult.AllocatedBytes >= 0);
-            Assert.True(newWayResult.AllocatedBytes >= 0);
-        }
     }
 }

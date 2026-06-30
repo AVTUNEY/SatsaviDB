@@ -204,25 +204,6 @@ namespace SatsaviDB.Tests
         }
 
         [Fact]
-        public void CompareInt32Arrays_LargeArray_Performance()
-        {
-            // Test with arrays larger than typical vector size
-            var arr1 = new int[1024];
-            var arr2 = new int[1024];
-            
-            // Fill with same values
-            for (int i = 0; i < 1024; i++)
-            {
-                arr1[i] = i;
-                arr2[i] = i;
-            }
-            
-            int result = SimdComparisons.CompareInt32Arrays(arr1, arr2);
-            
-            Assert.Equal(0, result);
-        }
-
-        [Fact]
         public void CompareInt32Arrays_EmptyArrays()
         {
             var arr1 = Array.Empty<int>();

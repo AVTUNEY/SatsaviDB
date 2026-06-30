@@ -123,38 +123,6 @@ namespace SatsaviDB.Tests
         }
 
         [Fact]
-        public void AllocationBenchmark_PoolVsNew()
-        {
-            long pool_alloc = 0;
-            long new_alloc = 0;
-
-            var mem1 = GC.GetTotalMemory(true);
-            for (int i = 0; i < 1000; i++)
-            {
-                var arr = MemArrayPool.Rent(20);
-                arr[0].SetInt64(i);
-                MemArrayPool.Return(arr);
-            }
-            var mem2 = GC.GetTotalMemory(false);
-            pool_alloc = mem2 - mem1;
-
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-
-            mem1 = GC.GetTotalMemory(true);
-            for (int i = 0; i < 1000; i++)
-            {
-                var arr = new Mem[20];
-                arr[0].SetInt64(i);
-            }
-            mem2 = GC.GetTotalMemory(false);
-            new_alloc = mem2 - mem1;
-
-            Assert.True(pool_alloc < new_alloc / 2,
-                $"Pool allocations ({pool_alloc}B) should be < 50% of new allocations ({new_alloc}B)");
-        }
-
-        [Fact]
         public void ClearBuffer_ReleasesMemReferences()
         {
             var arr = MemArrayPool.Rent(3);

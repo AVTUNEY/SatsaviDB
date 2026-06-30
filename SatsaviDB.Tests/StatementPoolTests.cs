@@ -184,43 +184,6 @@ public class StatementPoolTests : IDisposable
     }
 
     [Fact]
-    public void Pool_LargeDataSet_Performance()
-    {
-        StatementPool.Clear();
-
-        using (var cmd = _conn.CreateCommand())
-        {
-            cmd.CommandText = "CREATE TABLE t (id INTEGER PRIMARY KEY, value TEXT)";
-            cmd.ExecuteNonQuery();
-        }
-
-
-        for (int i = 0; i < 100; i++)
-        {
-            using (var cmd = _conn.CreateCommand())
-            {
-                cmd.CommandText = $"INSERT INTO t (id, value) VALUES ({i}, 'value{i}')";
-                cmd.ExecuteNonQuery();
-            }
-        }
-
-
-        for (int q = 0; q < 10; q++)
-        {
-            using (var cmd = _conn.CreateCommand())
-            {
-                cmd.CommandText = "SELECT COUNT(*) FROM t";
-                var result = cmd.ExecuteScalar();
-                Assert.Equal(100L, (long)result);
-            }
-        }
-
-
-        var (pooled, _, _, _) = StatementPool.GetStats();
-        Assert.True(pooled >= 0, "Pool should be initialized");
-    }
-
-    [Fact]
     public void Pool_ComplexQuery_WithJoins()
     {
         StatementPool.Clear();

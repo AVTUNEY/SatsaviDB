@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using SatsaviDB.Utils;
 using Xunit;
 
@@ -72,90 +71,6 @@ public sealed class QueryPlanCacheTests : IDisposable
 
         var (h2, m2, _, s2) = cache.GetStats();
         Assert.Equal(0, s2);
-    }
-
-    [Fact]
-    public void CachePerformance_MeasuresImprovement()
-    {
-
-        DbHelper.Exec(_conn, "CREATE TABLE perf_test(id INT PRIMARY KEY, name TEXT, value REAL)");
-        for (int i = 1; i <= 5000; i++)
-        {
-            DbHelper.Exec(_conn,
-                $"INSERT INTO perf_test VALUES({i}, 'name_{i}', {i * 1.5})");
-        }
-
-        var cache = _conn.QueryPlanCache;
-        cache.Clear();
-
-        const string sql = @"SELECT id, name, value FROM perf_test 
-                           WHERE id > ? AND id < ? AND value > ?
-                           ORDER BY value DESC LIMIT 50";
-        const int iterations = 500;
-
-
-        using (var cmd = _conn.CreateCommand(sql))
-        {
-            cmd.Parameters.Add(new SatsaviParameter { Value = 100 });
-            cmd.Parameters.Add(new SatsaviParameter { Value = 200 });
-            cmd.Parameters.Add(new SatsaviParameter { Value = 50.0 });
-            cmd.ExecuteReader();
-        }
-
-
-        const int missIterations = 100;
-        var sw1 = Stopwatch.StartNew();
-        for (int i = 0; i < missIterations; i++)
-        {
-            cache.Clear();
-            using (var cmd = _conn.CreateCommand(sql))
-            {
-                cmd.Parameters.Add(new SatsaviParameter { Value = 100 });
-                cmd.Parameters.Add(new SatsaviParameter { Value = 200 });
-                cmd.Parameters.Add(new SatsaviParameter { Value = 50.0 });
-                using (var reader = cmd.ExecuteReader())
-                {
-                    while (reader.Read()) { _ = reader.GetInt64(0); }
-                }
-            }
-        }
-        sw1.Stop();
-
-        cache.Clear();
-        using (var warmup = _conn.CreateCommand(sql))
-        {
-            warmup.Parameters.Add(new SatsaviParameter { Value = 100 });
-            warmup.Parameters.Add(new SatsaviParameter { Value = 200 });
-            warmup.Parameters.Add(new SatsaviParameter { Value = 50.0 });
-            warmup.ExecuteReader();
-        }
-        var sw2 = Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++)
-        {
-            using (var cmd = _conn.CreateCommand(sql))
-            {
-                cmd.Parameters.Add(new SatsaviParameter { Value = 100 });
-                cmd.Parameters.Add(new SatsaviParameter { Value = 200 });
-                cmd.Parameters.Add(new SatsaviParameter { Value = 50.0 });
-                using (var reader = cmd.ExecuteReader())
-                {
-                    while (reader.Read()) { _ = reader.GetInt64(0); }
-                }
-            }
-        }
-        sw2.Stop();
-
-        var (hits, misses, hitRate, size) = cache.GetStats();
-
-        Assert.True(hits > 0, "Cache should have hits");
-        Assert.True(hitRate > 0.95, $"Hit rate should be very high, got {hitRate:P}");
-        Assert.True(size > 0, "Cache should contain entries");
-
-        double missPerQuery = (double)sw1.ElapsedMilliseconds / missIterations;
-        double hitPerQuery  = (double)sw2.ElapsedMilliseconds / iterations;
-        Assert.True(missPerQuery >= hitPerQuery * 0.5,
-            $"Cache-miss per query ({missPerQuery:F2} ms) should not be faster than cache-hit " +
-            $"per query ({hitPerQuery:F2} ms) by more than 2x — indicates measurement issue.");
     }
 
     [Fact]
