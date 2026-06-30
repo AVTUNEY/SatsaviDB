@@ -3478,9 +3478,13 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.Analyze:
                     {
-
-
-
+                        if (_v.Db is SatsaviConnection analyzeConn)
+                        {
+                            analyzeConn.Schema.RefreshStatistics();
+                            GlobalConfig.Instance.QueryPlanCache.Clear();
+                            analyzeConn.QueryPlanCache.Clear();
+                            analyzeConn.InvalidateSchemaKey();
+                        }
                         break;
                     }
 

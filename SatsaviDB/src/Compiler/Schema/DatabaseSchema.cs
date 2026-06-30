@@ -15,6 +15,7 @@ public class DatabaseSchema
         new(StringComparer.OrdinalIgnoreCase);
 
     public int SchemaVersion { get; private set; }
+    public int StatisticsVersion { get; private set; }
 
     public SatsaviDB.Vdbe.Mem[]? TriggerNewRow { get; set; }
     public SatsaviDB.Vdbe.Mem[]? TriggerOldRow { get; set; }
@@ -79,6 +80,47 @@ public class DatabaseSchema
         => _indexesByTable.TryGetValue(tableName, out var list)
             ? list
             : Array.Empty<IndexInfo>();
+
+    public void RefreshStatistics()
+    {
+        foreach (var idx in _indexes.Values)
+            RefreshIndexStatistics(idx);
+        StatisticsVersion++;
+    }
+
+    private static void RefreshIndexStatistics(IndexInfo idx)
+    {
+        int keyColumns = idx.Columns.Count;
+        var stats = new IndexStatistics
+        {
+            RowCount = idx.Entries.Count,
+            DistinctPrefixCounts = keyColumns == 0 ? Array.Empty<long>() : new long[keyColumns]
+        };
+
+        if (idx.Entries.Count == 0 || keyColumns == 0)
+        {
+            idx.Statistics = stats;
+            return;
+        }
+
+        for (int prefix = 1; prefix <= keyColumns; prefix++)
+        {
+            long distinct = 1;
+            var previous = idx.Entries[0].Keys;
+            for (int i = 1; i < idx.Entries.Count; i++)
+            {
+                var current = idx.Entries[i].Keys;
+                if (IndexInfo.CompareKeys(previous, current, prefix) != 0)
+                {
+                    distinct++;
+                    previous = current;
+                }
+            }
+            stats.DistinctPrefixCounts[prefix - 1] = distinct;
+        }
+
+        idx.Statistics = stats;
+    }
 
     public void AddTrigger(TriggerInfo trig)
     {

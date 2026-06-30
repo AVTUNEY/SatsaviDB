@@ -1885,6 +1885,16 @@ public static partial class SelectCompiler
                                 sel.WithTies,
                                 sel.Distinct,
                                 out _);
+                            if (!plannedIndexProvidesOrder)
+                            {
+                                plannedIndexProvidesOrder = TryUseIndexForEqualityPrefixOrder(
+                                    plannedIndex,
+                                    singleTablePlan,
+                                    sel.OrderBy,
+                                    sel.WithTies,
+                                    sel.Distinct,
+                                    out _);
+                            }
                         }
                     }
                 }
@@ -2075,6 +2085,16 @@ public static partial class SelectCompiler
                                 sel.WithTies,
                                 sel.Distinct,
                                 out reverseRangeScan);
+                            if (!canUseIndexOrder)
+                            {
+                                canUseIndexOrder = TryUseIndexForEqualityPrefixOrder(
+                                    idxInfo3,
+                                    qplan,
+                                    sel.OrderBy,
+                                    sel.WithTies,
+                                    sel.Distinct,
+                                    out reverseRangeScan);
+                            }
                         }
 
                         int idxCsr3 = cursorCount++;
@@ -2101,7 +2121,7 @@ public static partial class SelectCompiler
                                 CompileIndexPrefix(keyReg3);
                             else
                                 ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, keyReg3, ctx);
-                            b.AddOp4Int(Opcode.SeekGE, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);
+                            b.AddOp4Int(reverseRangeScan ? Opcode.SeekLE : Opcode.SeekGE, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);
                         }
                         else if (qplan.Type == QueryPlan.PlanType.IndexIsNull)
                         {
@@ -2157,7 +2177,7 @@ public static partial class SelectCompiler
                             qplan.Type == QueryPlan.PlanType.IndexIsNull)
                         {
 
-                            b.AddOp4Int(Opcode.IdxGT, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);
+                            b.AddOp4Int(reverseRangeScan ? Opcode.IdxLT : Opcode.IdxGT, idxCsr3, idxExitL, keyReg3, nIdxKeyCols);
                         }
                         else if (qplan.UpperBound != null)
                         {
@@ -2229,6 +2249,68 @@ public static partial class SelectCompiler
                             else
                             {
                                 if (coveredSkipLabel != -1) b.ResolveLabel(coveredSkipLabel);
+                                b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, idxCsr3, idxLoopTop);
+                                b.ResolveLabel(idxExitL);
+                            }
+
+                            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
+                            b.AddOp0(Opcode.Halt);
+                            b.SetNumCols(nCols);
+                            for (int i = 0; i < nCols; i++)
+                            {
+                                string cn4 = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+                                b.SetColName(i, 0, cn4);
+                            }
+                            return;
+                        }
+
+                        if (qplan.RemainingTerms.Count > 0 &&
+                            (!hasOrderBy || canUseIndexOrder) &&
+                            CanUseCoveredIndexResult(idxInfo3, tInfo, resultExprs, ctx) &&
+                            CanEvaluatePredicateFromCoveredIndex(idxInfo3, tInfo, sel.Where, ctx))
+                        {
+                            var coveredPredicateColumnRegs = EmitCoveredIndexColumnCache(
+                                idxInfo3,
+                                tInfo,
+                                tCursor,
+                                idxCsr3,
+                                idxRowidReg,
+                                ctx,
+                                b);
+
+                            int coveredPredicateSkip = b.MakeLabel();
+                            if (!ExprCompiler.TryEmitJumpIfFalse(sel.Where!, coveredPredicateSkip, ctx, coveredPredicateColumnRegs))
+                                throw new InvalidOperationException("Covered index predicate could not be compiled.");
+
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipCoveredPredicate = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipCoveredPredicate);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                b.AddOp2(Opcode.Goto, 0, coveredPredicateSkip);
+                                b.ResolveLabel(dontSkipCoveredPredicate);
+                            }
+
+                            int coveredPredicateBase = ctx.AllocTemp(Math.Max(nCols, 1));
+                            for (int i = 0; i < nCols; i++)
+                            {
+                                if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, coveredPredicateBase + i, ctx, coveredPredicateColumnRegs))
+                                    ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, coveredPredicateBase + i, ctx, coveredPredicateColumnRegs);
+                            }
+                            b.AddOp2(Opcode.ResultRow, coveredPredicateBase, nCols);
+
+                            if (limitReg >= 0)
+                            {
+                                int limitHitCoveredPredicate = b.MakeLabel();
+                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitCoveredPredicate);
+                                b.ResolveLabel(coveredPredicateSkip);
+                                b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, idxCsr3, idxLoopTop);
+                                b.ResolveLabel(idxExitL);
+                                b.ResolveLabel(limitHitCoveredPredicate);
+                            }
+                            else
+                            {
+                                b.ResolveLabel(coveredPredicateSkip);
                                 b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, idxCsr3, idxLoopTop);
                                 b.ResolveLabel(idxExitL);
                             }

@@ -14,6 +14,7 @@ public class IndexInfo
     public List<Expr?> ColumnExprs = new();
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
+    public IndexStatistics? Statistics;
 
     public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
     {
@@ -230,5 +231,24 @@ public class IndexInfo
         if (na == 0) return nb == 0 ? 0 : -1;
         if (nb == 0) return 1;
         return a.Z!.AsSpan(0, na).SequenceCompareTo(b.Z!.AsSpan(0, nb));
+    }
+}
+
+public sealed class IndexStatistics
+{
+    public long RowCount;
+    public long[] DistinctPrefixCounts = Array.Empty<long>();
+
+    public long AverageRowsPerPrefix(int prefixColumns)
+    {
+        if (prefixColumns <= 0 || RowCount <= 0)
+            return Math.Max(1, RowCount);
+        if (DistinctPrefixCounts.Length < prefixColumns)
+            return Math.Max(1, RowCount);
+
+        long distinct = DistinctPrefixCounts[prefixColumns - 1];
+        if (distinct <= 0)
+            return Math.Max(1, RowCount);
+        return Math.Max(1, (RowCount + distinct - 1) / distinct);
     }
 }

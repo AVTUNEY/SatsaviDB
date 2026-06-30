@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Text;
 using SatsaviDB.Functions;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
@@ -629,6 +630,121 @@ public static partial class SelectCompiler
         }
 
         return true;
+    }
+
+    private static Dictionary<(int Cursor, int Column), int> EmitCoveredIndexColumnCache(
+        IndexInfo index,
+        TableInfo table,
+        int tableCursor,
+        int indexCursor,
+        int rowidReg,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        var columnRegs = new Dictionary<(int Cursor, int Column), int>(index.Columns.Count + 1);
+
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (IsIntegerPrimaryKey(table.Columns[i]))
+            {
+                columnRegs[(tableCursor, i)] = rowidReg;
+                break;
+            }
+        }
+
+        for (int k = 0; k < index.Columns.Count; k++)
+        {
+            if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
+                continue;
+
+            int tableColumn = index.ColumnIndexes.Count > k ? index.ColumnIndexes[k] : table.ColumnIndex(index.Columns[k]);
+            if (tableColumn < 0)
+                continue;
+
+            int reg = ctx.AllocTemp();
+            b.AddOp3(Opcode.Column, indexCursor, k, reg);
+            columnRegs[(tableCursor, tableColumn)] = reg;
+        }
+
+        return columnRegs;
+    }
+
+    private static bool CanEvaluatePredicateFromCoveredIndex(
+        IndexInfo index,
+        TableInfo table,
+        Expr? expr,
+        CompileContext ctx)
+    {
+        if (expr == null)
+            return true;
+
+        switch (expr.Kind)
+        {
+            case ExprKind.Column:
+                return IsCoveredColumnRef(index, table, expr, ctx);
+
+            case ExprKind.Lit_Int:
+            case ExprKind.Lit_Float:
+            case ExprKind.Lit_String:
+            case ExprKind.Lit_Blob:
+            case ExprKind.Lit_Null:
+            case ExprKind.Variable:
+                return true;
+
+            case ExprKind.Binary:
+                if (expr.Args == null || expr.Args.Count != 2)
+                    return false;
+                string op = expr.Name ?? "";
+                if (!IsCoveredPredicateBinaryOp(op))
+                    return false;
+                return CanEvaluatePredicateFromCoveredIndex(index, table, expr.Args[0], ctx) &&
+                       CanEvaluatePredicateFromCoveredIndex(index, table, expr.Args[1], ctx);
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsCoveredPredicateBinaryOp(string op)
+        => string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(op, "OR", StringComparison.OrdinalIgnoreCase) ||
+           op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=";
+
+    private static bool IsCoveredColumnRef(IndexInfo index, TableInfo table, Expr expr, CompileContext ctx)
+    {
+        if (expr.Name == null)
+            return false;
+
+        if (expr.TableName != null)
+        {
+            bool tableMatches = false;
+            foreach (var (alias, ti, _) in ctx.Tables)
+            {
+                if (!ReferenceEquals(ti, table))
+                    continue;
+                tableMatches =
+                    string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+                break;
+            }
+            if (!tableMatches)
+                return false;
+        }
+
+        var colInfo = table.Columns.FirstOrDefault(c =>
+            string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+        if (colInfo != null && IsIntegerPrimaryKey(colInfo))
+            return true;
+
+        for (int k = 0; k < index.Columns.Count; k++)
+        {
+            if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
+                continue;
+            if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     private static void EmitHavingAndResult(Select sel, int resultBase, int nCols,
@@ -1281,7 +1397,7 @@ public static partial class SelectCompiler
             if (idx.WhereExpr != null && !PartialIndexCompatible(idx.WhereExpr, terms, alias)) continue;
             if (TryBuildCompositeIndexPlan(idx, terms, alias, plan, out var compositePlan))
             {
-                int cost = ScoreIndexPlan(compositePlan);
+                int cost = ScoreIndexPlan(compositePlan, idx);
                 if (cost < bestIndexCost)
                 {
                     bestIndexCost = cost;
@@ -1291,7 +1407,7 @@ public static partial class SelectCompiler
 
             if (TryBuildSingleColumnIndexPlan(idx, terms, alias, plan, caseSensitiveLike, out var singlePlan))
             {
-                int cost = ScoreIndexPlan(singlePlan);
+                int cost = ScoreIndexPlan(singlePlan, idx);
                 if (cost < bestIndexCost)
                 {
                     bestIndexCost = cost;
@@ -1445,8 +1561,11 @@ public static partial class SelectCompiler
         plan.RemainingTerms.Remove(term);
     }
 
-    private static int ScoreIndexPlan(QueryPlan plan)
+    private static int ScoreIndexPlan(QueryPlan plan, IndexInfo index)
     {
+        if (index.Statistics != null)
+            return ScoreIndexPlanWithStatistics(plan, index);
+
         int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
         return plan.Type switch
         {
@@ -1457,6 +1576,162 @@ public static partial class SelectCompiler
             QueryPlan.PlanType.IndexLikePrefixRange => 2_200,
             _ => 10_000,
         };
+    }
+
+    private static int ScoreIndexPlanWithStatistics(QueryPlan plan, IndexInfo index)
+    {
+        var stats = index.Statistics!;
+        long totalRows = Math.Max(1, stats.RowCount);
+        long estimatedRows = totalRows;
+        int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
+
+        switch (plan.Type)
+        {
+            case QueryPlan.PlanType.IndexEquality:
+                estimatedRows = stats.AverageRowsPerPrefix(Math.Max(1, prefixCount));
+                if (index.Unique && Math.Max(1, prefixCount) >= index.Columns.Count)
+                    estimatedRows = 1;
+                break;
+
+            case QueryPlan.PlanType.IndexMultiPoint:
+                int inCount = plan.InValues?.Count ?? 1;
+                estimatedRows = stats.AverageRowsPerPrefix(1) * Math.Max(1, inCount);
+                break;
+
+            case QueryPlan.PlanType.IndexIsNull:
+                estimatedRows = stats.AverageRowsPerPrefix(1);
+                break;
+
+            case QueryPlan.PlanType.IndexRange:
+                if (TryEstimateLiteralRangeRows(index, plan, prefixCount, out long literalRangeRows))
+                    estimatedRows = literalRangeRows;
+                else
+                {
+                    long rangeBase = prefixCount > 0 ? stats.AverageRowsPerPrefix(prefixCount) : totalRows;
+                    estimatedRows = Math.Max(1, rangeBase / 4);
+                }
+                break;
+
+            case QueryPlan.PlanType.IndexLikePrefixRange:
+                estimatedRows = Math.Max(1, totalRows / 10);
+                break;
+        }
+
+        if (estimatedRows > int.MaxValue / 4)
+            estimatedRows = int.MaxValue / 4;
+
+        int typePenalty = plan.Type switch
+        {
+            QueryPlan.PlanType.IndexEquality => 0,
+            QueryPlan.PlanType.IndexIsNull => 10,
+            QueryPlan.PlanType.IndexMultiPoint => 20,
+            QueryPlan.PlanType.IndexRange => 40,
+            QueryPlan.PlanType.IndexLikePrefixRange => 60,
+            _ => 1_000,
+        };
+        int residualPenalty = plan.RemainingTerms.Count * 5;
+        int prefixBonus = prefixCount * 2;
+        return (int)estimatedRows + typePenalty + residualPenalty - prefixBonus;
+    }
+
+    private static bool TryEstimateLiteralRangeRows(
+        IndexInfo index,
+        QueryPlan plan,
+        int prefixCount,
+        out long rowCount)
+    {
+        rowCount = 0;
+        if (index.Entries.Count == 0)
+            return true;
+
+        if (!TryBuildRangePrefixKey(plan, prefixCount, out var prefixKey))
+            return false;
+
+        int nSearchCols = prefixCount + 1;
+        int start;
+        if (plan.LowerBound != null)
+        {
+            if (!TryBuildRangeBoundKey(prefixKey, plan.LowerBound.Value.ValueExpr, out var lowerKey))
+                return false;
+            start = plan.LowerOp == ">" ? index.FindFirstGT(lowerKey, nSearchCols) : index.FindFirstGE(lowerKey, nSearchCols);
+        }
+        else if (prefixCount > 0)
+        {
+            start = index.FindFirstGE(prefixKey, prefixCount);
+        }
+        else
+        {
+            start = 0;
+        }
+
+        int end;
+        if (plan.UpperBound != null)
+        {
+            if (!TryBuildRangeBoundKey(prefixKey, plan.UpperBound.Value.ValueExpr, out var upperKey))
+                return false;
+            end = plan.UpperOp == "<" ? index.FindFirstGE(upperKey, nSearchCols) : index.FindFirstGT(upperKey, nSearchCols);
+        }
+        else if (prefixCount > 0)
+        {
+            end = index.FindFirstGT(prefixKey, prefixCount);
+        }
+        else
+        {
+            end = index.Entries.Count;
+        }
+
+        rowCount = Math.Max(1, end - start);
+        return true;
+    }
+
+    private static bool TryBuildRangePrefixKey(QueryPlan plan, int prefixCount, out Mem[] key)
+    {
+        key = prefixCount == 0 ? Array.Empty<Mem>() : new Mem[prefixCount];
+        if (prefixCount == 0)
+            return true;
+        if (plan.IndexPrefixTerms == null || plan.IndexPrefixTerms.Count < prefixCount)
+            return false;
+
+        for (int i = 0; i < prefixCount; i++)
+        {
+            if (!TryLiteralExprToMem(plan.IndexPrefixTerms[i].ValueExpr, out key[i]))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryBuildRangeBoundKey(Mem[] prefixKey, Expr boundExpr, out Mem[] key)
+    {
+        key = new Mem[prefixKey.Length + 1];
+        for (int i = 0; i < prefixKey.Length; i++)
+            key[i] = prefixKey[i];
+        return TryLiteralExprToMem(boundExpr, out key[prefixKey.Length]);
+    }
+
+    private static bool TryLiteralExprToMem(Expr expr, out Mem mem)
+    {
+        mem = new Mem();
+        switch (expr.Kind)
+        {
+            case ExprKind.Lit_Int:
+                mem = new Mem { Flags = MemFlags.Int, I = expr.IntVal };
+                return true;
+            case ExprKind.Lit_Float:
+                mem = new Mem { Flags = MemFlags.Real, R = expr.FloatVal };
+                return true;
+            case ExprKind.Lit_String:
+                {
+                    var bytes = Encoding.UTF8.GetBytes(expr.StrVal ?? "");
+                    mem = new Mem { Flags = MemFlags.Str | MemFlags.Static, Z = bytes, N = bytes.Length, Enc = 1 };
+                    return true;
+                }
+            case ExprKind.Lit_Null:
+                mem = new Mem { Flags = MemFlags.Null };
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static bool TryBuildCompositeIndexPlan(
@@ -1526,7 +1801,23 @@ public static partial class SelectCompiler
         }
 
         if (prefixTerms.Count < 2)
+        {
+            if (prefixTerms.Count == 1 && idx.Columns.Count > 1)
+            {
+                compositePlan = new QueryPlan
+                {
+                    Type = QueryPlan.PlanType.IndexEquality,
+                    IndexName = idx.Name,
+                    EqualityTerm = prefixTerms[0],
+                    IndexPrefixTerms = prefixTerms
+                };
+                compositePlan.RemainingTerms.AddRange(basePlan.RemainingTerms);
+                AddUsedTerm(compositePlan, prefixTerms[0]);
+                return true;
+            }
+
             return false;
+        }
 
         compositePlan = new QueryPlan
         {
@@ -1712,6 +2003,49 @@ public static partial class SelectCompiler
 
         bool indexDesc = index.Descending.Count > 0 && index.Descending[0];
         reverseScan = indexDesc != orderBy[0].Desc;
+        return true;
+    }
+
+    internal static bool TryUseIndexForEqualityPrefixOrder(
+        IndexInfo index,
+        QueryPlan plan,
+        List<OrderByItem>? orderBy,
+        bool withTies,
+        bool distinct,
+        out bool reverseScan)
+    {
+        reverseScan = false;
+        if (withTies || distinct || orderBy == null || orderBy.Count == 0)
+            return false;
+        if (plan.Type != QueryPlan.PlanType.IndexEquality || plan.IndexPrefixTerms == null)
+            return false;
+
+        int prefixCount = plan.IndexPrefixTerms.Count;
+        if (prefixCount <= 0 || index.Columns.Count < prefixCount + orderBy.Count)
+            return false;
+
+        bool? reverse = null;
+        for (int i = 0; i < orderBy.Count; i++)
+        {
+            var expr = orderBy[i].Expr;
+            if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+                return false;
+
+            int indexCol = prefixCount + i;
+            if (index.ColumnExprs.Count > indexCol && index.ColumnExprs[indexCol] != null)
+                return false;
+            if (!string.Equals(index.Columns[indexCol], expr.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            bool indexDesc = index.Descending.Count > indexCol && index.Descending[indexCol];
+            bool columnNeedsReverse = indexDesc != orderBy[i].Desc;
+            if (reverse == null)
+                reverse = columnNeedsReverse;
+            else if (reverse.Value != columnNeedsReverse)
+                return false;
+        }
+
+        reverseScan = reverse == true;
         return true;
     }
 

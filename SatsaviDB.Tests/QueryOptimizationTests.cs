@@ -159,6 +159,72 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void EqualityPrefixCompositeIndex_SatisfiesOrderByWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_category_amount ON sales(category, amount)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO sales VALUES
+                (1, 7, 30, 'c'),
+                (2, 7, 10, 'a'),
+                (3, 8, 5, 'x'),
+                (4, 7, 20, 'b')
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, amount FROM sales WHERE category = 7 ORDER BY amount LIMIT 2");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["7", "10"], rows[0]);
+        Assert.Equal(["7", "20"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category, amount FROM sales WHERE category = 7 ORDER BY amount LIMIT 2", col: 1);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterInsert", opcodes);
+        Assert.Contains("OpenIndex", opcodes);
+    }
+
+    [Fact]
+    public void EqualityPrefixCompositeIndex_CanReverseForOrderByWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_category_amount ON sales(category, amount)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO sales VALUES
+                (1, 7, 30, 'c'),
+                (2, 7, 10, 'a'),
+                (3, 8, 5, 'x'),
+                (4, 7, 20, 'b')
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, amount FROM sales WHERE category = 7 ORDER BY amount DESC LIMIT 2");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["7", "30"], rows[0]);
+        Assert.Equal(["7", "20"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category, amount FROM sales WHERE category = 7 ORDER BY amount DESC LIMIT 2", col: 1);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterInsert", opcodes);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("Prev", opcodes);
+    }
+
+    [Fact]
+    public void ReverseOrderedIndexEquality_DoesNotReadLowerKeys()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_t_amount ON t(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 4), (2, 5), (3, 5), (4, 6)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT amount FROM t WHERE amount = 5 ORDER BY amount DESC");
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal("5", row[0]));
+    }
+
+    [Fact]
     public void Projection_ReusesEarlierProjectedColumnRegister()
     {
         DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)");
@@ -245,6 +311,79 @@ public class QueryOptimizationTests : IDisposable
         var plan = DbHelper.Column(_conn,
             "EXPLAIN QUERY PLAN SELECT id FROM products WHERE category IS NULL", col: 3);
         Assert.Contains(plan, p => p.Contains("idx_products_category", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void AnalyzeStats_PreferMoreSelectiveEqualityIndex()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE stats_choice (id INTEGER PRIMARY KEY, low_card INTEGER, high_card INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_stats_low ON stats_choice(low_card)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_stats_high ON stats_choice(high_card)");
+
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 100; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO stats_choice VALUES ({i}, {i % 2}, {i})");
+        DbHelper.Exec(_conn, "COMMIT");
+        DbHelper.Exec(_conn, "ANALYZE");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id FROM stats_choice WHERE low_card = 1 AND high_card = 77");
+        Assert.Single(rows);
+        Assert.Equal("77", rows[0][0]);
+
+        var plan = DbHelper.Column(_conn,
+            "EXPLAIN QUERY PLAN SELECT id FROM stats_choice WHERE low_card = 1 AND high_card = 77", col: 3);
+        Assert.Contains(plan, p => p.Contains("idx_stats_high", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(plan, p => p.Contains("idx_stats_low", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void AnalyzeStats_PreferSelectiveLiteralRangeIndex()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE stats_range_choice (id INTEGER PRIMARY KEY, low_card INTEGER, high_card INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_stats_range_low ON stats_range_choice(low_card)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_stats_range_high ON stats_range_choice(high_card)");
+
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 100; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO stats_range_choice VALUES ({i}, {i % 2}, {i})");
+        DbHelper.Exec(_conn, "COMMIT");
+        DbHelper.Exec(_conn, "ANALYZE");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id FROM stats_range_choice WHERE low_card = 1 AND high_card BETWEEN 77 AND 77");
+        Assert.Single(rows);
+        Assert.Equal("77", rows[0][0]);
+
+        var plan = DbHelper.Column(_conn,
+            "EXPLAIN QUERY PLAN SELECT id FROM stats_range_choice WHERE low_card = 1 AND high_card BETWEEN 77 AND 77", col: 3);
+        Assert.Contains(plan, p => p.Contains("idx_stats_range_high", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(plan, p => p.Contains("idx_stats_range_low", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void CoveredIndexResidualPredicate_AvoidsTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales_cover (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_cover_category_amount_note ON sales_cover(category, amount, note)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO sales_cover VALUES
+                (1, 7, 30, 'c'),
+                (2, 7, 10, 'a'),
+                (3, 8, 5, 'x'),
+                (4, 7, 20, 'b')
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, note FROM sales_cover WHERE category = 7 AND note = 'b' ORDER BY amount");
+        Assert.Single(rows);
+        Assert.Equal(["7", "b"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category, note FROM sales_cover WHERE category = 7 AND note = 'b' ORDER BY amount", col: 1);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.DoesNotContain("NotExists", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
     }
 
     [Fact]

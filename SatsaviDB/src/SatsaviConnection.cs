@@ -345,7 +345,7 @@ public sealed class SatsaviConnection : IDisposable
                 explicitCount = 0;
             }
             string schemaKey = GetSchemaKey();
-            string cacheKey  = $"{schemaKey}:like={(CaseSensitiveLike ? 1 : 0)}:{normalized}";
+            string cacheKey  = $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:{normalized}";
 
             SatsaviStatement stmt;
             if (_queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))

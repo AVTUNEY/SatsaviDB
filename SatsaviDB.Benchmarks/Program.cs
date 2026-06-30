@@ -1,0 +1,190 @@
+using System.Diagnostics;
+using SatsaviDB;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Benchmarks;
+
+internal static class Program
+{
+    private static int Main(string[] args)
+    {
+        var options = BenchmarkOptions.Parse(args);
+        using var conn = new SatsaviConnection(":memory:");
+        conn.Open();
+
+        Console.WriteLine($"SatsaviDB benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations}");
+        Console.WriteLine("scenario,iterations,rows,total_ms,avg_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2");
+
+        Seed(conn, options.Rows);
+
+        var benchmarks = new BenchmarkCase[]
+        {
+            new("full_scan", "SELECT id, category, amount, name FROM bench"),
+            new("where_selective", "SELECT id, amount FROM bench WHERE category = 7"),
+            new("indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777"),
+            new("indexed_range", "SELECT id, amount FROM bench WHERE id >= 1000 AND id < 2000"),
+            new("covering_index_projection", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100"),
+            new("covering_index_projection_desc", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100"),
+            new("covering_index_residual_where", "SELECT category, name FROM bench WHERE category = 7 AND name = 'name-999' ORDER BY amount"),
+            new("order_by", "SELECT id, amount FROM bench ORDER BY amount"),
+            new("order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
+            new("group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
+            new("join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
+            new("subquery", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
+            new("cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
+            new("window", "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM bench LIMIT 1000"),
+            new("prepared_repeated", "SELECT amount FROM bench WHERE id = ?1", PreparedPointLookup: true),
+        };
+
+        foreach (var benchmark in benchmarks)
+            RunBenchmark(conn, benchmark, options);
+
+        return 0;
+    }
+
+    private static void Seed(SatsaviConnection conn, int rows)
+    {
+        Exec(conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
+        Exec(conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY, label TEXT)");
+        Exec(conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
+        Exec(conn, "CREATE INDEX idx_bench_category_amount_name ON bench(category, amount, name)");
+        Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
+
+        Exec(conn, "BEGIN");
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO lookup(category, label) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 0; i < 32; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", "label-" + i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO bench(id, category, amount, name, payload) VALUES (?1, ?2, ?3, ?4, ?5)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i & 31);
+                cmd.Parameters.AddWithValue("?3", (i * 37) % 1000);
+                cmd.Parameters.AddWithValue("?4", "name-" + i);
+                cmd.Parameters.AddWithValue("?5", "payload-" + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+        Exec(conn, "COMMIT");
+        Exec(conn, "ANALYZE");
+    }
+
+    private static void RunBenchmark(SatsaviConnection conn, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        for (int i = 0; i < options.WarmupIterations; i++)
+            Execute(conn, benchmark, i);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
+        int gen2Before = GC.CollectionCount(2);
+        long totalRows = 0;
+
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < options.Iterations; i++)
+            totalRows += Execute(conn, benchmark, i);
+        sw.Stop();
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        double totalMs = sw.Elapsed.TotalMilliseconds;
+        double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+        Console.WriteLine(
+            $"{benchmark.Name},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
+    }
+
+    private static long Execute(SatsaviConnection conn, BenchmarkCase benchmark, int iteration)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        if (benchmark.PreparedPointLookup)
+        {
+            cmd.Prepare();
+            cmd.Parameters.AddWithValue("?1", 1 + (iteration % 1000));
+        }
+
+        long rows = 0;
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            rows++;
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                switch (reader.GetColumnType(i))
+                {
+                    case ColumnType.Integer:
+                        _ = reader.GetInt64(i);
+                        break;
+                    case ColumnType.Float:
+                        _ = reader.GetDouble(i);
+                        break;
+                    case ColumnType.Text:
+                        _ = reader.GetString(i);
+                        break;
+                    case ColumnType.Blob:
+                        _ = reader.GetBlob(i);
+                        break;
+                }
+            }
+        }
+
+        return rows;
+    }
+
+    private static void Exec(SatsaviConnection conn, string sql)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private readonly record struct BenchmarkCase(string Name, string Sql, bool PreparedPointLookup = false);
+
+    private sealed class BenchmarkOptions
+    {
+        public int Rows { get; private init; } = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
+        public int Iterations { get; private init; } = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
+        public int WarmupIterations { get; private init; } = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+
+        public static BenchmarkOptions Parse(string[] args)
+        {
+            int rows = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
+            int iterations = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
+            int warmup = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--rows" && i + 1 < args.Length && int.TryParse(args[++i], out var r)) rows = r;
+                else if (args[i] == "--iterations" && i + 1 < args.Length && int.TryParse(args[++i], out var it)) iterations = it;
+                else if (args[i] == "--warmup" && i + 1 < args.Length && int.TryParse(args[++i], out var w)) warmup = w;
+            }
+
+            return new BenchmarkOptions
+            {
+                Rows = Math.Max(1, rows),
+                Iterations = Math.Max(1, iterations),
+                WarmupIterations = Math.Max(0, warmup),
+            };
+        }
+
+        private static int ReadInt(string name, int fallback)
+            => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : fallback;
+    }
+}

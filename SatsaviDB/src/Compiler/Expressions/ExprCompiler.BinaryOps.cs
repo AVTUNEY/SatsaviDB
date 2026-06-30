@@ -394,6 +394,12 @@ public static partial class ExprCompiler
         }
 
         var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        if (columnRegs != null && columnRegs.TryGetValue((cursor, col), out int cachedReg))
+        {
+            ctx.Builder.AddOp2(Opcode.SCopy, cachedReg, targetReg);
+            return;
+        }
+
         if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
         {
             Compile(colInfo.GeneratedExpr, targetReg, ctx);
