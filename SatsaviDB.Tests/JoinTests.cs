@@ -242,6 +242,95 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void InnerIndexProbe_CoveringIndexAvoidsInnerTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_user_kind ON events(user_id, kind)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 'cold'),
+                (11, 2, 'hot'),
+                (12, 3, 'warm')
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT u.name, e.kind
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            WHERE u.id = 2
+            ORDER BY e.kind
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["b", "hot"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT u.name, e.kind
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            WHERE u.id = 2
+            ORDER BY e.kind
+        """, col: 1);
+
+        int notExistsCount = 0;
+        for (int i = 0; i < opcodes.Count; i++)
+            if (opcodes[i] == "NotExists")
+                notExistsCount++;
+
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Equal(0, notExistsCount);
+    }
+
+    [Fact]
+    public void AggregateInnerIndexProbe_CoveringIndexAvoidsInnerTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_user_amount ON events(user_id, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 5),
+                (11, 2, 7),
+                (12, 2, 11),
+                (13, 3, 13)
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT e.user_id, SUM(e.amount)
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            GROUP BY e.user_id
+            HAVING e.user_id = 2
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["2", "18"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT e.user_id, SUM(e.amount)
+            FROM users u
+            JOIN events e ON e.user_id = u.id
+            GROUP BY e.user_id
+            HAVING e.user_id = 2
+        """, col: 1);
+
+        int notExistsCount = 0;
+        for (int i = 0; i < opcodes.Count; i++)
+            if (opcodes[i] == "NotExists")
+                notExistsCount++;
+
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Equal(0, notExistsCount);
+    }
+
+    [Fact]
     public void ThreeWayAggregateJoin_ScansFactAndRowidProbesDimensions()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)");

@@ -836,10 +836,16 @@ public static partial class SelectCompiler
         int groupKeyBase,
         int groupArgBase,
         int groupAggStateId,
-        GroupAggSpec groupAggSpec)
+        GroupAggSpec groupAggSpec,
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
         for (int k = 0; k < nGroupBy; k++)
-            ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(sel.GroupBy![k], groupKeyBase + k, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
+        }
 
         var emittedArgSlots = groupAggSpec.ArgSlotCount > 0 ? new bool[groupAggSpec.ArgSlotCount] : [];
         foreach (var fn in groupAggSpec.Functions)
@@ -854,7 +860,10 @@ public static partial class SelectCompiler
                 if ((uint)slot >= (uint)emittedArgSlots.Length || emittedArgSlots[slot])
                     continue;
                 emittedArgSlots[slot] = true;
-                ExprCompiler.Compile(args[j], groupArgBase + slot, ctx);
+                if (columnRegs != null)
+                    ExprCompiler.CompileWithColumnCache(args[j], groupArgBase + slot, ctx, columnRegs);
+                else
+                    ExprCompiler.Compile(args[j], groupArgBase + slot, ctx);
             }
         }
 
