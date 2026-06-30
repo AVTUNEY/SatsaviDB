@@ -111,6 +111,49 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void SelectiveInnerJoinFilter_ReordersFilteredTableOuterForPlainProjection()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_kind_user ON events(kind, user_id)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 'cold'),
+                (11, 2, 'hot'),
+                (12, 3, 'cold')
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT u.name, e.kind
+            FROM users u
+            JOIN events e ON u.id = e.user_id
+            WHERE e.kind = 'hot'
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["b", "hot"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT u.name, e.kind
+            FROM users u
+            JOIN events e ON u.id = e.user_id
+            WHERE e.kind = 'hot'
+        """, col: 1);
+
+        Assert.Contains("NotExists", opcodes);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGE", opcodes);
+        var firstOpenIndex = opcodes.IndexOf("OpenIndex");
+        var firstSeek = opcodes.IndexOf("SeekGE");
+        var firstProbe = opcodes.IndexOf("NotExists");
+        Assert.True(firstOpenIndex >= 0);
+        Assert.True(firstSeek > firstOpenIndex);
+        Assert.True(firstProbe > firstSeek);
+    }
+
+    [Fact]
     public void SelectiveInnerJoinInFilter_UsesOuterIndexMultiPointScan()
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
@@ -582,6 +625,41 @@ public class JoinTests : IDisposable
             WHERE e.id >= 11 AND e.id < 13
             GROUP BY e.user_id
             ORDER BY e.user_id
+        """, col: 1);
+
+        Assert.Contains("SeekGE", opcodes);
+    }
+
+    [Fact]
+    public void AggregateJoinWithoutGroupBy_UsesOuterRowidRangeScanForSelectiveOuterWhere()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 5),
+                (11, 2, 7),
+                (12, 3, 11),
+                (13, 4, 13)
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT SUM(e.amount)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["18"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT SUM(e.amount)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
         """, col: 1);
 
         Assert.Contains("SeekGE", opcodes);

@@ -258,8 +258,6 @@ public static partial class SelectCompiler
             return;
         if (HasStarProjection(sel.Columns))
             return;
-        if (sel.OrderBy == null && sel.GroupBy == null && !HasAggregateProjection(sel.Columns))
-            return;
 
         var left = sel.From[0];
         var right = sel.From[1];
@@ -5921,6 +5919,23 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.Null, 0, noGrpHidRegs[wh]);
                 }
 
+                Expr? earlyWhereA = null;
+                if (sel.Where != null && cursorMap.Count > 1 && matchedRegsA.All(r => r < 0))
+                    SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out _);
+
+                QueryPlan? outerRowidPlanA = null;
+                int outerRowidKeyRegA = -1;
+                int outerRowidUpperRegA = -1;
+                if (cursorMap.Count > 1 &&
+                    matchedRegsA.All(r => r < 0) &&
+                    TryPlanOuterRowidScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScanA))
+                {
+                    outerRowidPlanA = plannedOuterRowidScanA;
+                    outerRowidKeyRegA = ctx.AllocTemp();
+                    if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidRange && outerRowidPlanA.UpperBound != null)
+                        outerRowidUpperRegA = ctx.AllocTemp();
+                }
+
                 var loopTops = new List<int>();
                 if (cursorMap.Count > 0)
                 {
@@ -5935,8 +5950,54 @@ public static partial class SelectCompiler
                             idxProbeKeyRegA[i] = ctx.AllocTemp(idxProbeKeyColsA[i]);
                         }
                     }
-                    b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                    if (outerRowidPlanA != null)
+                    {
+                        if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidEquality)
+                        {
+                            ExprCompiler.Compile(outerRowidPlanA.EqualityTerm!.Value.ValueExpr, outerRowidKeyRegA, ctx);
+                            b.AddOp2(Opcode.IsNull, outerRowidKeyRegA, cursorMap[0].endLabel);
+                            b.AddOp4Int(Opcode.SeekGE, cursorMap[0].cursor, cursorMap[0].endLabel, outerRowidKeyRegA, 1);
+                        }
+                        else
+                        {
+                            if (outerRowidPlanA.LowerBound != null)
+                            {
+                                ExprCompiler.Compile(outerRowidPlanA.LowerBound.Value.ValueExpr, outerRowidKeyRegA, ctx);
+                                b.AddOp2(Opcode.IsNull, outerRowidKeyRegA, cursorMap[0].endLabel);
+                                var seekOpA = outerRowidPlanA.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+                                b.AddOp4Int(seekOpA, cursorMap[0].cursor, cursorMap[0].endLabel, outerRowidKeyRegA, 1);
+                            }
+                            else
+                            {
+                                b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                            }
+
+                            if (outerRowidPlanA.UpperBound != null)
+                            {
+                                ExprCompiler.Compile(outerRowidPlanA.UpperBound.Value.ValueExpr, outerRowidUpperRegA, ctx);
+                                b.AddOp2(Opcode.IsNull, outerRowidUpperRegA, cursorMap[0].endLabel);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+                    }
                     loopTops.Add(b.Vdbe.NOp);
+                    if (outerRowidPlanA != null)
+                    {
+                        int currentOuterRowidRegA = ctx.AllocTemp();
+                        b.AddOp2(Opcode.Rowid, cursorMap[0].cursor, currentOuterRowidRegA);
+                        if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidEquality)
+                        {
+                            b.AddOp3(Opcode.Gt, currentOuterRowidRegA, cursorMap[0].endLabel, outerRowidKeyRegA);
+                        }
+                        else if (outerRowidPlanA.UpperBound != null)
+                        {
+                            var stopOpA = outerRowidPlanA.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
+                            b.AddOp3(stopOpA, currentOuterRowidRegA, cursorMap[0].endLabel, outerRowidUpperRegA);
+                        }
+                    }
                     for (int i = 1; i < cursorMap.Count; i++)
                     {
                         if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 0, matchedRegsA[i]);
