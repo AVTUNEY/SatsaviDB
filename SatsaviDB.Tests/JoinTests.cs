@@ -111,6 +111,48 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void SelectiveInnerJoinInFilter_UsesOuterIndexMultiPointScan()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_events_kind ON events(kind)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 'cold'),
+                (11, 2, 'hot'),
+                (12, 3, 'warm'),
+                (13, 4, 'cold')
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT u.name, e.kind
+            FROM users u
+            JOIN events e ON u.id = e.user_id
+            WHERE e.kind IN ('hot', 'warm')
+            ORDER BY u.name
+        """);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["b", "hot"], rows[0]);
+        Assert.Equal(["c", "warm"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT u.name, e.kind
+            FROM users u
+            JOIN events e ON u.id = e.user_id
+            WHERE e.kind IN ('hot', 'warm')
+            ORDER BY u.name
+        """, col: 1);
+
+        Assert.Contains("OpenEphemeral", opcodes);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Contains("IdxGT", opcodes);
+    }
+
+    [Fact]
     public void ThreeWayAggregateJoin_ScansFactAndRowidProbesDimensions()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)");

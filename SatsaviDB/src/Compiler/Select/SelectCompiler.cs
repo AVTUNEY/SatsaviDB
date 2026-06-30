@@ -614,7 +614,14 @@ public static partial class SelectCompiler
                 return false;
 
             var candidate = SelectQueryPlan(terms, alias, table, schema, caseSensitiveLike);
-            if (candidate.Type is not (QueryPlan.PlanType.IndexEquality or QueryPlan.PlanType.IndexRange or QueryPlan.PlanType.IndexIsNull))
+            if (candidate.Type is not (
+                QueryPlan.PlanType.IndexEquality or
+                QueryPlan.PlanType.IndexRange or
+                QueryPlan.PlanType.IndexIsNull or
+                QueryPlan.PlanType.IndexMultiPoint))
+                return false;
+            if (candidate.Type == QueryPlan.PlanType.IndexMultiPoint &&
+                (candidate.InValues == null || candidate.InValues.Count == 0))
                 return false;
             if (candidate.IndexName == null || schema.FindIndex(candidate.IndexName) == null)
                 return false;
@@ -2971,6 +2978,9 @@ public static partial class SelectCompiler
             int outerIndexKeyReg = -1;
             int outerIndexKeyCols = 0;
             int outerIndexRowidReg = -1;
+            int outerInValueCursor = -1;
+            int outerInValueAdvanceLabel = -1;
+            int outerInValueLoopTop = -1;
             if (cursorMap.Count > 1 &&
                 matchedRegs.All(r => r < 0) &&
                 TryPlanOuterIndexScan(earlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScan))
@@ -2986,6 +2996,24 @@ public static partial class SelectCompiler
                     : prefixKeyCols + 1;
                 outerIndexKeyReg = ctx.AllocTemp(Math.Max(outerIndexKeyCols, 1));
                 outerIndexRowidReg = ctx.AllocTemp();
+
+                if (outerIndexPlan.Type == QueryPlan.PlanType.IndexMultiPoint)
+                {
+                    outerInValueCursor = cursorCount++;
+                    b.AllocCursor(outerInValueCursor + 1);
+                    b.AddOp2(Opcode.OpenEphemeral, outerInValueCursor, 0);
+
+                    int valueRowidReg = ctx.AllocTemp();
+                    int valueRecordReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Integer, 0, valueRowidReg);
+                    foreach (var valueExpr in outerIndexPlan.InValues!)
+                    {
+                        ExprCompiler.Compile(valueExpr, outerIndexKeyReg, ctx);
+                        b.AddOp3(Opcode.MakeRecord, outerIndexKeyReg, 1, valueRecordReg);
+                        b.AddOp2(Opcode.AddImm, valueRowidReg, 1);
+                        b.AddOp3(Opcode.Insert, outerInValueCursor, valueRecordReg, valueRowidReg);
+                    }
+                }
             }
 
             var loopTops = new List<int>();
@@ -3023,7 +3051,15 @@ public static partial class SelectCompiler
                 if (outerIndexPlan != null)
                 {
                     int prefixKeyCols = outerIndexPlan.IndexPrefixTerms?.Count ?? 0;
-                    if (outerIndexPlan.Type == QueryPlan.PlanType.IndexEquality)
+                    if (outerIndexPlan.Type == QueryPlan.PlanType.IndexMultiPoint)
+                    {
+                        outerInValueAdvanceLabel = b.MakeLabel();
+                        b.AddOp2(Opcode.Rewind, outerInValueCursor, cursorMap[0].endLabel);
+                        outerInValueLoopTop = b.Vdbe.NOp;
+                        b.AddOp3(Opcode.Column, outerInValueCursor, 0, outerIndexKeyReg);
+                        b.AddOp4Int(Opcode.SeekGE, outerIndexCursor, outerInValueAdvanceLabel, outerIndexKeyReg, outerIndexKeyCols);
+                    }
+                    else if (outerIndexPlan.Type == QueryPlan.PlanType.IndexEquality)
                     {
                         if (prefixKeyCols > 0)
                             CompileIndexPrefix(outerIndexPlan, outerIndexKeyReg, ctx);
@@ -3062,9 +3098,13 @@ public static partial class SelectCompiler
                 {
                     int prefixKeyCols = outerIndexPlan.IndexPrefixTerms?.Count ?? 0;
                     if (outerIndexPlan.Type == QueryPlan.PlanType.IndexEquality ||
-                        outerIndexPlan.Type == QueryPlan.PlanType.IndexIsNull)
+                        outerIndexPlan.Type == QueryPlan.PlanType.IndexIsNull ||
+                        outerIndexPlan.Type == QueryPlan.PlanType.IndexMultiPoint)
                     {
-                        b.AddOp4Int(Opcode.IdxGT, outerIndexCursor, cursorMap[0].endLabel, outerIndexKeyReg, outerIndexKeyCols);
+                        int exitLabel = outerIndexPlan.Type == QueryPlan.PlanType.IndexMultiPoint
+                            ? outerInValueAdvanceLabel
+                            : cursorMap[0].endLabel;
+                        b.AddOp4Int(Opcode.IdxGT, outerIndexCursor, exitLabel, outerIndexKeyReg, outerIndexKeyCols);
                     }
                     else if (outerIndexPlan.UpperBound != null)
                     {
@@ -3339,6 +3379,11 @@ public static partial class SelectCompiler
                         ? outerIndexCursor
                         : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
                     b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
+                    if (i == 0 && outerInValueCursor >= 0)
+                    {
+                        b.ResolveLabel(outerInValueAdvanceLabel);
+                        b.AddOp2(Opcode.Next, outerInValueCursor, outerInValueLoopTop);
+                    }
                     b.ResolveLabel(endLabel);
 
                     if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
@@ -3464,6 +3509,11 @@ public static partial class SelectCompiler
                         ? outerIndexCursor
                         : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
                     b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
+                    if (i == 0 && outerInValueCursor >= 0)
+                    {
+                        b.ResolveLabel(outerInValueAdvanceLabel);
+                        b.AddOp2(Opcode.Next, outerInValueCursor, outerInValueLoopTop);
+                    }
                     b.ResolveLabel(endLabel);
 
                     if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
@@ -3604,6 +3654,11 @@ public static partial class SelectCompiler
                     ? outerIndexCursor
                     : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
                 b.AddOp2(Opcode.Next, nextCursor2, loopTops[i]);
+                if (i == 0 && outerInValueCursor >= 0)
+                {
+                    b.ResolveLabel(outerInValueAdvanceLabel);
+                    b.AddOp2(Opcode.Next, outerInValueCursor, outerInValueLoopTop);
+                }
                 b.ResolveLabel(endLabel);
 
                 if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
