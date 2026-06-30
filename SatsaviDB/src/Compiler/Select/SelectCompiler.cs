@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
-using VdbeType = SatsaviDB.Vdbe.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
@@ -12,103 +11,8 @@ public static partial class SelectCompiler
         Statement stmt,
         DatabaseSchema schema,
         StringInterningPool? pool = null,
-        bool caseSensitiveLike = false)
-    {
-        var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
-        var b = new VdbeBuilder(vdbe);
-
-        switch (stmt)
-        {
-            case Select sel:
-                CompileSelect(sel, b, schema, pool, caseSensitiveLike);
-                break;
-            case InsertStmt ins:
-                DmlCompiler.Compile(ins, b, schema);
-                break;
-            case UpdateStmt upd:
-                DmlCompiler.Compile(upd, b, schema);
-                break;
-            case DeleteStmt del:
-                DmlCompiler.Compile(del, b, schema);
-                break;
-            case CreateTableStmt ct:
-                DdlCompiler.Compile(ct, b, schema);
-                break;
-            case DropTableStmt dt:
-                DdlCompiler.Compile(dt, b, schema);
-                break;
-            case CreateIndexStmt ci:
-                DdlCompiler.Compile(ci, b, schema);
-                break;
-            case DropIndexStmt di:
-                DdlCompiler.Compile(di, b, schema);
-                break;
-            case BeginStmt beg:
-                TclCompiler.Compile(beg, b);
-                break;
-            case CommitStmt cs:
-                TclCompiler.Compile(cs, b);
-                break;
-            case RollbackStmt rb:
-                TclCompiler.Compile(rb, b);
-                break;
-            case SavepointStmt sp:
-                TclCompiler.Compile(sp, b);
-                break;
-            case ReleaseStmt rel:
-                TclCompiler.Compile(rel, b);
-                break;
-            case PragmaStmt pr:
-                PragmaCompiler.Compile(pr, b, schema);
-                break;
-            case ExplainStmt ex:
-                return CompileExplain(ex, schema, pool, caseSensitiveLike);
-            case AlterTableStmt alt:
-                DdlCompiler.Compile(alt, b, schema);
-                break;
-            case CreateTriggerStmt ct2:
-                TriggerCompiler.Compile(ct2, b, schema);
-                break;
-            case DropTriggerStmt dt2:
-                TriggerCompiler.Compile(dt2, b, schema);
-                break;
-            case AttachStmt att:
-                {
-                    string filename = att.FileName is Expr fnExpr && fnExpr.Kind == ExprKind.Lit_String
-                        ? fnExpr.StrVal ?? "" : "";
-                    string schemaName = att.SchemaName ?? "aux";
-                    b.AddOp4Str(Opcode.AttachDb, 0, 0, 0, $"{filename}|||{schemaName}");
-                    b.AddOp0(Opcode.Halt);
-                    break;
-                }
-            case DetachStmt det:
-                {
-                    b.AddOp4Str(Opcode.DetachDb, 0, 0, 0, det.SchemaName ?? "");
-                    b.AddOp0(Opcode.Halt);
-                    break;
-                }
-            case VacuumStmt:
-                b.AddOp0(Opcode.Vacuum);
-                b.AddOp0(Opcode.Halt);
-                b.SetNumCols(0);
-                break;
-            case AnalyzeStmt ana:
-                MetadataCompiler.Compile(ana, b, schema);
-                break;
-            case ReindexStmt rei:
-                MetadataCompiler.Compile(rei, b, schema);
-                break;
-            case CreateVirtualTableStmt cvt:
-                MetadataCompiler.Compile(cvt, b, schema);
-                break;
-            default:
-                b.AddOp0(Opcode.Halt);
-                break;
-        }
-
-        b.FinalizeProgram();
-        return new SatsaviStatement(vdbe);
-    }
+        bool caseSensitiveLike = false) =>
+        SqlStatementCompiler.Compile(stmt, schema, pool, caseSensitiveLike);
 
 
     private static bool IsAggCall(Expr? e) => SqlCompilerUtilities.IsAggCall(e);
@@ -617,7 +521,7 @@ public static partial class SelectCompiler
                type.StartsWith("DEC", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void CompileSelect(
+    internal static void CompileSelect(
         Select sel,
         VdbeBuilder b,
         DatabaseSchema schema,

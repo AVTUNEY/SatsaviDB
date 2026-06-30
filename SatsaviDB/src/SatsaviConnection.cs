@@ -373,7 +373,7 @@ public sealed class SatsaviConnection : IDisposable
                 }
 
                 ast.OriginalSql = sql;
-                stmt = SelectCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
+                stmt = SqlStatementCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
                 stmt.Vdbe.ZSql   = normalized;
                 stmt.Vdbe.Btree  = _btree;
                 stmt.Vdbe.Db     = this;
@@ -401,7 +401,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast2.OriginalSql = sql;
-        var stmt2 = SelectCompiler.Compile(ast2, Schema, _stringPool, CaseSensitiveLike);
+        var stmt2 = SqlStatementCompiler.Compile(ast2, Schema, _stringPool, CaseSensitiveLike);
         stmt2.Vdbe.ZSql  = sql;
         stmt2.Vdbe.Btree = _btree;
         stmt2.Vdbe.Db    = this;
@@ -492,7 +492,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast.OriginalSql = sql;
-        var stmt = SelectCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
+        var stmt = SqlStatementCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
         stmt.Vdbe.ZSql = sql;
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
