@@ -257,13 +257,13 @@ public sealed class SatsaviCommand : IDisposable
             Connection?.InvalidateFtsCaches();
             QueryResultCache.Invalidate();
             GlobalConfig.Instance.QueryPlanCache.Clear();
-            Connection?.QueryPlanCache.Clear();
+            Connection?.ClearQueryPlanCache();
         }
 
         if (planAffecting)
         {
             GlobalConfig.Instance.QueryPlanCache.Clear();
-            Connection?.QueryPlanCache.Clear();
+            Connection?.ClearQueryPlanCache();
             Connection?.InvalidateSchemaKey();
         }
     }

@@ -3970,7 +3970,7 @@ public sealed partial class VdbeExecutor
                             analyzeConn.Schema.RefreshStatistics();
                             analyzeConn.RefreshTableStatistics();
                             GlobalConfig.Instance.QueryPlanCache.Clear();
-                            analyzeConn.QueryPlanCache.Clear();
+                            analyzeConn.ClearQueryPlanCache();
                             analyzeConn.InvalidateSchemaKey();
                         }
                         break;

@@ -22,6 +22,7 @@ public sealed class SatsaviConnection : IDisposable
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;
+    private Vdbe.Vdbe? _lastExactSelectTemplate;
     private int _lastExactSelectSchemaVersion = -1;
     private int _lastExactSelectStatisticsVersion = -1;
     private bool _lastExactSelectCaseSensitiveLike;
@@ -385,22 +386,28 @@ public sealed class SatsaviConnection : IDisposable
                 cacheKey = BuildPlanCacheKey(normalized);
             }
 
-            if (exactSelectCacheable && extractedLiterals == null)
-                StoreLastExactSelectCacheKey(sql, normalized, cacheKey);
-
-            SatsaviStatement stmt;
-            if (_queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
+            SatsaviStatement? stmt = null;
+            if (exactSelectCacheable &&
+                extractedLiterals == null &&
+                TryGetLastExactSelectTemplate(sql, out var lastExactTemplate))
             {
-                cachedVdbe!.Btree     = _btree;
-                cachedVdbe.Db         = this;
-                cachedVdbe.Pc         = 0;
-                cachedVdbe.Rc         = 0;
-                cachedVdbe.NChange    = 0;
-                cachedVdbe.EVdbeState = VdbeState.Init;
-                cachedVdbe.ZErrMsg    = null;
-                stmt = StatementPool.Rent(cachedVdbe);
+                if (_queryPlanCache.TryRecordHit(cacheKey))
+                {
+                    stmt = RentCachedStatement(lastExactTemplate!.CloneTemplate());
+                }
+                else
+                {
+                    ClearLastExactSelectCache();
+                }
             }
-            else
+
+            if (stmt == null && _queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
+            {
+                if (exactSelectCacheable && extractedLiterals == null)
+                    StoreLastExactSelectCacheEntry(sql, normalized, cacheKey, cachedVdbe!);
+                stmt = RentCachedStatement(cachedVdbe!);
+            }
+            else if (stmt == null)
             {
                 Statement ast;
                 try
@@ -419,6 +426,8 @@ public sealed class SatsaviConnection : IDisposable
                 stmt.Vdbe.Btree  = _btree;
                 stmt.Vdbe.Db     = this;
                 _queryPlanCache.CachePlan(cacheKey, stmt.Vdbe);
+                if (exactSelectCacheable && extractedLiterals == null)
+                    StoreLastExactSelectCacheEntry(sql, normalized, cacheKey, stmt.Vdbe);
             }
 
             if (extractedLiterals != null)
@@ -447,6 +456,24 @@ public sealed class SatsaviConnection : IDisposable
         stmt2.Vdbe.Btree = _btree;
         stmt2.Vdbe.Db    = this;
         return stmt2;
+    }
+
+    internal void ClearQueryPlanCache()
+    {
+        _queryPlanCache.Clear();
+        ClearLastExactSelectCache();
+    }
+
+    private SatsaviStatement RentCachedStatement(Vdbe.Vdbe cachedVdbe)
+    {
+        cachedVdbe.Btree     = _btree;
+        cachedVdbe.Db        = this;
+        cachedVdbe.Pc        = 0;
+        cachedVdbe.Rc        = 0;
+        cachedVdbe.NChange   = 0;
+        cachedVdbe.EVdbeState = VdbeState.Init;
+        cachedVdbe.ZErrMsg   = null;
+        return StatementPool.Rent(cachedVdbe);
     }
 
     private string GetSchemaKey()
@@ -491,14 +518,43 @@ public sealed class SatsaviConnection : IDisposable
         return false;
     }
 
-    private void StoreLastExactSelectCacheKey(string sql, string normalizedSql, string cacheKey)
+    private bool TryGetLastExactSelectTemplate(string sql, out Vdbe.Vdbe? template)
+    {
+        template = null;
+        if (TryGetLastExactSelectCacheKey(sql, out _, out _) &&
+            _lastExactSelectTemplate != null)
+        {
+            template = _lastExactSelectTemplate;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void StoreLastExactSelectCacheEntry(
+        string sql,
+        string normalizedSql,
+        string cacheKey,
+        Vdbe.Vdbe templateSource)
     {
         _lastExactSelectSql = sql;
         _lastExactSelectNormalizedSql = normalizedSql;
         _lastExactSelectCacheKey = cacheKey;
+        _lastExactSelectTemplate = templateSource.CloneTemplate();
         _lastExactSelectSchemaVersion = Schema.SchemaVersion;
         _lastExactSelectStatisticsVersion = Schema.StatisticsVersion;
         _lastExactSelectCaseSensitiveLike = CaseSensitiveLike;
+    }
+
+    private void ClearLastExactSelectCache()
+    {
+        _lastExactSelectSql = null;
+        _lastExactSelectNormalizedSql = null;
+        _lastExactSelectCacheKey = null;
+        _lastExactSelectTemplate = null;
+        _lastExactSelectSchemaVersion = -1;
+        _lastExactSelectStatisticsVersion = -1;
+        _lastExactSelectCaseSensitiveLike = false;
     }
 
     private static bool IsMutationSql(string sql)

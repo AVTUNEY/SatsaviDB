@@ -51,6 +51,25 @@ public sealed class QueryPlanCache : IDisposable
         }
     }
 
+    internal bool TryRecordHit(string normalizedSql)
+    {
+        lock (_lock)
+        {
+            if (!_cache.TryGetValue(normalizedSql, out var cached))
+                return false;
+
+            if (cached.LruNode != null)
+            {
+                _lruOrder.Remove(cached.LruNode);
+                _lruOrder.AddLast(cached.LruNode);
+            }
+
+            cached.HitCount++;
+            _hits++;
+            return true;
+        }
+    }
+
     public void CachePlan(string normalizedSql, global::SatsaviDB.Vdbe.Vdbe vdbe)
     {
         lock (_lock)
