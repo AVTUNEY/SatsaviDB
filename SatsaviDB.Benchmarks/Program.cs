@@ -13,7 +13,7 @@ internal static class Program
         using var conn = new SatsaviConnection(":memory:");
         conn.Open();
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} sqlite={options.CompareSqlite}");
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} sqlite={options.CompareSqlite} scenario={options.ScenarioFilter ?? "all"}");
         Console.WriteLine("engine,scenario,iterations,rows,total_ms,avg_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2");
 
         Seed(conn, options.Rows);
@@ -46,7 +46,11 @@ internal static class Program
         };
 
         foreach (var benchmark in benchmarks)
+        {
+            if (!options.ShouldRun(benchmark.Name))
+                continue;
             RunSatsaviBenchmark(conn, benchmark, options);
+        }
 
         if (options.CompareSqlite)
         {
@@ -55,7 +59,11 @@ internal static class Program
             Seed(sqlite, options.Rows);
 
             foreach (var benchmark in benchmarks)
+            {
+                if (!options.ShouldRun(benchmark.Name))
+                    continue;
                 RunSqliteBenchmark(sqlite, benchmark, options);
+            }
         }
 
         return 0;
@@ -383,6 +391,7 @@ internal static class Program
         public int Iterations { get; private init; } = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
         public int WarmupIterations { get; private init; } = ReadInt("SATSAVI_BENCH_WARMUP", 2);
         public bool CompareSqlite { get; private init; } = ReadBool("SATSAVI_BENCH_SQLITE");
+        public string? ScenarioFilter { get; private init; }
 
         public static BenchmarkOptions Parse(string[] args)
         {
@@ -390,12 +399,14 @@ internal static class Program
             int iterations = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
             int warmup = ReadInt("SATSAVI_BENCH_WARMUP", 2);
             bool sqlite = ReadBool("SATSAVI_BENCH_SQLITE");
+            string? scenario = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SCENARIO");
 
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--rows" && i + 1 < args.Length && int.TryParse(args[++i], out var r)) rows = r;
                 else if (args[i] == "--iterations" && i + 1 < args.Length && int.TryParse(args[++i], out var it)) iterations = it;
                 else if (args[i] == "--warmup" && i + 1 < args.Length && int.TryParse(args[++i], out var w)) warmup = w;
+                else if (args[i] == "--scenario" && i + 1 < args.Length) scenario = args[++i];
                 else if (args[i] == "--sqlite") sqlite = true;
                 else if (args[i] == "--no-sqlite") sqlite = false;
             }
@@ -406,8 +417,13 @@ internal static class Program
                 Iterations = Math.Max(1, iterations),
                 WarmupIterations = Math.Max(0, warmup),
                 CompareSqlite = sqlite,
+                ScenarioFilter = string.IsNullOrWhiteSpace(scenario) ? null : scenario.Trim(),
             };
         }
+
+        public bool ShouldRun(string scenarioName)
+            => ScenarioFilter == null ||
+               string.Equals(ScenarioFilter, scenarioName, StringComparison.OrdinalIgnoreCase);
 
         private static int ReadInt(string name, int fallback)
             => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : fallback;

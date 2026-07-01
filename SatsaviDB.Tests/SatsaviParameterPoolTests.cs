@@ -135,6 +135,33 @@ namespace SatsaviDB.Tests
         }
 
         [Fact]
+        public void ValueSetter_PreservesTypedPrimitiveStorage()
+        {
+            var p = SatsaviParameterPool.Rent();
+
+            p.Value = 42;
+            Assert.True(p.HasTypedValue);
+            Assert.Equal(SatsaviParameter.TypeKind.Int64, p.TypedKind);
+            Assert.Equal(42L, p.TypedI64);
+
+            p.Value = 3.5;
+            Assert.True(p.HasTypedValue);
+            Assert.Equal(SatsaviParameter.TypeKind.Double, p.TypedKind);
+            Assert.Equal(3.5, p.TypedR8);
+
+            p.Value = "hello";
+            Assert.True(p.HasTypedValue);
+            Assert.Equal(SatsaviParameter.TypeKind.Text, p.TypedKind);
+            Assert.Equal("hello", p.TypedStr);
+
+            p.Value = null;
+            Assert.True(p.HasTypedValue);
+            Assert.Equal(SatsaviParameter.TypeKind.Null, p.TypedKind);
+
+            SatsaviParameterPool.Return(p);
+        }
+
+        [Fact]
         public void ThreadSafe_ConcurrentRentReturn()
         {
             var tasks = new Task[10];

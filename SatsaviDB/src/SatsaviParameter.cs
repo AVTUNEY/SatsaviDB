@@ -27,10 +27,49 @@ public sealed class SatsaviParameter
         }
         set
         {
-            _value = value;
             TypedStr = null;
             TypedBlob = null;
-            HasTypedValue = false;
+            switch (value)
+            {
+                case null:
+                case DBNull:
+                    SetNull();
+                    break;
+                case bool v:
+                    SetInt64(v ? 1 : 0);
+                    break;
+                case byte v:
+                    SetInt64(v);
+                    break;
+                case short v:
+                    SetInt64(v);
+                    break;
+                case int v:
+                    SetInt64(v);
+                    break;
+                case long v:
+                    SetInt64(v);
+                    break;
+                case float v:
+                    SetDouble(v);
+                    break;
+                case double v:
+                    SetDouble(v);
+                    break;
+                case decimal v:
+                    SetDouble((double)v);
+                    break;
+                case string v:
+                    SetText(v);
+                    break;
+                case byte[] v:
+                    SetBlob(v);
+                    break;
+                default:
+                    _value = value;
+                    HasTypedValue = false;
+                    break;
+            }
         }
     }
 
