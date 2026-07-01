@@ -157,30 +157,38 @@ public static partial class SelectCompiler
             b.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
         }
 
-        int loopTop = b.Vdbe.NOp;
+        int stopReg = -1;
+        int stopCols = 0;
+        int stopMode = 0;
 
         if (qplan.Type == QueryPlan.PlanType.IndexEquality ||
             qplan.Type == QueryPlan.PlanType.IndexIsNull)
         {
-            b.AddOp4Int(Opcode.IdxGT, indexCursor, exitLabel, keyReg, keyCols);
+            stopReg = keyReg;
+            stopCols = keyCols;
+            stopMode = 1;
         }
         else if (qplan.UpperBound != null)
         {
             int upperReg = ctx.AllocTemp(keyCols);
             CompileIndexPrefix(upperReg);
             ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, upperReg + prefixKeyCols, ctx);
-            var stopOp = qplan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
-            b.AddOp4Int(stopOp, indexCursor, exitLabel, upperReg, keyCols);
+            stopReg = upperReg;
+            stopCols = keyCols;
+            stopMode = qplan.UpperOp == "<=" ? 1 : 2;
         }
         else if (prefixKeyCols > 0)
         {
             int prefixStopReg = ctx.AllocTemp(prefixKeyCols);
             CompileIndexPrefix(prefixStopReg);
-            b.AddOp4Int(Opcode.IdxGT, indexCursor, exitLabel, prefixStopReg, prefixKeyCols);
+            stopReg = prefixStopReg;
+            stopCols = prefixKeyCols;
+            stopMode = 1;
         }
 
-        b.AddOp2(Opcode.AddImm, countReg, 1);
-        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.AddOp4(Opcode.IndexCountRange, indexCursor, countReg, 0,
+            new P4Union { Ai = new[] { stopReg, stopCols, stopMode } },
+            P4Type.IntArray);
 
         b.ResolveLabel(exitLabel);
         b.AddOp2(Opcode.ResultRow, countReg, 1);

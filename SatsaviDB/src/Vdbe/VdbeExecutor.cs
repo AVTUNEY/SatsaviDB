@@ -2360,6 +2360,41 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.IndexCountRange:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        ref var dest = ref aMem[op.P2];
+                        if (cur?.IndexData == null || cur.NullRow ||
+                            cur.IndexReadIdx < 0 ||
+                            cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                        {
+                            dest.SetInt64(0);
+                            break;
+                        }
+
+                        int start = cur.IndexReadIdx;
+                        int end = cur.IndexData.Entries.Count;
+                        var spec = op.P4.Ai;
+                        if (spec is { Length: >= 3 })
+                        {
+                            int stopReg = spec[0];
+                            int stopCols = spec[1];
+                            int stopMode = spec[2];
+                            if (stopReg >= 0 && stopCols > 0)
+                            {
+                                end = stopMode == 2
+                                    ? cur.IndexData.FindFirstGE(aMem, stopReg, stopCols)
+                                    : cur.IndexData.FindFirstGT(aMem, stopReg, stopCols);
+                            }
+                        }
+
+                        long count = end > start ? end - start : 0;
+                        dest.SetInt64(count);
+                        cur.IndexReadIdx = Math.Min(end, cur.IndexData.Entries.Count);
+                        cur.NullRow = cur.IndexReadIdx >= cur.IndexData.Entries.Count;
+                        break;
+                    }
+
                 case Opcode.IdxRowid:
                     {
                         var cur = _v.Cursor(op.P1);

@@ -401,6 +401,7 @@ public sealed partial class VdbeExecutor
         var outerBt = outer.PBtCursor!;
         var innerBt = inner.PBtCursor!;
         var groups = new Dictionary<string, RowidJoinGroupState>(StringComparer.Ordinal);
+        RowidJoinGroupState? nullGroup = null;
         var labelCache = new Dictionary<long, string?>();
         var key = new Mem();
         var value = new Mem();
@@ -501,11 +502,15 @@ public sealed partial class VdbeExecutor
                         labelCache[innerRowid] = label;
                     }
 
-                    string groupKey = label == null ? "\0" : "\u0001" + label;
-                    if (!groups.TryGetValue(groupKey, out var group))
+                    RowidJoinGroupState group;
+                    if (label == null)
+                    {
+                        group = nullGroup ??= new RowidJoinGroupState();
+                    }
+                    else if (!groups.TryGetValue(label, out group!))
                     {
                         group = new RowidJoinGroupState { Label = label };
-                        groups[groupKey] = group;
+                        groups[label] = group;
                     }
 
                     group.Count++;
@@ -524,19 +529,12 @@ public sealed partial class VdbeExecutor
                 found = rc == ResultCode.OK && !outerBt.Eof();
             }
 
+            if (nullGroup != null)
+                AddRowidJoinGroupSorterRow(sorter, tempBase, nullGroup);
+
             foreach (var group in groups.Values)
             {
-                SetRowidJoinGroupLabel(ref _v.AMem[tempBase], group.Label);
-                SetRowidJoinGroupLabel(ref _v.AMem[tempBase + 1], group.Label);
-                _v.AMem[tempBase + 2].SetInt64(group.Count);
-                if (!group.HasValue)
-                    _v.AMem[tempBase + 3].SetNull();
-                else if (!group.HasReal && !group.Overflow)
-                    _v.AMem[tempBase + 3].SetInt64(group.SumInt);
-                else
-                    _v.AMem[tempBase + 3].SetDouble(group.SumDouble);
-
-                sorter.AddRow(_v.AMem, tempBase, 4);
+                AddRowidJoinGroupSorterRow(sorter, tempBase, group);
             }
 
             outer.NullRow = true;
@@ -560,6 +558,21 @@ public sealed partial class VdbeExecutor
 
         byte[] bytes = Encoding.UTF8.GetBytes(label);
         dest.SetString(bytes, bytes.Length);
+    }
+
+    private void AddRowidJoinGroupSorterRow(SorterState sorter, int tempBase, RowidJoinGroupState group)
+    {
+        SetRowidJoinGroupLabel(ref _v.AMem[tempBase], group.Label);
+        SetRowidJoinGroupLabel(ref _v.AMem[tempBase + 1], group.Label);
+        _v.AMem[tempBase + 2].SetInt64(group.Count);
+        if (!group.HasValue)
+            _v.AMem[tempBase + 3].SetNull();
+        else if (!group.HasReal && !group.Overflow)
+            _v.AMem[tempBase + 3].SetInt64(group.SumInt);
+        else
+            _v.AMem[tempBase + 3].SetDouble(group.SumDouble);
+
+        sorter.AddRow(_v.AMem, tempBase, 4);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

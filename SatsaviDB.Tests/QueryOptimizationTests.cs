@@ -1349,7 +1349,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Contains("OpenIndex", opcodes);
         Assert.Contains("SeekGT", opcodes);
-        Assert.Contains("AddImm", opcodes);
+        Assert.Contains("IndexCountRange", opcodes);
         Assert.DoesNotContain("Column", opcodes);
         Assert.DoesNotContain("AggStep", opcodes);
     }
@@ -1376,7 +1376,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Contains("OpenIndex", opcodes);
         Assert.Contains("SeekGT", opcodes);
-        Assert.Contains("AddImm", opcodes);
+        Assert.Contains("IndexCountRange", opcodes);
         Assert.DoesNotContain("SubQueryEval", opcodes);
         Assert.DoesNotContain("OpenEphemeral", opcodes);
         Assert.DoesNotContain("AggStep", opcodes);
