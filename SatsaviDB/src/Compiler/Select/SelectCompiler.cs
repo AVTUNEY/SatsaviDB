@@ -3009,7 +3009,9 @@ public static partial class SelectCompiler
                                 tInfo,
                                 tCursor,
                                 ctx,
-                                resultExprs.Select(r => r.Expression).Concat(new[] { residualWhere }));
+                                resultExprs,
+                                null,
+                                residualWhere);
                             var coveredPredicateColumnRegs = EmitCoveredIndexColumnCache(
                                 idxInfo3,
                                 tInfo,
@@ -3911,9 +3913,10 @@ public static partial class SelectCompiler
                             innerTableInfo[i]!,
                             cursorMap[i].cursor,
                             ctx,
-                            resultExprs.Select(r => r.Expression)
-                                .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
-                                .Concat(new[] { lateWhere, indexProbe[i]!.Value.Residual }));
+                            resultExprs,
+                            sel.OrderBy,
+                            lateWhere,
+                            indexProbe[i]!.Value.Residual);
                         var innerCoveredRegs = EmitCoveredIndexColumnCache(
                             innerIndexInfo[i]!,
                             innerTableInfo[i]!,
@@ -3938,9 +3941,10 @@ public static partial class SelectCompiler
                                 innerTableInfo[i]!,
                                 cursorMap[i].cursor,
                                 ctx,
-                                resultExprs.Select(r => r.Expression)
-                                    .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
-                                    .Concat(new[] { lateWhere, indexProbe[i]!.Value.Residual }));
+                                resultExprs,
+                                sel.OrderBy,
+                                lateWhere,
+                                indexProbe[i]!.Value.Residual);
                             var partialInnerRegs = EmitCoveredIndexColumnCache(
                                 innerIndexInfo[i]!,
                                 innerTableInfo[i]!,
@@ -5603,10 +5607,12 @@ public static partial class SelectCompiler
                                 innerTableInfoA[i]!,
                                 cursorMap[i].cursor,
                                 ctx,
-                                resultExprs.Select(r => r.Expression)
-                                    .Concat(sel.GroupBy ?? Enumerable.Empty<Expr>())
-                                    .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
-                                    .Concat(new[] { lateWhereA, indexProbeA[i]!.Value.Residual, sel.Having }));
+                                resultExprs,
+                                sel.OrderBy,
+                                lateWhereA,
+                                indexProbeA[i]!.Value.Residual,
+                                sel.Having,
+                                sel.GroupBy);
                             var innerCoveredRegsA = EmitCoveredIndexColumnCache(
                                 innerIndexInfoA[i]!,
                                 innerTableInfoA[i]!,
@@ -5631,10 +5637,12 @@ public static partial class SelectCompiler
                                     innerTableInfoA[i]!,
                                     cursorMap[i].cursor,
                                     ctx,
-                                    resultExprs.Select(r => r.Expression)
-                                        .Concat(sel.GroupBy ?? Enumerable.Empty<Expr>())
-                                        .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
-                                        .Concat(new[] { lateWhereA, indexProbeA[i]!.Value.Residual, sel.Having }));
+                                    resultExprs,
+                                    sel.OrderBy,
+                                    lateWhereA,
+                                    indexProbeA[i]!.Value.Residual,
+                                    sel.Having,
+                                    sel.GroupBy);
                                 var partialInnerRegsA = EmitCoveredIndexColumnCache(
                                     innerIndexInfoA[i]!,
                                     innerTableInfoA[i]!,

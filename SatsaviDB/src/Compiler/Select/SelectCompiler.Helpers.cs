@@ -1063,6 +1063,75 @@ public static partial class SelectCompiler
         return columns;
     }
 
+    private static HashSet<int>? CollectReferencedTableColumnsForCache(
+        TableInfo table,
+        int tableCursor,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        List<OrderByItem>? orderBy,
+        Expr? extra1 = null,
+        Expr? extra2 = null,
+        Expr? extra3 = null,
+        List<Expr>? groupBy = null)
+    {
+        HashSet<int>? columns = null;
+
+        void Visit(Expr? expr)
+        {
+            if (expr == null)
+                return;
+
+            if (expr.Kind == ExprKind.Column && expr.Name != null)
+            {
+                var (cursor, _, column) = ctx.ResolveColumnFull(expr.TableName, expr.Name);
+                if (cursor == tableCursor && column != null)
+                {
+                    int columnIndex = table.Columns.IndexOf(column);
+                    if (columnIndex >= 0)
+                    {
+                        columns ??= new HashSet<int>();
+                        columns.Add(columnIndex);
+                    }
+                }
+            }
+            else if (expr.Kind == ExprKind.Rowid)
+            {
+                var (cursor, _, column) = ctx.ResolveColumnFull(expr.TableName, "rowid");
+                if (cursor == tableCursor && column != null)
+                {
+                    int columnIndex = table.Columns.IndexOf(column);
+                    if (columnIndex >= 0)
+                    {
+                        columns ??= new HashSet<int>();
+                        columns.Add(columnIndex);
+                    }
+                }
+            }
+
+            if (expr.Args != null)
+            {
+                for (int i = 0; i < expr.Args.Count; i++)
+                    Visit(expr.Args[i]);
+            }
+            Visit(expr.Filter);
+            Visit(expr.LeftExpr);
+        }
+
+        for (int i = 0; i < resultExprs.Count; i++)
+            Visit(resultExprs[i].Expression);
+        if (groupBy != null)
+            for (int i = 0; i < groupBy.Count; i++)
+                Visit(groupBy[i]);
+        if (orderBy != null)
+            for (int i = 0; i < orderBy.Count; i++)
+                Visit(orderBy[i].Expr);
+        Visit(extra1);
+        Visit(extra2);
+        Visit(extra3);
+
+        return columns;
+    }
+
     private static bool CanEvaluatePredicateFromCoveredIndex(
         IndexInfo index,
         TableInfo table,
