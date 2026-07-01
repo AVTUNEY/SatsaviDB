@@ -459,18 +459,20 @@ public sealed partial class VdbeExecutor
         long min = long.MaxValue;
         long max = long.MinValue;
         int count = 0;
+        Span<long> rowids = stackalloc long[MaxRows];
         while (rc == ResultCode.OK && !cursor.Eof())
         {
             long rowid = cursor.IntegerKey();
             if (rowid < min) min = rowid;
             if (rowid > max) max = rowid;
-            if (++count > MaxRows)
+            if (count >= MaxRows)
             {
                 rowidSet = null;
                 rowidBase = 0;
                 rowidSpan = 0;
                 return false;
             }
+            rowids[count++] = rowid;
 
             rc = cursor.Next(0);
         }
@@ -501,28 +503,8 @@ public sealed partial class VdbeExecutor
         }
         Array.Clear(rowidSet, 0, rowidSpan);
 
-        rc = cursor.First(out pRes);
-        if (rc != ResultCode.OK)
-        {
-            rowidSet = null;
-            rowidBase = 0;
-            rowidSpan = 0;
-            return false;
-        }
-        while (rc == ResultCode.OK && !cursor.Eof())
-        {
-            long rowid = cursor.IntegerKey();
-            rowidSet[(int)(rowid - rowidBase)] = 1;
-            rc = cursor.Next(0);
-        }
-
-        if (rc != ResultCode.OK)
-        {
-            rowidSet = null;
-            rowidBase = 0;
-            rowidSpan = 0;
-            return false;
-        }
+        for (int i = 0; i < count; i++)
+            rowidSet[(int)(rowids[i] - rowidBase)] = 1;
 
         vdbeCursor.SmallRowidSetBase = rowidBase;
         vdbeCursor.SmallRowidSetLength = rowidSpan;
