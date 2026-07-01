@@ -460,6 +460,51 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void IntegerPrimaryKeyPoint_UsesSingleColumnResultAfterRowidSeek()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 10), (2, 20)");
+
+        var rows = DbHelper.Column(_conn, "SELECT amount FROM bench WHERE id = 2");
+        Assert.Equal(["20"], rows);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT amount FROM bench WHERE id = 2", col: 1);
+        int seek = opcodes.IndexOf("NotExists");
+        int column = opcodes.IndexOf("Column");
+        if (column < 0)
+            column = opcodes.IndexOf("FastColumn");
+        int result = opcodes.IndexOf("ResultRow");
+
+        Assert.True(seek >= 0);
+        Assert.True(column == seek + 1);
+        Assert.True(result == column + 1);
+    }
+
+    [Fact]
+    public void IntegerPrimaryKeyPoint_UsesSimpleProjectionAfterRowidSeek()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 3, 10), (2, 7, 20)");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, category, amount FROM bench WHERE id = 2");
+        Assert.Single(rows);
+        Assert.Equal(["2", "7", "20"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id, category, amount FROM bench WHERE id = 2", col: 1);
+        int seek = opcodes.IndexOf("NotExists");
+        int rowid = opcodes.IndexOf("Rowid");
+        int firstColumn = opcodes.IndexOf("Column");
+        int result = opcodes.IndexOf("ResultRow");
+
+        Assert.True(seek >= 0);
+        Assert.True(rowid == seek + 1);
+        Assert.True(firstColumn > rowid);
+        Assert.True(result > firstColumn);
+    }
+
+    [Fact]
     public void BetweenRange_OrderBySameIndexDesc_ReturnsOrderedLimitedRows()
     {
         DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, price REAL)");

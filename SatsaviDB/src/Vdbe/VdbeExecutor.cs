@@ -92,6 +92,72 @@ public sealed partial class VdbeExecutor
         cur.HasCachedPayloadRowid = false;
     }
 
+    private bool TryReturnSimpleRowidSeekResult(
+        VdbeCursor cur,
+        long rowid,
+        int cursor,
+        int firstPc,
+        int nOp,
+        VdbeOp[] aOp)
+    {
+        int pc = firstPc;
+        int resultBase = -1;
+        int resultCount = 0;
+
+        while (pc < nOp)
+        {
+            var scanOp = aOp[pc];
+            if (scanOp.Opcode == Opcode.ResultRow)
+            {
+                resultBase = scanOp.P1;
+                resultCount = scanOp.P2;
+                break;
+            }
+
+            if (scanOp.P1 != cursor ||
+                (scanOp.Opcode != Opcode.Rowid &&
+                 scanOp.Opcode != Opcode.Column &&
+                 scanOp.Opcode != Opcode.FastColumn))
+                return false;
+
+            pc++;
+        }
+
+        if (resultBase < 0 || resultCount <= 0 || resultCount > 16)
+            return false;
+
+        int resultPc = pc;
+        for (pc = firstPc; pc < resultPc; pc++)
+        {
+            var resultOp = aOp[pc];
+            int targetReg = resultOp.Opcode == Opcode.Rowid ? resultOp.P2 : resultOp.P3;
+            int outputIndex = targetReg - resultBase;
+            if ((uint)outputIndex >= (uint)resultCount)
+                return false;
+        }
+
+        if (_v.PResultRow == null || _v.PResultRow.Length < resultCount)
+            _v.PResultRow = MemArrayPool.Rent(resultCount);
+
+        var row = _v.PResultRow;
+        for (pc = firstPc; pc < resultPc; pc++)
+        {
+            var resultOp = aOp[pc];
+            if (resultOp.Opcode == Opcode.Rowid)
+            {
+                row[resultOp.P2 - resultBase].SetInt64(rowid);
+                continue;
+            }
+
+            ref var dest = ref row[resultOp.P3 - resultBase];
+            if (!TryReadColumnFast(cur, resultOp.P2, ref dest, _v.CacheCtr))
+                return false;
+        }
+
+        _v.Pc = resultPc + 1;
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryGetRowidExistsCache(VdbeCursor cur, long rowid, out bool exists)
     {
@@ -2124,22 +2190,8 @@ public sealed partial class VdbeExecutor
 
                             if (exists &&
                                 op.P5 == 0 &&
-                                nextPc + 1 < nOp &&
-                                aOp[nextPc].Opcode == Opcode.Column &&
-                                aOp[nextPc].P1 == op.P1 &&
-                                aOp[nextPc + 1].Opcode == Opcode.ResultRow &&
-                                aOp[nextPc + 1].P1 == aOp[nextPc].P3 &&
-                                aOp[nextPc + 1].P2 == 1)
-                            {
-                                if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                                    _v.PResultRow = MemArrayPool.Rent(1);
-
-                                if (TryReadColumnFast(cur, aOp[nextPc].P2, ref _v.PResultRow[0], _v.CacheCtr))
-                                {
-                                    _v.Pc = nextPc + 2;
-                                    return StepResult.Row;
-                                }
-                            }
+                                TryReturnSimpleRowidSeekResult(cur, rid, op.P1, nextPc, nOp, aOp))
+                                return StepResult.Row;
                         }
 
                         if (!exists)

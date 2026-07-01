@@ -606,6 +606,8 @@ public sealed partial class VdbeExecutor
         var groups = s_rowidJoinGroupDictionaryPool.Rent();
         RowidJoinGroupState? nullGroup = null;
         var labelCache = s_rowidJoinLabelCachePool.Rent();
+        string?[]? denseLabelCache = null;
+        byte[]? denseLabelSeen = null;
         var key = new Mem();
         var value = new Mem();
         var labelMem = new Mem();
@@ -626,6 +628,12 @@ public sealed partial class VdbeExecutor
                     out smallInnerRowidBase,
                     out smallInnerRowidLength,
                     out smallInnerRowidsDense);
+                if (hasSmallInnerRowidSet && smallInnerRowidLength > 0)
+                {
+                    denseLabelCache = ArrayPool<string?>.Shared.Rent(smallInnerRowidLength);
+                    denseLabelSeen = ArrayPool<byte>.Shared.Rent(smallInnerRowidLength);
+                    Array.Clear(denseLabelSeen, 0, smallInnerRowidLength);
+                }
             }
 
             ResultCode rc;
@@ -702,7 +710,21 @@ public sealed partial class VdbeExecutor
 
                 if (exists)
                 {
-                    if (!labelCache.TryGetValue(innerRowid, out string? label))
+                    string? label;
+                    long labelOffset = innerRowid - smallInnerRowidBase;
+                    bool useDenseLabelCache = denseLabelCache != null &&
+                                              denseLabelSeen != null &&
+                                              (ulong)labelOffset < (uint)smallInnerRowidLength;
+                    var labelCacheArray = denseLabelCache;
+                    var labelSeenArray = denseLabelSeen;
+                    if (useDenseLabelCache && labelSeenArray![(int)labelOffset] != 0)
+                    {
+                        label = labelCacheArray![(int)labelOffset];
+                    }
+                    else if (!useDenseLabelCache && labelCache.TryGetValue(innerRowid, out label))
+                    {
+                    }
+                    else
                     {
                         if (!innerPositioned && !PositionRowid(inner, innerBt, innerRowid))
                         {
@@ -732,7 +754,16 @@ public sealed partial class VdbeExecutor
                             label = labelMem.ToObject()?.ToString();
                         }
 
-                        labelCache[innerRowid] = label;
+                        if (useDenseLabelCache)
+                        {
+                            int offset = (int)labelOffset;
+                            denseLabelCache![offset] = label;
+                            denseLabelSeen![offset] = 1;
+                        }
+                        else
+                        {
+                            labelCache[innerRowid] = label;
+                        }
                     }
 
                     RowidJoinGroupState group;
@@ -785,6 +816,10 @@ public sealed partial class VdbeExecutor
                 s_rowidJoinGroupStatePool.Return(group);
             s_rowidJoinGroupDictionaryPool.Return(groups);
             s_rowidJoinLabelCachePool.Return(labelCache);
+            if (denseLabelCache != null)
+                ArrayPool<string?>.Shared.Return(denseLabelCache, clearArray: true);
+            if (denseLabelSeen != null)
+                ArrayPool<byte>.Shared.Return(denseLabelSeen);
         }
     }
 
