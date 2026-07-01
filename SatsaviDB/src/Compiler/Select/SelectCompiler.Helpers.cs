@@ -1820,6 +1820,62 @@ public static partial class SelectCompiler
         }
     }
 
+    private static bool TryGetSimpleColumnIndex(
+        Expr? expr,
+        int cursor,
+        TableInfo? table,
+        CompileContext ctx,
+        out int columnIndex)
+    {
+        columnIndex = -1;
+        if (expr?.Kind != ExprKind.Column || expr.Name == null || table == null)
+            return false;
+
+        var (resolvedCursor, _, column) = ctx.ResolveColumnFull(expr.TableName, expr.Name);
+        if (resolvedCursor != cursor || column == null)
+            return false;
+
+        columnIndex = table.Columns.IndexOf(column);
+        return columnIndex >= 0;
+    }
+
+    private static bool TryGetFastRowidJoinSumColumns(
+        List<ResultColumn> resultExprs,
+        Expr? rowidProbeExpr,
+        int outerCursor,
+        TableInfo? outerTable,
+        int innerCursor,
+        Expr? lateWhere,
+        Expr? having,
+        List<(int ColIndex, string Func, int NArg, bool Star, int Slot)> aggInfoList,
+        int nonAggCount,
+        CompileContext ctx,
+        out int joinColumn,
+        out int sumColumn)
+    {
+        joinColumn = -1;
+        sumColumn = -1;
+        if (lateWhere != null || having != null || resultExprs.Count != 1 ||
+            aggInfoList.Count != 1 || nonAggCount != 0)
+            return false;
+
+        var (resultColumn, funcName, nArg, star, _) = aggInfoList[0];
+        if (resultColumn != 0 || star || nArg != 1 ||
+            !string.Equals(funcName, "sum", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var sumExpr = resultExprs[0].Expression;
+        if (sumExpr?.Args == null || sumExpr.Args.Count != 1 || sumExpr.Filter != null)
+            return false;
+
+        if (!TryGetSimpleColumnIndex(rowidProbeExpr, outerCursor, outerTable, ctx, out joinColumn))
+            return false;
+        if (!TryGetSimpleColumnIndex(sumExpr.Args[0], outerCursor, outerTable, ctx, out sumColumn))
+            return false;
+
+        return joinColumn != sumColumn || joinColumn >= 0;
+    }
+
     internal static QueryPlan SelectQueryPlan(
         List<WhereTerm> terms,
         string alias,

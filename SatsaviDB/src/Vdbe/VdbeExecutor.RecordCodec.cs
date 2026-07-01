@@ -395,6 +395,88 @@ public sealed partial class VdbeExecutor
         }
     }
 
+    private static bool TryReadTwoColumnsFast(
+        VdbeCursor cur,
+        int firstColumn,
+        ref Mem firstDest,
+        int secondColumn,
+        ref Mem secondDest,
+        uint? cacheCtr)
+    {
+        if (firstColumn == secondColumn)
+        {
+            if (!TryReadColumnFast(cur, firstColumn, ref firstDest, cacheCtr))
+                return false;
+            Copy(in firstDest, ref secondDest);
+            return true;
+        }
+
+        if (cur.PBtCursor == null || cur.NullRow || firstColumn < 0 || secondColumn < 0)
+            return false;
+
+        if (cacheCtr.HasValue &&
+            cur.CacheStatus == cacheCtr.Value &&
+            cur.AType != null &&
+            cur.AOffset != null)
+        {
+            return TryReadColumnFromCachedOffsets(cur, firstColumn, ref firstDest) &&
+                   TryReadColumnFromCachedOffsets(cur, secondColumn, ref secondDest);
+        }
+
+        const int StackSize = 128;
+        Span<byte> header = stackalloc byte[StackSize];
+        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+            return false;
+        if (payloadSize == 0)
+        {
+            firstDest.SetNull();
+            secondDest.SetNull();
+            return true;
+        }
+
+        int pos = BTree.ReadVarInt(header, 0, out uint hdrSize);
+        if (hdrSize > copied)
+            return false;
+
+        if (cacheCtr.HasValue &&
+            !TryCacheRecordHeader(cur, header, (int)hdrSize, pos, cacheCtr.Value))
+            return false;
+
+        return TryReadColumnFromPrefixOrCachedPayload(cur, firstColumn, header, copied, ref firstDest) &&
+               TryReadColumnFromPrefixOrCachedPayload(cur, secondColumn, header, copied, ref secondDest);
+    }
+
+    private static bool TryReadColumnFromPrefixOrCachedPayload(
+        VdbeCursor cur,
+        int column,
+        ReadOnlySpan<byte> prefix,
+        uint prefixBytes,
+        ref Mem dest)
+    {
+        if (cur.AType == null || cur.AOffset == null || column >= cur.NField)
+        {
+            dest.SetNull();
+            return true;
+        }
+
+        uint serialType = cur.AType[column];
+        int len = VdbeMem.SerialTypeLen(serialType);
+        if (len == 0)
+        {
+            VdbeMem.SerialGet(ReadOnlySpan<byte>.Empty, serialType, ref dest);
+            return true;
+        }
+
+        uint dataOffset = cur.AOffset[column];
+        if (dataOffset + len <= prefixBytes)
+        {
+            VdbeMem.SerialGet(prefix.Slice((int)dataOffset, len), serialType, ref dest);
+            return true;
+        }
+
+        return TryReadColumnFromCachedOffsets(cur, column, ref dest);
+    }
+
     private static bool TryCacheRecordHeader(VdbeCursor cur, ReadOnlySpan<byte> header, int headerEnd, int pos, uint cacheCtr)
     {
         var aType = cur.AType;

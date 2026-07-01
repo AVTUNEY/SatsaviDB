@@ -212,6 +212,38 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void OrderedSingleColumnIndexWithLimit_DoesNotPreScanTable()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO bench VALUES
+                (1, 30),
+                (2, 10),
+                (3, 20),
+                (4, 40)
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, amount FROM bench ORDER BY amount LIMIT 2");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["2", "10"], rows[0]);
+        Assert.Equal(["3", "20"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id, amount FROM bench ORDER BY amount LIMIT 2", col: 1);
+        int openIndex = opcodes.IndexOf("OpenIndex");
+        Assert.True(openIndex >= 0);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterInsert", opcodes);
+        for (int i = 0; i < openIndex; i++)
+        {
+            Assert.NotEqual("Rewind", opcodes[i]);
+            Assert.NotEqual("Next", opcodes[i]);
+        }
+    }
+
+    [Fact]
     public void ReverseOrderedIndexEquality_DoesNotReadLowerKeys()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, amount INTEGER)");

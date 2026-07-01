@@ -736,7 +736,7 @@ public class JoinTests : IDisposable
             WHERE e.id >= 11 AND e.id < 13
         """, col: 1);
 
-        Assert.Contains("SeekGE", opcodes);
+        Assert.Contains("RowidJoinSum", opcodes);
         Assert.DoesNotContain("IfNot", opcodes);
 
         var explainRows = DbHelper.Query(_conn, """
@@ -746,7 +746,7 @@ public class JoinTests : IDisposable
             JOIN users u ON u.id = e.user_id
             WHERE e.id >= 11 AND e.id < 13
         """);
-        Assert.Contains(explainRows, r => r.Length > 6 && r[1] == "NotExists" && r[6] == "1");
+        Assert.Contains(explainRows, r => r.Length > 1 && r[1] == "RowidJoinSum");
 
         var innerRowidRows = DbHelper.Query(_conn, """
             SELECT SUM(u.id)

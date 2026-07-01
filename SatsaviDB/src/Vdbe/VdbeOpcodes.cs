@@ -282,6 +282,7 @@ public enum Opcode : int
     GtInt = 357,
     GeInt = 358,
     GroupIndexCountSum = 359,
+    RowidJoinSum = 360,
 }
 
 public enum P4Type : sbyte

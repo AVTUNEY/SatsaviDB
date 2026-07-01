@@ -2898,6 +2898,17 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.RowidJoinSum:
+                    {
+                        var outer = _v.Cursor(op.P1);
+                        var inner = _v.Cursor(op.P2);
+                        if (outer?.PBtCursor != null && inner?.PBtCursor != null && op.P4.Ai is { Length: >= 6 } spec)
+                            ExecuteRowidJoinSum(outer, inner, op.P3, spec);
+                        else
+                            aMem[op.P3].SetNull();
+                        break;
+                    }
+
                 case Opcode.GroupIndexCount:
                     {
                         var idxCur = _v.Cursor(op.P1);

@@ -258,6 +258,139 @@ public sealed partial class VdbeExecutor
         }
     }
 
+    private void ExecuteRowidJoinSum(VdbeCursor outer, VdbeCursor inner, int resultReg, int[] spec)
+    {
+        int joinColumn = spec[0];
+        int sumColumn = spec[1];
+        int lowerReg = spec[2];
+        bool lowerStrict = spec[3] != 0;
+        int upperReg = spec[4];
+        int upperMode = spec[5];
+
+        var outerBt = outer.PBtCursor!;
+        var innerBt = inner.PBtCursor!;
+        ref var dest = ref _v.AMem[resultReg];
+        var key = new Mem();
+        var value = new Mem();
+        long sumInt = 0;
+        double sumDouble = 0;
+        bool hasReal = false;
+        bool hasValue = false;
+        bool overflow = false;
+
+        try
+        {
+            ResultCode rc;
+            bool found;
+            if (lowerReg > 0)
+            {
+                long lower = IntVal(_v.AMem[lowerReg]);
+                rc = outerBt.TableSeekLowerBound(lower, lowerStrict, out found);
+            }
+            else
+            {
+                rc = outerBt.First(out int pRes);
+                found = rc == ResultCode.OK && pRes == 0 && !outerBt.Eof();
+            }
+
+            long upper = upperReg > 0 ? IntVal(_v.AMem[upperReg]) : 0;
+            while (rc == ResultCode.OK && found && !outerBt.Eof())
+            {
+                long rowid = outerBt.IntegerKey();
+                if (upperMode == 1)
+                {
+                    if (rowid >= upper)
+                        break;
+                }
+                else if (upperMode == 2)
+                {
+                    if (rowid > upper)
+                        break;
+                }
+
+                outer.NullRow = false;
+                InvalidateCursorRowCache(outer);
+
+                key.Release();
+                value.Release();
+                if (TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) &&
+                    (key.Flags & MemFlags.Null) == 0)
+                {
+                    long innerRowid = IntVal(key);
+                    bool exists;
+                    if (!TryGetRowidExistsCache(inner, innerRowid, out exists))
+                    {
+                        var seekRc = innerBt.TableMoveto(innerRowid, 0, out int pRes);
+                        exists = seekRc == ResultCode.OK && pRes == 0;
+                        StoreRowidExistsCache(inner, innerRowid, exists);
+                    }
+
+                    if (exists)
+                    {
+                        StepRowidJoinSumValue(in value, ref sumInt, ref sumDouble, ref hasReal, ref hasValue, ref overflow);
+                    }
+                }
+
+                rc = outerBt.Next(0);
+                found = rc == ResultCode.OK && !outerBt.Eof();
+            }
+
+            if (!hasValue)
+                dest.SetNull();
+            else if (!hasReal && !overflow)
+                dest.SetInt64(sumInt);
+            else
+                dest.SetDouble(sumDouble);
+            outer.NullRow = true;
+        }
+        finally
+        {
+            key.Release();
+            value.Release();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StepRowidJoinSumValue(
+        in Mem value,
+        ref long sumInt,
+        ref double sumDouble,
+        ref bool hasReal,
+        ref bool hasValue,
+        ref bool overflow)
+    {
+        if ((value.Flags & MemFlags.Null) != 0)
+            return;
+
+        hasValue = true;
+        if ((value.Flags & MemFlags.Real) != 0)
+        {
+            hasReal = true;
+            sumDouble += value.R;
+        }
+        else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (!overflow)
+            {
+                try
+                {
+                    sumInt = checked(sumInt + value.I);
+                }
+                catch (OverflowException)
+                {
+                    overflow = true;
+                }
+            }
+
+            sumDouble += value.I;
+        }
+        else
+        {
+            hasReal = true;
+            sumDouble += BuiltinFunctions.ParseDouble(in value);
+        }
+    }
+
     private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
     {
         if (!_hashTables.TryGetValue(spec.HashTableId, out _))

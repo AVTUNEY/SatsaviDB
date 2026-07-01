@@ -2778,6 +2778,104 @@ public static partial class SelectCompiler
                     }
                 }
 
+                if (hasOrderBy &&
+                    matchingCompositeIndex != null &&
+                    sel.Where == null &&
+                    !sel.Distinct &&
+                    !hasWindowFuncs)
+                {
+                    int orderedIdxCsr = indexCursorForOrder >= 0 ? indexCursorForOrder : cursorCount++;
+                    b.AllocCursor(orderedIdxCsr + 1);
+                    b.AddOp4Str(Opcode.OpenIndex, orderedIdxCsr, 0, 0, matchingCompositeIndex.Name);
+
+                    int orderedExitLabel = b.MakeLabel();
+                    b.AddOp2(reverseIndexScan ? Opcode.Last : Opcode.Rewind, orderedIdxCsr, orderedExitLabel);
+
+                    int orderedLoopTop = b.Vdbe.NOp;
+                    int orderedResultBase = ctx.AllocTemp(Math.Max(nCols, 1));
+                    int orderedRowidReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.IdxRowid, orderedIdxCsr, orderedRowidReg);
+
+                    int orderedSkipLabel = -1;
+                    if (offsetReg >= 0)
+                    {
+                        int dontSkipOrdered = b.MakeLabel();
+                        orderedSkipLabel = b.MakeLabel();
+                        b.AddOp2(Opcode.IfNot, offsetReg, dontSkipOrdered);
+                        b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                        b.AddOp2(Opcode.Goto, 0, orderedSkipLabel);
+                        b.ResolveLabel(dontSkipOrdered);
+                    }
+
+                    if (!TryEmitCoveredIndexResult(
+                        matchingCompositeIndex,
+                        tInfo,
+                        resultExprs,
+                        orderedIdxCsr,
+                        orderedRowidReg,
+                        orderedResultBase,
+                        ctx,
+                        b))
+                    {
+                        int orderedTableSkip = b.MakeLabel();
+                        b.AddOp3(Opcode.NotExists, tCursor, orderedTableSkip, orderedRowidReg);
+                        for (int i = 0; i < nCols; i++)
+                            ExprCompiler.Compile(resultExprs[i].Expression!, orderedResultBase + i, ctx);
+                        b.AddOp2(Opcode.ResultRow, orderedResultBase, nCols);
+                        if (limitReg >= 0)
+                        {
+                            int limitHitOrdered = b.MakeLabel();
+                            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitOrdered);
+                            if (orderedSkipLabel >= 0)
+                                b.ResolveLabel(orderedSkipLabel);
+                            b.ResolveLabel(orderedTableSkip);
+                            b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
+                            b.ResolveLabel(orderedExitLabel);
+                            b.ResolveLabel(limitHitOrdered);
+                        }
+                        else
+                        {
+                            if (orderedSkipLabel >= 0)
+                                b.ResolveLabel(orderedSkipLabel);
+                            b.ResolveLabel(orderedTableSkip);
+                            b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
+                            b.ResolveLabel(orderedExitLabel);
+                        }
+                    }
+                    else
+                    {
+                        b.AddOp2(Opcode.ResultRow, orderedResultBase, nCols);
+
+                        if (limitReg >= 0)
+                        {
+                            int limitHitOrdered = b.MakeLabel();
+                            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitOrdered);
+                            if (orderedSkipLabel >= 0)
+                                b.ResolveLabel(orderedSkipLabel);
+                            b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
+                            b.ResolveLabel(orderedExitLabel);
+                            b.ResolveLabel(limitHitOrdered);
+                        }
+                        else
+                        {
+                            if (orderedSkipLabel >= 0)
+                                b.ResolveLabel(orderedSkipLabel);
+                            b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
+                            b.ResolveLabel(orderedExitLabel);
+                        }
+                    }
+
+                    if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
+                    b.AddOp0(Opcode.Halt);
+                    b.SetNumCols(nCols);
+                    for (int i = 0; i < nCols; i++)
+                    {
+                        string cn4 = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+                        b.SetColName(i, 0, cn4);
+                    }
+                    return;
+                }
+
                 var terms = singleTableTerms ?? CollectWhereTerms(sel.Where);
                 if (!ReferenceEquals(terms, singleTableTerms) && terms.Count == 0 && sel.Where != null)
                 {
@@ -6281,6 +6379,16 @@ public static partial class SelectCompiler
                 QueryPlan? outerRowidPlanA = null;
                 int outerRowidKeyRegA = -1;
                 int outerRowidUpperRegA = -1;
+                TableInfo? outerTableInfoNoGrpA = null;
+                Dictionary<(int Cursor, int Column), int>? noGrpJoinColumnRegs = null;
+                for (int i = 0; i < ctx.Tables.Count; i++)
+                {
+                    if (ctx.Tables[i].Cursor == cursorMap[0].cursor)
+                    {
+                        outerTableInfoNoGrpA = ctx.Tables[i].Table;
+                        break;
+                    }
+                }
                 if (cursorMap.Count > 1 &&
                     matchedRegsA.All(r => r < 0) &&
                     TryPlanOuterRowidScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScanA))
@@ -6291,6 +6399,72 @@ public static partial class SelectCompiler
                     outerRowidKeyRegA = ctx.AllocTemp();
                     if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidRange && outerRowidPlanA.UpperBound != null)
                         outerRowidUpperRegA = ctx.AllocTemp();
+                }
+
+                if (cursorMap.Count == 2 &&
+                    outerRowidPlanA != null &&
+                    matchedRegsA.All(r => r < 0) &&
+                    rowidProbeExprA[1] != null &&
+                    indexProbeA[1] == null &&
+                    !hasAggOrderBy &&
+                    hiddenWrappedAggs.Count == 0 &&
+                    TryGetFastRowidJoinSumColumns(
+                        resultExprs,
+                        rowidProbeExprA[1],
+                        cursorMap[0].cursor,
+                        outerTableInfoNoGrpA,
+                        cursorMap[1].cursor,
+                        lateWhereA,
+                        sel.Having,
+                        aggInfoList,
+                        nonAggInfoList.Count,
+                        ctx,
+                        out int fastJoinColumn,
+                        out int fastSumColumn) &&
+                    InnerCursorUnusedAfterPlanning(lateWhereA, sel.GroupBy, sel.Having, sel.OrderBy,
+                        resultExprs, aggInfoList, nonAggInfoList, cursorMap[1].cursor, ctx))
+                {
+                    int lowerReg = -1;
+                    int lowerStrict = 0;
+                    int upperReg = -1;
+                    int upperMode = 0;
+
+                    if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidEquality)
+                    {
+                        ExprCompiler.Compile(outerRowidPlanA.EqualityTerm!.Value.ValueExpr, outerRowidKeyRegA, ctx);
+                        lowerReg = outerRowidKeyRegA;
+                        upperReg = outerRowidKeyRegA;
+                        upperMode = 2;
+                    }
+                    else
+                    {
+                        if (outerRowidPlanA.LowerBound != null)
+                        {
+                            ExprCompiler.Compile(outerRowidPlanA.LowerBound.Value.ValueExpr, outerRowidKeyRegA, ctx);
+                            lowerReg = outerRowidKeyRegA;
+                            lowerStrict = outerRowidPlanA.LowerOp == ">" ? 1 : 0;
+                        }
+
+                        if (outerRowidPlanA.UpperBound != null)
+                        {
+                            ExprCompiler.Compile(outerRowidPlanA.UpperBound.Value.ValueExpr, outerRowidUpperRegA, ctx);
+                            upperReg = outerRowidUpperRegA;
+                            upperMode = outerRowidPlanA.UpperOp == "<=" ? 2 : 1;
+                        }
+                    }
+
+                    b.AddOp4(Opcode.RowidJoinSum, cursorMap[0].cursor, cursorMap[1].cursor, resultBase,
+                        new P4Union { Ai = new[] { fastJoinColumn, fastSumColumn, lowerReg, lowerStrict, upperReg, upperMode } },
+                        P4Type.IntArray);
+                    b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+                    b.AddOp0(Opcode.Halt);
+                    b.SetNumCols(nCols);
+                    for (int i = 0; i < nCols; i++)
+                    {
+                        string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+                        b.SetColName(i, 0, cn);
+                    }
+                    return;
                 }
 
                 var loopTops = new List<int>();
@@ -6345,6 +6519,8 @@ public static partial class SelectCompiler
                     {
                         int currentOuterRowidRegA = ctx.AllocTemp();
                         b.AddOp2(Opcode.Rowid, cursorMap[0].cursor, currentOuterRowidRegA);
+                        noGrpJoinColumnRegs ??= new Dictionary<(int Cursor, int Column), int>(1);
+                        SeedRowidColumnCache(noGrpJoinColumnRegs, outerTableInfoNoGrpA, cursorMap[0].cursor, currentOuterRowidRegA);
                         if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidEquality)
                         {
                             b.AddOp3(Opcode.Gt, currentOuterRowidRegA, cursorMap[0].endLabel, outerRowidKeyRegA);
@@ -6371,7 +6547,7 @@ public static partial class SelectCompiler
                         }
                         else if (indexProbeA[i] != null)
                         {
-                            CompileIndexProbeKey(indexProbeA[i]!.Value, idxProbeKeyRegA[i], ctx, null);
+                            CompileIndexProbeKey(indexProbeA[i]!.Value, idxProbeKeyRegA[i], ctx, noGrpJoinColumnRegs);
                             if (matchedRegsA[i] >= 0)
                                 for (int keyCol = 0; keyCol < idxProbeKeyColsA[i]; keyCol++)
                                     b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i] + keyCol, cursorMap[i].endLabel);
@@ -6397,7 +6573,10 @@ public static partial class SelectCompiler
                     if (rowidProbeExprA[i] != null)
                     {
                         int rowidR = ctx.AllocTemp();
-                        ExprCompiler.Compile(rowidProbeExprA[i]!, rowidR, ctx);
+                        if (noGrpJoinColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(rowidProbeExprA[i]!, rowidR, ctx, noGrpJoinColumnRegs);
+                        else
+                            ExprCompiler.Compile(rowidProbeExprA[i]!, rowidR, ctx);
                         b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
                         int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
                         if (InnerCursorUnusedAfterPlanning(lateWhereA, sel.GroupBy, sel.Having, sel.OrderBy,
@@ -6418,7 +6597,10 @@ public static partial class SelectCompiler
                         if (indexProbeA[i]!.Value.Residual != null)
                         {
                             int cRr = ctx.AllocTemp();
-                            ExprCompiler.Compile(indexProbeA[i]!.Value.Residual!, cRr, ctx);
+                            if (noGrpJoinColumnRegs != null)
+                                ExprCompiler.CompileWithColumnCache(indexProbeA[i]!.Value.Residual!, cRr, ctx, noGrpJoinColumnRegs);
+                            else
+                                ExprCompiler.Compile(indexProbeA[i]!.Value.Residual!, cRr, ctx);
                             b.AddOp2(Opcode.IfNot, cRr, skipLabel);
                         }
                         if (matchedRegsA[i] >= 0)
@@ -6426,7 +6608,10 @@ public static partial class SelectCompiler
                         continue;
                     }
                     int condR = ctx.AllocTemp();
-                    ExprCompiler.Compile(joinOnCondsA[i]!, condR, ctx);
+                    if (noGrpJoinColumnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(joinOnCondsA[i]!, condR, ctx, noGrpJoinColumnRegs);
+                    else
+                        ExprCompiler.Compile(joinOnCondsA[i]!, condR, ctx);
                     b.AddOp2(Opcode.IfNot, condR, skipLabel);
                     if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
                 }
@@ -6434,7 +6619,10 @@ public static partial class SelectCompiler
                 if (lateWhereA != null)
                 {
                     int condReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(lateWhereA, condReg, ctx);
+                    if (noGrpJoinColumnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(lateWhereA, condReg, ctx, noGrpJoinColumnRegs);
+                    else
+                        ExprCompiler.Compile(lateWhereA, condReg, ctx);
                     b.AddOp2(Opcode.IfNot, condReg, skipLabel);
                 }
 
@@ -6450,12 +6638,20 @@ public static partial class SelectCompiler
                         int nArgs = isCountStar ? 0 : (expr.Args?.Count ?? 0);
                         int argBase = nArgs > 0 ? ctx.AllocTemp(nArgs) : 0;
                         for (int j = 0; j < nArgs; j++)
-                            ExprCompiler.Compile(expr.Args![j], argBase + j, ctx);
+                        {
+                            if (noGrpJoinColumnRegs != null)
+                                ExprCompiler.CompileWithColumnCache(expr.Args![j], argBase + j, ctx, noGrpJoinColumnRegs);
+                            else
+                                ExprCompiler.Compile(expr.Args![j], argBase + j, ctx);
+                        }
                         int? filterSkip = null;
                         if (expr.Filter != null)
                         {
                             int filterReg = ctx.AllocTemp();
-                            ExprCompiler.Compile(expr.Filter, filterReg, ctx);
+                            if (noGrpJoinColumnRegs != null)
+                                ExprCompiler.CompileWithColumnCache(expr.Filter, filterReg, ctx, noGrpJoinColumnRegs);
+                            else
+                                ExprCompiler.Compile(expr.Filter, filterReg, ctx);
                             filterSkip = b.MakeLabel();
                             b.AddOp2(Opcode.IfNot, filterReg, filterSkip.Value);
                         }
@@ -6468,7 +6664,10 @@ public static partial class SelectCompiler
                     }
                     else
                     {
-                        ExprCompiler.Compile(expr!, resultBase + i, ctx);
+                        if (noGrpJoinColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(expr!, resultBase + i, ctx, noGrpJoinColumnRegs);
+                        else
+                            ExprCompiler.Compile(expr!, resultBase + i, ctx);
                     }
                 }
 
@@ -6478,7 +6677,12 @@ public static partial class SelectCompiler
                     int argReg = wStar ? 0 : ctx.AllocTemp(Math.Max(wNA, 1));
                     if (!wStar && wAggExpr.Args != null)
                         for (int j = 0; j < wNA && j < wAggExpr.Args.Count; j++)
-                            ExprCompiler.Compile(wAggExpr.Args[j], argReg + j, ctx);
+                        {
+                            if (noGrpJoinColumnRegs != null)
+                                ExprCompiler.CompileWithColumnCache(wAggExpr.Args[j], argReg + j, ctx, noGrpJoinColumnRegs);
+                            else
+                                ExprCompiler.Compile(wAggExpr.Args[j], argReg + j, ctx);
+                        }
                     b.AddOp4Str(Opcode.AggStep, wNA, argReg, noGrpHidRegs[wh], wfn);
                 }
 
