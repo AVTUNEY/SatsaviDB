@@ -2414,9 +2414,13 @@ public sealed partial class VdbeExecutor
 
                         ref readonly var lhs = ref keys[keyColumn];
                         ref readonly var rhs = ref aMem[op.P4.I];
-                        bool anyNull = (lhs.Flags & MemFlags.Null) != 0 ||
-                                       (rhs.Flags & MemFlags.Null) != 0;
-                        if (anyNull || VdbeMem.Compare(lhs, rhs, null) != 0)
+                        bool equal = (lhs.Flags & MemFlags.Str) != 0 &&
+                                     (rhs.Flags & MemFlags.Str) != 0 &&
+                                     lhs.N == rhs.N &&
+                                     lhs.Z != null &&
+                                     rhs.Z != null &&
+                                     lhs.Z.AsSpan(0, lhs.N).SequenceEqual(rhs.Z.AsSpan(0, rhs.N));
+                        if (!equal)
                         {
                             pc = op.P2;
                             continue;

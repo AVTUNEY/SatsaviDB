@@ -584,6 +584,41 @@ public class HashJoinIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void HashJoinRowidProbe_UsesPayloadCache()
+    {
+        using var conn = CreateTestDb();
+        var cmd = conn.CreateCommand();
+
+        cmd.CommandText = "CREATE TABLE outer_rows (id INTEGER PRIMARY KEY, key INT)";
+        cmd.ExecuteNonQuery();
+
+        cmd.CommandText = "CREATE TABLE inner_rows (id INTEGER PRIMARY KEY, key INT, payload TEXT)";
+        cmd.ExecuteNonQuery();
+
+        var values = new List<string>();
+        for (int i = 1; i <= 120; i++)
+            values.Add($"({i}, {i % 20})");
+        cmd.CommandText = "INSERT INTO outer_rows VALUES " + string.Join(", ", values);
+        cmd.ExecuteNonQuery();
+
+        values.Clear();
+        for (int i = 1; i <= 1000; i++)
+            values.Add($"({i}, {i % 20}, 'payload-{i}')");
+        cmd.CommandText = "INSERT INTO inner_rows VALUES " + string.Join(", ", values);
+        cmd.ExecuteNonQuery();
+
+        var rows = Query(conn, """
+            EXPLAIN
+            SELECT o.id, i.payload
+            FROM outer_rows o
+            JOIN inner_rows i ON o.key = i.key
+        """);
+
+        Assert.Contains(rows, r => r.Length > 1 && r[1] == "ProbeHashTable");
+        Assert.Contains(rows, r => r.Length > 6 && r[1] == "NotExists" && (r[6] == "2" || r[6] == "4"));
+    }
+
+    [Fact]
     public void HashJoinWithNullValues()
     {
         using var conn = CreateTestDb();

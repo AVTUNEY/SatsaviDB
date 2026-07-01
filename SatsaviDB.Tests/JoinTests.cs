@@ -273,6 +273,14 @@ public class JoinTests : IDisposable
         """, col: 1);
 
         Assert.Contains("NotExists", opcodes);
+        var explainRows = DbHelper.Query(_conn, """
+            EXPLAIN
+            SELECT r.a, r.b, r.notes
+            FROM left_mixed l
+            JOIN right_mixed r ON r.a = l.a AND r.b = l.b
+        """);
+        Assert.Contains(explainRows, r => r.Length > 6 && r[1] == "NotExists" && (r[6] == "2" || r[6] == "4"));
+
         int fastColumnCount = 0;
         foreach (var opcode in opcodes)
             if (opcode == "FastColumn")

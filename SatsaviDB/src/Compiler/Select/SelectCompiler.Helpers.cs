@@ -2064,6 +2064,11 @@ public static partial class SelectCompiler
         => innerTable != null &&
            GlobalConfig.Instance.Statistics.GetTableStatistics(innerTable.Name)?.RowCount is > 0 and <= 512;
 
+    private static ushort RowidPayloadCacheMode(TableInfo? innerTable, IndexInfo? innerIndex = null)
+        => ShouldUseRowidPayloadCache(innerTable) || ShouldUseRowidPayloadCache(innerIndex)
+            ? NotExistsPayloadCache
+            : NotExistsPayloadCacheOnRepeat;
+
     private static void SeedRowidColumnCache(
         Dictionary<(int Cursor, int Column), int> columnRegs,
         TableInfo? table,

@@ -4195,9 +4195,7 @@ public static partial class SelectCompiler
                         ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
                     b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
                     int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
-                    b.Vdbe.AOp[notExistsOp].P5 = ShouldUseRowidPayloadCache(innerTableInfo[i])
-                        ? NotExistsPayloadCache
-                        : NotExistsPayloadCacheOnRepeat;
+                    b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i]);
                     continue;
                 }
                 if (indexProbe[i] != null)
@@ -4233,8 +4231,7 @@ public static partial class SelectCompiler
                     else
                     {
                         int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR2);
-                        if (ShouldUseRowidPayloadCache(innerIndexInfo[i]))
-                            b.Vdbe.AOp[notExistsOp].P5 = NotExistsPayloadCache;
+                        b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i], innerIndexInfo[i]);
                         if (innerIndexInfo[i] != null && innerTableInfo[i] != null)
                         {
                             var requiredInnerColumns = CollectReferencedTableColumnsForCache(
@@ -4279,10 +4276,9 @@ public static partial class SelectCompiler
                 }
                 if (hashJoinKey[i] != null)
                 {
-                    // Seek inner cursor to the rowid stored by ProbeHashTable/NextHashMatch.
                     hashJoinMatchTop[i] = b.Vdbe.NOp;
-                    b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, hashJoinMatchReg[i]);
-                    // Re-evaluate full join condition: handles hash collisions + multi-key joins.
+                    int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, hashJoinMatchReg[i]);
+                    b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i]);
                     if (joinOnConds[i] != null)
                     {
                         int condRH = ctx.AllocTemp();
@@ -6020,9 +6016,7 @@ public static partial class SelectCompiler
                                 resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
                             b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
                         else
-                            b.Vdbe.AOp[notExistsOp].P5 = ShouldUseRowidPayloadCache(innerTableInfoA[i])
-                                ? NotExistsPayloadCache
-                                : NotExistsPayloadCacheOnRepeat;
+                            b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i]);
                         continue;
                     }
                     if (indexProbeA[i] != null)
@@ -6059,7 +6053,8 @@ public static partial class SelectCompiler
                         }
                         else if (!indexProbeRowidOnlyA[i])
                         {
-                            b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
+                            int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
+                            b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i], innerIndexInfoA[i]);
                             if (innerIndexInfoA[i] != null && innerTableInfoA[i] != null)
                             {
                                 var requiredInnerColumnsA = CollectReferencedTableColumnsForCache(
@@ -6107,7 +6102,8 @@ public static partial class SelectCompiler
                     if (hashJoinKeyA[i] != null)
                     {
                         hashJoinMatchTopA[i] = b.Vdbe.NOp;
-                        b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, hashJoinMatchRegA[i]);
+                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, hashJoinMatchRegA[i]);
+                        b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i]);
                         if (joinOnCondsA[i] != null)
                         {
                             int condRHA = ctx.AllocTemp();
@@ -6832,9 +6828,7 @@ public static partial class SelectCompiler
                                 resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
                             b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
                         else
-                            b.Vdbe.AOp[notExistsOp].P5 = ShouldUseRowidPayloadCache(innerTableInfoA[i])
-                                ? NotExistsPayloadCache
-                                : NotExistsPayloadCacheOnRepeat;
+                            b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i]);
                         continue;
                     }
                     if (indexProbeA[i] != null)
@@ -6842,7 +6836,8 @@ public static partial class SelectCompiler
                         b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
                         int rowidR4 = ctx.AllocTemp();
                         b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR4);
-                        b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR4);
+                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR4);
+                        b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i], innerIndexInfoA[i]);
                         if (indexProbeA[i]!.Value.Residual != null)
                         {
                             int cRr = ctx.AllocTemp();
