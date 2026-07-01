@@ -276,6 +276,7 @@ public sealed partial class VdbeExecutor
         byte[]? smallInnerRowids = null;
         long smallInnerRowidBase = 0;
         int smallInnerRowidLength = 0;
+        bool smallInnerRowidsDense = false;
         bool hasSmallInnerRowidSet = false;
         long sumInt = 0;
         double sumDouble = 0;
@@ -292,7 +293,8 @@ public sealed partial class VdbeExecutor
                     innerBt,
                     out smallInnerRowids,
                     out smallInnerRowidBase,
-                    out smallInnerRowidLength);
+                    out smallInnerRowidLength,
+                    out smallInnerRowidsDense);
             }
 
             ResultCode rc;
@@ -332,7 +334,7 @@ public sealed partial class VdbeExecutor
                     if (!keyNull)
                     {
                         bool exists = hasSmallInnerRowidSet
-                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, innerRowid)
+                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, smallInnerRowidsDense, innerRowid)
                             : RowidExistsWithCache(inner, innerBt, innerRowid);
 
                         if (exists && !valueNull)
@@ -350,7 +352,7 @@ public sealed partial class VdbeExecutor
                     {
                         long fallbackInnerRowid = IntVal(key);
                         bool exists = hasSmallInnerRowidSet
-                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, fallbackInnerRowid)
+                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, smallInnerRowidsDense, fallbackInnerRowid)
                             : RowidExistsWithCache(inner, innerBt, fallbackInnerRowid);
 
                         if (exists)
@@ -423,7 +425,8 @@ public sealed partial class VdbeExecutor
         BtCursor cursor,
         out byte[]? rowidSet,
         out long rowidBase,
-        out int rowidSpan)
+        out int rowidSpan,
+        out bool dense)
     {
         const int MaxRows = 1024;
         const int MaxSpan = 4096;
@@ -433,6 +436,7 @@ public sealed partial class VdbeExecutor
             rowidSet = vdbeCursor.SmallRowidSet;
             rowidBase = vdbeCursor.SmallRowidSetBase;
             rowidSpan = vdbeCursor.SmallRowidSetLength;
+            dense = vdbeCursor.SmallRowidSetDense;
             return true;
         }
 
@@ -442,6 +446,7 @@ public sealed partial class VdbeExecutor
             rowidSet = null;
             rowidBase = 0;
             rowidSpan = 0;
+            dense = false;
             return false;
         }
         if (pRes != 0 || cursor.Eof())
@@ -450,9 +455,11 @@ public sealed partial class VdbeExecutor
             vdbeCursor.SmallRowidSetBase = 0;
             vdbeCursor.SmallRowidSetLength = 0;
             vdbeCursor.SmallRowidSetValid = true;
+            vdbeCursor.SmallRowidSetDense = false;
             rowidSet = null;
             rowidBase = 0;
             rowidSpan = 0;
+            dense = false;
             return true;
         }
 
@@ -470,6 +477,7 @@ public sealed partial class VdbeExecutor
                 rowidSet = null;
                 rowidBase = 0;
                 rowidSpan = 0;
+                dense = false;
                 return false;
             }
             rowids[count++] = rowid;
@@ -482,6 +490,7 @@ public sealed partial class VdbeExecutor
             rowidSet = null;
             rowidBase = 0;
             rowidSpan = 0;
+            dense = false;
             return false;
         }
         ulong span64 = (ulong)(max - min) + 1UL;
@@ -490,11 +499,23 @@ public sealed partial class VdbeExecutor
             rowidSet = null;
             rowidBase = 0;
             rowidSpan = 0;
+            dense = false;
             return false;
         }
 
         rowidBase = min;
         rowidSpan = (int)span64;
+        dense = rowidSpan == count;
+        if (dense)
+        {
+            rowidSet = null;
+            vdbeCursor.SmallRowidSetBase = rowidBase;
+            vdbeCursor.SmallRowidSetLength = rowidSpan;
+            vdbeCursor.SmallRowidSetDense = true;
+            vdbeCursor.SmallRowidSetValid = true;
+            return true;
+        }
+
         rowidSet = vdbeCursor.SmallRowidSet;
         if (rowidSet == null || rowidSet.Length < rowidSpan)
         {
@@ -508,17 +529,21 @@ public sealed partial class VdbeExecutor
 
         vdbeCursor.SmallRowidSetBase = rowidBase;
         vdbeCursor.SmallRowidSetLength = rowidSpan;
+        vdbeCursor.SmallRowidSetDense = false;
         vdbeCursor.SmallRowidSetValid = true;
         return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SmallRowidSetContains(byte[]? rowidSet, long rowidBase, int rowidSpan, long rowid)
+    private static bool SmallRowidSetContains(byte[]? rowidSet, long rowidBase, int rowidSpan, bool dense, long rowid)
     {
+        long offset = rowid - rowidBase;
+        if (dense)
+            return (ulong)offset < (uint)rowidSpan;
+
         if (rowidSet == null)
             return false;
 
-        long offset = rowid - rowidBase;
         return (ulong)offset < (uint)rowidSpan && rowidSet[(int)offset] != 0;
     }
 
@@ -587,6 +612,7 @@ public sealed partial class VdbeExecutor
         byte[]? smallInnerRowids = null;
         long smallInnerRowidBase = 0;
         int smallInnerRowidLength = 0;
+        bool smallInnerRowidsDense = false;
         bool hasSmallInnerRowidSet = false;
 
         try
@@ -598,7 +624,8 @@ public sealed partial class VdbeExecutor
                     innerBt,
                     out smallInnerRowids,
                     out smallInnerRowidBase,
-                    out smallInnerRowidLength);
+                    out smallInnerRowidLength,
+                    out smallInnerRowidsDense);
             }
 
             ResultCode rc;
@@ -666,7 +693,7 @@ public sealed partial class VdbeExecutor
                 bool exists;
                 if (hasSmallInnerRowidSet)
                 {
-                    exists = SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, innerRowid);
+                    exists = SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, smallInnerRowidsDense, innerRowid);
                 }
                 else
                 {

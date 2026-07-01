@@ -366,6 +366,7 @@ public sealed class VdbeCursor
     public long SmallRowidSetBase;
     public int SmallRowidSetLength;
     public bool SmallRowidSetValid;
+    public bool SmallRowidSetDense;
     public long CachedPayloadRowid;
     public bool HasCachedPayloadRowid;
     public int PseudoReg;
