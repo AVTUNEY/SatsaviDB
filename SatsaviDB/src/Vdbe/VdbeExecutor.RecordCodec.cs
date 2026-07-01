@@ -317,6 +317,24 @@ public sealed partial class VdbeExecutor
             if (!TryCacheRecordHeader(cur, header, (int)hdrSize, pos, cacheCtr.Value))
                 return false;
 
+            if (cur.AType != null && cur.AOffset != null && column < cur.NField)
+            {
+                uint cachedSerialType = cur.AType[column];
+                int cachedLen = VdbeMem.SerialTypeLen(cachedSerialType);
+                if (cachedLen == 0)
+                {
+                    VdbeMem.SerialGet(ReadOnlySpan<byte>.Empty, cachedSerialType, ref dest);
+                    return true;
+                }
+
+                uint cachedDataOffset = cur.AOffset[column];
+                if (cachedDataOffset + cachedLen <= firstRead)
+                {
+                    VdbeMem.SerialGet(header.Slice((int)cachedDataOffset, cachedLen), cachedSerialType, ref dest);
+                    return true;
+                }
+            }
+
             return TryReadColumnFromCachedOffsets(cur, column, ref dest);
         }
 

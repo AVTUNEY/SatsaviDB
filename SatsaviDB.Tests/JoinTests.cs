@@ -246,11 +246,12 @@ public class JoinTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE left_mixed (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
         DbHelper.Exec(_conn, "CREATE TABLE right_mixed (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, value TEXT, notes TEXT)");
         DbHelper.Exec(_conn, "CREATE INDEX idx_right_mixed_ab_value ON right_mixed(a, b, value)");
-        DbHelper.Exec(_conn, "INSERT INTO left_mixed VALUES (1, 1, 10), (2, 1, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO left_mixed VALUES (1, 1, 10), (2, 1, 20), (3, 1, 30)");
         DbHelper.Exec(_conn, """
             INSERT INTO right_mixed VALUES
-                (10, 1, 10, 'a10', 'n10'),
-                (11, 1, 20, 'a20', 'n20')
+                (10, 1, 10, 'a10', 'x'),
+                (11, 1, 20, 'a20', 'much-longer-note-20'),
+                (12, 1, 30, 'a30', 'mid')
         """);
 
         var rows = DbHelper.Query(_conn, """
@@ -259,9 +260,10 @@ public class JoinTests : IDisposable
             JOIN right_mixed r ON r.a = l.a AND r.b = l.b
         """);
 
-        Assert.Equal(2, rows.Count);
-        Assert.Equal(["1", "10", "n10"], rows[0]);
-        Assert.Equal(["1", "20", "n20"], rows[1]);
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(["1", "10", "x"], rows[0]);
+        Assert.Equal(["1", "20", "much-longer-note-20"], rows[1]);
+        Assert.Equal(["1", "30", "mid"], rows[2]);
 
         var opcodes = DbHelper.Column(_conn, """
             EXPLAIN

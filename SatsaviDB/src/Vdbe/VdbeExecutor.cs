@@ -57,6 +57,13 @@ public sealed partial class VdbeExecutor
     private static HashJoinTablePool HashTablePool => s_hashTablePool;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void InvalidateCursorRowCache(VdbeCursor cur)
+    {
+        cur.ARow = null;
+        cur.CacheStatus = uint.MaxValue;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryGetRowidExistsCache(VdbeCursor cur, long rowid, out bool exists)
     {
         exists = false;
@@ -1022,7 +1029,7 @@ public sealed partial class VdbeExecutor
                         cur.ECurType = CursorType.BTree;
                         cur.PgnoRoot = (uint)op.P2;
                         cur.NullRow = true;
-                        cur.ARow = null;
+                        InvalidateCursorRowCache(cur);
                         cur.RowidExistsCacheValues = null;
                         cur.IsTable = op.P4Type != P4Type.KeyInfo;
 
@@ -1136,7 +1143,7 @@ public sealed partial class VdbeExecutor
                         var cur = _v.ApCsr[csr];
                         cur.ECurType = CursorType.BTree;
                         cur.NullRow = true;
-                        cur.ARow = null;
+                        InvalidateCursorRowCache(cur);
                         if (_v.Db is global::SatsaviDB.SatsaviConnection sconn2)
                         {
                             var idxInfo = sconn2.Schema.FindIndex(op.P4.Z ?? "");
@@ -1293,7 +1300,7 @@ public sealed partial class VdbeExecutor
                         }
 
                         cur.NullRow = false;
-                        cur.ARow = null;
+                        InvalidateCursorRowCache(cur);
                         break;
                     }
 
@@ -1399,7 +1406,7 @@ public sealed partial class VdbeExecutor
                         if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
                         {
                             cur.NullRow = false;
-                            cur.ARow = null;
+                            InvalidateCursorRowCache(cur);
                             _v.CacheCtr++;
                             pc = op.P2;
                             continue;
@@ -1434,7 +1441,7 @@ public sealed partial class VdbeExecutor
                         if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
                         {
                             cur.NullRow = false;
-                            cur.ARow = null;
+                            InvalidateCursorRowCache(cur);
                             _v.CacheCtr++;
                             pc = op.P2;
                             continue;
@@ -1477,7 +1484,7 @@ public sealed partial class VdbeExecutor
                         }
 
                         cur.NullRow = false;
-                        cur.ARow = null;
+                        InvalidateCursorRowCache(cur);
                         break;
                     }
 
@@ -1848,7 +1855,7 @@ public sealed partial class VdbeExecutor
                                 ClearRowidExistsCaches(cur.PgnoRoot);
                         }
 
-                        cur.ARow = null;
+                        InvalidateCursorRowCache(cur);
                         _v.CacheCtr++;
                         _v.NChange++;
                         if (_v.Db is SatsaviConnection connIns)
@@ -1913,7 +1920,7 @@ public sealed partial class VdbeExecutor
                                 return StepResult.Error;
                             }
 
-                            cur.ARow = null;
+                            InvalidateCursorRowCache(cur);
                             _v.CacheCtr++;
                         }
                         else
@@ -1975,7 +1982,7 @@ public sealed partial class VdbeExecutor
                             {
                                 var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
                                 exists = rc2 == ResultCode.OK && pRes == 0;
-                                cur.ARow = null;
+                                InvalidateCursorRowCache(cur);
                                 if (existsOnly)
                                     StoreRowidExistsCache(cur, rid, exists);
                             }
@@ -2000,7 +2007,7 @@ public sealed partial class VdbeExecutor
                         {
                             var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
                             exists = rc2 == ResultCode.OK && pRes == 0;
-                            cur.ARow = null;
+                            InvalidateCursorRowCache(cur);
                             if (exists) cur.NullRow = false;
                         }
 
@@ -2022,7 +2029,7 @@ public sealed partial class VdbeExecutor
                         {
                             var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
                             exists = rc2 == ResultCode.OK && pRes == 0;
-                            cur.ARow = null;
+                            InvalidateCursorRowCache(cur);
                             if (exists) cur.NullRow = false;
                         }
 
@@ -2076,7 +2083,7 @@ public sealed partial class VdbeExecutor
                             continue;
                         }
 
-                        cur.ARow = null;
+                        InvalidateCursorRowCache(cur);
                         cur.NullRow = false;
                         break;
                     }
@@ -2112,7 +2119,7 @@ public sealed partial class VdbeExecutor
                             continue;
                         }
 
-                        cur.ARow = null;
+                        InvalidateCursorRowCache(cur);
                         cur.NullRow = false;
                         break;
                     }
@@ -2390,7 +2397,7 @@ public sealed partial class VdbeExecutor
                         {
                             var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
                             found = rc2 == ResultCode.OK && pRes == 0;
-                            cur.ARow = null;
+                            InvalidateCursorRowCache(cur);
                             _v.CacheCtr++;
                         }
 
@@ -4356,7 +4363,7 @@ public sealed partial class VdbeExecutor
                         if (tblCur.PBtCursor != null)
                         {
                             tblCur.PBtCursor.TableMoveto(rowid, 0, out _);
-                            tblCur.ARow = null;
+                            InvalidateCursorRowCache(tblCur);
                             tblCur.NullRow = false;
                         }
                         else
@@ -4374,7 +4381,7 @@ public sealed partial class VdbeExecutor
                         if (cur != null && cur.DeferredMoveto && cur.PBtCursor != null)
                         {
                             cur.PBtCursor.TableMoveto(cur.MovetoTarget, 0, out _);
-                            cur.ARow = null;
+                            InvalidateCursorRowCache(cur);
                             cur.NullRow = false;
                             cur.DeferredMoveto = false;
                         }
@@ -4437,7 +4444,7 @@ public sealed partial class VdbeExecutor
                             if (found)
                             {
                                 cur.NullRow = false;
-                                cur.ARow = null;
+                                InvalidateCursorRowCache(cur);
                             }
                         }
                         else if (cur.IndexData != null)

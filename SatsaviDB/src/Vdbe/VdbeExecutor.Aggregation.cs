@@ -191,7 +191,7 @@ public sealed partial class VdbeExecutor
                 while (rc == ResultCode.OK && pRes == 0 && !cur.PBtCursor.Eof())
                 {
                     cur.NullRow = false;
-                    cur.CacheStatus = uint.MaxValue;
+                    InvalidateCursorRowCache(cur);
 
                     for (int i = 0; i < argSlotCount; i++)
                     {
