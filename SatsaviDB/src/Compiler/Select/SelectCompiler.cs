@@ -6699,8 +6699,9 @@ public static partial class SelectCompiler
                         }
                     }
 
+                    int useSmallInnerRowidSet = ShouldUseRowidPayloadCache(innerTableInfoA[1]) ? 1 : 0;
                     b.AddOp4(Opcode.RowidJoinSum, cursorMap[0].cursor, cursorMap[1].cursor, resultBase,
-                        new P4Union { Ai = new[] { fastJoinColumn, fastSumColumn, lowerReg, lowerStrict, upperReg, upperMode } },
+                        new P4Union { Ai = new[] { fastJoinColumn, fastSumColumn, lowerReg, lowerStrict, upperReg, upperMode, useSmallInnerRowidSet } },
                         P4Type.IntArray);
                     b.AddOp2(Opcode.ResultRow, resultBase, nCols);
                     b.AddOp0(Opcode.Halt);

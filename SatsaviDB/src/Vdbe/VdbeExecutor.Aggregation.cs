@@ -266,12 +266,17 @@ public sealed partial class VdbeExecutor
         bool lowerStrict = spec[3] != 0;
         int upperReg = spec[4];
         int upperMode = spec[5];
+        bool useSmallInnerRowidSet = spec.Length > 6 && spec[6] != 0;
 
         var outerBt = outer.PBtCursor!;
         var innerBt = inner.PBtCursor!;
         ref var dest = ref _v.AMem[resultReg];
         var key = new Mem();
         var value = new Mem();
+        byte[]? smallInnerRowids = null;
+        long smallInnerRowidBase = 0;
+        int smallInnerRowidLength = 0;
+        bool hasSmallInnerRowidSet = false;
         long sumInt = 0;
         double sumDouble = 0;
         bool hasReal = false;
@@ -280,6 +285,15 @@ public sealed partial class VdbeExecutor
 
         try
         {
+            if (useSmallInnerRowidSet)
+            {
+                hasSmallInnerRowidSet = TryBuildSmallRowidSet(
+                    innerBt,
+                    out smallInnerRowidBase,
+                    out smallInnerRowidLength,
+                    out smallInnerRowids);
+            }
+
             ResultCode rc;
             bool found;
             if (lowerReg > 0)
@@ -316,13 +330,9 @@ public sealed partial class VdbeExecutor
                 {
                     if (!keyNull)
                     {
-                        bool exists;
-                        if (!TryGetRowidExistsCache(inner, innerRowid, out exists))
-                        {
-                            var seekRc = innerBt.TableMoveto(innerRowid, 0, out int pRes);
-                            exists = seekRc == ResultCode.OK && pRes == 0;
-                            StoreRowidExistsCache(inner, innerRowid, exists);
-                        }
+                        bool exists = hasSmallInnerRowidSet
+                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, innerRowid)
+                            : RowidExistsWithCache(inner, innerBt, innerRowid);
 
                         if (exists && !valueNull)
                         {
@@ -338,13 +348,9 @@ public sealed partial class VdbeExecutor
                         (key.Flags & MemFlags.Null) == 0)
                     {
                         long fallbackInnerRowid = IntVal(key);
-                        bool exists;
-                        if (!TryGetRowidExistsCache(inner, fallbackInnerRowid, out exists))
-                        {
-                            var seekRc = innerBt.TableMoveto(fallbackInnerRowid, 0, out int pRes);
-                            exists = seekRc == ResultCode.OK && pRes == 0;
-                            StoreRowidExistsCache(inner, fallbackInnerRowid, exists);
-                        }
+                        bool exists = hasSmallInnerRowidSet
+                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, fallbackInnerRowid)
+                            : RowidExistsWithCache(inner, innerBt, fallbackInnerRowid);
 
                         if (exists)
                         {
@@ -369,10 +375,106 @@ public sealed partial class VdbeExecutor
         {
             key.Release();
             value.Release();
+            if (smallInnerRowids != null)
+                ArrayPool<byte>.Shared.Return(smallInnerRowids, clearArray: true);
         }
     }
 
-    private sealed class RowidJoinGroupState
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool RowidExistsWithCache(VdbeCursor cursor, BtCursor btCursor, long rowid)
+    {
+        if (TryGetRowidExistsCache(cursor, rowid, out bool exists))
+            return exists;
+
+        var seekRc = btCursor.TableMoveto(rowid, 0, out int pRes);
+        exists = seekRc == ResultCode.OK && pRes == 0;
+        StoreRowidExistsCache(cursor, rowid, exists);
+        return exists;
+    }
+
+    private static bool TryBuildSmallRowidSet(
+        BtCursor cursor,
+        out long rowidBase,
+        out int rowidSpan,
+        out byte[]? rowidSet)
+    {
+        const int MaxRows = 1024;
+        const int MaxSpan = 4096;
+
+        rowidBase = 0;
+        rowidSpan = 0;
+        rowidSet = null;
+
+        var rc = cursor.First(out int pRes);
+        if (rc != ResultCode.OK)
+            return false;
+        if (pRes != 0 || cursor.Eof())
+            return true;
+
+        long min = long.MaxValue;
+        long max = long.MinValue;
+        int count = 0;
+        while (rc == ResultCode.OK && !cursor.Eof())
+        {
+            long rowid = cursor.IntegerKey();
+            if (rowid < min) min = rowid;
+            if (rowid > max) max = rowid;
+            if (++count > MaxRows)
+                return false;
+
+            rc = cursor.Next(0);
+        }
+
+        if (rc != ResultCode.OK || min == long.MaxValue || max < min)
+            return false;
+        ulong span64 = (ulong)(max - min) + 1UL;
+        if (span64 > MaxSpan)
+            return false;
+
+        rowidBase = min;
+        rowidSpan = (int)span64;
+        rowidSet = ArrayPool<byte>.Shared.Rent(rowidSpan);
+        Array.Clear(rowidSet, 0, rowidSpan);
+
+        rc = cursor.First(out pRes);
+        if (rc != ResultCode.OK)
+            return false;
+        while (rc == ResultCode.OK && !cursor.Eof())
+        {
+            long rowid = cursor.IntegerKey();
+            rowidSet[(int)(rowid - rowidBase)] = 1;
+            rc = cursor.Next(0);
+        }
+
+        return rc == ResultCode.OK;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SmallRowidSetContains(byte[]? rowidSet, long rowidBase, int rowidSpan, long rowid)
+    {
+        if (rowidSet == null)
+            return false;
+
+        long offset = rowid - rowidBase;
+        return (ulong)offset < (uint)rowidSpan && rowidSet[(int)offset] != 0;
+    }
+
+    private static readonly ObjectPool<RowidJoinGroupDictionary> s_rowidJoinGroupDictionaryPool = new(maxPoolSize: 128);
+    private static readonly ObjectPool<RowidJoinLabelCache> s_rowidJoinLabelCachePool = new(maxPoolSize: 128);
+    private static readonly ObjectPool<RowidJoinGroupState> s_rowidJoinGroupStatePool = new(maxPoolSize: 512);
+
+    private sealed class RowidJoinGroupDictionary : Dictionary<string, RowidJoinGroupState>, IPoolable
+    {
+        public RowidJoinGroupDictionary() : base(StringComparer.Ordinal) { }
+        public void Reset() => Clear();
+    }
+
+    private sealed class RowidJoinLabelCache : Dictionary<long, string?>, IPoolable
+    {
+        public void Reset() => Clear();
+    }
+
+    private sealed class RowidJoinGroupState : IPoolable
     {
         public string? Label;
         public long Count;
@@ -381,6 +483,17 @@ public sealed partial class VdbeExecutor
         public bool HasReal;
         public bool HasValue;
         public bool Overflow;
+
+        public void Reset()
+        {
+            Label = null;
+            Count = 0;
+            SumInt = 0;
+            SumDouble = 0;
+            HasReal = false;
+            HasValue = false;
+            Overflow = false;
+        }
     }
 
     private void ExecuteRowidJoinGroupLabelCountSum(VdbeCursor outer, VdbeCursor inner, int tempBase, int[] spec)
@@ -400,9 +513,9 @@ public sealed partial class VdbeExecutor
 
         var outerBt = outer.PBtCursor!;
         var innerBt = inner.PBtCursor!;
-        var groups = new Dictionary<string, RowidJoinGroupState>(StringComparer.Ordinal);
+        var groups = s_rowidJoinGroupDictionaryPool.Rent();
         RowidJoinGroupState? nullGroup = null;
-        var labelCache = new Dictionary<long, string?>();
+        var labelCache = s_rowidJoinLabelCachePool.Rent();
         var key = new Mem();
         var value = new Mem();
         var labelMem = new Mem();
@@ -505,11 +618,12 @@ public sealed partial class VdbeExecutor
                     RowidJoinGroupState group;
                     if (label == null)
                     {
-                        group = nullGroup ??= new RowidJoinGroupState();
+                        group = nullGroup ??= s_rowidJoinGroupStatePool.Rent();
                     }
                     else if (!groups.TryGetValue(label, out group!))
                     {
-                        group = new RowidJoinGroupState { Label = label };
+                        group = s_rowidJoinGroupStatePool.Rent();
+                        group.Label = label;
                         groups[label] = group;
                     }
 
@@ -545,6 +659,12 @@ public sealed partial class VdbeExecutor
             key.Release();
             value.Release();
             labelMem.Release();
+            if (nullGroup != null)
+                s_rowidJoinGroupStatePool.Return(nullGroup);
+            foreach (var group in groups.Values)
+                s_rowidJoinGroupStatePool.Return(group);
+            s_rowidJoinGroupDictionaryPool.Return(groups);
+            s_rowidJoinLabelCachePool.Return(labelCache);
         }
     }
 
@@ -581,14 +701,10 @@ public sealed partial class VdbeExecutor
         group.HasValue = true;
         if (!group.Overflow)
         {
-            try
-            {
-                group.SumInt = checked(group.SumInt + value);
-            }
-            catch (OverflowException)
-            {
+            if (WillInt64AddOverflow(group.SumInt, value))
                 group.Overflow = true;
-            }
+            else
+                group.SumInt += value;
         }
 
         group.SumDouble += value;
@@ -609,14 +725,10 @@ public sealed partial class VdbeExecutor
         {
             if (!group.Overflow)
             {
-                try
-                {
-                    group.SumInt = checked(group.SumInt + value.I);
-                }
-                catch (OverflowException)
-                {
+                if (WillInt64AddOverflow(group.SumInt, value.I))
                     group.Overflow = true;
-                }
+                else
+                    group.SumInt += value.I;
             }
 
             group.SumDouble += value.I;
@@ -639,14 +751,10 @@ public sealed partial class VdbeExecutor
         hasValue = true;
         if (!overflow)
         {
-            try
-            {
-                sumInt = checked(sumInt + value);
-            }
-            catch (OverflowException)
-            {
+            if (WillInt64AddOverflow(sumInt, value))
                 overflow = true;
-            }
+            else
+                sumInt += value;
         }
 
         sumDouble += value;
@@ -674,14 +782,10 @@ public sealed partial class VdbeExecutor
         {
             if (!overflow)
             {
-                try
-                {
-                    sumInt = checked(sumInt + value.I);
-                }
-                catch (OverflowException)
-                {
+                if (WillInt64AddOverflow(sumInt, value.I))
                     overflow = true;
-                }
+                else
+                    sumInt += value.I;
             }
 
             sumDouble += value.I;
@@ -692,6 +796,11 @@ public sealed partial class VdbeExecutor
             sumDouble += BuiltinFunctions.ParseDouble(in value);
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool WillInt64AddOverflow(long left, long right)
+        => right > 0 ? left > long.MaxValue - right
+           : right < 0 && left < long.MinValue - right;
 
     private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
     {
