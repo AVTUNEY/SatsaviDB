@@ -354,9 +354,10 @@ public sealed class SatsaviCommand : IDisposable
 
     internal void ResetForReuse()
     {
-        ClearState(preserveReader: true);
         _disposed = false;
     }
+
+    internal bool IsDisposedForPool => _disposed;
 
     internal void PrepareForPoolStorage()
     {
@@ -392,8 +393,7 @@ public sealed class SatsaviCommand : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        ReleaseReader(preserveReader: true);
-        ReleaseCompiled();
+        ClearState(preserveReader: true);
         _disposed = true;
         SatsaviCommandPool.Return(this);
     }

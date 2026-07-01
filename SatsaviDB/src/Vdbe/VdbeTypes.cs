@@ -933,11 +933,11 @@ public sealed class Vdbe
 
         clone.AMem = clone.RegPool.Rent(AMem.Length);
         for (int i = 0; i < clone.AMem.Length; i++)
-            clone.AMem[i] = new Mem();
+            clone.AMem[i].Flags = MemFlags.Null;
 
         clone.AVar = clone.RegPool.Rent(AVar.Length);
         for (int i = 0; i < clone.AVar.Length; i++)
-            clone.AVar[i] = new Mem();
+            clone.AVar[i].Flags = MemFlags.Null;
 
         clone.ApCsr = clone.CursorArrayPool.Rent(ApCsr.Length);
 

@@ -62,12 +62,14 @@ namespace SatsaviDB.Utils
 
                 if (_available.Count < _maxPoolSize)
                 {
-                    cmd.PrepareForPoolStorage();
+                    if (!cmd.IsDisposedForPool)
+                        cmd.PrepareForPoolStorage();
                     _available.Push(cmd);
                 }
                 else
                 {
-                    cmd.PrepareForPoolDiscard();
+                    if (!cmd.IsDisposedForPool)
+                        cmd.PrepareForPoolDiscard();
                 }
             }
         }

@@ -100,47 +100,15 @@ public sealed partial class VdbeExecutor
         int nOp,
         VdbeOp[] aOp)
     {
-        int pc = firstPc;
-        int resultBase = -1;
-        int resultCount = 0;
-
-        while (pc < nOp)
-        {
-            var scanOp = aOp[pc];
-            if (scanOp.Opcode == Opcode.ResultRow)
-            {
-                resultBase = scanOp.P1;
-                resultCount = scanOp.P2;
-                break;
-            }
-
-            if (scanOp.P1 != cursor ||
-                (scanOp.Opcode != Opcode.Rowid &&
-                 scanOp.Opcode != Opcode.Column &&
-                 scanOp.Opcode != Opcode.FastColumn))
-                return false;
-
-            pc++;
-        }
-
-        if (resultBase < 0 || resultCount <= 0 || resultCount > 16)
+        if (!TryGetSimpleRowidSeekResultShape(cursor, firstPc, nOp, aOp,
+                out int resultPc, out int resultBase, out int resultCount))
             return false;
-
-        int resultPc = pc;
-        for (pc = firstPc; pc < resultPc; pc++)
-        {
-            var resultOp = aOp[pc];
-            int targetReg = resultOp.Opcode == Opcode.Rowid ? resultOp.P2 : resultOp.P3;
-            int outputIndex = targetReg - resultBase;
-            if ((uint)outputIndex >= (uint)resultCount)
-                return false;
-        }
 
         if (_v.PResultRow == null || _v.PResultRow.Length < resultCount)
             _v.PResultRow = MemArrayPool.Rent(resultCount);
 
         var row = _v.PResultRow;
-        for (pc = firstPc; pc < resultPc; pc++)
+        for (int pc = firstPc; pc < resultPc; pc++)
         {
             var resultOp = aOp[pc];
             if (resultOp.Opcode == Opcode.Rowid)
@@ -155,6 +123,55 @@ public sealed partial class VdbeExecutor
         }
 
         _v.Pc = resultPc + 1;
+        return true;
+    }
+
+    private static bool TryGetSimpleRowidSeekResultShape(
+        int cursor,
+        int firstPc,
+        int nOp,
+        VdbeOp[] aOp,
+        out int resultPc,
+        out int resultBase,
+        out int resultCount)
+    {
+        int pc = firstPc;
+        resultPc = -1;
+        resultBase = -1;
+        resultCount = 0;
+
+        while (pc < nOp)
+        {
+            var scanOp = aOp[pc];
+            if (scanOp.Opcode == Opcode.ResultRow)
+            {
+                resultPc = pc;
+                resultBase = scanOp.P1;
+                resultCount = scanOp.P2;
+                break;
+            }
+
+            if (scanOp.P1 != cursor ||
+                (scanOp.Opcode != Opcode.Rowid &&
+                 scanOp.Opcode != Opcode.Column &&
+                 scanOp.Opcode != Opcode.FastColumn))
+                return false;
+
+            pc++;
+        }
+
+        if (resultPc < 0 || resultCount <= 0 || resultCount > 16)
+            return false;
+
+        for (pc = firstPc; pc < resultPc; pc++)
+        {
+            var resultOp = aOp[pc];
+            int targetReg = resultOp.Opcode == Opcode.Rowid ? resultOp.P2 : resultOp.P3;
+            int outputIndex = targetReg - resultBase;
+            if ((uint)outputIndex >= (uint)resultCount)
+                return false;
+        }
+
         return true;
     }
 
@@ -1147,6 +1164,43 @@ public sealed partial class VdbeExecutor
                 case Opcode.Variable:
                     {
                         int varNo = op.P1 - 1;
+                        if (varNo >= 0 &&
+                            varNo < _v.AVar.Length &&
+                            nextPc < nOp &&
+                            aOp[nextPc].Opcode == Opcode.NotExists &&
+                            aOp[nextPc].P3 == op.P2 &&
+                            aOp[nextPc].P5 == 0 &&
+                            TryGetSimpleRowidSeekResultShape(
+                                aOp[nextPc].P1,
+                                nextPc + 1,
+                                nOp,
+                                aOp,
+                                out _,
+                                out _,
+                                out _))
+                        {
+                            var seekOp = aOp[nextPc];
+                            var cur = _v.Cursor(seekOp.P1);
+                            if (cur?.PBtCursor != null)
+                            {
+                                long rid = IntVal(_v.AVar[varNo]);
+                                var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                                bool exists = rc2 == ResultCode.OK && pRes == 0;
+                                InvalidateCursorRowCache(cur);
+                                if (exists)
+                                {
+                                    cur.NullRow = false;
+                                    if (TryReturnSimpleRowidSeekResult(cur, rid, seekOp.P1, nextPc + 1, nOp, aOp))
+                                        return StepResult.Row;
+                                }
+                                else
+                                {
+                                    pc = seekOp.P2;
+                                    continue;
+                                }
+                            }
+                        }
+
                         if (varNo >= 0 && varNo < _v.AVar.Length)
                             Copy(_v.AVar[varNo], ref aMem[op.P2]);
                         else

@@ -505,6 +505,38 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void IntegerPrimaryKeyPoint_WithParameterKeepsVariableAdjacentToRowidSeek()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 10), (2, 20)");
+
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT amount FROM bench WHERE id = ?1";
+        cmd.Prepare();
+        var id = cmd.Parameters.AddWithValue("?1", 2);
+        id.SetInt64(2);
+
+        using (var reader = cmd.ExecuteReader())
+        {
+            Assert.True(reader.Read());
+            Assert.Equal(20, reader.GetInt64(0));
+            Assert.False(reader.Read());
+        }
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT amount FROM bench WHERE id = ?1", col: 1);
+        int variable = opcodes.IndexOf("Variable");
+        int seek = opcodes.IndexOf("NotExists");
+        int column = opcodes.IndexOf("Column");
+        if (column < 0)
+            column = opcodes.IndexOf("FastColumn");
+
+        Assert.True(variable >= 0);
+        Assert.True(seek == variable + 1);
+        Assert.True(column == seek + 1);
+    }
+
+    [Fact]
     public void BetweenRange_OrderBySameIndexDesc_ReturnsOrderedLimitedRows()
     {
         DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, price REAL)");
