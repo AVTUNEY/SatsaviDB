@@ -288,10 +288,11 @@ public sealed partial class VdbeExecutor
             if (useSmallInnerRowidSet)
             {
                 hasSmallInnerRowidSet = TryBuildSmallRowidSet(
+                    inner,
                     innerBt,
+                    out smallInnerRowids,
                     out smallInnerRowidBase,
-                    out smallInnerRowidLength,
-                    out smallInnerRowids);
+                    out smallInnerRowidLength);
             }
 
             ResultCode rc;
@@ -375,8 +376,6 @@ public sealed partial class VdbeExecutor
         {
             key.Release();
             value.Release();
-            if (smallInnerRowids != null)
-                ArrayPool<byte>.Shared.Return(smallInnerRowids, clearArray: true);
         }
     }
 
@@ -393,23 +392,42 @@ public sealed partial class VdbeExecutor
     }
 
     private static bool TryBuildSmallRowidSet(
+        VdbeCursor vdbeCursor,
         BtCursor cursor,
+        out byte[]? rowidSet,
         out long rowidBase,
-        out int rowidSpan,
-        out byte[]? rowidSet)
+        out int rowidSpan)
     {
         const int MaxRows = 1024;
         const int MaxSpan = 4096;
 
-        rowidBase = 0;
-        rowidSpan = 0;
-        rowidSet = null;
+        if (vdbeCursor.SmallRowidSetValid)
+        {
+            rowidSet = vdbeCursor.SmallRowidSet;
+            rowidBase = vdbeCursor.SmallRowidSetBase;
+            rowidSpan = vdbeCursor.SmallRowidSetLength;
+            return true;
+        }
 
         var rc = cursor.First(out int pRes);
         if (rc != ResultCode.OK)
+        {
+            rowidSet = null;
+            rowidBase = 0;
+            rowidSpan = 0;
             return false;
+        }
         if (pRes != 0 || cursor.Eof())
+        {
+            vdbeCursor.SmallRowidSet = null;
+            vdbeCursor.SmallRowidSetBase = 0;
+            vdbeCursor.SmallRowidSetLength = 0;
+            vdbeCursor.SmallRowidSetValid = true;
+            rowidSet = null;
+            rowidBase = 0;
+            rowidSpan = 0;
             return true;
+        }
 
         long min = long.MaxValue;
         long max = long.MinValue;
@@ -420,25 +438,50 @@ public sealed partial class VdbeExecutor
             if (rowid < min) min = rowid;
             if (rowid > max) max = rowid;
             if (++count > MaxRows)
+            {
+                rowidSet = null;
+                rowidBase = 0;
+                rowidSpan = 0;
                 return false;
+            }
 
             rc = cursor.Next(0);
         }
 
         if (rc != ResultCode.OK || min == long.MaxValue || max < min)
+        {
+            rowidSet = null;
+            rowidBase = 0;
+            rowidSpan = 0;
             return false;
+        }
         ulong span64 = (ulong)(max - min) + 1UL;
         if (span64 > MaxSpan)
+        {
+            rowidSet = null;
+            rowidBase = 0;
+            rowidSpan = 0;
             return false;
+        }
 
         rowidBase = min;
         rowidSpan = (int)span64;
-        rowidSet = ArrayPool<byte>.Shared.Rent(rowidSpan);
+        rowidSet = vdbeCursor.SmallRowidSet;
+        if (rowidSet == null || rowidSet.Length < rowidSpan)
+        {
+            rowidSet = new byte[rowidSpan];
+            vdbeCursor.SmallRowidSet = rowidSet;
+        }
         Array.Clear(rowidSet, 0, rowidSpan);
 
         rc = cursor.First(out pRes);
         if (rc != ResultCode.OK)
+        {
+            rowidSet = null;
+            rowidBase = 0;
+            rowidSpan = 0;
             return false;
+        }
         while (rc == ResultCode.OK && !cursor.Eof())
         {
             long rowid = cursor.IntegerKey();
@@ -446,7 +489,18 @@ public sealed partial class VdbeExecutor
             rc = cursor.Next(0);
         }
 
-        return rc == ResultCode.OK;
+        if (rc != ResultCode.OK)
+        {
+            rowidSet = null;
+            rowidBase = 0;
+            rowidSpan = 0;
+            return false;
+        }
+
+        vdbeCursor.SmallRowidSetBase = rowidBase;
+        vdbeCursor.SmallRowidSetLength = rowidSpan;
+        vdbeCursor.SmallRowidSetValid = true;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

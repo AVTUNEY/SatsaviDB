@@ -107,6 +107,8 @@ public sealed partial class VdbeExecutor
                 cur.RowidExistsCacheValues = null;
                 cur.RowidPayloadCacheKeys = null;
                 cur.RowidPayloadCacheRows = null;
+                cur.SmallRowidSetValid = false;
+                cur.SmallRowidSetLength = 0;
                 cur.HasCachedPayloadRowid = false;
             }
         }
@@ -1094,6 +1096,8 @@ public sealed partial class VdbeExecutor
                         cur.RowidExistsCacheValues = null;
                         cur.RowidPayloadCacheKeys = null;
                         cur.RowidPayloadCacheRows = null;
+                        cur.SmallRowidSetValid = false;
+                        cur.SmallRowidSetLength = 0;
                         cur.IsTable = op.P4Type != P4Type.KeyInfo;
 
                         if (_v.Db is SatsaviConnection vtOpenConn)
