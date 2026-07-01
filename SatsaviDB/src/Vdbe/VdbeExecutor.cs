@@ -2008,18 +2008,6 @@ public sealed partial class VdbeExecutor
 
                             cur.NullRow = false;
 
-                            if (GlobalConfig.Instance.EnableIndexSeekBatching &&
-                                cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
-                            {
-                                int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
-                                for (int i = 1; i <= prefetchCount; i++)
-                                {
-                                    if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
-                                    {
-                                        _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
-                                    }
-                                }
-                            }
                             break;
                         }
 
@@ -2056,18 +2044,6 @@ public sealed partial class VdbeExecutor
 
                             cur.NullRow = false;
 
-                            if (GlobalConfig.Instance.EnableIndexSeekBatching &&
-                                cur.IndexReadIdx < cur.IndexData.Entries.Count - 1)
-                            {
-                                int prefetchCount = Math.Min(8, cur.IndexData.Entries.Count - cur.IndexReadIdx - 1);
-                                for (int i = 1; i <= prefetchCount; i++)
-                                {
-                                    if (cur.IndexReadIdx + i < cur.IndexData.Entries.Count)
-                                    {
-                                        _ = cur.IndexData.Entries[cur.IndexReadIdx + i];
-                                    }
-                                }
-                            }
                             break;
                         }
 
