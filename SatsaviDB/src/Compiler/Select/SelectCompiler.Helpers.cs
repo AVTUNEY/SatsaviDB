@@ -806,7 +806,8 @@ public static partial class SelectCompiler
         int indexCursor,
         int rowidReg,
         CompileContext ctx,
-        VdbeBuilder b)
+        VdbeBuilder b,
+        HashSet<int>? requiredTableColumns = null)
     {
         var columnRegs = new Dictionary<(int Cursor, int Column), int>(index.Columns.Count + 1);
 
@@ -814,7 +815,8 @@ public static partial class SelectCompiler
         {
             if (IsIntegerPrimaryKey(table.Columns[i]))
             {
-                columnRegs[(tableCursor, i)] = rowidReg;
+                if (requiredTableColumns == null || requiredTableColumns.Contains(i))
+                    columnRegs[(tableCursor, i)] = rowidReg;
                 break;
             }
         }
@@ -827,6 +829,8 @@ public static partial class SelectCompiler
             int tableColumn = index.ColumnIndexes.Count > k ? index.ColumnIndexes[k] : table.ColumnIndex(index.Columns[k]);
             if (tableColumn < 0)
                 continue;
+            if (requiredTableColumns != null && !requiredTableColumns.Contains(tableColumn))
+                continue;
 
             int reg = ctx.AllocTemp();
             b.AddOp3(Opcode.Column, indexCursor, k, reg);
@@ -834,6 +838,61 @@ public static partial class SelectCompiler
         }
 
         return columnRegs;
+    }
+
+    private static HashSet<int>? CollectReferencedTableColumnsForCache(
+        TableInfo table,
+        int tableCursor,
+        CompileContext ctx,
+        IEnumerable<Expr?> expressions)
+    {
+        HashSet<int>? columns = null;
+
+        void Visit(Expr? expr)
+        {
+            if (expr == null)
+                return;
+
+            if (expr.Kind == ExprKind.Column && expr.Name != null)
+            {
+                var (cursor, _, column) = ctx.ResolveColumnFull(expr.TableName, expr.Name);
+                if (cursor == tableCursor && column != null)
+                {
+                    int columnIndex = table.Columns.IndexOf(column);
+                    if (columnIndex >= 0)
+                    {
+                        columns ??= new HashSet<int>();
+                        columns.Add(columnIndex);
+                    }
+                }
+            }
+            else if (expr.Kind == ExprKind.Rowid)
+            {
+                var (cursor, _, column) = ctx.ResolveColumnFull(expr.TableName, "rowid");
+                if (cursor == tableCursor && column != null)
+                {
+                    int columnIndex = table.Columns.IndexOf(column);
+                    if (columnIndex >= 0)
+                    {
+                        columns ??= new HashSet<int>();
+                        columns.Add(columnIndex);
+                    }
+                }
+            }
+
+            if (expr.Args != null)
+            {
+                for (int i = 0; i < expr.Args.Count; i++)
+                    Visit(expr.Args[i]);
+            }
+            Visit(expr.Filter);
+            Visit(expr.LeftExpr);
+        }
+
+        foreach (var expression in expressions)
+            Visit(expression);
+
+        return columns;
     }
 
     private static bool CanEvaluatePredicateFromCoveredIndex(

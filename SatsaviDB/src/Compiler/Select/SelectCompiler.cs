@@ -3720,6 +3720,13 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
                     if (innerIndexCoversJoinBody[i] && innerIndexInfo[i] != null && innerTableInfo[i] != null)
                     {
+                        var requiredInnerColumns = CollectReferencedTableColumnsForCache(
+                            innerTableInfo[i]!,
+                            cursorMap[i].cursor,
+                            ctx,
+                            resultExprs.Select(r => r.Expression)
+                                .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
+                                .Concat(new[] { lateWhere, indexProbe[i]!.Value.Residual }));
                         var innerCoveredRegs = EmitCoveredIndexColumnCache(
                             innerIndexInfo[i]!,
                             innerTableInfo[i]!,
@@ -3727,7 +3734,8 @@ public static partial class SelectCompiler
                             idxProbeCursor[i],
                             rowidR2,
                             ctx,
-                            b);
+                            b,
+                            requiredInnerColumns);
                         if (predicateColumnRegs == null)
                             predicateColumnRegs = innerCoveredRegs;
                         else
@@ -5374,6 +5382,14 @@ public static partial class SelectCompiler
                         b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
                         if (innerIndexCoversJoinBodyA[i] && innerIndexInfoA[i] != null && innerTableInfoA[i] != null)
                         {
+                            var requiredInnerColumnsA = CollectReferencedTableColumnsForCache(
+                                innerTableInfoA[i]!,
+                                cursorMap[i].cursor,
+                                ctx,
+                                resultExprs.Select(r => r.Expression)
+                                    .Concat(sel.GroupBy ?? Enumerable.Empty<Expr>())
+                                    .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
+                                    .Concat(new[] { lateWhereA, indexProbeA[i]!.Value.Residual, sel.Having }));
                             var innerCoveredRegsA = EmitCoveredIndexColumnCache(
                                 innerIndexInfoA[i]!,
                                 innerTableInfoA[i]!,
@@ -5381,7 +5397,8 @@ public static partial class SelectCompiler
                                 idxProbeCursorA[i],
                                 rowidR3,
                                 ctx,
-                                b);
+                                b,
+                                requiredInnerColumnsA);
                             if (aggregateJoinColumnRegs == null)
                                 aggregateJoinColumnRegs = innerCoveredRegsA;
                             else
