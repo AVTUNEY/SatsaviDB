@@ -5706,6 +5706,7 @@ public static partial class SelectCompiler
                         new P4Union { Ai = new int[1] }, P4Type.IntArray);
 
                     int fastTempBase = ctx.AllocTemp(4);
+                    int useSmallInnerRowidSet = ShouldUseRowidPayloadCache(innerTableInfoA[1]) ? 1 : 0;
                     b.AddOp4(Opcode.RowidJoinGroupLabelCountSum, cursorMap[0].cursor, cursorMap[1].cursor, fastTempBase,
                         new P4Union
                         {
@@ -5718,7 +5719,8 @@ public static partial class SelectCompiler
                                 lowerReg,
                                 lowerStrict,
                                 upperReg,
-                                upperMode
+                                upperMode,
+                                useSmallInnerRowidSet
                             }
                         },
                         P4Type.IntArray);

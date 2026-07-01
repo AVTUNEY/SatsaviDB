@@ -391,6 +391,33 @@ public sealed partial class VdbeExecutor
         return exists;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool RowidExistsWithCache(VdbeCursor cursor, BtCursor btCursor, long rowid, out bool positioned)
+    {
+        if (TryGetRowidExistsCache(cursor, rowid, out bool exists))
+        {
+            positioned = false;
+            return exists;
+        }
+
+        var seekRc = btCursor.TableMoveto(rowid, 0, out int pRes);
+        exists = seekRc == ResultCode.OK && pRes == 0;
+        positioned = exists;
+        StoreRowidExistsCache(cursor, rowid, exists);
+        return exists;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool PositionRowid(VdbeCursor cursor, BtCursor btCursor, long rowid)
+    {
+        var seekRc = btCursor.TableMoveto(rowid, 0, out int pRes);
+        bool exists = seekRc == ResultCode.OK && pRes == 0;
+        cursor.NullRow = !exists;
+        if (exists)
+            InvalidateCursorRowCache(cursor);
+        return exists;
+    }
+
     private static bool TryBuildSmallRowidSet(
         VdbeCursor vdbeCursor,
         BtCursor cursor,
@@ -560,6 +587,7 @@ public sealed partial class VdbeExecutor
         bool lowerStrict = spec[5] != 0;
         int upperReg = spec[6];
         int upperMode = spec[7];
+        bool useSmallInnerRowidSet = spec.Length > 8 && spec[8] != 0;
 
         var sorter = _v.Cursor(sorterCursor)?.PSorter;
         if (sorter == null)
@@ -573,9 +601,23 @@ public sealed partial class VdbeExecutor
         var key = new Mem();
         var value = new Mem();
         var labelMem = new Mem();
+        byte[]? smallInnerRowids = null;
+        long smallInnerRowidBase = 0;
+        int smallInnerRowidLength = 0;
+        bool hasSmallInnerRowidSet = false;
 
         try
         {
+            if (useSmallInnerRowidSet)
+            {
+                hasSmallInnerRowidSet = TryBuildSmallRowidSet(
+                    inner,
+                    innerBt,
+                    out smallInnerRowids,
+                    out smallInnerRowidBase,
+                    out smallInnerRowidLength);
+            }
+
             ResultCode rc;
             bool found;
             if (lowerReg > 0)
@@ -637,20 +679,34 @@ public sealed partial class VdbeExecutor
                     continue;
                 }
 
+                bool innerPositioned = false;
                 bool exists;
-                if (!TryGetRowidExistsCache(inner, innerRowid, out exists))
+                if (hasSmallInnerRowidSet)
                 {
-                    var seekRc = innerBt.TableMoveto(innerRowid, 0, out int pRes);
-                    exists = seekRc == ResultCode.OK && pRes == 0;
-                    StoreRowidExistsCache(inner, innerRowid, exists);
+                    exists = SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, innerRowid);
+                }
+                else
+                {
+                    exists = RowidExistsWithCache(inner, innerBt, innerRowid, out innerPositioned);
                 }
 
                 if (exists)
                 {
                     if (!labelCache.TryGetValue(innerRowid, out string? label))
                     {
-                        inner.NullRow = false;
-                        InvalidateCursorRowCache(inner);
+                        if (!innerPositioned && !PositionRowid(inner, innerBt, innerRowid))
+                        {
+                            rc = outerBt.Next(0);
+                            found = rc == ResultCode.OK && !outerBt.Eof();
+                            continue;
+                        }
+
+                        if (innerPositioned)
+                        {
+                            inner.NullRow = false;
+                            InvalidateCursorRowCache(inner);
+                        }
+
                         labelMem.Release();
                         if (!TryReadColumnFast(inner, labelColumn, ref labelMem, _v.CacheCtr) ||
                             (labelMem.Flags & MemFlags.Null) != 0)
@@ -730,8 +786,21 @@ public sealed partial class VdbeExecutor
             return;
         }
 
-        byte[] bytes = Encoding.UTF8.GetBytes(label);
-        dest.SetString(bytes, bytes.Length);
+        int byteCount = Encoding.UTF8.GetByteCount(label);
+        byte[]? rented = null;
+        Span<byte> scratch = byteCount <= 256
+            ? stackalloc byte[byteCount]
+            : rented = ArrayPool<byte>.Shared.Rent(byteCount);
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(label.AsSpan(), scratch);
+            dest.SetStringSpan(scratch[..written]);
+        }
+        finally
+        {
+            if (rented != null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private void AddRowidJoinGroupSorterRow(SorterState sorter, int tempBase, RowidJoinGroupState group)
