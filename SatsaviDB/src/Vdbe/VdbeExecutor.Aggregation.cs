@@ -311,23 +311,45 @@ public sealed partial class VdbeExecutor
                 outer.NullRow = false;
                 InvalidateCursorRowCache(outer);
 
-                key.Release();
-                value.Release();
-                if (TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) &&
-                    (key.Flags & MemFlags.Null) == 0)
+                if (TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
+                        out bool keyNull, out long innerRowid, out bool valueNull, out long intValue))
                 {
-                    long innerRowid = IntVal(key);
-                    bool exists;
-                    if (!TryGetRowidExistsCache(inner, innerRowid, out exists))
+                    if (!keyNull)
                     {
-                        var seekRc = innerBt.TableMoveto(innerRowid, 0, out int pRes);
-                        exists = seekRc == ResultCode.OK && pRes == 0;
-                        StoreRowidExistsCache(inner, innerRowid, exists);
-                    }
+                        bool exists;
+                        if (!TryGetRowidExistsCache(inner, innerRowid, out exists))
+                        {
+                            var seekRc = innerBt.TableMoveto(innerRowid, 0, out int pRes);
+                            exists = seekRc == ResultCode.OK && pRes == 0;
+                            StoreRowidExistsCache(inner, innerRowid, exists);
+                        }
 
-                    if (exists)
+                        if (exists && !valueNull)
+                        {
+                            StepRowidJoinSumInt64(intValue, ref sumInt, ref sumDouble, ref hasValue, ref overflow);
+                        }
+                    }
+                }
+                else
+                {
+                    key.Release();
+                    value.Release();
+                    if (TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) &&
+                        (key.Flags & MemFlags.Null) == 0)
                     {
-                        StepRowidJoinSumValue(in value, ref sumInt, ref sumDouble, ref hasReal, ref hasValue, ref overflow);
+                        long fallbackInnerRowid = IntVal(key);
+                        bool exists;
+                        if (!TryGetRowidExistsCache(inner, fallbackInnerRowid, out exists))
+                        {
+                            var seekRc = innerBt.TableMoveto(fallbackInnerRowid, 0, out int pRes);
+                            exists = seekRc == ResultCode.OK && pRes == 0;
+                            StoreRowidExistsCache(inner, fallbackInnerRowid, exists);
+                        }
+
+                        if (exists)
+                        {
+                            StepRowidJoinSumValue(in value, ref sumInt, ref sumDouble, ref hasReal, ref hasValue, ref overflow);
+                        }
                     }
                 }
 
@@ -348,6 +370,273 @@ public sealed partial class VdbeExecutor
             key.Release();
             value.Release();
         }
+    }
+
+    private sealed class RowidJoinGroupState
+    {
+        public string? Label;
+        public long Count;
+        public long SumInt;
+        public double SumDouble;
+        public bool HasReal;
+        public bool HasValue;
+        public bool Overflow;
+    }
+
+    private void ExecuteRowidJoinGroupLabelCountSum(VdbeCursor outer, VdbeCursor inner, int tempBase, int[] spec)
+    {
+        int sorterCursor = spec[0];
+        int labelColumn = spec[1];
+        int joinColumn = spec[2];
+        int sumColumn = spec[3];
+        int lowerReg = spec[4];
+        bool lowerStrict = spec[5] != 0;
+        int upperReg = spec[6];
+        int upperMode = spec[7];
+
+        var sorter = _v.Cursor(sorterCursor)?.PSorter;
+        if (sorter == null)
+            return;
+
+        var outerBt = outer.PBtCursor!;
+        var innerBt = inner.PBtCursor!;
+        var groups = new Dictionary<string, RowidJoinGroupState>(StringComparer.Ordinal);
+        var labelCache = new Dictionary<long, string?>();
+        var key = new Mem();
+        var value = new Mem();
+        var labelMem = new Mem();
+
+        try
+        {
+            ResultCode rc;
+            bool found;
+            if (lowerReg > 0)
+            {
+                long lower = IntVal(_v.AMem[lowerReg]);
+                rc = outerBt.TableSeekLowerBound(lower, lowerStrict, out found);
+            }
+            else
+            {
+                rc = outerBt.First(out int pRes);
+                found = rc == ResultCode.OK && pRes == 0 && !outerBt.Eof();
+            }
+
+            long upper = upperReg > 0 ? IntVal(_v.AMem[upperReg]) : 0;
+            while (rc == ResultCode.OK && found && !outerBt.Eof())
+            {
+                long rowid = outerBt.IntegerKey();
+                if (upperMode == 1)
+                {
+                    if (rowid >= upper)
+                        break;
+                }
+                else if (upperMode == 2)
+                {
+                    if (rowid > upper)
+                        break;
+                }
+
+                outer.NullRow = false;
+                InvalidateCursorRowCache(outer);
+
+                bool keyNull;
+                long innerRowid;
+                bool valueNull;
+                long intValue;
+                bool hasIntPair = TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
+                    out keyNull, out innerRowid, out valueNull, out intValue);
+
+                if (!hasIntPair)
+                {
+                    key.Release();
+                    value.Release();
+                    if (!TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) ||
+                        (key.Flags & MemFlags.Null) != 0)
+                    {
+                        rc = outerBt.Next(0);
+                        found = rc == ResultCode.OK && !outerBt.Eof();
+                        continue;
+                    }
+
+                    innerRowid = IntVal(key);
+                    valueNull = (value.Flags & MemFlags.Null) != 0;
+                    intValue = 0;
+                }
+                else if (keyNull)
+                {
+                    rc = outerBt.Next(0);
+                    found = rc == ResultCode.OK && !outerBt.Eof();
+                    continue;
+                }
+
+                bool exists;
+                if (!TryGetRowidExistsCache(inner, innerRowid, out exists))
+                {
+                    var seekRc = innerBt.TableMoveto(innerRowid, 0, out int pRes);
+                    exists = seekRc == ResultCode.OK && pRes == 0;
+                    StoreRowidExistsCache(inner, innerRowid, exists);
+                }
+
+                if (exists)
+                {
+                    if (!labelCache.TryGetValue(innerRowid, out string? label))
+                    {
+                        inner.NullRow = false;
+                        InvalidateCursorRowCache(inner);
+                        labelMem.Release();
+                        if (!TryReadColumnFast(inner, labelColumn, ref labelMem, _v.CacheCtr) ||
+                            (labelMem.Flags & MemFlags.Null) != 0)
+                        {
+                            label = null;
+                        }
+                        else if ((labelMem.Flags & MemFlags.Str) != 0)
+                        {
+                            label = labelMem.Z != null ? Encoding.UTF8.GetString(labelMem.Z, 0, labelMem.N) : string.Empty;
+                        }
+                        else
+                        {
+                            label = labelMem.ToObject()?.ToString();
+                        }
+
+                        labelCache[innerRowid] = label;
+                    }
+
+                    string groupKey = label == null ? "\0" : "\u0001" + label;
+                    if (!groups.TryGetValue(groupKey, out var group))
+                    {
+                        group = new RowidJoinGroupState { Label = label };
+                        groups[groupKey] = group;
+                    }
+
+                    group.Count++;
+                    if (hasIntPair)
+                    {
+                        if (!valueNull)
+                            StepRowidJoinGroupInt64(group, intValue);
+                    }
+                    else
+                    {
+                        StepRowidJoinGroupValue(group, in value);
+                    }
+                }
+
+                rc = outerBt.Next(0);
+                found = rc == ResultCode.OK && !outerBt.Eof();
+            }
+
+            foreach (var group in groups.Values)
+            {
+                SetRowidJoinGroupLabel(ref _v.AMem[tempBase], group.Label);
+                SetRowidJoinGroupLabel(ref _v.AMem[tempBase + 1], group.Label);
+                _v.AMem[tempBase + 2].SetInt64(group.Count);
+                if (!group.HasValue)
+                    _v.AMem[tempBase + 3].SetNull();
+                else if (!group.HasReal && !group.Overflow)
+                    _v.AMem[tempBase + 3].SetInt64(group.SumInt);
+                else
+                    _v.AMem[tempBase + 3].SetDouble(group.SumDouble);
+
+                sorter.AddRow(_v.AMem, tempBase, 4);
+            }
+
+            outer.NullRow = true;
+            inner.NullRow = true;
+        }
+        finally
+        {
+            key.Release();
+            value.Release();
+            labelMem.Release();
+        }
+    }
+
+    private static void SetRowidJoinGroupLabel(ref Mem dest, string? label)
+    {
+        if (label == null)
+        {
+            dest.SetNull();
+            return;
+        }
+
+        byte[] bytes = Encoding.UTF8.GetBytes(label);
+        dest.SetString(bytes, bytes.Length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StepRowidJoinGroupInt64(RowidJoinGroupState group, long value)
+    {
+        group.HasValue = true;
+        if (!group.Overflow)
+        {
+            try
+            {
+                group.SumInt = checked(group.SumInt + value);
+            }
+            catch (OverflowException)
+            {
+                group.Overflow = true;
+            }
+        }
+
+        group.SumDouble += value;
+    }
+
+    private static void StepRowidJoinGroupValue(RowidJoinGroupState group, in Mem value)
+    {
+        if ((value.Flags & MemFlags.Null) != 0)
+            return;
+
+        group.HasValue = true;
+        if ((value.Flags & MemFlags.Real) != 0)
+        {
+            group.HasReal = true;
+            group.SumDouble += value.R;
+        }
+        else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            if (!group.Overflow)
+            {
+                try
+                {
+                    group.SumInt = checked(group.SumInt + value.I);
+                }
+                catch (OverflowException)
+                {
+                    group.Overflow = true;
+                }
+            }
+
+            group.SumDouble += value.I;
+        }
+        else
+        {
+            group.HasReal = true;
+            group.SumDouble += BuiltinFunctions.ParseDouble(in value);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StepRowidJoinSumInt64(
+        long value,
+        ref long sumInt,
+        ref double sumDouble,
+        ref bool hasValue,
+        ref bool overflow)
+    {
+        hasValue = true;
+        if (!overflow)
+        {
+            try
+            {
+                sumInt = checked(sumInt + value);
+            }
+            catch (OverflowException)
+            {
+                overflow = true;
+            }
+        }
+
+        sumDouble += value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

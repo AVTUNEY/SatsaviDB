@@ -2328,6 +2328,38 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.IndexColumnStringNe:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null || cur.NullRow ||
+                            cur.IndexReadIdx < 0 ||
+                            cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        var keys = cur.IndexData.Entries[cur.IndexReadIdx].Keys;
+                        int keyColumn = op.P3;
+                        if (keyColumn < 0 || keyColumn >= keys.Length)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        ref readonly var lhs = ref keys[keyColumn];
+                        ref readonly var rhs = ref aMem[op.P4.I];
+                        bool anyNull = (lhs.Flags & MemFlags.Null) != 0 ||
+                                       (rhs.Flags & MemFlags.Null) != 0;
+                        if (anyNull || VdbeMem.Compare(lhs, rhs, null) != 0)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        break;
+                    }
+
                 case Opcode.IdxRowid:
                     {
                         var cur = _v.Cursor(op.P1);
@@ -2906,6 +2938,15 @@ public sealed partial class VdbeExecutor
                             ExecuteRowidJoinSum(outer, inner, op.P3, spec);
                         else
                             aMem[op.P3].SetNull();
+                        break;
+                    }
+
+                case Opcode.RowidJoinGroupLabelCountSum:
+                    {
+                        var outer = _v.Cursor(op.P1);
+                        var inner = _v.Cursor(op.P2);
+                        if (outer?.PBtCursor != null && inner?.PBtCursor != null && op.P4.Ai is { Length: >= 8 } spec)
+                            ExecuteRowidJoinGroupLabelCountSum(outer, inner, op.P3, spec);
                         break;
                     }
 

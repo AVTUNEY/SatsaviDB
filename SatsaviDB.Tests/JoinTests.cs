@@ -705,6 +705,45 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void GroupedAggregateJoin_UsesRowidJoinGroupFastPathForSelectiveOuterWhere()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')");
+        DbHelper.Exec(_conn, """
+            INSERT INTO events VALUES
+                (10, 1, 5),
+                (11, 2, 7),
+                (12, 2, 11),
+                (13, 4, 13)
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT u.name, COUNT(*), SUM(e.amount)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+            GROUP BY u.name
+        """);
+
+        Assert.Single(rows);
+        Assert.Equal(["b", "2", "18"], rows[0]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT u.name, COUNT(*), SUM(e.amount)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+            GROUP BY u.name
+        """, col: 1);
+
+        Assert.Contains("RowidJoinGroupLabelCountSum", opcodes);
+        Assert.DoesNotContain("GroupAggStep", opcodes);
+        Assert.DoesNotContain("AggStep", opcodes);
+    }
+
+    [Fact]
     public void AggregateJoinWithoutGroupBy_UsesOuterRowidRangeScanForSelectiveOuterWhere()
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");

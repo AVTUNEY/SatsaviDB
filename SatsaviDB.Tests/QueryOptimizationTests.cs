@@ -417,6 +417,46 @@ public class QueryOptimizationTests : IDisposable
         Assert.Contains("OpenIndex", opcodes);
         Assert.DoesNotContain("NotExists", opcodes);
         Assert.DoesNotContain("SorterOpen", opcodes);
+        int columnReads = 0;
+        foreach (var opcode in opcodes)
+            if (opcode == "Column")
+                columnReads++;
+        Assert.Equal(1, columnReads);
+        int stringLiteral = opcodes.IndexOf("String8");
+        int loopGuard = opcodes.IndexOf("IdxGT");
+        int directCompare = opcodes.IndexOf("IndexColumnStringNe");
+        int firstColumn = opcodes.IndexOf("Column");
+        Assert.True(stringLiteral >= 0);
+        Assert.True(loopGuard > stringLiteral);
+        Assert.True(directCompare > loopGuard);
+        Assert.True(firstColumn > directCompare);
+    }
+
+    [Fact]
+    public void IntegerPrimaryKeyRange_SeeksRowidInsteadOfFullScan()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO bench VALUES
+                (1, 10),
+                (2, 20),
+                (3, 30),
+                (4, 40)
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, amount FROM bench WHERE id >= 2 AND id < 4");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["2", "20"], rows[0]);
+        Assert.Equal(["3", "30"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id, amount FROM bench WHERE id >= 2 AND id < 4", col: 1);
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Contains("Ge", opcodes);
+        Assert.DoesNotContain("Rewind", opcodes);
+        Assert.DoesNotContain("LtInt", opcodes);
+        Assert.DoesNotContain("GeInt", opcodes);
     }
 
     [Fact]

@@ -195,6 +195,7 @@ public sealed class VdbeBuilder
         Opcode.IdxGT => true,
         Opcode.IdxLE => true,
         Opcode.IdxLT => true,
+        Opcode.IndexColumnStringNe => true,
         Opcode.SeekGE => true,
         Opcode.SeekGT => true,
         Opcode.SeekLT => true,

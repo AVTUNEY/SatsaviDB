@@ -446,6 +446,175 @@ public sealed partial class VdbeExecutor
                TryReadColumnFromPrefixOrCachedPayload(cur, secondColumn, header, copied, ref secondDest);
     }
 
+    private static bool TryReadTwoInt64ColumnsFast(
+        VdbeCursor cur,
+        int firstColumn,
+        int secondColumn,
+        uint? cacheCtr,
+        out bool firstNull,
+        out long firstValue,
+        out bool secondNull,
+        out long secondValue)
+    {
+        firstNull = false;
+        firstValue = 0;
+        secondNull = false;
+        secondValue = 0;
+
+        if (cur.PBtCursor == null || cur.NullRow || firstColumn < 0 || secondColumn < 0)
+            return false;
+
+        if (firstColumn == secondColumn)
+        {
+            if (!TryReadInt64ColumnFast(cur, firstColumn, cacheCtr, out firstNull, out firstValue))
+                return false;
+            secondNull = firstNull;
+            secondValue = firstValue;
+            return true;
+        }
+
+        const int StackSize = 128;
+        Span<byte> header = stackalloc byte[StackSize];
+        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+            return false;
+        if (payloadSize == 0)
+        {
+            firstNull = true;
+            secondNull = true;
+            return true;
+        }
+
+        int pos = BTree.ReadVarInt(header, 0, out uint hdrSize);
+        if (hdrSize > copied)
+            return false;
+
+        if (cacheCtr.HasValue &&
+            !TryCacheRecordHeader(cur, header, (int)hdrSize, pos, cacheCtr.Value))
+            return false;
+
+        return TryReadInt64ColumnFromPrefixOrCachedPayload(cur, firstColumn, header, copied, out firstNull, out firstValue) &&
+               TryReadInt64ColumnFromPrefixOrCachedPayload(cur, secondColumn, header, copied, out secondNull, out secondValue);
+    }
+
+    private static bool TryReadInt64ColumnFast(
+        VdbeCursor cur,
+        int column,
+        uint? cacheCtr,
+        out bool isNull,
+        out long value)
+    {
+        isNull = false;
+        value = 0;
+
+        if (cur.PBtCursor == null || cur.NullRow || column < 0)
+            return false;
+
+        const int StackSize = 128;
+        Span<byte> header = stackalloc byte[StackSize];
+        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+            return false;
+        if (payloadSize == 0)
+        {
+            isNull = true;
+            return true;
+        }
+
+        int pos = BTree.ReadVarInt(header, 0, out uint hdrSize);
+        if (hdrSize > copied)
+            return false;
+
+        if (cacheCtr.HasValue &&
+            !TryCacheRecordHeader(cur, header, (int)hdrSize, pos, cacheCtr.Value))
+            return false;
+
+        return TryReadInt64ColumnFromPrefixOrCachedPayload(cur, column, header, copied, out isNull, out value);
+    }
+
+    private static bool TryReadInt64ColumnFromPrefixOrCachedPayload(
+        VdbeCursor cur,
+        int column,
+        ReadOnlySpan<byte> prefix,
+        uint prefixBytes,
+        out bool isNull,
+        out long value)
+    {
+        isNull = false;
+        value = 0;
+
+        if (cur.AType == null || cur.AOffset == null || column >= cur.NField)
+        {
+            isNull = true;
+            return true;
+        }
+
+        uint serialType = cur.AType[column];
+        if (serialType == 0)
+        {
+            isNull = true;
+            return true;
+        }
+        if (serialType == 8)
+        {
+            value = 0;
+            return true;
+        }
+        if (serialType == 9)
+        {
+            value = 1;
+            return true;
+        }
+        if (serialType is < 1 or > 6)
+            return false;
+
+        int len = VdbeMem.SerialTypeLen(serialType);
+        uint dataOffset = cur.AOffset[column];
+        if (dataOffset + len <= prefixBytes)
+            return TryDecodeInt64Serial(prefix.Slice((int)dataOffset, len), serialType, out value);
+
+        Span<byte> stackValue = stackalloc byte[8];
+        if (cur.PBtCursor == null || cur.PBtCursor.Payload(dataOffset, (uint)len, stackValue[..len]) != ResultCode.OK)
+            return false;
+
+        return TryDecodeInt64Serial(stackValue[..len], serialType, out value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryDecodeInt64Serial(ReadOnlySpan<byte> buf, uint serialType, out long value)
+    {
+        switch (serialType)
+        {
+            case 1:
+                value = (sbyte)buf[0];
+                return true;
+            case 2:
+                value = BinaryPrimitives.ReadInt16BigEndian(buf);
+                return true;
+            case 3:
+                value = ((sbyte)buf[0] << 16) | (buf[1] << 8) | buf[2];
+                return true;
+            case 4:
+                value = BinaryPrimitives.ReadInt32BigEndian(buf);
+                return true;
+            case 5:
+                value = ((long)(sbyte)buf[0] << 40) | ((long)buf[1] << 32)
+                      | ((long)buf[2] << 24) | ((long)buf[3] << 16)
+                      | ((long)buf[4] << 8) | buf[5];
+                return true;
+            case 6:
+                value = BinaryPrimitives.ReadInt64BigEndian(buf);
+                return true;
+            case 8:
+                value = 0;
+                return true;
+            case 9:
+                value = 1;
+                return true;
+            default:
+                value = 0;
+                return false;
+        }
+    }
+
     private static bool TryReadColumnFromPrefixOrCachedPayload(
         VdbeCursor cur,
         int column,
