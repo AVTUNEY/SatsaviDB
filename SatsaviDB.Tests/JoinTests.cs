@@ -868,6 +868,38 @@ public class JoinTests : IDisposable
 
         Assert.Contains(rows, r => r.Length > 6 && r[1] == "NotExists" && r[6] == "2");
     }
+
+    [Fact]
+    public void CompositeIndexJoinCoveringProjection_StreamsCachedIndexRegisters()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup_pair(category INTEGER, bucket INTEGER, label TEXT, notes TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup_pair VALUES (1, 0, 'p10', 'n10'), (2, 0, 'p20', 'n20'), (1, 1, 'p11', 'n11')");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 1, 50), (2, 2, 60), (3, 1, 140)");
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT p.category, p.bucket, p.label
+            FROM bench b
+            JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100)
+            WHERE b.id < 2000
+        """);
+
+        Assert.Equal(3, rows.Count);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT p.category, p.bucket, p.label
+            FROM bench b
+            JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100)
+            WHERE b.id < 2000
+        """, col: 1);
+
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("IdxRowid", opcodes);
+        Assert.DoesNotContain("NotExists", opcodes);
+        Assert.DoesNotContain("SCopy", opcodes);
+    }
 }
 
 public sealed class RightJoinTests : IDisposable

@@ -1021,6 +1021,37 @@ public static partial class SelectCompiler
         return columnRegs;
     }
 
+    private static bool TryGetContiguousCachedProjectionBase(
+        List<ResultColumn> resultExprs,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs,
+        out int baseReg)
+    {
+        baseReg = -1;
+        if (columnRegs == null || resultExprs.Count == 0)
+            return false;
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (expr?.Kind != ExprKind.Column)
+                return false;
+
+            var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+            if (colInfo?.IsGenerated == true && !colInfo.IsStored)
+                return false;
+            if (!columnRegs.TryGetValue((cursor, col), out int reg))
+                return false;
+
+            if (i == 0)
+                baseReg = reg;
+            else if (reg != baseReg + i)
+                return false;
+        }
+
+        return true;
+    }
+
     private static Dictionary<(int Cursor, int Column), int>? BuildIndexPrefixColumnCache(
         IndexInfo index,
         TableInfo table,

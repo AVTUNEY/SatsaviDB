@@ -1629,6 +1629,23 @@ public sealed partial class VdbeExecutor
                 case Opcode.Column:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (nextPc < nOp &&
+                            aOp[nextPc].Opcode == Opcode.ResultRow &&
+                            aOp[nextPc].P1 == op.P3 &&
+                            aOp[nextPc].P2 == 1 &&
+                            cur != null &&
+                            !cur.NullRow)
+                        {
+                            if (_v.PResultRow == null || _v.PResultRow.Length < 1)
+                                _v.PResultRow = MemArrayPool.Rent(1);
+
+                            if (TryReadColumnFast(cur, op.P2, ref _v.PResultRow[0], _v.CacheCtr))
+                            {
+                                _v.Pc = nextPc + 1;
+                                return StepResult.Row;
+                            }
+                        }
+
                         if (cur == null || cur.NullRow)
                         {
                             aMem[op.P3].SetNull();
@@ -2398,6 +2415,24 @@ public sealed partial class VdbeExecutor
                 case Opcode.IdxRowid:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (nextPc < nOp &&
+                            aOp[nextPc].Opcode == Opcode.ResultRow &&
+                            aOp[nextPc].P1 == op.P2 &&
+                            aOp[nextPc].P2 == 1)
+                        {
+                            if (_v.PResultRow == null || _v.PResultRow.Length < 1)
+                                _v.PResultRow = MemArrayPool.Rent(1);
+
+                            ref var dst = ref _v.PResultRow[0];
+                            if (cur?.IndexData == null || cur.NullRow || cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                                dst.SetNull();
+                            else
+                                dst.SetInt64(cur.IndexData.Entries[cur.IndexReadIdx].Rowid);
+
+                            _v.Pc = nextPc + 1;
+                            return StepResult.Row;
+                        }
+
                         if (cur?.IndexData == null || cur.NullRow)
                         {
                             aMem[op.P2].SetNull();

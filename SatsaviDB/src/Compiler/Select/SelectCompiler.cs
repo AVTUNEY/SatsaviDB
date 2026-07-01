@@ -4379,10 +4379,16 @@ public static partial class SelectCompiler
                 }
 
                 var directProjectionColumnRegs = predicateColumnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
-                for (int i = 0; i < nCols; i++)
+                int directCachedBaseReg = -1;
+                bool directProjectionIsCached = !sel.Distinct &&
+                    TryGetContiguousCachedProjectionBase(resultExprs, ctx, directProjectionColumnRegs, out directCachedBaseReg);
+                if (!directProjectionIsCached)
                 {
-                    if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs))
-                        ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs);
+                    for (int i = 0; i < nCols; i++)
+                    {
+                        if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs))
+                            ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs);
+                    }
                 }
 
                 if (sel.Distinct)
@@ -4391,7 +4397,7 @@ public static partial class SelectCompiler
                     b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, distinctKeyReg);
                     b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
                 }
-                b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
+                b.AddOp2(Opcode.ResultRow, directProjectionIsCached ? directCachedBaseReg : directBaseReg, nCols);
 
                 int limitHitLabel = -1;
                 if (limitReg >= 0)
@@ -4509,10 +4515,16 @@ public static partial class SelectCompiler
                 }
 
                 var projectionColumnRegs = predicateColumnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
-                for (int i = 0; i < nCols; i++)
+                int cachedBaseReg = -1;
+                bool projectionIsCached = !sel.Distinct &&
+                    TryGetContiguousCachedProjectionBase(resultExprs, ctx, projectionColumnRegs, out cachedBaseReg);
+                if (!projectionIsCached)
                 {
-                    if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs))
-                        ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs);
+                    for (int i = 0; i < nCols; i++)
+                    {
+                        if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs))
+                            ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs);
+                    }
                 }
 
                 if (sel.Distinct)
@@ -4521,7 +4533,7 @@ public static partial class SelectCompiler
                     b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, distinctKeyReg);
                     b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
                 }
-                b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+                b.AddOp2(Opcode.ResultRow, projectionIsCached ? cachedBaseReg : baseReg, nCols);
 
                 int limitHitLabel = -1;
                 if (limitReg >= 0)
