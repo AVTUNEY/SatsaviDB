@@ -1016,6 +1016,88 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static IndexInfo? FindCoveringReplacementIndex(
+        DatabaseSchema schema,
+        TableInfo table,
+        QueryPlan plan,
+        List<ResultColumn> resultExprs,
+        Expr? where,
+        List<OrderByItem>? orderBy,
+        bool withTies,
+        bool distinct,
+        CompileContext ctx)
+    {
+        foreach (var candidate in schema.IndexesForTable(table.Name))
+        {
+            if (string.Equals(candidate.Name, plan.IndexName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (candidate.WhereExpr != null)
+                continue;
+            if (!PlanMatchesIndexPrefix(plan, candidate))
+                continue;
+            if (!CanUseCoveredIndexResult(candidate, table, resultExprs, ctx))
+                continue;
+            if (!CanEvaluatePredicateFromCoveredIndex(candidate, table, where, ctx))
+                continue;
+
+            if (orderBy != null &&
+                !TryUseIndexForSingleColumnOrder(candidate, orderBy, withTies, distinct, out _) &&
+                !TryUseIndexForEqualityPrefixOrder(candidate, plan, orderBy, withTies, distinct, out _))
+            {
+                continue;
+            }
+
+            return candidate;
+        }
+
+        return null;
+    }
+
+    private static bool PlanMatchesIndexPrefix(QueryPlan plan, IndexInfo index)
+    {
+        if (index.Columns.Count == 0)
+            return false;
+        for (int i = 0; i < index.Columns.Count; i++)
+            if (index.ColumnExprs.Count > i && index.ColumnExprs[i] != null)
+                return false;
+
+        int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
+        for (int i = 0; i < prefixCount; i++)
+            if (!TermMatchesIndexColumn(plan.IndexPrefixTerms![i], index.Columns[i]))
+                return false;
+
+        if (plan.Type == QueryPlan.PlanType.IndexRange)
+        {
+            var rangeTerm = plan.LowerBound ?? plan.UpperBound;
+            if (rangeTerm == null)
+                return prefixCount > 0;
+            return index.Columns.Count > prefixCount &&
+                   TermMatchesIndexColumn(rangeTerm.Value, index.Columns[prefixCount]);
+        }
+
+        if (prefixCount > 0)
+            return true;
+
+        return plan.EqualityTerm != null &&
+               TermMatchesIndexColumn(plan.EqualityTerm.Value, index.Columns[0]);
+    }
+
+    private static bool TermMatchesIndexColumn(WhereTerm term, string indexColumn)
+        => term.ExprSql == null &&
+           string.Equals(term.ColName, indexColumn, StringComparison.OrdinalIgnoreCase);
+
+    private static bool CoveredCacheNeedsRowid(TableInfo table, HashSet<int>? requiredColumns)
+    {
+        if (requiredColumns == null)
+            return true;
+
+        for (int i = 0; i < table.Columns.Count; i++)
+            if (IsIntegerPrimaryKey(table.Columns[i]))
+                return requiredColumns.Contains(i);
+
+        return false;
+    }
+
     private static bool CanEvaluateCursorRefsFromCoveredIndex(
         IndexInfo index,
         TableInfo table,
@@ -1525,7 +1607,7 @@ public static partial class SelectCompiler
             return;
         }
 
-        if (hasWindowFuncs && TryCompileStreamingOrderedRunningWindow(sel, resultExprs, ctx, b, cursorMap))
+        if (hasWindowFuncs && TryCompileStreamingOrderedRunningWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
         {
             return;
         }
@@ -2704,6 +2786,22 @@ public static partial class SelectCompiler
                     var idxInfo3 = schema.FindIndex(qplan.IndexName!);
                     if (idxInfo3 != null)
                     {
+                        var coveringReplacement = FindCoveringReplacementIndex(
+                            schema,
+                            tInfo,
+                            qplan,
+                            resultExprs,
+                            sel.Where,
+                            sel.OrderBy,
+                            sel.WithTies,
+                            sel.Distinct,
+                            ctx);
+                        if (coveringReplacement != null)
+                        {
+                            idxInfo3 = coveringReplacement;
+                            qplan.IndexName = coveringReplacement.Name;
+                        }
+
                         bool reverseRangeScan = false;
                         bool canUseIndexOrder = hasOrderBy;
                         if (canUseIndexOrder)
@@ -2836,8 +2934,16 @@ public static partial class SelectCompiler
                             b.AddOp4Int(stopOp, idxCsr3, idxExitL, reverseLowerKeyReg, nIdxKeyCols);
                         }
 
-                        int idxRowidReg = ctx.AllocTemp();
-                        b.AddOp2(Opcode.IdxRowid, idxCsr3, idxRowidReg);
+                        int idxRowidReg = -1;
+                        int EnsureIdxRowidReg()
+                        {
+                            if (idxRowidReg < 0)
+                            {
+                                idxRowidReg = ctx.AllocTemp();
+                                b.AddOp2(Opcode.IdxRowid, idxCsr3, idxRowidReg);
+                            }
+                            return idxRowidReg;
+                        }
 
                         if (qplan.RemainingTerms.Count == 0 &&
                             (!hasOrderBy || canUseIndexOrder) &&
@@ -2860,7 +2966,7 @@ public static partial class SelectCompiler
                                 tInfo,
                                 resultExprs,
                                 idxCsr3,
-                                idxRowidReg,
+                                EnsureIdxRowidReg(),
                                 baseRegCovered,
                                 ctx,
                                 b);
@@ -2893,22 +2999,29 @@ public static partial class SelectCompiler
                             return;
                         }
 
+                        var residualWhere = RemovePlannedAccessTerms(sel.Where, qplan);
                         if (qplan.RemainingTerms.Count > 0 &&
                             (!hasOrderBy || canUseIndexOrder) &&
                             CanUseCoveredIndexResult(idxInfo3, tInfo, resultExprs, ctx) &&
-                            CanEvaluatePredicateFromCoveredIndex(idxInfo3, tInfo, sel.Where, ctx))
+                            CanEvaluatePredicateFromCoveredIndex(idxInfo3, tInfo, residualWhere, ctx))
                         {
+                            var requiredCoveredPredicateColumns = CollectReferencedTableColumnsForCache(
+                                tInfo,
+                                tCursor,
+                                ctx,
+                                resultExprs.Select(r => r.Expression).Concat(new[] { residualWhere }));
                             var coveredPredicateColumnRegs = EmitCoveredIndexColumnCache(
                                 idxInfo3,
                                 tInfo,
                                 tCursor,
                                 idxCsr3,
-                                idxRowidReg,
+                                CoveredCacheNeedsRowid(tInfo, requiredCoveredPredicateColumns) ? EnsureIdxRowidReg() : -1,
                                 ctx,
-                                b);
+                                b,
+                                requiredCoveredPredicateColumns);
 
                             int coveredPredicateSkip = b.MakeLabel();
-                            if (!ExprCompiler.TryEmitJumpIfFalse(sel.Where!, coveredPredicateSkip, ctx, coveredPredicateColumnRegs))
+                            if (!ExprCompiler.TryEmitJumpIfFalse(residualWhere!, coveredPredicateSkip, ctx, coveredPredicateColumnRegs))
                                 throw new InvalidOperationException("Covered index predicate could not be compiled.");
 
                             if (offsetReg >= 0)
@@ -2956,7 +3069,7 @@ public static partial class SelectCompiler
                         }
 
                         int idxSkipL = b.MakeLabel();
-                        b.AddOp3(Opcode.NotExists, tCursor, idxSkipL, idxRowidReg);
+                        b.AddOp3(Opcode.NotExists, tCursor, idxSkipL, EnsureIdxRowidReg());
 
                         int skipLbl3 = -1;
                         Dictionary<(int Cursor, int Column), int>? predicateColumnRegs3 = null;
@@ -3819,6 +3932,33 @@ public static partial class SelectCompiler
                     else
                     {
                         b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR2);
+                        if (innerIndexInfo[i] != null && innerTableInfo[i] != null)
+                        {
+                            var requiredInnerColumns = CollectReferencedTableColumnsForCache(
+                                innerTableInfo[i]!,
+                                cursorMap[i].cursor,
+                                ctx,
+                                resultExprs.Select(r => r.Expression)
+                                    .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
+                                    .Concat(new[] { lateWhere, indexProbe[i]!.Value.Residual }));
+                            var partialInnerRegs = EmitCoveredIndexColumnCache(
+                                innerIndexInfo[i]!,
+                                innerTableInfo[i]!,
+                                cursorMap[i].cursor,
+                                idxProbeCursor[i],
+                                rowidR2,
+                                ctx,
+                                b,
+                                requiredInnerColumns);
+                            if (partialInnerRegs.Count > 0)
+                            {
+                                if (predicateColumnRegs == null)
+                                    predicateColumnRegs = partialInnerRegs;
+                                else
+                                    foreach (var kv in partialInnerRegs)
+                                        predicateColumnRegs[kv.Key] = kv.Value;
+                            }
+                        }
                     }
                     if (indexProbe[i]!.Value.Residual != null)
                     {
@@ -5179,6 +5319,7 @@ public static partial class SelectCompiler
                 {
                     outerRowidPlanA = plannedOuterRowidScanA;
                     earlyWhereA = RemovePlannedAccessTerms(earlyWhereA, outerRowidPlanA);
+                    lateWhereA = RemovePlannedAccessTerms(lateWhereA, outerRowidPlanA);
                     outerRowidKeyRegA = ctx.AllocTemp();
                     if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidRange && outerRowidPlanA.UpperBound != null)
                         outerRowidUpperRegA = ctx.AllocTemp();
@@ -5484,6 +5625,34 @@ public static partial class SelectCompiler
                         else if (!indexProbeRowidOnlyA[i])
                         {
                             b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
+                            if (innerIndexInfoA[i] != null && innerTableInfoA[i] != null)
+                            {
+                                var requiredInnerColumnsA = CollectReferencedTableColumnsForCache(
+                                    innerTableInfoA[i]!,
+                                    cursorMap[i].cursor,
+                                    ctx,
+                                    resultExprs.Select(r => r.Expression)
+                                        .Concat(sel.GroupBy ?? Enumerable.Empty<Expr>())
+                                        .Concat(sel.OrderBy?.Select(o => o.Expr) ?? Enumerable.Empty<Expr?>())
+                                        .Concat(new[] { lateWhereA, indexProbeA[i]!.Value.Residual, sel.Having }));
+                                var partialInnerRegsA = EmitCoveredIndexColumnCache(
+                                    innerIndexInfoA[i]!,
+                                    innerTableInfoA[i]!,
+                                    cursorMap[i].cursor,
+                                    idxProbeCursorA[i],
+                                    rowidR3,
+                                    ctx,
+                                    b,
+                                    requiredInnerColumnsA);
+                                if (partialInnerRegsA.Count > 0)
+                                {
+                                    if (aggregateJoinColumnRegs == null)
+                                        aggregateJoinColumnRegs = partialInnerRegsA;
+                                    else
+                                        foreach (var kv in partialInnerRegsA)
+                                            aggregateJoinColumnRegs[kv.Key] = kv.Value;
+                                }
+                            }
                         }
                         if (indexProbeA[i]!.Value.Residual != null)
                         {
@@ -6013,8 +6182,10 @@ public static partial class SelectCompiler
                 }
 
                 Expr? earlyWhereA = null;
+                Expr? splitLateWhereA = sel.Where;
+                Expr? lateWhereA = sel.Where;
                 if (sel.Where != null && cursorMap.Count > 1 && matchedRegsA.All(r => r < 0))
-                    SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out _);
+                    SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out splitLateWhereA);
 
                 QueryPlan? outerRowidPlanA = null;
                 int outerRowidKeyRegA = -1;
@@ -6025,6 +6196,7 @@ public static partial class SelectCompiler
                 {
                     outerRowidPlanA = plannedOuterRowidScanA;
                     earlyWhereA = RemovePlannedAccessTerms(earlyWhereA, outerRowidPlanA);
+                    lateWhereA = RemovePlannedAccessTerms(splitLateWhereA, outerRowidPlanA);
                     outerRowidKeyRegA = ctx.AllocTemp();
                     if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidRange && outerRowidPlanA.UpperBound != null)
                         outerRowidUpperRegA = ctx.AllocTemp();
@@ -6161,10 +6333,10 @@ public static partial class SelectCompiler
                     if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
                 }
 
-                if (sel.Where != null)
+                if (lateWhereA != null)
                 {
                     int condReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(sel.Where, condReg, ctx);
+                    ExprCompiler.Compile(lateWhereA, condReg, ctx);
                     b.AddOp2(Opcode.IfNot, condReg, skipLabel);
                 }
 

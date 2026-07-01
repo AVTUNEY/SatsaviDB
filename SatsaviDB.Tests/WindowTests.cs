@@ -78,6 +78,27 @@ public class WindowFunctionTests : IDisposable
     }
 
     [Fact]
+    public void RowNumberOverIndexedOrderStreamsWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE wf_idx (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_wf_idx_amount ON wf_idx(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO wf_idx VALUES (1, 30), (2, 10), (3, 20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM wf_idx LIMIT 2");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["2", "1"], rows[0]);
+        Assert.Equal(["3", "2"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM wf_idx LIMIT 2",
+            col: 1);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterInsert", opcodes);
+    }
+
+    [Fact]
     public void DenseRank()
         => Assert.Equal(["1", "2", "2", "3"],
             DbHelper.ColumnTimeout(_conn, "SELECT DENSE_RANK() OVER (ORDER BY score DESC) FROM rank_t"));
@@ -981,4 +1002,3 @@ public sealed class WindowNavFuncTests : IDisposable
         finally { DbHelper.DeleteDirectoryRecursive(tempDir); }
     }
 }
-

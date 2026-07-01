@@ -319,8 +319,10 @@ public static partial class SelectCompiler
     private static bool TryCompileStreamingOrderedRunningWindow(
         Select sel,
         List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
         CompileContext ctx,
         VdbeBuilder b,
+        ref int cursorCount,
         List<(int cursor, int endLabel)> cursorMap)
     {
         if (sel.Distinct ||
@@ -363,7 +365,24 @@ public static partial class SelectCompiler
 
         var orderBy = windowExpr.Over!.OrderBy!;
         var orderExpr = orderBy[0].Expr;
-        if (!IsRowidOrderedExpr(orderExpr, ctx, table))
+        bool usesRowidOrder = IsRowidOrderedExpr(orderExpr, ctx, table);
+        IndexInfo? orderIndex = null;
+        bool reverseIndexScan = false;
+        if (!usesRowidOrder)
+        {
+            foreach (var index in schema.IndexesForTable(table.Name))
+            {
+                if (index.WhereExpr != null)
+                    continue;
+                if (TryUseIndexForSingleColumnOrder(index, orderBy, withTies: false, distinct: false, out reverseIndexScan))
+                {
+                    orderIndex = index;
+                    break;
+                }
+            }
+        }
+
+        if (!usesRowidOrder && orderIndex == null)
             return false;
 
         for (int i = 0; i < resultExprs.Count; i++)
@@ -381,6 +400,16 @@ public static partial class SelectCompiler
             return false;
 
         int cursor = cursorMap[0].cursor;
+        int scanCursor = cursor;
+        bool indexOnlyWindowResult = false;
+        if (orderIndex != null)
+        {
+            indexOnlyWindowResult = CanUseCoveredIndexWindowResult(orderIndex, table, resultExprs, windowResultIndex, ctx);
+            scanCursor = cursorCount++;
+            b.AllocCursor(scanCursor + 1);
+            b.AddOp4Str(Opcode.OpenIndex, scanCursor, 0, 0, orderIndex.Name);
+        }
+
         int resultBase = ctx.AllocTemp(resultExprs.Count);
         int runningReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, runningReg);
@@ -396,10 +425,39 @@ public static partial class SelectCompiler
         }
 
         int endLabel = b.MakeLabel();
-        b.AddOp2(Opcode.Rewind, cursor, endLabel);
+        b.AddOp2(orderIndex != null && reverseIndexScan ? Opcode.Last : Opcode.Rewind, scanCursor, endLabel);
         int loopTop = b.Vdbe.NOp;
 
-        if (windowFn == "COUNT")
+        int skipLabel = -1;
+        int rowidReg = -1;
+        int EnsureScanRowid()
+        {
+            if (rowidReg < 0)
+            {
+                rowidReg = ctx.AllocTemp();
+                if (orderIndex != null)
+                    b.AddOp2(Opcode.IdxRowid, scanCursor, rowidReg);
+                else
+                    b.AddOp2(Opcode.Rowid, scanCursor, rowidReg);
+            }
+
+            return rowidReg;
+        }
+
+        if (orderIndex != null)
+        {
+            if (!indexOnlyWindowResult)
+            {
+                skipLabel = b.MakeLabel();
+                b.AddOp3(Opcode.NotExists, cursor, skipLabel, EnsureScanRowid());
+            }
+        }
+
+        if (windowFn == "ROW_NUMBER")
+        {
+            b.AddOp2(Opcode.AddImm, runningReg, 1);
+        }
+        else if (windowFn == "COUNT")
         {
             if (windowArg == null)
             {
@@ -428,15 +486,25 @@ public static partial class SelectCompiler
         for (int i = 0; i < resultExprs.Count; i++)
         {
             if (i == windowResultIndex)
+            {
                 b.AddOp2(Opcode.SCopy, runningReg, resultBase + i);
+            }
+            else if (orderIndex != null && indexOnlyWindowResult)
+            {
+                EmitCoveredIndexWindowColumn(orderIndex, table, resultExprs[i].Expression!, scanCursor, EnsureScanRowid(), resultBase + i, ctx, b);
+            }
             else
+            {
                 ExprCompiler.Compile(resultExprs[i].Expression!, resultBase + i, ctx);
+            }
         }
 
         b.AddOp2(Opcode.ResultRow, resultBase, resultExprs.Count);
         if (limitReg >= 0)
             b.AddOp2(Opcode.DecrJumpZero, limitReg, endLabel);
-        b.AddOp2(Opcode.Next, cursor, loopTop);
+        if (skipLabel >= 0)
+            b.ResolveLabel(skipLabel);
+        b.AddOp2(orderIndex != null && reverseIndexScan ? Opcode.Prev : Opcode.Next, scanCursor, loopTop);
         b.ResolveLabel(endLabel);
         if (limitZeroLabel >= 0)
             b.ResolveLabel(limitZeroLabel);
@@ -446,6 +514,100 @@ public static partial class SelectCompiler
         for (int i = 0; i < resultExprs.Count; i++)
             b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
         return true;
+    }
+
+    private static bool CanUseCoveredIndexWindowResult(
+        IndexInfo index,
+        TableInfo table,
+        List<ResultColumn> resultExprs,
+        int windowResultIndex,
+        CompileContext ctx)
+    {
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            if (i == windowResultIndex)
+                continue;
+
+            var expr = resultExprs[i].Expression;
+            if (expr == null)
+                return false;
+            if (expr.Kind == ExprKind.Rowid)
+                continue;
+            if (expr.Kind != ExprKind.Column || expr.Name == null)
+                return false;
+            if (!ColumnRefMatchesTable(expr, table, ctx))
+                return false;
+
+            var colInfo = table.Columns.FirstOrDefault(c =>
+                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+            if (colInfo != null && IsIntegerPrimaryKey(colInfo))
+                continue;
+
+            if (FindIndexColumn(index, expr.Name) < 0)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void EmitCoveredIndexWindowColumn(
+        IndexInfo index,
+        TableInfo table,
+        Expr expr,
+        int indexCursor,
+        int rowidReg,
+        int targetReg,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        if (expr.Kind == ExprKind.Rowid)
+        {
+            b.AddOp2(Opcode.SCopy, rowidReg, targetReg);
+            return;
+        }
+
+        var colInfo = table.Columns.FirstOrDefault(c =>
+            string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+        if (colInfo != null && IsIntegerPrimaryKey(colInfo))
+        {
+            b.AddOp2(Opcode.SCopy, rowidReg, targetReg);
+            return;
+        }
+
+        int indexColumn = FindIndexColumn(index, expr.Name ?? "");
+        if (indexColumn >= 0)
+            b.AddOp3(Opcode.Column, indexCursor, indexColumn, targetReg);
+        else
+            ExprCompiler.Compile(expr, targetReg, ctx);
+    }
+
+    private static bool ColumnRefMatchesTable(Expr expr, TableInfo table, CompileContext ctx)
+    {
+        if (expr.TableName == null)
+            return true;
+
+        foreach (var (alias, ti, _) in ctx.Tables)
+        {
+            if (!ReferenceEquals(ti, table))
+                continue;
+            return string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static int FindIndexColumn(IndexInfo index, string columnName)
+    {
+        for (int k = 0; k < index.Columns.Count; k++)
+        {
+            if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
+                continue;
+            if (string.Equals(index.Columns[k], columnName, StringComparison.OrdinalIgnoreCase))
+                return k;
+        }
+
+        return -1;
     }
 
     private static bool TryGetStreamingRunningWindow(Expr? expr, out string fn, out Expr? arg)
@@ -460,14 +622,20 @@ public static partial class SelectCompiler
             return false;
 
         var spec = expr.Over;
+        fn = (expr.Name ?? "").ToUpperInvariant();
         if (spec.PartitionBy is { Count: > 0 } ||
             spec.OrderBy == null ||
             spec.OrderBy.Count != 1 ||
-            spec.OrderBy[0].Desc ||
-            !IsDefaultFrame(spec))
+            spec.OrderBy[0].Desc)
+            return false;
+        if (fn != "ROW_NUMBER" && !IsDefaultFrame(spec))
             return false;
 
-        fn = (expr.Name ?? "").ToUpperInvariant();
+        if (fn == "ROW_NUMBER")
+        {
+            return expr.Args == null || expr.Args.Count == 0;
+        }
+
         if (fn == "COUNT")
         {
             if (expr.Args == null || expr.Args.Count == 0 || expr.Args[0].Kind == ExprKind.Star)

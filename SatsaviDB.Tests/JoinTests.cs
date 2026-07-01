@@ -241,6 +241,44 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void CompositeIndexJoinProbe_NonCoveringProjectionUsesCoveredIndexColumns()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE left_mixed (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE right_mixed (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, value TEXT, notes TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_right_mixed_ab_value ON right_mixed(a, b, value)");
+        DbHelper.Exec(_conn, "INSERT INTO left_mixed VALUES (1, 1, 10), (2, 1, 20)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO right_mixed VALUES
+                (10, 1, 10, 'a10', 'n10'),
+                (11, 1, 20, 'a20', 'n20')
+        """);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT r.a, r.b, r.notes
+            FROM left_mixed l
+            JOIN right_mixed r ON r.a = l.a AND r.b = l.b
+        """);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["1", "10", "n10"], rows[0]);
+        Assert.Equal(["1", "20", "n20"], rows[1]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT r.a, r.b, r.notes
+            FROM left_mixed l
+            JOIN right_mixed r ON r.a = l.a AND r.b = l.b
+        """, col: 1);
+
+        Assert.Contains("NotExists", opcodes);
+        int fastColumnCount = 0;
+        foreach (var opcode in opcodes)
+            if (opcode == "FastColumn")
+                fastColumnCount++;
+        Assert.Equal(1, fastColumnCount);
+    }
+
+    [Fact]
     public void JoinOuterRowidEquality_SeeksOuterTable()
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
@@ -664,6 +702,7 @@ public class JoinTests : IDisposable
         """, col: 1);
 
         Assert.Contains("SeekGE", opcodes);
+        Assert.DoesNotContain("IfNot", opcodes);
     }
 
     [Fact]

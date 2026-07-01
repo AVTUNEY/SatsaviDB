@@ -365,6 +365,7 @@ public class QueryOptimizationTests : IDisposable
     public void CoveredIndexResidualPredicate_AvoidsTableLookup()
     {
         DbHelper.Exec(_conn, "CREATE TABLE sales_cover (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_cover_category_amount ON sales_cover(category, amount)");
         DbHelper.Exec(_conn, "CREATE INDEX idx_sales_cover_category_amount_note ON sales_cover(category, amount, note)");
         DbHelper.Exec(_conn, """
             INSERT INTO sales_cover VALUES
