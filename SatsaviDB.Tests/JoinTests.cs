@@ -310,6 +310,7 @@ public class JoinTests : IDisposable
         """, col: 1);
 
         Assert.Contains("SeekGE", opcodes);
+        Assert.DoesNotContain("Lt", opcodes);
     }
 
     [Fact]

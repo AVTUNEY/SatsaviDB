@@ -719,6 +719,78 @@ public static partial class SelectCompiler
         return acc;
     }
 
+    private static Expr? RemovePlannedAccessTerms(Expr? where, QueryPlan plan)
+    {
+        if (where == null || plan.UsedTerms.Count == 0)
+            return where;
+
+        var kept = new List<Expr>();
+        RemovePlannedAccessTerms(where, plan.UsedTerms, kept);
+        return CombineAndConjuncts(kept);
+    }
+
+    private static void RemovePlannedAccessTerms(Expr expr, List<WhereTerm> usedTerms, List<Expr> kept)
+    {
+        if (expr.Kind == ExprKind.Binary &&
+            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            expr.Args?.Count == 2)
+        {
+            RemovePlannedAccessTerms(expr.Args[0], usedTerms, kept);
+            RemovePlannedAccessTerms(expr.Args[1], usedTerms, kept);
+            return;
+        }
+
+        foreach (var term in usedTerms)
+            if (ExprMatchesWhereTerm(expr, term))
+                return;
+
+        kept.Add(expr);
+    }
+
+    private static bool ExprMatchesWhereTerm(Expr expr, WhereTerm term)
+    {
+        if (expr.Kind != ExprKind.Binary || expr.Args?.Count != 2)
+            return false;
+
+        var op = expr.Name ?? "";
+        if (string.Equals(op, term.Op, StringComparison.OrdinalIgnoreCase) &&
+            ExprSideMatchesWhereTerm(expr.Args[0], term, matchColumn: true) &&
+            ExprSideMatchesWhereTerm(expr.Args[1], term, matchColumn: false))
+        {
+            return true;
+        }
+
+        var flippedOp = QueryPlanningHelpers.FlipOp(op);
+        return string.Equals(flippedOp, term.Op, StringComparison.OrdinalIgnoreCase) &&
+               ExprSideMatchesWhereTerm(expr.Args[1], term, matchColumn: true) &&
+               ExprSideMatchesWhereTerm(expr.Args[0], term, matchColumn: false);
+    }
+
+    private static bool ExprSideMatchesWhereTerm(Expr expr, WhereTerm term, bool matchColumn)
+    {
+        if (!matchColumn)
+            return string.Equals(StatementSerializer.ExprToSql(expr),
+                StatementSerializer.ExprToSql(term.ValueExpr),
+                StringComparison.OrdinalIgnoreCase);
+
+        if (term.ExprSql != null)
+            return string.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql, StringComparison.OrdinalIgnoreCase);
+
+        if (expr.Kind == ExprKind.Column)
+        {
+            if (!string.Equals(expr.Name ?? "", term.ColName, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return string.IsNullOrEmpty(term.TableAlias) ||
+                   string.Equals(expr.TableName ?? "", term.TableAlias, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (expr.Kind == ExprKind.Rowid)
+            return string.Equals(term.ColName, "rowid", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(term.ColName, "id", StringComparison.OrdinalIgnoreCase);
+
+        return false;
+    }
+
     private static bool ExprReferencesOnlyCursor(Expr expr, int cursor, CompileContext ctx)
     {
         bool sawReference = false;
@@ -3380,6 +3452,7 @@ public static partial class SelectCompiler
                 TryPlanOuterIndexScan(earlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScan))
             {
                 outerIndexPlan = plannedOuterIndexScan;
+                earlyWhere = RemovePlannedAccessTerms(earlyWhere, outerIndexPlan);
                 outerIndexInfo = schema.FindIndex(outerIndexPlan.IndexName!);
                 for (int i = 0; i < ctx.Tables.Count; i++)
                 {
@@ -3437,6 +3510,7 @@ public static partial class SelectCompiler
                 TryPlanOuterRowidScan(earlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScan))
             {
                 outerRowidPlan = plannedOuterRowidScan;
+                earlyWhere = RemovePlannedAccessTerms(earlyWhere, outerRowidPlan);
                 outerRowidKeyReg = ctx.AllocTemp();
                 if (outerRowidPlan.Type == QueryPlan.PlanType.RowidRange && outerRowidPlan.UpperBound != null)
                     outerRowidUpperReg = ctx.AllocTemp();
@@ -5044,6 +5118,7 @@ public static partial class SelectCompiler
                     TryPlanOuterIndexScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScanA))
                 {
                     outerIndexPlanA = plannedOuterIndexScanA;
+                    earlyWhereA = RemovePlannedAccessTerms(earlyWhereA, outerIndexPlanA);
                     outerIndexInfoA = schema.FindIndex(outerIndexPlanA.IndexName!);
                     for (int i = 0; i < ctx.Tables.Count; i++)
                     {
@@ -5103,6 +5178,7 @@ public static partial class SelectCompiler
                     TryPlanOuterRowidScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScanA))
                 {
                     outerRowidPlanA = plannedOuterRowidScanA;
+                    earlyWhereA = RemovePlannedAccessTerms(earlyWhereA, outerRowidPlanA);
                     outerRowidKeyRegA = ctx.AllocTemp();
                     if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidRange && outerRowidPlanA.UpperBound != null)
                         outerRowidUpperRegA = ctx.AllocTemp();
@@ -5948,6 +6024,7 @@ public static partial class SelectCompiler
                     TryPlanOuterRowidScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScanA))
                 {
                     outerRowidPlanA = plannedOuterRowidScanA;
+                    earlyWhereA = RemovePlannedAccessTerms(earlyWhereA, outerRowidPlanA);
                     outerRowidKeyRegA = ctx.AllocTemp();
                     if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidRange && outerRowidPlanA.UpperBound != null)
                         outerRowidUpperRegA = ctx.AllocTemp();
