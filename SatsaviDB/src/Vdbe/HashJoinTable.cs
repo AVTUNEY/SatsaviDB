@@ -44,11 +44,10 @@ public class HashJoinTable
 
     public HashJoinTable(int estimatedRows = 10_000)
     {
-        _buckets = new Dictionary<ulong, BucketState>(estimatedRows / 2);
         _rowCapacity = Math.Max(estimatedRows, 16);
+        _buckets = new Dictionary<ulong, BucketState>(_rowCapacity);
         _rows = s_rowPool.Rent(_rowCapacity);
         _next = s_indexPool.Rent(_rowCapacity);
-        Array.Fill(_next, -1);
         _currentMatchBucket = null;
         _currentMatchNode = -1;
         _currentMatchOrdinal = -1;
@@ -164,7 +163,8 @@ public class HashJoinTable
 
     public void Clear()
     {
-        for (int i = 0; i < _rowCount; i++)
+        int usedRows = (int)_rowCount;
+        for (int i = 0; i < usedRows; i++)
         {
             var row = _rows[i];
             if (row.Values is { Length: > 0 })
@@ -180,8 +180,8 @@ public class HashJoinTable
         _currentHashKey = 0;
         _matchedRows?.Clear();
         _isOuterJoin = false;
-        Array.Clear(_rows, 0, _rows.Length);
-        Array.Fill(_next, -1);
+        Array.Clear(_rows, 0, usedRows);
+        Array.Fill(_next, -1, 0, usedRows);
     }
 
     private void EnsureRowCapacity()
