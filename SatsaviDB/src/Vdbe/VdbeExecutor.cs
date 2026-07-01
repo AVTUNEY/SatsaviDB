@@ -2092,6 +2092,25 @@ public sealed partial class VdbeExecutor
                                 }
                             }
                             if (exists && !existsOnly) cur.NullRow = false;
+
+                            if (exists &&
+                                op.P5 == 0 &&
+                                nextPc + 1 < nOp &&
+                                aOp[nextPc].Opcode == Opcode.Column &&
+                                aOp[nextPc].P1 == op.P1 &&
+                                aOp[nextPc + 1].Opcode == Opcode.ResultRow &&
+                                aOp[nextPc + 1].P1 == aOp[nextPc].P3 &&
+                                aOp[nextPc + 1].P2 == 1)
+                            {
+                                if (_v.PResultRow == null || _v.PResultRow.Length < 1)
+                                    _v.PResultRow = MemArrayPool.Rent(1);
+
+                                if (TryReadColumnFast(cur, aOp[nextPc].P2, ref _v.PResultRow[0], _v.CacheCtr))
+                                {
+                                    _v.Pc = nextPc + 2;
+                                    return StepResult.Row;
+                                }
+                            }
                         }
 
                         if (!exists)
