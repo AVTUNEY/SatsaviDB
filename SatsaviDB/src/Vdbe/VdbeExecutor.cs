@@ -3337,8 +3337,17 @@ public sealed partial class VdbeExecutor
                         var row = s.Row(physIdx);
                         int dataStart = s.NOrderBy;
                         int nData2 = op.P3;
-                        for (int k = 0; k < nData2 && (dataStart + k) < row.Length; k++)
-                            Copy(row[dataStart + k], ref aMem[op.P2 + k]);
+                        if (s.ProjectFirstKeyAsData && nData2 > 0 && row.Length > 0)
+                        {
+                            Copy(row[0], ref aMem[op.P2]);
+                            for (int k = 1; k < nData2 && (dataStart + k - 1) < row.Length; k++)
+                                Copy(row[dataStart + k - 1], ref aMem[op.P2 + k]);
+                        }
+                        else
+                        {
+                            for (int k = 0; k < nData2 && (dataStart + k) < row.Length; k++)
+                                Copy(row[dataStart + k], ref aMem[op.P2 + k]);
+                        }
                         break;
                     }
 

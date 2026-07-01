@@ -420,6 +420,7 @@ public sealed class SorterState
 
     public bool UseExternalSort = false;
     public int? ExternalSortLimit = null;
+    public bool ProjectFirstKeyAsData = false;
 
     public TopKHeap? TopKHeapInstance = null;
 
@@ -519,6 +520,7 @@ public sealed class SorterState
         TopKHeapInstance = null;
         UseExternalSort = false;
         ExternalSortLimit = null;
+        ProjectFirstKeyAsData = false;
     }
 
     public void EnsureSortedIdx()

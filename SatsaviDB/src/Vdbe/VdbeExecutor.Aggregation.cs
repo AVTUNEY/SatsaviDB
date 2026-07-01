@@ -592,6 +592,7 @@ public sealed partial class VdbeExecutor
         var sorter = _v.Cursor(sorterCursor)?.PSorter;
         if (sorter == null)
             return;
+        sorter.ProjectFirstKeyAsData = true;
 
         var outerBt = outer.PBtCursor!;
         var innerBt = inner.PBtCursor!;
@@ -806,31 +807,37 @@ public sealed partial class VdbeExecutor
     private void AddRowidJoinGroupSorterRow(SorterState sorter, int tempBase, RowidJoinGroupState group)
     {
         SetRowidJoinGroupLabel(ref _v.AMem[tempBase], group.Label);
-        SetRowidJoinGroupLabel(ref _v.AMem[tempBase + 1], group.Label);
-        _v.AMem[tempBase + 2].SetInt64(group.Count);
+        _v.AMem[tempBase + 1].SetInt64(group.Count);
         if (!group.HasValue)
-            _v.AMem[tempBase + 3].SetNull();
+            _v.AMem[tempBase + 2].SetNull();
         else if (!group.HasReal && !group.Overflow)
-            _v.AMem[tempBase + 3].SetInt64(group.SumInt);
+            _v.AMem[tempBase + 2].SetInt64(group.SumInt);
         else
-            _v.AMem[tempBase + 3].SetDouble(group.SumDouble);
+            _v.AMem[tempBase + 2].SetDouble(group.SumDouble);
 
-        sorter.AddRow(_v.AMem, tempBase, 4);
+        sorter.AddRow(_v.AMem, tempBase, 3);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void StepRowidJoinGroupInt64(RowidJoinGroupState group, long value)
     {
         group.HasValue = true;
-        if (!group.Overflow)
+        if (group.HasReal || group.Overflow)
+        {
+            group.SumDouble += value;
+        }
+        else
         {
             if (WillInt64AddOverflow(group.SumInt, value))
+            {
                 group.Overflow = true;
+                group.SumDouble = (double)group.SumInt + value;
+            }
             else
+            {
                 group.SumInt += value;
+            }
         }
-
-        group.SumDouble += value;
     }
 
     private static void StepRowidJoinGroupValue(RowidJoinGroupState group, in Mem value)
@@ -841,24 +848,41 @@ public sealed partial class VdbeExecutor
         group.HasValue = true;
         if ((value.Flags & MemFlags.Real) != 0)
         {
-            group.HasReal = true;
+            if (!group.HasReal)
+            {
+                group.SumDouble = group.Overflow ? group.SumDouble : group.SumInt;
+                group.HasReal = true;
+            }
+
             group.SumDouble += value.R;
         }
         else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
         {
-            if (!group.Overflow)
+            if (group.HasReal || group.Overflow)
+            {
+                group.SumDouble += value.I;
+            }
+            else
             {
                 if (WillInt64AddOverflow(group.SumInt, value.I))
+                {
                     group.Overflow = true;
+                    group.SumDouble = (double)group.SumInt + value.I;
+                }
                 else
+                {
                     group.SumInt += value.I;
+                }
             }
-
-            group.SumDouble += value.I;
         }
         else
         {
-            group.HasReal = true;
+            if (!group.HasReal)
+            {
+                group.SumDouble = group.Overflow ? group.SumDouble : group.SumInt;
+                group.HasReal = true;
+            }
+
             group.SumDouble += BuiltinFunctions.ParseDouble(in value);
         }
     }
@@ -872,15 +896,22 @@ public sealed partial class VdbeExecutor
         ref bool overflow)
     {
         hasValue = true;
-        if (!overflow)
+        if (overflow)
+        {
+            sumDouble += value;
+        }
+        else
         {
             if (WillInt64AddOverflow(sumInt, value))
+            {
                 overflow = true;
+                sumDouble = (double)sumInt + value;
+            }
             else
+            {
                 sumInt += value;
+            }
         }
-
-        sumDouble += value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -898,24 +929,41 @@ public sealed partial class VdbeExecutor
         hasValue = true;
         if ((value.Flags & MemFlags.Real) != 0)
         {
-            hasReal = true;
+            if (!hasReal)
+            {
+                sumDouble = overflow ? sumDouble : sumInt;
+                hasReal = true;
+            }
+
             sumDouble += value.R;
         }
         else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
         {
-            if (!overflow)
+            if (hasReal || overflow)
+            {
+                sumDouble += value.I;
+            }
+            else
             {
                 if (WillInt64AddOverflow(sumInt, value.I))
+                {
                     overflow = true;
+                    sumDouble = (double)sumInt + value.I;
+                }
                 else
+                {
                     sumInt += value.I;
+                }
             }
-
-            sumDouble += value.I;
         }
         else
         {
-            hasReal = true;
+            if (!hasReal)
+            {
+                sumDouble = overflow ? sumDouble : sumInt;
+                hasReal = true;
+            }
+
             sumDouble += BuiltinFunctions.ParseDouble(in value);
         }
     }
