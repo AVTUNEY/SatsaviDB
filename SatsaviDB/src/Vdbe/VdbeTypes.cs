@@ -681,6 +681,13 @@ public sealed class Vdbe
         if (AMem.Length > 0)
         {
             RegPool.Return(AMem);
+            AMem = Array.Empty<Mem>();
+        }
+
+        if (AVar.Length > 0)
+        {
+            RegPool.Return(AVar);
+            AVar = Array.Empty<Mem>();
         }
     }
 
@@ -707,14 +714,15 @@ public sealed class Vdbe
             ZSql = ZSql,
             PProgram = PProgram,
             AColName = AColName,
-            SortMetadata = SortMetadata
+            SortMetadata = SortMetadata,
+            RegPool = RegPool
         };
 
-        clone.AMem = new Mem[AMem.Length];
+        clone.AMem = clone.RegPool.Rent(AMem.Length);
         for (int i = 0; i < clone.AMem.Length; i++)
             clone.AMem[i] = new Mem();
 
-        clone.AVar = new Mem[AVar.Length];
+        clone.AVar = clone.RegPool.Rent(AVar.Length);
         for (int i = 0; i < clone.AVar.Length; i++)
             clone.AVar[i] = new Mem();
 

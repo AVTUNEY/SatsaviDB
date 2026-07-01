@@ -29,12 +29,7 @@ public sealed class SatsaviDataReader : IDisposable
         _open = true;
         _hasRow = false;
         _done = false;
-        _rowVersion = 0;
         _nameCache = null;
-        _stringCache = null;
-        _stringCacheVersions = null;
-        _valueCache = null;
-        _valueCacheVersions = null;
         Advance();
     }
 
