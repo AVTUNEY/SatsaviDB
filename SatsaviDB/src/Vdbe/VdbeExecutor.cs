@@ -27,6 +27,7 @@ public sealed partial class VdbeExecutor
 {
     private const ushort NotExistsExistsOnly = 0x01;
     private const ushort NotExistsPayloadCache = 0x02;
+    private const ushort NotExistsPayloadCacheOnRepeat = 0x04;
     private const int RowidExistsCacheSize = 64;
     private const int RowidPayloadCacheSize = 512;
     private const int MaxCachedRowPayloadBytes = 4096;
@@ -123,6 +124,20 @@ public sealed partial class VdbeExecutor
         int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
         row = keys[slot] == rowid ? rows[slot] : null;
         return row != null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool MarkRowidPayloadCacheSeen(VdbeCursor cur, long rowid)
+    {
+        cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
+        cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
+        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
+        if (cur.RowidPayloadCacheKeys[slot] == rowid)
+            return true;
+
+        cur.RowidPayloadCacheKeys[slot] = rowid;
+        cur.RowidPayloadCacheRows[slot] = null;
+        return false;
     }
 
     private static bool StoreRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
@@ -2026,10 +2041,11 @@ public sealed partial class VdbeExecutor
                         {
                             bool existsOnly = (op.P5 & NotExistsExistsOnly) != 0;
                             bool payloadCache = (op.P5 & NotExistsPayloadCache) != 0;
+                            bool payloadCacheOnRepeat = (op.P5 & NotExistsPayloadCacheOnRepeat) != 0;
                             if (existsOnly && TryGetRowidExistsCache(cur, rid, out exists))
                             {
                             }
-                            else if (payloadCache && TryGetRowidPayloadCache(cur, rid, out var cachedRow))
+                            else if ((payloadCache || payloadCacheOnRepeat) && TryGetRowidPayloadCache(cur, rid, out var cachedRow))
                             {
                                 exists = true;
                                 cur.ARow = cachedRow!;
@@ -2046,7 +2062,7 @@ public sealed partial class VdbeExecutor
                                 InvalidateCursorRowCache(cur);
                                 if (existsOnly)
                                     StoreRowidExistsCache(cur, rid, exists);
-                                else if (payloadCache && exists)
+                                else if (exists && (payloadCache || (payloadCacheOnRepeat && MarkRowidPayloadCacheSeen(cur, rid))))
                                 {
                                     if (StoreRowidPayloadCache(cur, rid, out var storedRow))
                                     {

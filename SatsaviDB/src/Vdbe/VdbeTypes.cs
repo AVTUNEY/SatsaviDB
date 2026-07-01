@@ -361,7 +361,7 @@ public sealed class VdbeCursor
     public long[]? RowidExistsCacheKeys;
     public byte[]? RowidExistsCacheValues;
     public long[]? RowidPayloadCacheKeys;
-    public byte[][]? RowidPayloadCacheRows;
+    public byte[]?[]? RowidPayloadCacheRows;
     public long CachedPayloadRowid;
     public bool HasCachedPayloadRowid;
     public int PseudoReg;

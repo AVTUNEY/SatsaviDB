@@ -9,6 +9,7 @@ public static partial class SelectCompiler
 {
     private const ushort NotExistsExistsOnly = 0x01;
     private const ushort NotExistsPayloadCache = 0x02;
+    private const ushort NotExistsPayloadCacheOnRepeat = 0x04;
 
     public static SatsaviStatement Compile(
         Statement stmt,
@@ -3947,7 +3948,8 @@ public static partial class SelectCompiler
                     else
                         ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
                     b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
-                    b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
+                    int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
+                    b.Vdbe.AOp[notExistsOp].P5 = NotExistsPayloadCacheOnRepeat;
                     continue;
                 }
                 if (indexProbe[i] != null)
@@ -5647,6 +5649,8 @@ public static partial class SelectCompiler
                         if (InnerCursorUnusedAfterPlanning(lateWhereA, sel.GroupBy, sel.Having, sel.OrderBy,
                                 resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
                             b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
+                        else
+                            b.Vdbe.AOp[notExistsOp].P5 = NotExistsPayloadCacheOnRepeat;
                         continue;
                     }
                     if (indexProbeA[i] != null)
