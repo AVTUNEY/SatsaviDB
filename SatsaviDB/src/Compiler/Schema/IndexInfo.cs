@@ -157,6 +157,9 @@ public class IndexInfo
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
     {
+        if (nCols == 2 && a.Length >= 2 && b.Length >= 2)
+            return CompareTwoKeys(a, b);
+
         int an = a.Length, bn = b.Length;
         int n = nCols < an ? nCols : an;
         if (bn < n) n = bn;
@@ -171,6 +174,9 @@ public class IndexInfo
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int bBase, int nCols)
     {
+        if (nCols == 2 && a.Length >= 2 && b.Length - bBase >= 2)
+            return CompareTwoKeys(a, b, bBase);
+
         int an = a.Length;
         int availableB = b.Length - bBase;
         int n = nCols < an ? nCols : an;
@@ -186,6 +192,28 @@ public class IndexInfo
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareFirstKey(SatsaviDB.Vdbe.Mem[] a, in SatsaviDB.Vdbe.Mem b)
         => a.Length == 0 ? 0 : CompareMemVal(in a[0], in b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareTwoKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b)
+    {
+        int cmp = CompareMemValFast(in a[0], in b[0]);
+        return cmp != 0 ? cmp : CompareMemValFast(in a[1], in b[1]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareTwoKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int bBase)
+    {
+        int cmp = CompareMemValFast(in a[0], in b[bBase]);
+        return cmp != 0 ? cmp : CompareMemValFast(in a[1], in b[bBase + 1]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareMemValFast(in SatsaviDB.Vdbe.Mem a, in SatsaviDB.Vdbe.Mem b)
+    {
+        if ((a.Flags | b.Flags) == SatsaviDB.Vdbe.MemFlags.Int)
+            return a.I < b.I ? -1 : (a.I > b.I ? 1 : 0);
+        return CompareMemVal(in a, in b);
+    }
 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
