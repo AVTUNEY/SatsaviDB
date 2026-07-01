@@ -381,14 +381,14 @@ public struct RowData
 {
     public int Cursor { get; set; }
     public long RowId { get; set; }
-    public object?[] Values { get; set; }
+    public object?[]? Values { get; set; }
     public int EstimatedMemoryUsage { get; set; }
 
     public RowData()
     {
         Cursor = 0;
         RowId = 0;
-        Values = Array.Empty<object>();
+        Values = null;
         EstimatedMemoryUsage = 50;
     }
 }

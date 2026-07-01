@@ -8,6 +8,7 @@ public sealed class SatsaviStatement : IDisposable
 {
     private Vdbe _v;
     private readonly VdbeExecutor _exec;
+    private TextDecodeCache? _textDecodeCache;
     private bool _disposed;
 
     internal Vdbe InternalVdbe => _v;
@@ -226,7 +227,16 @@ public sealed class SatsaviStatement : IDisposable
         if ((m.Flags & MemFlags.Real) != 0)
             return VdbeMem.FormatDouble(m.R);
         VdbeMem.Stringify(ref m);
-        return m.Z != null ? Encoding.UTF8.GetString(m.Z, 0, m.N) : string.Empty;
+        return m.Z != null ? DecodeColumnText(in m) : string.Empty;
+    }
+
+    private string DecodeColumnText(in Mem m)
+    {
+        var bytes = m.Z!;
+        if (m.N > 64)
+            return Encoding.UTF8.GetString(bytes, 0, m.N);
+
+        return (_textDecodeCache ??= new TextDecodeCache()).GetOrCreate(bytes, m.N);
     }
 
     public byte[]? ColumnBlob(int col)
@@ -270,4 +280,69 @@ public enum ColumnType : int
     Text = 3,
     Blob = 4,
     Null = 5,
+}
+
+internal sealed class TextDecodeCache
+{
+    private const int Capacity = 512;
+    private readonly int[] _seenHashes = new int[Capacity];
+    private readonly byte[] _seenCounts = new byte[Capacity];
+    private readonly int[] _hashes = new int[Capacity];
+    private readonly int[] _lengths = new int[Capacity];
+    private readonly byte[][] _keys = new byte[Capacity][];
+    private readonly string[] _values = new string[Capacity];
+
+    public string GetOrCreate(byte[] bytes, int length)
+    {
+        int hash = Hash(bytes, length);
+        int slot = hash & (Capacity - 1);
+
+        var key = _keys[slot];
+        if (key != null &&
+            _hashes[slot] == hash &&
+            _lengths[slot] == length &&
+            key.AsSpan().SequenceEqual(bytes.AsSpan(0, length)))
+        {
+            return _values[slot];
+        }
+
+        string value = Encoding.UTF8.GetString(bytes, 0, length);
+        if (ShouldAdmit(hash))
+        {
+            var keyCopy = new byte[length];
+            bytes.AsSpan(0, length).CopyTo(keyCopy);
+            _hashes[slot] = hash;
+            _lengths[slot] = length;
+            _keys[slot] = keyCopy;
+            _values[slot] = value;
+        }
+
+        return value;
+    }
+
+    private bool ShouldAdmit(int hash)
+    {
+        int slot = (hash * 31) & (Capacity - 1);
+        if (_seenHashes[slot] == hash)
+        {
+            if (_seenCounts[slot] < byte.MaxValue)
+                _seenCounts[slot]++;
+            return _seenCounts[slot] >= 2;
+        }
+
+        _seenHashes[slot] = hash;
+        _seenCounts[slot] = 1;
+        return false;
+    }
+
+    private static int Hash(byte[] bytes, int length)
+    {
+        unchecked
+        {
+            int hash = 17;
+            for (int i = 0; i < length; i++)
+                hash = hash * 31 + bytes[i];
+            return hash;
+        }
+    }
 }

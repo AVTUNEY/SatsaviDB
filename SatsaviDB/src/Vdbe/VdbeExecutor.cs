@@ -5176,7 +5176,7 @@ public sealed partial class VdbeExecutor
                                 {
                                     Cursor = cursorIdx,
                                     RowId = rowid,
-                                    Values = Array.Empty<object>(),
+                                    Values = null,
                                     EstimatedMemoryUsage = 50
                                 };
 
