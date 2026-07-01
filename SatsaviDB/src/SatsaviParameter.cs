@@ -10,8 +10,28 @@ public sealed class SatsaviParameter
     private object? _value;
     public object? Value
     {
-        get => _value;
-        set { _value = value; HasTypedValue = false; }
+        get
+        {
+            if (!HasTypedValue)
+                return _value;
+
+            return TypedKind switch
+            {
+                TypeKind.Null => null,
+                TypeKind.Int64 => TypedI64,
+                TypeKind.Double => TypedR8,
+                TypeKind.Text => TypedStr,
+                TypeKind.Blob => TypedBlob,
+                _ => _value,
+            };
+        }
+        set
+        {
+            _value = value;
+            TypedStr = null;
+            TypedBlob = null;
+            HasTypedValue = false;
+        }
     }
 
     public int ParameterIndex { get; set; }
@@ -24,12 +44,12 @@ public sealed class SatsaviParameter
     public byte[]? TypedBlob;
     public bool HasTypedValue;
 
-    public void SetInt64(long v) { TypedKind = TypeKind.Int64; TypedI64 = v; HasTypedValue = true; }
+    public void SetInt64(long v) { _value = null; TypedKind = TypeKind.Int64; TypedI64 = v; HasTypedValue = true; }
     public void SetInt32(int v) => SetInt64(v);
-    public void SetDouble(double v) { TypedKind = TypeKind.Double; TypedR8 = v; HasTypedValue = true; }
-    public void SetText(string? v) { TypedKind = v == null ? TypeKind.Null : TypeKind.Text; TypedStr = v; HasTypedValue = true; }
-    public void SetBlob(byte[]? v) { TypedKind = v == null ? TypeKind.Null : TypeKind.Blob; TypedBlob = v; HasTypedValue = true; }
-    public void SetNull() { TypedKind = TypeKind.Null; HasTypedValue = true; }
+    public void SetDouble(double v) { _value = null; TypedKind = TypeKind.Double; TypedR8 = v; HasTypedValue = true; }
+    public void SetText(string? v) { _value = null; TypedKind = v == null ? TypeKind.Null : TypeKind.Text; TypedStr = v; HasTypedValue = true; }
+    public void SetBlob(byte[]? v) { _value = null; TypedKind = v == null ? TypeKind.Null : TypeKind.Blob; TypedBlob = v; HasTypedValue = true; }
+    public void SetNull() { _value = null; TypedKind = TypeKind.Null; HasTypedValue = true; }
 
     public SatsaviParameter() { }
 
@@ -64,7 +84,46 @@ public sealed class SatsaviParameterCollection
     {
         var p = SatsaviParameterPool.Rent();
         p.ParameterName = name;
-        p.Value = value;
+        switch (value)
+        {
+            case null:
+            case DBNull:
+                p.SetNull();
+                break;
+            case bool v:
+                p.SetInt64(v ? 1 : 0);
+                break;
+            case byte v:
+                p.SetInt64(v);
+                break;
+            case short v:
+                p.SetInt64(v);
+                break;
+            case int v:
+                p.SetInt64(v);
+                break;
+            case long v:
+                p.SetInt64(v);
+                break;
+            case float v:
+                p.SetDouble(v);
+                break;
+            case double v:
+                p.SetDouble(v);
+                break;
+            case decimal v:
+                p.SetDouble((double)v);
+                break;
+            case string v:
+                p.SetText(v);
+                break;
+            case byte[] v:
+                p.SetBlob(v);
+                break;
+            default:
+                p.Value = value;
+                break;
+        }
         _list.Add(p);
         return p;
     }
@@ -84,4 +143,3 @@ public sealed class SatsaviParameterCollection
 
     internal System.Collections.Generic.List<SatsaviParameter> InternalList => _list;
 }
-

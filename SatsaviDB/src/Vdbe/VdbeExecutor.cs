@@ -284,7 +284,6 @@ public sealed partial class VdbeExecutor
             _v.Pc = 0;
             _v.EVdbeState = VdbeState.Run;
 
-            _aggSlots = AggSlotArrayPool.Rent(4);
             _aggCount = 0;
             _onceFlags = null;
 
