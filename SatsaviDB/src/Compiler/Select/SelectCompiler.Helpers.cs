@@ -1797,6 +1797,29 @@ public static partial class SelectCompiler
     private static bool ShouldUseRowidPayloadCache(IndexInfo? innerIndex)
         => innerIndex?.Statistics?.RowCount is > 0 and <= 512;
 
+    private static bool ShouldUseRowidPayloadCache(TableInfo? innerTable)
+        => innerTable != null &&
+           GlobalConfig.Instance.Statistics.GetTableStatistics(innerTable.Name)?.RowCount is > 0 and <= 512;
+
+    private static void SeedRowidColumnCache(
+        Dictionary<(int Cursor, int Column), int> columnRegs,
+        TableInfo? table,
+        int cursor,
+        int rowidReg)
+    {
+        if (table == null || rowidReg < 0)
+            return;
+
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (IsIntegerPrimaryKey(table.Columns[i]))
+            {
+                columnRegs[(cursor, i)] = rowidReg;
+                return;
+            }
+        }
+    }
+
     internal static QueryPlan SelectQueryPlan(
         List<WhereTerm> terms,
         string alias,

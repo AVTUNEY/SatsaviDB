@@ -3550,6 +3550,7 @@ public static partial class SelectCompiler
                 TableInfo? innerTi = null;
                 int innerCur = cursorMap[i].cursor;
                 foreach (var (_, t, c) in ctx.Tables) if (c == innerCur) { innerTi = t; break; }
+                innerTableInfo[i] = innerTi;
                 if (matchedRegs[i] < 0)
                     rowidProbeExpr[i] = TryGetRowidJoinProbe(joinOnConds[i], innerCur, innerTi, ctx);
                 if (rowidProbeExpr[i] == null)
@@ -3611,6 +3612,14 @@ public static partial class SelectCompiler
             QueryPlan? outerRowidPlan = null;
             int outerRowidKeyReg = -1;
             int outerRowidUpperReg = -1;
+            for (int i = 0; i < ctx.Tables.Count; i++)
+            {
+                if (ctx.Tables[i].Cursor == cursorMap[0].cursor)
+                {
+                    outerTableInfo = ctx.Tables[i].Table;
+                    break;
+                }
+            }
             if (cursorMap.Count > 1 &&
                 matchedRegs.All(r => r < 0) &&
                 TryPlanOuterIndexScan(earlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScan))
@@ -3855,6 +3864,8 @@ public static partial class SelectCompiler
                 {
                     int currentOuterRowidReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Rowid, cursorMap[0].cursor, currentOuterRowidReg);
+                    outerCoveredColumnRegs ??= new Dictionary<(int Cursor, int Column), int>(1);
+                    SeedRowidColumnCache(outerCoveredColumnRegs, outerTableInfo, cursorMap[0].cursor, currentOuterRowidReg);
                     if (outerRowidPlan.Type == QueryPlan.PlanType.RowidEquality)
                     {
                         b.AddOp3(Opcode.Gt, currentOuterRowidReg, cursorMap[0].endLabel, outerRowidKeyReg);
@@ -3949,7 +3960,9 @@ public static partial class SelectCompiler
                         ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
                     b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
                     int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
-                    b.Vdbe.AOp[notExistsOp].P5 = NotExistsPayloadCacheOnRepeat;
+                    b.Vdbe.AOp[notExistsOp].P5 = ShouldUseRowidPayloadCache(innerTableInfo[i])
+                        ? NotExistsPayloadCache
+                        : NotExistsPayloadCacheOnRepeat;
                     continue;
                 }
                 if (indexProbe[i] != null)
@@ -4915,6 +4928,7 @@ public static partial class SelectCompiler
                 TableInfo? innerTiA = null;
                 int innerCurA = cursorMap[i].cursor;
                 foreach (var (_, t, c) in ctx.Tables) if (c == innerCurA) { innerTiA = t; break; }
+                innerTableInfoA[i] = innerTiA;
                 if (matchedRegsA[i] < 0)
                     rowidProbeExprA[i] = TryGetRowidJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx);
                 if (rowidProbeExprA[i] == null)
@@ -5309,6 +5323,14 @@ public static partial class SelectCompiler
                 QueryPlan? outerRowidPlanA = null;
                 int outerRowidKeyRegA = -1;
                 int outerRowidUpperRegA = -1;
+                for (int i = 0; i < ctx.Tables.Count; i++)
+                {
+                    if (ctx.Tables[i].Cursor == cursorMap[0].cursor)
+                    {
+                        outerTableInfoA = ctx.Tables[i].Table;
+                        break;
+                    }
+                }
                 if (cursorMap.Count > 1 &&
                     matchedRegsA.All(r => r < 0) &&
                     TryPlanOuterIndexScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScanA))
@@ -5555,6 +5577,8 @@ public static partial class SelectCompiler
                     {
                         int currentOuterRowidRegA = ctx.AllocTemp();
                         b.AddOp2(Opcode.Rowid, cursorMap[0].cursor, currentOuterRowidRegA);
+                        outerCoveredColumnRegsA ??= new Dictionary<(int Cursor, int Column), int>(1);
+                        SeedRowidColumnCache(outerCoveredColumnRegsA, outerTableInfoA, cursorMap[0].cursor, currentOuterRowidRegA);
                         if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidEquality)
                         {
                             b.AddOp3(Opcode.Gt, currentOuterRowidRegA, cursorMap[0].endLabel, outerRowidKeyRegA);
@@ -5650,7 +5674,9 @@ public static partial class SelectCompiler
                                 resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
                             b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
                         else
-                            b.Vdbe.AOp[notExistsOp].P5 = NotExistsPayloadCacheOnRepeat;
+                            b.Vdbe.AOp[notExistsOp].P5 = ShouldUseRowidPayloadCache(innerTableInfoA[i])
+                                ? NotExistsPayloadCache
+                                : NotExistsPayloadCacheOnRepeat;
                         continue;
                     }
                     if (indexProbeA[i] != null)
@@ -6377,6 +6403,10 @@ public static partial class SelectCompiler
                         if (InnerCursorUnusedAfterPlanning(lateWhereA, sel.GroupBy, sel.Having, sel.OrderBy,
                                 resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
                             b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
+                        else
+                            b.Vdbe.AOp[notExistsOp].P5 = ShouldUseRowidPayloadCache(innerTableInfoA[i])
+                                ? NotExistsPayloadCache
+                                : NotExistsPayloadCacheOnRepeat;
                         continue;
                     }
                     if (indexProbeA[i] != null)

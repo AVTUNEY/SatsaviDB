@@ -281,6 +281,39 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void CompositeIndexJoinProbe_SeesRowsInsertedAfterExactSeek()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE left_cache (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE right_cache (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, value TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_right_cache_ab_value ON right_cache(a, b, value)");
+        DbHelper.Exec(_conn, "INSERT INTO left_cache VALUES (1, 1, 10), (2, 1, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO right_cache VALUES (10, 1, 10, 'a10')");
+
+        var first = DbHelper.Query(_conn, """
+            SELECT r.value
+            FROM left_cache l
+            JOIN right_cache r ON r.a = l.a AND r.b = l.b
+            ORDER BY r.value
+        """);
+
+        Assert.Single(first);
+        Assert.Equal(["a10"], first[0]);
+
+        DbHelper.Exec(_conn, "INSERT INTO right_cache VALUES (11, 1, 20, 'a20')");
+
+        var second = DbHelper.Query(_conn, """
+            SELECT r.value
+            FROM left_cache l
+            JOIN right_cache r ON r.a = l.a AND r.b = l.b
+            ORDER BY r.value
+        """);
+
+        Assert.Equal(2, second.Count);
+        Assert.Equal(["a10"], second[0]);
+        Assert.Equal(["a20"], second[1]);
+    }
+
+    [Fact]
     public void JoinOuterRowidEquality_SeeksOuterTable()
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
@@ -730,7 +763,7 @@ public class JoinTests : IDisposable
             JOIN users u ON u.id = e.user_id
             WHERE e.id >= 11 AND e.id < 13
         """);
-        Assert.Contains(innerRowidExplainRows, r => r.Length > 6 && r[1] == "NotExists" && r[6] == "0");
+        Assert.Contains(innerRowidExplainRows, r => r.Length > 6 && r[1] == "NotExists" && r[6] == "4");
     }
 
     [Fact]
@@ -776,6 +809,25 @@ public class JoinTests : IDisposable
         var firstDimensionProbe = explain.FindIndex(r => r.Any(c => c == "NotExists"));
         Assert.True(firstFilterJump >= 0);
         Assert.True(firstDimensionProbe > firstFilterJump);
+    }
+
+    [Fact]
+    public void AnalyzedSmallInnerRowidJoin_UsesImmediatePayloadCache()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE fact (id INTEGER PRIMARY KEY, dim_id INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE dim (id INTEGER PRIMARY KEY, label TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO dim VALUES (1, 'one'), (2, 'two'), (3, 'three')");
+        DbHelper.Exec(_conn, "INSERT INTO fact VALUES (1, 1), (2, 2), (3, 3), (4, 1), (5, 2), (6, 3)");
+        DbHelper.Exec(_conn, "ANALYZE");
+
+        var rows = DbHelper.Query(_conn, """
+            EXPLAIN
+            SELECT f.id, d.label
+            FROM fact f
+            JOIN dim d ON d.id = f.dim_id
+        """);
+
+        Assert.Contains(rows, r => r.Length > 6 && r[1] == "NotExists" && r[6] == "2");
     }
 }
 

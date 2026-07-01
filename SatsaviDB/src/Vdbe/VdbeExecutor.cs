@@ -2145,9 +2145,13 @@ public sealed partial class VdbeExecutor
                             }
                             else
                             {
-                                cur.IndexReadIdx = nCols == 1
-                                    ? cur.IndexData.FindFirstGE(in aMem[op.P3])
-                                    : cur.IndexData.FindFirstGE(aMem, op.P3, nCols);
+                                cur.IndexReadIdx = nCols == 1 && cur.IndexData.TryFindExactIntKeyPosition(in aMem[op.P3], out var exactPos)
+                                    ? exactPos
+                                    : cur.IndexData.TryFindExactIntKeyPosition(aMem, op.P3, nCols, out exactPos)
+                                        ? exactPos
+                                        : nCols == 1
+                                            ? cur.IndexData.FindFirstGE(in aMem[op.P3])
+                                            : cur.IndexData.FindFirstGE(aMem, op.P3, nCols);
                             }
                             if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                             {
@@ -2385,6 +2389,7 @@ public sealed partial class VdbeExecutor
                             cur.IndexData.Entries.Add(entry);
                         else
                             cur.IndexData.Entries.Insert(pos, entry);
+                        cur.IndexData.InvalidateExactKeyCache();
                         break;
                     }
 
@@ -2397,7 +2402,10 @@ public sealed partial class VdbeExecutor
                         long rowid = IntVal(aMem[op.P2 + nCols]);
                         int pos = cur.IndexData.FindExact(keys, rowid, nCols);
                         if (pos >= 0)
+                        {
                             cur.IndexData.Entries.RemoveAt(pos);
+                            cur.IndexData.InvalidateExactKeyCache();
+                        }
 
                         break;
                     }
@@ -3671,6 +3679,7 @@ public sealed partial class VdbeExecutor
                         if (_v.Db is SatsaviConnection analyzeConn)
                         {
                             analyzeConn.Schema.RefreshStatistics();
+                            analyzeConn.RefreshTableStatistics();
                             GlobalConfig.Instance.QueryPlanCache.Clear();
                             analyzeConn.QueryPlanCache.Clear();
                             analyzeConn.InvalidateSchemaKey();

@@ -15,6 +15,9 @@ public class IndexInfo
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
     public IndexStatistics? Statistics;
+    private Dictionary<ExactIntKey, int>? _exactIntKeyPositions;
+    private int _exactIntKeyColumns;
+    private int _exactIntKeyEntryCount;
 
     public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
     {
@@ -28,6 +31,37 @@ public class IndexInfo
                 hi = mid;
         }
         return lo;
+    }
+
+    public bool TryFindExactIntKeyPosition(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch, out int position)
+    {
+        position = -1;
+        if ((uint)(nSearch - 1) > 1u || searchKeys.Length - keyBase < nSearch)
+            return false;
+
+        if (!TryCreateExactIntKey(searchKeys, keyBase, nSearch, out var key))
+            return false;
+
+        EnsureExactIntKeyPositions(nSearch);
+        return _exactIntKeyPositions != null && _exactIntKeyPositions.TryGetValue(key, out position);
+    }
+
+    public bool TryFindExactIntKeyPosition(in SatsaviDB.Vdbe.Mem searchKey, out int position)
+    {
+        position = -1;
+        if ((searchKey.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+            return false;
+
+        EnsureExactIntKeyPositions(1);
+        return _exactIntKeyPositions != null &&
+               _exactIntKeyPositions.TryGetValue(new ExactIntKey(searchKey.I, 0, 1), out position);
+    }
+
+    public void InvalidateExactKeyCache()
+    {
+        _exactIntKeyPositions = null;
+        _exactIntKeyColumns = 0;
+        _exactIntKeyEntryCount = -1;
     }
 
     public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch)
@@ -205,6 +239,79 @@ public class IndexInfo
     {
         int cmp = CompareMemValFast(in a[0], in b[bBase]);
         return cmp != 0 ? cmp : CompareMemValFast(in a[1], in b[bBase + 1]);
+    }
+
+    private void EnsureExactIntKeyPositions(int nSearch)
+    {
+        if (_exactIntKeyPositions != null &&
+            _exactIntKeyColumns == nSearch &&
+            _exactIntKeyEntryCount == Entries.Count)
+            return;
+
+        var positions = new Dictionary<ExactIntKey, int>(Entries.Count);
+        for (int i = 0; i < Entries.Count; i++)
+        {
+            if (TryCreateExactIntKey(Entries[i].Keys, 0, nSearch, out var key) &&
+                !positions.ContainsKey(key))
+            {
+                positions.Add(key, i);
+            }
+        }
+
+        _exactIntKeyPositions = positions;
+        _exactIntKeyColumns = nSearch;
+        _exactIntKeyEntryCount = Entries.Count;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryCreateExactIntKey(
+        SatsaviDB.Vdbe.Mem[] keys,
+        int keyBase,
+        int nSearch,
+        out ExactIntKey key)
+    {
+        key = default;
+        if ((uint)(nSearch - 1) > 1u || keys.Length - keyBase < nSearch)
+            return false;
+
+        ref readonly var first = ref keys[keyBase];
+        if ((first.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+            return false;
+
+        long second = 0;
+        if (nSearch == 2)
+        {
+            ref readonly var secondMem = ref keys[keyBase + 1];
+            if ((secondMem.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+                return false;
+            second = secondMem.I;
+        }
+
+        key = new ExactIntKey(first.I, second, nSearch);
+        return true;
+    }
+
+    private readonly struct ExactIntKey : IEquatable<ExactIntKey>
+    {
+        private readonly long _a;
+        private readonly long _b;
+        private readonly int _count;
+
+        public ExactIntKey(long a, long b, int count)
+        {
+            _a = a;
+            _b = b;
+            _count = count;
+        }
+
+        public bool Equals(ExactIntKey other)
+            => _a == other._a && _b == other._b && _count == other._count;
+
+        public override bool Equals(object? obj)
+            => obj is ExactIntKey other && Equals(other);
+
+        public override int GetHashCode()
+            => HashCode.Combine(_a, _b, _count);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

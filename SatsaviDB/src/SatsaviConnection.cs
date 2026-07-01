@@ -3,6 +3,7 @@ using SatsaviDB.IO;
 using SatsaviDB.Storage;
 using SatsaviDB.Utils;
 using SatsaviDB.Utils.Caching;
+using SatsaviDB.Utils.Statistics;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB;
@@ -71,6 +72,30 @@ public sealed class SatsaviConnection : IDisposable
 
     public bool IsOpen => _open && !_disposed;
     internal BTree? Btree => _btree;
+
+    internal void RefreshTableStatistics()
+    {
+        if (_btree == null) return;
+
+        foreach (var table in Schema.Tables)
+        {
+            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+                continue;
+
+            long rowCount = 513;
+            if (_btree.OpenCursor(out var cur, (uint)table.RootPage, wrFlag: false, keyInfo: null) == ResultCode.OK && cur != null)
+            {
+                if (cur.PPage?.Leaf == true)
+                    rowCount = BTree.RowCountEst(cur);
+                cur.Close();
+            }
+
+            GlobalConfig.Instance.Statistics.RecordTableStatistics(new TableStatistics(table.Name)
+            {
+                RowCount = rowCount
+            });
+        }
+    }
 
     public void Open()
     {
