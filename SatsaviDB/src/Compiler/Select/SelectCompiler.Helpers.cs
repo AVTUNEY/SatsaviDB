@@ -21,7 +21,6 @@ public static partial class SelectCompiler
     {
         if (resultExprs.Count != 1 ||
             sel.Distinct ||
-            sel.Where != null ||
             sel.GroupBy is { Count: > 0 } ||
             sel.Having != null ||
             sel.OrderBy is { Count: > 0 } ||
@@ -36,16 +35,13 @@ public static partial class SelectCompiler
         }
 
         var expr = resultExprs[0].Expression;
-        if (expr?.Kind != ExprKind.Function ||
-            !string.Equals(expr.Name, "count", StringComparison.OrdinalIgnoreCase) ||
-            expr.Over != null ||
-            expr.Filter != null ||
-            expr.Distinct ||
-            expr.Args?.Count != 1 ||
-            expr.Args[0].Kind != ExprKind.Star)
+        if (!IsCountStarExpr(expr))
         {
             return false;
         }
+
+        if (sel.Where != null)
+            return TryCompileIndexedFilteredCountStar(sel, resultExprs, schema, ctx, b, ref cursorCount);
 
         int countCursor = cursorMap[0].cursor;
         var table = ctx.Tables[0].Table;
@@ -72,6 +68,122 @@ public static partial class SelectCompiler
         int resultReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Count, countCursor, resultReg);
         b.AddOp2(Opcode.ResultRow, resultReg, 1);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        b.SetColName(0, 0, resultExprs[0].Alias ?? "COUNT(*)");
+        return true;
+    }
+
+    private static bool TryCompileIndexedFilteredCountStar(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount)
+    {
+        var (alias, table, _) = ctx.Tables[0];
+        if (string.IsNullOrEmpty(alias))
+            return false;
+        if (table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        var terms = CollectWhereTerms(sel.Where);
+        if (terms.Count == 0)
+            return false;
+
+        var qplan = SelectQueryPlan(terms, alias, table, schema);
+        if (qplan.RemainingTerms.Count != 0 ||
+            qplan.Type is not (QueryPlan.PlanType.IndexEquality or
+                QueryPlan.PlanType.IndexRange or
+                QueryPlan.PlanType.IndexIsNull))
+        {
+            return false;
+        }
+
+        var index = schema.FindIndex(qplan.IndexName!);
+        if (index == null)
+            return false;
+
+        int indexCursor = cursorCount++;
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, index.Name);
+
+        int countReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, countReg);
+
+        int prefixKeyCols = qplan.IndexPrefixTerms?.Count ?? 0;
+        int keyCols = qplan.Type == QueryPlan.PlanType.IndexEquality && prefixKeyCols > 0
+            ? prefixKeyCols
+            : prefixKeyCols + 1;
+        int keyReg = ctx.AllocTemp(keyCols);
+        int exitLabel = b.MakeLabel();
+
+        void CompileIndexPrefix(int destReg)
+        {
+            if (qplan.IndexPrefixTerms == null)
+                return;
+            for (int i = 0; i < qplan.IndexPrefixTerms.Count; i++)
+                ExprCompiler.Compile(qplan.IndexPrefixTerms[i].ValueExpr, destReg + i, ctx);
+        }
+
+        if (qplan.Type == QueryPlan.PlanType.IndexEquality)
+        {
+            if (prefixKeyCols > 0)
+                CompileIndexPrefix(keyReg);
+            else
+                ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, keyReg, ctx);
+            b.AddOp4Int(Opcode.SeekGE, indexCursor, exitLabel, keyReg, keyCols);
+        }
+        else if (qplan.Type == QueryPlan.PlanType.IndexIsNull)
+        {
+            b.AddOp2(Opcode.Null, 0, keyReg);
+            b.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
+        }
+        else if (qplan.LowerBound != null)
+        {
+            CompileIndexPrefix(keyReg);
+            ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
+            var seekOp = qplan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+            b.AddOp4Int(seekOp, indexCursor, exitLabel, keyReg, keyCols);
+        }
+        else if (prefixKeyCols > 0)
+        {
+            CompileIndexPrefix(keyReg);
+            b.AddOp4Int(Opcode.SeekGE, indexCursor, exitLabel, keyReg, prefixKeyCols);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
+        }
+
+        int loopTop = b.Vdbe.NOp;
+
+        if (qplan.Type == QueryPlan.PlanType.IndexEquality ||
+            qplan.Type == QueryPlan.PlanType.IndexIsNull)
+        {
+            b.AddOp4Int(Opcode.IdxGT, indexCursor, exitLabel, keyReg, keyCols);
+        }
+        else if (qplan.UpperBound != null)
+        {
+            int upperReg = ctx.AllocTemp(keyCols);
+            CompileIndexPrefix(upperReg);
+            ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, upperReg + prefixKeyCols, ctx);
+            var stopOp = qplan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
+            b.AddOp4Int(stopOp, indexCursor, exitLabel, upperReg, keyCols);
+        }
+        else if (prefixKeyCols > 0)
+        {
+            int prefixStopReg = ctx.AllocTemp(prefixKeyCols);
+            CompileIndexPrefix(prefixStopReg);
+            b.AddOp4Int(Opcode.IdxGT, indexCursor, exitLabel, prefixStopReg, prefixKeyCols);
+        }
+
+        b.AddOp2(Opcode.AddImm, countReg, 1);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+
+        b.ResolveLabel(exitLabel);
+        b.AddOp2(Opcode.ResultRow, countReg, 1);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
         b.SetColName(0, 0, resultExprs[0].Alias ?? "COUNT(*)");
@@ -497,6 +609,7 @@ public static partial class SelectCompiler
     {
         return expr?.Kind == ExprKind.Function &&
             string.Equals(expr.Name, "count", StringComparison.OrdinalIgnoreCase) &&
+            expr.Over == null &&
             expr.Filter == null &&
             !expr.Distinct &&
             expr.Args?.Count == 1 &&

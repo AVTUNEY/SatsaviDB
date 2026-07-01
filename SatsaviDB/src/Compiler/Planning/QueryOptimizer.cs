@@ -6,7 +6,7 @@ namespace SatsaviDB.Compiler;
 
 public static class QueryOptimizer
 {
-    public static Select Optimize(Select select, bool caseSensitiveLike = false)
+    public static Select Optimize(Select select, bool caseSensitiveLike = false, DatabaseSchema? schema = null)
     {
         var optimized = select;
 
@@ -24,7 +24,7 @@ public static class QueryOptimizer
 
         optimized = HoistScalarSubqueries(optimized);
 
-        optimized = OptimizeInSubqueries(optimized);
+        optimized = OptimizeInSubqueries(optimized, schema, caseSensitiveLike);
 
         optimized = ReorderPredicates(optimized);
 
@@ -851,9 +851,155 @@ public static class QueryOptimizer
         return expr;
     }
 
-    private static Select OptimizeInSubqueries(Select select)
+    private static Select OptimizeInSubqueries(Select select, DatabaseSchema? schema, bool caseSensitiveLike)
     {
+        if (schema == null || select.Where == null || select.From == null || select.From.Count == 0)
+            return select;
+        if (select.From.Count != 1)
+            return select;
+        if (select.Distinct || select.GroupBy != null || select.Having != null || select.Prior != null ||
+            select.CompoundOp != CompoundOp.None)
+            return select;
+
+        var conjuncts = new List<Expr>();
+        CollectConjuncts(select.Where, conjuncts);
+        for (int i = 0; i < conjuncts.Count; i++)
+        {
+            if (!TryRewriteUniqueInSubqueryToJoin(select, conjuncts[i], schema, caseSensitiveLike, out var joinItem, out var replacementWhere))
+                continue;
+
+            select.From.Add(joinItem);
+            if (replacementWhere != null)
+                conjuncts[i] = replacementWhere;
+            else
+                conjuncts.RemoveAt(i);
+            select.Where = CombineConjuncts(conjuncts);
+            return select;
+        }
+
         return select;
+    }
+
+    private static bool TryRewriteUniqueInSubqueryToJoin(
+        Select outer,
+        Expr expr,
+        DatabaseSchema schema,
+        bool caseSensitiveLike,
+        out FromItem joinItem,
+        out Expr? replacementWhere)
+    {
+        joinItem = null!;
+        replacementWhere = null;
+
+        if (expr.Kind != ExprKind.In_Select || expr.Negated || expr.Args == null || expr.Args.Count != 1 ||
+            expr.SubSelect == null)
+            return false;
+
+        var sub = expr.SubSelect;
+        if (IsSubqueryCorrelated(sub, outer))
+            return false;
+        if (sub.From == null || sub.From.Count != 1 || sub.Columns == null || sub.Columns.Count != 1)
+            return false;
+        if (sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.OrderBy != null ||
+            sub.Limit != null || sub.Offset != null || sub.Prior != null || sub.CompoundOp != CompoundOp.None ||
+            sub.Ctes != null || sub.WindowDefs != null)
+            return false;
+
+        var subFrom = sub.From[0];
+        if (subFrom.TableName == null || subFrom.SubSelect != null || subFrom.ValuesList != null ||
+            subFrom.FuncName != null || subFrom.Join != JoinType.None || subFrom.JoinOn != null || subFrom.JoinUsing != null)
+            return false;
+
+        var subExpr = sub.Columns[0].Expression;
+        if (subExpr == null || subExpr.Kind != ExprKind.Column || subExpr.Name == null)
+            return false;
+
+        var subTable = schema.FindTable(subFrom.TableName, subFrom.SchemaName ?? "main");
+        if (subTable == null || !IsUniqueSingleColumn(subTable, subExpr.Name, schema))
+            return false;
+
+        string alias = MakeUniqueAlias(subFrom.Alias ?? subFrom.TableName, outer);
+        string outerAlias = outer.From[0].Alias ?? outer.From[0].TableName ?? "";
+        if (string.IsNullOrEmpty(outerAlias))
+            return false;
+
+        var lhs = CloneExpr(expr.Args[0]);
+        QualifyUnqualifiedColumns(lhs, outerAlias);
+
+        var rhs = CloneExpr(subExpr);
+        rhs.TableName = alias;
+
+        var joinOn = new Expr
+        {
+            Kind = ExprKind.Binary,
+            Name = "=",
+            Args = new List<Expr> { lhs, rhs }
+        };
+
+        joinItem = CloneFromItem(subFrom, caseSensitiveLike);
+        joinItem.Alias = alias;
+        joinItem.Join = JoinType.Inner;
+        joinItem.JoinOn = joinOn;
+        joinItem.JoinUsing = null;
+
+        replacementWhere = sub.Where == null ? null : QualifyUnqualifiedColumns(CloneExpr(sub.Where), alias);
+        return true;
+    }
+
+    private static bool IsUniqueSingleColumn(TableInfo table, string columnName, DatabaseSchema schema)
+    {
+        var column = table.FindColumn(columnName);
+        if (column == null)
+            return false;
+        if (column.PrimaryKey)
+            return true;
+
+        var indexes = schema.IndexesForTable(table.Name ?? "");
+        for (int i = 0; i < indexes.Count; i++)
+        {
+            var index = indexes[i];
+            if (index.Unique && index.Columns.Count == 1 &&
+                string.Equals(index.Columns[0], column.Name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string MakeUniqueAlias(string baseAlias, Select select)
+    {
+        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var from in select.From)
+        {
+            if (!string.IsNullOrEmpty(from.Alias))
+                aliases.Add(from.Alias);
+            if (!string.IsNullOrEmpty(from.TableName))
+                aliases.Add(from.TableName);
+        }
+
+        string alias = "__in_" + baseAlias;
+        int suffix = 1;
+        while (aliases.Contains(alias))
+            alias = "__in_" + baseAlias + "_" + suffix++;
+        return alias;
+    }
+
+    private static Expr QualifyUnqualifiedColumns(Expr expr, string alias)
+    {
+        if (expr.Kind == ExprKind.Column && string.IsNullOrEmpty(expr.TableName))
+            expr.TableName = alias;
+
+        if (expr.Args != null)
+        {
+            for (int i = 0; i < expr.Args.Count; i++)
+                expr.Args[i] = QualifyUnqualifiedColumns(expr.Args[i], alias);
+        }
+
+        if (expr.Filter != null)
+            expr.Filter = QualifyUnqualifiedColumns(expr.Filter, alias);
+        if (expr.LeftExpr != null)
+            expr.LeftExpr = QualifyUnqualifiedColumns(expr.LeftExpr, alias);
+        return expr;
     }
 
     private static bool IsSubqueryCorrelated(Select subQuery, Select outerSelect)

@@ -1259,6 +1259,57 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void CountStar_WithIndexedWhere_UsesIndexOnlyCountLoop()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE metrics (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_metrics_amount ON metrics(amount)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO metrics VALUES
+            (1, 100), (2, 500), (3, 501), (4, 750), (5, NULL), (6, 1000)");
+
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM metrics WHERE amount > 500");
+        Assert.Equal(3L, Convert.ToInt64(count));
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT COUNT(*) FROM metrics WHERE amount > 500",
+            col: 1);
+
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGT", opcodes);
+        Assert.Contains("AddImm", opcodes);
+        Assert.DoesNotContain("Column", opcodes);
+        Assert.DoesNotContain("AggStep", opcodes);
+    }
+
+    [Fact]
+    public void CountStar_OverInlinedCte_WithIndexedWhere_UsesIndexOnlyCountLoop()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO bench VALUES
+            (1, 100), (2, 500), (3, 501), (4, 750), (5, NULL), (6, 1000)");
+
+        var count = DbHelper.Scalar(_conn, @"
+            WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500)
+            SELECT COUNT(*) FROM hot");
+        Assert.Equal(3L, Convert.ToInt64(count));
+
+        var opcodes = DbHelper.Column(_conn, @"
+            EXPLAIN
+            WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500)
+            SELECT COUNT(*) FROM hot",
+            col: 1);
+
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekGT", opcodes);
+        Assert.Contains("AddImm", opcodes);
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+        Assert.DoesNotContain("OpenEphemeral", opcodes);
+        Assert.DoesNotContain("AggStep", opcodes);
+    }
+
+    [Fact]
     public void Simple_Derived_Table_Flattening_Preserves_Join_Result()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)");

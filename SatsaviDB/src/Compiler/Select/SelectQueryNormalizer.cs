@@ -7,7 +7,7 @@ public static partial class SelectCompiler
         DatabaseSchema schema,
         bool caseSensitiveLike)
     {
-        select = QueryOptimizer.Optimize(select, caseSensitiveLike);
+        select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
 
         NormalizeRightJoins(select);
         TryReorderSelectiveInnerJoinGraph(select, schema);

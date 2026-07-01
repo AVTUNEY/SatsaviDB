@@ -75,6 +75,64 @@ public class UnionSubqueryTests : IDisposable
             DbHelper.ColumnTimeout(_conn, "SELECT v FROM ub WHERE v IN (SELECT v FROM ua)"));
 
     [Fact]
+    public void UniqueInSubquery_RewritesToIndexedSemiJoin()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE outer_rows (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup (category INTEGER PRIMARY KEY, label TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_outer_rows_category ON outer_rows(category)");
+        DbHelper.Exec(_conn, "INSERT INTO outer_rows VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup VALUES (1, 'a'), (3, 'c'), (5, 'e')");
+
+        var rows = DbHelper.ColumnTimeout(_conn, """
+            SELECT id
+            FROM outer_rows
+            WHERE category IN (SELECT category FROM lookup WHERE category < 5)
+            ORDER BY id
+        """);
+
+        Assert.Equal(["1", "3"], rows);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT id
+            FROM outer_rows
+            WHERE category IN (SELECT category FROM lookup WHERE category < 5)
+            ORDER BY id
+        """, col: 1);
+
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+        Assert.Contains("Seek", string.Join(",", opcodes));
+    }
+
+    [Fact]
+    public void NonUniqueInSubquery_DoesNotRewriteToDuplicateProducingJoin()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE outer_rows (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup_dupes (category INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO outer_rows VALUES (1, 1), (2, 2), (3, 3)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup_dupes VALUES (1), (1), (3)");
+
+        var rows = DbHelper.ColumnTimeout(_conn, """
+            SELECT id
+            FROM outer_rows
+            WHERE category IN (SELECT category FROM lookup_dupes)
+            ORDER BY id
+        """);
+
+        Assert.Equal(["1", "3"], rows);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT id
+            FROM outer_rows
+            WHERE category IN (SELECT category FROM lookup_dupes)
+            ORDER BY id
+        """, col: 1);
+
+        Assert.Contains("SubQueryEval", opcodes);
+    }
+
+    [Fact]
     public void NotInSubquery()
         => Assert.Equal(["4", "5"],
             DbHelper.ColumnTimeout(_conn, "SELECT v FROM ub WHERE v NOT IN (SELECT v FROM ua)"));
