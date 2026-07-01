@@ -1794,6 +1794,9 @@ public static partial class SelectCompiler
         return null;
     }
 
+    private static bool ShouldUseRowidPayloadCache(IndexInfo? innerIndex)
+        => innerIndex?.Statistics?.RowCount is > 0 and <= 512;
+
     internal static QueryPlan SelectQueryPlan(
         List<WhereTerm> terms,
         string alias,

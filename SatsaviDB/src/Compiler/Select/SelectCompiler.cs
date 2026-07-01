@@ -8,6 +8,7 @@ namespace SatsaviDB.Compiler;
 public static partial class SelectCompiler
 {
     private const ushort NotExistsExistsOnly = 0x01;
+    private const ushort NotExistsPayloadCache = 0x02;
 
     public static SatsaviStatement Compile(
         Statement stmt,
@@ -3981,7 +3982,9 @@ public static partial class SelectCompiler
                     }
                     else
                     {
-                        b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR2);
+                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR2);
+                        if (ShouldUseRowidPayloadCache(innerIndexInfo[i]))
+                            b.Vdbe.AOp[notExistsOp].P5 = NotExistsPayloadCache;
                         if (innerIndexInfo[i] != null && innerTableInfo[i] != null)
                         {
                             var requiredInnerColumns = CollectReferencedTableColumnsForCache(

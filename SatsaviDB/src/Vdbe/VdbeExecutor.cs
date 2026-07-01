@@ -26,7 +26,10 @@ public enum StepResult
 public sealed partial class VdbeExecutor
 {
     private const ushort NotExistsExistsOnly = 0x01;
+    private const ushort NotExistsPayloadCache = 0x02;
     private const int RowidExistsCacheSize = 64;
+    private const int RowidPayloadCacheSize = 512;
+    private const int MaxCachedRowPayloadBytes = 4096;
 
     private readonly Vdbe _v;
     private Utf8ConversionCache? _utf8Cache;
@@ -61,6 +64,7 @@ public sealed partial class VdbeExecutor
     {
         cur.ARow = null;
         cur.CacheStatus = uint.MaxValue;
+        cur.HasCachedPayloadRowid = false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -98,8 +102,50 @@ public sealed partial class VdbeExecutor
         {
             var cur = cursors[i];
             if (cur?.PgnoRoot == rootPage)
+            {
                 cur.RowidExistsCacheValues = null;
+                cur.RowidPayloadCacheKeys = null;
+                cur.RowidPayloadCacheRows = null;
+                cur.HasCachedPayloadRowid = false;
+            }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
+    {
+        row = null;
+        var keys = cur.RowidPayloadCacheKeys;
+        var rows = cur.RowidPayloadCacheRows;
+        if (keys == null || rows == null)
+            return false;
+
+        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
+        row = keys[slot] == rowid ? rows[slot] : null;
+        return row != null;
+    }
+
+    private static bool StoreRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
+    {
+        row = null;
+        if (cur.PBtCursor == null)
+            return false;
+
+        uint payloadSize = cur.PBtCursor.PayloadSize();
+        if (payloadSize == 0 || payloadSize > MaxCachedRowPayloadBytes)
+            return false;
+
+        int len = (int)payloadSize;
+        row = new byte[len];
+        if (cur.PBtCursor.Payload(0, payloadSize, row) != ResultCode.OK)
+            return false;
+
+        cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
+        cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
+        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
+        cur.RowidPayloadCacheKeys[slot] = rowid;
+        cur.RowidPayloadCacheRows[slot] = row;
+        return true;
     }
 
 
@@ -1031,6 +1077,8 @@ public sealed partial class VdbeExecutor
                         cur.NullRow = true;
                         InvalidateCursorRowCache(cur);
                         cur.RowidExistsCacheValues = null;
+                        cur.RowidPayloadCacheKeys = null;
+                        cur.RowidPayloadCacheRows = null;
                         cur.IsTable = op.P4Type != P4Type.KeyInfo;
 
                         if (_v.Db is SatsaviConnection vtOpenConn)
@@ -1504,6 +1552,8 @@ public sealed partial class VdbeExecutor
                             aMem[op.P2].SetInt64(cur.FtsCurrentRowid);
                         else if (cur.RTreeTable != null)
                             aMem[op.P2].SetInt64(cur.RTreeCurrentRowid);
+                        else if (cur.HasCachedPayloadRowid)
+                            aMem[op.P2].SetInt64(cur.CachedPayloadRowid);
                         else if (cur.PBtCursor != null)
                             aMem[op.P2].SetInt64(cur.PBtCursor.IntegerKey());
                         else
@@ -1975,8 +2025,19 @@ public sealed partial class VdbeExecutor
                         else if (cur?.PBtCursor != null)
                         {
                             bool existsOnly = (op.P5 & NotExistsExistsOnly) != 0;
+                            bool payloadCache = (op.P5 & NotExistsPayloadCache) != 0;
                             if (existsOnly && TryGetRowidExistsCache(cur, rid, out exists))
                             {
+                            }
+                            else if (payloadCache && TryGetRowidPayloadCache(cur, rid, out var cachedRow))
+                            {
+                                exists = true;
+                                cur.ARow = cachedRow!;
+                                cur.NullRow = false;
+                                cur.CachedPayloadRowid = rid;
+                                cur.HasCachedPayloadRowid = true;
+                                ParseRowHeader(cur, cachedRow!);
+                                cur.CacheStatus = _v.CacheCtr;
                             }
                             else
                             {
@@ -1985,6 +2046,17 @@ public sealed partial class VdbeExecutor
                                 InvalidateCursorRowCache(cur);
                                 if (existsOnly)
                                     StoreRowidExistsCache(cur, rid, exists);
+                                else if (payloadCache && exists)
+                                {
+                                    if (StoreRowidPayloadCache(cur, rid, out var storedRow))
+                                    {
+                                        cur.ARow = storedRow!;
+                                        cur.CachedPayloadRowid = rid;
+                                        cur.HasCachedPayloadRowid = true;
+                                        ParseRowHeader(cur, storedRow!);
+                                        cur.CacheStatus = _v.CacheCtr;
+                                    }
+                                }
                             }
                             if (exists && !existsOnly) cur.NullRow = false;
                         }

@@ -360,6 +360,10 @@ public sealed class VdbeCursor
     public uint[]? AType;
     public long[]? RowidExistsCacheKeys;
     public byte[]? RowidExistsCacheValues;
+    public long[]? RowidPayloadCacheKeys;
+    public byte[][]? RowidPayloadCacheRows;
+    public long CachedPayloadRowid;
+    public bool HasCachedPayloadRowid;
     public int PseudoReg;
 }
 
