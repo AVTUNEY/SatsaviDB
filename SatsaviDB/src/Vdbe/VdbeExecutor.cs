@@ -1997,7 +1997,7 @@ public sealed partial class VdbeExecutor
                             {
                                 cur.IndexReadIdx = nCols == 1
                                     ? cur.IndexData.FindFirstGE(in aMem[op.P3])
-                                    : cur.IndexData.FindFirstGE(FillSearchKeyBuf(aMem, op.P3, nCols), nCols);
+                                    : cur.IndexData.FindFirstGE(aMem, op.P3, nCols);
                             }
                             if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                             {
@@ -2046,7 +2046,7 @@ public sealed partial class VdbeExecutor
                         {
                             cur.IndexReadIdx = nCols == 1
                                 ? cur.IndexData.FindFirstGT(in aMem[op.P3])
-                                : cur.IndexData.FindFirstGT(FillSearchKeyBuf(aMem, op.P3, nCols), nCols);
+                                : cur.IndexData.FindFirstGT(aMem, op.P3, nCols);
                             if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                             {
                                 cur.NullRow = true;
@@ -2104,8 +2104,7 @@ public sealed partial class VdbeExecutor
                         int nCols = op.P4.I;
                         int cmp = nCols == 1
                             ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys,
-                                FillSearchKeyBuf(aMem, op.P3, nCols), nCols);
+                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
                         if (cmp > 0)
                         {
                             pc = op.P2;
@@ -2133,8 +2132,7 @@ public sealed partial class VdbeExecutor
                         int nCols = op.P4.I;
                         int cmp = nCols == 1
                             ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys,
-                                FillSearchKeyBuf(aMem, op.P3, nCols), nCols);
+                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
                         if (cmp >= 0)
                         {
                             pc = op.P2;
@@ -2162,8 +2160,7 @@ public sealed partial class VdbeExecutor
                         int nCols = op.P4.I;
                         int cmp = nCols == 1
                             ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys,
-                                FillSearchKeyBuf(aMem, op.P3, nCols), nCols);
+                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
                         if (cmp < 0)
                         {
                             pc = op.P2;
@@ -2191,8 +2188,7 @@ public sealed partial class VdbeExecutor
                         int nCols = op.P4.I;
                         int cmp = nCols == 1
                             ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys,
-                                FillSearchKeyBuf(aMem, op.P3, nCols), nCols);
+                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
                         if (cmp <= 0)
                         {
                             pc = op.P2;

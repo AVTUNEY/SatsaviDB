@@ -30,6 +30,20 @@ public class IndexInfo
         return lo;
     }
 
+    public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch)
+    {
+        int lo = 0, hi = Entries.Count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (CompareKeys(Entries[mid].Keys, searchKeys, keyBase, nSearch) < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
     public int FindFirstGE(in SatsaviDB.Vdbe.Mem searchKey)
     {
         int lo = 0, hi = Entries.Count;
@@ -51,6 +65,20 @@ public class IndexInfo
         {
             int mid = (lo + hi) >> 1;
             if (CompareKeys(Entries[mid].Keys, searchKeys, nSearch) <= 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    public int FindFirstGT(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch)
+    {
+        int lo = 0, hi = Entries.Count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (CompareKeys(Entries[mid].Keys, searchKeys, keyBase, nSearch) <= 0)
                 lo = mid + 1;
             else
                 hi = mid;
@@ -135,6 +163,21 @@ public class IndexInfo
         for (int i = 0; i < n; i++)
         {
             int cmp = CompareMemVal(in a[i], in b[i]);
+            if (cmp != 0) return cmp;
+        }
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int bBase, int nCols)
+    {
+        int an = a.Length;
+        int availableB = b.Length - bBase;
+        int n = nCols < an ? nCols : an;
+        if (availableB < n) n = availableB;
+        for (int i = 0; i < n; i++)
+        {
+            int cmp = CompareMemVal(in a[i], in b[bBase + i]);
             if (cmp != 0) return cmp;
         }
         return 0;
