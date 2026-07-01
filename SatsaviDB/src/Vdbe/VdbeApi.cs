@@ -56,16 +56,7 @@ public sealed class SatsaviStatement : IDisposable
         for (int i = 0; i < _v.ApCsr.Length; i++)
         {
             var c = _v.ApCsr[i];
-            if (c?.EphRows == null) continue;
-            if (c.EphRows is EphemeralRowList erl) erl.Reset();
-            EphemeralRowListPool.Return(c.EphRows);
-            c.EphRows = null;
-            c.EphRowHashes = null;
-            c.EphRowFingerprints = null;
-            EphemeralSetPool.Return(c.EphValueSet as EphemeralStringSet);
-            c.EphValueSet = null;
-            EphemeralRowFingerprintSetPool.Return(c.EphFingerprintSet as EphemeralRowFingerprintSet);
-            c.EphFingerprintSet = null;
+            c?.ReleaseEphemeralRows();
         }
     }
 
@@ -83,19 +74,7 @@ public sealed class SatsaviStatement : IDisposable
             for (int i = 0; i < _v.ApCsr.Length; i++)
             {
                 var c = _v.ApCsr[i];
-                if (_v.HasSorterCursors && c?.PSorter != null) { c.PSorter.ReleaseBuffers(); c.PSorter = null; }
-                if (_v.HasEphemeralCursors && c?.EphRows != null)
-                {
-                    if (c.EphRows is EphemeralRowList erl) erl.Reset();
-                    EphemeralRowListPool.Return(c.EphRows);
-                    c.EphRows = null;
-                    c.EphRowHashes = null;
-                    c.EphRowFingerprints = null;
-                    EphemeralSetPool.Return(c.EphValueSet as EphemeralStringSet);
-                    c.EphValueSet = null;
-                    EphemeralRowFingerprintSetPool.Return(c.EphFingerprintSet as EphemeralRowFingerprintSet);
-                    c.EphFingerprintSet = null;
-                }
+                c?.ResetTransientState(_v.CursorPool);
             }
         }
         if (_v.PResultRow != null)
@@ -104,6 +83,7 @@ public sealed class SatsaviStatement : IDisposable
             _v.PResultRow = null;
         }
         _v.ReturnRegistersToPool();
+        _v.ReturnCursorArrayToPool();
         _v.EVdbeState = VdbeState.Halt;
     }
 

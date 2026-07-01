@@ -1094,6 +1094,16 @@ public sealed partial class VdbeExecutor
                         cur.PgnoRoot = (uint)op.P2;
                         cur.NullRow = true;
                         InvalidateCursorRowCache(cur);
+                        cur.ReleaseEphemeralRows();
+                        cur.ReleaseSorter();
+                        cur.FtsScanEnum?.Dispose();
+                        cur.RTreeScanEnum?.Dispose();
+                        cur.FtsTable = null;
+                        cur.FtsScanEnum = null;
+                        cur.Fts5VocabRows = null;
+                        cur.RTreeTable = null;
+                        cur.RTreeScanEnum = null;
+                        cur.RTreeMatchRowids = null;
                         cur.RowidExistsCacheValues = null;
                         cur.RowidPayloadCacheKeys = null;
                         cur.RowidPayloadCacheRows = null;
@@ -1184,24 +1194,17 @@ public sealed partial class VdbeExecutor
                     {
                         int csr = op.P1;
                         EnsureCursor(csr);
-                        _v.ApCsr[csr].ECurType = CursorType.BTree;
-                        _v.ApCsr[csr].IsEphemeral = true;
-                        _v.ApCsr[csr].NullRow = true;
-                        if (_v.ApCsr[csr].EphRows != null)
-                        {
-                            if (_v.ApCsr[csr].EphRows is EphemeralRowList prevErl) prevErl.Reset();
-                            EphemeralRowListPool.Return(_v.ApCsr[csr].EphRows);
-                        }
-                        _v.ApCsr[csr].EphRows = EphemeralRowListPool.Rent();
-                        _v.ApCsr[csr].EphRowHashes = null;
-                        _v.ApCsr[csr].EphRowFingerprints = null;
-                        EphemeralSetPool.Return(_v.ApCsr[csr].EphValueSet as EphemeralStringSet);
-                        _v.ApCsr[csr].EphValueSet = null;
-                        EphemeralRowFingerprintSetPool.Return(_v.ApCsr[csr].EphFingerprintSet as EphemeralRowFingerprintSet);
-                        _v.ApCsr[csr].EphFingerprintSet = null;
-                        _v.ApCsr[csr].EphReadIdx = -1;
-                        _v.ApCsr[csr].ARow = null;
-                        _v.ApCsr[csr].CacheStatus = uint.MaxValue;
+                        var cur = _v.ApCsr[csr];
+                        cur.CloseBtreeCursor(_v.CursorPool);
+                        cur.ReleaseSorter();
+                        cur.ReleaseEphemeralRows();
+                        cur.ECurType = CursorType.BTree;
+                        cur.IsEphemeral = true;
+                        cur.NullRow = true;
+                        cur.EphRows = EphemeralRowListPool.Rent();
+                        cur.EphReadIdx = -1;
+                        cur.ARow = null;
+                        cur.CacheStatus = uint.MaxValue;
                         break;
                     }
 
@@ -1228,11 +1231,7 @@ public sealed partial class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur != null)
                         {
-                            cur.PBtCursor?.Close(_v.CursorPool);
-                            cur.PBtCursor = null;
-                            cur.PSorter?.ReleaseBuffers();
-                            cur.PSorter = null;
-                            cur.NullRow = true;
+                            cur.ResetTransientState(_v.CursorPool);
                         }
 
                         break;

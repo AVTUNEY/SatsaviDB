@@ -1,4 +1,5 @@
 using SatsaviDB.Storage;
+using SatsaviDB.Utils.Memory;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 
@@ -370,6 +371,150 @@ public sealed class VdbeCursor
     public long CachedPayloadRowid;
     public bool HasCachedPayloadRowid;
     public int PseudoReg;
+
+    internal void ReleaseEphemeralRows()
+    {
+        if (EphRows != null)
+        {
+            if (EphRows is EphemeralRowList erl) erl.Reset();
+            EphemeralRowListPool.Return(EphRows);
+            EphRows = null;
+        }
+
+        EphRowHashes = null;
+        EphRowFingerprints = null;
+        EphemeralSetPool.Return(EphValueSet as EphemeralStringSet);
+        EphValueSet = null;
+        EphemeralRowFingerprintSetPool.Return(EphFingerprintSet as EphemeralRowFingerprintSet);
+        EphFingerprintSet = null;
+    }
+
+    internal void ReleaseSorter()
+    {
+        PSorter?.ReleaseBuffers();
+        PSorter = null;
+    }
+
+    internal void CloseBtreeCursor(BtCursorPool pool)
+    {
+        PBtCursor?.Close(pool);
+        PBtCursor = null;
+    }
+
+    internal void ResetTransientState(BtCursorPool pool)
+    {
+        CloseBtreeCursor(pool);
+        ReleaseSorter();
+        ReleaseEphemeralRows();
+        FtsScanEnum?.Dispose();
+        RTreeScanEnum?.Dispose();
+
+        ECurType = CursorType.BTree;
+        NullRow = true;
+        DeferredMoveto = false;
+        IsTable = false;
+        IsEphemeral = false;
+        UseRandomRowid = false;
+        IsOrdered = false;
+        NoReuse = false;
+        SeekHit = 0;
+        PVCur = null;
+        IndexData = null;
+        IndexReadIdx = 0;
+        FtsTable = null;
+        FtsScanEnum = null;
+        FtsCurrentRowid = 0;
+        RTreeTable = null;
+        RTreeScanEnum = null;
+        RTreeCurrentRowid = 0;
+        RTreeMatchRowids = null;
+        RTreeMatchIdx = 0;
+        Fts5VocabRows = null;
+        Fts5VocabIdx = 0;
+        PKeyInfo = null;
+        PgnoRoot = 0;
+        SeqCount = 0;
+        CacheStatus = uint.MaxValue;
+        SeekResult = 0;
+        IHdrOffset = 0;
+        NField = 0;
+        NHdrParsed = 0;
+        MovetoTarget = 0;
+        ARow = null;
+        PayloadSize = 0;
+        SzRow = 0;
+        RowidExistsCacheValues = null;
+        RowidPayloadCacheKeys = null;
+        RowidPayloadCacheRows = null;
+        SmallRowidSet = null;
+        SmallRowidSetBase = 0;
+        SmallRowidSetLength = 0;
+        SmallRowidSetValid = false;
+        SmallRowidSetDense = false;
+        CachedPayloadRowid = 0;
+        HasCachedPayloadRowid = false;
+        PseudoReg = 0;
+    }
+}
+
+internal sealed class VdbeCursorArrayPool
+{
+    private sealed class CursorArrayPool
+    {
+        private readonly Stack<VdbeCursor[]> _pool = new();
+        private readonly int _size;
+
+        internal CursorArrayPool(int size) => _size = size;
+
+        internal VdbeCursor[] Rent()
+        {
+            if (_pool.TryPop(out var arr))
+                return arr;
+
+            arr = new VdbeCursor[_size];
+            for (int i = 0; i < arr.Length; i++)
+                arr[i] = new VdbeCursor();
+            return arr;
+        }
+
+        internal void Return(VdbeCursor[] arr)
+        {
+            if (_pool.Count < 4)
+                _pool.Push(arr);
+        }
+    }
+
+    private readonly Dictionary<int, CursorArrayPool> _pools = new();
+    private readonly object _lock = new();
+
+    internal VdbeCursor[] Rent(int size)
+    {
+        if (size <= 0)
+            return Array.Empty<VdbeCursor>();
+
+        lock (_lock)
+        {
+            if (!_pools.TryGetValue(size, out var pool))
+            {
+                pool = new CursorArrayPool(size);
+                _pools[size] = pool;
+            }
+
+            return pool.Rent();
+        }
+    }
+
+    internal void Return(VdbeCursor[] arr)
+    {
+        if (arr.Length == 0)
+            return;
+
+        lock (_lock)
+        {
+            if (_pools.TryGetValue(arr.Length, out var pool))
+                pool.Return(arr);
+        }
+    }
 }
 
 public readonly struct RowFingerprint : IEquatable<RowFingerprint>
@@ -667,6 +812,7 @@ public sealed class Vdbe
 
     public Mem[]? TriggerParams;
     internal BtCursorPool CursorPool = new(capacity: 64);
+    internal VdbeCursorArrayPool CursorArrayPool = new();
     internal VdbeRegisterPool RegPool = new();
 
     public Dictionary<int, SatsaviDB.Compiler.SortMetadata>? SortMetadata;
@@ -688,6 +834,15 @@ public sealed class Vdbe
         {
             RegPool.Return(AVar);
             AVar = Array.Empty<Mem>();
+        }
+    }
+
+    public void ReturnCursorArrayToPool()
+    {
+        if (ApCsr.Length > 0)
+        {
+            CursorArrayPool.Return(ApCsr);
+            ApCsr = Array.Empty<VdbeCursor>();
         }
     }
 
@@ -715,7 +870,9 @@ public sealed class Vdbe
             PProgram = PProgram,
             AColName = AColName,
             SortMetadata = SortMetadata,
-            RegPool = RegPool
+            RegPool = RegPool,
+            CursorPool = CursorPool,
+            CursorArrayPool = CursorArrayPool
         };
 
         clone.AMem = clone.RegPool.Rent(AMem.Length);
@@ -726,9 +883,7 @@ public sealed class Vdbe
         for (int i = 0; i < clone.AVar.Length; i++)
             clone.AVar[i] = new Mem();
 
-        clone.ApCsr = new VdbeCursor[ApCsr.Length];
-        for (int i = 0; i < clone.ApCsr.Length; i++)
-            clone.ApCsr[i] = new VdbeCursor();
+        clone.ApCsr = clone.CursorArrayPool.Rent(ApCsr.Length);
 
         return clone;
     }
