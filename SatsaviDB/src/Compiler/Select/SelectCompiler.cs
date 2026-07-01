@@ -7,6 +7,8 @@ namespace SatsaviDB.Compiler;
 
 public static partial class SelectCompiler
 {
+    private const ushort NotExistsExistsOnly = 0x01;
+
     public static SatsaviStatement Compile(
         Statement stmt,
         DatabaseSchema schema,
@@ -859,6 +861,51 @@ public static partial class SelectCompiler
             foreach (var arg in args)
                 if (!ExprRefsCursorOnlyAsRowid(arg, innerCursor, ctx))
                     return false;
+        }
+
+        return true;
+    }
+
+    private static bool InnerCursorUnusedAfterPlanning(
+        Expr? where,
+        List<Expr>? groupBy,
+        Expr? having,
+        List<OrderByItem>? orderBy,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        List<(int ci, int slot)> nonAggInfoList,
+        int innerCursor,
+        CompileContext ctx)
+    {
+        if (ExprRefsCursor(where, innerCursor, ctx))
+            return false;
+        if (groupBy != null)
+            foreach (var groupExpr in groupBy)
+                if (ExprRefsCursor(groupExpr, innerCursor, ctx))
+                    return false;
+        if (ExprRefsCursor(having, innerCursor, ctx))
+            return false;
+        if (orderBy != null)
+            foreach (var item in orderBy)
+                if (ExprRefsCursor(item.Expr, innerCursor, ctx))
+                    return false;
+
+        foreach (var (ci, _) in nonAggInfoList)
+            if (ExprRefsCursor(resultExprs[ci].Expression, innerCursor, ctx))
+                return false;
+
+        foreach (var (ci, _, _, star, _) in aggInfoList)
+        {
+            if (star)
+                continue;
+            var args = resultExprs[ci].Expression?.Args;
+            if (args == null)
+                continue;
+            foreach (var arg in args)
+                if (ExprRefsCursor(arg, innerCursor, ctx))
+                    return false;
+            if (ExprRefsCursor(resultExprs[ci].Expression?.Filter, innerCursor, ctx))
+                return false;
         }
 
         return true;
@@ -5593,7 +5640,10 @@ public static partial class SelectCompiler
                         else
                             ExprCompiler.Compile(rowidProbeExprA[i]!, rowidR, ctx);
                         b.AddOp2(Opcode.MustBeInt, rowidR, grpSkipLabel);
-                        b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR);
+                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR);
+                        if (InnerCursorUnusedAfterPlanning(lateWhereA, sel.GroupBy, sel.Having, sel.OrderBy,
+                                resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
+                            b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
                         continue;
                     }
                     if (indexProbeA[i] != null)
@@ -6316,7 +6366,10 @@ public static partial class SelectCompiler
                         int rowidR = ctx.AllocTemp();
                         ExprCompiler.Compile(rowidProbeExprA[i]!, rowidR, ctx);
                         b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
-                        b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
+                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
+                        if (InnerCursorUnusedAfterPlanning(lateWhereA, sel.GroupBy, sel.Having, sel.OrderBy,
+                                resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
+                            b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
                         continue;
                     }
                     if (indexProbeA[i] != null)

@@ -25,6 +25,9 @@ public enum StepResult
 
 public sealed partial class VdbeExecutor
 {
+    private const ushort NotExistsExistsOnly = 0x01;
+    private const int RowidExistsCacheSize = 64;
+
     private readonly Vdbe _v;
     private Utf8ConversionCache? _utf8Cache;
 
@@ -52,6 +55,45 @@ public sealed partial class VdbeExecutor
 
     private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 128);
     private static HashJoinTablePool HashTablePool => s_hashTablePool;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetRowidExistsCache(VdbeCursor cur, long rowid, out bool exists)
+    {
+        exists = false;
+        var values = cur.RowidExistsCacheValues;
+        var keys = cur.RowidExistsCacheKeys;
+        if (values == null || keys == null)
+            return false;
+
+        int slot = (int)((ulong)rowid & (RowidExistsCacheSize - 1));
+        byte value = values[slot];
+        if (value == 0 || keys[slot] != rowid)
+            return false;
+
+        exists = value == 2;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreRowidExistsCache(VdbeCursor cur, long rowid, bool exists)
+    {
+        cur.RowidExistsCacheKeys ??= new long[RowidExistsCacheSize];
+        cur.RowidExistsCacheValues ??= new byte[RowidExistsCacheSize];
+        int slot = (int)((ulong)rowid & (RowidExistsCacheSize - 1));
+        cur.RowidExistsCacheKeys[slot] = rowid;
+        cur.RowidExistsCacheValues[slot] = exists ? (byte)2 : (byte)1;
+    }
+
+    private void ClearRowidExistsCaches(uint rootPage)
+    {
+        var cursors = _v.ApCsr;
+        for (int i = 0; i < cursors.Length; i++)
+        {
+            var cur = cursors[i];
+            if (cur?.PgnoRoot == rootPage)
+                cur.RowidExistsCacheValues = null;
+        }
+    }
 
 
     public StepResult Step()
@@ -981,6 +1023,7 @@ public sealed partial class VdbeExecutor
                         cur.PgnoRoot = (uint)op.P2;
                         cur.NullRow = true;
                         cur.ARow = null;
+                        cur.RowidExistsCacheValues = null;
                         cur.IsTable = op.P4Type != P4Type.KeyInfo;
 
                         if (_v.Db is SatsaviConnection vtOpenConn)
@@ -1801,6 +1844,8 @@ public sealed partial class VdbeExecutor
                                 _v.ZErrMsg = $"Insert failed: {irc}";
                             else if (_v.Db is SatsaviConnection rowidConn)
                                 rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                            if (irc == ResultCode.OK)
+                                ClearRowidExistsCaches(cur.PgnoRoot);
                         }
 
                         cur.ARow = null;
@@ -1853,6 +1898,7 @@ public sealed partial class VdbeExecutor
                             {
                                 if (_v.Db is SatsaviConnection rowidConn)
                                     rowidConn.InvalidateRowidCache(cur.PgnoRoot);
+                                ClearRowidExistsCaches(cur.PgnoRoot);
                                 _v.NChange++;
                                 if (_v.Db is SatsaviConnection connDel)
                                 {
@@ -1921,10 +1967,19 @@ public sealed partial class VdbeExecutor
                         }
                         else if (cur?.PBtCursor != null)
                         {
-                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                            exists = rc2 == ResultCode.OK && pRes == 0;
-                            cur.ARow = null;
-                            if (exists) cur.NullRow = false;
+                            bool existsOnly = (op.P5 & NotExistsExistsOnly) != 0;
+                            if (existsOnly && TryGetRowidExistsCache(cur, rid, out exists))
+                            {
+                            }
+                            else
+                            {
+                                var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
+                                exists = rc2 == ResultCode.OK && pRes == 0;
+                                cur.ARow = null;
+                                if (existsOnly)
+                                    StoreRowidExistsCache(cur, rid, exists);
+                            }
+                            if (exists && !existsOnly) cur.NullRow = false;
                         }
 
                         if (!exists)

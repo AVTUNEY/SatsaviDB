@@ -703,6 +703,32 @@ public class JoinTests : IDisposable
 
         Assert.Contains("SeekGE", opcodes);
         Assert.DoesNotContain("IfNot", opcodes);
+
+        var explainRows = DbHelper.Query(_conn, """
+            EXPLAIN
+            SELECT SUM(e.amount)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+        """);
+        Assert.Contains(explainRows, r => r.Length > 6 && r[1] == "NotExists" && r[6] == "1");
+
+        var innerRowidRows = DbHelper.Query(_conn, """
+            SELECT SUM(u.id)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+        """);
+        Assert.Equal(["5"], innerRowidRows[0]);
+
+        var innerRowidExplainRows = DbHelper.Query(_conn, """
+            EXPLAIN
+            SELECT SUM(u.id)
+            FROM events e
+            JOIN users u ON u.id = e.user_id
+            WHERE e.id >= 11 AND e.id < 13
+        """);
+        Assert.Contains(innerRowidExplainRows, r => r.Length > 6 && r[1] == "NotExists" && r[6] == "0");
     }
 
     [Fact]

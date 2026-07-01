@@ -358,6 +358,8 @@ public sealed class VdbeCursor
     public uint PayloadSize;
     public uint SzRow;
     public uint[]? AType;
+    public long[]? RowidExistsCacheKeys;
+    public byte[]? RowidExistsCacheValues;
     public int PseudoReg;
 }
 
