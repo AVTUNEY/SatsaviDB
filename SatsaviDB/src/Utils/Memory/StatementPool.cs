@@ -7,20 +7,8 @@ namespace SatsaviDB.Utils.Memory;
 
 public static class StatementPool
 {
-    private class PooledStatement
-    {
-        public SatsaviStatement Statement { get; set; }
-        public bool IsInUse { get; set; }
-
-        public PooledStatement(SatsaviDB.Vdbe.Vdbe vdbe)
-        {
-            Statement = new SatsaviStatement(vdbe);
-            IsInUse = false;
-        }
-    }
-
     private const int MaxPoolSize = 32;
-    private static readonly Stack<PooledStatement> _pool = new();
+    private static readonly Stack<SatsaviStatement> _pool = new();
     private static readonly object _lock = new object();
     private static int _rentCount = 0;
     private static int _returnCount = 0;
@@ -37,12 +25,10 @@ public static class StatementPool
 
             if (_pool.Count > 0)
             {
-                var pooled = _pool.Pop();
-                pooled.IsInUse = true;
+                var statement = _pool.Pop();
                 _reusedCount++;
-
-                pooled.Statement.Reset();
-                return pooled.Statement;
+                statement.Rebind(vdbe);
+                return statement;
             }
         }
 
@@ -64,9 +50,8 @@ public static class StatementPool
                 return;
             }
 
-            statement.Reset();
-            var pooled = new PooledStatement(statement.InternalVdbe) { IsInUse = false };
-            _pool.Push(pooled);
+            statement.PrepareForPoolStorage();
+            _pool.Push(statement);
         }
     }
 
@@ -84,8 +69,8 @@ public static class StatementPool
         {
             while (_pool.Count > 0)
             {
-                var pooled = _pool.Pop();
-                pooled.Statement.Dispose();
+                var statement = _pool.Pop();
+                statement.Dispose();
             }
             _rentCount = 0;
             _returnCount = 0;

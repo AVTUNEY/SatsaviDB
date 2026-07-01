@@ -3,6 +3,7 @@ using SatsaviDB.IO;
 using SatsaviDB.Storage;
 using SatsaviDB.Utils;
 using SatsaviDB.Utils.Caching;
+using SatsaviDB.Utils.Memory;
 using SatsaviDB.Utils.Statistics;
 using SatsaviDB.Vdbe;
 
@@ -18,6 +19,12 @@ public sealed class SatsaviConnection : IDisposable
     private SatsaviTransaction? _currentTransaction;
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
+    private string? _lastExactSelectSql;
+    private string? _lastExactSelectNormalizedSql;
+    private string? _lastExactSelectCacheKey;
+    private int _lastExactSelectSchemaVersion = -1;
+    private int _lastExactSelectStatisticsVersion = -1;
+    private bool _lastExactSelectCaseSensitiveLike;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     public bool EnableQueryPlanCache { get; set; } = true;
@@ -358,19 +365,28 @@ public sealed class SatsaviConnection : IDisposable
             string normalized;
             List<object?>? extractedLiterals;
             int explicitCount;
-            if (!Schema.HasTriggers && CanExtractInsertLiterals(sql))
+            bool exactSelectCacheable = IsSelectLikeSql(sql);
+            if (exactSelectCacheable && TryGetLastExactSelectCacheKey(sql, out normalized, out var cacheKey))
+            {
+                extractedLiterals = null;
+                explicitCount = 0;
+            }
+            else if (!Schema.HasTriggers && CanExtractInsertLiterals(sql))
             {
                 normalized = SqlNormalizer.NormalizeWithParams(
                     sql, out extractedLiterals, out explicitCount);
+                cacheKey = BuildPlanCacheKey(normalized);
             }
             else
             {
                 normalized = SqlNormalizer.Normalize(sql);
                 extractedLiterals = null;
                 explicitCount = 0;
+                cacheKey = BuildPlanCacheKey(normalized);
             }
-            string schemaKey = GetSchemaKey();
-            string cacheKey  = $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:{normalized}";
+
+            if (exactSelectCacheable && extractedLiterals == null)
+                StoreLastExactSelectCacheKey(sql, normalized, cacheKey);
 
             SatsaviStatement stmt;
             if (_queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
@@ -382,7 +398,7 @@ public sealed class SatsaviConnection : IDisposable
                 cachedVdbe.NChange    = 0;
                 cachedVdbe.EVdbeState = VdbeState.Init;
                 cachedVdbe.ZErrMsg    = null;
-                stmt = new SatsaviStatement(cachedVdbe);
+                stmt = StatementPool.Rent(cachedVdbe);
             }
             else
             {
@@ -449,6 +465,42 @@ public sealed class SatsaviConnection : IDisposable
 
     internal void InvalidateSchemaKey() => _cachedSchemaKey = null;
 
+    private string BuildPlanCacheKey(string normalizedSql)
+    {
+        string schemaKey = GetSchemaKey();
+        return $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:{normalizedSql}";
+    }
+
+    private bool TryGetLastExactSelectCacheKey(string sql, out string normalizedSql, out string cacheKey)
+    {
+        if (_lastExactSelectSql != null &&
+            string.Equals(_lastExactSelectSql, sql, StringComparison.Ordinal) &&
+            _lastExactSelectSchemaVersion == Schema.SchemaVersion &&
+            _lastExactSelectStatisticsVersion == Schema.StatisticsVersion &&
+            _lastExactSelectCaseSensitiveLike == CaseSensitiveLike &&
+            _lastExactSelectNormalizedSql != null &&
+            _lastExactSelectCacheKey != null)
+        {
+            normalizedSql = _lastExactSelectNormalizedSql;
+            cacheKey = _lastExactSelectCacheKey;
+            return true;
+        }
+
+        normalizedSql = string.Empty;
+        cacheKey = string.Empty;
+        return false;
+    }
+
+    private void StoreLastExactSelectCacheKey(string sql, string normalizedSql, string cacheKey)
+    {
+        _lastExactSelectSql = sql;
+        _lastExactSelectNormalizedSql = normalizedSql;
+        _lastExactSelectCacheKey = cacheKey;
+        _lastExactSelectSchemaVersion = Schema.SchemaVersion;
+        _lastExactSelectStatisticsVersion = Schema.StatisticsVersion;
+        _lastExactSelectCaseSensitiveLike = CaseSensitiveLike;
+    }
+
     private static bool IsMutationSql(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql)) return false;
@@ -457,6 +509,14 @@ public sealed class SatsaviConnection : IDisposable
             || trimmed.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("REPLACE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSelectLikeSql(string sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql)) return false;
+        var trimmed = sql.AsSpan().TrimStart();
+        return trimmed.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("WITH", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool CanExtractInsertLiterals(string sql)

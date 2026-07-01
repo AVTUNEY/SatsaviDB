@@ -32,7 +32,7 @@ public sealed partial class VdbeExecutor
     private const int RowidPayloadCacheSize = 512;
     private const int MaxCachedRowPayloadBytes = 4096;
 
-    private readonly Vdbe _v;
+    private Vdbe _v;
     private Utf8ConversionCache? _utf8Cache;
 
     private AggSlot[] _aggSlots = null!;
@@ -55,6 +55,30 @@ public sealed partial class VdbeExecutor
     public VdbeExecutor(Vdbe v)
     {
         _v = v;
+    }
+
+    internal void Rebind(Vdbe v)
+    {
+        CleanupForReuse();
+        _v = v;
+    }
+
+    internal void CleanupForReuse()
+    {
+        ClearAggState();
+        CleanupHashTables();
+        CleanupGroupAggStates();
+        foreach (var entry in _subqueryCache.Values)
+        {
+            if (entry.inSet is EphemeralStringSet set)
+                EphemeralSetPool.Return(set);
+        }
+
+        _subqueryCache.Clear();
+        foreach (var stmt in _preparedStatements.Values)
+            stmt.Dispose();
+        _preparedStatements.Clear();
+        _onceFlags = null;
     }
 
     private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 128);

@@ -47,8 +47,8 @@ public sealed class SatsaviCommand : IDisposable
                 _commandText = value;
                 _isDdlStatement = IsDdlStatement(value);
                 _isDmlStatement = IsDmlStatement(value);
-                _compiled?.Dispose();
-                _compiled = null;
+                ReleaseReader();
+                ReleaseCompiled();
             }
         }
     }
@@ -60,7 +60,8 @@ public sealed class SatsaviCommand : IDisposable
     {
         ThrowIfDisposed();
         EnsureConnection();
-        _compiled?.Dispose();
+        ReleaseReader();
+        ReleaseCompiled();
         _compiled = Connection!.Prepare(CommandText);
     }
 
@@ -353,22 +354,26 @@ public sealed class SatsaviCommand : IDisposable
 
     internal void ResetForReuse()
     {
-        ClearState();
+        ClearState(preserveReader: true);
         _disposed = false;
     }
 
     internal void PrepareForPoolStorage()
     {
-        ClearState();
+        ClearState(preserveReader: true);
         _disposed = true;
     }
 
-    private void ClearState()
+    internal void PrepareForPoolDiscard()
     {
-        _compiled?.Dispose();
-        _compiled = null;
-        _cachedReader?.Dispose();
-        _cachedReader = null;
+        ClearState(preserveReader: false);
+        _disposed = true;
+    }
+
+    private void ClearState(bool preserveReader)
+    {
+        ReleaseReader(preserveReader);
+        ReleaseCompiled();
         _commandText = string.Empty;
         _isDdlStatement = false;
         _isDmlStatement = false;
@@ -387,11 +392,25 @@ public sealed class SatsaviCommand : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _compiled?.Dispose();
-        _compiled = null;
-        _cachedReader?.Dispose();
-        _cachedReader = null;
+        ReleaseReader(preserveReader: true);
+        ReleaseCompiled();
         _disposed = true;
         SatsaviCommandPool.Return(this);
+    }
+
+    private void ReleaseReader(bool preserveReader = false)
+    {
+        _cachedReader?.Dispose();
+        if (!preserveReader)
+            _cachedReader = null;
+    }
+
+    private void ReleaseCompiled()
+    {
+        if (_compiled == null)
+            return;
+
+        StatementPool.Return(_compiled);
+        _compiled = null;
     }
 }

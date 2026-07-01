@@ -759,6 +759,44 @@ public enum VdbeState : byte
     Halt = 3,
 }
 
+internal sealed class VdbeObjectPool
+{
+    private const int MaxPoolSize = 32;
+    private readonly Stack<Vdbe> _pool = new();
+    private readonly object _lock = new();
+
+    internal Vdbe Rent()
+    {
+        lock (_lock)
+        {
+            return _pool.Count > 0 ? _pool.Pop() : new Vdbe();
+        }
+    }
+
+    internal void Return(Vdbe vdbe)
+    {
+        vdbe.Db = null;
+        vdbe.Btree = null;
+        vdbe.AMem = Array.Empty<Mem>();
+        vdbe.AVar = Array.Empty<Mem>();
+        vdbe.ApArg = null;
+        vdbe.ApCsr = Array.Empty<VdbeCursor>();
+        vdbe.PResultRow = null;
+        vdbe.ZErrMsg = null;
+        vdbe.PFrame = null;
+        vdbe.PDelFrame = null;
+        vdbe.TriggerParams = null;
+        vdbe.OwnerObjectPool = null;
+        vdbe.EVdbeState = VdbeState.Halt;
+
+        lock (_lock)
+        {
+            if (_pool.Count < MaxPoolSize)
+                _pool.Push(vdbe);
+        }
+    }
+}
+
 public sealed class Vdbe
 {
     public object? Db;
@@ -814,6 +852,8 @@ public sealed class Vdbe
     internal BtCursorPool CursorPool = new(capacity: 64);
     internal VdbeCursorArrayPool CursorArrayPool = new();
     internal VdbeRegisterPool RegPool = new();
+    internal VdbeObjectPool CloneObjectPool = new();
+    internal VdbeObjectPool? OwnerObjectPool;
 
     public Dictionary<int, SatsaviDB.Compiler.SortMetadata>? SortMetadata;
 
@@ -848,32 +888,48 @@ public sealed class Vdbe
 
     public Vdbe CloneTemplate()
     {
-        var clone = new Vdbe
-        {
-            NVar = NVar,
-            NMem = NMem,
-            NCursor = NCursor,
-            AOp = AOp,
-            NOp = NOp,
-            NOpAlloc = NOpAlloc,
-            NResColumn = NResColumn,
-            ErrorAction = ErrorAction,
-            MinWriteFileFormat = MinWriteFileFormat,
-            PrepFlags = PrepFlags,
-            ReadOnly = ReadOnly,
-            BIsReader = BIsReader,
-            ChangeCntOn = ChangeCntOn,
-            UsesStmtJournal = UsesStmtJournal,
-            HasEphemeralCursors = HasEphemeralCursors,
-            HasSorterCursors = HasSorterCursors,
-            ZSql = ZSql,
-            PProgram = PProgram,
-            AColName = AColName,
-            SortMetadata = SortMetadata,
-            RegPool = RegPool,
-            CursorPool = CursorPool,
-            CursorArrayPool = CursorArrayPool
-        };
+        var clone = CloneObjectPool.Rent();
+        clone.NVar = NVar;
+        clone.NMem = NMem;
+        clone.NCursor = NCursor;
+        clone.CacheCtr = 0;
+        clone.Pc = 0;
+        clone.Rc = 0;
+        clone.NChange = 0;
+        clone.IStatement = 0;
+        clone.ICurrentTime = 0;
+        clone.AOp = AOp;
+        clone.NOp = NOp;
+        clone.NOpAlloc = NOpAlloc;
+        clone.AColName = AColName;
+        clone.PResultRow = null;
+        clone.ZErrMsg = null;
+        clone.NResColumn = NResColumn;
+        clone.ErrorAction = ErrorAction;
+        clone.MinWriteFileFormat = MinWriteFileFormat;
+        clone.PrepFlags = PrepFlags;
+        clone.EVdbeState = VdbeState.Init;
+        clone.NoAutoCommit = false;
+        clone.ReadOnly = ReadOnly;
+        clone.BIsReader = BIsReader;
+        clone.ChangeCntOn = ChangeCntOn;
+        clone.UsesStmtJournal = UsesStmtJournal;
+        clone.HasEphemeralCursors = HasEphemeralCursors;
+        clone.HasSorterCursors = HasSorterCursors;
+        clone.ZSql = ZSql;
+        clone.PFrame = null;
+        clone.PDelFrame = null;
+        clone.NFrame = 0;
+        clone.PProgram = PProgram;
+        clone.FkViolations = 0;
+        clone.FkImmViolations = 0;
+        clone.TriggerParams = null;
+        clone.SortMetadata = SortMetadata;
+        clone.RegPool = RegPool;
+        clone.CursorPool = CursorPool;
+        clone.CursorArrayPool = CursorArrayPool;
+        clone.CloneObjectPool = CloneObjectPool;
+        clone.OwnerObjectPool = CloneObjectPool;
 
         clone.AMem = clone.RegPool.Rent(AMem.Length);
         for (int i = 0; i < clone.AMem.Length; i++)
@@ -886,5 +942,12 @@ public sealed class Vdbe
         clone.ApCsr = clone.CursorArrayPool.Rent(ApCsr.Length);
 
         return clone;
+    }
+
+    internal void ReturnObjectToPool()
+    {
+        var pool = OwnerObjectPool;
+        if (pool != null)
+            pool.Return(this);
     }
 }

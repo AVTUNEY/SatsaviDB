@@ -65,6 +65,10 @@ namespace SatsaviDB.Utils
                     cmd.PrepareForPoolStorage();
                     _available.Push(cmd);
                 }
+                else
+                {
+                    cmd.PrepareForPoolDiscard();
+                }
             }
         }
 

@@ -6,7 +6,7 @@ namespace SatsaviDB.Vdbe;
 
 public sealed class SatsaviStatement : IDisposable
 {
-    private readonly Vdbe _v;
+    private Vdbe _v;
     private readonly VdbeExecutor _exec;
     private bool _disposed;
 
@@ -16,6 +16,15 @@ public sealed class SatsaviStatement : IDisposable
     {
         _v = v;
         _exec = new VdbeExecutor(v);
+    }
+
+    internal void Rebind(Vdbe v)
+    {
+        if (!_disposed)
+            ReleaseResources();
+        _v = v;
+        _exec.Rebind(v);
+        _disposed = false;
     }
 
     public StepResult Step()
@@ -66,6 +75,20 @@ public sealed class SatsaviStatement : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        ReleaseResources();
+    }
+
+    internal void PrepareForPoolStorage()
+    {
+        if (!_disposed)
+            ReleaseResources();
+        _exec.CleanupForReuse();
+        _disposed = true;
+    }
+
+    private void ReleaseResources()
+    {
+        _exec.CleanupForReuse();
 
         foreach (var m in _v.AMem) m.Release();
         foreach (var m in _v.AVar) m.Release();
@@ -85,6 +108,7 @@ public sealed class SatsaviStatement : IDisposable
         _v.ReturnRegistersToPool();
         _v.ReturnCursorArrayToPool();
         _v.EVdbeState = VdbeState.Halt;
+        _v.ReturnObjectToPool();
     }
 
     public void BindNull(int index)
