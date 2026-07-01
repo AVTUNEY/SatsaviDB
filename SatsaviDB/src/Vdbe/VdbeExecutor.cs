@@ -2797,6 +2797,74 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.GroupIndexCountSum:
+                    {
+                        var idxCur = _v.Cursor(op.P1);
+                        var sorterCur = _v.Cursor(op.P2);
+                        var index = idxCur?.IndexData;
+                        var sorter = sorterCur?.PSorter;
+                        if (index == null || sorter == null || index.Entries.Count == 0)
+                            break;
+
+                        int tempBase = op.P3;
+                        int sumColumn = op.P4.I;
+                        int groupStart = 0;
+                        var entries = index.Entries;
+                        for (int i = 1; i <= entries.Count; i++)
+                        {
+                            bool groupEnded = i == entries.Count ||
+                                IndexInfo.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
+                            if (!groupEnded)
+                                continue;
+
+                            long count = i - groupStart;
+                            long sumInt = 0;
+                            double sumReal = 0;
+                            bool hasReal = false;
+                            bool hasValue = false;
+
+                            for (int j = groupStart; j < i; j++)
+                            {
+                                var keys = entries[j].Keys;
+                                if (sumColumn < 0 || sumColumn >= keys.Length)
+                                    continue;
+
+                                ref readonly var value = ref keys[sumColumn];
+                                if ((value.Flags & MemFlags.Real) != 0)
+                                {
+                                    if (!hasReal)
+                                    {
+                                        sumReal = sumInt;
+                                        hasReal = true;
+                                    }
+                                    sumReal += value.R;
+                                    hasValue = true;
+                                }
+                                else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+                                {
+                                    if (hasReal)
+                                        sumReal += value.I;
+                                    else
+                                        sumInt += value.I;
+                                    hasValue = true;
+                                }
+                            }
+
+                            Copy(entries[groupStart].Keys[0], ref aMem[tempBase]);
+                            Copy(entries[groupStart].Keys[0], ref aMem[tempBase + 1]);
+                            aMem[tempBase + 2].SetInt64(count);
+                            if (!hasValue)
+                                aMem[tempBase + 3].SetNull();
+                            else if (hasReal)
+                                aMem[tempBase + 3].SetDouble(sumReal);
+                            else
+                                aMem[tempBase + 3].SetInt64(sumInt);
+                            sorter.AddRow(aMem, tempBase, 4);
+                            groupStart = i;
+                        }
+                        break;
+                    }
+
                 case Opcode.SorterOpen:
                     {
                         int csr = op.P1;

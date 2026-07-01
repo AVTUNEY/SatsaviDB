@@ -516,7 +516,7 @@ public static partial class SelectCompiler
             sel.WithTies ||
             sel.From.Count != 1 ||
             sel.GroupBy is not { Count: 1 } ||
-            resultExprs.Count != 2 ||
+            resultExprs.Count is not (2 or 3) ||
             ctx.Tables.Count != 1)
         {
             return false;
@@ -528,6 +528,8 @@ public static partial class SelectCompiler
 
         int groupResultIndex = -1;
         int countResultIndex = -1;
+        int sumResultIndex = -1;
+        string? sumColumnName = null;
         for (int i = 0; i < resultExprs.Count; i++)
         {
             var expr = resultExprs[i].Expression;
@@ -540,13 +542,23 @@ public static partial class SelectCompiler
             {
                 countResultIndex = i;
             }
+            else if (TryGetSimpleSumColumn(expr, out var colName))
+            {
+                sumResultIndex = i;
+                sumColumnName = colName;
+            }
         }
 
-        if (groupResultIndex != 0 || countResultIndex != 1)
+        bool countOnly = resultExprs.Count == 2 && groupResultIndex == 0 && countResultIndex == 1;
+        bool countAndSum = resultExprs.Count == 3 && groupResultIndex == 0 && countResultIndex == 1 &&
+            sumResultIndex == 2 && sumColumnName != null;
+        if (!countOnly && !countAndSum)
             return false;
 
         if (sel.OrderBy is { Count: > 0 })
         {
+            if (countAndSum)
+                return false;
             if (sel.OrderBy.Count != 1 || !sel.OrderBy[0].Desc || !IsCountStarExpr(sel.OrderBy[0].Expr))
                 return false;
         }
@@ -556,6 +568,7 @@ public static partial class SelectCompiler
             return false;
 
         IndexInfo? index = null;
+        int sumIndexColumn = -1;
         foreach (var candidate in schema.IndexesForTable(table.Name))
         {
             if (candidate.WhereExpr != null ||
@@ -567,6 +580,24 @@ public static partial class SelectCompiler
 
             if (string.Equals(candidate.Columns[0], groupExpr.Name, StringComparison.OrdinalIgnoreCase))
             {
+                if (countAndSum)
+                {
+                    sumIndexColumn = -1;
+                    for (int i = 1; i < candidate.Columns.Count; i++)
+                    {
+                        if (candidate.ColumnExprs.Count > i && candidate.ColumnExprs[i] != null)
+                            continue;
+                        if (string.Equals(candidate.Columns[i], sumColumnName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            sumIndexColumn = i;
+                            break;
+                        }
+                    }
+
+                    if (sumIndexColumn < 0)
+                        continue;
+                }
+
                 index = candidate;
                 break;
             }
@@ -584,24 +615,47 @@ public static partial class SelectCompiler
         b.AllocCursor(indexCursor + 1);
         b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, index.Name);
 
-        int tempBase = ctx.AllocTemp(3);
-        b.AddOp3(Opcode.GroupIndexCount, indexCursor, sorterCursor, tempBase);
+        int tempBase = ctx.AllocTemp(countAndSum ? 4 : 3);
+        if (countAndSum)
+            b.AddOp4Int(Opcode.GroupIndexCountSum, indexCursor, sorterCursor, tempBase, sumIndexColumn);
+        else
+            b.AddOp3(Opcode.GroupIndexCount, indexCursor, sorterCursor, tempBase);
         b.AddOp1(Opcode.SorterSort, sorterCursor);
 
         int endLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, sorterCursor, endLabel);
         int loopTop = b.Vdbe.NOp;
 
-        int resultBase = ctx.AllocTemp(2);
-        b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, 2);
-        b.AddOp2(Opcode.ResultRow, resultBase, 2);
+        int resultColumnCount = countAndSum ? 3 : 2;
+        int resultBase = ctx.AllocTemp(resultColumnCount);
+        b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, resultColumnCount);
+        b.AddOp2(Opcode.ResultRow, resultBase, resultColumnCount);
         b.AddOp2(Opcode.SorterNext, sorterCursor, loopTop);
         b.ResolveLabel(endLabel);
         b.AddOp0(Opcode.Halt);
 
-        b.SetNumCols(2);
-        b.SetColName(0, 0, resultExprs[0].Alias ?? ExprToName(resultExprs[0].Expression) ?? "column0");
-        b.SetColName(1, 0, resultExprs[1].Alias ?? ExprToName(resultExprs[1].Expression) ?? "column1");
+        b.SetNumCols(resultColumnCount);
+        for (int i = 0; i < resultColumnCount; i++)
+            b.SetColName(i, 0, resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"column{i}");
+        return true;
+    }
+
+    private static bool TryGetSimpleSumColumn(Expr? expr, out string? columnName)
+    {
+        columnName = null;
+        if (expr?.Kind != ExprKind.Function ||
+            !string.Equals(expr.Name, "sum", StringComparison.OrdinalIgnoreCase) ||
+            expr.Over != null ||
+            expr.Filter != null ||
+            expr.Distinct ||
+            expr.Args?.Count != 1 ||
+            expr.Args[0].Kind != ExprKind.Column ||
+            expr.Args[0].Name == null)
+        {
+            return false;
+        }
+
+        columnName = expr.Args[0].Name;
         return true;
     }
 

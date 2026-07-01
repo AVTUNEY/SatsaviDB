@@ -1310,6 +1310,32 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_CountAndSum_UsesCoveringIndexAggregate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO bench VALUES
+            (1, 1, 10), (2, 1, 20), (3, 2, 7), (4, 2, NULL), (5, 3, NULL)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category ORDER BY category");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(["1", "2", "30"], rows[0]);
+        Assert.Equal(["2", "2", "7"], rows[1]);
+        Assert.Equal(["3", "1", "null"], rows[2]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category",
+            col: 1);
+
+        Assert.Contains("GroupIndexCountSum", opcodes);
+        Assert.DoesNotContain("GroupAggStep", opcodes);
+        Assert.DoesNotContain("AggStep", opcodes);
+    }
+
+    [Fact]
     public void Simple_Derived_Table_Flattening_Preserves_Join_Result()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)");
