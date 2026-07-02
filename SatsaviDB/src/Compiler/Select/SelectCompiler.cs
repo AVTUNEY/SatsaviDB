@@ -3317,7 +3317,8 @@ public static partial class SelectCompiler
                                 tInfo,
                                 tCursor,
                                 ctx,
-                                resultExprs.Select(rc => rc.Expression));
+                                resultExprs,
+                                orderBy: null);
                             var coveredProjectionColumnRegs = EmitCoveredIndexColumnCache(
                                 idxInfo3,
                                 tInfo,
