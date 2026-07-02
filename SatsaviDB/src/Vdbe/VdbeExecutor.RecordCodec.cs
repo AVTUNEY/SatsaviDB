@@ -473,6 +473,29 @@ public sealed partial class VdbeExecutor
             return true;
         }
 
+        if (cur.PBtCursor.TryGetLocalPayload(out var localPayload))
+        {
+            if (localPayload.IsEmpty)
+            {
+                firstNull = true;
+                secondNull = true;
+                return true;
+            }
+
+            if (!TryReadRecordVarInt(localPayload, 0, localPayload.Length, out uint localHdrSize, out int localPos) ||
+                localHdrSize > (uint)localPayload.Length)
+            {
+                return false;
+            }
+
+            if (cacheCtr.HasValue &&
+                !TryCacheRecordHeader(cur, localPayload, (int)localHdrSize, localPos, cacheCtr.Value))
+                return false;
+
+            return TryReadInt64ColumnFromPrefixOrCachedPayload(cur, firstColumn, localPayload, (uint)localPayload.Length, out firstNull, out firstValue) &&
+                   TryReadInt64ColumnFromPrefixOrCachedPayload(cur, secondColumn, localPayload, (uint)localPayload.Length, out secondNull, out secondValue);
+        }
+
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
         if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
@@ -496,6 +519,88 @@ public sealed partial class VdbeExecutor
                TryReadInt64ColumnFromPrefixOrCachedPayload(cur, secondColumn, header, copied, out secondNull, out secondValue);
     }
 
+    private static bool TryReadTwoInt64ColumnsLocalNoCache(
+        VdbeCursor cur,
+        int firstColumn,
+        int secondColumn,
+        out bool firstNull,
+        out long firstValue,
+        out bool secondNull,
+        out long secondValue)
+    {
+        firstNull = false;
+        firstValue = 0;
+        secondNull = false;
+        secondValue = 0;
+
+        if (cur.PBtCursor == null || cur.NullRow || firstColumn < 0 || secondColumn < 0)
+            return false;
+        if (!cur.PBtCursor.TryGetLocalPayload(out var payload))
+            return false;
+        if (payload.IsEmpty)
+        {
+            firstNull = true;
+            secondNull = true;
+            return true;
+        }
+
+        if (!TryReadRecordVarInt(payload, 0, payload.Length, out uint hdrSize, out int pos) ||
+            hdrSize > (uint)payload.Length)
+        {
+            return false;
+        }
+
+        int maxColumn = firstColumn > secondColumn ? firstColumn : secondColumn;
+        int headerEnd = (int)hdrSize;
+        uint dataOffset = hdrSize;
+        uint firstSerialType = 0;
+        uint firstOffset = 0;
+        uint secondSerialType = 0;
+        uint secondOffset = 0;
+        bool firstFound = false;
+        bool secondFound = false;
+
+        for (int field = 0; pos < headerEnd && field <= maxColumn; field++)
+        {
+            if (!TryReadRecordVarInt(payload, pos, headerEnd, out uint serialType, out int bytesRead))
+                return false;
+            pos += bytesRead;
+
+            if (field == firstColumn)
+            {
+                firstSerialType = serialType;
+                firstOffset = dataOffset;
+                firstFound = true;
+            }
+
+            if (field == secondColumn)
+            {
+                secondSerialType = serialType;
+                secondOffset = dataOffset;
+                secondFound = true;
+            }
+
+            dataOffset += (uint)VdbeMem.SerialTypeLen(serialType);
+        }
+
+        if (!firstFound)
+            firstNull = true;
+        else if (!TryDecodeInt64SerialFromPayload(payload, firstOffset, firstSerialType, out firstNull, out firstValue))
+            return false;
+
+        if (!secondFound)
+            secondNull = true;
+        else if (firstColumn == secondColumn)
+        {
+            secondNull = firstNull;
+            secondValue = firstValue;
+        }
+        else if (!TryDecodeInt64SerialFromPayload(payload, secondOffset, secondSerialType, out secondNull, out secondValue))
+            return false;
+
+        return true;
+    }
+
     private static bool TryReadInt64ColumnFast(
         VdbeCursor cur,
         int column,
@@ -508,6 +613,27 @@ public sealed partial class VdbeExecutor
 
         if (cur.PBtCursor == null || cur.NullRow || column < 0)
             return false;
+
+        if (cur.PBtCursor.TryGetLocalPayload(out var localPayload))
+        {
+            if (localPayload.IsEmpty)
+            {
+                isNull = true;
+                return true;
+            }
+
+            if (!TryReadRecordVarInt(localPayload, 0, localPayload.Length, out uint localHdrSize, out int localPos) ||
+                localHdrSize > (uint)localPayload.Length)
+            {
+                return false;
+            }
+
+            if (cacheCtr.HasValue &&
+                !TryCacheRecordHeader(cur, localPayload, (int)localHdrSize, localPos, cacheCtr.Value))
+                return false;
+
+            return TryReadInt64ColumnFromPrefixOrCachedPayload(cur, column, localPayload, (uint)localPayload.Length, out isNull, out value);
+        }
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
@@ -576,6 +702,37 @@ public sealed partial class VdbeExecutor
             return false;
 
         return TryDecodeInt64Serial(stackValue[..len], serialType, out value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryDecodeInt64SerialFromPayload(
+        ReadOnlySpan<byte> payload,
+        uint offset,
+        uint serialType,
+        out bool isNull,
+        out long value)
+    {
+        isNull = false;
+        value = 0;
+        if (serialType == 0)
+        {
+            isNull = true;
+            return true;
+        }
+        if (serialType == 8)
+            return true;
+        if (serialType == 9)
+        {
+            value = 1;
+            return true;
+        }
+        if (serialType is < 1 or > 6)
+            return false;
+
+        int len = VdbeMem.SerialTypeLen(serialType);
+        if (offset + len > (uint)payload.Length)
+            return false;
+        return TryDecodeInt64Serial(payload.Slice((int)offset, len), serialType, out value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

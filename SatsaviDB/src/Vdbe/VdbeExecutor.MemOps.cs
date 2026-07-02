@@ -176,6 +176,34 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void DivideOp(in Mem a, in Mem b, ref Mem res)
+    {
+        if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
+        {
+            res.SetNull();
+            return;
+        }
+
+        bool aInt = (a.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        bool bInt = (b.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        if (aInt && bInt)
+        {
+            if (b.I == 0)
+            {
+                res.SetNull();
+                return;
+            }
+
+            res.SetInt64(a.I / b.I);
+            return;
+        }
+
+        double da = aInt ? (double)a.I : a.R;
+        double db = bInt ? (double)b.I : b.R;
+        res.SetDouble(db == 0 ? 0.0 : da / db);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ConcatOp(Mem a, Mem b, ref Mem res)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)

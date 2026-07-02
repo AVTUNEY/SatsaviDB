@@ -884,7 +884,7 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Divide:
-                    ArithOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], '/');
+                    DivideOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3]);
                     break;
 
                 case Opcode.Remainder:
