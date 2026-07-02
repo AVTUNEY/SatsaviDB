@@ -620,9 +620,90 @@ public sealed partial class VdbeExecutor
         }
     }
 
-    private void ExecuteRowidJoinGroupLabelCountSum(VdbeCursor outer, VdbeCursor inner, int tempBase, int[] spec)
+    private sealed class RowidJoinGroupResultState
     {
-        int sorterCursor = spec[0];
+        public readonly List<RowidJoinGroupState> Entries = new();
+        public int ReadIndex = -1;
+    }
+
+    private readonly Dictionary<int, RowidJoinGroupResultState> _rowidJoinGroupResultStates = new();
+
+    private RowidJoinGroupResultState OpenRowidJoinGroupResultState(int stateId)
+    {
+        if (!_rowidJoinGroupResultStates.TryGetValue(stateId, out var state))
+        {
+            state = new RowidJoinGroupResultState();
+            _rowidJoinGroupResultStates[stateId] = state;
+            return state;
+        }
+
+        ClearRowidJoinGroupResultState(state);
+        return state;
+    }
+
+    private bool RewindRowidJoinGroupResult(int stateId)
+    {
+        if (!_rowidJoinGroupResultStates.TryGetValue(stateId, out var state) || state.Entries.Count == 0)
+            return false;
+
+        state.ReadIndex = 0;
+        return true;
+    }
+
+    private bool NextRowidJoinGroupResult(int stateId)
+    {
+        if (!_rowidJoinGroupResultStates.TryGetValue(stateId, out var state))
+            return false;
+
+        state.ReadIndex++;
+        return state.ReadIndex >= 0 && state.ReadIndex < state.Entries.Count;
+    }
+
+    private void LoadRowidJoinGroupResult(int stateId, int resultBase)
+    {
+        if (!_rowidJoinGroupResultStates.TryGetValue(stateId, out var state))
+            return;
+        if (state.ReadIndex < 0 || state.ReadIndex >= state.Entries.Count)
+            return;
+
+        var group = state.Entries[state.ReadIndex];
+        SetRowidJoinGroupLabel(ref _v.AMem[resultBase], group.Label);
+        _v.AMem[resultBase + 1].SetInt64(group.Count);
+        if (!group.HasValue)
+            _v.AMem[resultBase + 2].SetNull();
+        else if (!group.HasReal && !group.Overflow)
+            _v.AMem[resultBase + 2].SetInt64(group.SumInt);
+        else
+            _v.AMem[resultBase + 2].SetDouble(group.SumDouble);
+    }
+
+    private void CleanupRowidJoinGroupResultStates()
+    {
+        foreach (var state in _rowidJoinGroupResultStates.Values)
+            ClearRowidJoinGroupResultState(state);
+        _rowidJoinGroupResultStates.Clear();
+    }
+
+    private static void ClearRowidJoinGroupResultState(RowidJoinGroupResultState state)
+    {
+        foreach (var group in state.Entries)
+            s_rowidJoinGroupStatePool.Return(group);
+        state.Entries.Clear();
+        state.ReadIndex = -1;
+    }
+
+    private static int CompareRowidJoinGroups(RowidJoinGroupState left, RowidJoinGroupState right)
+    {
+        if (left.Label == null)
+            return right.Label == null ? 0 : -1;
+        if (right.Label == null)
+            return 1;
+        return string.CompareOrdinal(left.Label, right.Label);
+    }
+
+    private void ExecuteRowidJoinGroupLabelCountSum(VdbeCursor outer, VdbeCursor inner, int output, int[] spec)
+    {
+        bool outputToState = spec[0] < 0;
         int labelColumn = spec[1];
         int joinColumn = spec[2];
         int sumColumn = spec[3];
@@ -632,10 +713,20 @@ public sealed partial class VdbeExecutor
         int upperMode = spec[7];
         bool useSmallInnerRowidSet = spec.Length > 8 && spec[8] != 0;
 
-        var sorter = _v.Cursor(sorterCursor)?.PSorter;
-        if (sorter == null)
-            return;
-        sorter.ProjectFirstKeyAsData = true;
+        SorterState? sorter = null;
+        RowidJoinGroupResultState? resultState = null;
+        if (outputToState)
+        {
+            resultState = OpenRowidJoinGroupResultState(output);
+        }
+        else
+        {
+            int sorterCursor = spec[0];
+            sorter = _v.Cursor(sorterCursor)?.PSorter;
+            if (sorter == null)
+                return;
+            sorter.ProjectFirstKeyAsData = true;
+        }
 
         var outerBt = outer.PBtCursor!;
         var innerBt = inner.PBtCursor!;
@@ -840,12 +931,23 @@ public sealed partial class VdbeExecutor
                 AdvanceAggregateCursor(outerBt, out rc, out found);
             }
 
-            if (nullGroup != null)
-                AddRowidJoinGroupSorterRow(sorter, tempBase, nullGroup);
-
-            foreach (var group in groups.Values)
+            if (outputToState)
             {
-                AddRowidJoinGroupSorterRow(sorter, tempBase, group);
+                if (nullGroup != null)
+                    resultState!.Entries.Add(nullGroup);
+
+                foreach (var group in groups.Values)
+                    resultState!.Entries.Add(group);
+
+                resultState!.Entries.Sort(CompareRowidJoinGroups);
+            }
+            else
+            {
+                if (nullGroup != null)
+                    AddRowidJoinGroupSorterRow(sorter!, output, nullGroup);
+
+                foreach (var group in groups.Values)
+                    AddRowidJoinGroupSorterRow(sorter!, output, group);
             }
 
             outer.NullRow = true;
@@ -856,10 +958,13 @@ public sealed partial class VdbeExecutor
             key.Release();
             value.Release();
             labelMem.Release();
-            if (nullGroup != null)
+            if (!outputToState && nullGroup != null)
                 s_rowidJoinGroupStatePool.Return(nullGroup);
-            foreach (var group in groups.Values)
-                s_rowidJoinGroupStatePool.Return(group);
+            if (!outputToState)
+            {
+                foreach (var group in groups.Values)
+                    s_rowidJoinGroupStatePool.Return(group);
+            }
             s_rowidJoinGroupDictionaryPool.Return(groups);
             s_rowidJoinLabelCachePool.Return(labelCache);
             if (denseLabelCache != null)

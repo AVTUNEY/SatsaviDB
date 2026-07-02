@@ -286,6 +286,9 @@ public enum Opcode : int
     IndexColumnStringNe = 361,
     RowidJoinGroupLabelCountSum = 362,
     IndexCountRange = 363,
+    RowidJoinGroupRewind = 364,
+    RowidJoinGroupLoad = 365,
+    RowidJoinGroupNext = 366,
 }
 
 public enum P4Type : sbyte

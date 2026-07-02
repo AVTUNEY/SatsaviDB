@@ -747,6 +747,11 @@ public class JoinTests : IDisposable
         """, col: 1);
 
         Assert.Contains("RowidJoinGroupLabelCountSum", opcodes);
+        Assert.Contains("RowidJoinGroupRewind", opcodes);
+        Assert.Contains("RowidJoinGroupLoad", opcodes);
+        Assert.Contains("RowidJoinGroupNext", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterData", opcodes);
         Assert.DoesNotContain("GroupAggStep", opcodes);
         Assert.DoesNotContain("AggStep", opcodes);
     }

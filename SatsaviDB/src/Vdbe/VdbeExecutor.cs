@@ -68,6 +68,7 @@ public sealed partial class VdbeExecutor
         ClearAggState();
         CleanupHashTables();
         CleanupGroupAggStates();
+        CleanupRowidJoinGroupResultStates();
         foreach (var entry in _subqueryCache.Values)
         {
             if (entry.inSet is EphemeralStringSet set)
@@ -3201,6 +3202,32 @@ public sealed partial class VdbeExecutor
                         var inner = _v.Cursor(op.P2);
                         if (outer?.PBtCursor != null && inner?.PBtCursor != null && op.P4.Ai is { Length: >= 8 } spec)
                             ExecuteRowidJoinGroupLabelCountSum(outer, inner, op.P3, spec);
+                        break;
+                    }
+
+                case Opcode.RowidJoinGroupRewind:
+                    {
+                        if (!RewindRowidJoinGroupResult(op.P1))
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+                        break;
+                    }
+
+                case Opcode.RowidJoinGroupLoad:
+                    {
+                        LoadRowidJoinGroupResult(op.P1, op.P2);
+                        break;
+                    }
+
+                case Opcode.RowidJoinGroupNext:
+                    {
+                        if (NextRowidJoinGroupResult(op.P1))
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
                         break;
                     }
 

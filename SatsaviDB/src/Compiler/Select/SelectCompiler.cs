@@ -5710,19 +5710,14 @@ public static partial class SelectCompiler
                         }
                     }
 
-                    int fastSorterCur = cursorCount++;
-                    b.AllocCursor(fastSorterCur + 1);
-                    b.AddOp4(Opcode.SorterOpen, fastSorterCur, 1, 0,
-                        new P4Union { Ai = new int[1] }, P4Type.IntArray);
-
-                    int fastTempBase = ctx.AllocTemp(4);
+                    int fastGroupStateId = cursorCount++;
                     int useSmallInnerRowidSet = ShouldUseRowidPayloadCache(innerTableInfoA[1]) ? 1 : 0;
-                    b.AddOp4(Opcode.RowidJoinGroupLabelCountSum, cursorMap[0].cursor, cursorMap[1].cursor, fastTempBase,
+                    b.AddOp4(Opcode.RowidJoinGroupLabelCountSum, cursorMap[0].cursor, cursorMap[1].cursor, fastGroupStateId,
                         new P4Union
                         {
                             Ai = new[]
                             {
-                                fastSorterCur,
+                                -1,
                                 fastGroupLabelColumn,
                                 fastGroupJoinColumn,
                                 fastGroupSumColumn,
@@ -5734,14 +5729,13 @@ public static partial class SelectCompiler
                             }
                         },
                         P4Type.IntArray);
-                    b.AddOp1(Opcode.SorterSort, fastSorterCur);
 
                     int fastEndLabel = b.MakeLabel();
-                    b.AddOp2(Opcode.Rewind, fastSorterCur, fastEndLabel);
+                    b.AddOp2(Opcode.RowidJoinGroupRewind, fastGroupStateId, fastEndLabel);
                     int fastLoopTop = b.Vdbe.NOp;
-                    b.AddOp3(Opcode.SorterData, fastSorterCur, resultBase, nCols);
+                    b.AddOp2(Opcode.RowidJoinGroupLoad, fastGroupStateId, resultBase);
                     b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-                    b.AddOp2(Opcode.SorterNext, fastSorterCur, fastLoopTop);
+                    b.AddOp2(Opcode.RowidJoinGroupNext, fastGroupStateId, fastLoopTop);
                     b.ResolveLabel(fastEndLabel);
                     b.AddOp0(Opcode.Halt);
                     b.SetNumCols(nCols);

@@ -214,6 +214,8 @@ public sealed class VdbeBuilder
         Opcode.GeInt => true,
         Opcode.GroupAggRewind => true,
         Opcode.GroupAggNext => true,
+        Opcode.RowidJoinGroupRewind => true,
+        Opcode.RowidJoinGroupNext => true,
         _ => false
     };
 
