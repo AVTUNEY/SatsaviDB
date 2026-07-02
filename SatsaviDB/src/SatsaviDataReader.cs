@@ -9,6 +9,7 @@ public sealed class SatsaviDataReader : IDisposable
     private bool _open;
     private bool _hasRow;
     private bool _done;
+    private int _fieldCount;
     private int _rowVersion;
     private string?[]? _nameCache;
     private string?[]? _stringCache;
@@ -19,6 +20,7 @@ public sealed class SatsaviDataReader : IDisposable
     internal SatsaviDataReader(SatsaviStatement stmt)
     {
         _stmt = stmt;
+        _fieldCount = stmt.ColumnCount;
         _open = true;
         Advance();
     }
@@ -26,6 +28,7 @@ public sealed class SatsaviDataReader : IDisposable
     internal void Rebind(SatsaviStatement stmt)
     {
         _stmt = stmt;
+        _fieldCount = stmt.ColumnCount;
         _open = true;
         _hasRow = false;
         _done = false;
@@ -66,12 +69,12 @@ public sealed class SatsaviDataReader : IDisposable
         else InvalidateRowCaches();
     }
 
-    public int FieldCount => _stmt.ColumnCount;
+    public int FieldCount => _fieldCount;
 
     public string GetName(int ordinal)
     {
-        if (_nameCache == null || _nameCache.Length != _stmt.ColumnCount)
-            _nameCache = new string?[_stmt.ColumnCount];
+        if (_nameCache == null || _nameCache.Length != _fieldCount)
+            _nameCache = new string?[_fieldCount];
 
         var cached = _nameCache[ordinal];
         if (cached != null)
@@ -84,7 +87,7 @@ public sealed class SatsaviDataReader : IDisposable
 
     public int GetOrdinal(string name)
     {
-        for (int i = 0; i < _stmt.ColumnCount; i++)
+        for (int i = 0; i < _fieldCount; i++)
             if (string.Equals(GetName(i), name, StringComparison.OrdinalIgnoreCase))
                 return i;
         throw new IndexOutOfRangeException($"Column '{name}' not found.");
@@ -142,7 +145,7 @@ public sealed class SatsaviDataReader : IDisposable
 
     public int GetValues(object?[] values)
     {
-        int n = Math.Min(values.Length, _stmt.ColumnCount);
+        int n = Math.Min(values.Length, _fieldCount);
         for (int i = 0; i < n; i++) values[i] = GetValue(i);
         return n;
     }
@@ -155,8 +158,8 @@ public sealed class SatsaviDataReader : IDisposable
         do
         {
             if (!_hasRow) yield break;
-            var row = new Dictionary<string, object?>(_stmt.ColumnCount, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < _stmt.ColumnCount; i++)
+            var row = new Dictionary<string, object?>(_fieldCount, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _fieldCount; i++)
                 row[GetName(i)] = GetValue(i);
             yield return row;
         }
@@ -185,18 +188,18 @@ public sealed class SatsaviDataReader : IDisposable
 
     private void EnsureStringCache()
     {
-        if (_stringCache == null || _stringCache.Length != _stmt.ColumnCount)
-            _stringCache = new string?[_stmt.ColumnCount];
-        if (_stringCacheVersions == null || _stringCacheVersions.Length != _stmt.ColumnCount)
-            _stringCacheVersions = new int[_stmt.ColumnCount];
+        if (_stringCache == null || _stringCache.Length != _fieldCount)
+            _stringCache = new string?[_fieldCount];
+        if (_stringCacheVersions == null || _stringCacheVersions.Length != _fieldCount)
+            _stringCacheVersions = new int[_fieldCount];
     }
 
     private void EnsureValueCache()
     {
-        if (_valueCache == null || _valueCache.Length != _stmt.ColumnCount)
-            _valueCache = new object?[_stmt.ColumnCount];
-        if (_valueCacheVersions == null || _valueCacheVersions.Length != _stmt.ColumnCount)
-            _valueCacheVersions = new int[_stmt.ColumnCount];
+        if (_valueCache == null || _valueCache.Length != _fieldCount)
+            _valueCache = new object?[_fieldCount];
+        if (_valueCacheVersions == null || _valueCacheVersions.Length != _fieldCount)
+            _valueCacheVersions = new int[_fieldCount];
     }
 
     public DataTable GetSchemaTable()
@@ -214,7 +217,7 @@ public sealed class SatsaviDataReader : IDisposable
         dt.Columns.Add("BaseTableName", typeof(string));
         dt.Columns.Add("BaseColumnName", typeof(string));
 
-        for (int i = 0; i < _stmt.ColumnCount; i++)
+        for (int i = 0; i < _fieldCount; i++)
         {
             var row = dt.NewRow();
             row["ColumnName"] = _stmt.ColumnName(i) ?? $"col{i}";

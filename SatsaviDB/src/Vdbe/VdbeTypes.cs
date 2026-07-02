@@ -334,6 +334,7 @@ public sealed class VdbeCursor
     public HashSet<RowFingerprint>? EphFingerprintSet;
     public SatsaviDB.Compiler.IndexInfo? IndexData;
     public int IndexReadIdx;
+    public int IndexReadEnd = -1;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
     public IEnumerator<long>? FtsScanEnum;
     public long FtsCurrentRowid;
@@ -421,6 +422,7 @@ public sealed class VdbeCursor
         PVCur = null;
         IndexData = null;
         IndexReadIdx = 0;
+        IndexReadEnd = -1;
         FtsTable = null;
         FtsScanEnum = null;
         FtsCurrentRowid = 0;

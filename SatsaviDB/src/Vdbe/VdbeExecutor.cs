@@ -2331,13 +2331,28 @@ public sealed partial class VdbeExecutor
                             }
                             else
                             {
-                                cur.IndexReadIdx = nCols == 1 && cur.IndexData.TryFindExactIntKeyPosition(in aMem[op.P3], out var exactPos)
-                                    ? exactPos
-                                    : cur.IndexData.TryFindExactIntKeyPosition(aMem, op.P3, nCols, out exactPos)
+                                if (nCols == 1 && cur.IndexData.TryFindExactIntKeyPosition(in aMem[op.P3], out var exactPos))
+                                {
+                                    cur.IndexReadIdx = exactPos;
+                                    cur.IndexReadEnd = -1;
+                                }
+                                else if (nCols == 2 &&
+                                         (aMem[op.P3].Flags & MemFlags.Int) != 0 &&
+                                         (aMem[op.P3 + 1].Flags & MemFlags.Int) != 0 &&
+                                         cur.IndexData.TryFindExactTwoIntKeyRange(aMem[op.P3].I, aMem[op.P3 + 1].I, out exactPos, out var exactEnd))
+                                {
+                                    cur.IndexReadIdx = exactPos;
+                                    cur.IndexReadEnd = exactEnd;
+                                }
+                                else
+                                {
+                                    cur.IndexReadEnd = -1;
+                                    cur.IndexReadIdx = cur.IndexData.TryFindExactIntKeyPosition(aMem, op.P3, nCols, out exactPos)
                                         ? exactPos
                                         : nCols == 1
                                             ? cur.IndexData.FindFirstGE(in aMem[op.P3])
                                             : cur.IndexData.FindFirstGE(aMem, op.P3, nCols);
+                                }
                             }
                             if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                             {
@@ -2372,6 +2387,7 @@ public sealed partial class VdbeExecutor
                         int nCols = op.P4.I;
                         if (cur?.IndexData != null)
                         {
+                            cur.IndexReadEnd = -1;
                             cur.IndexReadIdx = nCols == 1
                                 ? cur.IndexData.FindFirstGT(in aMem[op.P3])
                                 : cur.IndexData.FindFirstGT(aMem, op.P3, nCols);
@@ -2418,13 +2434,24 @@ public sealed partial class VdbeExecutor
                         }
 
                         int nCols = op.P4.I;
-                        int cmp = nCols == 1
-                            ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
-                        if (cmp > 0)
+                        if (cur.IndexReadEnd >= 0)
                         {
-                            pc = op.P2;
-                            continue;
+                            if (cur.IndexReadIdx >= cur.IndexReadEnd)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            int cmp = nCols == 1
+                                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                            if (cmp > 0)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
                         }
 
                         break;

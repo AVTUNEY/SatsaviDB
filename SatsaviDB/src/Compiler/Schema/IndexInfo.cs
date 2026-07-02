@@ -15,7 +15,12 @@ public class IndexInfo
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
     public IndexStatistics? Statistics;
-    private Dictionary<ExactIntKey, int>? _exactIntKeyPositions;
+    private Dictionary<ExactIntKey, ExactIntKeyRange>? _exactIntKeyPositions;
+    private ExactIntKeyRange[]? _exactIntKeyRangeGrid;
+    private long _exactIntKeyGridFirstMin;
+    private long _exactIntKeyGridSecondMin;
+    private int _exactIntKeyGridFirstCount;
+    private int _exactIntKeyGridSecondCount;
     private int _exactIntKeyColumns;
     private int _exactIntKeyEntryCount;
 
@@ -43,7 +48,13 @@ public class IndexInfo
             return false;
 
         EnsureExactIntKeyPositions(nSearch);
-        return _exactIntKeyPositions != null && _exactIntKeyPositions.TryGetValue(key, out position);
+        if (_exactIntKeyPositions != null && _exactIntKeyPositions.TryGetValue(key, out var range))
+        {
+            position = range.Start;
+            return true;
+        }
+
+        return false;
     }
 
     public bool TryFindExactIntKeyPosition(in SatsaviDB.Vdbe.Mem searchKey, out int position)
@@ -53,13 +64,116 @@ public class IndexInfo
             return false;
 
         EnsureExactIntKeyPositions(1);
-        return _exactIntKeyPositions != null &&
-               _exactIntKeyPositions.TryGetValue(new ExactIntKey(searchKey.I, 0, 1), out position);
+        if (_exactIntKeyPositions != null &&
+            _exactIntKeyPositions.TryGetValue(new ExactIntKey(searchKey.I, 0, 1), out var range))
+        {
+            position = range.Start;
+            return true;
+        }
+
+        return false;
+    }
+
+    public bool TryFindExactIntKeyPosition(long first, long second, int nSearch, out int position)
+    {
+        position = -1;
+        if ((uint)(nSearch - 1) > 1u)
+            return false;
+
+        EnsureExactIntKeyPositions(nSearch);
+        if (nSearch == 2 && TryFindExactIntKeyRangeFromGrid(first, second, out var rangeFromGrid))
+        {
+            position = rangeFromGrid.Start;
+            return true;
+        }
+
+        if (_exactIntKeyPositions != null &&
+            _exactIntKeyPositions.TryGetValue(new ExactIntKey(first, nSearch == 2 ? second : 0, nSearch), out var range))
+        {
+            position = range.Start;
+            return true;
+        }
+
+        return false;
+    }
+
+    public bool TryFindExactIntKeyRange(in SatsaviDB.Vdbe.Mem searchKey, out int start, out int end)
+    {
+        start = -1;
+        end = -1;
+        if ((searchKey.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+            return false;
+
+        EnsureExactIntKeyPositions(1);
+        if (_exactIntKeyPositions != null &&
+            _exactIntKeyPositions.TryGetValue(new ExactIntKey(searchKey.I, 0, 1), out var range))
+        {
+            start = range.Start;
+            end = range.End;
+            return true;
+        }
+
+        return false;
+    }
+
+    public bool TryFindExactIntKeyRange(long first, long second, int nSearch, out int start, out int end)
+    {
+        start = -1;
+        end = -1;
+        if ((uint)(nSearch - 1) > 1u)
+            return false;
+
+        EnsureExactIntKeyPositions(nSearch);
+        if (nSearch == 2 && TryFindExactIntKeyRangeFromGrid(first, second, out var rangeFromGrid))
+        {
+            start = rangeFromGrid.Start;
+            end = rangeFromGrid.End;
+            return true;
+        }
+
+        if (_exactIntKeyPositions != null &&
+            _exactIntKeyPositions.TryGetValue(new ExactIntKey(first, nSearch == 2 ? second : 0, nSearch), out var range))
+        {
+            start = range.Start;
+            end = range.End;
+            return true;
+        }
+
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryFindExactTwoIntKeyRange(long first, long second, out int start, out int end)
+    {
+        EnsureExactIntKeyPositions(2);
+        if (TryFindExactIntKeyRangeFromGrid(first, second, out var rangeFromGrid))
+        {
+            start = rangeFromGrid.Start;
+            end = rangeFromGrid.End;
+            return true;
+        }
+
+        if (_exactIntKeyPositions != null &&
+            _exactIntKeyPositions.TryGetValue(new ExactIntKey(first, second, 2), out var range))
+        {
+            start = range.Start;
+            end = range.End;
+            return true;
+        }
+
+        start = -1;
+        end = -1;
+        return false;
     }
 
     public void InvalidateExactKeyCache()
     {
         _exactIntKeyPositions = null;
+        _exactIntKeyRangeGrid = null;
+        _exactIntKeyGridFirstMin = 0;
+        _exactIntKeyGridSecondMin = 0;
+        _exactIntKeyGridFirstCount = 0;
+        _exactIntKeyGridSecondCount = 0;
         _exactIntKeyColumns = 0;
         _exactIntKeyEntryCount = -1;
     }
@@ -243,24 +357,121 @@ public class IndexInfo
 
     private void EnsureExactIntKeyPositions(int nSearch)
     {
-        if (_exactIntKeyPositions != null &&
+        if ((_exactIntKeyPositions != null || _exactIntKeyRangeGrid != null) &&
             _exactIntKeyColumns == nSearch &&
             _exactIntKeyEntryCount == Entries.Count)
             return;
 
-        var positions = new Dictionary<ExactIntKey, int>(Entries.Count);
+        _exactIntKeyRangeGrid = null;
+        _exactIntKeyGridFirstMin = 0;
+        _exactIntKeyGridSecondMin = 0;
+        _exactIntKeyGridFirstCount = 0;
+        _exactIntKeyGridSecondCount = 0;
+
+        if (nSearch == 2 && TryBuildExactIntKeyRangeGrid())
+        {
+            _exactIntKeyPositions = null;
+            _exactIntKeyColumns = nSearch;
+            _exactIntKeyEntryCount = Entries.Count;
+            return;
+        }
+
+        var positions = new Dictionary<ExactIntKey, ExactIntKeyRange>(Entries.Count);
         for (int i = 0; i < Entries.Count; i++)
         {
-            if (TryCreateExactIntKey(Entries[i].Keys, 0, nSearch, out var key) &&
-                !positions.ContainsKey(key))
+            if (TryCreateExactIntKey(Entries[i].Keys, 0, nSearch, out var key))
             {
-                positions.Add(key, i);
+                if (positions.TryGetValue(key, out var range))
+                    positions[key] = new ExactIntKeyRange(range.Start, i + 1);
+                else
+                    positions.Add(key, new ExactIntKeyRange(i, i + 1));
             }
         }
 
         _exactIntKeyPositions = positions;
         _exactIntKeyColumns = nSearch;
         _exactIntKeyEntryCount = Entries.Count;
+    }
+
+    private bool TryBuildExactIntKeyRangeGrid()
+    {
+        if (Entries.Count == 0)
+            return false;
+
+        long firstMin = long.MaxValue;
+        long firstMax = long.MinValue;
+        long secondMin = long.MaxValue;
+        long secondMax = long.MinValue;
+
+        for (int i = 0; i < Entries.Count; i++)
+        {
+            var keys = Entries[i].Keys;
+            if (keys.Length < 2 ||
+                (keys[0].Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0 ||
+                (keys[1].Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+                return false;
+
+            long first = keys[0].I;
+            long second = keys[1].I;
+            if (first < firstMin) firstMin = first;
+            if (first > firstMax) firstMax = first;
+            if (second < secondMin) secondMin = second;
+            if (second > secondMax) secondMax = second;
+        }
+
+        long firstCount = firstMax - firstMin + 1;
+        long secondCount = secondMax - secondMin + 1;
+        long cellCount = firstCount * secondCount;
+        if (firstCount <= 0 ||
+            secondCount <= 0 ||
+            firstCount > int.MaxValue ||
+            secondCount > int.MaxValue ||
+            cellCount <= 0 ||
+            cellCount > Math.Max(4096, Entries.Count * 4L))
+            return false;
+
+        var grid = new ExactIntKeyRange[(int)cellCount];
+        for (int i = 0; i < grid.Length; i++)
+            grid[i] = new ExactIntKeyRange(-1, -1);
+
+        for (int i = 0; i < Entries.Count; i++)
+        {
+            var keys = Entries[i].Keys;
+            int slot = checked((int)((keys[0].I - firstMin) * secondCount + (keys[1].I - secondMin)));
+            var existing = grid[slot];
+            grid[slot] = existing.Start >= 0
+                ? new ExactIntKeyRange(existing.Start, i + 1)
+                : new ExactIntKeyRange(i, i + 1);
+        }
+
+        _exactIntKeyRangeGrid = grid;
+        _exactIntKeyGridFirstMin = firstMin;
+        _exactIntKeyGridSecondMin = secondMin;
+        _exactIntKeyGridFirstCount = (int)firstCount;
+        _exactIntKeyGridSecondCount = (int)secondCount;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryFindExactIntKeyRangeFromGrid(long first, long second, out ExactIntKeyRange range)
+    {
+        range = default;
+        var grid = _exactIntKeyRangeGrid;
+        if (grid == null)
+            return false;
+
+        long firstOffset = first - _exactIntKeyGridFirstMin;
+        long secondOffset = second - _exactIntKeyGridSecondMin;
+        if ((uint)firstOffset >= (uint)_exactIntKeyGridFirstCount ||
+            (uint)secondOffset >= (uint)_exactIntKeyGridSecondCount)
+            return false;
+
+        int slot = (int)(firstOffset * _exactIntKeyGridSecondCount + secondOffset);
+        if ((uint)slot >= (uint)grid.Length)
+            return false;
+
+        range = grid[slot];
+        return range.Start >= 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -311,7 +522,25 @@ public class IndexInfo
             => obj is ExactIntKey other && Equals(other);
 
         public override int GetHashCode()
-            => HashCode.Combine(_a, _b, _count);
+        {
+            ulong hash = 14695981039346656037UL;
+            hash = (hash ^ (ulong)_a) * 1099511628211UL;
+            hash = (hash ^ (ulong)_b) * 1099511628211UL;
+            hash = (hash ^ (uint)_count) * 1099511628211UL;
+            return (int)(hash ^ (hash >> 32));
+        }
+    }
+
+    private readonly struct ExactIntKeyRange
+    {
+        public readonly int Start;
+        public readonly int End;
+
+        public ExactIntKeyRange(int start, int end)
+        {
+            Start = start;
+            End = end;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
