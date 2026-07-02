@@ -1052,6 +1052,41 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static bool TryGetTwoCachedProjectionRegs(
+        List<ResultColumn> resultExprs,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs,
+        out int firstReg,
+        out int secondReg)
+    {
+        firstReg = -1;
+        secondReg = -1;
+        if (columnRegs == null || resultExprs.Count != 2)
+            return false;
+
+        if (!TryGetCachedProjectionReg(resultExprs[0].Expression, ctx, columnRegs, out firstReg))
+            return false;
+
+        return TryGetCachedProjectionReg(resultExprs[1].Expression, ctx, columnRegs, out secondReg);
+    }
+
+    private static bool TryGetCachedProjectionReg(
+        Expr? expr,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int> columnRegs,
+        out int reg)
+    {
+        reg = -1;
+        if (expr?.Kind != ExprKind.Column)
+            return false;
+
+        var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        if (colInfo?.IsGenerated == true && !colInfo.IsStored)
+            return false;
+
+        return columnRegs.TryGetValue((cursor, col), out reg);
+    }
+
     private static Dictionary<(int Cursor, int Column), int>? BuildIndexPrefixColumnCache(
         IndexInfo index,
         TableInfo table,

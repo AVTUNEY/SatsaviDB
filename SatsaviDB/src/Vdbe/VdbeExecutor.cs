@@ -127,6 +127,66 @@ public sealed partial class VdbeExecutor
         return true;
     }
 
+    private bool TryReturnIndexTableResult3(
+        int tableCursor,
+        int firstPc,
+        int nOp,
+        VdbeOp[] aOp)
+    {
+        if (firstPc + 3 >= nOp)
+            return false;
+
+        var firstIndexColumn = aOp[firstPc];
+        var secondIndexColumn = aOp[firstPc + 1];
+        var tableColumn = aOp[firstPc + 2];
+        var result = aOp[firstPc + 3];
+
+        if (firstIndexColumn.Opcode != Opcode.Column ||
+            secondIndexColumn.Opcode != Opcode.Column ||
+            firstIndexColumn.P1 != secondIndexColumn.P1 ||
+            tableColumn.Opcode != Opcode.FastColumn ||
+            tableColumn.P1 != tableCursor ||
+            result.Opcode != Opcode.ResultRow3 ||
+            result.P1 != firstIndexColumn.P3 ||
+            result.P2 != secondIndexColumn.P3 ||
+            result.P3 != tableColumn.P3)
+        {
+            return false;
+        }
+
+        var indexCur = _v.Cursor(firstIndexColumn.P1);
+        var tableCur = _v.Cursor(tableCursor);
+        if (indexCur?.IndexData == null ||
+            tableCur == null ||
+            indexCur.NullRow ||
+            tableCur.NullRow ||
+            (uint)indexCur.IndexReadIdx >= (uint)indexCur.IndexData.Entries.Count)
+        {
+            return false;
+        }
+
+        if (_v.PResultRow == null || _v.PResultRow.Length < 3)
+            _v.PResultRow = MemArrayPool.Rent(3);
+
+        var row = _v.PResultRow;
+        var keys = indexCur.IndexData.Entries[indexCur.IndexReadIdx].Keys;
+        if ((uint)firstIndexColumn.P2 < (uint)keys.Length)
+            ShallowCopy(keys[firstIndexColumn.P2], ref row[0]);
+        else
+            row[0].SetNull();
+
+        if ((uint)secondIndexColumn.P2 < (uint)keys.Length)
+            ShallowCopy(keys[secondIndexColumn.P2], ref row[1]);
+        else
+            row[1].SetNull();
+
+        if (!TryReadColumnFast(tableCur, tableColumn.P2, ref row[2], _v.CacheCtr))
+            return false;
+
+        _v.Pc = firstPc + 4;
+        return true;
+    }
+
     private static bool TryGetSimpleRowidSeekResultShape(
         int cursor,
         int firstPc,
@@ -1235,6 +1295,29 @@ public sealed partial class VdbeExecutor
                         return StepResult.Row;
                     }
 
+                case Opcode.ResultRow2:
+                    {
+                        if (_v.PResultRow == null || _v.PResultRow.Length < 2)
+                            _v.PResultRow = MemArrayPool.Rent(2);
+                        var row = _v.PResultRow;
+                        ShallowCopy(aMem[op.P1], ref row[0]);
+                        ShallowCopy(aMem[op.P2], ref row[1]);
+                        _v.Pc = nextPc;
+                        return StepResult.Row;
+                    }
+
+                case Opcode.ResultRow3:
+                    {
+                        if (_v.PResultRow == null || _v.PResultRow.Length < 3)
+                            _v.PResultRow = MemArrayPool.Rent(3);
+                        var row = _v.PResultRow;
+                        ShallowCopy(aMem[op.P1], ref row[0]);
+                        ShallowCopy(aMem[op.P2], ref row[1]);
+                        ShallowCopy(aMem[op.P3], ref row[2]);
+                        _v.Pc = nextPc;
+                        return StepResult.Row;
+                    }
+
                 case Opcode.OpenRead:
                 case Opcode.OpenWrite:
                     {
@@ -2256,6 +2339,11 @@ public sealed partial class VdbeExecutor
                                 }
                             }
                             if (exists && !existsOnly) cur.NullRow = false;
+
+                            if (exists &&
+                                !existsOnly &&
+                                TryReturnIndexTableResult3(op.P1, nextPc, nOp, aOp))
+                                return StepResult.Row;
 
                             if (exists &&
                                 op.P5 == 0 &&

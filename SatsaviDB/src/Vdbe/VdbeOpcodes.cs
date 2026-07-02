@@ -31,6 +31,8 @@ public enum Opcode : int
     Copy = 31,
     Move = 32,
     ResultRow = 33,
+    ResultRow2 = 34,
+    ResultRow3 = 35,
     Add = 40,
     Subtract = 41,
     Multiply = 42,
