@@ -3479,6 +3479,31 @@ public sealed partial class VdbeExecutor
                         var row = s.Row(physIdx);
                         int dataStart = s.NOrderBy;
                         int nData2 = op.P3;
+                        if (nextPc < nOp &&
+                            aOp[nextPc].Opcode == Opcode.ResultRow &&
+                            aOp[nextPc].P1 == op.P2 &&
+                            aOp[nextPc].P2 == nData2)
+                        {
+                            if (_v.PResultRow == null || _v.PResultRow.Length < nData2)
+                                _v.PResultRow = MemArrayPool.Rent(nData2);
+
+                            var resultRow = _v.PResultRow;
+                            if (s.ProjectFirstKeyAsData && nData2 > 0 && row.Length > 0)
+                            {
+                                ShallowCopy(row[0], ref resultRow[0]);
+                                for (int k = 1; k < nData2 && (dataStart + k - 1) < row.Length; k++)
+                                    ShallowCopy(row[dataStart + k - 1], ref resultRow[k]);
+                            }
+                            else
+                            {
+                                for (int k = 0; k < nData2 && (dataStart + k) < row.Length; k++)
+                                    ShallowCopy(row[dataStart + k], ref resultRow[k]);
+                            }
+
+                            _v.Pc = nextPc + 1;
+                            return StepResult.Row;
+                        }
+
                         if (s.ProjectFirstKeyAsData && nData2 > 0 && row.Length > 0)
                         {
                             Copy(row[0], ref aMem[op.P2]);
