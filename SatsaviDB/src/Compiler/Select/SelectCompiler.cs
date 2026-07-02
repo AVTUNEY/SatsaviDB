@@ -4201,8 +4201,6 @@ public static partial class SelectCompiler
                 if (indexProbe[i] != null)
                 {
                     b.AddOp4Int(Opcode.IdxGT, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], idxProbeKeyCols[i]);
-                    int rowidR2 = ctx.AllocTemp();
-                    b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
                     if (innerIndexCoversJoinBody[i] && innerIndexInfo[i] != null && innerTableInfo[i] != null)
                     {
                         var requiredInnerColumns = CollectReferencedTableColumnsForCache(
@@ -4213,6 +4211,12 @@ public static partial class SelectCompiler
                             sel.OrderBy,
                             lateWhere,
                             indexProbe[i]!.Value.Residual);
+                        int rowidR2 = -1;
+                        if (CoveredCacheNeedsRowid(innerTableInfo[i]!, requiredInnerColumns))
+                        {
+                            rowidR2 = ctx.AllocTemp();
+                            b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
+                        }
                         var innerCoveredRegs = EmitCoveredIndexColumnCache(
                             innerIndexInfo[i]!,
                             innerTableInfo[i]!,
@@ -4230,6 +4234,8 @@ public static partial class SelectCompiler
                     }
                     else
                     {
+                        int rowidR2 = ctx.AllocTemp();
+                        b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
                         int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR2);
                         b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i], innerIndexInfo[i]);
                         if (innerIndexInfo[i] != null && innerTableInfo[i] != null)
@@ -6022,8 +6028,6 @@ public static partial class SelectCompiler
                     if (indexProbeA[i] != null)
                     {
                         b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
-                        int rowidR3 = ctx.AllocTemp();
-                        b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
                         if (innerIndexCoversJoinBodyA[i] && innerIndexInfoA[i] != null && innerTableInfoA[i] != null)
                         {
                             var requiredInnerColumnsA = CollectReferencedTableColumnsForCache(
@@ -6036,6 +6040,12 @@ public static partial class SelectCompiler
                                 indexProbeA[i]!.Value.Residual,
                                 sel.Having,
                                 sel.GroupBy);
+                            int rowidR3 = -1;
+                            if (CoveredCacheNeedsRowid(innerTableInfoA[i]!, requiredInnerColumnsA))
+                            {
+                                rowidR3 = ctx.AllocTemp();
+                                b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
+                            }
                             var innerCoveredRegsA = EmitCoveredIndexColumnCache(
                                 innerIndexInfoA[i]!,
                                 innerTableInfoA[i]!,
@@ -6053,6 +6063,8 @@ public static partial class SelectCompiler
                         }
                         else if (!indexProbeRowidOnlyA[i])
                         {
+                            int rowidR3 = ctx.AllocTemp();
+                            b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
                             int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
                             b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i], innerIndexInfoA[i]);
                             if (innerIndexInfoA[i] != null && innerTableInfoA[i] != null)

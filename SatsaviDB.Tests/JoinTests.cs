@@ -904,7 +904,7 @@ public class JoinTests : IDisposable
         """, col: 1);
 
         Assert.Contains("OpenIndex", opcodes);
-        Assert.Contains("IdxRowid", opcodes);
+        Assert.DoesNotContain("IdxRowid", opcodes);
         Assert.DoesNotContain("NotExists", opcodes);
         Assert.DoesNotContain("SCopy", opcodes);
     }
