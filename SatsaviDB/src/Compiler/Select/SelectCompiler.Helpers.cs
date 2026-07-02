@@ -1155,29 +1155,52 @@ public static partial class SelectCompiler
         TableInfo table,
         int tableCursor,
         int indexCursor,
-        CompileContext ctx,
-        Dictionary<string, int>? literalRegs)
+        CompileContext ctx)
     {
-        if (literalRegs == null || expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
+        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
             return false;
 
         string op = expr.Name ?? "";
         if (string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase))
         {
-            return TryEmitCoveredIndexStringJumpIfFalse(expr.Args[0], falseLabel, index, table, tableCursor, indexCursor, ctx, literalRegs) &&
-                   TryEmitCoveredIndexStringJumpIfFalse(expr.Args[1], falseLabel, index, table, tableCursor, indexCursor, ctx, literalRegs);
+            return TryEmitCoveredIndexStringJumpIfFalse(expr.Args[0], falseLabel, index, table, tableCursor, indexCursor, ctx) &&
+                   TryEmitCoveredIndexStringJumpIfFalse(expr.Args[1], falseLabel, index, table, tableCursor, indexCursor, ctx);
         }
 
-        if (!TryGetCoveredIndexStringComparison(expr.Args[0], expr.Args[1], op, index, table, tableCursor, ctx, literalRegs,
-                out int indexColumn, out int literalReg) &&
-            !TryGetCoveredIndexStringComparison(expr.Args[1], expr.Args[0], FlipPredicateComparisonOp(op), index, table, tableCursor, ctx, literalRegs,
-                out indexColumn, out literalReg))
+        if (!TryGetCoveredIndexStringComparison(expr.Args[0], expr.Args[1], op, index, table, tableCursor, ctx,
+                out int indexColumn, out var literalValue) &&
+            !TryGetCoveredIndexStringComparison(expr.Args[1], expr.Args[0], FlipPredicateComparisonOp(op), index, table, tableCursor, ctx,
+                out indexColumn, out literalValue))
         {
             return false;
         }
 
-        ctx.Builder.AddOp4Int(Opcode.IndexColumnStringNe, indexCursor, falseLabel, indexColumn, literalReg);
+        ctx.Builder.AddOp4(Opcode.IndexColumnStringNe, indexCursor, falseLabel, indexColumn,
+            new P4Union { Blob = Encoding.UTF8.GetBytes(literalValue) }, P4Type.Blob);
         return true;
+    }
+
+    private static bool CanEmitCoveredIndexStringJumpIfFalse(
+        Expr expr,
+        IndexInfo index,
+        TableInfo table,
+        int tableCursor,
+        CompileContext ctx)
+    {
+        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
+            return false;
+
+        string op = expr.Name ?? "";
+        if (string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase))
+        {
+            return CanEmitCoveredIndexStringJumpIfFalse(expr.Args[0], index, table, tableCursor, ctx) &&
+                   CanEmitCoveredIndexStringJumpIfFalse(expr.Args[1], index, table, tableCursor, ctx);
+        }
+
+        return TryGetCoveredIndexStringComparison(expr.Args[0], expr.Args[1], op, index, table, tableCursor, ctx,
+                   out _, out _) ||
+               TryGetCoveredIndexStringComparison(expr.Args[1], expr.Args[0], FlipPredicateComparisonOp(op), index, table, tableCursor, ctx,
+                   out _, out _);
     }
 
     private static bool TryGetCoveredIndexStringComparison(
@@ -1188,12 +1211,11 @@ public static partial class SelectCompiler
         TableInfo table,
         int tableCursor,
         CompileContext ctx,
-        Dictionary<string, int> literalRegs,
         out int indexColumn,
-        out int literalReg)
+        out string literalValue)
     {
         indexColumn = -1;
-        literalReg = -1;
+        literalValue = "";
         if (op is not ("=" or "==") ||
             columnExpr.Kind != ExprKind.Column ||
             columnExpr.Collation != null ||
@@ -1221,7 +1243,8 @@ public static partial class SelectCompiler
             }
         }
 
-        return indexColumn >= 0 && literalRegs.TryGetValue(literalExpr.StrVal ?? "", out literalReg);
+        literalValue = literalExpr.StrVal ?? "";
+        return indexColumn >= 0;
     }
 
     private static bool TryGetCachedStringComparison(

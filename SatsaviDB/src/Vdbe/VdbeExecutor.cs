@@ -1221,8 +1221,15 @@ public sealed partial class VdbeExecutor
                         if (_v.PResultRow == null || _v.PResultRow.Length < n)
                             _v.PResultRow = MemArrayPool.Rent(n);
                         var row = _v.PResultRow;
-                        for (int i = 0; i < n; i++)
-                            ShallowCopy(aMem[op.P1 + i], ref row[i]);
+                        if (n == 1)
+                        {
+                            CopySingleResult(in aMem[op.P1], ref row[0]);
+                        }
+                        else
+                        {
+                            for (int i = 0; i < n; i++)
+                                ShallowCopy(aMem[op.P1 + i], ref row[i]);
+                        }
                         _v.Pc = nextPc;
                         return StepResult.Row;
                     }
@@ -2526,13 +2533,25 @@ public sealed partial class VdbeExecutor
                         }
 
                         ref readonly var lhs = ref keys[keyColumn];
-                        ref readonly var rhs = ref aMem[op.P4.I];
-                        bool equal = (lhs.Flags & MemFlags.Str) != 0 &&
-                                     (rhs.Flags & MemFlags.Str) != 0 &&
-                                     lhs.N == rhs.N &&
-                                     lhs.Z != null &&
-                                     rhs.Z != null &&
-                                     lhs.Z.AsSpan(0, lhs.N).SequenceEqual(rhs.Z.AsSpan(0, rhs.N));
+                        bool equal;
+                        if (op.P4.Blob != null)
+                        {
+                            var rhsBytes = op.P4.Blob;
+                            equal = (lhs.Flags & MemFlags.Str) != 0 &&
+                                    lhs.N == rhsBytes.Length &&
+                                    lhs.Z != null &&
+                                    lhs.Z.AsSpan(0, lhs.N).SequenceEqual(rhsBytes);
+                        }
+                        else
+                        {
+                            ref readonly var rhs = ref aMem[op.P4.I];
+                            equal = (lhs.Flags & MemFlags.Str) != 0 &&
+                                    (rhs.Flags & MemFlags.Str) != 0 &&
+                                    lhs.N == rhs.N &&
+                                    lhs.Z != null &&
+                                    rhs.Z != null &&
+                                    lhs.Z.AsSpan(0, lhs.N).SequenceEqual(rhs.Z.AsSpan(0, rhs.N));
+                        }
                         if (!equal)
                         {
                             pc = op.P2;

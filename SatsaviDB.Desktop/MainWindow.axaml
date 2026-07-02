@@ -12,7 +12,7 @@
             <Grid ColumnDefinitions="Auto,8,*,8,Auto,8,Auto,16,Auto,8,Auto">
                 <TextBlock Grid.Column="0" Text="Database:" VerticalAlignment="Center" Foreground="#CCC" FontSize="13" />
                 <TextBox Grid.Column="2" x:Name="ConnectionBox"
-                         Watermark=":memory:  or  /path/to/file.db"
+                         PlaceholderText=":memory:  or  /path/to/file.db"
                          Text=":memory:"
                          FontFamily="Menlo,Consolas,monospace"
                          FontSize="13"

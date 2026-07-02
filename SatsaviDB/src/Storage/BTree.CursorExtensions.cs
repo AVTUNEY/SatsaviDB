@@ -407,6 +407,29 @@ internal static class BtCursorExt
         return true;
     }
 
+    public static bool TryGetLocalPayloadAndIntegerKey(this BtCursor cur, out long intKey, out ReadOnlySpan<byte> payload)
+    {
+        intKey = 0;
+        payload = default;
+        if (cur.EState != CursorState.Valid)
+            return false;
+
+        var page = cur.PPage!;
+        var (cellOff, ci) = GetCurrentCell(cur);
+        intKey = ci.NKey;
+        if (ci.NPayload == 0)
+        {
+            payload = ReadOnlySpan<byte>.Empty;
+            return true;
+        }
+
+        if (ci.NPayload > ci.NLocal)
+            return false;
+
+        payload = page.Data!.AsSpan(cellOff + ci.PayloadOffset, (int)ci.NPayload);
+        return true;
+    }
+
     private static ResultCode ReadOverflow(BtCursor cur, uint ovflPgno,
         uint offset, uint amt, Span<byte> dest)
     {

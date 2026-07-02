@@ -125,6 +125,35 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CopySingleResult(in Mem src, ref Mem dst)
+    {
+        var flags = src.Flags;
+        const MemFlags complexFlags = MemFlags.Str | MemFlags.Blob | MemFlags.Dyn | MemFlags.Agg;
+        if (((flags | dst.Flags) & complexFlags) == 0 &&
+            src.RowSet == null &&
+            src.BloomFilter == null &&
+            dst.RowSet == null &&
+            dst.BloomFilter == null)
+        {
+            dst.I = src.I;
+            dst.R = src.R;
+            dst.N = src.N;
+            dst.NZero = src.NZero;
+            dst.Z = null;
+            dst.Obj = null;
+            dst.XDel = null;
+            dst.RowSet = null;
+            dst.BloomFilter = null;
+            dst.Flags = flags;
+            dst.Enc = src.Enc;
+            dst.ESubtype = src.ESubtype;
+            return;
+        }
+
+        ShallowCopy(in src, ref dst);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ArithOp(in Mem a, in Mem b, ref Mem res, char op)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)

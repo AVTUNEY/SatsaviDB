@@ -3133,12 +3133,20 @@ public static partial class SelectCompiler
 
                         var residualWhere = RemovePlannedAccessTerms(sel.Where, qplan);
                         Dictionary<string, int>? coveredPredicateStringLiteralRegs = null;
+                        bool canUseCoveredPredicateStringFastPath = false;
                         if (qplan.RemainingTerms.Count > 0 &&
                             (!hasOrderBy || canUseIndexOrder) &&
                             CanUseCoveredIndexResult(idxInfo3, tInfo, resultExprs, ctx) &&
                             CanEvaluatePredicateFromCoveredIndex(idxInfo3, tInfo, residualWhere, ctx))
                         {
-                            coveredPredicateStringLiteralRegs = HoistStringLiteralRegs(residualWhere, ctx, b);
+                            canUseCoveredPredicateStringFastPath = CanEmitCoveredIndexStringJumpIfFalse(
+                                residualWhere!,
+                                idxInfo3,
+                                tInfo,
+                                tCursor,
+                                ctx);
+                            if (!canUseCoveredPredicateStringFastPath)
+                                coveredPredicateStringLiteralRegs = HoistStringLiteralRegs(residualWhere, ctx, b);
                         }
 
                         int idxLoopTop = b.Vdbe.NOp;
@@ -3259,15 +3267,15 @@ public static partial class SelectCompiler
                                 : new Dictionary<(int Cursor, int Column), int>(2);
 
                             int coveredPredicateSkip = b.MakeLabel();
-                            if (!TryEmitCoveredIndexStringJumpIfFalse(
+                            if (!canUseCoveredPredicateStringFastPath ||
+                                !TryEmitCoveredIndexStringJumpIfFalse(
                                     residualWhere!,
                                     coveredPredicateSkip,
                                     idxInfo3,
                                     tInfo,
                                     tCursor,
                                     idxCsr3,
-                                    ctx,
-                                    coveredPredicateStringLiteralRegs))
+                                    ctx))
                             {
                                 var requiredCoveredPredicateColumns = CollectReferencedTableColumnsForCache(
                                     tInfo,

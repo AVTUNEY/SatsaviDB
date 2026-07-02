@@ -422,12 +422,11 @@ public class QueryOptimizationTests : IDisposable
             if (opcode == "Column")
                 columnReads++;
         Assert.Equal(1, columnReads);
-        int stringLiteral = opcodes.IndexOf("String8");
         int loopGuard = opcodes.IndexOf("IdxGT");
         int directCompare = opcodes.IndexOf("IndexColumnStringNe");
         int firstColumn = opcodes.IndexOf("Column");
-        Assert.True(stringLiteral >= 0);
-        Assert.True(loopGuard > stringLiteral);
+        Assert.DoesNotContain("String8", opcodes);
+        Assert.True(loopGuard >= 0);
         Assert.True(directCompare > loopGuard);
         Assert.True(firstColumn > directCompare);
     }

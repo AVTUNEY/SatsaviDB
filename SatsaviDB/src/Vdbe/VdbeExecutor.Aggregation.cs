@@ -313,7 +313,9 @@ public sealed partial class VdbeExecutor
             long upper = upperReg > 0 ? IntVal(_v.AMem[upperReg]) : 0;
             while (rc == ResultCode.OK && found && !outerBt.Eof())
             {
-                long rowid = outerBt.IntegerKey();
+                bool hasLocalPayload = outerBt.TryGetLocalPayloadAndIntegerKey(out long rowid, out var localPayload);
+                if (!hasLocalPayload)
+                    rowid = outerBt.IntegerKey();
                 if (upperMode == 1)
                 {
                     if (rowid >= upper)
@@ -326,28 +328,34 @@ public sealed partial class VdbeExecutor
                 }
 
                 outer.NullRow = false;
-                InvalidateCursorRowCache(outer);
 
-                bool keyNull;
-                long innerRowid;
-                bool valueNull;
-                long intValue;
-                if (TryReadTwoInt64ColumnsLocalNoCache(outer, joinColumn, sumColumn,
-                        out keyNull, out innerRowid, out valueNull, out intValue) ||
-                    TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
-                        out keyNull, out innerRowid, out valueNull, out intValue))
+                bool keyNull = false;
+                long innerRowid = 0;
+                bool valueNull = false;
+                long intValue = 0;
+                bool hasIntPair = hasLocalPayload &&
+                                  TryReadTwoInt64ColumnsLocalNoCache(localPayload, joinColumn, sumColumn,
+                                      out keyNull, out innerRowid, out valueNull, out intValue);
+                if (!hasIntPair)
+                {
+                    InvalidateCursorRowCache(outer);
+                    hasIntPair = TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
+                        out keyNull, out innerRowid, out valueNull, out intValue);
+                }
+
+                if (hasIntPair)
                 {
                     if (!keyNull)
                     {
                         bool exists;
                         if (hasSmallInnerRowidSet)
                         {
-                            long offset = innerRowid - smallInnerRowidBase;
-                            exists = smallInnerRowidsDense
-                                ? (ulong)offset < (uint)smallInnerRowidLength
-                                : smallInnerRowids != null &&
-                                  (ulong)offset < (uint)smallInnerRowidLength &&
-                                  smallInnerRowids[(int)offset] != 0;
+                            exists = SmallRowidSetContains(
+                                smallInnerRowids,
+                                smallInnerRowidBase,
+                                smallInnerRowidLength,
+                                smallInnerRowidsDense,
+                                innerRowid);
                         }
                         else
                         {
@@ -362,6 +370,7 @@ public sealed partial class VdbeExecutor
                 }
                 else
                 {
+                    InvalidateCursorRowCache(outer);
                     key.Release();
                     value.Release();
                     if (TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) &&
@@ -371,12 +380,12 @@ public sealed partial class VdbeExecutor
                         bool exists;
                         if (hasSmallInnerRowidSet)
                         {
-                            long offset = fallbackInnerRowid - smallInnerRowidBase;
-                            exists = smallInnerRowidsDense
-                                ? (ulong)offset < (uint)smallInnerRowidLength
-                                : smallInnerRowids != null &&
-                                  (ulong)offset < (uint)smallInnerRowidLength &&
-                                  smallInnerRowids[(int)offset] != 0;
+                            exists = SmallRowidSetContains(
+                                smallInnerRowids,
+                                smallInnerRowidBase,
+                                smallInnerRowidLength,
+                                smallInnerRowidsDense,
+                                fallbackInnerRowid);
                         }
                         else
                         {
@@ -679,7 +688,9 @@ public sealed partial class VdbeExecutor
             long upper = upperReg > 0 ? IntVal(_v.AMem[upperReg]) : 0;
             while (rc == ResultCode.OK && found && !outerBt.Eof())
             {
-                long rowid = outerBt.IntegerKey();
+                bool hasLocalPayload = outerBt.TryGetLocalPayloadAndIntegerKey(out long rowid, out var localPayload);
+                if (!hasLocalPayload)
+                    rowid = outerBt.IntegerKey();
                 if (upperMode == 1)
                 {
                     if (rowid >= upper)
@@ -692,17 +703,24 @@ public sealed partial class VdbeExecutor
                 }
 
                 outer.NullRow = false;
-                InvalidateCursorRowCache(outer);
 
-                bool keyNull;
-                long innerRowid;
-                bool valueNull;
-                long intValue;
-                bool hasIntPair = TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
-                    out keyNull, out innerRowid, out valueNull, out intValue);
+                bool keyNull = false;
+                long innerRowid = 0;
+                bool valueNull = false;
+                long intValue = 0;
+                bool hasIntPair = hasLocalPayload &&
+                                  TryReadTwoInt64ColumnsLocalNoCache(localPayload, joinColumn, sumColumn,
+                                      out keyNull, out innerRowid, out valueNull, out intValue);
+                if (!hasIntPair)
+                {
+                    InvalidateCursorRowCache(outer);
+                    hasIntPair = TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
+                        out keyNull, out innerRowid, out valueNull, out intValue);
+                }
 
                 if (!hasIntPair)
                 {
+                    InvalidateCursorRowCache(outer);
                     key.Release();
                     value.Release();
                     if (!TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) ||
@@ -726,12 +744,12 @@ public sealed partial class VdbeExecutor
                 bool exists;
                 if (hasSmallInnerRowidSet)
                 {
-                    long offset = innerRowid - smallInnerRowidBase;
-                    exists = smallInnerRowidsDense
-                        ? (ulong)offset < (uint)smallInnerRowidLength
-                        : smallInnerRowids != null &&
-                          (ulong)offset < (uint)smallInnerRowidLength &&
-                          smallInnerRowids[(int)offset] != 0;
+                    exists = SmallRowidSetContains(
+                        smallInnerRowids,
+                        smallInnerRowidBase,
+                        smallInnerRowidLength,
+                        smallInnerRowidsDense,
+                        innerRowid);
                 }
                 else
                 {
