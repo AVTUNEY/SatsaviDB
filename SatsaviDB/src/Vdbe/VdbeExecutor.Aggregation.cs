@@ -328,14 +328,31 @@ public sealed partial class VdbeExecutor
                 outer.NullRow = false;
                 InvalidateCursorRowCache(outer);
 
-                if (TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
-                        out bool keyNull, out long innerRowid, out bool valueNull, out long intValue))
+                bool keyNull;
+                long innerRowid;
+                bool valueNull;
+                long intValue;
+                if (TryReadTwoInt64ColumnsLocalNoCache(outer, joinColumn, sumColumn,
+                        out keyNull, out innerRowid, out valueNull, out intValue) ||
+                    TryReadTwoInt64ColumnsFast(outer, joinColumn, sumColumn, _v.CacheCtr,
+                        out keyNull, out innerRowid, out valueNull, out intValue))
                 {
                     if (!keyNull)
                     {
-                        bool exists = hasSmallInnerRowidSet
-                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, smallInnerRowidsDense, innerRowid)
-                            : RowidExistsWithCache(inner, innerBt, innerRowid);
+                        bool exists;
+                        if (hasSmallInnerRowidSet)
+                        {
+                            long offset = innerRowid - smallInnerRowidBase;
+                            exists = smallInnerRowidsDense
+                                ? (ulong)offset < (uint)smallInnerRowidLength
+                                : smallInnerRowids != null &&
+                                  (ulong)offset < (uint)smallInnerRowidLength &&
+                                  smallInnerRowids[(int)offset] != 0;
+                        }
+                        else
+                        {
+                            exists = RowidExistsWithCache(inner, innerBt, innerRowid);
+                        }
 
                         if (exists && !valueNull)
                         {
@@ -351,9 +368,20 @@ public sealed partial class VdbeExecutor
                         (key.Flags & MemFlags.Null) == 0)
                     {
                         long fallbackInnerRowid = IntVal(key);
-                        bool exists = hasSmallInnerRowidSet
-                            ? SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, smallInnerRowidsDense, fallbackInnerRowid)
-                            : RowidExistsWithCache(inner, innerBt, fallbackInnerRowid);
+                        bool exists;
+                        if (hasSmallInnerRowidSet)
+                        {
+                            long offset = fallbackInnerRowid - smallInnerRowidBase;
+                            exists = smallInnerRowidsDense
+                                ? (ulong)offset < (uint)smallInnerRowidLength
+                                : smallInnerRowids != null &&
+                                  (ulong)offset < (uint)smallInnerRowidLength &&
+                                  smallInnerRowids[(int)offset] != 0;
+                        }
+                        else
+                        {
+                            exists = RowidExistsWithCache(inner, innerBt, fallbackInnerRowid);
+                        }
 
                         if (exists)
                         {
@@ -362,8 +390,7 @@ public sealed partial class VdbeExecutor
                     }
                 }
 
-                rc = outerBt.Next(0);
-                found = rc == ResultCode.OK && !outerBt.Eof();
+                AdvanceAggregateCursor(outerBt, out rc, out found);
             }
 
             if (!hasValue)
@@ -681,8 +708,7 @@ public sealed partial class VdbeExecutor
                     if (!TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) ||
                         (key.Flags & MemFlags.Null) != 0)
                     {
-                        rc = outerBt.Next(0);
-                        found = rc == ResultCode.OK && !outerBt.Eof();
+                        AdvanceAggregateCursor(outerBt, out rc, out found);
                         continue;
                     }
 
@@ -692,8 +718,7 @@ public sealed partial class VdbeExecutor
                 }
                 else if (keyNull)
                 {
-                    rc = outerBt.Next(0);
-                    found = rc == ResultCode.OK && !outerBt.Eof();
+                    AdvanceAggregateCursor(outerBt, out rc, out found);
                     continue;
                 }
 
@@ -701,7 +726,12 @@ public sealed partial class VdbeExecutor
                 bool exists;
                 if (hasSmallInnerRowidSet)
                 {
-                    exists = SmallRowidSetContains(smallInnerRowids, smallInnerRowidBase, smallInnerRowidLength, smallInnerRowidsDense, innerRowid);
+                    long offset = innerRowid - smallInnerRowidBase;
+                    exists = smallInnerRowidsDense
+                        ? (ulong)offset < (uint)smallInnerRowidLength
+                        : smallInnerRowids != null &&
+                          (ulong)offset < (uint)smallInnerRowidLength &&
+                          smallInnerRowids[(int)offset] != 0;
                 }
                 else
                 {
@@ -728,8 +758,7 @@ public sealed partial class VdbeExecutor
                     {
                         if (!innerPositioned && !PositionRowid(inner, innerBt, innerRowid))
                         {
-                            rc = outerBt.Next(0);
-                            found = rc == ResultCode.OK && !outerBt.Eof();
+                            AdvanceAggregateCursor(outerBt, out rc, out found);
                             continue;
                         }
 
@@ -790,8 +819,7 @@ public sealed partial class VdbeExecutor
                     }
                 }
 
-                rc = outerBt.Next(0);
-                found = rc == ResultCode.OK && !outerBt.Eof();
+                AdvanceAggregateCursor(outerBt, out rc, out found);
             }
 
             if (nullGroup != null)
@@ -821,6 +849,20 @@ public sealed partial class VdbeExecutor
             if (denseLabelSeen != null)
                 ArrayPool<byte>.Shared.Return(denseLabelSeen);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AdvanceAggregateCursor(BtCursor cursor, out ResultCode rc, out bool found)
+    {
+        if (cursor.TryNextOnCurrentLeaf())
+        {
+            rc = ResultCode.OK;
+            found = true;
+            return;
+        }
+
+        rc = cursor.Next(0);
+        found = rc == ResultCode.OK && !cursor.Eof();
     }
 
     private static void SetRowidJoinGroupLabel(ref Mem dest, string? label)

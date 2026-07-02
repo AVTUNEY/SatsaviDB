@@ -550,6 +550,15 @@ public sealed partial class VdbeExecutor
             return false;
         }
 
+        if (firstColumn == 1 && secondColumn == 2 &&
+            TryReadInt64ColumnsOneTwo(payload, hdrSize, pos,
+                out firstNull, out firstValue, out secondNull, out secondValue))
+            return true;
+        if (firstColumn == 2 && secondColumn == 1 &&
+            TryReadInt64ColumnsOneTwo(payload, hdrSize, pos,
+                out secondNull, out secondValue, out firstNull, out firstValue))
+            return true;
+
         int maxColumn = firstColumn > secondColumn ? firstColumn : secondColumn;
         int headerEnd = (int)hdrSize;
         uint dataOffset = hdrSize;
@@ -599,6 +608,36 @@ public sealed partial class VdbeExecutor
             return false;
 
         return true;
+    }
+
+    private static bool TryReadInt64ColumnsOneTwo(
+        ReadOnlySpan<byte> payload,
+        uint hdrSize,
+        int pos,
+        out bool firstNull,
+        out long firstValue,
+        out bool secondNull,
+        out long secondValue)
+    {
+        firstNull = false;
+        firstValue = 0;
+        secondNull = false;
+        secondValue = 0;
+
+        int headerEnd = (int)hdrSize;
+        if (!TryReadRecordVarInt(payload, pos, headerEnd, out uint serial0, out int bytesRead0))
+            return false;
+        pos += bytesRead0;
+        if (!TryReadRecordVarInt(payload, pos, headerEnd, out uint serial1, out int bytesRead1))
+            return false;
+        pos += bytesRead1;
+        if (!TryReadRecordVarInt(payload, pos, headerEnd, out uint serial2, out _))
+            return false;
+
+        uint offset1 = hdrSize + (uint)VdbeMem.SerialTypeLen(serial0);
+        uint offset2 = offset1 + (uint)VdbeMem.SerialTypeLen(serial1);
+        return TryDecodeInt64SerialFromPayload(payload, offset1, serial1, out firstNull, out firstValue) &&
+               TryDecodeInt64SerialFromPayload(payload, offset2, serial2, out secondNull, out secondValue);
     }
 
     private static bool TryReadInt64ColumnFast(
@@ -714,25 +753,56 @@ public sealed partial class VdbeExecutor
     {
         isNull = false;
         value = 0;
-        if (serialType == 0)
+        switch (serialType)
         {
-            isNull = true;
-            return true;
+            case 0:
+                isNull = true;
+                return true;
+            case 1:
+                if (offset + 1 > (uint)payload.Length)
+                    return false;
+                value = (sbyte)payload[(int)offset];
+                return true;
+            case 2:
+                if (offset + 2 > (uint)payload.Length)
+                    return false;
+                value = BinaryPrimitives.ReadInt16BigEndian(payload.Slice((int)offset, 2));
+                return true;
+            case 3:
+                if (offset + 3 > (uint)payload.Length)
+                    return false;
+                value = ((sbyte)payload[(int)offset] << 16) |
+                        (payload[(int)offset + 1] << 8) |
+                        payload[(int)offset + 2];
+                return true;
+            case 4:
+                if (offset + 4 > (uint)payload.Length)
+                    return false;
+                value = BinaryPrimitives.ReadInt32BigEndian(payload.Slice((int)offset, 4));
+                return true;
+            case 5:
+                if (offset + 6 > (uint)payload.Length)
+                    return false;
+                value = ((long)(sbyte)payload[(int)offset] << 40) |
+                        ((long)payload[(int)offset + 1] << 32) |
+                        ((long)payload[(int)offset + 2] << 24) |
+                        ((long)payload[(int)offset + 3] << 16) |
+                        ((long)payload[(int)offset + 4] << 8) |
+                        payload[(int)offset + 5];
+                return true;
+            case 6:
+                if (offset + 8 > (uint)payload.Length)
+                    return false;
+                value = BinaryPrimitives.ReadInt64BigEndian(payload.Slice((int)offset, 8));
+                return true;
+            case 8:
+                return true;
+            case 9:
+                value = 1;
+                return true;
+            default:
+                return false;
         }
-        if (serialType == 8)
-            return true;
-        if (serialType == 9)
-        {
-            value = 1;
-            return true;
-        }
-        if (serialType is < 1 or > 6)
-            return false;
-
-        int len = VdbeMem.SerialTypeLen(serialType);
-        if (offset + len > (uint)payload.Length)
-            return false;
-        return TryDecodeInt64Serial(payload.Slice((int)offset, len), serialType, out value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

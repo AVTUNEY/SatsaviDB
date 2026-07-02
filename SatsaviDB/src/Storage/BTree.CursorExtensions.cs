@@ -136,6 +136,24 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryNextOnCurrentLeaf(this BtCursor cur)
+    {
+        if (cur.EState != CursorState.Valid)
+            return false;
+
+        var page = cur.PPage;
+        if (page == null || !page.Leaf)
+            return false;
+
+        ushort next = (ushort)(cur.Ix + 1);
+        if (next >= page.NCell)
+            return false;
+
+        cur.Ix = next;
+        return true;
+    }
+
     public static ResultCode Previous(this BtCursor cur, int flags)
     {
         if (cur.EState == CursorState.Invalid) return ResultCode.OK;
