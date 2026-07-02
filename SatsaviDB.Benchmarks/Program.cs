@@ -35,6 +35,9 @@ internal static class Program
             new("aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label"),
             new("composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("prepared_aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
+            new("prepared_grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label", PreparedStatement: true),
+            new("prepared_composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000", PreparedStatement: true),
             new("composite_index_join_covering_inner", "SELECT p.category, p.bucket, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("composite_index_join_noncovering_inner", "SELECT p.category, p.bucket, p.notes FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("selective_outer_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 110"),
@@ -195,12 +198,13 @@ internal static class Program
 
         SatsaviCommand? preparedCommand = null;
         SatsaviParameter? preparedParameter = null;
-        if (benchmark.PreparedPointLookup)
+        if (benchmark.PreparedPointLookup || benchmark.PreparedStatement)
         {
             preparedCommand = conn.CreateCommand();
             preparedCommand.CommandText = benchmark.Sql;
             preparedCommand.Prepare();
-            preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
+            if (benchmark.PreparedPointLookup)
+                preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
         }
 
         GC.Collect();
@@ -216,6 +220,8 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         if (benchmark.PreparedPointLookup)
             totalRows = ExecutePreparedRepeated(preparedCommand!, preparedParameter!, options.Iterations);
+        else if (benchmark.PreparedStatement)
+            totalRows = ExecutePreparedRepeated(preparedCommand!, options.Iterations);
         else
             for (int i = 0; i < options.Iterations; i++)
                 totalRows += Execute(conn, benchmark, i);
@@ -237,11 +243,12 @@ internal static class Program
 
         SqliteCommand? preparedCommand = null;
         SqliteParameter? preparedParameter = null;
-        if (benchmark.PreparedPointLookup)
+        if (benchmark.PreparedPointLookup || benchmark.PreparedStatement)
         {
             preparedCommand = conn.CreateCommand();
             preparedCommand.CommandText = benchmark.Sql;
-            preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
+            if (benchmark.PreparedPointLookup)
+                preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
             preparedCommand.Prepare();
         }
 
@@ -258,6 +265,8 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         if (benchmark.PreparedPointLookup)
             totalRows = ExecutePreparedRepeated(preparedCommand!, preparedParameter!, options.Iterations);
+        else if (benchmark.PreparedStatement)
+            totalRows = ExecutePreparedRepeated(preparedCommand!, options.Iterations);
         else
             for (int i = 0; i < options.Iterations; i++)
                 totalRows += Execute(conn, benchmark, i);
@@ -285,6 +294,18 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePreparedRepeated(SatsaviCommand cmd, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            using var reader = cmd.ExecuteReader();
+            rows += ConsumeRows(reader);
+        }
+
+        return rows;
+    }
+
     private static long Execute(SatsaviConnection conn, BenchmarkCase benchmark, int iteration)
     {
         using var cmd = conn.CreateCommand();
@@ -304,6 +325,18 @@ internal static class Program
         for (int iteration = 0; iteration < iterations; iteration++)
         {
             idParam.Value = 1 + (iteration % 1000);
+            using var reader = cmd.ExecuteReader();
+            rows += ConsumeRows(reader);
+        }
+
+        return rows;
+    }
+
+    private static long ExecutePreparedRepeated(SqliteCommand cmd, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
             using var reader = cmd.ExecuteReader();
             rows += ConsumeRows(reader);
         }
@@ -383,7 +416,7 @@ internal static class Program
         cmd.ExecuteNonQuery();
     }
 
-    private readonly record struct BenchmarkCase(string Name, string Sql, bool PreparedPointLookup = false);
+    private readonly record struct BenchmarkCase(string Name, string Sql, bool PreparedPointLookup = false, bool PreparedStatement = false);
 
     private sealed class BenchmarkOptions
     {

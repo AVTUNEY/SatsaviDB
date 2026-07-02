@@ -40,7 +40,6 @@ public sealed class SatsaviDataReader : IDisposable
         if (_hasRow)
         {
             _hasRow = false;
-            InvalidateRowCaches();
             return true;
         }
 

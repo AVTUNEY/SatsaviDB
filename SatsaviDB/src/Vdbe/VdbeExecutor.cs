@@ -1233,8 +1233,13 @@ public sealed partial class VdbeExecutor
                         int csr = op.P1;
                         EnsureCursor(csr);
                         var cur = _v.ApCsr[csr];
+                        uint rootPage = (uint)op.P2;
+                        bool isTable = op.P4Type != P4Type.KeyInfo;
+                        bool preserveReadCaches = op.Opcode == Opcode.OpenRead &&
+                                                  cur.PgnoRoot == rootPage &&
+                                                  cur.IsTable == isTable;
                         cur.ECurType = CursorType.BTree;
-                        cur.PgnoRoot = (uint)op.P2;
+                        cur.PgnoRoot = rootPage;
                         cur.NullRow = true;
                         InvalidateCursorRowCache(cur);
                         cur.ReleaseEphemeralRows();
@@ -1247,13 +1252,16 @@ public sealed partial class VdbeExecutor
                         cur.RTreeTable = null;
                         cur.RTreeScanEnum = null;
                         cur.RTreeMatchRowids = null;
-                        cur.RowidExistsCacheValues = null;
-                        cur.RowidPayloadCacheKeys = null;
-                        cur.RowidPayloadCacheRows = null;
-                        cur.SmallRowidSetValid = false;
-                        cur.SmallRowidSetLength = 0;
-                        cur.SmallRowidSetDense = false;
-                        cur.IsTable = op.P4Type != P4Type.KeyInfo;
+                        if (!preserveReadCaches)
+                        {
+                            cur.RowidExistsCacheValues = null;
+                            cur.RowidPayloadCacheKeys = null;
+                            cur.RowidPayloadCacheRows = null;
+                            cur.SmallRowidSetValid = false;
+                            cur.SmallRowidSetLength = 0;
+                            cur.SmallRowidSetDense = false;
+                        }
+                        cur.IsTable = isTable;
 
                         if (_v.Db is SatsaviConnection vtOpenConn)
                         {
