@@ -61,6 +61,24 @@ internal static class CompoundSelectCompiler
         if (canDirectDistinctUnion && TryCompileSingleColumnDirectUnionDistinct(branches, b, ctx, schema, nCols, limitExpr, offsetExpr))
             return;
 
+        if (!hasOrderBy &&
+            hasIntersectOrExcept &&
+            branches.Count == 2 &&
+            branches[1].Op == CompoundOp.Intersect &&
+            TryCompileSingleColumnIndexProbeIntersect(branches, b, ctx, schema, nCols, limitExpr, offsetExpr))
+        {
+            return;
+        }
+
+        if (!hasOrderBy &&
+            hasIntersectOrExcept &&
+            branches.Count == 2 &&
+            branches[1].Op == CompoundOp.Except &&
+            TryCompileSingleColumnIndexProbeExcept(branches, b, ctx, schema, nCols, limitExpr, offsetExpr))
+        {
+            return;
+        }
+
         b.AllocCursor(hasOrderBy ? 2 : 1);
         b.AddOp2(Opcode.OpenEphemeral, outCsr, nCols);
 
@@ -617,6 +635,219 @@ internal static class CompoundSelectCompiler
             OutputIsRowid = QueryPlanningHelpers.IsIntegerPrimaryKey(projectedColumn)
         };
         return true;
+    }
+
+    private static bool TryCompileSingleColumnIndexProbeIntersect(
+        List<(Select Sel, CompoundOp Op)> branches,
+        VdbeBuilder b,
+        CompileContext ctx,
+        DatabaseSchema schema,
+        int nCols,
+        Expr? limitExpr,
+        Expr? offsetExpr)
+    {
+        if (nCols != 1 || limitExpr != null || offsetExpr != null)
+            return false;
+
+        if (!TryGetDistinctUnionBranchPlan(branches[0].Sel, schema, out var leftPlan) ||
+            !TryGetDistinctUnionBranchPlan(branches[1].Sel, schema, out var rightPlan) ||
+            leftPlan.OutputIsRowid ||
+            !rightPlan.OutputIsRowid)
+        {
+            return false;
+        }
+
+        var probeIndex = FindLeadingColumnIndex(schema, leftPlan.RowidPlan.Table, leftPlan.OutputColumnIndex);
+        if (probeIndex == null)
+            return false;
+
+        int rightCursor = 0;
+        int leftIndexCursor = 1;
+        int emittedSetReg = ctx.AllocTemp();
+        int keyReg = ctx.AllocTemp();
+        int leftRowidReg = ctx.AllocTemp();
+
+        b.AllocCursor(2);
+        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+        b.AddOp4Str(Opcode.OpenIndex, leftIndexCursor, 0, 0, probeIndex.Name);
+
+        int branchEnd = b.MakeLabel();
+        if (rightPlan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, rightPlan.RowidPlan.LowerValue.Value);
+            b.AddOp4Int(rightPlan.RowidPlan.LowerInclusive ? Opcode.SeekGE : Opcode.SeekGT, rightCursor, branchEnd, lowerReg, 1);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Rewind, rightCursor, branchEnd);
+        }
+
+        int loopTop = b.Vdbe.NOp;
+        b.AddOp2(Opcode.Rowid, rightCursor, keyReg);
+        if (rightPlan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, rightPlan.RowidPlan.UpperValue.Value);
+            var stopOp = rightPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(stopOp, keyReg, branchEnd, upperReg);
+        }
+
+        int duplicateLabel = b.MakeLabel();
+        b.AddOp3(Opcode.IntSetTest, emittedSetReg, duplicateLabel, keyReg);
+
+        int nextRight = b.MakeLabel();
+        b.AddOp4Int(Opcode.SeekGE, leftIndexCursor, nextRight, keyReg, 1);
+        int probeLoopTop = b.Vdbe.NOp;
+        b.AddOp4Int(Opcode.IdxGT, leftIndexCursor, nextRight, keyReg, 1);
+        b.AddOp2(Opcode.IdxRowid, leftIndexCursor, leftRowidReg);
+        if (leftPlan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, leftPlan.RowidPlan.LowerValue.Value);
+            var skipLowerOp = leftPlan.RowidPlan.LowerInclusive ? Opcode.Lt : Opcode.Le;
+            b.AddOp3(skipLowerOp, leftRowidReg, duplicateLabel, lowerReg);
+        }
+        if (leftPlan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, leftPlan.RowidPlan.UpperValue.Value);
+            var skipUpperOp = leftPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(skipUpperOp, leftRowidReg, duplicateLabel, upperReg);
+        }
+
+        b.AddOp2(Opcode.ResultRow, keyReg, 1);
+        b.AddOp2(Opcode.Goto, 0, nextRight);
+
+        b.ResolveLabel(duplicateLabel);
+        b.AddOp2(Opcode.Next, leftIndexCursor, probeLoopTop);
+        b.ResolveLabel(nextRight);
+        b.AddOp2(Opcode.Next, rightCursor, loopTop);
+        b.ResolveLabel(branchEnd);
+
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        var firstColumn = branches[0].Sel.Columns[0];
+        b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+        return true;
+    }
+
+    private static bool TryCompileSingleColumnIndexProbeExcept(
+        List<(Select Sel, CompoundOp Op)> branches,
+        VdbeBuilder b,
+        CompileContext ctx,
+        DatabaseSchema schema,
+        int nCols,
+        Expr? limitExpr,
+        Expr? offsetExpr)
+    {
+        if (nCols != 1 || limitExpr != null || offsetExpr != null)
+            return false;
+
+        if (!TryGetDistinctUnionBranchPlan(branches[0].Sel, schema, out var leftPlan) ||
+            !TryGetDistinctUnionBranchPlan(branches[1].Sel, schema, out var rightPlan) ||
+            leftPlan.OutputIsRowid ||
+            !rightPlan.OutputIsRowid)
+        {
+            return false;
+        }
+
+        var leftIndex = FindLeadingColumnIndex(schema, leftPlan.RowidPlan.Table, leftPlan.OutputColumnIndex);
+        if (leftIndex == null)
+            return false;
+
+        int leftIndexCursor = 0;
+        int rightCursor = 1;
+        int keyReg = ctx.AllocTemp();
+        int leftRowidReg = ctx.AllocTemp();
+
+        b.AllocCursor(2);
+        b.AddOp4Str(Opcode.OpenIndex, leftIndexCursor, 0, 0, leftIndex.Name);
+        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, leftIndexCursor, endLabel);
+
+        int topLabel = b.Vdbe.NOp;
+        b.AddOp3(Opcode.Column, leftIndexCursor, 0, keyReg);
+
+        int nextCategory = b.MakeLabel();
+        int nextEntry = b.MakeLabel();
+        int emitLabel = b.MakeLabel();
+
+        int categoryLoop = b.Vdbe.NOp;
+        b.AddOp4Int(Opcode.IdxGT, leftIndexCursor, nextCategory, keyReg, 1);
+        b.AddOp2(Opcode.IdxRowid, leftIndexCursor, leftRowidReg);
+
+        if (leftPlan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, leftPlan.RowidPlan.LowerValue.Value);
+            var skipLowerOp = leftPlan.RowidPlan.LowerInclusive ? Opcode.Lt : Opcode.Le;
+            b.AddOp3(skipLowerOp, leftRowidReg, nextEntry, lowerReg);
+        }
+        if (leftPlan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, leftPlan.RowidPlan.UpperValue.Value);
+            var skipUpperOp = leftPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(skipUpperOp, leftRowidReg, nextEntry, upperReg);
+        }
+
+        if (rightPlan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, rightPlan.RowidPlan.LowerValue.Value);
+            var outsideLowerOp = rightPlan.RowidPlan.LowerInclusive ? Opcode.Lt : Opcode.Le;
+            b.AddOp3(outsideLowerOp, keyReg, emitLabel, lowerReg);
+        }
+        if (rightPlan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, rightPlan.RowidPlan.UpperValue.Value);
+            var outsideUpperOp = rightPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(outsideUpperOp, keyReg, emitLabel, upperReg);
+        }
+
+        b.AddOp3(Opcode.NotExists, rightCursor, emitLabel, keyReg);
+        b.AddOp2(Opcode.Goto, 0, nextCategory);
+
+        b.ResolveLabel(emitLabel);
+        b.AddOp2(Opcode.ResultRow, keyReg, 1);
+        b.AddOp2(Opcode.Goto, 0, nextCategory);
+
+        b.ResolveLabel(nextEntry);
+        b.AddOp2(Opcode.Next, leftIndexCursor, categoryLoop);
+        b.AddOp2(Opcode.Goto, 0, endLabel);
+
+        b.ResolveLabel(nextCategory);
+        b.AddOp4Int(Opcode.SeekGT, leftIndexCursor, endLabel, keyReg, 1);
+        b.AddOp2(Opcode.Goto, 0, topLabel);
+
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        var firstColumn = branches[0].Sel.Columns[0];
+        b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+        return true;
+    }
+
+    private static IndexInfo? FindLeadingColumnIndex(DatabaseSchema schema, TableInfo table, int columnIndex)
+    {
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (index.WhereExpr != null ||
+                index.Descending.Count > 0 && index.Descending[0] ||
+                index.ColumnIndexes.Count == 0 ||
+                index.ColumnIndexes[0] != columnIndex)
+            {
+                continue;
+            }
+
+            return index;
+        }
+
+        return null;
     }
 
     private static bool TryGetRowidUnionBranchPlan(Select sel, DatabaseSchema schema, out RowidUnionBranchPlan plan)

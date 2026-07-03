@@ -4480,11 +4480,23 @@ public static partial class SelectCompiler
                 bool directProjectionIsTwoCached = !sel.Distinct &&
                     !directProjectionIsCached &&
                     TryGetTwoCachedProjectionRegs(resultExprs, ctx, directProjectionColumnRegs, out directCachedFirstReg, out directCachedSecondReg);
+                bool directProjectionIsCachedThenCompiled = false;
                 int directCachedThirdReg = -1;
                 bool directProjectionIsThreeRegs = false;
                 if (!sel.Distinct &&
                     !directProjectionIsCached &&
                     !directProjectionIsTwoCached &&
+                    resultExprs.Count == 2 &&
+                    TryGetCachedProjectionReg(resultExprs[0].Expression, ctx, directProjectionColumnRegs, out directCachedFirstReg))
+                {
+                    directCachedSecondReg = directBaseReg + 1;
+                    ExprCompiler.CompileWithColumnCache(resultExprs[1].Expression!, directCachedSecondReg, ctx, directProjectionColumnRegs);
+                    directProjectionIsCachedThenCompiled = true;
+                }
+                if (!sel.Distinct &&
+                    !directProjectionIsCached &&
+                    !directProjectionIsTwoCached &&
+                    !directProjectionIsCachedThenCompiled &&
                     resultExprs.Count == 3 &&
                     TryGetCachedProjectionReg(resultExprs[0].Expression, ctx, directProjectionColumnRegs, out directCachedFirstReg) &&
                     TryGetCachedProjectionReg(resultExprs[1].Expression, ctx, directProjectionColumnRegs, out directCachedSecondReg))
@@ -4496,7 +4508,7 @@ public static partial class SelectCompiler
                         ExprCompiler.CompileWithColumnCache(resultExprs[2].Expression!, directCachedThirdReg, ctx, directProjectionColumnRegs);
                     }
                 }
-                if (!directProjectionIsCached && !directProjectionIsTwoCached && !directProjectionIsThreeRegs)
+                if (!directProjectionIsCached && !directProjectionIsTwoCached && !directProjectionIsCachedThenCompiled && !directProjectionIsThreeRegs)
                 {
                     for (int i = 0; i < nCols; i++)
                     {
@@ -4512,6 +4524,8 @@ public static partial class SelectCompiler
                     b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
                 }
                 if (directProjectionIsTwoCached)
+                    b.AddOp2(Opcode.ResultRow2, directCachedFirstReg, directCachedSecondReg);
+                else if (directProjectionIsCachedThenCompiled)
                     b.AddOp2(Opcode.ResultRow2, directCachedFirstReg, directCachedSecondReg);
                 else if (directProjectionIsThreeRegs)
                     b.AddOp3(Opcode.ResultRow3, directCachedFirstReg, directCachedSecondReg, directCachedThirdReg);

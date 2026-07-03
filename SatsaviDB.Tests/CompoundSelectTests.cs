@@ -139,6 +139,36 @@ public class CompoundSelectTests : IDisposable
             ") ORDER BY 1");
         Assert.Equal(new List<string> { "1:x" }, exceptRows);
     }
+
+    [Fact]
+    public void CompoundSelect_Intersect_UsesIndexedLeftSideWithRowidRange()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30), (10, 0, 40), (11, 3, 50)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup VALUES (0), (1), (2), (4)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT category FROM bench WHERE id < 5 INTERSECT SELECT category FROM lookup WHERE category < 4");
+
+        Assert.Equal(new List<string> { "1", "2" }, rows);
+    }
+
+    [Fact]
+    public void CompoundSelect_Except_UsesIndexedLeftSideWithRowidRange()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30), (4, 3, 40), (10, 4, 50)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup VALUES (1), (2), (4)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT category FROM bench WHERE id < 5 EXCEPT SELECT category FROM lookup WHERE category < 3");
+
+        Assert.Equal(new List<string> { "3" }, rows);
+    }
 }
 
 public class InsertOrIgnoreUniqueTests : IDisposable
