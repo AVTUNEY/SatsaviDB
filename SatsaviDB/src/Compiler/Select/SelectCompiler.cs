@@ -2626,6 +2626,55 @@ public static partial class SelectCompiler
                 }
             }
 
+            if (hasOrderBy &&
+                !canSkipSorter &&
+                cursorMap.Count > 1 &&
+                ctx.Tables.Count >= 1 &&
+                (sel.GroupBy == null || sel.GroupBy.Count == 0) &&
+                !sel.Distinct &&
+                !hasWindowFuncs &&
+                sel.OrderBy is { Count: 1 } &&
+                !sel.OrderBy[0].Desc &&
+                sel.OrderBy[0].Expr.Kind == ExprKind.Column &&
+                sel.OrderBy[0].Expr.Name != null)
+            {
+                var outerOrderExpr = sel.OrderBy[0].Expr;
+                string outerOrderName = outerOrderExpr.Name!;
+                var (outerOrderCursor, _, outerOrderColumn) = ctx.ResolveColumnFull(outerOrderExpr.TableName, outerOrderName);
+                bool outerRowidOrder =
+                    outerOrderCursor == cursorMap[0].cursor &&
+                    outerOrderColumn != null &&
+                    IsIntegerPrimaryKey(outerOrderColumn);
+
+                bool joinsEmitAtMostOneRow = outerRowidOrder;
+                for (int i = 1; joinsEmitAtMostOneRow && i < cursorMap.Count && i < sel.From.Count; i++)
+                {
+                    var fi = sel.From[i];
+                    if ((fi.Join & JoinType.Full) != 0)
+                    {
+                        joinsEmitAtMostOneRow = false;
+                        break;
+                    }
+
+                    TableInfo? innerTi = null;
+                    int innerCur = cursorMap[i].cursor;
+                    foreach (var (_, t, c) in ctx.Tables)
+                    {
+                        if (c == innerCur)
+                        {
+                            innerTi = t;
+                            break;
+                        }
+                    }
+
+                    var joinCond = BuildJoinCondExpr(fi);
+                    joinsEmitAtMostOneRow = TryGetRowidJoinProbe(joinCond, innerCur, innerTi, ctx) != null;
+                }
+
+                if (joinsEmitAtMostOneRow)
+                    canSkipSorter = true;
+            }
+
             if (hasOrderBy && cursorMap.Count == 1 && ctx.Tables.Count >= 1 &&
                 (sel.GroupBy == null || sel.GroupBy.Count == 0))
             {

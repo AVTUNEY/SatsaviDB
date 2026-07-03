@@ -88,6 +88,7 @@ public class JoinTests : IDisposable
 
         Assert.Contains("NotExists", opcodes);
         Assert.Contains("NullRow", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
     }
 
     [Fact]
