@@ -24,3 +24,4 @@ packages/
 # Temp / scratch DB files
 *.satsavi
 /traces
+/perf-results

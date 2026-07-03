@@ -301,13 +301,13 @@ public sealed partial class VdbeExecutor
             cur.AOffset != null &&
             column < cur.NField)
         {
-            uint serialType = cur.AType[column];
-            int len = VdbeMem.SerialTypeLen(serialType);
-            if ((serialType & 1) == 0 || serialType < 13 || len < prefix.Length)
+            uint directSerialType = cur.AType[column];
+            int directLen = VdbeMem.SerialTypeLen(directSerialType);
+            if ((directSerialType & 1) == 0 || directSerialType < 13 || directLen < prefix.Length)
                 return true;
 
-            uint dataOffset = cur.AOffset[column];
-            return TryReadTextPrefixAt(cur, dataOffset, prefix, caseSensitive, out matched);
+            uint directDataOffset = cur.AOffset[column];
+            return TryReadTextPrefixAt(cur, directDataOffset, prefix, caseSensitive, out matched);
         }
 
         const int StackSize = 128;

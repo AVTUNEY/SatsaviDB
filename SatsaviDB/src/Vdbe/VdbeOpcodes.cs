@@ -294,6 +294,7 @@ public enum Opcode : int
     LikePrefix = 367,
     IntSetTest = 368,
     LikePrefixColumn = 369,
+    RowidRangeResult = 370,
 }
 
 public enum P4Type : sbyte

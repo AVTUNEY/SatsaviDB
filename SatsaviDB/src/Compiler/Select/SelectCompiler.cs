@@ -1390,6 +1390,9 @@ public static partial class SelectCompiler
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
 
+        if (TryCompileRecursiveCounterMax(sel, b, ctx, initAddr))
+            return;
+
         int cursorCount = 0;
         var cursorMap = new List<(int cursor, int endLabel)>();
 

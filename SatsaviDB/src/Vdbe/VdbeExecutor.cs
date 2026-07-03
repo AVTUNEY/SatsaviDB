@@ -1362,6 +1362,47 @@ public sealed partial class VdbeExecutor
                         return StepResult.Row;
                     }
 
+                case Opcode.RowidRangeResult:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.PBtCursor == null || cur.NullRow)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        long rowid = cur.PBtCursor.IntegerKey();
+                        if ((op.P5 & 0x02) != 0)
+                        {
+                            long upper = op.P4.I64;
+                            if (((op.P5 & 0x01) != 0) ? rowid > upper : rowid >= upper)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+                        }
+
+                        if (_v.PResultRow == null || _v.PResultRow.Length < 1)
+                            _v.PResultRow = MemArrayPool.Rent(1);
+                        _v.PResultRow[0].SetInt64(rowid);
+
+                        var rc2 = cur.PBtCursor.Next(0);
+                        if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
+                        {
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            _v.CacheCtr++;
+                        }
+                        else
+                        {
+                            cur.NullRow = true;
+                        }
+
+                        _v.Pc = nextPc;
+                        return StepResult.Row;
+                    }
+
                 case Opcode.OpenRead:
                 case Opcode.OpenWrite:
                     {

@@ -419,7 +419,6 @@ internal static class CompoundSelectCompiler
         }
 
         int haltLabel = b.MakeLabel();
-        int rowidReg = ctx.AllocTemp();
         b.AllocCursor(plans.Count);
 
         for (int i = 0; i < plans.Count; i++)
@@ -445,33 +444,31 @@ internal static class CompoundSelectCompiler
             }
 
             int loopTop = b.Vdbe.NOp;
-            b.AddOp2(Opcode.Rowid, cursor, rowidReg);
-            if (plan.UpperValue.HasValue)
-            {
-                int upperReg = ctx.AllocTemp();
-                b.AddOp2(Opcode.Integer, (int)plan.UpperValue.Value, upperReg);
-                var stopOp = plan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
-                b.AddOp3(stopOp, rowidReg, branchEnd, upperReg);
-            }
-
-            int advanceLabel = -1;
             if (offsetReg >= 0)
             {
                 int emitLabel = b.MakeLabel();
-                advanceLabel = b.MakeLabel();
+                int advanceLabel = b.MakeLabel();
                 b.AddOp2(Opcode.IfNot, offsetReg, emitLabel);
                 b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, advanceLabel);
+                b.AddOp2(Opcode.Next, cursor, advanceLabel);
+                b.AddOp2(Opcode.Goto, 0, branchEnd);
+                b.ResolveLabel(advanceLabel);
+                b.AddOp2(Opcode.Goto, 0, loopTop);
                 b.ResolveLabel(emitLabel);
             }
 
-            b.AddOp2(Opcode.ResultRow, rowidReg, 1);
+            int rangeResultAddr = plan.UpperValue.HasValue
+                ? b.AddOp4(Opcode.RowidRangeResult, cursor, branchEnd, 0,
+                    new P4Union { I64 = plan.UpperValue.Value }, P4Type.Int64)
+                : b.AddOp4(Opcode.RowidRangeResult, cursor, branchEnd, 0,
+                    new P4Union { I64 = 0 }, P4Type.Int64);
+            b.Vdbe.AOp[rangeResultAddr].P5 = (byte)(
+                (plan.UpperValue.HasValue ? 0x02 : 0) |
+                (plan.UpperInclusive ? 0x01 : 0));
+
             if (limitReg >= 0)
                 b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
-
-            if (advanceLabel >= 0)
-                b.ResolveLabel(advanceLabel);
-            b.AddOp2(Opcode.Next, cursor, loopTop);
+            b.AddOp2(Opcode.Goto, 0, loopTop);
             b.ResolveLabel(branchEnd);
         }
 

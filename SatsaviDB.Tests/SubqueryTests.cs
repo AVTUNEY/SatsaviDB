@@ -225,6 +225,18 @@ public sealed class RecursiveCteTests : IDisposable
     }
 
     [Fact]
+    public void RecursiveCte_MaxCounter_UsesConstantFastPath()
+    {
+        var sql = "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<1000) SELECT MAX(n) FROM cnt";
+
+        Assert.Equal("1000", DbHelper.Scalar(_conn, sql));
+
+        var rows = DbHelper.Query(_conn, "EXPLAIN " + sql);
+        Assert.DoesNotContain(rows, row => row.Length > 1 && row[1] == "OpenEphemeral");
+        Assert.DoesNotContain(rows, row => row.Length > 1 && row[1] == "MakeRecord");
+    }
+
+    [Fact]
     public void RecursiveCte_Fibonacci()
     {
         var rows = DbHelper.Column(_conn,

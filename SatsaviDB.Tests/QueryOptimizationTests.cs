@@ -846,6 +846,7 @@ public class QueryOptimizationTests : IDisposable
         var opcodes = DbHelper.Column(_conn,
             "EXPLAIN SELECT id FROM bench WHERE id < 3 UNION ALL SELECT id FROM bench WHERE id >= 3 AND id < 5",
             col: 1);
+        Assert.Contains("RowidRangeResult", opcodes);
         Assert.DoesNotContain("SubQueryEval", opcodes);
         Assert.DoesNotContain("OpenEphemeral", opcodes);
     }

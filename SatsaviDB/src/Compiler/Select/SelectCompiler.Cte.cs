@@ -4,6 +4,197 @@ namespace SatsaviDB.Compiler;
 
 public static partial class SelectCompiler
 {
+    private static bool TryCompileRecursiveCounterMax(Select sel, VdbeBuilder b, CompileContext ctx, int initAddr)
+    {
+        if (sel.Ctes == null ||
+            sel.Ctes.Count != 1 ||
+            sel.From.Count != 1 ||
+            sel.Columns.Count != 1 ||
+            sel.Where != null ||
+            sel.GroupBy != null ||
+            sel.Having != null ||
+            sel.OrderBy != null ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.Distinct)
+        {
+            return false;
+        }
+
+        var cte = sel.Ctes[0];
+        var from = sel.From[0];
+        if (!string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (!TryGetMaxColumn(sel.Columns[0].Expression, out var maxColumn))
+            return false;
+
+        string cteColumnName = cte.ColumnNames is { Count: > 0 }
+            ? cte.ColumnNames[0]
+            : maxColumn;
+        if (!string.Equals(maxColumn, cteColumnName, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (!TryGetRecursiveCounterSpec(cte, cteColumnName, out long seed, out long step, out long bound, out bool inclusive))
+            return false;
+
+        long max = ComputeRecursiveCounterMax(seed, step, bound, inclusive);
+        b.JumpHere(initAddr);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+        int resultReg = ctx.AllocTemp();
+        EmitRecursiveCounterInteger(b, resultReg, max);
+        b.AddOp2(Opcode.ResultRow, resultReg, 1);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        b.SetColName(0, 0, $"MAX({maxColumn})");
+        return true;
+    }
+
+    private static bool TryGetMaxColumn(Expr? expr, out string columnName)
+    {
+        columnName = "";
+        if (expr?.Kind != ExprKind.Function ||
+            !string.Equals(expr.Name, "MAX", StringComparison.OrdinalIgnoreCase) ||
+            expr.Args == null ||
+            expr.Args.Count != 1 ||
+            expr.Args[0].Kind != ExprKind.Column ||
+            string.IsNullOrEmpty(expr.Args[0].Name))
+        {
+            return false;
+        }
+
+        columnName = expr.Args[0].Name!;
+        return true;
+    }
+
+    private static bool TryGetRecursiveCounterSpec(
+        CteDefinition cte,
+        string columnName,
+        out long seed,
+        out long step,
+        out long bound,
+        out bool inclusive)
+    {
+        seed = 0;
+        step = 0;
+        bound = 0;
+        inclusive = false;
+
+        var recursive = cte.Body;
+        var seedSelect = recursive.Prior;
+        if (recursive.CompoundOp != CompoundOp.UnionAll ||
+            seedSelect == null ||
+            seedSelect.Columns.Count != 1 ||
+            seedSelect.Columns[0].Expression?.Kind != ExprKind.Lit_Int ||
+            seedSelect.From.Count != 0 ||
+            seedSelect.Where != null ||
+            recursive.Columns.Count != 1 ||
+            recursive.From.Count != 1 ||
+            !string.Equals(recursive.From[0].TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var seedExpr = seedSelect.Columns[0].Expression;
+        if (seedExpr == null)
+            return false;
+
+        seed = seedExpr.IntVal;
+
+        if (!TryGetColumnPlusLiteral(recursive.Columns[0].Expression, columnName, out step) ||
+            step <= 0 ||
+            !TryGetCounterUpperBound(recursive.Where, columnName, out bound, out inclusive))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryGetColumnPlusLiteral(Expr? expr, string columnName, out long step)
+    {
+        step = 0;
+        if (expr?.Kind != ExprKind.Binary ||
+            !string.Equals(expr.Name, "+", StringComparison.Ordinal) ||
+            expr.Args == null ||
+            expr.Args.Count != 2)
+        {
+            return false;
+        }
+
+        if (ExprIsColumn(expr.Args[0], columnName) && expr.Args[1].Kind == ExprKind.Lit_Int)
+        {
+            step = expr.Args[1].IntVal;
+            return true;
+        }
+
+        if (expr.Args[0].Kind == ExprKind.Lit_Int && ExprIsColumn(expr.Args[1], columnName))
+        {
+            step = expr.Args[0].IntVal;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryGetCounterUpperBound(Expr? expr, string columnName, out long bound, out bool inclusive)
+    {
+        bound = 0;
+        inclusive = false;
+        if (expr?.Kind != ExprKind.Binary ||
+            expr.Args == null ||
+            expr.Args.Count != 2 ||
+            !ExprIsColumn(expr.Args[0], columnName) ||
+            expr.Args[1].Kind != ExprKind.Lit_Int)
+        {
+            return false;
+        }
+
+        if (string.Equals(expr.Name, "<", StringComparison.Ordinal))
+        {
+            bound = expr.Args[1].IntVal;
+            return true;
+        }
+
+        if (string.Equals(expr.Name, "<=", StringComparison.Ordinal))
+        {
+            bound = expr.Args[1].IntVal;
+            inclusive = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool ExprIsColumn(Expr expr, string columnName)
+        => expr.Kind == ExprKind.Column &&
+           string.Equals(expr.Name, columnName, StringComparison.OrdinalIgnoreCase);
+
+    private static long ComputeRecursiveCounterMax(long seed, long step, long bound, bool inclusive)
+    {
+        if (inclusive)
+        {
+            if (seed > bound)
+                return seed;
+            return seed + (((bound - seed) / step) + 1) * step;
+        }
+
+        if (seed >= bound)
+            return seed;
+        return seed + (((bound - seed - 1) / step) + 1) * step;
+    }
+
+    private static void EmitRecursiveCounterInteger(VdbeBuilder b, int targetReg, long value)
+    {
+        if (value is >= int.MinValue and <= int.MaxValue)
+        {
+            b.AddOp2(Opcode.Integer, (int)value, targetReg);
+            return;
+        }
+
+        b.AddOp4(Opcode.Int64, 0, targetReg, 0, new P4Union { I64 = value }, P4Type.Int64);
+    }
+
     internal static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
     {
         var processedCtes = new List<CteDefinition>();
