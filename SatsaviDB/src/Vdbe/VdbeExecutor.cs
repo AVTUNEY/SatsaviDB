@@ -3219,6 +3219,35 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.LikePrefixColumn:
+                    {
+                        bool matched = false;
+                        bool known = false;
+                        if (op.P4.Z != null)
+                        {
+                            var cur = _v.Cursor(op.P1);
+                            if (cur != null && !cur.NullRow)
+                            {
+                                byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
+                                bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
+                                known = TryReadTextColumnPrefixMatch(
+                                    cur,
+                                    op.P2,
+                                    prefix.AsSpan(0, prefix.Length),
+                                    caseSensitive,
+                                    _v.CacheCtr,
+                                    out matched);
+                            }
+                        }
+
+                        if (!known)
+                            matched = false;
+                        if (op.P5 != 0)
+                            matched = !matched;
+                        aMem[op.P3].SetInt64(matched ? 1 : 0);
+                        break;
+                    }
+
                 case Opcode.Function:
                 case Opcode.Function0:
                 case Opcode.PureFunc:

@@ -671,6 +671,15 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static bool IsForwardRowidOrderColumn(string columnName, TableInfo table)
+    {
+        if (string.Equals(columnName, "rowid", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var column = table.FindColumn(columnName);
+        return column != null && QueryPlanningHelpers.IsIntegerPrimaryKey(column);
+    }
+
     private static void SplitWhereForCursor(
         Expr where,
         int cursor,
@@ -2525,7 +2534,7 @@ public static partial class SelectCompiler
             List<WhereTerm>? singleTableTerms = null;
             QueryPlan? singleTablePlan = null;
             bool plannedIndexProvidesOrder = false;
-            if (hasOrderBy && sel.Where == null && cursorMap.Count == 1 && ctx.Tables.Count >= 1 &&
+            if (hasOrderBy && cursorMap.Count == 1 && ctx.Tables.Count >= 1 &&
                 (sel.GroupBy == null || sel.GroupBy.Count == 0))
             {
                 var (tAlias, tInfo, tCursor) = ctx.Tables[0];
@@ -2550,7 +2559,10 @@ public static partial class SelectCompiler
 
 
                 if (allColumnsSimple && orderByColumns.Count == 1 &&
-                    orderByColumns[0] == "rowid" && !orderByDesc[0])
+                    IsForwardRowidOrderColumn(orderByColumns[0], tInfo) &&
+                    !orderByDesc[0] &&
+                    !sel.Distinct &&
+                    !hasWindowFuncs)
                 {
                     canSkipSorter = true;
                 }
@@ -2626,6 +2638,14 @@ public static partial class SelectCompiler
                 }
 
                 singleTablePlan = SelectQueryPlan(singleTableTerms, tAlias, tInfo, schema, caseSensitiveLike);
+                if (canSkipSorter &&
+                    singleTablePlan.Type != QueryPlan.PlanType.FullScan &&
+                    singleTablePlan.Type != QueryPlan.PlanType.RowidEquality &&
+                    singleTablePlan.Type != QueryPlan.PlanType.RowidRange)
+                {
+                    canSkipSorter = false;
+                }
+
                 if (singleTablePlan.Type == QueryPlan.PlanType.IndexEquality ||
                     singleTablePlan.Type == QueryPlan.PlanType.IndexRange ||
                     singleTablePlan.Type == QueryPlan.PlanType.IndexIsNull ||

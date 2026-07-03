@@ -811,14 +811,13 @@ public static partial class ExprCompiler
             return false;
         }
 
-        var (_, _, colInfo) = ctx.ResolveColumnFull(lhs.TableName, lhs.Name ?? "");
+        var (cursor, column, colInfo) = ctx.ResolveColumnFull(lhs.TableName, lhs.Name ?? "");
         if (!IsTextLikeColumn(colInfo))
             return false;
 
-        int valueReg = ctx.AllocTemp();
-        Compile(lhs, valueReg, ctx);
         var b = ctx.Builder;
-        b.AddOp4Str(Opcode.LikePrefix, valueReg, targetReg, expr.Negated ? 1 : 0, prefix);
+        b.AddOp4Str(Opcode.LikePrefixColumn, cursor, column, targetReg, prefix);
+        b.Vdbe.AOp[^1].P5 = (ushort)(expr.Negated ? 1 : 0);
         return true;
     }
 

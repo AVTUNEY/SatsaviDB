@@ -330,6 +330,23 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void LikePrefix_FullScan_UsesColumnPrefixOpcode()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 'Prod00100'), (2, 'prod00101'), (3, 'Other')");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM products WHERE name LIKE 'prod001%' ORDER BY id");
+        Assert.Equal(["1", "2"], rows);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id FROM products WHERE name LIKE 'prod001%' ORDER BY id", col: 1);
+        Assert.Contains("LikePrefixColumn", opcodes);
+        Assert.DoesNotContain("LikePrefix", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+    }
+
+    [Fact]
     public void IsNull_UsesIndex()
     {
         DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT)");
