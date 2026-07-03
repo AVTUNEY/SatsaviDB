@@ -295,6 +295,7 @@ public enum Opcode : int
     IntSetTest = 368,
     LikePrefixColumn = 369,
     RowidRangeResult = 370,
+    MovingSumRowsResult = 371,
 }
 
 public enum P4Type : sbyte
@@ -321,4 +322,5 @@ public enum P4Type : sbyte
     HashTableSpec = -19,
     GroupAggSpec = -20,
     TableAggSpec = -21,
+    MovingSumRowsSpec = -22,
 }

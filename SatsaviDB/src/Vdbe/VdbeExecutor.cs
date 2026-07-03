@@ -3617,6 +3617,23 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.MovingSumRowsResult:
+                    {
+                        if (op.P4.P is MovingSumRowsSpec spec)
+                        {
+                            var step = ExecuteMovingSumRowsResult(pc, nextPc, in op, spec, aMem);
+                            if (step == StepResult.Row)
+                                return StepResult.Row;
+                            if (step == StepResult.Done)
+                            {
+                                pc = op.P3 > 0 ? op.P3 : nextPc;
+                                continue;
+                            }
+                        }
+
+                        break;
+                    }
+
                 case Opcode.GroupIndexCount:
                     {
                         var idxCur = _v.Cursor(op.P1);

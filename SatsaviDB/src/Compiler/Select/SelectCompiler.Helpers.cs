@@ -877,20 +877,17 @@ public static partial class SelectCompiler
         int amountCol = table.ColumnIndex(sumArg.Name);
         if (amountCol < 0)
             return false;
+        string? amountType = table.Columns[amountCol].TypeName;
+        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0)
+            return false;
 
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
         int currentCursor = cursorCount++;
-        int leadCursor = cursorCount++;
-        int trailCursor = cursorCount++;
-        b.AllocCursor(trailCursor + 1);
+        b.AllocCursor(currentCursor + 1);
         b.AddOp3(Opcode.OpenRead, currentCursor, rootPage, 0);
-        b.AddOp3(Opcode.OpenRead, leadCursor, rootPage, 0);
-        b.AddOp3(Opcode.OpenRead, trailCursor, rootPage, 0);
 
         int haltLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, currentCursor, haltLabel);
-        b.AddOp2(Opcode.Rewind, leadCursor, haltLabel);
-        b.AddOp2(Opcode.Rewind, trailCursor, haltLabel);
 
         int limitReg = -1;
         if (sel.Limit != null)
@@ -900,70 +897,25 @@ public static partial class SelectCompiler
             b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
         }
 
-        int currentIndexReg = ctx.AllocTemp();
-        int leadIndexReg = ctx.AllocTemp();
-        int trailIndexReg = ctx.AllocTemp();
-        int frameEndReg = ctx.AllocTemp();
-        int frameStartReg = ctx.AllocTemp();
-        int sumReg = ctx.AllocTemp();
-        int countReg = ctx.AllocTemp();
-        int valueReg = ctx.AllocTemp();
-        int resultBase = ctx.AllocTemp(2);
-        int leadEofReg = ctx.AllocTemp();
-        int trailEofReg = ctx.AllocTemp();
-
-        b.AddOp2(Opcode.Integer, 0, currentIndexReg);
-        b.AddOp2(Opcode.Integer, 0, leadIndexReg);
-        b.AddOp2(Opcode.Integer, 0, trailIndexReg);
-        b.AddOp2(Opcode.Integer, 0, sumReg);
-        b.AddOp2(Opcode.Integer, 0, countReg);
-        b.AddOp2(Opcode.Integer, 0, leadEofReg);
-        b.AddOp2(Opcode.Integer, 0, trailEofReg);
-
-        int rowLoop = b.Vdbe.NOp;
-
-        b.AddOp2(Opcode.SCopy, currentIndexReg, frameEndReg);
-        if (following != 0)
-            b.AddOp2(Opcode.AddImm, frameEndReg, following);
-
-        int leadDone = b.MakeLabel();
-        int leadTop = b.Vdbe.NOp;
-        b.AddOp2(Opcode.If, leadEofReg, leadDone);
-        b.AddOp3(Opcode.Gt, leadIndexReg, leadDone, frameEndReg);
-        EmitAddFrameValue(leadCursor, amountCol, valueReg, sumReg, countReg, b);
-        b.AddOp2(Opcode.AddImm, leadIndexReg, 1);
-        b.AddOp2(Opcode.Next, leadCursor, leadTop);
-        b.AddOp2(Opcode.Integer, 1, leadEofReg);
-        b.ResolveLabel(leadDone);
-
-        b.AddOp2(Opcode.SCopy, currentIndexReg, frameStartReg);
-        if (preceding != 0)
-            b.AddOp2(Opcode.AddImm, frameStartReg, -preceding);
-
-        int trailDone = b.MakeLabel();
-        int trailTop = b.Vdbe.NOp;
-        b.AddOp2(Opcode.If, trailEofReg, trailDone);
-        b.AddOp3(Opcode.Ge, trailIndexReg, trailDone, frameStartReg);
-        EmitSubtractFrameValue(trailCursor, amountCol, valueReg, sumReg, countReg, b);
-        b.AddOp2(Opcode.AddImm, trailIndexReg, 1);
-        b.AddOp2(Opcode.Next, trailCursor, trailTop);
-        b.AddOp2(Opcode.Integer, 1, trailEofReg);
-        b.ResolveLabel(trailDone);
-
-        b.AddOp2(Opcode.Rowid, currentCursor, resultBase + rowidResultIndex);
-        int sumOutReg = resultBase + sumResultIndex;
-        b.AddOp2(Opcode.SCopy, sumReg, sumOutReg);
-        int hasValue = b.MakeLabel();
-        b.AddOp2(Opcode.If, countReg, hasValue);
-        b.AddOp2(Opcode.Null, 0, sumOutReg);
-        b.ResolveLabel(hasValue);
-        b.AddOp2(Opcode.ResultRow, resultBase, 2);
-
-        if (limitReg >= 0)
-            b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
-
-        b.AddOp2(Opcode.AddImm, currentIndexReg, 1);
-        b.AddOp2(Opcode.Next, currentCursor, rowLoop);
+        int stateReg = ctx.AllocTemp(8);
+        b.AddOp2(Opcode.Integer, 0, stateReg);
+        b.AddOp4(Opcode.MovingSumRowsResult, currentCursor, 2, haltLabel,
+            new P4Union
+            {
+                P = new MovingSumRowsSpec
+                {
+                    LeadCursor = -1,
+                    TrailCursor = -1,
+                    AmountColumn = amountCol,
+                    Preceding = preceding,
+                    Following = following,
+                    LimitReg = limitReg,
+                    RowidResultIndex = rowidResultIndex,
+                    SumResultIndex = sumResultIndex,
+                    StateReg = stateReg
+                }
+            },
+            P4Type.MovingSumRowsSpec);
         b.ResolveLabel(haltLabel);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(2);
