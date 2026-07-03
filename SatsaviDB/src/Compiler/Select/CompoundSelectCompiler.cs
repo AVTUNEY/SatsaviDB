@@ -529,51 +529,15 @@ internal static class CompoundSelectCompiler
         {
             var plan = plans[i];
             int cursor = i;
-            int rootPage = plan.RowidPlan.Table.RootPage > 0 ? plan.RowidPlan.Table.RootPage : 1;
-            b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
-
-            int branchEnd = b.MakeLabel();
-            if (plan.RowidPlan.LowerValue.HasValue)
+            if (!plan.OutputIsRowid &&
+                FindLeadingColumnIndex(schema, plan.RowidPlan.Table, plan.OutputColumnIndex) is { } outputIndex)
             {
-                int lowerReg = ctx.AllocTemp();
-                EmitIntegerLiteral(b, lowerReg, plan.RowidPlan.LowerValue.Value);
-                b.AddOp4Int(plan.RowidPlan.LowerInclusive ? Opcode.SeekGE : Opcode.SeekGT, cursor, branchEnd, lowerReg, 1);
+                EmitDistinctUnionIndexBranch(b, ctx, plan, outputIndex, cursor, setReg, valueReg, rowidReg);
             }
             else
             {
-                b.AddOp2(Opcode.Rewind, cursor, branchEnd);
+                EmitDistinctUnionTableBranch(b, ctx, plan, cursor, setReg, valueReg, rowidReg);
             }
-
-            int loopTop = b.Vdbe.NOp;
-            bool needsRowid = plan.RowidPlan.UpperValue.HasValue || plan.OutputIsRowid;
-            if (needsRowid)
-                b.AddOp2(Opcode.Rowid, cursor, rowidReg);
-            if (plan.RowidPlan.UpperValue.HasValue)
-            {
-                int upperReg = ctx.AllocTemp();
-                EmitIntegerLiteral(b, upperReg, plan.RowidPlan.UpperValue.Value);
-                var stopOp = plan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
-                b.AddOp3(stopOp, rowidReg, branchEnd, upperReg);
-            }
-
-            int emitReg;
-            if (plan.OutputIsRowid)
-            {
-                emitReg = rowidReg;
-            }
-            else
-            {
-                b.AddOp3(Opcode.FastColumn, cursor, plan.OutputColumnIndex, valueReg);
-                emitReg = valueReg;
-            }
-
-            int duplicateLabel = b.MakeLabel();
-            b.AddOp3(Opcode.IntSetTest, setReg, duplicateLabel, emitReg);
-            b.AddOp2(Opcode.ResultRow, emitReg, 1);
-            b.ResolveLabel(duplicateLabel);
-
-            b.AddOp2(Opcode.Next, cursor, loopTop);
-            b.ResolveLabel(branchEnd);
         }
 
         b.ResolveLabel(haltLabel);
@@ -582,6 +546,121 @@ internal static class CompoundSelectCompiler
         var firstColumn = branches[0].Sel.Columns[0];
         b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
         return true;
+    }
+
+    private static void EmitDistinctUnionTableBranch(
+        VdbeBuilder b,
+        CompileContext ctx,
+        DistinctUnionBranchPlan plan,
+        int cursor,
+        int setReg,
+        int valueReg,
+        int rowidReg)
+    {
+        int rootPage = plan.RowidPlan.Table.RootPage > 0 ? plan.RowidPlan.Table.RootPage : 1;
+        b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+
+        int branchEnd = b.MakeLabel();
+        if (plan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, plan.RowidPlan.LowerValue.Value);
+            b.AddOp4Int(plan.RowidPlan.LowerInclusive ? Opcode.SeekGE : Opcode.SeekGT, cursor, branchEnd, lowerReg, 1);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Rewind, cursor, branchEnd);
+        }
+
+        int loopTop = b.Vdbe.NOp;
+        bool needsRowid = plan.RowidPlan.UpperValue.HasValue || plan.OutputIsRowid;
+        if (needsRowid)
+            b.AddOp2(Opcode.Rowid, cursor, rowidReg);
+        if (plan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, plan.RowidPlan.UpperValue.Value);
+            var stopOp = plan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(stopOp, rowidReg, branchEnd, upperReg);
+        }
+
+        int emitReg;
+        if (plan.OutputIsRowid)
+        {
+            emitReg = rowidReg;
+        }
+        else
+        {
+            b.AddOp3(Opcode.FastColumn, cursor, plan.OutputColumnIndex, valueReg);
+            emitReg = valueReg;
+        }
+
+        int duplicateLabel = b.MakeLabel();
+        b.AddOp3(Opcode.IntSetTest, setReg, duplicateLabel, emitReg);
+        b.AddOp2(Opcode.ResultRow, emitReg, 1);
+        b.ResolveLabel(duplicateLabel);
+
+        b.AddOp2(Opcode.Next, cursor, loopTop);
+        b.ResolveLabel(branchEnd);
+    }
+
+    private static void EmitDistinctUnionIndexBranch(
+        VdbeBuilder b,
+        CompileContext ctx,
+        DistinctUnionBranchPlan plan,
+        IndexInfo index,
+        int cursor,
+        int setReg,
+        int valueReg,
+        int rowidReg)
+    {
+        b.AddOp4Str(Opcode.OpenIndex, cursor, 0, 0, index.Name);
+
+        int branchEnd = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, cursor, branchEnd);
+
+        int topLabel = b.Vdbe.NOp;
+        b.AddOp3(Opcode.Column, cursor, 0, valueReg);
+
+        int nextValue = b.MakeLabel();
+        int nextEntry = b.MakeLabel();
+        int emitLabel = b.MakeLabel();
+
+        int valueLoop = b.Vdbe.NOp;
+        b.AddOp4Int(Opcode.IdxGT, cursor, nextValue, valueReg, 1);
+        b.AddOp2(Opcode.IdxRowid, cursor, rowidReg);
+
+        if (plan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, plan.RowidPlan.LowerValue.Value);
+            var skipLowerOp = plan.RowidPlan.LowerInclusive ? Opcode.Lt : Opcode.Le;
+            b.AddOp3(skipLowerOp, rowidReg, nextEntry, lowerReg);
+        }
+        if (plan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, plan.RowidPlan.UpperValue.Value);
+            var skipUpperOp = plan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(skipUpperOp, rowidReg, nextEntry, upperReg);
+        }
+
+        b.AddOp2(Opcode.Goto, 0, emitLabel);
+
+        b.ResolveLabel(nextEntry);
+        b.AddOp2(Opcode.Next, cursor, valueLoop);
+        b.AddOp2(Opcode.Goto, 0, branchEnd);
+
+        b.ResolveLabel(emitLabel);
+        int duplicateLabel = b.MakeLabel();
+        b.AddOp3(Opcode.IntSetTest, setReg, duplicateLabel, valueReg);
+        b.AddOp2(Opcode.ResultRow, valueReg, 1);
+        b.ResolveLabel(duplicateLabel);
+
+        b.ResolveLabel(nextValue);
+        b.AddOp4Int(Opcode.SeekGT, cursor, branchEnd, valueReg, 1);
+        b.AddOp2(Opcode.Goto, 0, topLabel);
+        b.ResolveLabel(branchEnd);
     }
 
     private static bool TryGetDistinctUnionBranchPlan(Select sel, DatabaseSchema schema, out DistinctUnionBranchPlan plan)

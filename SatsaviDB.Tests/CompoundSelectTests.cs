@@ -169,6 +169,21 @@ public class CompoundSelectTests : IDisposable
 
         Assert.Equal(new List<string> { "3" }, rows);
     }
+
+    [Fact]
+    public void CompoundSelect_Union_UsesIndexedProjectionWithRowidRange()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30), (10, 4, 40)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup VALUES (2), (3)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT category FROM bench WHERE id < 5 UNION SELECT category FROM lookup");
+
+        Assert.Equal(new List<string> { "1", "2", "3" }, rows);
+    }
 }
 
 public class InsertOrIgnoreUniqueTests : IDisposable

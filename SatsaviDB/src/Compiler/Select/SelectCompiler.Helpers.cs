@@ -3360,4 +3360,159 @@ public static partial class SelectCompiler
         }
     }
 
+    private readonly record struct IndexedOrProbe(IndexInfo Index, Expr Value);
+
+    private static bool TryCompileIndexedOrRowidUnion(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount,
+        int limitReg,
+        int offsetReg,
+        int limitZeroLabel)
+    {
+        if (sel.Distinct ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            sel.Where == null ||
+            offsetReg >= 0 ||
+            resultExprs.Count != 1)
+        {
+            return false;
+        }
+
+        var (_, table, _) = ctx.Tables[0];
+        if (table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        var projection = resultExprs[0].Expression;
+        if (!IsRowidProjection(projection, table))
+            return false;
+
+        var leaves = new List<Expr>();
+        CollectOrLeaves(sel.Where, leaves);
+        if (leaves.Count < 2 || leaves.Count > 8)
+            return false;
+
+        var probes = new List<IndexedOrProbe>(leaves.Count);
+        foreach (var leaf in leaves)
+        {
+            if (!TryGetIndexedOrEqualityProbe(leaf, table, schema, ctx, out var probe))
+                return false;
+            probes.Add(probe);
+        }
+
+        int seenSetReg = ctx.AllocTemp();
+        int keyReg = ctx.AllocTemp();
+        int rowidReg = ctx.AllocTemp();
+        int doneLabel = b.MakeLabel();
+
+        foreach (var probe in probes)
+        {
+            int idxCursor = cursorCount++;
+            b.AllocCursor(idxCursor + 1);
+            b.AddOp4Str(Opcode.OpenIndex, idxCursor, 0, 0, probe.Index.Name);
+            ExprCompiler.Compile(probe.Value, keyReg, ctx);
+
+            int nextProbe = b.MakeLabel();
+            b.AddOp4Int(Opcode.SeekGE, idxCursor, nextProbe, keyReg, 1);
+
+            int loopTop = b.Vdbe.NOp;
+            b.AddOp4Int(Opcode.IdxGT, idxCursor, nextProbe, keyReg, 1);
+            b.AddOp2(Opcode.IdxRowid, idxCursor, rowidReg);
+
+            int duplicateLabel = b.MakeLabel();
+            b.AddOp3(Opcode.IntSetTest, seenSetReg, duplicateLabel, rowidReg);
+            b.AddOp2(Opcode.ResultRow, rowidReg, 1);
+            if (limitReg >= 0)
+                b.AddOp2(Opcode.DecrJumpZero, limitReg, doneLabel);
+            b.ResolveLabel(duplicateLabel);
+
+            b.AddOp2(Opcode.Next, idxCursor, loopTop);
+            b.ResolveLabel(nextProbe);
+        }
+
+        b.ResolveLabel(doneLabel);
+        if (limitReg >= 0 && limitZeroLabel >= 0)
+            b.ResolveLabel(limitZeroLabel);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        b.SetColName(0, 0, resultExprs[0].Alias ?? ExprToName(projection) ?? "id");
+        return true;
+    }
+
+    private static bool TryGetIndexedOrEqualityProbe(
+        Expr leaf,
+        TableInfo table,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        out IndexedOrProbe probe)
+    {
+        probe = default;
+        if (leaf.Kind != ExprKind.Binary ||
+            !string.Equals(leaf.Name, "=", StringComparison.OrdinalIgnoreCase) ||
+            leaf.Args == null ||
+            leaf.Args.Count != 2)
+        {
+            return false;
+        }
+
+        Expr? columnExpr = null;
+        Expr? valueExpr = null;
+        if (leaf.Args[0].Kind == ExprKind.Column && IsLiteralOrParam(leaf.Args[1]))
+        {
+            columnExpr = leaf.Args[0];
+            valueExpr = leaf.Args[1];
+        }
+        else if (leaf.Args[1].Kind == ExprKind.Column && IsLiteralOrParam(leaf.Args[0]))
+        {
+            columnExpr = leaf.Args[1];
+            valueExpr = leaf.Args[0];
+        }
+        else
+        {
+            return false;
+        }
+
+        var (cursor, _, colInfo) = ctx.ResolveColumnFull(columnExpr.TableName, columnExpr.Name ?? "");
+        if (colInfo == null || ctx.Tables.Count != 1 || cursor != ctx.Tables[0].Cursor)
+            return false;
+        if (IsIntegerPrimaryKey(colInfo))
+            return false;
+
+        foreach (var idx in schema.IndexesForTable(table.Name))
+        {
+            if (idx.Columns.Count == 0 || idx.WhereExpr != null)
+                continue;
+            if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null)
+                continue;
+            if (string.Equals(idx.Columns[0], colInfo.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                probe = new IndexedOrProbe(idx, valueExpr);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsRowidProjection(Expr? expr, TableInfo table)
+    {
+        if (expr == null)
+            return false;
+        if (expr.Kind == ExprKind.Rowid)
+            return true;
+        if (expr.Kind != ExprKind.Column || expr.Name == null)
+            return false;
+        if (string.Equals(expr.Name, "rowid", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var col = table.FindColumn(expr.Name);
+        return col != null && IsIntegerPrimaryKey(col);
+    }
+
 }

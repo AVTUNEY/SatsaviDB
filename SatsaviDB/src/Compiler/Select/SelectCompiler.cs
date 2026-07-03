@@ -2528,6 +2528,12 @@ public static partial class SelectCompiler
                 return;
             }
 
+            if (cursorMap.Count == 1 && ctx.Tables.Count == 1 &&
+                TryCompileIndexedOrRowidUnion(sel, resultExprs, schema, ctx, b, ref cursorCount, limitReg, offsetReg, limitZeroLabel))
+            {
+                return;
+            }
+
             IndexInfo? matchingCompositeIndex = null;
             bool canSkipSorter = false;
             bool reverseIndexScan = false;
