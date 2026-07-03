@@ -1668,6 +1668,11 @@ public static partial class SelectCompiler
             return;
         }
 
+        if (hasWindowFuncs && TryCompileStreamingBoundedRowsSumWindow(sel, resultExprs, ctx, b, ref cursorCount))
+        {
+            return;
+        }
+
         if (hasWindowFuncs && TryCompileStreamingPartitionedRowNumberWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
         {
             return;

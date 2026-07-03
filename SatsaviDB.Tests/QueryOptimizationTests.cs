@@ -43,6 +43,20 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void IndexedOrPredicateOnDifferentColumnsDeduplicatesRowids()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE or_t(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_or_t_category ON or_t(category)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_or_t_amount ON or_t(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO or_t VALUES (1, 3, 10), (2, 4, 777), (3, 3, 777), (4, 5, 20)");
+
+        var rows = DbHelper.Column(_conn, "SELECT id FROM or_t WHERE category = 3 OR amount = 777");
+        rows.Sort(StringComparer.Ordinal);
+
+        Assert.Equal(new List<string> { "1", "2", "3" }, rows);
+    }
+
+    [Fact]
     public void QueryOptimizer_BasicJoinQuery()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT)");

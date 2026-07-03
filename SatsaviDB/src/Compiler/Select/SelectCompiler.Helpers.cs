@@ -817,6 +817,249 @@ public static partial class SelectCompiler
         return false;
     }
 
+    private static bool TryCompileStreamingBoundedRowsSumWindow(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount)
+    {
+        if (sel.Distinct ||
+            sel.Where != null ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            ctx.Tables.Count != 1 ||
+            resultExprs.Count != 2)
+        {
+            return false;
+        }
+
+        var (_, table, _) = ctx.Tables[0];
+        if (table.RootPage <= 0 || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        int rowidResultIndex = -1;
+        int sumResultIndex = -1;
+        Expr? sumArg = null;
+        int preceding = 0;
+        int following = 0;
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (IsRowidProjection(expr, table))
+            {
+                if (rowidResultIndex >= 0)
+                    return false;
+                rowidResultIndex = i;
+                continue;
+            }
+
+            if (TryGetBoundedRowsSumWindow(expr, table, ctx, out var arg, out preceding, out following))
+            {
+                if (sumResultIndex >= 0)
+                    return false;
+                sumResultIndex = i;
+                sumArg = arg;
+                continue;
+            }
+
+            return false;
+        }
+
+        if (rowidResultIndex < 0 || sumResultIndex < 0 || sumArg?.Kind != ExprKind.Column || sumArg.Name == null)
+            return false;
+
+        int amountCol = table.ColumnIndex(sumArg.Name);
+        if (amountCol < 0)
+            return false;
+
+        int rootPage = table.RootPage > 0 ? table.RootPage : 1;
+        int currentCursor = cursorCount++;
+        int leadCursor = cursorCount++;
+        int trailCursor = cursorCount++;
+        b.AllocCursor(trailCursor + 1);
+        b.AddOp3(Opcode.OpenRead, currentCursor, rootPage, 0);
+        b.AddOp3(Opcode.OpenRead, leadCursor, rootPage, 0);
+        b.AddOp3(Opcode.OpenRead, trailCursor, rootPage, 0);
+
+        int haltLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, currentCursor, haltLabel);
+        b.AddOp2(Opcode.Rewind, leadCursor, haltLabel);
+        b.AddOp2(Opcode.Rewind, trailCursor, haltLabel);
+
+        int limitReg = -1;
+        if (sel.Limit != null)
+        {
+            limitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
+        }
+
+        int currentIndexReg = ctx.AllocTemp();
+        int leadIndexReg = ctx.AllocTemp();
+        int trailIndexReg = ctx.AllocTemp();
+        int frameEndReg = ctx.AllocTemp();
+        int frameStartReg = ctx.AllocTemp();
+        int sumReg = ctx.AllocTemp();
+        int countReg = ctx.AllocTemp();
+        int valueReg = ctx.AllocTemp();
+        int resultBase = ctx.AllocTemp(2);
+        int leadEofReg = ctx.AllocTemp();
+        int trailEofReg = ctx.AllocTemp();
+
+        b.AddOp2(Opcode.Integer, 0, currentIndexReg);
+        b.AddOp2(Opcode.Integer, 0, leadIndexReg);
+        b.AddOp2(Opcode.Integer, 0, trailIndexReg);
+        b.AddOp2(Opcode.Integer, 0, sumReg);
+        b.AddOp2(Opcode.Integer, 0, countReg);
+        b.AddOp2(Opcode.Integer, 0, leadEofReg);
+        b.AddOp2(Opcode.Integer, 0, trailEofReg);
+
+        int rowLoop = b.Vdbe.NOp;
+
+        b.AddOp2(Opcode.SCopy, currentIndexReg, frameEndReg);
+        if (following != 0)
+            b.AddOp2(Opcode.AddImm, frameEndReg, following);
+
+        int leadDone = b.MakeLabel();
+        int leadTop = b.Vdbe.NOp;
+        b.AddOp2(Opcode.If, leadEofReg, leadDone);
+        b.AddOp3(Opcode.Gt, leadIndexReg, leadDone, frameEndReg);
+        EmitAddFrameValue(leadCursor, amountCol, valueReg, sumReg, countReg, b);
+        b.AddOp2(Opcode.AddImm, leadIndexReg, 1);
+        b.AddOp2(Opcode.Next, leadCursor, leadTop);
+        b.AddOp2(Opcode.Integer, 1, leadEofReg);
+        b.ResolveLabel(leadDone);
+
+        b.AddOp2(Opcode.SCopy, currentIndexReg, frameStartReg);
+        if (preceding != 0)
+            b.AddOp2(Opcode.AddImm, frameStartReg, -preceding);
+
+        int trailDone = b.MakeLabel();
+        int trailTop = b.Vdbe.NOp;
+        b.AddOp2(Opcode.If, trailEofReg, trailDone);
+        b.AddOp3(Opcode.Ge, trailIndexReg, trailDone, frameStartReg);
+        EmitSubtractFrameValue(trailCursor, amountCol, valueReg, sumReg, countReg, b);
+        b.AddOp2(Opcode.AddImm, trailIndexReg, 1);
+        b.AddOp2(Opcode.Next, trailCursor, trailTop);
+        b.AddOp2(Opcode.Integer, 1, trailEofReg);
+        b.ResolveLabel(trailDone);
+
+        b.AddOp2(Opcode.Rowid, currentCursor, resultBase + rowidResultIndex);
+        int sumOutReg = resultBase + sumResultIndex;
+        b.AddOp2(Opcode.SCopy, sumReg, sumOutReg);
+        int hasValue = b.MakeLabel();
+        b.AddOp2(Opcode.If, countReg, hasValue);
+        b.AddOp2(Opcode.Null, 0, sumOutReg);
+        b.ResolveLabel(hasValue);
+        b.AddOp2(Opcode.ResultRow, resultBase, 2);
+
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
+
+        b.AddOp2(Opcode.AddImm, currentIndexReg, 1);
+        b.AddOp2(Opcode.Next, currentCursor, rowLoop);
+        b.ResolveLabel(haltLabel);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(2);
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+            b.SetColName(i, 0, cn);
+        }
+        return true;
+    }
+
+    private static bool TryGetBoundedRowsSumWindow(
+        Expr? expr,
+        TableInfo table,
+        CompileContext ctx,
+        out Expr? arg,
+        out int preceding,
+        out int following)
+    {
+        arg = null;
+        preceding = 0;
+        following = 0;
+
+        if (expr == null ||
+            expr.Kind != ExprKind.Function ||
+            expr.Over == null ||
+            expr.Filter != null ||
+            expr.Distinct ||
+            !string.Equals(expr.Name, "SUM", StringComparison.OrdinalIgnoreCase) ||
+            expr.Args is not { Count: 1 })
+        {
+            return false;
+        }
+
+        var spec = expr.Over;
+        if (spec.PartitionBy is { Count: > 0 } ||
+            spec.OrderBy is not { Count: 1 } ||
+            spec.OrderBy[0].Desc ||
+            !IsRowidOrderedExpr(spec.OrderBy[0].Expr, ctx, table) ||
+            spec.FrameType != WindowFrameType.Rows ||
+            spec.FrameStart != WindowFrameBound.Preceding ||
+            spec.FrameEnd != WindowFrameBound.Following ||
+            spec.FrameStartOffset is not { Kind: ExprKind.Lit_Int } ||
+            spec.FrameEndOffset is not { Kind: ExprKind.Lit_Int } ||
+            spec.FrameStartOffset.IntVal < 0 ||
+            spec.FrameEndOffset.IntVal < 0 ||
+            spec.FrameStartOffset.IntVal > int.MaxValue ||
+            spec.FrameEndOffset.IntVal > int.MaxValue)
+        {
+            return false;
+        }
+
+        arg = expr.Args[0];
+        if (arg.Kind != ExprKind.Column || arg.Name == null)
+            return false;
+        var (_, _, colInfo) = ctx.ResolveColumnFull(arg.TableName, arg.Name);
+        if (colInfo == null || !ReferenceEquals(colInfo, table.FindColumn(arg.Name)))
+            return false;
+
+        preceding = (int)spec.FrameStartOffset.IntVal;
+        following = (int)spec.FrameEndOffset.IntVal;
+        return true;
+    }
+
+    private static void EmitAddFrameValue(
+        int cursor,
+        int column,
+        int valueReg,
+        int sumReg,
+        int countReg,
+        VdbeBuilder b)
+    {
+        int skipValue = b.MakeLabel();
+        b.AddOp3(Opcode.FastColumn, cursor, column, valueReg);
+        b.AddOp2(Opcode.IsNull, valueReg, skipValue);
+        b.AddOp3(Opcode.Add, sumReg, valueReg, sumReg);
+        b.AddOp2(Opcode.AddImm, countReg, 1);
+        b.ResolveLabel(skipValue);
+    }
+
+    private static void EmitSubtractFrameValue(
+        int cursor,
+        int column,
+        int valueReg,
+        int sumReg,
+        int countReg,
+        VdbeBuilder b)
+    {
+        int skipValue = b.MakeLabel();
+        b.AddOp3(Opcode.FastColumn, cursor, column, valueReg);
+        b.AddOp2(Opcode.IsNull, valueReg, skipValue);
+        b.AddOp3(Opcode.Subtract, sumReg, valueReg, sumReg);
+        b.AddOp2(Opcode.AddImm, countReg, -1);
+        b.ResolveLabel(skipValue);
+    }
+
     private static bool TryGetStreamingPartitionedRowNumber(Expr? expr)
     {
         if (expr == null ||

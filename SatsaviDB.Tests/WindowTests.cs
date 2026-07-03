@@ -255,6 +255,22 @@ public sealed class WindowFrameTests : IDisposable
     }
 
     [Fact]
+    public void Frame_Rows_BoundedSum_PrimaryKeyOrder_UsesRowPositions()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sparse_sales(id INTEGER PRIMARY KEY, amount INT)");
+        DbHelper.Exec(_conn, "INSERT INTO sparse_sales VALUES(10,1),(20,2),(30,NULL),(40,4)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, SUM(amount) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) " +
+            "FROM sparse_sales LIMIT 4");
+
+        Assert.Equal(new[] { "10", "3" }, rows[0]);
+        Assert.Equal(new[] { "20", "3" }, rows[1]);
+        Assert.Equal(new[] { "30", "6" }, rows[2]);
+        Assert.Equal(new[] { "40", "4" }, rows[3]);
+    }
+
+    [Fact]
     public void Frame_Rows_1Preceding_1Following_Count()
     {
         var rows = DbHelper.Column(_conn,
