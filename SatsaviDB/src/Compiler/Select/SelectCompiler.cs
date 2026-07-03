@@ -4021,7 +4021,6 @@ public static partial class SelectCompiler
                 }
             }
             else if (cursorMap.Count > 1 &&
-                matchedRegs.All(r => r < 0) &&
                 TryPlanOuterRowidScan(earlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScan))
             {
                 outerRowidPlan = plannedOuterRowidScan;

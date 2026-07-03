@@ -92,6 +92,41 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void LeftJoinOuterRowidRange_SeeksOuterTable()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE left_range_outer (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE left_range_lookup (category INTEGER PRIMARY KEY, label TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO left_range_outer VALUES (1, 1), (2, 2), (3, NULL), (4, 9), (5, 1)");
+        DbHelper.Exec(_conn, "INSERT INTO left_range_lookup VALUES (1, 'one'), (2, 'two')");
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT o.id, l.label
+            FROM left_range_outer o
+            LEFT JOIN left_range_lookup l ON l.category = o.category
+            WHERE o.id >= 2 AND o.id < 5
+            ORDER BY o.id
+        """);
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(["2", "two"], rows[0]);
+        Assert.Equal(["3", "null"], rows[1]);
+        Assert.Equal(["4", "null"], rows[2]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT o.id, l.label
+            FROM left_range_outer o
+            LEFT JOIN left_range_lookup l ON l.category = o.category
+            WHERE o.id >= 2 AND o.id < 5
+            ORDER BY o.id
+        """, col: 1);
+
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Contains("NullRow", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+    }
+
+    [Fact]
     public void InnerJoinFilter()
     {
         var count = DbHelper.ColumnTimeout(_conn, "SELECT COUNT(*) FROM emp e JOIN dept d ON e.dept_id = d.id WHERE d.name = 'Engineering'");
