@@ -51,6 +51,143 @@ public sealed partial class VdbeExecutor
     private readonly Dictionary<string, SatsaviStatement> _preparedStatements = new();
     private byte[]? _onceFlags;
 
+    private static bool TryFastUnaryStringFunction(string? name, in Mem arg, ref Mem result)
+    {
+        if (name == null)
+            return false;
+
+        if (string.Equals(name, "length", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "char_length", StringComparison.OrdinalIgnoreCase))
+        {
+            FastLength(in arg, ref result);
+            return true;
+        }
+
+        if (string.Equals(name, "lower", StringComparison.OrdinalIgnoreCase))
+        {
+            FastLower(in arg, ref result);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void FastLength(in Mem arg, ref Mem result)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+        {
+            result.SetNull();
+            return;
+        }
+
+        if ((arg.Flags & MemFlags.Blob) != 0)
+        {
+            result.SetInt64(arg.N);
+            return;
+        }
+
+        if ((arg.Flags & MemFlags.Str) != 0 && arg.Z != null)
+        {
+            result.SetInt64(CountUtf8CodePoints(arg.Z.AsSpan(0, arg.N)));
+            return;
+        }
+
+        result.SetInt64(CountUtf16CodePoints(MemToInvariantString(in arg)));
+    }
+
+    private static void FastLower(in Mem arg, ref Mem result)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0)
+        {
+            result.SetNull();
+            return;
+        }
+
+        if ((arg.Flags & MemFlags.Str) != 0 && arg.Z != null)
+        {
+            ReadOnlySpan<byte> source = arg.Z.AsSpan(0, arg.N);
+            bool changed = false;
+            for (int i = 0; i < source.Length; i++)
+            {
+                byte b = source[i];
+                if (b >= 0x80)
+                {
+                    result.SetStringSpan(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(source).ToLowerInvariant()));
+                    return;
+                }
+                changed |= b >= (byte)'A' && b <= (byte)'Z';
+            }
+
+            if (!changed)
+            {
+                result.SetStringSpan(source);
+                return;
+            }
+
+            byte[]? rented = null;
+            Span<byte> dest = source.Length <= 256
+                ? stackalloc byte[source.Length]
+                : (rented = ArrayPool<byte>.Shared.Rent(source.Length)).AsSpan(0, source.Length);
+            try
+            {
+                for (int i = 0; i < source.Length; i++)
+                {
+                    byte b = source[i];
+                    dest[i] = b >= (byte)'A' && b <= (byte)'Z' ? (byte)(b + 32) : b;
+                }
+                result.SetStringSpan(dest);
+            }
+            finally
+            {
+                if (rented != null)
+                    ArrayPool<byte>.Shared.Return(rented);
+            }
+            return;
+        }
+
+        result.SetStringSpan(Encoding.UTF8.GetBytes(MemToInvariantString(in arg).ToLowerInvariant()));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CountUtf8CodePoints(ReadOnlySpan<byte> utf8)
+    {
+        int count = 0, i = 0;
+        while (i < utf8.Length)
+        {
+            byte b = utf8[i];
+            if (b < 0x80) i++;
+            else if ((b & 0xE0) == 0xC0) i += 2;
+            else if ((b & 0xF0) == 0xE0) i += 3;
+            else i += 4;
+            count++;
+        }
+        return count;
+    }
+
+    private static int CountUtf16CodePoints(string text)
+    {
+        int count = 0;
+        for (int i = 0; i < text.Length;)
+        {
+            i += char.IsSurrogatePair(text, i) ? 2 : 1;
+            count++;
+        }
+        return count;
+    }
+
+    private static string MemToInvariantString(in Mem m)
+    {
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+            return Encoding.UTF8.GetString(m.Z, 0, m.N);
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return m.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Real) != 0)
+            return m.R.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
+            return Encoding.UTF8.GetString(m.Z, 0, m.N);
+        return string.Empty;
+    }
+
 
     public VdbeExecutor(Vdbe v)
     {
@@ -3269,6 +3406,9 @@ public sealed partial class VdbeExecutor
                             aMem[resReg].SetNull();
                             break;
                         }
+
+                        if (nArgs == 1 && TryFastUnaryStringFunction(op.P4.Z, in aMem[baseArg], ref aMem[resReg]))
+                            break;
 
                         var argsBuf = RentArgsBuf(nArgs);
                         for (int ai = 0; ai < nArgs; ai++)
