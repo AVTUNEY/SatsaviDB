@@ -4,6 +4,8 @@ namespace SatsaviDB.Compiler;
 
 public static partial class ExprCompiler
 {
+    private const ushort NotExistsExistsOnly = 0x01;
+
     private static bool TryCompileScalarSumInline(Select innerSel, int targetReg, CompileContext ctx)
     {
         if (innerSel.Prior != null) return false;
@@ -203,14 +205,17 @@ public static partial class ExprCompiler
             foreach (var conj in conjuncts)
             {
                 if (TryExtractInnerEqOuter(conj, innerAlias, innerTable, ctx, out var innerCol, out var outerExpr)
-                    && innerCol == innerTable.PkColumnIndex
-                    && innerTable.PkColumnIndex >= 0
+                    && innerCol >= 0
+                    && innerCol < innerTable.Columns.Count
+                    && QueryPlanningHelpers.IsIntegerPrimaryKey(innerTable.Columns[innerCol])
                     && !innerTable.WithoutRowid)
                 {
                     int keyReg = ctx.AllocTemp();
                     Compile(outerExpr!, keyReg, ctx);
                     b.AddOp2(Opcode.MustBeInt, keyReg, notFoundLabel);
-                    b.AddOp3(Opcode.NotExists, innerCursor, notFoundLabel, keyReg);
+                    int notExistsOp = b.AddOp3(Opcode.NotExists, innerCursor, notFoundLabel, keyReg);
+                    if (conjuncts.Count == 1)
+                        b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
                     EmitResidualWhereCheck(conjuncts, conj, notFoundLabel, ctx);
                     b.AddOp2(Opcode.Goto, 0, foundLabel);
                     goto emitTail;

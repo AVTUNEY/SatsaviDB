@@ -192,6 +192,44 @@ public class UnionSubqueryTests : IDisposable
     public void NotExists()
         => Assert.Equal(["1", "2"],
             DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE NOT EXISTS (SELECT 1 FROM ub WHERE ub.v = ua.v)"));
+
+    [Fact]
+    public void NotExistsAgainstIntegerPrimaryKey_UsesRowidProbe()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE outer_rows (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup_pk (category INTEGER PRIMARY KEY, label TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO outer_rows VALUES (1, 1), (2, NULL), (3, 9)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup_pk VALUES (1, 'a'), (2, 'b')");
+
+        var rows = DbHelper.ColumnTimeout(_conn, """
+            SELECT id
+            FROM outer_rows o
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM lookup_pk l
+                WHERE l.category = o.category
+            )
+            ORDER BY id
+        """);
+
+        Assert.Equal(["2", "3"], rows);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT id
+            FROM outer_rows o
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM lookup_pk l
+                WHERE l.category = o.category
+            )
+            ORDER BY id
+        """, col: 1);
+
+        Assert.Contains("NotExists", opcodes);
+        Assert.Contains("MustBeInt", opcodes);
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+    }
 }
 
 public sealed class RecursiveCteTests : IDisposable

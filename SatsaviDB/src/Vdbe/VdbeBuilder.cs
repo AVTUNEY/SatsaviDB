@@ -173,6 +173,7 @@ public sealed class VdbeBuilder
         Opcode.IfNot => true,
         Opcode.IfNullRow => true,
         Opcode.IfPos => true,
+        Opcode.MustBeInt => true,
         Opcode.DecrJumpZero => true,
         Opcode.Rewind => true,
         Opcode.Next => true,
