@@ -122,6 +122,29 @@ public class WindowFunctionTests : IDisposable
     }
 
     [Fact]
+    public void RankDenseRankOverIndexedOrderStreamsWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE rank_idx (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_rank_idx_amount ON rank_idx(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO rank_idx VALUES (1, 30), (2, 10), (3, 20), (4, 20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, RANK() OVER (ORDER BY amount DESC), DENSE_RANK() OVER (ORDER BY amount DESC) FROM rank_idx");
+        Assert.Equal(4, rows.Count);
+        Assert.Equal(["1", "1", "1"], rows[0]);
+        Assert.Equal(["4", "2", "2"], rows[1]);
+        Assert.Equal(["3", "2", "2"], rows[2]);
+        Assert.Equal(["2", "4", "3"], rows[3]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id, RANK() OVER (ORDER BY amount DESC), DENSE_RANK() OVER (ORDER BY amount DESC) FROM rank_idx",
+            col: 1);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterInsert", opcodes);
+    }
+
+    [Fact]
     public void DenseRank()
         => Assert.Equal(["1", "2", "2", "3"],
             DbHelper.ColumnTimeout(_conn, "SELECT DENSE_RANK() OVER (ORDER BY score DESC) FROM rank_t"));

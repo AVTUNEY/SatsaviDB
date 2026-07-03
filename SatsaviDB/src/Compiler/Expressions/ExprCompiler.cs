@@ -137,8 +137,7 @@ public static partial class ExprCompiler
     {
         var b = ctx.Builder;
 
-        if ((ctx.HavingResultMap != null || ctx.HavingResultExprMap != null)
-            && (expr.Kind == ExprKind.Function || expr.Kind == ExprKind.Column))
+        if (ctx.HavingResultMap != null || ctx.HavingResultExprMap != null)
         {
             if (ctx.HavingResultExprMap != null &&
                 ctx.HavingResultExprMap.TryGetValue(expr, out int precompReg))

@@ -676,6 +676,491 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static bool TryGetRankWindow(Expr? expr, string functionName, out List<OrderByItem>? orderBy)
+    {
+        orderBy = null;
+        if (expr == null ||
+            expr.Kind != ExprKind.Function ||
+            expr.Over == null ||
+            expr.Filter != null ||
+            expr.Distinct ||
+            !string.Equals(expr.Name, functionName, StringComparison.OrdinalIgnoreCase) ||
+            expr.Args is { Count: > 0 })
+            return false;
+
+        var spec = expr.Over;
+        if (spec.PartitionBy is { Count: > 0 } ||
+            spec.OrderBy is not { Count: 1 } ||
+            spec.FrameStartOffset != null ||
+            spec.FrameEndOffset != null)
+            return false;
+
+        orderBy = spec.OrderBy;
+        return true;
+    }
+
+    private static bool SameSingleOrderBy(List<OrderByItem>? left, List<OrderByItem>? right)
+    {
+        if (left is not { Count: 1 } || right is not { Count: 1 })
+            return false;
+        return left[0].Desc == right[0].Desc &&
+               string.Equals(StatementSerializer.ExprToSql(left[0].Expr),
+                   StatementSerializer.ExprToSql(right[0].Expr),
+                   StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryCompileStreamingRankDenseRankWindow(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount,
+        List<(int cursor, int endLabel)> cursorMap)
+    {
+        if (sel.Distinct ||
+            sel.Where != null ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1 ||
+            resultExprs.Count != 3)
+            return false;
+
+        var table = ctx.Tables[0].Table;
+        if (table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        int idIndex = -1;
+        int rankIndex = -1;
+        int denseRankIndex = -1;
+        List<OrderByItem>? orderBy = null;
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (IsRowidProjection(expr, table))
+            {
+                if (idIndex >= 0)
+                    return false;
+                idIndex = i;
+                continue;
+            }
+
+            if (TryGetRankWindow(expr, "RANK", out var rankOrderBy))
+            {
+                if (rankIndex >= 0)
+                    return false;
+                rankIndex = i;
+                orderBy ??= rankOrderBy;
+                if (!SameSingleOrderBy(orderBy, rankOrderBy))
+                    return false;
+                continue;
+            }
+
+            if (TryGetRankWindow(expr, "DENSE_RANK", out var denseOrderBy))
+            {
+                if (denseRankIndex >= 0)
+                    return false;
+                denseRankIndex = i;
+                orderBy ??= denseOrderBy;
+                if (!SameSingleOrderBy(orderBy, denseOrderBy))
+                    return false;
+                continue;
+            }
+
+            return false;
+        }
+
+        if (idIndex < 0 || rankIndex < 0 || denseRankIndex < 0 || orderBy is not { Count: 1 })
+            return false;
+
+        IndexInfo? orderIndex = null;
+        bool reverseIndexScan = false;
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (index.WhereExpr != null)
+                continue;
+            if (TryUseIndexForSingleColumnOrder(index, orderBy, withTies: false, distinct: false, out reverseIndexScan))
+            {
+                orderIndex = index;
+                break;
+            }
+        }
+
+        if (orderIndex == null)
+            return false;
+
+        int indexCursor = cursorCount++;
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, orderIndex.Name);
+
+        int limitReg = -1;
+        int limitZeroLabel = -1;
+        if (sel.Limit != null)
+        {
+            limitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            limitZeroLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
+        }
+
+        int endLabel = b.MakeLabel();
+        b.AddOp2(reverseIndexScan ? Opcode.Last : Opcode.Rewind, indexCursor, endLabel);
+
+        int resultBase = ctx.AllocTemp(3);
+        int rowidReg = ctx.AllocTemp();
+        int currentKeyReg = ctx.AllocTemp();
+        int previousKeyReg = ctx.AllocTemp();
+        int rowNumberReg = ctx.AllocTemp();
+        int rankReg = ctx.AllocTemp();
+        int denseRankReg = ctx.AllocTemp();
+        int firstRowReg = ctx.AllocTemp();
+
+        b.AddOp2(Opcode.Null, 0, previousKeyReg);
+        b.AddOp2(Opcode.Integer, 0, rowNumberReg);
+        b.AddOp2(Opcode.Integer, 0, rankReg);
+        b.AddOp2(Opcode.Integer, 0, denseRankReg);
+        b.AddOp2(Opcode.Integer, 1, firstRowReg);
+
+        int loopTop = b.Vdbe.NOp;
+        b.AddOp2(Opcode.AddImm, rowNumberReg, 1);
+        b.AddOp3(Opcode.Column, indexCursor, 0, currentKeyReg);
+
+        int samePeerLabel = b.MakeLabel();
+        int afterPeerLabel = b.MakeLabel();
+        b.AddOp2(Opcode.If, firstRowReg, afterPeerLabel);
+        b.AddOp3(Opcode.Eq, currentKeyReg, samePeerLabel, previousKeyReg);
+        b.ResolveLabel(afterPeerLabel);
+        b.AddOp2(Opcode.SCopy, rowNumberReg, rankReg);
+        b.AddOp2(Opcode.AddImm, denseRankReg, 1);
+        b.AddOp2(Opcode.SCopy, currentKeyReg, previousKeyReg);
+        b.AddOp2(Opcode.Integer, 0, firstRowReg);
+        b.ResolveLabel(samePeerLabel);
+
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        b.AddOp2(Opcode.SCopy, rowidReg, resultBase + idIndex);
+        b.AddOp2(Opcode.SCopy, rankReg, resultBase + rankIndex);
+        b.AddOp2(Opcode.SCopy, denseRankReg, resultBase + denseRankIndex);
+        b.AddOp2(Opcode.ResultRow, resultBase, 3);
+
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.DecrJumpZero, limitReg, endLabel);
+
+        b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        if (limitZeroLabel >= 0)
+            b.ResolveLabel(limitZeroLabel);
+        b.AddOp0(Opcode.Halt);
+
+        b.SetNumCols(3);
+        for (int i = 0; i < resultExprs.Count; i++)
+            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+        return true;
+    }
+
+    private sealed class CaseBucket
+    {
+        public string Label = "";
+        public int CountReg;
+    }
+
+    private static bool TryCompileThreeBucketCaseCount(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount,
+        List<(int cursor, int endLabel)> cursorMap)
+    {
+        if (sel.Distinct ||
+            sel.Where != null ||
+            sel.Having != null ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1 ||
+            resultExprs.Count != 2 ||
+            sel.GroupBy is not { Count: 1 } ||
+            sel.OrderBy is not { Count: 1 } ||
+            sel.OrderBy[0].Desc)
+            return false;
+
+        int caseIndex = -1;
+        int countIndex = -1;
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (TryGetThreeBucketCase(expr, ctx.Tables[0].Table, out _, out _, out _, out _, out _, out _))
+            {
+                if (caseIndex >= 0)
+                    return false;
+                caseIndex = i;
+                continue;
+            }
+
+            if (IsCountStar(expr))
+            {
+                if (countIndex >= 0)
+                    return false;
+                countIndex = i;
+                continue;
+            }
+
+            return false;
+        }
+
+        if (caseIndex < 0 || countIndex < 0)
+            return false;
+
+        var caseExpr = resultExprs[caseIndex].Expression;
+        if (!TryGetThreeBucketCase(caseExpr, ctx.Tables[0].Table,
+                out int columnIndex, out long firstCut, out long secondCut,
+                out string firstLabel, out string secondLabel, out string elseLabel))
+            return false;
+
+        string caseSql = StatementSerializer.ExprToSql(caseExpr);
+        if (!string.Equals(StatementSerializer.ExprToSql(sel.GroupBy[0]), caseSql, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(StatementSerializer.ExprToSql(sel.OrderBy[0].Expr), caseSql, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var table = ctx.Tables[0].Table;
+        IndexInfo? countIndexInfo = null;
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (index.WhereExpr == null &&
+                index.Columns.Count == 1 &&
+                (index.ColumnExprs.Count == 0 || index.ColumnExprs[0] == null) &&
+                (index.Descending.Count == 0 || !index.Descending[0]) &&
+                string.Equals(index.Columns[0], table.Columns[columnIndex].Name, StringComparison.OrdinalIgnoreCase))
+            {
+                countIndexInfo = index;
+                break;
+            }
+        }
+
+        if (countIndexInfo != null)
+            return CompileThreeBucketCaseCountUsingIndex(
+                resultExprs, b, ctx, ref cursorCount, countIndexInfo,
+                firstCut, secondCut, firstLabel, secondLabel, elseLabel,
+                caseIndex, countIndex);
+
+        int cursor = cursorMap[0].cursor;
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, cursor, endLabel);
+
+        int valueReg = ctx.AllocTemp();
+        int firstCountReg = ctx.AllocTemp();
+        int secondCountReg = ctx.AllocTemp();
+        int elseCountReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, firstCountReg);
+        b.AddOp2(Opcode.Integer, 0, secondCountReg);
+        b.AddOp2(Opcode.Integer, 0, elseCountReg);
+
+        int loopTop = b.Vdbe.NOp;
+        int firstBucketLabel = b.MakeLabel();
+        int secondBucketLabel = b.MakeLabel();
+        int advanceLabel = b.MakeLabel();
+
+        b.AddOp3(Opcode.Column, cursor, columnIndex, valueReg);
+        b.AddOp3(Opcode.LtInt, valueReg, firstBucketLabel, checked((int)firstCut));
+        b.AddOp3(Opcode.LtInt, valueReg, secondBucketLabel, checked((int)secondCut));
+        b.AddOp2(Opcode.AddImm, elseCountReg, 1);
+        b.AddOp2(Opcode.Goto, 0, advanceLabel);
+        b.ResolveLabel(firstBucketLabel);
+        b.AddOp2(Opcode.AddImm, firstCountReg, 1);
+        b.AddOp2(Opcode.Goto, 0, advanceLabel);
+        b.ResolveLabel(secondBucketLabel);
+        b.AddOp2(Opcode.AddImm, secondCountReg, 1);
+        b.ResolveLabel(advanceLabel);
+        b.AddOp2(Opcode.Next, cursor, loopTop);
+
+        b.ResolveLabel(endLabel);
+        int resultBase = ctx.AllocTemp(2);
+        var buckets = new[]
+        {
+            new CaseBucket { Label = firstLabel, CountReg = firstCountReg },
+            new CaseBucket { Label = secondLabel, CountReg = secondCountReg },
+            new CaseBucket { Label = elseLabel, CountReg = elseCountReg }
+        };
+        Array.Sort(buckets, (left, right) => string.CompareOrdinal(left.Label, right.Label));
+
+        for (int i = 0; i < buckets.Length; i++)
+        {
+            int skipBucket = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, buckets[i].CountReg, skipBucket);
+            b.AddOp4Str(Opcode.String8, 0, resultBase + caseIndex, 0, buckets[i].Label);
+            b.AddOp2(Opcode.SCopy, buckets[i].CountReg, resultBase + countIndex);
+            b.AddOp2(Opcode.ResultRow, resultBase, 2);
+            b.ResolveLabel(skipBucket);
+        }
+
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(2);
+        for (int i = 0; i < resultExprs.Count; i++)
+            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+        return true;
+    }
+
+    private static bool CompileThreeBucketCaseCountUsingIndex(
+        List<ResultColumn> resultExprs,
+        VdbeBuilder b,
+        CompileContext ctx,
+        ref int cursorCount,
+        IndexInfo index,
+        long firstCut,
+        long secondCut,
+        string firstLabel,
+        string secondLabel,
+        string elseLabel,
+        int caseIndex,
+        int countIndex)
+    {
+        int indexCursor = cursorCount++;
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, index.Name);
+
+        int firstCutReg = ctx.AllocTemp();
+        int secondCutReg = ctx.AllocTemp();
+        int firstCountReg = ctx.AllocTemp();
+        int secondCountReg = ctx.AllocTemp();
+        int elseCountReg = ctx.AllocTemp();
+        b.AddOp4(Opcode.Int64, 0, firstCutReg, 0, new P4Union { I64 = firstCut }, P4Type.Int64);
+        b.AddOp4(Opcode.Int64, 0, secondCutReg, 0, new P4Union { I64 = secondCut }, P4Type.Int64);
+
+        int emptyLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, indexCursor, emptyLabel);
+        b.AddOp4(Opcode.IndexCountRange, indexCursor, firstCountReg, 0,
+            new P4Union { Ai = new[] { firstCutReg, 1, 2 } },
+            P4Type.IntArray);
+
+        b.AddOp4Int(Opcode.SeekGE, indexCursor, emptyLabel, firstCutReg, 1);
+        b.AddOp4(Opcode.IndexCountRange, indexCursor, secondCountReg, 0,
+            new P4Union { Ai = new[] { secondCutReg, 1, 2 } },
+            P4Type.IntArray);
+
+        b.AddOp4Int(Opcode.SeekGE, indexCursor, emptyLabel, secondCutReg, 1);
+        b.AddOp4(Opcode.IndexCountRange, indexCursor, elseCountReg, 0,
+            new P4Union { Ai = new[] { -1, 0, 0 } },
+            P4Type.IntArray);
+        b.ResolveLabel(emptyLabel);
+
+        int resultBase = ctx.AllocTemp(2);
+        var buckets = new[]
+        {
+            new CaseBucket { Label = firstLabel, CountReg = firstCountReg },
+            new CaseBucket { Label = secondLabel, CountReg = secondCountReg },
+            new CaseBucket { Label = elseLabel, CountReg = elseCountReg }
+        };
+        Array.Sort(buckets, (left, right) => string.CompareOrdinal(left.Label, right.Label));
+
+        for (int i = 0; i < buckets.Length; i++)
+        {
+            int skipBucket = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, buckets[i].CountReg, skipBucket);
+            b.AddOp4Str(Opcode.String8, 0, resultBase + caseIndex, 0, buckets[i].Label);
+            b.AddOp2(Opcode.SCopy, buckets[i].CountReg, resultBase + countIndex);
+            b.AddOp2(Opcode.ResultRow, resultBase, 2);
+            b.ResolveLabel(skipBucket);
+        }
+
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(2);
+        for (int i = 0; i < resultExprs.Count; i++)
+            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+        return true;
+    }
+
+    private static bool IsCountStar(Expr? expr)
+        => expr is
+        {
+            Kind: ExprKind.Function,
+            Args.Count: 1
+        } &&
+           string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+           expr.Args![0].Kind == ExprKind.Star &&
+           expr.Filter == null &&
+           !expr.Distinct;
+
+    private static bool TryGetThreeBucketCase(
+        Expr? expr,
+        TableInfo table,
+        out int columnIndex,
+        out long firstCut,
+        out long secondCut,
+        out string firstLabel,
+        out string secondLabel,
+        out string elseLabel)
+    {
+        columnIndex = -1;
+        firstCut = 0;
+        secondCut = 0;
+        firstLabel = "";
+        secondLabel = "";
+        elseLabel = "";
+
+        if (expr is not { Kind: ExprKind.Case, LeftExpr: null, Args.Count: 5 })
+            return false;
+
+        if (!TryGetColumnLessThanInt(expr.Args![0], table, out string? columnName, out firstCut) ||
+            expr.Args[1].Kind != ExprKind.Lit_String ||
+            !TryGetColumnLessThanInt(expr.Args[2], table, out string? secondColumnName, out secondCut) ||
+            expr.Args[3].Kind != ExprKind.Lit_String ||
+            expr.Args[4].Kind != ExprKind.Lit_String ||
+            !string.Equals(columnName, secondColumnName, StringComparison.OrdinalIgnoreCase) ||
+            firstCut >= secondCut)
+            return false;
+
+        columnIndex = table.ColumnIndex(columnName);
+        if (columnIndex < 0)
+            return false;
+
+        string? typeName = table.Columns[columnIndex].TypeName;
+        if (typeName == null || typeName.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0)
+            return false;
+
+        firstLabel = expr.Args[1].StrVal ?? "";
+        secondLabel = expr.Args[3].StrVal ?? "";
+        elseLabel = expr.Args[4].StrVal ?? "";
+        return true;
+    }
+
+    private static bool TryGetColumnLessThanInt(
+        Expr expr,
+        TableInfo table,
+        out string columnName,
+        out long value)
+    {
+        columnName = "";
+        value = 0;
+        if (expr.Kind != ExprKind.Binary ||
+            !string.Equals(expr.Name, "<", StringComparison.OrdinalIgnoreCase) ||
+            expr.Args is not { Count: 2 })
+            return false;
+
+        var left = expr.Args[0];
+        var right = expr.Args[1];
+        if (left.Kind != ExprKind.Column ||
+            left.Name == null ||
+            right.Kind != ExprKind.Lit_Int)
+            return false;
+
+        if (left.TableName != null &&
+            !string.Equals(left.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        columnName = left.Name;
+        value = right.IntVal;
+        return value >= int.MinValue && value <= int.MaxValue;
+    }
+
     private static bool CanUseCoveredIndexWindowResult(
         IndexInfo index,
         TableInfo table,
@@ -2296,6 +2781,14 @@ public static partial class SelectCompiler
         for (int k = 0; k < orderBy.Count; k++)
         {
             var oi = orderBy[k];
+            if (oi.Expr.Kind == ExprKind.Lit_Int)
+            {
+                long ordinal = oi.Expr.IntVal;
+                if (ordinal >= 1 && ordinal <= resultExprs.Count && resultExprs[(int)ordinal - 1].Expression != null)
+                    oi.Expr = resultExprs[(int)ordinal - 1].Expression!;
+                continue;
+            }
+
             if (oi.Expr.Kind != ExprKind.Column || oi.Expr.TableName != null) continue;
             string name = oi.Expr.Name ?? "";
             for (int i = 0; i < resultExprs.Count; i++)
@@ -2308,6 +2801,25 @@ public static partial class SelectCompiler
                     break;
                 }
             }
+        }
+    }
+
+    private static void ResolveGroupByOrdinals(List<Expr>? groupBy, List<ResultColumn> resultExprs)
+    {
+        if (groupBy == null) return;
+        for (int i = 0; i < groupBy.Count; i++)
+        {
+            var expr = groupBy[i];
+            if (expr.Kind != ExprKind.Lit_Int)
+                continue;
+
+            long ordinal = expr.IntVal;
+            if (ordinal < 1 || ordinal > resultExprs.Count)
+                continue;
+
+            var resultExpr = resultExprs[(int)ordinal - 1].Expression;
+            if (resultExpr != null)
+                groupBy[i] = resultExpr;
         }
     }
 

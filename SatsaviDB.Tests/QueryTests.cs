@@ -153,6 +153,36 @@ public sealed class AdvancedQueryTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_Ordinal_UsesProjectedExpression()
+    {
+        var rows = DbHelper.Query(_conn,
+            "SELECT CASE WHEN salary < 150 THEN 'low' ELSE 'high' END, COUNT(*) " +
+            "FROM emp GROUP BY 1 ORDER BY 1");
+
+        Assert.Equal(new[] { "high", "3" }, rows[0]);
+        Assert.Equal(new[] { "low", "2" }, rows[1]);
+    }
+
+    [Fact]
+    public void ThreeBucketCaseCount_UsesStreamingCounter()
+    {
+        DbHelper.Exec(_conn, "CREATE INDEX idx_emp_salary ON emp(salary)");
+        const string sql =
+            "SELECT CASE WHEN salary < 120 THEN 'low' WHEN salary < 180 THEN 'mid' ELSE 'high' END, COUNT(*) " +
+            "FROM emp GROUP BY 1 ORDER BY 1";
+
+        var rows = DbHelper.Query(_conn, sql);
+        Assert.Equal(new[] { "high", "1" }, rows[0]);
+        Assert.Equal(new[] { "low", "2" }, rows[1]);
+        Assert.Equal(new[] { "mid", "2" }, rows[2]);
+
+        var opcodes = DbHelper.Column(_conn, "EXPLAIN " + sql, col: 1);
+        Assert.Contains("IndexCountRange", opcodes);
+        Assert.DoesNotContain("GroupAggOpen", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+    }
+
+    [Fact]
     public void JsonArrow_ExtractsValue()
     {
         var result = DbHelper.Scalar(_conn, "SELECT data -> '$.name' FROM jdoc WHERE id = 1");

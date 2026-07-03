@@ -1638,6 +1638,7 @@ public static partial class SelectCompiler
 
 
         ResolveOrderByAliases(sel.OrderBy, resultExprs);
+        ResolveGroupByOrdinals(sel.GroupBy, resultExprs);
 
         if (sel.WindowDefs != null && sel.WindowDefs.Count > 0)
         {
@@ -1668,7 +1669,17 @@ public static partial class SelectCompiler
             return;
         }
 
+        if (TryCompileThreeBucketCaseCount(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
+        {
+            return;
+        }
+
         if (hasWindowFuncs && TryCompileStreamingBoundedRowsSumWindow(sel, resultExprs, ctx, b, ref cursorCount))
+        {
+            return;
+        }
+
+        if (hasWindowFuncs && TryCompileStreamingRankDenseRankWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
         {
             return;
         }
