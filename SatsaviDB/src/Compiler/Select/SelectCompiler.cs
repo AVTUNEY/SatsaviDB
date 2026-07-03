@@ -3864,7 +3864,7 @@ public static partial class SelectCompiler
 
             Expr? earlyWhere = null;
             Expr? lateWhere = sel.Where;
-            if (sel.Where != null && cursorMap.Count > 1 && matchedRegs.All(r => r < 0))
+            if (sel.Where != null && cursorMap.Count > 1)
                 SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhere, out lateWhere);
 
             int skipLabel = b.MakeLabel();
@@ -5640,7 +5640,7 @@ public static partial class SelectCompiler
                 var grpLoopTops = new List<int>();
                 Expr? earlyWhereA = null;
                 Expr? lateWhereA = sel.Where;
-                if (sel.Where != null && cursorMap.Count > 1 && matchedRegsA.All(r => r < 0))
+                if (sel.Where != null && cursorMap.Count > 1)
                     SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out lateWhereA);
 
                 QueryPlan? outerIndexPlanA = null;
@@ -6712,7 +6712,7 @@ public static partial class SelectCompiler
                 Expr? earlyWhereA = null;
                 Expr? splitLateWhereA = sel.Where;
                 Expr? lateWhereA = sel.Where;
-                if (sel.Where != null && cursorMap.Count > 1 && matchedRegsA.All(r => r < 0))
+                if (sel.Where != null && cursorMap.Count > 1)
                     SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out splitLateWhereA);
 
                 QueryPlan? outerRowidPlanA = null;

@@ -7,6 +7,8 @@ namespace SatsaviDB.Benchmarks;
 
 internal static class Program
 {
+    private static long s_writeSequence;
+
     private static int Main(string[] args)
     {
         var options = BenchmarkOptions.Parse(args);
@@ -25,12 +27,19 @@ internal static class Program
             new("index", "covering_index_projection", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100"),
             new("index", "covering_index_projection_desc", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100"),
             new("index", "covering_index_residual_where", "SELECT category, name FROM bench WHERE category = 7 AND name = 'name-999' ORDER BY amount"),
+            new("predicate", "between_range", "SELECT id, amount FROM bench WHERE amount BETWEEN 100 AND 199"),
+            new("predicate", "in_list", "SELECT id FROM bench WHERE category IN (3, 7, 11, 19)"),
+            new("predicate", "or_predicate", "SELECT id FROM bench WHERE category = 3 OR amount = 777"),
+            new("predicate", "is_null", "SELECT id FROM nullable_data WHERE note IS NULL ORDER BY id"),
+            new("predicate", "case_expression", "SELECT CASE WHEN amount < 250 THEN 'low' WHEN amount < 750 THEN 'mid' ELSE 'high' END, COUNT(*) FROM bench GROUP BY 1 ORDER BY 1"),
             new("sort", "order_by", "SELECT id, amount FROM bench ORDER BY amount"),
             new("sort", "order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
             new("sort", "order_by_text", "SELECT id, name FROM bench ORDER BY name LIMIT 1000"),
             new("aggregate", "count_all", "SELECT COUNT(*) FROM bench"),
             new("aggregate", "group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
             new("aggregate", "group_by_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING COUNT(*) > 10"),
+            new("aggregate", "aggregate_mix", "SELECT COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench"),
+            new("aggregate", "distinct_aggregate", "SELECT COUNT(DISTINCT category), COUNT(DISTINCT amount) FROM bench"),
             new("join", "join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
             new("join", "rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("join", "aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
@@ -43,18 +52,39 @@ internal static class Program
             new("join", "composite_index_join_noncovering_inner", "SELECT p.category, p.bucket, p.notes FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("join", "selective_outer_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 110"),
             new("join", "selective_inner_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE l.category = 7"),
+            new("join", "left_join_misses", "SELECT n.id, l.label FROM nullable_data n LEFT JOIN lookup l ON l.category = n.category WHERE n.id < 1000 ORDER BY n.id"),
+            new("join", "self_join", "SELECT a.id, b.id FROM bench a JOIN bench b ON b.id = a.id + 1 WHERE a.id < 1000"),
             new("subquery", "subquery_in", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
             new("subquery", "subquery_exists", "SELECT id FROM bench b WHERE EXISTS (SELECT 1 FROM lookup l WHERE l.category = b.category AND l.category < 5)"),
             new("subquery", "scalar_subquery", "SELECT id, (SELECT label FROM lookup l WHERE l.category = b.category) FROM bench b WHERE id < 1000"),
+            new("subquery", "not_exists", "SELECT id FROM nullable_data n WHERE NOT EXISTS (SELECT 1 FROM lookup l WHERE l.category = n.category)"),
             new("cte", "cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
             new("cte", "recursive_cte", "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<1000) SELECT MAX(n) FROM cnt"),
             new("window", "window", "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM bench LIMIT 1000"),
             new("window", "window_partition", "SELECT category, amount, ROW_NUMBER() OVER (PARTITION BY category ORDER BY amount) FROM bench LIMIT 1000"),
+            new("window", "rank_dense_rank", "SELECT id, RANK() OVER (ORDER BY amount DESC), DENSE_RANK() OVER (ORDER BY amount DESC) FROM bench LIMIT 1000"),
+            new("window", "lag_lead", "SELECT id, amount - LAG(amount, 1, amount) OVER (ORDER BY id), LEAD(amount, 1, amount) OVER (ORDER BY id) - amount FROM bench LIMIT 1000"),
+            new("window", "moving_sum_rows", "SELECT id, SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM bench LIMIT 1000"),
             new("function", "like_prefix", "SELECT id FROM bench WHERE name LIKE 'name-12%' ORDER BY id"),
             new("function", "like_prefix_indexed", "SELECT id FROM bench WHERE name LIKE 'name-12%'", SetupSql: "CREATE INDEX IF NOT EXISTS idx_bench_name ON bench(name)"),
             new("function", "string_function", "SELECT lower(name), length(payload) FROM bench WHERE id < 1000"),
+            new("function", "string_transform_mix", "SELECT upper(name), substr(payload, 1, 8), replace(name, 'name', 'n') FROM bench WHERE id < 1000"),
+            new("function", "coalesce_nullif", "SELECT coalesce(note, 'missing'), nullif(category, 7) FROM nullable_data WHERE id < 1000"),
+            new("json", "json_extract", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000"),
+            new("json", "json_array_length", "SELECT id, json_array_length(doc, '$.tags') FROM json_docs WHERE id < 1000"),
+            new("json", "json_each", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 100 ORDER BY d.id, j.key"),
+            new("virtual", "fts_match", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000"),
+            new("virtual", "rtree_range", "SELECT id FROM points_idx WHERE minX >= 100 AND maxX <= 900 AND minY >= 50 AND maxY <= 950 ORDER BY id LIMIT 1000"),
+            new("metadata", "pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')"),
             new("compound", "union_all", "SELECT id FROM bench WHERE id < 500 UNION ALL SELECT id FROM bench WHERE id >= 500 AND id < 1000"),
             new("compound", "union_distinct", "SELECT category FROM bench WHERE id < 2000 UNION SELECT category FROM lookup"),
+            new("compound", "intersect", "SELECT category FROM bench WHERE id < 2000 INTERSECT SELECT category FROM lookup WHERE category < 16"),
+            new("compound", "except", "SELECT category FROM bench WHERE id < 2000 EXCEPT SELECT category FROM lookup WHERE category < 16"),
+            new("write", "insert_prepared", "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "update_indexed", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "delete_indexed", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("constraint", "unique_insert", "INSERT INTO unique_target(id, name) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("constraint", "foreign_key_insert", "INSERT INTO child_target(id, parent_id) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
         };
 
         if (options.ListOnly)
@@ -105,10 +135,21 @@ internal static class Program
         Exec(conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
         Exec(conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY, label TEXT)");
         Exec(conn, "CREATE TABLE lookup_pair(category INTEGER, bucket INTEGER, label TEXT, notes TEXT)");
+        Exec(conn, "CREATE TABLE nullable_data(id INTEGER PRIMARY KEY, category INTEGER, note TEXT, value INTEGER)");
+        Exec(conn, "CREATE TABLE json_docs(id INTEGER PRIMARY KEY, doc TEXT)");
+        Exec(conn, "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)");
+        Exec(conn, "CREATE VIRTUAL TABLE points_idx USING rtree(id, minX, maxX, minY, maxY)");
+        Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+        Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE unique_target(id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+        Exec(conn, "CREATE TABLE parent_target(id INTEGER PRIMARY KEY)");
+        Exec(conn, "CREATE TABLE child_target(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent_target(id))");
         Exec(conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
         Exec(conn, "CREATE INDEX idx_bench_category_amount_name ON bench(category, amount, name)");
         Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
         Exec(conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
+        Exec(conn, "CREATE INDEX idx_nullable_category ON nullable_data(category)");
 
         Exec(conn, "BEGIN");
         using (var cmd = conn.CreateCommand())
@@ -154,6 +195,109 @@ internal static class Program
                 cmd.Parameters.AddWithValue("?3", (i * 37) % 1000);
                 cmd.Parameters.AddWithValue("?4", "name-" + i);
                 cmd.Parameters.AddWithValue("?5", "payload-" + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO nullable_data(id, category, note, value) VALUES (?1, ?2, ?3, ?4)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 11 == 0 ? DBNull.Value : i & 31);
+                cmd.Parameters.AddWithValue("?3", i % 5 == 0 ? DBNull.Value : "note-" + (i % 64));
+                cmd.Parameters.AddWithValue("?4", i % 7 == 0 ? DBNull.Value : (i * 13) % 1000);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO json_docs(id, doc) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                string doc = "{\"id\":" + i +
+                    ",\"category\":" + (i & 31) +
+                    ",\"tags\":[\"tag" + (i % 5) + "\",\"tag" + ((i + 1) % 5) +
+                    "\"],\"nested\":{\"score\":" + ((i * 37) % 1000) + "}}";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", doc);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO docs_fts(rowid, title, body) VALUES (?1, ?2, ?3)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                string token = i % 3 == 0 ? "alpha beta" : i % 3 == 1 ? "alpha gamma" : "delta beta";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", "doc-" + i);
+                cmd.Parameters.AddWithValue("?3", token + " payload " + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO points_idx(id, minX, maxX, minY, maxY) VALUES (?1, ?2, ?3, ?4, ?5)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                double x = (i * 17) % 1000;
+                double y = (i * 29) % 1000;
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", x);
+                cmd.Parameters.AddWithValue("?3", x + 0.5);
+                cmd.Parameters.AddWithValue("?4", y);
+                cmd.Parameters.AddWithValue("?5", y + 0.5);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_update(id, amount) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_delete(id, amount) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO parent_target(id) VALUES (?1)";
+            cmd.Prepare();
+            for (int i = 1; i <= 32; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
                 cmd.ExecuteNonQuery();
             }
         }
@@ -166,10 +310,21 @@ internal static class Program
         Exec(conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
         Exec(conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY, label TEXT)");
         Exec(conn, "CREATE TABLE lookup_pair(category INTEGER, bucket INTEGER, label TEXT, notes TEXT)");
+        Exec(conn, "CREATE TABLE nullable_data(id INTEGER PRIMARY KEY, category INTEGER, note TEXT, value INTEGER)");
+        Exec(conn, "CREATE TABLE json_docs(id INTEGER PRIMARY KEY, doc TEXT)");
+        Exec(conn, "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)");
+        Exec(conn, "CREATE VIRTUAL TABLE points_idx USING rtree(id, minX, maxX, minY, maxY)");
+        Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+        Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE unique_target(id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+        Exec(conn, "CREATE TABLE parent_target(id INTEGER PRIMARY KEY)");
+        Exec(conn, "CREATE TABLE child_target(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent_target(id))");
         Exec(conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
         Exec(conn, "CREATE INDEX idx_bench_category_amount_name ON bench(category, amount, name)");
         Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
         Exec(conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
+        Exec(conn, "CREATE INDEX idx_nullable_category ON nullable_data(category)");
 
         Exec(conn, "BEGIN");
         using (var cmd = conn.CreateCommand())
@@ -215,6 +370,102 @@ internal static class Program
                 cmd.ExecuteNonQuery();
             }
         }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO nullable_data(id, category, note, value) VALUES (?1, ?2, ?3, ?4)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 11 == 0 ? DBNull.Value : i & 31);
+                cmd.Parameters.AddWithValue("?3", i % 5 == 0 ? DBNull.Value : "note-" + (i % 64));
+                cmd.Parameters.AddWithValue("?4", i % 7 == 0 ? DBNull.Value : (i * 13) % 1000);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO json_docs(id, doc) VALUES (?1, ?2)";
+            for (int i = 1; i <= rows; i++)
+            {
+                string doc = "{\"id\":" + i +
+                    ",\"category\":" + (i & 31) +
+                    ",\"tags\":[\"tag" + (i % 5) + "\",\"tag" + ((i + 1) % 5) +
+                    "\"],\"nested\":{\"score\":" + ((i * 37) % 1000) + "}}";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", doc);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO docs_fts(rowid, title, body) VALUES (?1, ?2, ?3)";
+            for (int i = 1; i <= rows; i++)
+            {
+                string token = i % 3 == 0 ? "alpha beta" : i % 3 == 1 ? "alpha gamma" : "delta beta";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", "doc-" + i);
+                cmd.Parameters.AddWithValue("?3", token + " payload " + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO points_idx(id, minX, maxX, minY, maxY) VALUES (?1, ?2, ?3, ?4, ?5)";
+            for (int i = 1; i <= rows; i++)
+            {
+                double x = (i * 17) % 1000;
+                double y = (i * 29) % 1000;
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", x);
+                cmd.Parameters.AddWithValue("?3", x + 0.5);
+                cmd.Parameters.AddWithValue("?4", y);
+                cmd.Parameters.AddWithValue("?5", y + 0.5);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_update(id, amount) VALUES (?1, ?2)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_delete(id, amount) VALUES (?1, ?2)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO parent_target(id) VALUES (?1)";
+            for (int i = 1; i <= 32; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
         Exec(conn, "COMMIT");
         Exec(conn, "ANALYZE");
     }
@@ -224,8 +475,11 @@ internal static class Program
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
 
-        for (int i = 0; i < options.WarmupIterations; i++)
-            Execute(conn, benchmark, i);
+        if (!benchmark.ParameterizedWrite)
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+                Execute(conn, benchmark, i);
+        }
 
         SatsaviCommand? preparedCommand = null;
         SatsaviParameter? preparedParameter = null;
@@ -251,6 +505,8 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         if (benchmark.PreparedPointLookup)
             totalRows = ExecutePreparedRepeated(preparedCommand!, preparedParameter!, options.Iterations);
+        else if (benchmark.NonQuery && benchmark.PreparedStatement)
+            totalRows = ExecutePreparedNonQueryRepeated(preparedCommand!, benchmark, options, options.Iterations);
         else if (benchmark.PreparedStatement)
             totalRows = ExecutePreparedRepeated(preparedCommand!, options.Iterations);
         else
@@ -272,8 +528,11 @@ internal static class Program
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
 
-        for (int i = 0; i < options.WarmupIterations; i++)
-            Execute(conn, benchmark, i);
+        if (!benchmark.ParameterizedWrite)
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+                Execute(conn, benchmark, i);
+        }
 
         SqliteCommand? preparedCommand = null;
         SqliteParameter? preparedParameter = null;
@@ -299,6 +558,8 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         if (benchmark.PreparedPointLookup)
             totalRows = ExecutePreparedRepeated(preparedCommand!, preparedParameter!, options.Iterations);
+        else if (benchmark.NonQuery && benchmark.PreparedStatement)
+            totalRows = ExecutePreparedNonQueryRepeated(preparedCommand!, benchmark, options, options.Iterations);
         else if (benchmark.PreparedStatement)
             totalRows = ExecutePreparedRepeated(preparedCommand!, options.Iterations);
         else
@@ -340,6 +601,18 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePreparedNonQueryRepeated(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            BindWriteParameters(cmd, benchmark, options);
+            rows += cmd.ExecuteNonQuery();
+        }
+
+        return rows;
+    }
+
     private static long Execute(SatsaviConnection conn, BenchmarkCase benchmark, int iteration)
     {
         using var cmd = conn.CreateCommand();
@@ -349,6 +622,9 @@ internal static class Program
             cmd.Prepare();
             cmd.Parameters.AddWithValue("?1", 1 + (iteration % 1000));
         }
+        if (benchmark.NonQuery)
+            return cmd.ExecuteNonQuery();
+
         using var reader = cmd.ExecuteReader();
         return ConsumeRows(reader);
     }
@@ -378,6 +654,18 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePreparedNonQueryRepeated(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            BindWriteParameters(cmd, benchmark, options);
+            rows += cmd.ExecuteNonQuery();
+        }
+
+        return rows;
+    }
+
     private static long Execute(SqliteConnection conn, BenchmarkCase benchmark, int iteration)
     {
         using var cmd = conn.CreateCommand();
@@ -387,8 +675,54 @@ internal static class Program
             cmd.Parameters.AddWithValue("?1", 1 + (iteration % 1000));
             cmd.Prepare();
         }
+        if (benchmark.NonQuery)
+            return cmd.ExecuteNonQuery();
+
         using var reader = cmd.ExecuteReader();
         return ConsumeRows(reader);
+    }
+
+    private static void BindWriteParameters(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        long sequence = ++s_writeSequence;
+        cmd.Parameters.Clear();
+        AddWriteParameters((name, value) => cmd.Parameters.AddWithValue(name, value), benchmark, options, sequence);
+    }
+
+    private static void BindWriteParameters(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        long sequence = ++s_writeSequence;
+        cmd.Parameters.Clear();
+        AddWriteParameters((name, value) => cmd.Parameters.AddWithValue(name, value), benchmark, options, sequence);
+    }
+
+    private static void AddWriteParameters(Action<string, object?> add, BenchmarkCase benchmark, BenchmarkOptions options, long sequence)
+    {
+        long rowId = 1_000_000 + sequence;
+        int existingId = 1 + (int)(sequence % Math.Max(1, options.Rows));
+        int parentId = 1 + (int)(sequence % 32);
+
+        switch (benchmark.Name)
+        {
+            case "insert_prepared":
+                add("?1", rowId);
+                add("?2", (int)(sequence & 31));
+                add("?3", (int)((sequence * 37) % 1000));
+                add("?4", "write-" + sequence);
+                break;
+            case "update_indexed":
+            case "delete_indexed":
+                add("?1", existingId);
+                break;
+            case "unique_insert":
+                add("?1", rowId);
+                add("?2", "unique-" + sequence);
+                break;
+            case "foreign_key_insert":
+                add("?1", rowId);
+                add("?2", parentId);
+                break;
+        }
     }
 
     private static long ConsumeRows(SatsaviDataReader reader)
@@ -457,7 +791,9 @@ internal static class Program
         bool PreparedPointLookup = false,
         bool PreparedStatement = false,
         bool CompareSqlite = true,
-        string? SetupSql = null);
+        string? SetupSql = null,
+        bool NonQuery = false,
+        bool ParameterizedWrite = false);
 
     private sealed class BenchmarkOptions
     {
