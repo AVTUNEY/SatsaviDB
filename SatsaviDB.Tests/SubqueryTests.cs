@@ -153,6 +153,42 @@ public class UnionSubqueryTests : IDisposable
             DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE EXISTS (SELECT 1 FROM ub WHERE ub.v = ua.v)"));
 
     [Fact]
+    public void UniqueExistsSubquery_RewritesToIndexedSemiJoin()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE outer_rows (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup (category INTEGER PRIMARY KEY, label TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO outer_rows VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup VALUES (1, 'a'), (3, 'c'), (5, 'e')");
+
+        var rows = DbHelper.ColumnTimeout(_conn, """
+            SELECT id
+            FROM outer_rows o
+            WHERE EXISTS (
+                SELECT 1
+                FROM lookup l
+                WHERE l.category = o.category AND l.category < 5
+            )
+            ORDER BY id
+        """);
+
+        Assert.Equal(["1", "3"], rows);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT id
+            FROM outer_rows o
+            WHERE EXISTS (
+                SELECT 1
+                FROM lookup l
+                WHERE l.category = o.category AND l.category < 5
+            )
+            ORDER BY id
+        """, col: 1);
+
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+    }
+
+    [Fact]
     public void NotExists()
         => Assert.Equal(["1", "2"],
             DbHelper.ColumnTimeout(_conn, "SELECT v FROM ua WHERE NOT EXISTS (SELECT 1 FROM ub WHERE ub.v = ua.v)"));

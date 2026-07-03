@@ -89,6 +89,31 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool LikePrefixMatch(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> text, bool caseSensitive)
+    {
+        if (prefix.Length > text.Length)
+            return false;
+
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            byte p = prefix[i];
+            byte t = text[i];
+            if (!caseSensitive)
+            {
+                if (t >= 0x80)
+                    return false;
+                if (p >= (byte)'A' && p <= (byte)'Z') p = (byte)(p + 32);
+                if (t >= (byte)'A' && t <= (byte)'Z') t = (byte)(t + 32);
+            }
+
+            if (p != t)
+                return false;
+        }
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Copy(in Mem src, ref Mem dst)
     {
         dst.Release();

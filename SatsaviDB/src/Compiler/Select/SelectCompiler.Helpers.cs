@@ -524,6 +524,158 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static bool TryCompileStreamingPartitionedRowNumberWindow(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount,
+        List<(int cursor, int endLabel)> cursorMap)
+    {
+        if (sel.Distinct ||
+            sel.Where != null ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1)
+            return false;
+
+        var table = ctx.Tables[0].Table;
+        if (table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        Expr? windowExpr = null;
+        int windowResultIndex = -1;
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (!HasWindowFunc(expr))
+                continue;
+            if (!TryGetStreamingPartitionedRowNumber(expr))
+                return false;
+            if (windowExpr != null)
+                return false;
+            windowExpr = expr;
+            windowResultIndex = i;
+        }
+
+        if (windowExpr == null || windowResultIndex < 0)
+            return false;
+
+        var partitionBy = windowExpr.Over!.PartitionBy!;
+        var orderBy = windowExpr.Over!.OrderBy!;
+        IndexInfo? orderIndex = null;
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (index.WhereExpr != null)
+                continue;
+            if (TryUseIndexForPartitionedWindowOrder(index, partitionBy, orderBy))
+            {
+                orderIndex = index;
+                break;
+            }
+        }
+
+        if (orderIndex == null ||
+            !CanUseCoveredIndexWindowResult(orderIndex, table, resultExprs, windowResultIndex, ctx))
+            return false;
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            if (i == windowResultIndex)
+                continue;
+            var expr = resultExprs[i].Expression;
+            if (expr == null || HasWindowFunc(expr))
+                return false;
+            if (expr.Kind != ExprKind.Column && expr.Kind != ExprKind.Rowid)
+                return false;
+        }
+
+        int indexCursor = cursorCount++;
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, orderIndex.Name);
+
+        int resultBase = ctx.AllocTemp(resultExprs.Count);
+        int rowNumberReg = ctx.AllocTemp();
+        int isFirstRowReg = ctx.AllocTemp();
+        int curPartBase = ctx.AllocTemp(partitionBy.Count);
+        int prevPartBase = ctx.AllocTemp(partitionBy.Count);
+        int rowidReg = ctx.AllocTemp();
+
+        b.AddOp2(Opcode.Integer, 0, rowNumberReg);
+        b.AddOp2(Opcode.Integer, 1, isFirstRowReg);
+        for (int k = 0; k < partitionBy.Count; k++)
+            b.AddOp2(Opcode.Null, 0, prevPartBase + k);
+
+        int limitReg = -1;
+        int limitZeroLabel = -1;
+        if (sel.Limit != null)
+        {
+            limitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            limitZeroLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
+        }
+
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+
+        for (int k = 0; k < partitionBy.Count; k++)
+            b.AddOp3(Opcode.Column, indexCursor, k, curPartBase + k);
+
+        int firstRowLabel = b.MakeLabel();
+        int partitionChangedLabel = b.MakeLabel();
+        int partitionReadyLabel = b.MakeLabel();
+
+        b.AddOp2(Opcode.If, isFirstRowReg, firstRowLabel);
+        for (int k = 0; k < partitionBy.Count; k++)
+            b.AddOp3(Opcode.Ne, prevPartBase + k, partitionChangedLabel, curPartBase + k);
+        b.AddOp2(Opcode.Goto, 0, partitionReadyLabel);
+
+        b.ResolveLabel(firstRowLabel);
+        b.AddOp2(Opcode.Integer, 0, isFirstRowReg);
+        for (int k = 0; k < partitionBy.Count; k++)
+            b.AddOp2(Opcode.SCopy, curPartBase + k, prevPartBase + k);
+        b.AddOp2(Opcode.Goto, 0, partitionReadyLabel);
+
+        b.ResolveLabel(partitionChangedLabel);
+        b.AddOp2(Opcode.Integer, 0, rowNumberReg);
+        for (int k = 0; k < partitionBy.Count; k++)
+            b.AddOp2(Opcode.SCopy, curPartBase + k, prevPartBase + k);
+
+        b.ResolveLabel(partitionReadyLabel);
+        b.AddOp2(Opcode.AddImm, rowNumberReg, 1);
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            if (i == windowResultIndex)
+                b.AddOp2(Opcode.SCopy, rowNumberReg, resultBase + i);
+            else
+                EmitCoveredIndexWindowColumn(orderIndex, table, resultExprs[i].Expression!, indexCursor, rowidReg, resultBase + i, ctx, b);
+        }
+
+        b.AddOp2(Opcode.ResultRow, resultBase, resultExprs.Count);
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.DecrJumpZero, limitReg, endLabel);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        if (limitZeroLabel >= 0)
+            b.ResolveLabel(limitZeroLabel);
+        b.AddOp0(Opcode.Halt);
+
+        b.SetNumCols(resultExprs.Count);
+        for (int i = 0; i < resultExprs.Count; i++)
+            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+        return true;
+    }
+
     private static bool CanUseCoveredIndexWindowResult(
         IndexInfo index,
         TableInfo table,
@@ -665,6 +817,77 @@ public static partial class SelectCompiler
         return false;
     }
 
+    private static bool TryGetStreamingPartitionedRowNumber(Expr? expr)
+    {
+        if (expr == null ||
+            expr.Kind != ExprKind.Function ||
+            expr.Over == null ||
+            expr.Filter != null ||
+            expr.Distinct ||
+            !string.Equals(expr.Name, "ROW_NUMBER", StringComparison.OrdinalIgnoreCase) ||
+            (expr.Args != null && expr.Args.Count > 0))
+            return false;
+
+        var spec = expr.Over;
+        if (spec.PartitionBy is not { Count: > 0 } ||
+            spec.OrderBy == null ||
+            spec.OrderBy.Count == 0)
+            return false;
+
+        foreach (var part in spec.PartitionBy)
+        {
+            if (part.Kind != ExprKind.Column || string.IsNullOrEmpty(part.Name))
+                return false;
+        }
+
+        foreach (var item in spec.OrderBy)
+        {
+            if (item.Desc || item.Expr.Kind != ExprKind.Column || string.IsNullOrEmpty(item.Expr.Name))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryUseIndexForPartitionedWindowOrder(
+        IndexInfo index,
+        List<Expr> partitionBy,
+        List<OrderByItem> orderBy)
+    {
+        int keyCount = partitionBy.Count + orderBy.Count;
+        if (index.Columns.Count < keyCount)
+            return false;
+
+        for (int k = 0; k < keyCount; k++)
+        {
+            if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
+                return false;
+            if (index.Descending.Count > k && index.Descending[k])
+                return false;
+        }
+
+        for (int k = 0; k < partitionBy.Count; k++)
+        {
+            var expr = partitionBy[k];
+            if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+                return false;
+            if (!string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        for (int k = 0; k < orderBy.Count; k++)
+        {
+            var item = orderBy[k];
+            if (item.Desc || item.Expr.Kind != ExprKind.Column || string.IsNullOrEmpty(item.Expr.Name))
+                return false;
+            int indexCol = partitionBy.Count + k;
+            if (!string.Equals(index.Columns[indexCol], item.Expr.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return true;
+    }
+
     private static bool IsRowidOrderedExpr(Expr expr, CompileContext ctx, TableInfo table)
     {
         if (expr.Kind == ExprKind.Rowid)
@@ -686,7 +909,6 @@ public static partial class SelectCompiler
     {
         if (sel.Distinct ||
             sel.Where != null ||
-            sel.Having != null ||
             sel.Limit != null ||
             sel.Offset != null ||
             sel.WithTies ||
@@ -729,6 +951,9 @@ public static partial class SelectCompiler
         bool countAndSum = resultExprs.Count == 3 && groupResultIndex == 0 && countResultIndex == 1 &&
             sumResultIndex == 2 && sumColumnName != null;
         if (!countOnly && !countAndSum)
+            return false;
+
+        if (sel.Having != null && !CanEvaluateIndexedGroupHaving(sel.Having, groupExpr, resultExprs))
             return false;
 
         if (sel.OrderBy is { Count: > 0 })
@@ -804,8 +1029,20 @@ public static partial class SelectCompiler
 
         int resultColumnCount = countAndSum ? 3 : 2;
         int resultBase = ctx.AllocTemp(resultColumnCount);
+        var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var havingExprMap = new Dictionary<Expr, int>();
+        for (int i = 0; i < resultColumnCount; i++)
+        {
+            AddHavingResultMapping(havingMap, havingExprMap, resultExprs[i].Expression, resultBase + i);
+            if (!string.IsNullOrEmpty(resultExprs[i].Alias))
+                havingMap[resultExprs[i].Alias!] = resultBase + i;
+        }
+        if (groupExpr.Name != null)
+            havingMap[groupExpr.Name] = resultBase + groupResultIndex;
+
         b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, resultColumnCount);
-        b.AddOp2(Opcode.ResultRow, resultBase, resultColumnCount);
+        EmitHavingAndResult(sel, resultBase, resultColumnCount, endLabel, ctx, b, havingMap,
+            -1, 0, -1, null, -1, -1, havingExprMap);
         b.AddOp2(Opcode.SorterNext, sorterCursor, loopTop);
         b.ResolveLabel(endLabel);
         b.AddOp0(Opcode.Halt);
@@ -814,6 +1051,53 @@ public static partial class SelectCompiler
         for (int i = 0; i < resultColumnCount; i++)
             b.SetColName(i, 0, resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"column{i}");
         return true;
+    }
+
+    private static bool CanEvaluateIndexedGroupHaving(
+        Expr expr,
+        Expr groupExpr,
+        List<ResultColumn> resultExprs)
+    {
+        switch (expr.Kind)
+        {
+            case ExprKind.Lit_Null:
+            case ExprKind.Lit_Int:
+            case ExprKind.Lit_Float:
+            case ExprKind.Lit_String:
+            case ExprKind.Lit_Blob:
+                return true;
+
+            case ExprKind.Column:
+                if (expr.Name == null)
+                    return false;
+                if (groupExpr.Kind == ExprKind.Column &&
+                    string.Equals(groupExpr.Name, expr.Name, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                return resultExprs.Any(rc => rc.Expression?.Kind == ExprKind.Column &&
+                                             string.Equals(rc.Expression.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+
+            case ExprKind.Function:
+                if (!IsCountStarExpr(expr) && !TryGetSimpleSumColumn(expr, out _))
+                    return false;
+                return resultExprs.Any(rc =>
+                    string.Equals(StatementSerializer.ExprToSql(rc.Expression), StatementSerializer.ExprToSql(expr),
+                        StringComparison.OrdinalIgnoreCase));
+
+            case ExprKind.Unary:
+                return expr.Args?.Count == 1 && CanEvaluateIndexedGroupHaving(expr.Args[0], groupExpr, resultExprs);
+
+            case ExprKind.Binary:
+                if (expr.Args == null || expr.Args.Count != 2)
+                    return false;
+                string op = expr.Name ?? "";
+                if (!IsCoveredPredicateBinaryOp(op))
+                    return false;
+                return CanEvaluateIndexedGroupHaving(expr.Args[0], groupExpr, resultExprs) &&
+                       CanEvaluateIndexedGroupHaving(expr.Args[1], groupExpr, resultExprs);
+
+            default:
+                return false;
+        }
     }
 
     private static bool TryGetSimpleSumColumn(Expr? expr, out string? columnName)
@@ -2489,6 +2773,7 @@ public static partial class SelectCompiler
             indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexLikePrefixRange, idx.Name);
             indexPlan.EqualityTerm = likePrefixTerm;
             indexPlan.LikePrefixes = likePrefixes;
+            AddUsedTerm(indexPlan, likePrefixTerm.Value);
             return true;
         }
 

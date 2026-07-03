@@ -834,6 +834,23 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void UnionAll_RowidRanges_StreamWithoutSubqueriesOrEphemeralRows()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 10), (2, 20), (3, 30), (4, 40)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM bench WHERE id < 3 UNION ALL SELECT id FROM bench WHERE id >= 3 AND id < 5");
+        Assert.Equal(["1", "2", "3", "4"], rows);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id FROM bench WHERE id < 3 UNION ALL SELECT id FROM bench WHERE id >= 3 AND id < 5",
+            col: 1);
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+        Assert.DoesNotContain("OpenEphemeral", opcodes);
+    }
+
+    [Fact]
     public void OrderBy_Sorting_Query_Works_Correctly()
     {
         DbHelper.Exec(_conn, "CREATE TABLE data (id INTEGER, score INTEGER, name TEXT)");

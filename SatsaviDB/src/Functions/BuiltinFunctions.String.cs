@@ -70,13 +70,71 @@ internal static partial class BuiltinFunctions
     private static void Upper(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
+        if (TryAsciiUpperLower(ctx, args[0], toUpper: true))
+            return;
+
         ctx.SetText((Str(args[0]) ?? "").ToUpperInvariant());
     }
 
     private static void Lower(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
+        if (TryAsciiUpperLower(ctx, args[0], toUpper: false))
+            return;
+
         ctx.SetText((Str(args[0]) ?? "").ToLowerInvariant());
+    }
+
+    private static bool TryAsciiUpperLower(SatsaviContext ctx, in Mem value, bool toUpper)
+    {
+        if ((value.Flags & MemFlags.Str) == 0 || value.Z == null)
+            return false;
+
+        ReadOnlySpan<byte> source = value.Z.AsSpan(0, value.N);
+        bool changed = false;
+        for (int i = 0; i < source.Length; i++)
+        {
+            byte b = source[i];
+            if (b >= 0x80)
+                return false;
+
+            if (toUpper)
+                changed |= b >= (byte)'a' && b <= (byte)'z';
+            else
+                changed |= b >= (byte)'A' && b <= (byte)'Z';
+        }
+
+        if (!changed)
+        {
+            ctx.SetTextSpan(source);
+            return true;
+        }
+
+        byte[]? rented = null;
+        Span<byte> dest = source.Length <= 256
+            ? stackalloc byte[source.Length]
+            : (rented = System.Buffers.ArrayPool<byte>.Shared.Rent(source.Length)).AsSpan(0, source.Length);
+        try
+        {
+            for (int i = 0; i < source.Length; i++)
+            {
+                byte b = source[i];
+                if (toUpper && b >= (byte)'a' && b <= (byte)'z')
+                    b = (byte)(b - 32);
+                else if (!toUpper && b >= (byte)'A' && b <= (byte)'Z')
+                    b = (byte)(b + 32);
+                dest[i] = b;
+            }
+
+            ctx.SetTextSpan(dest);
+        }
+        finally
+        {
+            if (rented != null)
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+        }
+
+        return true;
     }
 
     private static void Trim(SatsaviContext ctx, Mem[] args)

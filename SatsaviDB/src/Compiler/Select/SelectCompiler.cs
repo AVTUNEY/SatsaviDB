@@ -1656,6 +1656,11 @@ public static partial class SelectCompiler
             return;
         }
 
+        if (hasWindowFuncs && TryCompileStreamingPartitionedRowNumberWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
+        {
+            return;
+        }
+
         if (hasWindowFuncs && TryCompileStreamingOrderedRunningWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
         {
             return;
@@ -3722,7 +3727,7 @@ public static partial class SelectCompiler
                             b.AddOp3(Opcode.NotExists, tCursor, idxSkipLike, idxRowidRegLike);
 
                             int skipLike = -1;
-                            if (sel.Where != null)
+                            if (sel.Where != null && qplan.RemainingTerms.Count > 0)
                             {
                                 int condRegLike = ctx.AllocTemp();
                                 ExprCompiler.Compile(sel.Where, condRegLike, ctx);

@@ -40,6 +40,7 @@ public sealed class SatsaviContext
         System.Text.Encoding.UTF8.GetBytes(s, 0, s.Length, bytes, 0);
         Result.SetString(bytes, byteLen);
     }
+    public void SetTextSpan(ReadOnlySpan<byte> s) => Result.SetStringSpan(s);
     public void SetBlob(byte[] b) => Result.SetBlob(b, b.Length);
     public void SetBlobSpan(ReadOnlySpan<byte> b) => Result.SetBlobSpan(b);
     public void SetError(string msg) => throw new SatsaviDB.SatsaviException(msg);

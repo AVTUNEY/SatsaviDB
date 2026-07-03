@@ -165,6 +165,18 @@ public sealed class SorterCompareTests : IDisposable
     }
 
     [Fact]
+    public void Explain_IndexedGroupByHaving_CountSum_UsesIndexAggregate()
+    {
+        DbHelper.Exec(_conn, "CREATE INDEX idx_t_grp_val ON t(grp, val)");
+
+        var rows = DbHelper.Query(_conn,
+            "EXPLAIN SELECT grp, COUNT(*), SUM(val) FROM t GROUP BY grp HAVING COUNT(*) > 1");
+
+        Assert.Contains(rows, r => r.Any(c => c == "GroupIndexCountSum"));
+        Assert.DoesNotContain(rows, r => r.Any(c => c == "GroupAggOpen"));
+    }
+
+    [Fact]
     public void Explain_GroupBy_ThreeWayJoin_UsesGroupAggOpcodes()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER, region TEXT)");

@@ -42,6 +42,9 @@ internal static class CompoundSelectCompiler
                              branches.All(br => br.Sel.From.Count > 0) &&
                              branches.Skip(1).All(br => br.Op == CompoundOp.UnionAll);
 
+        if (canStreamUnion && TryCompileRowidRangeUnionAll(branches, b, ctx, schema, nCols, limitExpr, offsetExpr))
+            return;
+
         if (canStreamUnion)
         {
             b.AllocCursor(1);
@@ -66,8 +69,9 @@ internal static class CompoundSelectCompiler
         {
 
 
+            bool needsDistinctAccumulator = branches.Skip(1).Any(br => br.Op == CompoundOp.Union);
             string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel);
-            b.AddOp4Str(Opcode.SubQueryEval, outCsr, 0, 0, firstSql);
+            b.AddOp4Str(Opcode.SubQueryEval, outCsr, needsDistinctAccumulator ? 1 : 0, 0, firstSql);
             for (int i = 1; i < branches.Count; i++)
             {
                 string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel);
@@ -370,6 +374,257 @@ internal static class CompoundSelectCompiler
             string colName = rc.Alias ?? StatementSerializer.ExprToSql(rc.Expression);
             b.SetColName(i, 0, colName);
         }
+    }
+
+    private static bool TryCompileRowidRangeUnionAll(
+        List<(Select Sel, CompoundOp Op)> branches,
+        VdbeBuilder b,
+        CompileContext ctx,
+        DatabaseSchema schema,
+        int nCols,
+        Expr? limitExpr,
+        Expr? offsetExpr)
+    {
+        if (nCols != 1 || branches.Count == 0 || branches.Skip(1).Any(br => br.Op != CompoundOp.UnionAll))
+            return false;
+
+        var plans = new List<RowidUnionBranchPlan>(branches.Count);
+        for (int i = 0; i < branches.Count; i++)
+        {
+            if (!TryGetRowidUnionBranchPlan(branches[i].Sel, schema, out var plan))
+                return false;
+            plans.Add(plan);
+        }
+
+        int limitReg = -1;
+        int offsetReg = -1;
+        if (limitExpr != null)
+        {
+            limitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(limitExpr, limitReg, ctx);
+        }
+        if (offsetExpr != null)
+        {
+            offsetReg = ctx.AllocTemp();
+            ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
+        }
+
+        int haltLabel = b.MakeLabel();
+        int rowidReg = ctx.AllocTemp();
+        b.AllocCursor(plans.Count);
+
+        for (int i = 0; i < plans.Count; i++)
+        {
+            var plan = plans[i];
+            int cursor = i;
+            int rootPage = plan.Table.RootPage > 0 ? plan.Table.RootPage : 1;
+            b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+
+            int branchEnd = b.MakeLabel();
+            if (plan.LowerValue.HasValue)
+            {
+                int lowerReg = ctx.AllocTemp();
+                if (plan.LowerValue.Value >= int.MinValue && plan.LowerValue.Value <= int.MaxValue)
+                    b.AddOp2(Opcode.Integer, (int)plan.LowerValue.Value, lowerReg);
+                else
+                    b.AddOp4(Opcode.Int64, 0, lowerReg, 0, new P4Union { I64 = plan.LowerValue.Value }, P4Type.Int64);
+                b.AddOp4Int(plan.LowerInclusive ? Opcode.SeekGE : Opcode.SeekGT, cursor, branchEnd, lowerReg, 1);
+            }
+            else
+            {
+                b.AddOp2(Opcode.Rewind, cursor, branchEnd);
+            }
+
+            int loopTop = b.Vdbe.NOp;
+            b.AddOp2(Opcode.Rowid, cursor, rowidReg);
+            if (plan.UpperValue.HasValue)
+            {
+                int upperReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Integer, (int)plan.UpperValue.Value, upperReg);
+                var stopOp = plan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+                b.AddOp3(stopOp, rowidReg, branchEnd, upperReg);
+            }
+
+            int advanceLabel = -1;
+            if (offsetReg >= 0)
+            {
+                int emitLabel = b.MakeLabel();
+                advanceLabel = b.MakeLabel();
+                b.AddOp2(Opcode.IfNot, offsetReg, emitLabel);
+                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                b.AddOp2(Opcode.Goto, 0, advanceLabel);
+                b.ResolveLabel(emitLabel);
+            }
+
+            b.AddOp2(Opcode.ResultRow, rowidReg, 1);
+            if (limitReg >= 0)
+                b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
+
+            if (advanceLabel >= 0)
+                b.ResolveLabel(advanceLabel);
+            b.AddOp2(Opcode.Next, cursor, loopTop);
+            b.ResolveLabel(branchEnd);
+        }
+
+        b.ResolveLabel(haltLabel);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        var firstColumn = branches[0].Sel.Columns[0];
+        b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+        return true;
+    }
+
+    private static bool TryGetRowidUnionBranchPlan(Select sel, DatabaseSchema schema, out RowidUnionBranchPlan plan)
+    {
+        plan = default;
+        if (sel.Distinct ||
+            sel.Columns.Count != 1 ||
+            sel.From.Count != 1 ||
+            sel.GroupBy != null ||
+            sel.Having != null ||
+            sel.OrderBy != null ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.Ctes != null ||
+            sel.WindowDefs != null)
+        {
+            return false;
+        }
+
+        var from = sel.From[0];
+        if (from.TableName == null ||
+            from.SubSelect != null ||
+            from.ValuesList != null ||
+            from.FuncName != null ||
+            from.Join != JoinType.None)
+        {
+            return false;
+        }
+
+        var table = schema.FindTable(from.TableName, from.SchemaName ?? "main");
+        if (table == null || table.WithoutRowid || table.RootPage <= 0)
+            return false;
+
+        var expr = sel.Columns[0].Expression;
+        if (expr?.Kind != ExprKind.Column || expr.Name == null)
+            return false;
+
+        var projectedColumn = table.FindColumn(expr.Name);
+        if (projectedColumn == null || !QueryPlanningHelpers.IsIntegerPrimaryKey(projectedColumn))
+            return false;
+
+        plan = new RowidUnionBranchPlan { Table = table, Alias = from.Alias ?? from.TableName };
+        return TryApplyRowidRange(sel.Where, table, plan.Alias, ref plan);
+    }
+
+    private static bool TryApplyRowidRange(Expr? where, TableInfo table, string? alias, ref RowidUnionBranchPlan plan)
+    {
+        if (where == null)
+            return true;
+
+        if (where.Kind == ExprKind.Binary &&
+            string.Equals(where.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            where.Args?.Count == 2)
+        {
+            return TryApplyRowidRange(where.Args[0], table, alias, ref plan) &&
+                   TryApplyRowidRange(where.Args[1], table, alias, ref plan);
+        }
+
+        if (where.Kind != ExprKind.Binary || where.Args?.Count != 2)
+            return false;
+
+        if (TryApplyRowidBound(where.Args[0], where.Args[1], where.Name ?? "", table, alias, ref plan))
+            return true;
+        return TryApplyRowidBound(where.Args[1], where.Args[0], FlipRangeOp(where.Name ?? ""), table, alias, ref plan);
+    }
+
+    private static bool TryApplyRowidBound(
+        Expr lhs,
+        Expr rhs,
+        string op,
+        TableInfo table,
+        string? alias,
+        ref RowidUnionBranchPlan plan)
+    {
+        if (lhs.Kind != ExprKind.Column ||
+            lhs.Name == null ||
+            rhs.Kind != ExprKind.Lit_Int ||
+            !IsBranchRowidColumn(lhs, table, alias))
+        {
+            return false;
+        }
+
+        long value = rhs.IntVal;
+        switch (op)
+        {
+            case ">":
+            case ">=":
+                if (!plan.LowerValue.HasValue ||
+                    value > plan.LowerValue.Value ||
+                    (value == plan.LowerValue.Value && op == ">"))
+                {
+                    plan.LowerValue = value;
+                    plan.LowerInclusive = op == ">=";
+                }
+                return true;
+
+            case "<":
+            case "<=":
+                if (value > int.MaxValue || value < int.MinValue)
+                    return false;
+                if (!plan.UpperValue.HasValue ||
+                    value < plan.UpperValue.Value ||
+                    (value == plan.UpperValue.Value && op == "<"))
+                {
+                    plan.UpperValue = value;
+                    plan.UpperInclusive = op == "<=";
+                }
+                return true;
+
+            case "=":
+            case "==":
+                plan.LowerValue = value;
+                plan.LowerInclusive = true;
+                plan.UpperValue = value;
+                plan.UpperInclusive = true;
+                return value <= int.MaxValue && value >= int.MinValue;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsBranchRowidColumn(Expr expr, TableInfo table, string? alias)
+    {
+        if (expr.TableName != null &&
+            !string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var column = table.FindColumn(expr.Name ?? "");
+        return column != null && QueryPlanningHelpers.IsIntegerPrimaryKey(column);
+    }
+
+    private static string FlipRangeOp(string op) => op switch
+    {
+        "<" => ">",
+        "<=" => ">=",
+        ">" => "<",
+        ">=" => "<=",
+        _ => op,
+    };
+
+    private struct RowidUnionBranchPlan
+    {
+        public TableInfo Table;
+        public string? Alias;
+        public long? LowerValue;
+        public bool LowerInclusive;
+        public long? UpperValue;
+        public bool UpperInclusive;
     }
 
     private static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)

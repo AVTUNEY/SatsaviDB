@@ -865,7 +865,8 @@ public static class QueryOptimizer
         CollectConjuncts(select.Where, conjuncts);
         for (int i = 0; i < conjuncts.Count; i++)
         {
-            if (!TryRewriteUniqueInSubqueryToJoin(select, conjuncts[i], schema, caseSensitiveLike, out var joinItem, out var replacementWhere))
+            if (!TryRewriteUniqueInSubqueryToJoin(select, conjuncts[i], schema, caseSensitiveLike, out var joinItem, out var replacementWhere) &&
+                !TryRewriteUniqueExistsSubqueryToJoin(select, conjuncts[i], schema, caseSensitiveLike, out joinItem, out replacementWhere))
                 continue;
 
             select.From.Add(joinItem);
@@ -946,6 +947,182 @@ public static class QueryOptimizer
         return true;
     }
 
+    private static bool TryRewriteUniqueExistsSubqueryToJoin(
+        Select outer,
+        Expr expr,
+        DatabaseSchema schema,
+        bool caseSensitiveLike,
+        out FromItem joinItem,
+        out Expr? replacementWhere)
+    {
+        joinItem = null!;
+        replacementWhere = null;
+
+        if (expr.Kind != ExprKind.Exists || expr.Negated || expr.SubSelect == null)
+            return false;
+
+        var sub = expr.SubSelect;
+        if (sub.From == null || sub.From.Count != 1 || sub.Where == null)
+            return false;
+        if (sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.OrderBy != null ||
+            sub.Limit != null || sub.Offset != null || sub.Prior != null || sub.CompoundOp != CompoundOp.None ||
+            sub.Ctes != null || sub.WindowDefs != null)
+            return false;
+
+        var subFrom = sub.From[0];
+        if (subFrom.TableName == null || subFrom.SubSelect != null || subFrom.ValuesList != null ||
+            subFrom.FuncName != null || subFrom.Join != JoinType.None || subFrom.JoinOn != null || subFrom.JoinUsing != null)
+            return false;
+
+        var subTable = schema.FindTable(subFrom.TableName, subFrom.SchemaName ?? "main");
+        if (subTable == null)
+            return false;
+
+        string outerAlias = outer.From[0].Alias ?? outer.From[0].TableName ?? "";
+        if (string.IsNullOrEmpty(outerAlias))
+            return false;
+
+        string subAlias = subFrom.Alias ?? subFrom.TableName;
+        var outerTables = BuildOuterTableNameSet(outer);
+        var subConjuncts = SplitConjuncts(sub.Where);
+        for (int i = 0; i < subConjuncts.Count; i++)
+        {
+            var conjunct = subConjuncts[i];
+            if (!TryExtractUniqueExistsJoinPredicate(conjunct, subAlias, subTable, outerTables, schema,
+                    out var innerColumnName, out var outerExpr))
+                continue;
+
+            string alias = MakeUniqueAlias(subAlias, outer, "__exists_");
+            var lhs = CloneExpr(outerExpr);
+            QualifyUnqualifiedColumns(lhs, outerAlias);
+
+            var rhs = new Expr
+            {
+                Kind = ExprKind.Column,
+                TableName = alias,
+                Name = innerColumnName
+            };
+
+            var joinOn = new Expr
+            {
+                Kind = ExprKind.Binary,
+                Name = "=",
+                Args = new List<Expr> { lhs, rhs }
+            };
+
+            var residuals = new List<Expr>(subConjuncts.Count - 1);
+            for (int r = 0; r < subConjuncts.Count; r++)
+            {
+                if (r == i)
+                    continue;
+                var residual = CloneExpr(subConjuncts[r]);
+                RequalifyTableColumns(residual, subAlias, subTable.Name, alias);
+                residuals.Add(QualifyUnqualifiedColumns(residual, alias));
+            }
+
+            joinItem = CloneFromItem(subFrom, caseSensitiveLike);
+            joinItem.Alias = alias;
+            joinItem.Join = JoinType.Inner;
+            joinItem.JoinOn = joinOn;
+            joinItem.JoinUsing = null;
+            replacementWhere = CombineConjuncts(residuals);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryExtractUniqueExistsJoinPredicate(
+        Expr conjunct,
+        string subAlias,
+        TableInfo subTable,
+        HashSet<string> outerTables,
+        DatabaseSchema schema,
+        out string innerColumnName,
+        out Expr outerExpr)
+    {
+        innerColumnName = "";
+        outerExpr = null!;
+
+        if (conjunct.Kind != ExprKind.Binary ||
+            !string.Equals(conjunct.Name, "=", StringComparison.OrdinalIgnoreCase) ||
+            conjunct.Args == null || conjunct.Args.Count != 2)
+            return false;
+
+        var lhs = conjunct.Args[0];
+        var rhs = conjunct.Args[1];
+        if (TryExtractUniqueExistsJoinSide(lhs, rhs, subAlias, subTable, outerTables, schema,
+                out innerColumnName, out outerExpr))
+            return true;
+
+        return TryExtractUniqueExistsJoinSide(rhs, lhs, subAlias, subTable, outerTables, schema,
+            out innerColumnName, out outerExpr);
+    }
+
+    private static bool TryExtractUniqueExistsJoinSide(
+        Expr innerCandidate,
+        Expr outerCandidate,
+        string subAlias,
+        TableInfo subTable,
+        HashSet<string> outerTables,
+        DatabaseSchema schema,
+        out string innerColumnName,
+        out Expr outerExpr)
+    {
+        innerColumnName = "";
+        outerExpr = null!;
+
+        if (!TryGetSubqueryColumnName(innerCandidate, subAlias, subTable, out innerColumnName))
+            return false;
+        if (!IsUniqueSingleColumn(subTable, innerColumnName, schema))
+            return false;
+        if (ExprReferencesTable(outerCandidate, subAlias) ||
+            ExprReferencesTable(outerCandidate, subTable.Name))
+            return false;
+        if (!ExprReferencesAnyTable(outerCandidate, outerTables))
+            return false;
+
+        outerExpr = outerCandidate;
+        return true;
+    }
+
+    private static bool TryGetSubqueryColumnName(Expr expr, string subAlias, TableInfo subTable, out string columnName)
+    {
+        columnName = "";
+        if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+            return false;
+        if (!string.IsNullOrEmpty(expr.TableName) &&
+            !string.Equals(expr.TableName, subAlias, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(expr.TableName, subTable.Name, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (subTable.ColumnIndex(expr.Name) < 0)
+            return false;
+
+        columnName = expr.Name;
+        return true;
+    }
+
+    private static void RequalifyTableColumns(Expr expr, string oldAlias, string? oldTableName, string newAlias)
+    {
+        if (expr.Kind == ExprKind.Column &&
+            (string.Equals(expr.TableName, oldAlias, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(expr.TableName, oldTableName, StringComparison.OrdinalIgnoreCase)))
+        {
+            expr.TableName = newAlias;
+        }
+
+        if (expr.Args != null)
+        {
+            foreach (var arg in expr.Args)
+                RequalifyTableColumns(arg, oldAlias, oldTableName, newAlias);
+        }
+
+        if (expr.Filter != null)
+            RequalifyTableColumns(expr.Filter, oldAlias, oldTableName, newAlias);
+        if (expr.LeftExpr != null)
+            RequalifyTableColumns(expr.LeftExpr, oldAlias, oldTableName, newAlias);
+    }
+
     private static bool IsUniqueSingleColumn(TableInfo table, string columnName, DatabaseSchema schema)
     {
         var column = table.FindColumn(columnName);
@@ -966,7 +1143,7 @@ public static class QueryOptimizer
         return false;
     }
 
-    private static string MakeUniqueAlias(string baseAlias, Select select)
+    private static string MakeUniqueAlias(string baseAlias, Select select, string prefix = "__in_")
     {
         var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var from in select.From)
@@ -977,10 +1154,10 @@ public static class QueryOptimizer
                 aliases.Add(from.TableName);
         }
 
-        string alias = "__in_" + baseAlias;
+        string alias = prefix + baseAlias;
         int suffix = 1;
         while (aliases.Contains(alias))
-            alias = "__in_" + baseAlias + "_" + suffix++;
+            alias = prefix + baseAlias + "_" + suffix++;
         return alias;
     }
 
@@ -1007,6 +1184,12 @@ public static class QueryOptimizer
         if (outerSelect?.From == null || outerSelect.From.Count == 0)
             return false;
 
+        var outerTables = BuildOuterTableNameSet(outerSelect);
+        return ContainsOuterTableReferences(subQuery, outerTables);
+    }
+
+    private static HashSet<string> BuildOuterTableNameSet(Select outerSelect)
+    {
         var outerTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var from in outerSelect.From)
         {
@@ -1016,7 +1199,7 @@ public static class QueryOptimizer
                 outerTables.Add(from.TableName);
         }
 
-        return ContainsOuterTableReferences(subQuery, outerTables);
+        return outerTables;
     }
 
     private static bool ContainsOuterTableReferences(Select select, HashSet<string> outerTables)
@@ -1046,6 +1229,54 @@ public static class QueryOptimizer
             return true;
 
         return false;
+    }
+
+    private static bool ExprReferencesAnyTable(Expr expr, HashSet<string> tableNames)
+    {
+        if (expr.Kind == ExprKind.Column && !string.IsNullOrEmpty(expr.TableName) && tableNames.Contains(expr.TableName))
+            return true;
+
+        if (expr.Args != null)
+        {
+            foreach (var arg in expr.Args)
+            {
+                if (ExprReferencesAnyTable(arg, tableNames))
+                    return true;
+            }
+        }
+
+        if (expr.Filter != null && ExprReferencesAnyTable(expr.Filter, tableNames))
+            return true;
+        if (expr.LeftExpr != null && ExprReferencesAnyTable(expr.LeftExpr, tableNames))
+            return true;
+        if (expr.SubSelect != null && ContainsOuterTableReferences(expr.SubSelect, tableNames))
+            return true;
+
+        return false;
+    }
+
+    private static bool ExprReferencesTable(Expr expr, string? tableName)
+    {
+        if (string.IsNullOrEmpty(tableName))
+            return false;
+        if (expr.Kind == ExprKind.Column && string.Equals(expr.TableName, tableName, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (expr.Args != null)
+        {
+            foreach (var arg in expr.Args)
+            {
+                if (ExprReferencesTable(arg, tableName))
+                    return true;
+            }
+        }
+
+        if (expr.Filter != null && ExprReferencesTable(expr.Filter, tableName))
+            return true;
+        if (expr.LeftExpr != null && ExprReferencesTable(expr.LeftExpr, tableName))
+            return true;
+        return expr.SubSelect != null && ContainsOuterTableReferences(expr.SubSelect,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { tableName });
     }
 
     private static bool ExprReferencesOuterTable(Expr expr, HashSet<string> outerTables)

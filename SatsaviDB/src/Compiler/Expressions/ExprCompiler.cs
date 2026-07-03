@@ -424,6 +424,10 @@ public static partial class ExprCompiler
             case ExprKind.Glob:
             case ExprKind.Regexp:
                 {
+                    if (expr.Kind == ExprKind.Like &&
+                        TryCompileLikePrefix(expr, targetReg, ctx))
+                        break;
+
                     string fn = expr.Kind == ExprKind.Like ? "LIKE" :
                                 expr.Kind == ExprKind.Glob ? "GLOB" : "REGEXP";
                     int nArgs = expr.Args?.Count ?? 0;
@@ -791,6 +795,59 @@ public static partial class ExprCompiler
         }
 
         return targetReg;
+    }
+
+    private static bool TryCompileLikePrefix(Expr expr, int targetReg, CompileContext ctx)
+    {
+        if (expr.Args == null || expr.Args.Count != 2)
+            return false;
+
+        var lhs = expr.Args[0];
+        var rhs = expr.Args[1];
+        if (lhs.Kind != ExprKind.Column ||
+            rhs.Kind != ExprKind.Lit_String ||
+            !TryGetSimpleAsciiLikePrefix(rhs.StrVal ?? "", out var prefix))
+        {
+            return false;
+        }
+
+        var (_, _, colInfo) = ctx.ResolveColumnFull(lhs.TableName, lhs.Name ?? "");
+        if (!IsTextLikeColumn(colInfo))
+            return false;
+
+        int valueReg = ctx.AllocTemp();
+        Compile(lhs, valueReg, ctx);
+        var b = ctx.Builder;
+        b.AddOp4Str(Opcode.LikePrefix, valueReg, targetReg, expr.Negated ? 1 : 0, prefix);
+        return true;
+    }
+
+    private static bool TryGetSimpleAsciiLikePrefix(string pattern, out string prefix)
+    {
+        prefix = "";
+        if (pattern.Length == 0 || pattern[^1] != '%')
+            return false;
+
+        for (int i = 0; i < pattern.Length - 1; i++)
+        {
+            char c = pattern[i];
+            if (c > 0x7f || c == '%' || c == '_')
+                return false;
+        }
+
+        prefix = pattern[..^1];
+        return prefix.Length > 0;
+    }
+
+    private static bool IsTextLikeColumn(ColumnInfo? colInfo)
+    {
+        if (colInfo == null)
+            return false;
+
+        string typeName = colInfo.TypeName ?? "";
+        return typeName.Contains("TEXT", StringComparison.OrdinalIgnoreCase) ||
+               typeName.Contains("CHAR", StringComparison.OrdinalIgnoreCase) ||
+               typeName.Contains("CLOB", StringComparison.OrdinalIgnoreCase);
     }
 
 }

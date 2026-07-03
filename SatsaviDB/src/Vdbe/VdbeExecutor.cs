@@ -742,48 +742,63 @@ public sealed partial class VdbeExecutor
                             var eph = _v.Cursor(op.P1);
                             if (eph?.EphRows == null) break;
 
+                            bool hasValidFingerprintSet =
+                                eph.EphFingerprintSet != null &&
+                                eph.EphRowFingerprints != null &&
+                                eph.EphRowFingerprints.Count == eph.EphRows.Count;
 
-                            var mergeSet = EphemeralRowFingerprintSetPool.Rent();
-                            var dedupedRows = EphemeralRowListPool.Rent();
-                            var dedupedFingerprints = new List<RowFingerprint>(eph.EphRows.Count);
-                            for (int i = 0; i < eph.EphRows.Count; i++)
+                            if (!hasValidFingerprintSet)
                             {
-                                var existRow = eph.EphRows[i];
-                                var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
-                                    ? eph.EphRowFingerprints[i]
-                                    : MakeRowFingerprint(DeserializeEphRow(existRow));
-                                if (mergeSet.Add(fp))
+                                var mergeSet = EphemeralRowFingerprintSetPool.Rent();
+                                var dedupedRows = EphemeralRowListPool.Rent();
+                                var dedupedFingerprints = new List<RowFingerprint>(eph.EphRows.Count);
+                                for (int i = 0; i < eph.EphRows.Count; i++)
                                 {
-                                    bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);
-                                    if (dedupedRows is EphemeralRowList destRows)
-                                        destRows.AddTracked(existRow, pooled);
-                                    else
-                                        dedupedRows.Add(existRow);
-                                    dedupedFingerprints.Add(fp);
-                                }
-                                else
-                                {
-                                    if (eph.EphRows is EphemeralRowList sourceRows)
+                                    var existRow = eph.EphRows[i];
+                                    var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
+                                        ? eph.EphRowFingerprints[i]
+                                        : MakeRowFingerprint(DeserializeEphRow(existRow));
+                                    if (mergeSet.Add(fp))
                                     {
-                                        if (sourceRows.IsPooled(i))
-                                            ArrayPool<byte>.Shared.Return(existRow);
+                                        bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);
+                                        if (dedupedRows is EphemeralRowList destRows)
+                                            destRows.AddTracked(existRow, pooled);
+                                        else
+                                            dedupedRows.Add(existRow);
+                                        dedupedFingerprints.Add(fp);
                                     }
                                     else
-                                        ArrayPool<byte>.Shared.Return(existRow);
+                                    {
+                                        if (eph.EphRows is EphemeralRowList sourceRows)
+                                        {
+                                            if (sourceRows.IsPooled(i))
+                                                ArrayPool<byte>.Shared.Return(existRow);
+                                        }
+                                        else
+                                            ArrayPool<byte>.Shared.Return(existRow);
+                                    }
                                 }
+
+                                // Items in dedupedRows were moved out; clear without returning them again.
+                                if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
+                                EphemeralRowListPool.Return(eph.EphRows);
+                                eph.EphRows = dedupedRows;
+                                eph.EphRowHashes = null;
+                                eph.EphRowFingerprints = dedupedFingerprints;
+                                EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                                eph.EphValueSet = null;
+                                EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                                eph.EphFingerprintSet = mergeSet;
+                            }
+                            else
+                            {
+                                eph.EphRowHashes = null;
+                                EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                                eph.EphValueSet = null;
                             }
 
-                            // Items in dedupedRows were moved out — clear without returning them again
-                            if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
-                            EphemeralRowListPool.Return(eph.EphRows);
-                            eph.EphRows = dedupedRows;
-                            eph.EphRowHashes = null;
-                            eph.EphRowFingerprints = dedupedFingerprints;
-                            EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
-                            eph.EphValueSet = null;
-                            EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
-                            eph.EphFingerprintSet = mergeSet;
-
+                            var fingerprintSet = eph.EphFingerprintSet!;
+                            var rowFingerprints = eph.EphRowFingerprints!;
 
                             while (sub.Step() == StepResult.Row)
                             {
@@ -791,9 +806,9 @@ public sealed partial class VdbeExecutor
                                 if (row == null || sub.Vdbe.NResColumn == 0) continue;
                                 var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                                 var fp = MakeRowFingerprint(rowSpan);
-                                if (!eph.EphFingerprintSet.Add(fp)) continue;
+                                if (!fingerprintSet.Add(fp)) continue;
                                 AddSerializedEphRow(eph.EphRows, rowSpan);
-                                eph.EphRowFingerprints.Add(fp);
+                                rowFingerprints.Add(fp);
                             }
                         }
                         else
@@ -3114,6 +3129,23 @@ public sealed partial class VdbeExecutor
                             VdbeMem.ApplyAffinity(ref aMem[dstReg], aff, TextEncoding.Utf8);
                         }
 
+                        break;
+                    }
+
+                case Opcode.LikePrefix:
+                    {
+                        ref readonly var value = ref aMem[op.P1];
+                        bool matched = false;
+                        if ((value.Flags & MemFlags.Str) != 0 && value.Z != null && op.P4.Z != null)
+                        {
+                            byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
+                            bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
+                            matched = LikePrefixMatch(prefix.AsSpan(0, prefix.Length), value.Z.AsSpan(0, value.N), caseSensitive);
+                        }
+
+                        if (op.P3 != 0)
+                            matched = !matched;
+                        aMem[op.P2].SetInt64(matched ? 1 : 0);
                         break;
                     }
 

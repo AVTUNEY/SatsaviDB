@@ -99,6 +99,29 @@ public class WindowFunctionTests : IDisposable
     }
 
     [Fact]
+    public void RowNumberPartitionedOverIndexedOrderStreamsWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE wf_part_idx (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_wf_part_idx_category_amount ON wf_part_idx(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO wf_part_idx VALUES (1, 1, 20), (2, 1, 10), (3, 2, 5), (4, 1, 30), (5, 2, 1)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, amount, ROW_NUMBER() OVER (PARTITION BY category ORDER BY amount) FROM wf_part_idx LIMIT 4");
+        Assert.Equal(4, rows.Count);
+        Assert.Equal(["1", "10", "1"], rows[0]);
+        Assert.Equal(["1", "20", "2"], rows[1]);
+        Assert.Equal(["1", "30", "3"], rows[2]);
+        Assert.Equal(["2", "1", "1"], rows[3]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category, amount, ROW_NUMBER() OVER (PARTITION BY category ORDER BY amount) FROM wf_part_idx LIMIT 4",
+            col: 1);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterInsert", opcodes);
+    }
+
+    [Fact]
     public void DenseRank()
         => Assert.Equal(["1", "2", "2", "3"],
             DbHelper.ColumnTimeout(_conn, "SELECT DENSE_RANK() OVER (ORDER BY score DESC) FROM rank_t"));

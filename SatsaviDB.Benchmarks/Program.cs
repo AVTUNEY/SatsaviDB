@@ -13,46 +13,73 @@ internal static class Program
         using var conn = new SatsaviConnection(":memory:");
         conn.Open();
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} sqlite={options.CompareSqlite} scenario={options.ScenarioFilter ?? "all"}");
-        Console.WriteLine("engine,scenario,iterations,rows,total_ms,avg_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2");
+        var benchmarks = new BenchmarkCase[]
+        {
+            new("scan", "full_scan", "SELECT id, category, amount, name FROM bench"),
+            new("scan", "wide_projection", "SELECT id, category, amount, name, payload FROM bench"),
+            new("scan", "text_projection", "SELECT name, payload FROM bench"),
+            new("point", "indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777"),
+            new("point", "prepared_repeated", "SELECT amount FROM bench WHERE id = ?1", PreparedPointLookup: true),
+            new("index", "where_selective", "SELECT id, amount FROM bench WHERE category = 7"),
+            new("index", "indexed_range", "SELECT id, amount FROM bench WHERE id >= 1000 AND id < 2000"),
+            new("index", "covering_index_projection", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100"),
+            new("index", "covering_index_projection_desc", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100"),
+            new("index", "covering_index_residual_where", "SELECT category, name FROM bench WHERE category = 7 AND name = 'name-999' ORDER BY amount"),
+            new("sort", "order_by", "SELECT id, amount FROM bench ORDER BY amount"),
+            new("sort", "order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
+            new("sort", "order_by_text", "SELECT id, name FROM bench ORDER BY name LIMIT 1000"),
+            new("aggregate", "count_all", "SELECT COUNT(*) FROM bench"),
+            new("aggregate", "group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
+            new("aggregate", "group_by_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING COUNT(*) > 10"),
+            new("join", "join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
+            new("join", "rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
+            new("join", "aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
+            new("join", "grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label"),
+            new("join", "composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("join", "prepared_aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
+            new("join", "prepared_grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label", PreparedStatement: true),
+            new("join", "prepared_composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000", PreparedStatement: true),
+            new("join", "composite_index_join_covering_inner", "SELECT p.category, p.bucket, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("join", "composite_index_join_noncovering_inner", "SELECT p.category, p.bucket, p.notes FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("join", "selective_outer_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 110"),
+            new("join", "selective_inner_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE l.category = 7"),
+            new("subquery", "subquery_in", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
+            new("subquery", "subquery_exists", "SELECT id FROM bench b WHERE EXISTS (SELECT 1 FROM lookup l WHERE l.category = b.category AND l.category < 5)"),
+            new("subquery", "scalar_subquery", "SELECT id, (SELECT label FROM lookup l WHERE l.category = b.category) FROM bench b WHERE id < 1000"),
+            new("cte", "cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
+            new("cte", "recursive_cte", "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<1000) SELECT MAX(n) FROM cnt"),
+            new("window", "window", "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM bench LIMIT 1000"),
+            new("window", "window_partition", "SELECT category, amount, ROW_NUMBER() OVER (PARTITION BY category ORDER BY amount) FROM bench LIMIT 1000"),
+            new("function", "like_prefix", "SELECT id FROM bench WHERE name LIKE 'name-12%' ORDER BY id"),
+            new("function", "like_prefix_indexed", "SELECT id FROM bench WHERE name LIKE 'name-12%'", SetupSql: "CREATE INDEX IF NOT EXISTS idx_bench_name ON bench(name)"),
+            new("function", "string_function", "SELECT lower(name), length(payload) FROM bench WHERE id < 1000"),
+            new("compound", "union_all", "SELECT id FROM bench WHERE id < 500 UNION ALL SELECT id FROM bench WHERE id >= 500 AND id < 1000"),
+            new("compound", "union_distinct", "SELECT category FROM bench WHERE id < 2000 UNION SELECT category FROM lookup"),
+        };
+
+        if (options.ListOnly)
+        {
+            Console.WriteLine("category,scenario,sqlite,prepared,sql");
+            foreach (var benchmark in benchmarks)
+            {
+                if (options.ShouldRun(benchmark))
+                    Console.WriteLine($"{benchmark.Category},{benchmark.Name},{benchmark.CompareSqlite},{benchmark.PreparedPointLookup || benchmark.PreparedStatement},\"{benchmark.Sql.Replace("\"", "\"\"")}\"");
+            }
+
+            return 0;
+        }
+
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2");
 
         Seed(conn, options.Rows);
 
-        var benchmarks = new BenchmarkCase[]
-        {
-            new("full_scan", "SELECT id, category, amount, name FROM bench"),
-            new("where_selective", "SELECT id, amount FROM bench WHERE category = 7"),
-            new("indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777"),
-            new("indexed_range", "SELECT id, amount FROM bench WHERE id >= 1000 AND id < 2000"),
-            new("covering_index_projection", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100"),
-            new("covering_index_projection_desc", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100"),
-            new("covering_index_residual_where", "SELECT category, name FROM bench WHERE category = 7 AND name = 'name-999' ORDER BY amount"),
-            new("order_by", "SELECT id, amount FROM bench ORDER BY amount"),
-            new("order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
-            new("group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
-            new("join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
-            new("rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
-            new("aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
-            new("grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label"),
-            new("composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
-            new("prepared_aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
-            new("prepared_grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label", PreparedStatement: true),
-            new("prepared_composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000", PreparedStatement: true),
-            new("composite_index_join_covering_inner", "SELECT p.category, p.bucket, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
-            new("composite_index_join_noncovering_inner", "SELECT p.category, p.bucket, p.notes FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
-            new("selective_outer_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 110"),
-            new("selective_inner_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE l.category = 7"),
-            new("subquery", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
-            new("cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
-            new("window", "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM bench LIMIT 1000"),
-            new("prepared_repeated", "SELECT amount FROM bench WHERE id = ?1", PreparedPointLookup: true),
-        };
-
         foreach (var benchmark in benchmarks)
         {
-            if (!options.ShouldRun(benchmark.Name))
+            if (!options.ShouldRun(benchmark))
                 continue;
-            RunSatsaviBenchmark(conn, benchmark, options);
+            for (int run = 1; run <= options.Runs; run++)
+                RunSatsaviBenchmark(conn, benchmark, options, run);
         }
 
         if (options.CompareSqlite)
@@ -63,9 +90,10 @@ internal static class Program
 
             foreach (var benchmark in benchmarks)
             {
-                if (!options.ShouldRun(benchmark.Name))
+                if (!benchmark.CompareSqlite || !options.ShouldRun(benchmark))
                     continue;
-                RunSqliteBenchmark(sqlite, benchmark, options);
+                for (int run = 1; run <= options.Runs; run++)
+                    RunSqliteBenchmark(sqlite, benchmark, options, run);
             }
         }
 
@@ -191,8 +219,11 @@ internal static class Program
         Exec(conn, "ANALYZE");
     }
 
-    private static void RunSatsaviBenchmark(SatsaviConnection conn, BenchmarkCase benchmark, BenchmarkOptions options)
+    private static void RunSatsaviBenchmark(SatsaviConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run)
     {
+        if (benchmark.SetupSql != null)
+            Exec(conn, benchmark.SetupSql);
+
         for (int i = 0; i < options.WarmupIterations; i++)
             Execute(conn, benchmark, i);
 
@@ -233,11 +264,14 @@ internal static class Program
         double totalMs = sw.Elapsed.TotalMilliseconds;
         double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
         Console.WriteLine(
-            $"satsavi,{benchmark.Name},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
+            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
     }
 
-    private static void RunSqliteBenchmark(SqliteConnection conn, BenchmarkCase benchmark, BenchmarkOptions options)
+    private static void RunSqliteBenchmark(SqliteConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run)
     {
+        if (benchmark.SetupSql != null)
+            Exec(conn, benchmark.SetupSql);
+
         for (int i = 0; i < options.WarmupIterations; i++)
             Execute(conn, benchmark, i);
 
@@ -278,7 +312,7 @@ internal static class Program
         double totalMs = sw.Elapsed.TotalMilliseconds;
         double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
         Console.WriteLine(
-            $"sqlite,{benchmark.Name},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
+            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
     }
 
     private static long ExecutePreparedRepeated(SatsaviCommand cmd, SatsaviParameter idParam, int iterations)
@@ -416,14 +450,23 @@ internal static class Program
         cmd.ExecuteNonQuery();
     }
 
-    private readonly record struct BenchmarkCase(string Name, string Sql, bool PreparedPointLookup = false, bool PreparedStatement = false);
+    private readonly record struct BenchmarkCase(
+        string Category,
+        string Name,
+        string Sql,
+        bool PreparedPointLookup = false,
+        bool PreparedStatement = false,
+        bool CompareSqlite = true,
+        string? SetupSql = null);
 
     private sealed class BenchmarkOptions
     {
         public int Rows { get; private init; } = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
         public int Iterations { get; private init; } = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
         public int WarmupIterations { get; private init; } = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+        public int Runs { get; private init; } = ReadInt("SATSAVI_BENCH_RUNS", 1);
         public bool CompareSqlite { get; private init; } = ReadBool("SATSAVI_BENCH_SQLITE");
+        public bool ListOnly { get; private init; }
         public string? ScenarioFilter { get; private init; }
 
         public static BenchmarkOptions Parse(string[] args)
@@ -431,7 +474,9 @@ internal static class Program
             int rows = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
             int iterations = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
             int warmup = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+            int runs = ReadInt("SATSAVI_BENCH_RUNS", 1);
             bool sqlite = ReadBool("SATSAVI_BENCH_SQLITE");
+            bool listOnly = false;
             string? scenario = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SCENARIO");
 
             for (int i = 0; i < args.Length; i++)
@@ -439,7 +484,10 @@ internal static class Program
                 if (args[i] == "--rows" && i + 1 < args.Length && int.TryParse(args[++i], out var r)) rows = r;
                 else if (args[i] == "--iterations" && i + 1 < args.Length && int.TryParse(args[++i], out var it)) iterations = it;
                 else if (args[i] == "--warmup" && i + 1 < args.Length && int.TryParse(args[++i], out var w)) warmup = w;
+                else if (args[i] == "--runs" && i + 1 < args.Length && int.TryParse(args[++i], out var runCount)) runs = runCount;
                 else if (args[i] == "--scenario" && i + 1 < args.Length) scenario = args[++i];
+                else if (args[i] == "--category" && i + 1 < args.Length) scenario = args[++i];
+                else if (args[i] == "--list") listOnly = true;
                 else if (args[i] == "--sqlite") sqlite = true;
                 else if (args[i] == "--no-sqlite") sqlite = false;
             }
@@ -449,14 +497,32 @@ internal static class Program
                 Rows = Math.Max(1, rows),
                 Iterations = Math.Max(1, iterations),
                 WarmupIterations = Math.Max(0, warmup),
+                Runs = Math.Max(1, runs),
                 CompareSqlite = sqlite,
+                ListOnly = listOnly,
                 ScenarioFilter = string.IsNullOrWhiteSpace(scenario) ? null : scenario.Trim(),
             };
         }
 
-        public bool ShouldRun(string scenarioName)
-            => ScenarioFilter == null ||
-               string.Equals(ScenarioFilter, scenarioName, StringComparison.OrdinalIgnoreCase);
+        public bool ShouldRun(BenchmarkCase benchmark)
+        {
+            if (ScenarioFilter == null)
+                return true;
+
+            var filters = ScenarioFilter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var filter in filters)
+            {
+                if (filter == "*"
+                    || string.Equals(filter, "all", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(filter, benchmark.Category, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(filter, benchmark.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         private static int ReadInt(string name, int fallback)
             => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : fallback;
