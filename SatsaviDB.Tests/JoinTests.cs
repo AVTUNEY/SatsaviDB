@@ -59,6 +59,38 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void LeftJoinOnIntegerPrimaryKey_UsesRowidProbeAndKeepsNullOuterKeys()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE outer_nullable (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup_pk (category INTEGER PRIMARY KEY, label TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO outer_nullable VALUES (1, 1), (2, NULL), (3, 9)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup_pk VALUES (1, 'one')");
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT o.id, l.label
+            FROM outer_nullable o
+            LEFT JOIN lookup_pk l ON l.category = o.category
+            ORDER BY o.id
+        """);
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(["1", "one"], rows[0]);
+        Assert.Equal(["2", "null"], rows[1]);
+        Assert.Equal(["3", "null"], rows[2]);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN
+            SELECT o.id, l.label
+            FROM outer_nullable o
+            LEFT JOIN lookup_pk l ON l.category = o.category
+            ORDER BY o.id
+        """, col: 1);
+
+        Assert.Contains("NotExists", opcodes);
+        Assert.Contains("NullRow", opcodes);
+    }
+
+    [Fact]
     public void InnerJoinFilter()
     {
         var count = DbHelper.ColumnTimeout(_conn, "SELECT COUNT(*) FROM emp e JOIN dept d ON e.dept_id = d.id WHERE d.name = 'Engineering'");

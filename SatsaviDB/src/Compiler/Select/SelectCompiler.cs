@@ -3823,8 +3823,7 @@ public static partial class SelectCompiler
                 int innerCur = cursorMap[i].cursor;
                 foreach (var (_, t, c) in ctx.Tables) if (c == innerCur) { innerTi = t; break; }
                 innerTableInfo[i] = innerTi;
-                if (matchedRegs[i] < 0)
-                    rowidProbeExpr[i] = TryGetRowidJoinProbe(joinOnConds[i], innerCur, innerTi, ctx);
+                rowidProbeExpr[i] = TryGetRowidJoinProbe(joinOnConds[i], innerCur, innerTi, ctx);
                 if (rowidProbeExpr[i] == null)
                 {
                     indexProbe[i] = TryGetIndexJoinProbe(joinOnConds[i], innerCur, innerTi, ctx, schema);
@@ -4150,12 +4149,15 @@ public static partial class SelectCompiler
                 }
                 if (earlyWhere != null)
                 {
-                    int earlyCondReg = ctx.AllocTemp();
-                    if (outerCoveredColumnRegs != null)
-                        ExprCompiler.CompileWithColumnCache(earlyWhere, earlyCondReg, ctx, outerCoveredColumnRegs);
-                    else
-                        ExprCompiler.Compile(earlyWhere, earlyCondReg, ctx);
-                    b.AddOp2(Opcode.IfNot, earlyCondReg, outerAdvanceLabel);
+                    if (!ExprCompiler.TryEmitJumpIfFalse(earlyWhere, outerAdvanceLabel, ctx, outerCoveredColumnRegs))
+                    {
+                        int earlyCondReg = ctx.AllocTemp();
+                        if (outerCoveredColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(earlyWhere, earlyCondReg, ctx, outerCoveredColumnRegs);
+                        else
+                            ExprCompiler.Compile(earlyWhere, earlyCondReg, ctx);
+                        b.AddOp2(Opcode.IfNot, earlyCondReg, outerAdvanceLabel);
+                    }
                 }
                 for (int i = 1; i < cursorMap.Count; i++)
                 {
@@ -4230,9 +4232,12 @@ public static partial class SelectCompiler
                         ExprCompiler.CompileWithColumnCache(rowidProbeExpr[i]!, rowidR, ctx, outerCoveredColumnRegs);
                     else
                         ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
-                    b.AddOp2(Opcode.MustBeInt, rowidR, skipLabel);
-                    int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR);
+                    int rowidMissLabel = matchedRegs[i] >= 0 ? cursorMap[i].endLabel : skipLabel;
+                    b.AddOp2(Opcode.MustBeInt, rowidR, rowidMissLabel);
+                    int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, rowidMissLabel, rowidR);
                     b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i]);
+                    if (matchedRegs[i] >= 0)
+                        b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
                     continue;
                 }
                 if (indexProbe[i] != null)
@@ -4514,6 +4519,32 @@ public static partial class SelectCompiler
                     if (i > 0 && loopTops[i] == -1)
                     {
                         b.ResolveLabel(endLabel);
+                        if (matchedRegs[i] >= 0)
+                        {
+                            int afterNullL = b.MakeLabel();
+                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
+                            b.AddOp2(Opcode.NullRow, cursor, 0);
+                            if (sel.Where != null)
+                            {
+                                int nullCondR = ctx.AllocTemp();
+                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
+                            }
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipNull = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                b.AddOp2(Opcode.Goto, 0, afterNullL);
+                                b.ResolveLabel(dontSkipNull);
+                            }
+                            for (int k = 0; k < nCols; k++)
+                                ExprCompiler.Compile(resultExprs[k].Expression!, directBaseReg + k, ctx);
+                            b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
+                            if (limitReg >= 0)
+                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                            b.ResolveLabel(afterNullL);
+                        }
                         continue;
                     }
                     if (i == 0)
@@ -4676,6 +4707,32 @@ public static partial class SelectCompiler
                     if (i > 0 && loopTops[i] == -1)
                     {
                         b.ResolveLabel(endLabel);
+                        if (matchedRegs[i] >= 0)
+                        {
+                            int afterNullL = b.MakeLabel();
+                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
+                            b.AddOp2(Opcode.NullRow, cursor, 0);
+                            if (sel.Where != null)
+                            {
+                                int nullCondR = ctx.AllocTemp();
+                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
+                            }
+                            if (offsetReg >= 0)
+                            {
+                                int dontSkipNull = b.MakeLabel();
+                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
+                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                                b.AddOp2(Opcode.Goto, 0, afterNullL);
+                                b.ResolveLabel(dontSkipNull);
+                            }
+                            for (int k = 0; k < nCols; k++)
+                                ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
+                            b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+                            if (limitReg >= 0)
+                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                            b.ResolveLabel(afterNullL);
+                        }
                         continue;
                     }
                     if (i == 0)
@@ -4821,6 +4878,24 @@ public static partial class SelectCompiler
                 if (i > 0 && loopTops[i] == -1)
                 {
                     b.ResolveLabel(endLabel);
+                    if (matchedRegs[i] >= 0)
+                    {
+                        int afterNullL = b.MakeLabel();
+                        b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
+                        b.AddOp2(Opcode.NullRow, cursor, 0);
+                        if (sel.Where != null)
+                        {
+                            int nullCondR = ctx.AllocTemp();
+                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
+                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
+                        }
+                        for (int k = 0; k < nOrderBy; k++)
+                            ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
+                        for (int k = 0; k < nCols; k++)
+                            ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
+                        b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                        b.ResolveLabel(afterNullL);
+                    }
                     continue;
                 }
                 if (i == 0)

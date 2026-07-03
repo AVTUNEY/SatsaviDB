@@ -297,6 +297,137 @@ public static partial class ExprCompiler
         return true;
     }
 
+    private static bool TryEmitExistsJumpIfFalse(
+        Expr expr,
+        int falseLabel,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        var innerSel = expr.SubSelect;
+        if (innerSel == null) return false;
+        if (innerSel.Prior != null) return false;
+        if (innerSel.From.Count != 1) return false;
+        if (innerSel.Where == null) return false;
+
+        var fromItem = innerSel.From[0];
+        if (fromItem.TableName == null) return false;
+
+        var innerTable = ctx.Schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main");
+        if (innerTable == null || innerTable.RootPage <= 0) return false;
+        if (innerTable.IsView || innerTable.IsFts5 || innerTable.IsRTree) return false;
+
+        string innerAlias = fromItem.Alias ?? fromItem.TableName;
+        var conjuncts = new List<Expr>();
+        CollectAndConjuncts(innerSel.Where, conjuncts);
+        if (conjuncts.Count != 1)
+            return false;
+
+        var conj = conjuncts[0];
+        if (!TryExtractInnerEqOuter(conj, innerAlias, innerTable, ctx, out var innerCol, out var outerExpr) ||
+            innerCol < 0 ||
+            innerCol >= innerTable.Columns.Count ||
+            !QueryPlanningHelpers.IsIntegerPrimaryKey(innerTable.Columns[innerCol]) ||
+            innerTable.WithoutRowid ||
+            outerExpr == null)
+        {
+            return false;
+        }
+
+        var b = ctx.Builder;
+
+        int innerCursor = b.NextCursorSlot;
+        b.AllocCursor(innerCursor + 1);
+        int openReadDone = b.MakeLabel();
+        b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
+        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        b.ResolveLabel(openReadDone);
+
+        int keyReg = ctx.AllocTemp();
+        if (columnRegs != null)
+            CompileWithColumnCache(outerExpr, keyReg, ctx, columnRegs);
+        else
+            Compile(outerExpr, keyReg, ctx);
+
+        if (expr.Negated)
+        {
+            int notFoundLabel = b.MakeLabel();
+            b.AddOp2(Opcode.MustBeInt, keyReg, notFoundLabel);
+            int notExistsOp = b.AddOp3(Opcode.NotExists, innerCursor, notFoundLabel, keyReg);
+            b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
+            b.AddOp2(Opcode.Goto, 0, falseLabel);
+            b.ResolveLabel(notFoundLabel);
+        }
+        else
+        {
+            b.AddOp2(Opcode.MustBeInt, keyReg, falseLabel);
+            int notExistsOp = b.AddOp3(Opcode.NotExists, innerCursor, falseLabel, keyReg);
+            b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
+        }
+
+        return true;
+    }
+
+    private static bool TryEmitExistsJumpIfTrue(
+        Expr expr,
+        int trueLabel,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        var innerSel = expr.SubSelect;
+        if (innerSel == null) return false;
+        if (innerSel.Prior != null) return false;
+        if (innerSel.From.Count != 1) return false;
+        if (innerSel.Where == null) return false;
+
+        var fromItem = innerSel.From[0];
+        if (fromItem.TableName == null) return false;
+
+        var innerTable = ctx.Schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main");
+        if (innerTable == null || innerTable.RootPage <= 0) return false;
+        if (innerTable.IsView || innerTable.IsFts5 || innerTable.IsRTree) return false;
+
+        string innerAlias = fromItem.Alias ?? fromItem.TableName;
+        var conjuncts = new List<Expr>();
+        CollectAndConjuncts(innerSel.Where, conjuncts);
+        if (conjuncts.Count != 1)
+            return false;
+
+        var conj = conjuncts[0];
+        if (!TryExtractInnerEqOuter(conj, innerAlias, innerTable, ctx, out var innerCol, out var outerExpr) ||
+            innerCol < 0 ||
+            innerCol >= innerTable.Columns.Count ||
+            !QueryPlanningHelpers.IsIntegerPrimaryKey(innerTable.Columns[innerCol]) ||
+            innerTable.WithoutRowid ||
+            outerExpr == null)
+        {
+            return false;
+        }
+
+        var b = ctx.Builder;
+
+        int innerCursor = b.NextCursorSlot;
+        b.AllocCursor(innerCursor + 1);
+        int openReadDone = b.MakeLabel();
+        b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
+        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        b.ResolveLabel(openReadDone);
+
+        int keyReg = ctx.AllocTemp();
+        if (columnRegs != null)
+            CompileWithColumnCache(outerExpr, keyReg, ctx, columnRegs);
+        else
+            Compile(outerExpr, keyReg, ctx);
+
+        int notFoundLabel = b.MakeLabel();
+        b.AddOp2(Opcode.MustBeInt, keyReg, notFoundLabel);
+        int notExistsOp = b.AddOp3(Opcode.NotExists, innerCursor, notFoundLabel, keyReg);
+        b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
+        b.AddOp2(Opcode.Goto, 0, trueLabel);
+        b.ResolveLabel(notFoundLabel);
+
+        return true;
+    }
+
     private static int endLabelDispatch(int foundLabel) => foundLabel;
 
     private static void CollectAndConjuncts(Expr e, List<Expr> sink)

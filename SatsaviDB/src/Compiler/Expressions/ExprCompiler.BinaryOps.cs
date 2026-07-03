@@ -131,6 +131,17 @@ public static partial class ExprCompiler
         CompileContext ctx,
         Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
+        if (expr.Kind == ExprKind.Exists)
+            return TryEmitExistsJumpIfFalse(expr, falseLabel, ctx, columnRegs);
+
+        if (expr.Kind == ExprKind.Unary &&
+            string.Equals(expr.Name, "NOT", StringComparison.OrdinalIgnoreCase) &&
+            expr.Args is { Count: 1 } &&
+            expr.Args[0].Kind == ExprKind.Exists)
+        {
+            return TryEmitExistsJumpIfTrue(expr.Args[0], falseLabel, ctx, columnRegs);
+        }
+
         if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
             return false;
 
