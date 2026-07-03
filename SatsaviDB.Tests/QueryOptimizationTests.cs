@@ -851,6 +851,27 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void UnionDistinct_IntegerColumn_StreamsWithoutSubqueriesOrEphemeralRows()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup (category INTEGER PRIMARY KEY)");
+        DbHelper.Exec(_conn, "INSERT INTO bench VALUES (1, 1), (2, 2), (3, 1), (4, 3)");
+        DbHelper.Exec(_conn, "INSERT INTO lookup VALUES (2), (4)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT category FROM bench WHERE id < 4 UNION SELECT category FROM lookup")
+            .OrderBy(x => x)
+            .ToArray();
+        Assert.Equal(["1", "2", "4"], rows);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category FROM bench WHERE id < 4 UNION SELECT category FROM lookup",
+            col: 1);
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+        Assert.DoesNotContain("OpenEphemeral", opcodes);
+    }
+
+    [Fact]
     public void OrderBy_Sorting_Query_Works_Correctly()
     {
         DbHelper.Exec(_conn, "CREATE TABLE data (id INTEGER, score INTEGER, name TEXT)");

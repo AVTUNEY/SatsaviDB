@@ -283,6 +283,141 @@ public sealed partial class VdbeExecutor
     private static bool TryReadColumnFast(VdbeCursor cur, int column, ref Mem dest)
         => TryReadColumnFast(cur, column, ref dest, null);
 
+    private static bool TryReadTextColumnPrefixMatch(
+        VdbeCursor cur,
+        int column,
+        ReadOnlySpan<byte> prefix,
+        bool caseSensitive,
+        uint? cacheCtr,
+        out bool matched)
+    {
+        matched = false;
+        if (cur.PBtCursor == null || cur.NullRow || column < 0)
+            return false;
+
+        if (cacheCtr.HasValue &&
+            cur.CacheStatus == cacheCtr.Value &&
+            cur.AType != null &&
+            cur.AOffset != null &&
+            column < cur.NField)
+        {
+            uint serialType = cur.AType[column];
+            int len = VdbeMem.SerialTypeLen(serialType);
+            if ((serialType & 1) == 0 || serialType < 13 || len < prefix.Length)
+                return true;
+
+            uint dataOffset = cur.AOffset[column];
+            return TryReadTextPrefixAt(cur, dataOffset, prefix, caseSensitive, out matched);
+        }
+
+        const int StackSize = 128;
+        Span<byte> header = stackalloc byte[StackSize];
+        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+            return false;
+        if (payloadSize == 0)
+            return true;
+
+        uint firstRead = copied;
+        int pos = BTree.ReadVarInt(header, 0, out uint hdrSize);
+        if (hdrSize > firstRead)
+            return false;
+
+        if (cacheCtr.HasValue &&
+            TryCacheRecordHeader(cur, header, (int)hdrSize, pos, cacheCtr.Value) &&
+            cur.AType != null &&
+            cur.AOffset != null &&
+            column < cur.NField)
+        {
+            uint cachedSerialType = cur.AType[column];
+            int cachedLen = VdbeMem.SerialTypeLen(cachedSerialType);
+            if ((cachedSerialType & 1) == 0 || cachedSerialType < 13 || cachedLen < prefix.Length)
+                return true;
+
+            uint cachedDataOffset = cur.AOffset[column];
+            if (cachedDataOffset + prefix.Length <= firstRead)
+            {
+                matched = LikePrefixMatch(
+                    prefix,
+                    header.Slice((int)cachedDataOffset, prefix.Length),
+                    caseSensitive);
+                return true;
+            }
+
+            return TryReadTextPrefixAt(cur, cachedDataOffset, prefix, caseSensitive, out matched);
+        }
+
+        int headerEnd = (int)hdrSize;
+        uint dataOffset = hdrSize;
+        uint serialType = 0;
+        bool found = false;
+        for (int field = 0; pos < headerEnd; field++)
+        {
+            int nb = BTree.ReadVarInt(header, pos, out uint st);
+            pos += nb;
+            if (field == column)
+            {
+                serialType = st;
+                found = true;
+                break;
+            }
+
+            dataOffset += (uint)VdbeMem.SerialTypeLen(st);
+        }
+
+        if (!found)
+            return true;
+
+        int textLen = VdbeMem.SerialTypeLen(serialType);
+        if ((serialType & 1) == 0 || serialType < 13 || textLen < prefix.Length)
+            return true;
+
+        if (dataOffset + prefix.Length <= firstRead)
+        {
+            matched = LikePrefixMatch(prefix, header.Slice((int)dataOffset, prefix.Length), caseSensitive);
+            return true;
+        }
+
+        return TryReadTextPrefixAt(cur, dataOffset, prefix, caseSensitive, out matched);
+    }
+
+    private static bool TryReadTextPrefixAt(
+        VdbeCursor cur,
+        uint dataOffset,
+        ReadOnlySpan<byte> prefix,
+        bool caseSensitive,
+        out bool matched)
+    {
+        matched = false;
+        if (prefix.Length == 0)
+        {
+            matched = true;
+            return true;
+        }
+
+        Span<byte> stackValue = stackalloc byte[64];
+        byte[]? rented = null;
+        Span<byte> value = prefix.Length <= stackValue.Length
+            ? stackValue[..prefix.Length]
+            : (rented = ArrayPool<byte>.Shared.Rent(prefix.Length)).AsSpan(0, prefix.Length);
+
+        try
+        {
+            if (cur.PBtCursor == null ||
+                cur.PBtCursor.Payload(dataOffset, (uint)prefix.Length, value) != ResultCode.OK)
+            {
+                return false;
+            }
+
+            matched = LikePrefixMatch(prefix, value, caseSensitive);
+            return true;
+        }
+        finally
+        {
+            if (rented != null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
     private static bool TryReadColumnFast(VdbeCursor cur, int column, ref Mem dest, uint? cacheCtr)
     {
         if (cur.PBtCursor == null || cur.NullRow || column < 0)

@@ -43,6 +43,8 @@ public struct Mem
     public Action<object?>? XDel;
     public SortedSet<long>? RowSet;
     public HashSet<long>? BloomFilter;
+    public ulong SmallIntSetBits;
+    public bool SmallIntSetValid;
     private bool _rowSetFromPool;
 
     public Mem() { Flags = MemFlags.Null; }
@@ -221,6 +223,19 @@ public struct Mem
         ReleaseRowSet();
         RowSet = rowSet;
         _rowSetFromPool = true;
+    }
+
+    public void ReleaseTransientCollections()
+    {
+        if (Obj is EphemeralStringSet stringSet)
+            EphemeralSetPool.Return(stringSet);
+        Obj = null;
+
+        ReleaseRowSet();
+        BloomFilter?.Clear();
+        BloomFilter = null;
+        SmallIntSetBits = 0;
+        SmallIntSetValid = false;
     }
 
     public Mem ShallowCopy()

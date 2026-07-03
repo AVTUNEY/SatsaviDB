@@ -292,6 +292,8 @@ public enum Opcode : int
     RowidJoinGroupLoad = 365,
     RowidJoinGroupNext = 366,
     LikePrefix = 367,
+    IntSetTest = 368,
+    LikePrefixColumn = 369,
 }
 
 public enum P4Type : sbyte

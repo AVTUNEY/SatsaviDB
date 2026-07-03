@@ -869,6 +869,35 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.IntSetTest:
+                    {
+                        ref Mem setReg = ref aMem[op.P1];
+                        long key = IntVal(aMem[op.P3]);
+                        if ((ulong)key < 64)
+                        {
+                            ulong mask = 1UL << (int)key;
+                            if ((setReg.SmallIntSetBits & mask) != 0)
+                            {
+                                nextPc = op.P2;
+                            }
+                            else
+                            {
+                                setReg.SmallIntSetBits |= mask;
+                                setReg.SmallIntSetValid = true;
+                            }
+
+                            break;
+                        }
+
+                        setReg.BloomFilter ??= new HashSet<long>();
+                        if (!setReg.BloomFilter.Add(key))
+                        {
+                            nextPc = op.P2;
+                        }
+
+                        break;
+                    }
+
                 case Opcode.Integer:
                     aMem[op.P2].SetInt64(op.P1);
                     break;

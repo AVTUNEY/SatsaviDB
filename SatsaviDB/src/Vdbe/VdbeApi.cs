@@ -47,6 +47,9 @@ public sealed class SatsaviStatement : IDisposable
         if (_v.HasSorterCursors)
             ReleaseSorterRows();
 
+        for (int i = 0; i < _v.AMem.Length; i++)
+            _v.AMem[i].ReleaseTransientCollections();
+
         if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
     }
 
@@ -91,8 +94,16 @@ public sealed class SatsaviStatement : IDisposable
     {
         _exec.CleanupForReuse();
 
-        foreach (var m in _v.AMem) m.Release();
-        foreach (var m in _v.AVar) m.Release();
+        for (int i = 0; i < _v.AMem.Length; i++)
+        {
+            _v.AMem[i].Release();
+            _v.AMem[i].ReleaseTransientCollections();
+        }
+        for (int i = 0; i < _v.AVar.Length; i++)
+        {
+            _v.AVar[i].Release();
+            _v.AVar[i].ReleaseTransientCollections();
+        }
         if (_v.ApCsr != null)
         {
             for (int i = 0; i < _v.ApCsr.Length; i++)

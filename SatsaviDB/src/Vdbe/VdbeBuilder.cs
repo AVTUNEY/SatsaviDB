@@ -201,6 +201,8 @@ public sealed class VdbeBuilder
         Opcode.SeekLT => true,
         Opcode.SeekLE => true,
         Opcode.EphHas => true,
+        Opcode.RowSetTest => true,
+        Opcode.IntSetTest => true,
         Opcode.EphSeekFrom => true,
         Opcode.IdxConflict => true,
         Opcode.SorterCheck => true,
