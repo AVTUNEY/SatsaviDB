@@ -45,6 +45,7 @@ internal static class Program
             new("join", "aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("join", "grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label"),
             new("join", "composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("join", "join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777"),
             new("join", "prepared_aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
             new("join", "prepared_grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label", PreparedStatement: true),
             new("join", "prepared_composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000", PreparedStatement: true),

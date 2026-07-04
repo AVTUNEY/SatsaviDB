@@ -10,6 +10,7 @@ public static partial class SelectCompiler
         select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
 
         NormalizeRightJoins(select);
+        JoinOrderPlanner.ApplyBestOrder(select, schema);
         TryReorderSelectiveInnerJoinGraph(select, schema);
         TryReorderTwoTableSelectiveInnerJoin(select, schema);
         TryReorderTwoTableAggregateJoin(select, schema);

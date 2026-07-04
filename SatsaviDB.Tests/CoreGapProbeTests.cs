@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB;
+using SatsaviDB.Compiler;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -82,6 +83,225 @@ public class CoreGapProbeTests : IDisposable
     }
 
     [Fact]
+    public void ExplainQueryPlan_UsesRelationalPlanTree_ForSimpleSelect()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE plan_users(id INT PRIMARY KEY, name TEXT, age INT)");
+
+        var rows = DbHelper.Query(_conn, "EXPLAIN QUERY PLAN SELECT name FROM plan_users WHERE age > 20 ORDER BY name LIMIT 5");
+        var details = rows.Select(r => r[3]).ToArray();
+
+        Assert.Contains(details, d => d.StartsWith("PROJECT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("LIMIT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.Contains("SCAN plan_users", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ExplainQueryPlan_ShowsIndexAccessPath()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE plan_idx(id INT PRIMARY KEY, age INT, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_plan_idx_age ON plan_idx(age)");
+
+        var rows = DbHelper.Query(_conn, "EXPLAIN QUERY PLAN SELECT name FROM plan_idx WHERE age = 30");
+        var details = rows.Select(r => r[3]).ToArray();
+
+        Assert.Contains(details, d => d.Contains("USING INDEX idx_plan_idx_age", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PhysicalPlanBuilder_ProducesSingleTableIndexAccessPath()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_plan_idx(id INT PRIMARY KEY, age INT, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_plan_age ON physical_plan_idx(age)");
+
+        var select = (Select)new Parser("SELECT name FROM physical_plan_idx WHERE age = 30").ParseOne();
+
+        Assert.True(SelectPlanBuilder.TryGetSingleTableAccessPath(select, _conn.Schema, caseSensitiveLike: false, out var accessPath));
+        Assert.Equal(QueryPlan.PlanType.IndexEquality, accessPath.Type);
+        Assert.Equal("idx_physical_plan_age", accessPath.IndexName);
+
+        var plan = SelectPlanBuilder.Build(select, _conn.Schema);
+        Assert.NotNull(plan.SingleTableAccessPath);
+        Assert.Equal(QueryPlan.PlanType.IndexEquality, plan.SingleTableAccessPath.Type);
+        Assert.Equal("idx_physical_plan_age", plan.SingleTableAccessPath.IndexName);
+    }
+
+    [Fact]
+    public void ExplainQueryPlan_IncludesEstimatedRowsAndCost()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE plan_cost(id INT PRIMARY KEY, age INT, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_plan_cost_age ON plan_cost(age)");
+        DbHelper.Exec(_conn, "INSERT INTO plan_cost VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 20, 'c'), (4, 30, 'd')");
+        DbHelper.Exec(_conn, "ANALYZE");
+
+        var select = (Select)new Parser("SELECT name FROM plan_cost WHERE age = 20").ParseOne();
+        var plan = SelectPlanBuilder.Build(select, _conn.Schema);
+
+        Assert.NotNull(plan.SingleTableAccessPath);
+        Assert.True(plan.Physical.EstimatedRows > 0);
+        Assert.True(plan.Physical.EstimatedCost > 0);
+
+        var details = DbHelper.Column(_conn,
+            "EXPLAIN QUERY PLAN SELECT name FROM plan_cost WHERE age = 20",
+            col: 3);
+
+        Assert.Contains(details, d => d.Contains("rows=", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.Contains("cost=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PhysicalPlanBuilder_PrefersIndexedJoin_WhenInnerJoinKeyHasIndex()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE jp_users(id INT PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE jp_orders(id INT PRIMARY KEY, user_id INT, total INT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_jp_orders_user_id ON jp_orders(user_id)");
+
+        var select = (Select)new Parser("""
+            SELECT u.name, o.total
+            FROM jp_users u
+            JOIN jp_orders o ON o.user_id = u.id
+            """).ParseOne();
+
+        var strategies = SelectPlanBuilder.GetJoinStrategies(select, _conn.Schema);
+
+        Assert.True(strategies.Length > 1);
+        Assert.Equal(PhysicalPlanKind.IndexedJoin, strategies[1]);
+
+        var plan = SelectPlanBuilder.Build(select, _conn.Schema);
+        Assert.NotNull(plan.JoinOrder);
+        Assert.False(plan.JoinOrder.Reordered);
+        Assert.Equal(PhysicalPlanKind.IndexedJoin, plan.JoinStrategies[1]);
+    }
+
+    [Fact]
+    public void PhysicalPlanBuilder_UsesHashJoin_ForEqualityJoinWithoutInnerIndex()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE hj_users(id INT PRIMARY KEY, external_id INT, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE hj_orders(id INT PRIMARY KEY, user_id INT, total INT)");
+
+        var select = (Select)new Parser("""
+            SELECT u.name, o.total
+            FROM hj_users u
+            JOIN hj_orders o ON o.user_id = u.external_id
+            """).ParseOne();
+
+        var strategies = SelectPlanBuilder.GetJoinStrategies(select, _conn.Schema);
+
+        Assert.True(strategies.Length > 1);
+        Assert.Equal(PhysicalPlanKind.HashJoin, strategies[1]);
+
+        var plan = SelectPlanBuilder.Build(select, _conn.Schema);
+        Assert.Equal(PhysicalPlanKind.HashJoin, plan.JoinStrategies[1]);
+    }
+
+    [Fact]
+    public void JoinOrderPlanner_ChoosesFilteredConnectedTableAsDriver()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE jo_a(id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE jo_b(id INTEGER PRIMARY KEY, a_id INT, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE jo_c(id INTEGER PRIMARY KEY, b_id INT, name TEXT)");
+
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 1000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO jo_a VALUES ({i}, 'a{i}')");
+        for (int i = 1; i <= 100; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO jo_b VALUES ({i}, {i}, 'b{i}')");
+        for (int i = 1; i <= 10000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO jo_c VALUES ({i}, {(i % 100) + 1}, 'c{i}')");
+        DbHelper.Exec(_conn, "COMMIT");
+        DbHelper.Exec(_conn, "ANALYZE");
+
+        var select = (Select)new Parser("""
+            SELECT a.name, b.name, c.name
+            FROM jo_a a
+            JOIN jo_b b ON b.a_id = a.id
+            JOIN jo_c c ON c.b_id = b.id
+            WHERE c.id = 1234
+            """).ParseOne();
+
+        var order = JoinOrderPlanner.Plan(select, _conn.Schema);
+
+        Assert.True(order.Reordered);
+        Assert.Equal(new[] { 2, 1, 0 }, order.OriginalIndexes.ToArray());
+
+        var plan = SelectPlanBuilder.Build(select, _conn.Schema);
+        Assert.NotNull(plan.JoinOrder);
+        Assert.True(plan.JoinOrder.Reordered);
+        Assert.Equal(new[] { 2, 1, 0 }, plan.JoinOrder.OriginalIndexes.ToArray());
+
+        var details = SelectPlanBuilder.Explain(select, _conn.Schema).Select(r => r.Detail).ToArray();
+        int cScan = Array.FindIndex(details, d => d.Contains("SCAN jo_c AS c", StringComparison.Ordinal));
+        int bScan = Array.FindIndex(details, d => d.Contains("SCAN jo_b AS b", StringComparison.Ordinal));
+        int aScan = Array.FindIndex(details, d => d.Contains("SCAN jo_a AS a", StringComparison.Ordinal));
+        Assert.True(cScan >= 0);
+        Assert.True(bScan > cScan);
+        Assert.True(aScan > bScan);
+
+        Assert.True(JoinOrderPlanner.ApplyBestOrder(select, _conn.Schema));
+        Assert.Equal("c", select.From[0].Alias);
+        Assert.Equal("b", select.From[1].Alias);
+        Assert.Equal("a", select.From[2].Alias);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT a.name, b.name, c.name
+            FROM jo_a a
+            JOIN jo_b b ON b.a_id = a.id
+            JOIN jo_c c ON c.b_id = b.id
+            WHERE c.id = 1234
+            """);
+
+        Assert.Single(rows);
+        Assert.Equal("a35", rows[0][0]);
+        Assert.Equal("b35", rows[0][1]);
+        Assert.Equal("c1234", rows[0][2]);
+    }
+
+    [Fact]
+    public void JoinOrderPlanner_ReordersNonUniqueIndexedFanout()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bench_like(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup_like(category INTEGER PRIMARY KEY, label TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE lookup_pair_like(category INTEGER, bucket INTEGER, label TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bench_like_category_amount ON bench_like(category, amount)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_lookup_pair_like_category_bucket_label ON lookup_pair_like(category, bucket, label)");
+
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int category = 0; category < 32; category++)
+        {
+            DbHelper.Exec(_conn, $"INSERT INTO lookup_like VALUES ({category}, 'label-{category}')");
+            for (int bucket = 0; bucket < 10; bucket++)
+                DbHelper.Exec(_conn, $"INSERT INTO lookup_pair_like VALUES ({category}, {bucket}, 'pair-{category}-{bucket}')");
+        }
+
+        for (int i = 1; i <= 2000; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO bench_like VALUES ({i}, {i & 31}, {(i * 37) % 1000})");
+        DbHelper.Exec(_conn, "COMMIT");
+        DbHelper.Exec(_conn, "ANALYZE");
+
+        var select = (Select)new Parser("""
+            SELECT b.id, p.label, l.label
+            FROM lookup_like l
+            JOIN lookup_pair_like p ON p.category = l.category
+            JOIN bench_like b ON b.category = p.category
+            WHERE b.id = 777
+            """).ParseOne();
+
+        var order = JoinOrderPlanner.Plan(select, _conn.Schema);
+        Assert.True(order.Reordered);
+        Assert.Equal(new[] { 2, 1, 0 }, order.OriginalIndexes);
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT b.id, p.label, l.label
+            FROM lookup_like l
+            JOIN lookup_pair_like p ON p.category = l.category
+            JOIN bench_like b ON b.category = p.category
+            WHERE b.id = 777
+            """);
+
+        Assert.Equal(10, rows.Count);
+    }
+
+    [Fact]
     public void DateFunc_BasicDate()
     {
         var r = DbHelper.Scalar(_conn, "SELECT date('2024-01-15')");
@@ -159,4 +379,3 @@ public class CoreGapProbeTests : IDisposable
         Assert.Equal("99", DbHelper.Scalar(_conn, "SELECT v FROM base WHERE id=1"));
     }
 }
-

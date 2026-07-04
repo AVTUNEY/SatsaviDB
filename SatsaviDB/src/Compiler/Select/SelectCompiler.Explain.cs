@@ -12,6 +12,15 @@ public static partial class SelectCompiler
         StringInterningPool? pool,
         bool caseSensitiveLike)
     {
+        if (ex.QueryPlan && ex.Inner is Select select)
+        {
+            var vdbePlan = new VdbeType { ZSql = "EXPLAIN QUERY PLAN" };
+            var planBuilder = new VdbeBuilder(vdbePlan);
+            EmitRelationalExplainQueryPlan(select, schema, planBuilder, caseSensitiveLike);
+            planBuilder.FinalizeProgram();
+            return new SatsaviDB.Vdbe.SatsaviStatement(vdbePlan);
+        }
+
         var innerStmt = SqlStatementCompiler.Compile(ex.Inner, schema, pool, caseSensitiveLike);
         var innerVdbe = innerStmt.InternalVdbe;
 
@@ -25,6 +34,43 @@ public static partial class SelectCompiler
 
         b.FinalizeProgram();
         return new SatsaviDB.Vdbe.SatsaviStatement(vdbe);
+    }
+
+    private static void EmitRelationalExplainQueryPlan(
+        Select select,
+        DatabaseSchema schema,
+        VdbeBuilder b,
+        bool caseSensitiveLike)
+    {
+        b.SetNumCols(4);
+        b.SetColName(0, 0, "id");
+        b.SetColName(0, 1, "parent");
+        b.SetColName(0, 2, "notused");
+        b.SetColName(0, 3, "detail");
+
+        int r = b.AllocReg(4);
+        var rows = SelectPlanBuilder.Explain(select, schema, caseSensitiveLike);
+        if (rows.Count == 0)
+        {
+            b.AddOp2(Opcode.Integer, 1, r + 0);
+            b.AddOp2(Opcode.Integer, 0, r + 1);
+            b.AddOp2(Opcode.Integer, 0, r + 2);
+            b.AddOp4Str(Opcode.String8, 0, r + 3, 0, "PROJECT");
+            b.AddOp2(Opcode.ResultRow, r, 4);
+        }
+        else
+        {
+            foreach (var row in rows)
+            {
+                b.AddOp2(Opcode.Integer, row.Id, r + 0);
+                b.AddOp2(Opcode.Integer, row.Parent, r + 1);
+                b.AddOp2(Opcode.Integer, 0, r + 2);
+                b.AddOp4Str(Opcode.String8, 0, r + 3, 0, row.Detail);
+                b.AddOp2(Opcode.ResultRow, r, 4);
+            }
+        }
+
+        b.AddOp0(Opcode.Halt);
     }
 
     private static void EmitExplainOpcodes(VdbeType inner, VdbeBuilder b)
