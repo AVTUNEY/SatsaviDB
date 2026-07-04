@@ -7,11 +7,17 @@ namespace SatsaviDB.Compiler;
 public static class SelectPlanBuilder
 {
     public static SelectPlan Build(Select select, DatabaseSchema schema, bool caseSensitiveLike = false)
+        => Build(select, schema, caseSensitiveLike, out _);
+
+    public static SelectPlan Build(Select select, DatabaseSchema schema, bool caseSensitiveLike, out Select plannedSelect)
     {
-        var plannedSelect = CloneSelectForPlanning(select);
+        plannedSelect = CloneSelectForPlanning(select);
         var joinOrder = JoinOrderPlanner.Plan(plannedSelect, schema);
         if (joinOrder.Reordered)
-            JoinOrderPlanner.ApplyBestOrder(plannedSelect, schema);
+        {
+            if (!JoinOrderPlanner.ApplyBestOrder(plannedSelect, schema))
+                throw new SatsaviException("join order planner requested reorder, but reordering could not be applied");
+        }
 
         QueryPlan? singleTableAccessPath = null;
         if (TryBuildSingleTableAccessPath(plannedSelect, schema, caseSensitiveLike, out var accessPath))
@@ -21,7 +27,9 @@ public static class SelectPlanBuilder
         var logical = BuildLogical(plannedSelect, schema);
         var physical = BuildPhysical(plannedSelect, schema, caseSensitiveLike, singleTableAccessPath, joinStrategies);
         PlanCostEstimator.Estimate(physical, schema);
-        return new SelectPlan(logical, physical, singleTableAccessPath, joinStrategies, joinOrder);
+        var plan = new SelectPlan(logical, physical, singleTableAccessPath, joinStrategies, joinOrder);
+        PlanInvariantValidator.Validate(plannedSelect, plan, schema);
+        return plan;
     }
 
     public static IReadOnlyList<ExplainPlanRow> Explain(Select select, DatabaseSchema schema, bool caseSensitiveLike = false)

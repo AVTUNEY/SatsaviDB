@@ -1451,7 +1451,9 @@ public static partial class SelectCompiler
         }
 
         sel = NormalizeForCompilation(sel, schema, caseSensitiveLike);
-        var selectPlan = SelectPlanBuilder.Build(sel, schema, caseSensitiveLike);
+        var selectPlan = SelectPlanBuilder.Build(sel, schema, caseSensitiveLike, out var plannedForExecution);
+        sel = plannedForExecution;
+        PlanInvariantValidator.Validate(sel, selectPlan, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
 
