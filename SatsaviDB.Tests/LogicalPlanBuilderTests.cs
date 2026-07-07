@@ -361,6 +361,174 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void PhysicalPlan_UsesCompositeIndexEqualityPrefix()
+    {
+        var events = Table("events",
+            Column("id", "INT", primaryKey: true),
+            Column("tenant_id", "INT"),
+            Column("kind", "TEXT"),
+            Column("created_at", "INT"));
+        var schema = SchemaWith(events);
+        schema.AddIndex(Index("idx_events_tenant_kind_created", events, "tenant_id", "kind", "created_at"));
+        var bound = Bind(schema, "SELECT created_at FROM events WHERE tenant_id = 7 AND kind = 'login'");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal(QueryPlan.PlanType.IndexEquality, seek.AccessPath!.Type);
+        Assert.Equal("idx_events_tenant_kind_created", seek.AccessPath.IndexName);
+        Assert.Equal(new[] { "tenant_id", "kind" },
+            seek.AccessPath.IndexPrefixTerms!.Select(t => t.ColName).ToArray());
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesCompositeIndexEqualityPrefixWithRange()
+    {
+        var events = Table("events",
+            Column("id", "INT", primaryKey: true),
+            Column("tenant_id", "INT"),
+            Column("kind", "TEXT"),
+            Column("created_at", "INT"));
+        var schema = SchemaWith(events);
+        schema.AddIndex(Index("idx_events_tenant_kind_created", events, "tenant_id", "kind", "created_at"));
+        var bound = Bind(schema,
+            "SELECT created_at FROM events WHERE tenant_id = 7 AND kind = 'login' AND created_at >= 100 AND created_at < 200");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        var range = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexRangeScan, range.Kind);
+        Assert.Equal(QueryPlan.PlanType.IndexRange, range.AccessPath!.Type);
+        Assert.Equal("idx_events_tenant_kind_created", range.AccessPath.IndexName);
+        Assert.Equal(new[] { "tenant_id", "kind" },
+            range.AccessPath.IndexPrefixTerms!.Select(t => t.ColName).ToArray());
+        Assert.Equal("created_at", range.AccessPath.LowerBound!.Value.ColName);
+        Assert.Equal("created_at", range.AccessPath.UpperBound!.Value.ColName);
+    }
+
+    [Fact]
+    public void PhysicalPlan_PicksLongerCompositeIndexPrefixOverFirstMatchingIndex()
+    {
+        var events = Table("events",
+            Column("id", "INT", primaryKey: true),
+            Column("tenant_id", "INT"),
+            Column("kind", "TEXT"),
+            Column("created_at", "INT"));
+        var schema = SchemaWith(events);
+        schema.AddIndex(Index("idx_events_tenant", events, "tenant_id"));
+        schema.AddIndex(Index("idx_events_tenant_kind", events, "tenant_id", "kind"));
+        var bound = Bind(schema, "SELECT created_at FROM events WHERE tenant_id = 7 AND kind = 'login'");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal("idx_events_tenant_kind", seek.AccessPath!.IndexName);
+        Assert.Equal(new[] { "tenant_id", "kind" },
+            seek.AccessPath.IndexPrefixTerms!.Select(t => t.ColName).ToArray());
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesStatisticsWhenChoosingBetweenMatchingIndexes()
+    {
+        var events = Table("events",
+            Column("id", "INT", primaryKey: true),
+            Column("tenant_id", "INT"),
+            Column("kind", "TEXT"),
+            Column("created_at", "INT"));
+        var schema = SchemaWith(events);
+        var tenantIndex = Index("idx_events_tenant", events, "tenant_id");
+        tenantIndex.Statistics = new IndexStatistics
+        {
+            RowCount = 100_000,
+            DistinctPrefixCounts = new long[] { 10 },
+        };
+        var kindIndex = Index("idx_events_kind", events, "kind");
+        kindIndex.Statistics = new IndexStatistics
+        {
+            RowCount = 100_000,
+            DistinctPrefixCounts = new long[] { 10_000 },
+        };
+        schema.AddIndex(tenantIndex);
+        schema.AddIndex(kindIndex);
+        var bound = Bind(schema, "SELECT created_at FROM events WHERE tenant_id = 7 AND kind = 'login'");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal("idx_events_kind", seek.AccessPath!.IndexName);
+    }
+
+    [Fact]
+    public void BuildWithTrace_ReturnsOptimizerStepsAndPhysicalPlan()
+    {
+        var users = Table("users",
+            Column("id", "INT", primaryKey: true),
+            Column("name", "TEXT"),
+            Column("age", "INT"));
+        var schema = SchemaWith(users);
+        schema.AddIndex(Index("idx_users_age", users, "age"));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age = 30");
+
+        var result = LogicalPhysicalPlanBuilder.BuildWithTrace(bound, schema);
+
+        Assert.Equal(PhysicalPlanKind.Project, result.PhysicalPlan.Kind);
+        Assert.Equal(new[] { "predicate pushdown", "projection pruning" },
+            result.Optimization.Steps.Select(s => s.RuleName).ToArray());
+        var filter = Assert.Single(result.PhysicalPlan.Children);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal("idx_users_age", seek.AccessPath!.IndexName);
+    }
+
+    [Fact]
+    public void Explain_IncludesLogicalRulesAndPhysicalAccessPath()
+    {
+        var users = Table("users",
+            Column("id", "INT", primaryKey: true),
+            Column("name", "TEXT"),
+            Column("age", "INT"));
+        var schema = SchemaWith(users);
+        schema.AddIndex(Index("idx_users_age", users, "age"));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age = 30");
+
+        var rows = LogicalPhysicalPlanBuilder.Explain(bound, schema);
+        var details = rows.Select(r => r.Detail).ToArray();
+
+        Assert.Contains("LOGICAL OPTIMIZATION", details);
+        Assert.Contains(details, d => d.Contains("RULE predicate pushdown", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(details, d => d.Contains("RULE projection pruning", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("PHYSICAL PLAN", details);
+        Assert.Contains(details, d => d.Contains("SEARCH users USING INDEX idx_users_age (age=?)", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Explain_DescribesCompositeIndexPrefixAndRangeTerms()
+    {
+        var events = Table("events",
+            Column("id", "INT", primaryKey: true),
+            Column("tenant_id", "INT"),
+            Column("kind", "TEXT"),
+            Column("created_at", "INT"));
+        var schema = SchemaWith(events);
+        schema.AddIndex(Index("idx_events_tenant_kind_created", events, "tenant_id", "kind", "created_at"));
+        var bound = Bind(schema,
+            "SELECT created_at FROM events WHERE tenant_id = 7 AND kind = 'login' AND created_at >= 100 AND created_at < 200");
+
+        var rows = LogicalPhysicalPlanBuilder.Explain(bound, schema);
+
+        Assert.Contains(rows, r => r.Detail.Contains(
+            "SEARCH events USING INDEX idx_events_tenant_kind_created (tenant_id=? AND kind=? AND created_at>=? AND created_at<?)",
+            StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void Validate_RejectsMalformedProject()
     {
         var malformed = new LogicalPlan

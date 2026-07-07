@@ -8,6 +8,13 @@ public static class LogicalPhysicalPlanBuilder
     public static PhysicalPlanNode Build(BoundSelect select, DatabaseSchema? schema = null)
         => Build(new LogicalOptimizer().Optimize(select), schema);
 
+    public static LogicalPhysicalPlanningResult BuildWithTrace(BoundSelect select, DatabaseSchema? schema = null)
+    {
+        var optimization = new LogicalOptimizer().OptimizeWithTrace(select);
+        var physical = Build(optimization.OptimizedPlan, schema);
+        return new LogicalPhysicalPlanningResult(optimization, physical);
+    }
+
     public static PhysicalPlanNode Build(LogicalPlan plan, DatabaseSchema? schema = null)
     {
         LogicalPlanValidator.Validate(plan);
@@ -16,6 +23,29 @@ public static class LogicalPhysicalPlanBuilder
         if (schema != null)
             PlanCostEstimator.Estimate(physical, schema);
         return physical;
+    }
+
+    public static IReadOnlyList<ExplainPlanRow> Explain(BoundSelect select, DatabaseSchema? schema = null)
+        => Explain(BuildWithTrace(select, schema));
+
+    public static IReadOnlyList<ExplainPlanRow> Explain(LogicalPhysicalPlanningResult result)
+    {
+        var rows = new List<ExplainPlanRow>();
+        int nextId = 0;
+
+        int logicalRoot = ++nextId;
+        rows.Add(new ExplainPlanRow(logicalRoot, 0, "LOGICAL OPTIMIZATION"));
+        foreach (var step in result.Optimization.Steps)
+        {
+            int stepId = ++nextId;
+            string changed = step.Changed ? "changed" : "unchanged";
+            rows.Add(new ExplainPlanRow(stepId, logicalRoot, $"RULE {step.RuleName}: {changed}"));
+        }
+
+        int physicalRoot = ++nextId;
+        rows.Add(new ExplainPlanRow(physicalRoot, 0, "PHYSICAL PLAN"));
+        EmitPhysicalRows(result.PhysicalPlan, physicalRoot, rows, ref nextId);
+        return rows;
     }
 
     private static PhysicalPlanNode BuildNode(LogicalPlanNode node, DatabaseSchema? schema)
@@ -201,80 +231,218 @@ public static class LogicalPhysicalPlanBuilder
             return false;
 
         var table = scan.Table.Table;
+        IndexAccessCandidate? best = null;
         foreach (var index in schema.IndexesForTable(table.Name))
         {
             if (index.ColumnIndexes.Count == 0)
                 continue;
 
-            int leadingColumn = index.ColumnIndexes[0];
-            if (leadingColumn < 0 || leadingColumn >= table.Columns.Count)
+            if (!TryBuildIndexPrefixPlan(predicate, scan.Table, index, out var plan))
                 continue;
 
-            var terms = new List<IndexPredicateTerm>();
-            CollectIndexPredicateTerms(predicate, scan.Table, leadingColumn, terms);
-            if (terms.Count == 0)
-                continue;
-
-            foreach (var term in terms)
+            var kind = plan.Type switch
             {
-                if (term.Op != "=")
-                    continue;
-
-                var plan = new QueryPlan
-                {
-                    Type = QueryPlan.PlanType.IndexEquality,
-                    IndexName = index.Name,
-                    IndexPrefixTerms = new List<WhereTerm> { term.WhereTerm },
-                };
-                plan.UsedTerms.Add(term.WhereTerm);
-                physical = new PhysicalPlanNode(
-                    PhysicalPlanKind.IndexSeek,
-                    $"INDEX SEEK {table.Name} USING {index.Name}")
-                {
-                    Table = table,
-                    AccessPath = plan,
-                };
-                return true;
-            }
-
-            IndexPredicateTerm? lower = null;
-            IndexPredicateTerm? upper = null;
-            foreach (var term in terms)
-            {
-                if (term.Op == ">" || term.Op == ">=")
-                    lower = term;
-                else if (term.Op == "<" || term.Op == "<=")
-                    upper = term;
-            }
-
-            if (lower == null && upper == null)
-                continue;
-
-            var rangePlan = new QueryPlan
-            {
-                Type = QueryPlan.PlanType.IndexRange,
-                IndexName = index.Name,
-                LowerBound = lower?.WhereTerm,
-                LowerOp = lower?.Op,
-                UpperBound = upper?.WhereTerm,
-                UpperOp = upper?.Op,
+                QueryPlan.PlanType.IndexEquality => PhysicalPlanKind.IndexSeek,
+                QueryPlan.PlanType.IndexRange => PhysicalPlanKind.IndexRangeScan,
+                _ => PhysicalPlanKind.TableScan,
             };
-            if (lower != null)
-                rangePlan.UsedTerms.Add(lower.Value.WhereTerm);
-            if (upper != null)
-                rangePlan.UsedTerms.Add(upper.Value.WhereTerm);
+            if (kind == PhysicalPlanKind.TableScan)
+                continue;
 
-            physical = new PhysicalPlanNode(
-                PhysicalPlanKind.IndexRangeScan,
-                $"INDEX RANGE SCAN {table.Name} USING {index.Name}")
-            {
-                Table = table,
-                AccessPath = rangePlan,
-            };
-            return true;
+            var candidate = new IndexAccessCandidate(index, plan, kind, EstimateIndexCandidateRows(index, plan));
+            if (best == null || CompareIndexCandidates(candidate, best.Value) < 0)
+                best = candidate;
         }
 
-        return false;
+        if (best == null)
+            return false;
+
+        var detail = best.Value.Kind == PhysicalPlanKind.IndexSeek
+            ? $"INDEX SEEK {table.Name} USING {best.Value.Index.Name}"
+            : $"INDEX RANGE SCAN {table.Name} USING {best.Value.Index.Name}";
+        physical = new PhysicalPlanNode(best.Value.Kind, detail)
+        {
+            Table = table,
+            AccessPath = best.Value.Plan,
+        };
+        return true;
+    }
+
+    private static void EmitPhysicalRows(
+        PhysicalPlanNode node,
+        int parent,
+        List<ExplainPlanRow> rows,
+        ref int nextId)
+    {
+        int id = ++nextId;
+        rows.Add(new ExplainPlanRow(id, parent, FormatExplainDetail(node)));
+        foreach (var child in node.Children)
+            EmitPhysicalRows(child, id, rows, ref nextId);
+    }
+
+    private static string FormatExplainDetail(PhysicalPlanNode node)
+    {
+        var detail = FormatAccessPathDetail(node);
+        if (node.EstimatedRows >= 0 && node.EstimatedCost >= 0)
+            detail += $" (rows={node.EstimatedRows}, cost={node.EstimatedCost:0.##})";
+        return detail;
+    }
+
+    private static string FormatAccessPathDetail(PhysicalPlanNode node)
+    {
+        if (node.AccessPath == null || node.Table == null)
+            return node.Detail;
+
+        return node.Kind switch
+        {
+            PhysicalPlanKind.RowidSeek =>
+                $"SEARCH {node.Table.Name} USING INTEGER PRIMARY KEY ({DescribeTerms(node.AccessPath)})",
+            PhysicalPlanKind.RowidRangeScan =>
+                $"SEARCH {node.Table.Name} USING INTEGER PRIMARY KEY RANGE ({DescribeTerms(node.AccessPath)})",
+            PhysicalPlanKind.IndexSeek =>
+                $"SEARCH {node.Table.Name} USING INDEX {node.AccessPath.IndexName} ({DescribeTerms(node.AccessPath)})",
+            PhysicalPlanKind.IndexRangeScan =>
+                $"SEARCH {node.Table.Name} USING INDEX {node.AccessPath.IndexName} ({DescribeTerms(node.AccessPath)})",
+            _ => node.Detail,
+        };
+    }
+
+    private static string DescribeTerms(QueryPlan plan)
+    {
+        if (plan.IndexPrefixTerms is { Count: > 0 })
+        {
+            var terms = new List<string>();
+            foreach (var term in plan.IndexPrefixTerms)
+                terms.Add($"{term.ColName}{term.Op}?");
+            if (plan.LowerBound != null)
+                terms.Add($"{plan.LowerBound.Value.ColName}{plan.LowerOp}?");
+            if (plan.UpperBound != null)
+                terms.Add($"{plan.UpperBound.Value.ColName}{plan.UpperOp}?");
+            return string.Join(" AND ", terms);
+        }
+
+        if (plan.EqualityTerm != null)
+            return $"{plan.EqualityTerm.Value.ColName}=?";
+        if (plan.LowerBound != null && plan.UpperBound != null)
+            return $"{plan.LowerBound.Value.ColName}{plan.LowerOp}? AND {plan.UpperBound.Value.ColName}{plan.UpperOp}?";
+        if (plan.LowerBound != null)
+            return $"{plan.LowerBound.Value.ColName}{plan.LowerOp}?";
+        if (plan.UpperBound != null)
+            return $"{plan.UpperBound.Value.ColName}{plan.UpperOp}?";
+        return "key";
+    }
+
+    private static int CompareIndexCandidates(IndexAccessCandidate left, IndexAccessCandidate right)
+    {
+        int estimatedRows = left.EstimatedRows.CompareTo(right.EstimatedRows);
+        if (estimatedRows != 0)
+            return estimatedRows;
+
+        int leftPrefix = left.Plan.IndexPrefixTerms?.Count ?? 0;
+        int rightPrefix = right.Plan.IndexPrefixTerms?.Count ?? 0;
+        int prefixCompare = rightPrefix.CompareTo(leftPrefix);
+        if (prefixCompare != 0)
+            return prefixCompare;
+
+        int leftHasRange = left.Plan.Type == QueryPlan.PlanType.IndexRange ? 1 : 0;
+        int rightHasRange = right.Plan.Type == QueryPlan.PlanType.IndexRange ? 1 : 0;
+        int rangeCompare = rightHasRange.CompareTo(leftHasRange);
+        if (rangeCompare != 0)
+            return rangeCompare;
+
+        int leftColumns = left.Index.ColumnIndexes.Count;
+        int rightColumns = right.Index.ColumnIndexes.Count;
+        int widthCompare = leftColumns.CompareTo(rightColumns);
+        if (widthCompare != 0)
+            return widthCompare;
+
+        return string.Compare(left.Index.Name, right.Index.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static long EstimateIndexCandidateRows(IndexInfo index, QueryPlan plan)
+    {
+        int prefixColumns = plan.IndexPrefixTerms?.Count ?? 0;
+        long baseRows;
+        if (index.Statistics != null)
+            baseRows = index.Statistics.AverageRowsPerPrefix(Math.Max(1, prefixColumns));
+        else
+            baseRows = Math.Max(1, 10_000 / (prefixColumns == 0 ? 10 : 100 * prefixColumns));
+
+        if (plan.Type == QueryPlan.PlanType.IndexRange)
+            baseRows = Math.Max(1, baseRows / 4);
+
+        return baseRows;
+    }
+
+    private static bool TryBuildIndexPrefixPlan(
+        BoundExpression predicate,
+        BoundTable table,
+        IndexInfo index,
+        out QueryPlan plan)
+    {
+        plan = new QueryPlan();
+        var prefixTerms = new List<WhereTerm>();
+
+        int i = 0;
+        for (; i < index.ColumnIndexes.Count; i++)
+        {
+            int columnIndex = index.ColumnIndexes[i];
+            if (columnIndex < 0 || columnIndex >= table.Table.Columns.Count)
+                return false;
+
+            var terms = new List<IndexPredicateTerm>();
+            CollectIndexPredicateTerms(predicate, table, columnIndex, terms);
+            var equality = FirstTerm(terms, "=");
+            if (equality == null)
+                break;
+
+            prefixTerms.Add(equality.Value.WhereTerm);
+        }
+
+        if (i < index.ColumnIndexes.Count)
+        {
+            int rangeColumn = index.ColumnIndexes[i];
+            if (rangeColumn < 0 || rangeColumn >= table.Table.Columns.Count)
+                return false;
+
+            var rangeTerms = new List<IndexPredicateTerm>();
+            CollectIndexPredicateTerms(predicate, table, rangeColumn, rangeTerms);
+            var lower = FirstLowerTerm(rangeTerms);
+            var upper = FirstUpperTerm(rangeTerms);
+            if (lower != null || upper != null)
+            {
+                plan = new QueryPlan
+                {
+                    Type = QueryPlan.PlanType.IndexRange,
+                    IndexName = index.Name,
+                    IndexPrefixTerms = prefixTerms.Count == 0 ? null : prefixTerms,
+                    LowerBound = lower?.WhereTerm,
+                    LowerOp = lower?.Op,
+                    UpperBound = upper?.WhereTerm,
+                    UpperOp = upper?.Op,
+                };
+                foreach (var term in prefixTerms)
+                    plan.UsedTerms.Add(term);
+                if (lower != null)
+                    plan.UsedTerms.Add(lower.Value.WhereTerm);
+                if (upper != null)
+                    plan.UsedTerms.Add(upper.Value.WhereTerm);
+                return true;
+            }
+        }
+
+        if (prefixTerms.Count == 0)
+            return false;
+
+        plan = new QueryPlan
+        {
+            Type = QueryPlan.PlanType.IndexEquality,
+            IndexName = index.Name,
+            IndexPrefixTerms = prefixTerms,
+        };
+        foreach (var term in prefixTerms)
+            plan.UsedTerms.Add(term);
+        return true;
     }
 
     private static void CollectRowidPredicateTerms(
@@ -393,6 +561,36 @@ public static class LogicalPhysicalPlanBuilder
         }
 
         return false;
+    }
+
+    private static IndexPredicateTerm? FirstTerm(List<IndexPredicateTerm> terms, string op)
+    {
+        foreach (var term in terms)
+            if (term.Op == op)
+                return term;
+        return null;
+    }
+
+    private static IndexPredicateTerm? FirstLowerTerm(List<IndexPredicateTerm> terms)
+    {
+        foreach (var term in terms)
+            if (term.Op == ">=")
+                return term;
+        foreach (var term in terms)
+            if (term.Op == ">")
+                return term;
+        return null;
+    }
+
+    private static IndexPredicateTerm? FirstUpperTerm(List<IndexPredicateTerm> terms)
+    {
+        foreach (var term in terms)
+            if (term.Op == "<")
+                return term;
+        foreach (var term in terms)
+            if (term.Op == "<=")
+                return term;
+        return null;
     }
 
     private static IndexPredicateTerm MakeIndexPredicateTerm(
@@ -530,6 +728,23 @@ public static class LogicalPhysicalPlanBuilder
 
     private readonly record struct RowidPredicateTerm(string Op, WhereTerm WhereTerm);
     private readonly record struct IndexPredicateTerm(string Op, WhereTerm WhereTerm);
+    private readonly record struct IndexAccessCandidate(
+        IndexInfo Index,
+        QueryPlan Plan,
+        PhysicalPlanKind Kind,
+        long EstimatedRows);
+}
+
+public sealed class LogicalPhysicalPlanningResult
+{
+    public LogicalOptimizationResult Optimization { get; }
+    public PhysicalPlanNode PhysicalPlan { get; }
+
+    public LogicalPhysicalPlanningResult(LogicalOptimizationResult optimization, PhysicalPlanNode physicalPlan)
+    {
+        Optimization = optimization;
+        PhysicalPlan = physicalPlan;
+    }
 }
 
 public static class LogicalPhysicalPlanValidator

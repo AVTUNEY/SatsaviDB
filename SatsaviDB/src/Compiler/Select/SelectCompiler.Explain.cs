@@ -1,4 +1,5 @@
-﻿using SatsaviDB.Utils.Caching;
+﻿using System;
+using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
 using VdbeType = SatsaviDB.Vdbe.Vdbe;
 
@@ -49,7 +50,9 @@ public static partial class SelectCompiler
         b.SetColName(0, 3, "detail");
 
         int r = b.AllocReg(4);
-        var rows = SelectPlanBuilder.Explain(select, schema, caseSensitiveLike);
+        var rows = TryExplainWithLogicalPlanner(select, schema, out var logicalRows)
+            ? logicalRows
+            : SelectPlanBuilder.Explain(select, schema, caseSensitiveLike);
         if (rows.Count == 0)
         {
             b.AddOp2(Opcode.Integer, 1, r + 0);
@@ -71,6 +74,56 @@ public static partial class SelectCompiler
         }
 
         b.AddOp0(Opcode.Halt);
+    }
+
+    private static bool TryExplainWithLogicalPlanner(
+        Select select,
+        DatabaseSchema schema,
+        out IReadOnlyList<ExplainPlanRow> rows)
+    {
+        rows = Array.Empty<ExplainPlanRow>();
+        if (!CanUseLogicalExplain(select))
+            return false;
+
+        try
+        {
+            var bound = new Binder(schema).BindSelect(select);
+            rows = LogicalPhysicalPlanBuilder.Explain(bound, schema);
+            return true;
+        }
+        catch (SatsaviException)
+        {
+            return false;
+        }
+    }
+
+    private static bool CanUseLogicalExplain(Select select)
+    {
+        if (select.Prior != null ||
+            select.CompoundOp != CompoundOp.None ||
+            select.Distinct ||
+            select.GroupBy is { Count: > 0 } ||
+            select.Having != null ||
+            select.OrderBy is { Count: > 0 } ||
+            select.Limit != null ||
+            select.Offset != null ||
+            select.Ctes is { Count: > 0 })
+        {
+            return false;
+        }
+
+        foreach (var item in select.From)
+        {
+            if (item.TableName == null ||
+                item.SubSelect != null ||
+                item.ValuesList != null ||
+                item.FuncName != null)
+            {
+                return false;
+            }
+        }
+
+        return select.From.Count > 0;
     }
 
     private static void EmitExplainOpcodes(VdbeType inner, VdbeBuilder b)

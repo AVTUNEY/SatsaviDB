@@ -109,6 +109,36 @@ public class CoreGapProbeTests : IDisposable
     }
 
     [Fact]
+    public void ExplainQueryPlan_UsesLogicalPlannerTrace_ForSimpleBoundSelect()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE logical_explain_users(id INT PRIMARY KEY, age INT, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_logical_explain_age ON logical_explain_users(age)");
+
+        var rows = DbHelper.Query(_conn, "EXPLAIN QUERY PLAN SELECT name FROM logical_explain_users WHERE age = 30");
+        var details = rows.Select(r => r[3]).ToArray();
+
+        Assert.Contains("LOGICAL OPTIMIZATION", details);
+        Assert.Contains(details, d => d.Contains("RULE predicate pushdown", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.Contains("RULE projection pruning", StringComparison.Ordinal));
+        Assert.Contains("PHYSICAL PLAN", details);
+        Assert.Contains(details, d => d.Contains("SEARCH logical_explain_users USING INDEX idx_logical_explain_age", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ExplainQueryPlan_FallsBackToRelationalPlanner_ForUnsupportedLogicalShape()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE logical_explain_ordered(id INT PRIMARY KEY, age INT, name TEXT)");
+
+        var rows = DbHelper.Query(_conn,
+            "EXPLAIN QUERY PLAN SELECT name FROM logical_explain_ordered WHERE age > 20 ORDER BY name LIMIT 5");
+        var details = rows.Select(r => r[3]).ToArray();
+
+        Assert.DoesNotContain("LOGICAL OPTIMIZATION", details);
+        Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("LIMIT", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void PhysicalPlanBuilder_ProducesSingleTableIndexAccessPath()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_plan_idx(id INT PRIMARY KEY, age INT, name TEXT)");
