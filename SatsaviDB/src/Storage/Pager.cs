@@ -174,21 +174,16 @@ internal sealed class Pager : IDisposable
         var rc = ObtainLock(LockType.Shared);
         if (rc != ResultCode.OK) return rc;
 
-        Span<byte> hdr = stackalloc byte[DbHeader.HeaderSize];
-        rc = ReadFileHeader(hdr);
+        rc = ReadDatabaseHeaderState();
         if (rc != ResultCode.OK) goto fail;
 
-        if (IsMagicValid(hdr.Slice(0, DbHeader.MagicLength)))
+        if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory)
         {
-            ushort pgsz = BinaryPrimitives.ReadUInt16BigEndian(hdr[DbHeader.PageSizeOffset..]);
-            _pageSize = pgsz == 1 ? DbHeader.MaxPageSize : pgsz;
-            uint dbPages = BinaryPrimitives.ReadUInt32BigEndian(hdr[DbHeader.DbSizeOffset..]);
-            if (dbPages > 0) _dbSize = dbPages;
-            else ReadDbSize();
-        }
-        else
-        {
-            ReadDbSize();
+            rc = RecoverFromJournalIfNeeded();
+            if (rc != ResultCode.OK) goto fail;
+
+            rc = ReadDatabaseHeaderState();
+            if (rc != ResultCode.OK) goto fail;
         }
 
         _state = PagerState.Reader;
@@ -384,7 +379,7 @@ internal sealed class Pager : IDisposable
     {
         if (_state < PagerState.Writer_Locked) return ResultCode.OK;
 
-        PlaybackJournal(wholeFile: true);
+        var rc = PlaybackJournal(wholeFile: true);
         _pcache.CleanAll();
         _pcache.ClearWritable();
         _dbSize = _dbOrigSize;
@@ -392,7 +387,7 @@ internal sealed class Pager : IDisposable
         UnlockDb(LockType.None);
         _savepoints.Clear();
         _state = _state == PagerState.Error ? PagerState.Error : PagerState.Reader;
-        return ResultCode.OK;
+        return rc;
     }
 
     public ResultCode ExclusiveLock()
@@ -440,7 +435,9 @@ internal sealed class Pager : IDisposable
             string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         if (idx < 0) return ResultCode.OK;
         var sp = _savepoints[idx];
-        PlaybackJournalSavepoint(sp);
+        var rc = PlaybackJournalSavepoint(sp);
+        if (rc != ResultCode.OK)
+            return rc;
 
         if (idx + 1 < _savepoints.Count)
             _savepoints.RemoveRange(idx + 1, _savepoints.Count - idx - 1);
@@ -469,7 +466,9 @@ internal sealed class Pager : IDisposable
                 return ResultCode.OK;
             case SavepointOp.Rollback:
                 var sp = _savepoints[iSavepoint];
-                PlaybackJournalSavepoint(sp);
+                var rc = PlaybackJournalSavepoint(sp);
+                if (rc != ResultCode.OK)
+                    return rc;
                 _savepoints.RemoveRange(iSavepoint + 1, _savepoints.Count - iSavepoint - 1);
                 return ResultCode.OK;
         }
@@ -732,59 +731,156 @@ internal sealed class Pager : IDisposable
         _jfd?.Write(zero, zero.Length, 0);
     }
 
-    private void PlaybackJournal(bool wholeFile)
+    private ResultCode RecoverFromJournalIfNeeded()
     {
-        if (_jfd == null && _journalMode != JournalMode.Memory) return;
+        if (_memDb || _readOnly || _journalMode == JournalMode.Off || _journalMode == JournalMode.Memory)
+            return ResultCode.OK;
 
-        long pos = 0;
-        Span<byte> hdr = stackalloc byte[JournalHeader.Size];
-        byte[]? rec = null;
-        while (true)
+        bool hasJournal = false;
+        var rc = _vfs.Access(_journalPath, AccessType.Exists, out hasJournal);
+        if (rc != ResultCode.OK || !hasJournal) return ResultCode.OK;
+
+        if (_jfd != null)
         {
-            if (_jfd!.Read(hdr, JournalHeader.Size, pos) != ResultCode.OK) break;
-            pos += JournalHeader.Size;
-
-            int nRec = BinaryPrimitives.ReadInt32BigEndian(hdr.Slice(8));
-            uint pgSz = BinaryPrimitives.ReadUInt32BigEndian(hdr.Slice(24));
-            if (pgSz == 0 || (pgSz & (pgSz - 1)) != 0) break;
-
-            int recSize = 4 + (int)pgSz + 4;
-            if (rec == null || rec.Length < recSize) rec = new byte[recSize];
-
-            int count = nRec < 0 ? int.MaxValue : nRec;
-            for (int i = 0; i < count; i++)
-            {
-                if (_jfd.Read(rec, recSize, pos) != ResultCode.OK) goto done;
-                pos += recSize;
-
-                uint pgno = BinaryPrimitives.ReadUInt32BigEndian(rec);
-                var pg = _pcache.Fetch(pgno, create: false);
-                if (pg != null)
-                {
-                    rec.AsSpan(4, (int)pgSz).CopyTo(pg.Data);
-                    _pcache.MakeClean(pg);
-                }
-
-                if (_fd != null)
-                {
-                    long fileOff = ((long)pgno - 1) * pgSz;
-                    _fd.Write(rec[4..(4 + (int)pgSz)], (int)pgSz, fileOff);
-                }
-            }
+            _jfd.Dispose();
+            _jfd = null;
         }
-    done:;
+
+        rc = _vfs.Open(_journalPath, OpenFlags.ReadOnly, out _jfd, out _);
+        if (rc != ResultCode.OK || _jfd == null) return rc;
+
+        Span<byte> header = stackalloc byte[JournalHeader.Size];
+        rc = _jfd.Read(header, JournalHeader.Size, 0);
+        if ((int)rc == IoErrShortRead)
+            rc = ResultCode.Corrupt;
+        if (rc != ResultCode.OK)
+            return rc;
+
+        if (!TryReadJournalHeader(header, out var journalNRec, out var journalDbSize, out var journalPageSize))
+            return ResultCode.Corrupt;
+
+        if (journalNRec <= 0)
+        {
+            DeleteJournal();
+            return ResultCode.OK;
+        }
+
+        if (journalPageSize != _pageSize)
+        {
+            _pageSize = journalPageSize;
+            _pcache.SetPageSize((int)_pageSize);
+        }
+
+        if (_jfd.FileSize(out var fileSize) != ResultCode.OK)
+            return ResultCode.Corrupt;
+
+        if (fileSize < JournalHeader.Size)
+            return ResultCode.Corrupt;
+
+        int recSize = checked(8 + (int)_pageSize);
+        long maxRecords = (fileSize - JournalHeader.Size) / recSize;
+        if (journalNRec > maxRecords)
+            return ResultCode.Corrupt;
+
+        if (journalDbSize > 0)
+            _dbSize = journalDbSize;
+
+        rc = ApplyJournalRecords(JournalHeader.Size, journalNRec, recSize, fileSize, _pageSize);
+        if (rc != ResultCode.OK) return rc;
+
+        DeleteJournal();
+        return ResultCode.OK;
     }
 
-    private void PlaybackJournalSavepoint(PagerSavepoint sp)
+    private ResultCode PlaybackJournal(bool wholeFile)
+    {
+        if (_jfd == null)
+            return ResultCode.OK;
+
+        if (_jfd.FileSize(out var fileSize) != ResultCode.OK)
+            return ResultCode.Corrupt;
+
+        if (fileSize < JournalHeader.Size)
+            return ResultCode.Corrupt;
+
+        Span<byte> header = stackalloc byte[JournalHeader.Size];
+        var rc = _jfd.Read(header, JournalHeader.Size, 0);
+        if ((int)rc == IoErrShortRead)
+            rc = ResultCode.Corrupt;
+        if (rc != ResultCode.OK)
+            return rc;
+
+        if (!TryReadJournalHeader(header, out var journalNRec, out _, out var journalPageSize))
+            return ResultCode.Corrupt;
+
+        int recSize = checked(8 + (int)journalPageSize);
+        long maxRecords = (fileSize - JournalHeader.Size) / recSize;
+
+        int recordsToReplay = journalNRec;
+        if (recordsToReplay < 0)
+            recordsToReplay = (int)Math.Min(int.MaxValue, maxRecords);
+        else if (recordsToReplay > maxRecords)
+            recordsToReplay = (int)maxRecords;
+
+        _ = wholeFile;
+        return ApplyJournalRecords(JournalHeader.Size, recordsToReplay, recSize, fileSize, journalPageSize);
+    }
+
+    private ResultCode ApplyJournalRecords(long startOffset, int recordCount, int recordSize, long fileSize, uint pageSize)
+    {
+        if (recordCount <= 0)
+            return ResultCode.OK;
+
+        var rec = new byte[recordSize];
+        long pos = startOffset;
+        for (int i = 0; i < recordCount; i++)
+        {
+            if (pos + recordSize > fileSize)
+                return ResultCode.Corrupt;
+
+            var rc = _jfd!.Read(rec, recordSize, pos);
+            if (rc != ResultCode.OK)
+                return ResultCode.Corrupt;
+
+            pos += recordSize;
+
+            uint pgno = BinaryPrimitives.ReadUInt32BigEndian(rec);
+            if (pgno == 0)
+                return ResultCode.Corrupt;
+
+            var pageData = rec.AsSpan(4, (int)pageSize);
+            uint storedCksum = BinaryPrimitives.ReadUInt32BigEndian(rec.AsSpan((int)pageSize + 4));
+            if (Checksum(pageData) != storedCksum)
+                return ResultCode.Corrupt;
+
+            var pg = _pcache.Fetch(pgno, create: true);
+            if (pg == null) return ResultCode.NoMem;
+
+            pageData.CopyTo(pg.Data);
+            _pcache.MakeClean(pg);
+
+            if (_fd != null)
+            {
+                long fileOff = ((long)pgno - 1) * pageSize;
+                var wrc = _fd.Write(pageData, (int)pageSize, fileOff);
+                if (wrc != ResultCode.OK)
+                    return wrc;
+            }
+        }
+
+        return ResultCode.OK;
+    }
+
+    private ResultCode PlaybackJournalSavepoint(PagerSavepoint sp)
     {
         if (sp.PageSnapshot != null)
         {
             _pcache.RestoreSnapshot(sp.PageSnapshot);
             _dbSize = sp.PageCount;
-            return;
+            return ResultCode.OK;
         }
 
-        PlaybackJournal(wholeFile: false);
+        return PlaybackJournal(wholeFile: false);
     }
 
     private ResultCode ObtainLock(LockType type)
@@ -825,6 +921,58 @@ internal sealed class Pager : IDisposable
             if (magic[i] != 0) return false;
         return true;
     }
+
+    private ResultCode ReadDatabaseHeaderState()
+    {
+        Span<byte> hdr = stackalloc byte[DbHeader.HeaderSize];
+        var rc = ReadFileHeader(hdr);
+        if (rc != ResultCode.OK)
+            return rc;
+
+        if (IsMagicValid(hdr.Slice(0, DbHeader.MagicLength)))
+        {
+            ushort pgsz = BinaryPrimitives.ReadUInt16BigEndian(hdr[DbHeader.PageSizeOffset..]);
+            uint dbPageSize = pgsz == 1 ? DbHeader.MaxPageSize : pgsz;
+
+            if (dbPageSize != _pageSize)
+            {
+                _pageSize = dbPageSize;
+                _pcache.SetPageSize((int)_pageSize);
+            }
+
+            uint dbPages = BinaryPrimitives.ReadUInt32BigEndian(hdr[DbHeader.DbSizeOffset..]);
+            if (dbPages > 0) _dbSize = dbPages;
+            else ReadDbSize();
+        }
+        else
+        {
+            ReadDbSize();
+        }
+
+        return ResultCode.OK;
+    }
+
+    private bool TryReadJournalHeader(ReadOnlySpan<byte> header, out int nRec, out uint dbSize, out uint pageSize)
+    {
+        nRec = 0;
+        dbSize = 0;
+        pageSize = _pageSize;
+
+        if (header.Length < JournalHeader.Size)
+            return false;
+
+        if (!header.Slice(0, JournalHeader.Magic.Length).SequenceEqual(JournalHeader.Magic))
+            return false;
+
+        nRec = BinaryPrimitives.ReadInt32BigEndian(header[JournalHeader.NRecOffset..]);
+        dbSize = BinaryPrimitives.ReadUInt32BigEndian(header[JournalHeader.DbSizeOffset..]);
+        pageSize = BinaryPrimitives.ReadUInt32BigEndian(header[JournalHeader.PageSizeOffset..]);
+
+        return IsValidPageSize(pageSize);
+    }
+
+    private static bool IsValidPageSize(uint size)
+        => size >= DbHeader.MinPageSize && size <= DbHeader.MaxPageSize && (size & (size - 1)) == 0;
 
     private static uint Checksum(ReadOnlySpan<byte> data)
     {

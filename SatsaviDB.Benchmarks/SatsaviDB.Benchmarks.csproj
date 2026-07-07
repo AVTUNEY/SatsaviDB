@@ -15,4 +15,8 @@
     <ProjectReference Include="../SatsaviDB/SatsaviDB.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Remove="benchmark-matrix.md" />
+  </ItemGroup>
+
 </Project>

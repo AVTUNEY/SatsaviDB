@@ -176,7 +176,9 @@ public sealed class VdbeBuilder
         Opcode.MustBeInt => true,
         Opcode.DecrJumpZero => true,
         Opcode.Rewind => true,
+        Opcode.Last => true,
         Opcode.Next => true,
+        Opcode.Prev => true,
         Opcode.SorterNext => true,
         Opcode.SorterSort => true,
         Opcode.Eq => true,
@@ -275,6 +277,7 @@ public sealed class VdbeBuilder
 
         if (_v.AOp.Length > _v.NOp + 1)
             Array.Resize(ref _v.AOp, _v.NOp);
+        VdbeInvariantValidator.Validate(_v);
         _v.EVdbeState = VdbeState.Ready;
     }
 

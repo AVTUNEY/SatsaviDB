@@ -1,0 +1,175 @@
+using System;
+using System.Collections.Generic;
+
+namespace SatsaviDB.Compiler;
+
+public enum BoundExpressionKind
+{
+    Literal,
+    Column,
+    Unary,
+    Binary,
+    Function,
+    Star,
+    Unsupported,
+}
+
+public sealed class BoundSelect
+{
+    public List<BoundTable> From { get; } = new();
+    public List<BoundProjection> Projections { get; } = new();
+    public BoundExpression? Where { get; set; }
+}
+
+public sealed class BoundTable
+{
+    public required TableInfo Table { get; init; }
+    public required string TableName { get; init; }
+    public required string SchemaName { get; init; }
+    public string? Alias { get; init; }
+    public int SourceIndex { get; init; }
+    public JoinType JoinType { get; init; }
+    public BoundExpression? JoinPredicate { get; set; }
+
+    public string BindingName => Alias ?? TableName;
+}
+
+public sealed class BoundProjection
+{
+    public required BoundExpression Expression { get; init; }
+    public string? Alias { get; init; }
+    public string OutputName { get; init; } = "";
+}
+
+public sealed class BoundColumn
+{
+    public required BoundTable Table { get; init; }
+    public required ColumnInfo Column { get; init; }
+    public required string ColumnName { get; init; }
+    public int ColumnIndex { get; init; }
+    public string? TypeName { get; init; }
+    public bool Nullable { get; init; }
+}
+
+public sealed class BoundExpression
+{
+    public BoundExpressionKind Kind { get; init; }
+    public ExprKind SourceKind { get; init; }
+    public string? Name { get; init; }
+    public object? LiteralValue { get; init; }
+    public BoundColumn? Column { get; init; }
+    public List<BoundExpression> Args { get; } = new();
+    public Expr Source { get; init; } = new();
+}
+
+public sealed class BindingScope
+{
+    private readonly List<BoundTable> _tables = new();
+    private readonly Dictionary<string, BoundTable> _tablesByBindingName =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyList<BoundTable> Tables => _tables;
+
+    public void AddTable(BoundTable table)
+    {
+        if (!_tablesByBindingName.TryAdd(table.BindingName, table))
+            throw new SatsaviException($"binder failure: duplicate table alias or name '{table.BindingName}'");
+
+        if (table.Alias != null &&
+            !_tablesByBindingName.ContainsKey(table.TableName))
+        {
+            _tablesByBindingName[table.TableName] = table;
+        }
+
+        _tables.Add(table);
+    }
+
+    public BoundTable ResolveTable(string name)
+    {
+        if (_tablesByBindingName.TryGetValue(name, out var table))
+            return table;
+
+        throw new SatsaviException($"binder failure: unknown table or alias '{name}'");
+    }
+
+    public BoundColumn ResolveColumn(string? tableName, string columnName)
+    {
+        if (!string.IsNullOrWhiteSpace(tableName))
+        {
+            var table = ResolveTable(tableName);
+            return ResolveColumnInTable(table, columnName);
+        }
+
+        BoundColumn? match = null;
+        foreach (var table in _tables)
+        {
+            var columnIndex = table.Table.ColumnIndex(columnName);
+            if (columnIndex < 0)
+                continue;
+
+            if (match != null)
+                throw new SatsaviException($"binder failure: ambiguous column '{columnName}'");
+
+            match = MakeColumn(table, columnIndex);
+        }
+
+        return match ?? throw new SatsaviException($"binder failure: unknown column '{columnName}'");
+    }
+
+    private static BoundColumn ResolveColumnInTable(BoundTable table, string columnName)
+    {
+        var columnIndex = table.Table.ColumnIndex(columnName);
+        if (columnIndex < 0)
+            throw new SatsaviException($"binder failure: unknown column '{table.BindingName}.{columnName}'");
+
+        return MakeColumn(table, columnIndex);
+    }
+
+    private static BoundColumn MakeColumn(BoundTable table, int columnIndex)
+    {
+        var column = table.Table.Columns[columnIndex];
+        return new BoundColumn
+        {
+            Table = table,
+            Column = column,
+            ColumnName = column.Name,
+            ColumnIndex = columnIndex,
+            TypeName = column.TypeName,
+            Nullable = !column.NotNull && !column.PrimaryKey,
+        };
+    }
+}
+
+public static class BoundQueryValidator
+{
+    public static void Validate(BoundSelect select)
+    {
+        if (select == null)
+            throw new SatsaviException("binder invariant validation failure: bound select is null");
+        if (select.From.Count == 0)
+            throw new SatsaviException("binder invariant validation failure: select has no bound sources");
+        if (select.Projections.Count == 0)
+            throw new SatsaviException("binder invariant validation failure: select has no bound projections");
+
+        foreach (var projection in select.Projections)
+            ValidateExpression(projection.Expression);
+
+        if (select.Where != null)
+            ValidateExpression(select.Where);
+    }
+
+    private static void ValidateExpression(BoundExpression expression)
+    {
+        if (expression.Kind == BoundExpressionKind.Column)
+        {
+            var column = expression.Column;
+            if (column == null)
+                throw new SatsaviException("binder invariant validation failure: column expression has no column binding");
+            if (column.ColumnIndex < 0 || column.ColumnIndex >= column.Table.Table.Columns.Count)
+                throw new SatsaviException("binder invariant validation failure: column index out of range");
+        }
+
+        foreach (var arg in expression.Args)
+            ValidateExpression(arg);
+    }
+}
