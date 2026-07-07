@@ -104,9 +104,6 @@ public static partial class SelectCompiler
             select.Distinct ||
             select.GroupBy is { Count: > 0 } ||
             select.Having != null ||
-            select.OrderBy is { Count: > 0 } ||
-            select.Limit != null ||
-            select.Offset != null ||
             select.Ctes is { Count: > 0 })
         {
             return false;

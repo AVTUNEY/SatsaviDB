@@ -24,6 +24,11 @@ public sealed class Binder
 
         if (select.Where != null)
             bound.Where = BindExpression(select.Where, scope);
+        BindOrderBy(select, scope, bound);
+        if (select.Limit != null)
+            bound.Limit = BindExpression(select.Limit, scope);
+        if (select.Offset != null)
+            bound.Offset = BindExpression(select.Offset, scope);
 
         BoundQueryValidator.Validate(bound);
         return bound;
@@ -86,6 +91,22 @@ public sealed class Binder
                 Expression = expression,
                 Alias = column.Alias,
                 OutputName = column.Alias ?? InferOutputName(expression),
+            });
+        }
+    }
+
+    private void BindOrderBy(Select select, BindingScope scope, BoundSelect bound)
+    {
+        if (select.OrderBy == null)
+            return;
+
+        foreach (var item in select.OrderBy)
+        {
+            bound.OrderBy.Add(new BoundOrderBy
+            {
+                Expression = BindExpression(item.Expr, scope),
+                Descending = item.Desc,
+                NullsLast = item.NullsLast,
             });
         }
     }

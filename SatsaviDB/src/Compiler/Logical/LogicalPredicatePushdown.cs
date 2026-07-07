@@ -19,6 +19,8 @@ public static class LogicalPredicatePushdown
         return node.Kind switch
         {
             LogicalPlanKind.Project => PushProject(node),
+            LogicalPlanKind.Limit => PushLimit(node),
+            LogicalPlanKind.Sort => PushSort(node),
             LogicalPlanKind.Filter => PushFilter(node),
             LogicalPlanKind.Join => PushJoin(node),
             LogicalPlanKind.Scan => CopyScan(node),
@@ -37,6 +39,43 @@ public static class LogicalPredicatePushdown
         project.OutputColumns.AddRange(node.OutputColumns);
         RecomputeProjectProperties(project, child);
         return project;
+    }
+
+    private static LogicalPlanNode PushLimit(LogicalPlanNode node)
+    {
+        var child = PushNode(node.Children[0]);
+        var limit = new LogicalPlanNode(LogicalPlanKind.Limit)
+        {
+            Limit = node.Limit,
+            Offset = node.Offset,
+            Detail = node.Detail,
+        }.Add(child);
+        limit.OutputColumns.AddRange(child.OutputColumns);
+        RecomputePassthroughProperties(limit, child);
+        if (node.Limit != null)
+            CollectColumns(node.Limit, limit.Properties.ReferencedColumns);
+        if (node.Offset != null)
+            CollectColumns(node.Offset, limit.Properties.ReferencedColumns);
+        return limit;
+    }
+
+    private static LogicalPlanNode PushSort(LogicalPlanNode node)
+    {
+        var child = PushNode(node.Children[0]);
+        var sort = new LogicalPlanNode(LogicalPlanKind.Sort)
+        {
+            Detail = node.Detail,
+        }.Add(child);
+        sort.OrderBy.AddRange(node.OrderBy);
+        sort.OutputColumns.AddRange(child.OutputColumns);
+        RecomputePassthroughProperties(sort, child);
+        foreach (var item in node.OrderBy)
+        {
+            CollectColumns(item.Expression, sort.Properties.ReferencedColumns);
+            AddOrdering(sort.Properties.RequiredOrdering, item);
+            AddOrdering(sort.Properties.ProvidedOrdering, item);
+        }
+        return sort;
     }
 
     private static LogicalPlanNode PushFilter(LogicalPlanNode node)
@@ -259,6 +298,18 @@ public static class LogicalPredicatePushdown
     {
         if (!ContainsColumn(target, column))
             target.Add(column);
+    }
+
+    private static void AddOrdering(List<LogicalOrdering> target, BoundOrderBy item)
+    {
+        if (item.Expression.Column == null)
+            return;
+
+        target.Add(new LogicalOrdering
+        {
+            Column = item.Expression.Column,
+            Descending = item.Descending,
+        });
     }
 
     private static bool ContainsColumn(IEnumerable<BoundColumn> columns, BoundColumn column)

@@ -8,6 +8,8 @@ public enum LogicalPlanKind
     Filter,
     Project,
     Join,
+    Sort,
+    Limit,
 }
 
 public sealed class LogicalPlanNode
@@ -15,11 +17,14 @@ public sealed class LogicalPlanNode
     public LogicalPlanKind Kind { get; }
     public List<LogicalPlanNode> Children { get; } = new();
     public List<BoundProjection> Projections { get; } = new();
+    public List<BoundOrderBy> OrderBy { get; } = new();
     public List<BoundColumn> OutputColumns { get; } = new();
     public LogicalPlanProperties Properties { get; } = new();
     public BoundTable? Table { get; init; }
     public JoinType JoinType { get; init; }
     public BoundExpression? Predicate { get; init; }
+    public BoundExpression? Limit { get; init; }
+    public BoundExpression? Offset { get; init; }
     public string Detail { get; init; } = "";
 
     public LogicalPlanNode(LogicalPlanKind kind)
@@ -77,6 +82,42 @@ public static class LogicalPlanBuilder
             CopyOutputColumns(input.Children[0], input);
             CopyProperties(input.Children[0], input);
             AddReferencedColumns(input.Properties.ReferencedColumns, select.Where);
+        }
+
+        if (select.OrderBy.Count > 0)
+        {
+            var sort = new LogicalPlanNode(LogicalPlanKind.Sort)
+            {
+                Detail = $"SORT {select.OrderBy.Count} key(s)",
+            }.Add(input);
+            sort.OrderBy.AddRange(select.OrderBy);
+            CopyOutputColumns(input, sort);
+            CopyProperties(input, sort);
+            foreach (var item in select.OrderBy)
+            {
+                AddReferencedColumns(sort.Properties.ReferencedColumns, item.Expression);
+                AddOrdering(sort.Properties.RequiredOrdering, item);
+                AddOrdering(sort.Properties.ProvidedOrdering, item);
+            }
+
+            input = sort;
+        }
+
+        if (select.Limit != null || select.Offset != null)
+        {
+            var limit = new LogicalPlanNode(LogicalPlanKind.Limit)
+            {
+                Limit = select.Limit,
+                Offset = select.Offset,
+                Detail = "LIMIT/OFFSET",
+            }.Add(input);
+            CopyOutputColumns(input, limit);
+            CopyProperties(input, limit);
+            if (select.Limit != null)
+                AddReferencedColumns(limit.Properties.ReferencedColumns, select.Limit);
+            if (select.Offset != null)
+                AddReferencedColumns(limit.Properties.ReferencedColumns, select.Offset);
+            input = limit;
         }
 
         var project = new LogicalPlanNode(LogicalPlanKind.Project)
@@ -207,6 +248,18 @@ public static class LogicalPlanBuilder
         }
     }
 
+    private static void AddOrdering(List<LogicalOrdering> target, BoundOrderBy item)
+    {
+        if (item.Expression.Column == null)
+            return;
+
+        target.Add(new LogicalOrdering
+        {
+            Column = item.Expression.Column,
+            Descending = item.Descending,
+        });
+    }
+
     private static void AddScanUniqueKeys(LogicalPlanNode scan)
     {
         var pk = scan.Table?.Table.PkColumnIndex ?? -1;
@@ -291,6 +344,8 @@ public static class LogicalPlanValidator
             LogicalPlanKind.Filter => 1,
             LogicalPlanKind.Project => 1,
             LogicalPlanKind.Join => 2,
+            LogicalPlanKind.Sort => 1,
+            LogicalPlanKind.Limit => 1,
             _ => -1,
         };
 
@@ -304,6 +359,10 @@ public static class LogicalPlanValidator
             throw new SatsaviException("logical plan invariant failure: filter has no predicate");
         if (node.Kind == LogicalPlanKind.Project && node.Projections.Count == 0)
             throw new SatsaviException("logical plan invariant failure: project has no projections");
+        if (node.Kind == LogicalPlanKind.Sort && node.OrderBy.Count == 0)
+            throw new SatsaviException("logical plan invariant failure: sort has no order keys");
+        if (node.Kind == LogicalPlanKind.Limit && node.Limit == null && node.Offset == null)
+            throw new SatsaviException("logical plan invariant failure: limit has neither limit nor offset");
         if (isRoot && node.Kind != LogicalPlanKind.Project)
             throw new SatsaviException("logical plan invariant failure: root must be project");
 
@@ -359,6 +418,8 @@ public static class LogicalProjectionPruner
         return node.Kind switch
         {
             LogicalPlanKind.Project => PruneProject(node),
+            LogicalPlanKind.Limit => PruneLimit(node, requiredColumns),
+            LogicalPlanKind.Sort => PruneSort(node, requiredColumns),
             LogicalPlanKind.Filter => PruneFilter(node, requiredColumns),
             LogicalPlanKind.Join => PruneJoin(node, requiredColumns),
             LogicalPlanKind.Scan => PruneScan(node, requiredColumns),
@@ -382,6 +443,55 @@ public static class LogicalProjectionPruner
 
         RecomputeProjectProperties(project, child);
         return project;
+    }
+
+    private static LogicalPlanNode PruneLimit(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        var childRequired = new List<BoundColumn>();
+        AddDistinctColumns(childRequired, requiredColumns);
+        if (node.Limit != null)
+            CollectColumns(node.Limit, childRequired);
+        if (node.Offset != null)
+            CollectColumns(node.Offset, childRequired);
+
+        var child = PruneNode(node.Children[0], childRequired);
+        var limit = new LogicalPlanNode(LogicalPlanKind.Limit)
+        {
+            Limit = node.Limit,
+            Offset = node.Offset,
+            Detail = node.Detail,
+        }.Add(child);
+        limit.OutputColumns.AddRange(child.OutputColumns);
+        RecomputePassthroughProperties(limit, child);
+        if (node.Limit != null)
+            CollectColumns(node.Limit, limit.Properties.ReferencedColumns);
+        if (node.Offset != null)
+            CollectColumns(node.Offset, limit.Properties.ReferencedColumns);
+        return limit;
+    }
+
+    private static LogicalPlanNode PruneSort(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        var childRequired = new List<BoundColumn>();
+        AddDistinctColumns(childRequired, requiredColumns);
+        foreach (var item in node.OrderBy)
+            CollectColumns(item.Expression, childRequired);
+
+        var child = PruneNode(node.Children[0], childRequired);
+        var sort = new LogicalPlanNode(LogicalPlanKind.Sort)
+        {
+            Detail = node.Detail,
+        }.Add(child);
+        sort.OrderBy.AddRange(node.OrderBy);
+        sort.OutputColumns.AddRange(child.OutputColumns);
+        RecomputePassthroughProperties(sort, child);
+        foreach (var item in node.OrderBy)
+        {
+            CollectColumns(item.Expression, sort.Properties.ReferencedColumns);
+            AddOrdering(sort.Properties.RequiredOrdering, item);
+            AddOrdering(sort.Properties.ProvidedOrdering, item);
+        }
+        return sort;
     }
 
     private static LogicalPlanNode PruneFilter(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
@@ -527,6 +637,18 @@ public static class LogicalProjectionPruner
     {
         if (!ContainsColumn(target, column))
             target.Add(column);
+    }
+
+    private static void AddOrdering(List<LogicalOrdering> target, BoundOrderBy item)
+    {
+        if (item.Expression.Column == null)
+            return;
+
+        target.Add(new LogicalOrdering
+        {
+            Column = item.Expression.Column,
+            Descending = item.Descending,
+        });
     }
 
     private static bool ContainsColumn(IEnumerable<BoundColumn> columns, BoundColumn column)

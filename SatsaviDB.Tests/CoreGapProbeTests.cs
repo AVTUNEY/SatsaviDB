@@ -90,6 +90,7 @@ public class CoreGapProbeTests : IDisposable
         var rows = DbHelper.Query(_conn, "EXPLAIN QUERY PLAN SELECT name FROM plan_users WHERE age > 20 ORDER BY name LIMIT 5");
         var details = rows.Select(r => r[3]).ToArray();
 
+        Assert.Contains("LOGICAL OPTIMIZATION", details);
         Assert.Contains(details, d => d.StartsWith("PROJECT", StringComparison.Ordinal));
         Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
         Assert.Contains(details, d => d.StartsWith("LIMIT", StringComparison.Ordinal));
@@ -130,12 +131,11 @@ public class CoreGapProbeTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE logical_explain_ordered(id INT PRIMARY KEY, age INT, name TEXT)");
 
         var rows = DbHelper.Query(_conn,
-            "EXPLAIN QUERY PLAN SELECT name FROM logical_explain_ordered WHERE age > 20 ORDER BY name LIMIT 5");
+            "EXPLAIN QUERY PLAN SELECT age, COUNT(*) FROM logical_explain_ordered GROUP BY age");
         var details = rows.Select(r => r[3]).ToArray();
 
         Assert.DoesNotContain("LOGICAL OPTIMIZATION", details);
-        Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
-        Assert.Contains(details, d => d.StartsWith("LIMIT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("AGGREGATE", StringComparison.Ordinal));
     }
 
     [Fact]

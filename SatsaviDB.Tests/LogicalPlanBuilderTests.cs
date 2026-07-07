@@ -215,6 +215,33 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void Optimize_AddsSortAndLimitBelowProject()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age > 20 ORDER BY name LIMIT 5");
+
+        var plan = new LogicalOptimizer().Optimize(bound);
+
+        Assert.Equal(LogicalPlanKind.Project, plan.Root.Kind);
+        var limit = Assert.Single(plan.Root.Children);
+        Assert.Equal(LogicalPlanKind.Limit, limit.Kind);
+        Assert.NotNull(limit.Limit);
+
+        var sort = Assert.Single(limit.Children);
+        Assert.Equal(LogicalPlanKind.Sort, sort.Kind);
+        Assert.Equal("name", Assert.Single(sort.OrderBy).Expression.Column!.ColumnName);
+
+        var filter = Assert.Single(sort.Children);
+        Assert.Equal(LogicalPlanKind.Filter, filter.Kind);
+        var scan = Assert.Single(filter.Children);
+        Assert.Equal(new[] { "name", "age" }, scan.OutputColumns.Select(c => c.ColumnName).ToArray());
+    }
+
+    [Fact]
     public void PhysicalPlan_UsesOptimizedLogicalTreeAndHashJoinForEquijoin()
     {
         var schema = SchemaWith(
@@ -243,6 +270,44 @@ public sealed class LogicalPlanBuilderTests
         Assert.Equal(PhysicalPlanKind.Filter, rightFilter.Kind);
         Assert.Equal(PhysicalPlanKind.TableScan, Assert.Single(leftFilter.Children).Kind);
         Assert.Equal(PhysicalPlanKind.TableScan, Assert.Single(rightFilter.Children).Kind);
+    }
+
+    [Fact]
+    public void PhysicalPlan_MapsSortAndLimit()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age > 20 ORDER BY name DESC LIMIT 5");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        Assert.Equal(PhysicalPlanKind.Project, physical.Kind);
+        var limit = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Limit, limit.Kind);
+        var sort = Assert.Single(limit.Children);
+        Assert.Equal(PhysicalPlanKind.Sort, sort.Kind);
+        Assert.Contains("DESC", sort.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(PhysicalPlanKind.Filter, Assert.Single(sort.Children).Kind);
+    }
+
+    [Fact]
+    public void Explain_DescribesSortAndLimit()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age > 20 ORDER BY name LIMIT 5");
+
+        var rows = LogicalPhysicalPlanBuilder.Explain(bound, schema);
+        var details = rows.Select(r => r.Detail).ToArray();
+
+        Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(details, d => d.StartsWith("LIMIT/OFFSET", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

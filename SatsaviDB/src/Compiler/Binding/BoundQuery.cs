@@ -18,7 +18,10 @@ public sealed class BoundSelect
 {
     public List<BoundTable> From { get; } = new();
     public List<BoundProjection> Projections { get; } = new();
+    public List<BoundOrderBy> OrderBy { get; } = new();
     public BoundExpression? Where { get; set; }
+    public BoundExpression? Limit { get; set; }
+    public BoundExpression? Offset { get; set; }
 }
 
 public sealed class BoundTable
@@ -39,6 +42,13 @@ public sealed class BoundProjection
     public required BoundExpression Expression { get; init; }
     public string? Alias { get; init; }
     public string OutputName { get; init; } = "";
+}
+
+public sealed class BoundOrderBy
+{
+    public required BoundExpression Expression { get; init; }
+    public bool Descending { get; init; }
+    public bool NullsLast { get; init; }
 }
 
 public sealed class BoundColumn
@@ -154,8 +164,15 @@ public static class BoundQueryValidator
         foreach (var projection in select.Projections)
             ValidateExpression(projection.Expression);
 
+        foreach (var orderBy in select.OrderBy)
+            ValidateExpression(orderBy.Expression);
+
         if (select.Where != null)
             ValidateExpression(select.Where);
+        if (select.Limit != null)
+            ValidateExpression(select.Limit);
+        if (select.Offset != null)
+            ValidateExpression(select.Offset);
     }
 
     private static void ValidateExpression(BoundExpression expression)

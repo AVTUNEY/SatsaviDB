@@ -56,6 +56,8 @@ public static class LogicalPhysicalPlanBuilder
             LogicalPlanKind.Filter => BuildFilter(node, schema),
             LogicalPlanKind.Project => BuildProject(node, schema),
             LogicalPlanKind.Join => BuildJoin(node, schema),
+            LogicalPlanKind.Sort => BuildSort(node, schema),
+            LogicalPlanKind.Limit => BuildLimit(node, schema),
             _ => throw new SatsaviException($"logical physical planning failure: unsupported node kind {node.Kind}"),
         };
     }
@@ -97,6 +99,24 @@ public static class LogicalPhysicalPlanBuilder
         return new PhysicalPlanNode(
             PhysicalPlanKind.Project,
             $"PROJECT {node.Projections.Count} column(s)")
+            .Add(child);
+    }
+
+    private static PhysicalPlanNode BuildSort(LogicalPlanNode node, DatabaseSchema? schema)
+    {
+        var child = BuildNode(node.Children[0], schema);
+        return new PhysicalPlanNode(
+            PhysicalPlanKind.Sort,
+            $"SORT {DescribeOrderBy(node)}")
+            .Add(child);
+    }
+
+    private static PhysicalPlanNode BuildLimit(LogicalPlanNode node, DatabaseSchema? schema)
+    {
+        var child = BuildNode(node.Children[0], schema);
+        return new PhysicalPlanNode(
+            PhysicalPlanKind.Limit,
+            "LIMIT/OFFSET")
             .Add(child);
     }
 
@@ -726,6 +746,17 @@ public static class LogicalPhysicalPlanBuilder
     private static string ExpressionName(BoundExpression? expression)
         => string.IsNullOrWhiteSpace(expression?.Name) ? "predicate" : expression!.Name!;
 
+    private static string DescribeOrderBy(LogicalPlanNode node)
+    {
+        if (node.OrderBy.Count == 0)
+            return "key";
+
+        var parts = new List<string>();
+        foreach (var item in node.OrderBy)
+            parts.Add($"{ExpressionName(item.Expression)}{(item.Descending ? " DESC" : "")}");
+        return string.Join(", ", parts);
+    }
+
     private readonly record struct RowidPredicateTerm(string Op, WhereTerm WhereTerm);
     private readonly record struct IndexPredicateTerm(string Op, WhereTerm WhereTerm);
     private readonly record struct IndexAccessCandidate(
@@ -764,6 +795,8 @@ public static class LogicalPhysicalPlanValidator
             PhysicalPlanKind.TableScan => 0,
             PhysicalPlanKind.Filter => 1,
             PhysicalPlanKind.Project => 1,
+            PhysicalPlanKind.Sort => 1,
+            PhysicalPlanKind.Limit => 1,
             PhysicalPlanKind.NestedLoopJoin or PhysicalPlanKind.HashJoin => 2,
             _ => -1,
         };
