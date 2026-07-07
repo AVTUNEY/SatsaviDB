@@ -59,6 +59,7 @@ public static class LogicalPhysicalPlanBuilder
             LogicalPlanKind.Sort => BuildSort(node, schema),
             LogicalPlanKind.Limit => BuildLimit(node, schema),
             LogicalPlanKind.Aggregate => BuildAggregate(node, schema),
+            LogicalPlanKind.Distinct => BuildDistinct(node, schema),
             _ => throw new SatsaviException($"logical physical planning failure: unsupported node kind {node.Kind}"),
         };
     }
@@ -133,6 +134,15 @@ public static class LogicalPhysicalPlanBuilder
         {
             Predicate = node.Predicate?.Source,
         }.Add(child);
+    }
+
+    private static PhysicalPlanNode BuildDistinct(LogicalPlanNode node, DatabaseSchema? schema)
+    {
+        var child = BuildNode(node.Children[0], schema);
+        return new PhysicalPlanNode(
+            PhysicalPlanKind.Distinct,
+            "DISTINCT")
+            .Add(child);
     }
 
     private static PhysicalPlanNode BuildJoin(LogicalPlanNode node, DatabaseSchema? schema)
@@ -824,6 +834,7 @@ public static class LogicalPhysicalPlanValidator
             PhysicalPlanKind.Sort => 1,
             PhysicalPlanKind.Limit => 1,
             PhysicalPlanKind.Aggregate => 1,
+            PhysicalPlanKind.Distinct => 1,
             PhysicalPlanKind.NestedLoopJoin or PhysicalPlanKind.HashJoin => 2,
             _ => -1,
         };

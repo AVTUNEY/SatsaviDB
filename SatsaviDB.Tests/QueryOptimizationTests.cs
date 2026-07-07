@@ -258,6 +258,39 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void LogicalPlannerExecutionAccessPath_IndexEquality_ReturnsRows()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE logical_exec_idx(id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_logical_exec_age ON logical_exec_idx(age)");
+        DbHelper.Exec(_conn, "INSERT INTO logical_exec_idx VALUES (1, 30, 'alice'), (2, 40, 'bob'), (3, 30, 'carol')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, name FROM logical_exec_idx WHERE age = 30 ORDER BY id");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["1", "alice"], rows[0]);
+        Assert.Equal(["3", "carol"], rows[1]);
+    }
+
+    [Fact]
+    public void LogicalPlannerExecutionAccessPath_ResidualPredicateFallsBack()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE logical_exec_residual(id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_logical_exec_residual_age ON logical_exec_residual(age)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO logical_exec_residual VALUES
+                (1, 30, 'keep'),
+                (2, 30, 'drop'),
+                (3, 40, 'keep')
+        """);
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM logical_exec_residual WHERE age = 30 AND name = 'keep'");
+
+        Assert.Equal(["1"], rows);
+    }
+
+    [Fact]
     public void ReverseOrderedIndexEquality_DoesNotReadLowerKeys()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, amount INTEGER)");

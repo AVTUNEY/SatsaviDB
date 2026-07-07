@@ -22,6 +22,7 @@ public static class LogicalPredicatePushdown
             LogicalPlanKind.Limit => PushLimit(node),
             LogicalPlanKind.Sort => PushSort(node),
             LogicalPlanKind.Aggregate => PushAggregate(node),
+            LogicalPlanKind.Distinct => PushDistinct(node),
             LogicalPlanKind.Filter => PushFilter(node),
             LogicalPlanKind.Join => PushJoin(node),
             LogicalPlanKind.Scan => CopyScan(node),
@@ -98,6 +99,18 @@ public static class LogicalPredicatePushdown
         if (node.Predicate != null)
             CollectColumns(node.Predicate, aggregate.Properties.ReferencedColumns);
         return aggregate;
+    }
+
+    private static LogicalPlanNode PushDistinct(LogicalPlanNode node)
+    {
+        var child = PushNode(node.Children[0]);
+        var distinct = new LogicalPlanNode(LogicalPlanKind.Distinct)
+        {
+            Detail = node.Detail,
+        }.Add(child);
+        distinct.OutputColumns.AddRange(child.OutputColumns);
+        RecomputePassthroughProperties(distinct, child);
+        return distinct;
     }
 
     private static LogicalPlanNode PushFilter(LogicalPlanNode node)

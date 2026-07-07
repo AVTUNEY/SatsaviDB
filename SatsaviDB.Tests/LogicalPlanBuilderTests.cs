@@ -270,6 +270,28 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void Optimize_AddsDistinctBelowSortAndLimit()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT DISTINCT age FROM users WHERE age > 20 ORDER BY age LIMIT 5");
+
+        var plan = new LogicalOptimizer().Optimize(bound);
+
+        var limit = Assert.Single(plan.Root.Children);
+        Assert.Equal(LogicalPlanKind.Limit, limit.Kind);
+        var sort = Assert.Single(limit.Children);
+        Assert.Equal(LogicalPlanKind.Sort, sort.Kind);
+        var distinct = Assert.Single(sort.Children);
+        Assert.Equal(LogicalPlanKind.Distinct, distinct.Kind);
+        var filter = Assert.Single(distinct.Children);
+        Assert.Equal(LogicalPlanKind.Filter, filter.Kind);
+    }
+
+    [Fact]
     public void PhysicalPlan_UsesOptimizedLogicalTreeAndHashJoinForEquijoin()
     {
         var schema = SchemaWith(
@@ -354,6 +376,23 @@ public sealed class LogicalPlanBuilderTests
         Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
         Assert.Contains("group by", aggregate.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(PhysicalPlanKind.TableScan, Assert.Single(aggregate.Children).Kind);
+    }
+
+    [Fact]
+    public void PhysicalPlan_MapsDistinct()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT DISTINCT age FROM users WHERE age > 20");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var distinct = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Distinct, distinct.Kind);
+        Assert.Equal(PhysicalPlanKind.Filter, Assert.Single(distinct.Children).Kind);
     }
 
     [Fact]

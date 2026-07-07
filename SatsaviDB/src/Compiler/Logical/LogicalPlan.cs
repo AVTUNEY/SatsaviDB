@@ -11,6 +11,7 @@ public enum LogicalPlanKind
     Sort,
     Limit,
     Aggregate,
+    Distinct,
 }
 
 public sealed class LogicalPlanNode
@@ -105,6 +106,17 @@ public static class LogicalPlanBuilder
             if (select.Having != null)
                 AddReferencedColumns(aggregate.Properties.ReferencedColumns, select.Having);
             input = aggregate;
+        }
+
+        if (select.Distinct)
+        {
+            var distinct = new LogicalPlanNode(LogicalPlanKind.Distinct)
+            {
+                Detail = "DISTINCT",
+            }.Add(input);
+            CopyOutputColumns(input, distinct);
+            CopyProperties(input, distinct);
+            input = distinct;
         }
 
         if (select.OrderBy.Count > 0)
@@ -370,6 +382,7 @@ public static class LogicalPlanValidator
             LogicalPlanKind.Sort => 1,
             LogicalPlanKind.Limit => 1,
             LogicalPlanKind.Aggregate => 1,
+            LogicalPlanKind.Distinct => 1,
             _ => -1,
         };
 
@@ -452,6 +465,7 @@ public static class LogicalProjectionPruner
             LogicalPlanKind.Limit => PruneLimit(node, requiredColumns),
             LogicalPlanKind.Sort => PruneSort(node, requiredColumns),
             LogicalPlanKind.Aggregate => PruneAggregate(node, requiredColumns),
+            LogicalPlanKind.Distinct => PruneDistinct(node, requiredColumns),
             LogicalPlanKind.Filter => PruneFilter(node, requiredColumns),
             LogicalPlanKind.Join => PruneJoin(node, requiredColumns),
             LogicalPlanKind.Scan => PruneScan(node, requiredColumns),
@@ -554,6 +568,18 @@ public static class LogicalProjectionPruner
         if (node.Predicate != null)
             CollectColumns(node.Predicate, aggregateNode.Properties.ReferencedColumns);
         return aggregateNode;
+    }
+
+    private static LogicalPlanNode PruneDistinct(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        var child = PruneNode(node.Children[0], requiredColumns);
+        var distinct = new LogicalPlanNode(LogicalPlanKind.Distinct)
+        {
+            Detail = node.Detail,
+        }.Add(child);
+        distinct.OutputColumns.AddRange(child.OutputColumns);
+        RecomputePassthroughProperties(distinct, child);
+        return distinct;
     }
 
     private static LogicalPlanNode PruneFilter(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)

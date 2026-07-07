@@ -101,7 +101,6 @@ public static partial class SelectCompiler
     {
         if (select.Prior != null ||
             select.CompoundOp != CompoundOp.None ||
-            select.Distinct ||
             select.Ctes is { Count: > 0 })
         {
             return false;

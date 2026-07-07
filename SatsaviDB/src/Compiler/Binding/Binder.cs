@@ -17,7 +17,10 @@ public sealed class Binder
             throw new SatsaviException("binder failure: select is null");
 
         var scope = new BindingScope();
-        var bound = new BoundSelect();
+        var bound = new BoundSelect
+        {
+            Distinct = select.Distinct,
+        };
 
         BindFrom(select, scope, bound);
         BindProjection(select, scope, bound);

@@ -131,11 +131,26 @@ public class CoreGapProbeTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE logical_explain_ordered(id INT PRIMARY KEY, age INT, name TEXT)");
 
         var rows = DbHelper.Query(_conn,
-            "EXPLAIN QUERY PLAN SELECT DISTINCT age FROM logical_explain_ordered");
+            "EXPLAIN QUERY PLAN SELECT age FROM (SELECT age FROM logical_explain_ordered) s");
         var details = rows.Select(r => r[3]).ToArray();
 
         Assert.DoesNotContain("LOGICAL OPTIMIZATION", details);
+        Assert.Contains(details, d => d.Contains("SUBQUERY", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ExplainQueryPlan_UsesLogicalPlanner_ForDistinct()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE logical_explain_distinct(id INT PRIMARY KEY, age INT, name TEXT)");
+
+        var rows = DbHelper.Query(_conn,
+            "EXPLAIN QUERY PLAN SELECT DISTINCT age FROM logical_explain_distinct WHERE age > 20 ORDER BY age LIMIT 2");
+        var details = rows.Select(r => r[3]).ToArray();
+
+        Assert.Contains("LOGICAL OPTIMIZATION", details);
         Assert.Contains(details, d => d.StartsWith("DISTINCT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("LIMIT/OFFSET", StringComparison.Ordinal));
     }
 
     [Fact]

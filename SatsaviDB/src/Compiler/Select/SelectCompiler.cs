@@ -1436,6 +1436,59 @@ public static partial class SelectCompiler
                type.StartsWith("DEC", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static QueryPlan? TryBuildLogicalExecutionAccessPath(Select sel, DatabaseSchema schema)
+    {
+        if (sel.From.Count != 1 ||
+            sel.From[0].TableName == null ||
+            sel.From[0].SubSelect != null ||
+            sel.From[0].ValuesList != null ||
+            sel.From[0].FuncName != null ||
+            sel.Where == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var bound = new Binder(schema).BindSelect(sel);
+            var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+            var accessPath = FindSingleTableAccessPath(physical);
+            if (accessPath == null)
+                return null;
+
+            var whereTerms = CollectWhereTerms(sel.Where);
+            if (whereTerms.Count == 0 || accessPath.UsedTerms.Count != whereTerms.Count)
+                return null;
+
+            return accessPath;
+        }
+        catch (SatsaviException)
+        {
+            return null;
+        }
+    }
+
+    private static QueryPlan? FindSingleTableAccessPath(PhysicalPlanNode node)
+    {
+        if (node.AccessPath != null &&
+            node.Kind is PhysicalPlanKind.RowidSeek or
+                PhysicalPlanKind.RowidRangeScan or
+                PhysicalPlanKind.IndexSeek or
+                PhysicalPlanKind.IndexRangeScan)
+        {
+            return node.AccessPath;
+        }
+
+        foreach (var child in node.Children)
+        {
+            var accessPath = FindSingleTableAccessPath(child);
+            if (accessPath != null)
+                return accessPath;
+        }
+
+        return null;
+    }
+
     internal static void CompileSelect(
         Select sel,
         VdbeBuilder b,
@@ -1454,6 +1507,7 @@ public static partial class SelectCompiler
         var selectPlan = SelectPlanBuilder.Build(sel, schema, caseSensitiveLike, out var plannedForExecution);
         sel = plannedForExecution;
         PlanInvariantValidator.Validate(sel, selectPlan, schema);
+        var logicalExecutionAccessPath = TryBuildLogicalExecutionAccessPath(sel, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
 
@@ -2768,7 +2822,8 @@ public static partial class SelectCompiler
                     if (orInTerm != null) singleTableTerms.Add(orInTerm.Value);
                 }
 
-                singleTablePlan = selectPlan.SingleTableAccessPath
+                singleTablePlan = logicalExecutionAccessPath
+                    ?? selectPlan.SingleTableAccessPath
                     ?? SelectQueryPlan(singleTableTerms, tAlias, tInfo, schema, caseSensitiveLike);
                 if (canSkipSorter &&
                     singleTablePlan.Type != QueryPlan.PlanType.FullScan &&
@@ -3043,6 +3098,7 @@ public static partial class SelectCompiler
                     if (orInTerm != null) terms.Add(orInTerm.Value);
                 }
                 var qplan = singleTablePlan
+                    ?? logicalExecutionAccessPath
                     ?? selectPlan.SingleTableAccessPath
                     ?? SelectQueryPlan(terms, tAlias, tInfo, schema, caseSensitiveLike);
 

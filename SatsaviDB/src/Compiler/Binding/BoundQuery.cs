@@ -16,6 +16,7 @@ public enum BoundExpressionKind
 
 public sealed class BoundSelect
 {
+    public bool Distinct { get; set; }
     public List<BoundTable> From { get; } = new();
     public List<BoundProjection> Projections { get; } = new();
     public List<BoundExpression> GroupBy { get; } = new();
