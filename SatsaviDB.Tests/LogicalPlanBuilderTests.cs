@@ -215,6 +215,152 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void PhysicalPlan_UsesOptimizedLogicalTreeAndHashJoinForEquijoin()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")),
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("user_id", "INT"),
+                Column("total", "INT")));
+        var bound = Bind(schema,
+            "SELECT u.name FROM users u JOIN orders o ON o.user_id = u.id WHERE u.age > 20 AND o.total > 10");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        Assert.Equal(PhysicalPlanKind.Project, physical.Kind);
+        var join = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.HashJoin, join.Kind);
+        Assert.True(join.EstimatedRows > 0);
+        Assert.True(join.EstimatedCost > 0);
+
+        var leftFilter = join.Children[0];
+        var rightFilter = join.Children[1];
+        Assert.Equal(PhysicalPlanKind.Filter, leftFilter.Kind);
+        Assert.Equal(PhysicalPlanKind.Filter, rightFilter.Kind);
+        Assert.Equal(PhysicalPlanKind.TableScan, Assert.Single(leftFilter.Children).Kind);
+        Assert.Equal(PhysicalPlanKind.TableScan, Assert.Single(rightFilter.Children).Kind);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesNestedLoopForNonEquijoin()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")),
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("user_id", "INT"),
+                Column("total", "INT")));
+        var bound = Bind(schema,
+            "SELECT u.name FROM users u JOIN orders o ON u.age > o.total");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound);
+
+        var join = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.NestedLoopJoin, join.Kind);
+        Assert.Equal(PhysicalPlanKind.TableScan, join.Children[0].Kind);
+        Assert.Equal(PhysicalPlanKind.TableScan, join.Children[1].Kind);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesRowidSeekForIntegerPrimaryKeyEquality()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT name FROM users WHERE id = 42");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.RowidSeek, seek.Kind);
+        Assert.Equal(QueryPlan.PlanType.RowidEquality, seek.AccessPath!.Type);
+        Assert.Equal("id", seek.AccessPath.EqualityTerm!.Value.ColName);
+        Assert.True(seek.EstimatedRows > 0);
+        Assert.True(seek.EstimatedCost > 0);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesRowidRangeForIntegerPrimaryKeyRange()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT name FROM users WHERE id >= 10 AND id < 20");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        var range = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.RowidRangeScan, range.Kind);
+        Assert.Equal(QueryPlan.PlanType.RowidRange, range.AccessPath!.Type);
+        Assert.Equal(">=", range.AccessPath.LowerOp);
+        Assert.Equal("<", range.AccessPath.UpperOp);
+        Assert.Equal("id", range.AccessPath.LowerBound!.Value.ColName);
+        Assert.Equal("id", range.AccessPath.UpperBound!.Value.ColName);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesIndexSeekForIndexedColumnEquality()
+    {
+        var users = Table("users",
+            Column("id", "INT", primaryKey: true),
+            Column("name", "TEXT"),
+            Column("age", "INT"));
+        var schema = SchemaWith(users);
+        schema.AddIndex(Index("idx_users_age", users, "age"));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age = 30");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal(QueryPlan.PlanType.IndexEquality, seek.AccessPath!.Type);
+        Assert.Equal("idx_users_age", seek.AccessPath.IndexName);
+        Assert.Equal("age", Assert.Single(seek.AccessPath.IndexPrefixTerms!).ColName);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesIndexRangeForIndexedColumnRange()
+    {
+        var users = Table("users",
+            Column("id", "INT", primaryKey: true),
+            Column("name", "TEXT"),
+            Column("age", "INT"));
+        var schema = SchemaWith(users);
+        schema.AddIndex(Index("idx_users_age", users, "age"));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age >= 21 AND age < 65");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        var range = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexRangeScan, range.Kind);
+        Assert.Equal(QueryPlan.PlanType.IndexRange, range.AccessPath!.Type);
+        Assert.Equal("idx_users_age", range.AccessPath.IndexName);
+        Assert.Equal(">=", range.AccessPath.LowerOp);
+        Assert.Equal("<", range.AccessPath.UpperOp);
+        Assert.Equal("age", range.AccessPath.LowerBound!.Value.ColName);
+        Assert.Equal("age", range.AccessPath.UpperBound!.Value.ColName);
+    }
+
+    [Fact]
     public void Validate_RejectsMalformedProject()
     {
         var malformed = new LogicalPlan
@@ -266,4 +412,24 @@ public sealed class LogicalPlanBuilderTests
             PrimaryKey = primaryKey,
             NotNull = primaryKey,
         };
+
+    private static IndexInfo Index(string name, TableInfo table, params string[] columns)
+    {
+        var index = new IndexInfo
+        {
+            Name = name,
+            TableName = table.Name,
+        };
+
+        foreach (var columnName in columns)
+        {
+            var columnIndex = table.ColumnIndex(columnName);
+            index.Columns.Add(columnName);
+            index.ColumnIndexes.Add(columnIndex);
+            index.Descending.Add(false);
+            index.ColumnExprs.Add(null);
+        }
+
+        return index;
+    }
 }
