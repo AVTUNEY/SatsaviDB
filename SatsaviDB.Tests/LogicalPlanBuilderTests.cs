@@ -87,7 +87,7 @@ public sealed class LogicalPlanBuilderTests
                 Column("email", "TEXT")));
         var bound = Bind(schema, "SELECT name FROM users WHERE age > 20");
 
-        var plan = LogicalProjectionPruner.Prune(LogicalPlanBuilder.Build(bound));
+        var plan = new LogicalOptimizer().Optimize(bound);
 
         Assert.Equal(new[] { "name" }, plan.Root.OutputColumns.Select(c => c.ColumnName).ToArray());
         Assert.Empty(plan.Root.Properties.UniqueKeys);
@@ -111,7 +111,7 @@ public sealed class LogicalPlanBuilderTests
                 Column("email", "TEXT")));
         var bound = Bind(schema, "SELECT id, name FROM users WHERE age > 20");
 
-        var plan = LogicalProjectionPruner.Prune(LogicalPlanBuilder.Build(bound));
+        var plan = new LogicalOptimizer().Optimize(bound);
 
         var key = Assert.Single(plan.Root.Properties.UniqueKeys);
         Assert.Equal("id", Assert.Single(key.Columns).ColumnName);
@@ -136,14 +136,82 @@ public sealed class LogicalPlanBuilderTests
         var bound = Bind(schema,
             "SELECT u.name FROM users u JOIN orders o ON o.user_id = u.id WHERE o.total > 10");
 
-        var plan = LogicalProjectionPruner.Prune(LogicalPlanBuilder.Build(bound));
+        var result = new LogicalOptimizer().OptimizeWithTrace(bound);
+        var plan = result.OptimizedPlan;
 
-        var filter = Assert.Single(plan.Root.Children);
-        var join = Assert.Single(filter.Children);
+        var join = Assert.Single(plan.Root.Children);
         Assert.Equal(LogicalPlanKind.Join, join.Kind);
         Assert.Equal(new[] { "id", "name" }, join.Children[0].OutputColumns.Select(c => c.ColumnName).ToArray());
-        Assert.Equal(new[] { "user_id", "total" }, join.Children[1].OutputColumns.Select(c => c.ColumnName).ToArray());
+        var rightFilter = join.Children[1];
+        Assert.Equal(LogicalPlanKind.Filter, rightFilter.Kind);
+        Assert.Equal(new[] { "user_id", "total" }, rightFilter.OutputColumns.Select(c => c.ColumnName).ToArray());
         Assert.Equal(new[] { "name" }, plan.Root.OutputColumns.Select(c => c.ColumnName).ToArray());
+
+        Assert.Equal(new[] { "predicate pushdown", "projection pruning" },
+            result.Steps.Select(s => s.RuleName).ToArray());
+        Assert.Contains(result.Steps, s => s.RuleName == "projection pruning" && s.Changed);
+    }
+
+    [Fact]
+    public void Optimize_PushesSingleTablePredicatesBelowInnerJoin()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")),
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("user_id", "INT"),
+                Column("total", "INT"),
+                Column("status", "TEXT")));
+        var bound = Bind(schema,
+            "SELECT u.name FROM users u JOIN orders o ON o.user_id = u.id WHERE u.age > 20 AND o.total > 10");
+
+        var result = new LogicalOptimizer().OptimizeWithTrace(bound);
+        var plan = result.OptimizedPlan;
+
+        var join = Assert.Single(plan.Root.Children);
+        Assert.Equal(LogicalPlanKind.Join, join.Kind);
+
+        var leftFilter = join.Children[0];
+        var rightFilter = join.Children[1];
+        Assert.Equal(LogicalPlanKind.Filter, leftFilter.Kind);
+        Assert.Equal(LogicalPlanKind.Filter, rightFilter.Kind);
+        Assert.Equal(">", leftFilter.Predicate!.Name);
+        Assert.Equal(">", rightFilter.Predicate!.Name);
+        Assert.Equal(new[] { "id", "name", "age" },
+            Assert.Single(leftFilter.Children).OutputColumns.Select(c => c.ColumnName).ToArray());
+        Assert.Equal(new[] { "user_id", "total" },
+            Assert.Single(rightFilter.Children).OutputColumns.Select(c => c.ColumnName).ToArray());
+        Assert.Contains(result.Steps, s => s.RuleName == "predicate pushdown" && s.Changed);
+    }
+
+    [Fact]
+    public void Optimize_KeepsCrossTablePredicatesAboveJoin()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")),
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("user_id", "INT"),
+                Column("total", "INT")));
+        var bound = Bind(schema,
+            "SELECT u.name FROM users u JOIN orders o ON o.user_id = u.id WHERE u.age > 20 AND u.id = o.user_id");
+
+        var plan = new LogicalOptimizer().Optimize(bound);
+
+        var filter = Assert.Single(plan.Root.Children);
+        Assert.Equal(LogicalPlanKind.Filter, filter.Kind);
+        Assert.Equal("=", filter.Predicate!.Name);
+
+        var join = Assert.Single(filter.Children);
+        Assert.Equal(LogicalPlanKind.Join, join.Kind);
+        Assert.Equal(LogicalPlanKind.Filter, join.Children[0].Kind);
+        Assert.Equal(LogicalPlanKind.Scan, join.Children[1].Kind);
     }
 
     [Fact]
