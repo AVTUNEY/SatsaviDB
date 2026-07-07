@@ -342,3 +342,264 @@ public static class LogicalPlanValidator
             ValidateNode(child, isRoot: false);
     }
 }
+
+public static class LogicalProjectionPruner
+{
+    public static LogicalPlan Prune(LogicalPlan plan)
+    {
+        LogicalPlanValidator.Validate(plan);
+        var root = PruneNode(plan.Root, plan.Root.Properties.OutputSchema);
+        var pruned = new LogicalPlan { Root = root };
+        LogicalPlanValidator.Validate(pruned);
+        return pruned;
+    }
+
+    private static LogicalPlanNode PruneNode(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        return node.Kind switch
+        {
+            LogicalPlanKind.Project => PruneProject(node),
+            LogicalPlanKind.Filter => PruneFilter(node, requiredColumns),
+            LogicalPlanKind.Join => PruneJoin(node, requiredColumns),
+            LogicalPlanKind.Scan => PruneScan(node, requiredColumns),
+            _ => throw new SatsaviException($"logical projection pruning failure: unsupported node kind {node.Kind}"),
+        };
+    }
+
+    private static LogicalPlanNode PruneProject(LogicalPlanNode node)
+    {
+        var childRequired = new List<BoundColumn>();
+        AddDistinctColumns(childRequired, node.Properties.ReferencedColumns);
+
+        var child = PruneNode(node.Children[0], childRequired);
+        var project = new LogicalPlanNode(LogicalPlanKind.Project)
+        {
+            Detail = node.Detail,
+        }.Add(child);
+        project.Projections.AddRange(node.Projections);
+        foreach (var projection in node.Projections)
+            CollectColumns(projection.Expression, project.OutputColumns);
+
+        RecomputeProjectProperties(project, child);
+        return project;
+    }
+
+    private static LogicalPlanNode PruneFilter(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        var childRequired = new List<BoundColumn>();
+        AddDistinctColumns(childRequired, requiredColumns);
+        if (node.Predicate != null)
+            CollectColumns(node.Predicate, childRequired);
+
+        var child = PruneNode(node.Children[0], childRequired);
+        var filter = new LogicalPlanNode(LogicalPlanKind.Filter)
+        {
+            Predicate = node.Predicate,
+            Detail = node.Detail,
+        }.Add(child);
+        filter.OutputColumns.AddRange(child.OutputColumns);
+
+        RecomputePassthroughProperties(filter, child);
+        if (node.Predicate != null)
+            CollectColumns(node.Predicate, filter.Properties.ReferencedColumns);
+        return filter;
+    }
+
+    private static LogicalPlanNode PruneJoin(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        var allRequired = new List<BoundColumn>();
+        AddDistinctColumns(allRequired, requiredColumns);
+        if (node.Predicate != null)
+            CollectColumns(node.Predicate, allRequired);
+
+        var leftRequired = new List<BoundColumn>();
+        var rightRequired = new List<BoundColumn>();
+        SplitJoinRequiredColumns(node.Children[0], node.Children[1], allRequired, leftRequired, rightRequired);
+
+        var left = PruneNode(node.Children[0], leftRequired);
+        var right = PruneNode(node.Children[1], rightRequired);
+        var join = new LogicalPlanNode(LogicalPlanKind.Join)
+        {
+            JoinType = node.JoinType,
+            Predicate = node.Predicate,
+            Detail = node.Detail,
+        }.Add(left).Add(right);
+        join.OutputColumns.AddRange(left.OutputColumns);
+        join.OutputColumns.AddRange(right.OutputColumns);
+
+        RecomputeJoinProperties(join, left, right);
+        if (node.Predicate != null)
+            CollectColumns(node.Predicate, join.Properties.ReferencedColumns);
+        return join;
+    }
+
+    private static LogicalPlanNode PruneScan(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        if (node.Table == null)
+            throw new SatsaviException("logical projection pruning failure: scan has no table");
+
+        var scan = new LogicalPlanNode(LogicalPlanKind.Scan)
+        {
+            Table = node.Table,
+            Detail = node.Detail,
+        };
+
+        foreach (var column in node.OutputColumns)
+        {
+            if (ContainsColumn(requiredColumns, column))
+                scan.OutputColumns.Add(column);
+        }
+
+        SyncOutputSchema(scan);
+        AddScanUniqueKeys(scan);
+        return scan;
+    }
+
+    private static void RecomputeProjectProperties(LogicalPlanNode project, LogicalPlanNode child)
+    {
+        SyncOutputSchema(project);
+        AddDistinctColumns(project.Properties.ReferencedColumns, child.Properties.ReferencedColumns);
+        foreach (var projection in project.Projections)
+            CollectColumns(projection.Expression, project.Properties.ReferencedColumns);
+        PropagateUniqueKeysThroughProject(child, project);
+    }
+
+    private static void RecomputePassthroughProperties(LogicalPlanNode node, LogicalPlanNode child)
+    {
+        SyncOutputSchema(node);
+        AddDistinctColumns(node.Properties.ReferencedColumns, child.Properties.ReferencedColumns);
+        foreach (var key in child.Properties.UniqueKeys)
+            node.Properties.UniqueKeys.Add(key);
+        foreach (var ordering in child.Properties.RequiredOrdering)
+            node.Properties.RequiredOrdering.Add(ordering);
+        foreach (var ordering in child.Properties.ProvidedOrdering)
+            node.Properties.ProvidedOrdering.Add(ordering);
+    }
+
+    private static void RecomputeJoinProperties(LogicalPlanNode join, LogicalPlanNode left, LogicalPlanNode right)
+    {
+        SyncOutputSchema(join);
+        AddDistinctColumns(join.Properties.ReferencedColumns, left.Properties.ReferencedColumns);
+        AddDistinctColumns(join.Properties.ReferencedColumns, right.Properties.ReferencedColumns);
+        foreach (var key in left.Properties.UniqueKeys)
+            join.Properties.UniqueKeys.Add(key);
+        foreach (var key in right.Properties.UniqueKeys)
+            join.Properties.UniqueKeys.Add(key);
+    }
+
+    private static void SplitJoinRequiredColumns(
+        LogicalPlanNode left,
+        LogicalPlanNode right,
+        IReadOnlyList<BoundColumn> required,
+        List<BoundColumn> leftRequired,
+        List<BoundColumn> rightRequired)
+    {
+        foreach (var column in required)
+        {
+            if (ContainsColumn(left.OutputColumns, column))
+                AddDistinctColumn(leftRequired, column);
+            if (ContainsColumn(right.OutputColumns, column))
+                AddDistinctColumn(rightRequired, column);
+        }
+    }
+
+    private static void SyncOutputSchema(LogicalPlanNode node)
+    {
+        node.Properties.OutputSchema.Clear();
+        node.Properties.OutputSchema.AddRange(node.OutputColumns);
+    }
+
+    private static void CollectColumns(BoundExpression expression, List<BoundColumn> columns)
+    {
+        if (expression.Column != null)
+            AddDistinctColumn(columns, expression.Column);
+        foreach (var arg in expression.Args)
+            CollectColumns(arg, columns);
+    }
+
+    private static void AddDistinctColumns(List<BoundColumn> target, IEnumerable<BoundColumn> columns)
+    {
+        foreach (var column in columns)
+            AddDistinctColumn(target, column);
+    }
+
+    private static void AddDistinctColumn(List<BoundColumn> target, BoundColumn column)
+    {
+        if (!ContainsColumn(target, column))
+            target.Add(column);
+    }
+
+    private static bool ContainsColumn(IEnumerable<BoundColumn> columns, BoundColumn column)
+    {
+        foreach (var existing in columns)
+            if (SameColumn(existing, column))
+                return true;
+        return false;
+    }
+
+    private static void AddScanUniqueKeys(LogicalPlanNode scan)
+    {
+        var pk = scan.Table?.Table.PkColumnIndex ?? -1;
+        if (pk < 0 && scan.Table != null)
+        {
+            for (int i = 0; i < scan.Table.Table.Columns.Count; i++)
+            {
+                if (scan.Table.Table.Columns[i].PrimaryKey)
+                {
+                    pk = i;
+                    break;
+                }
+            }
+        }
+
+        if (pk < 0)
+            return;
+
+        foreach (var column in scan.OutputColumns)
+        {
+            if (column.ColumnIndex == pk)
+            {
+                var key = new LogicalUniqueKey();
+                key.Columns.Add(column);
+                scan.Properties.UniqueKeys.Add(key);
+                return;
+            }
+        }
+    }
+
+    private static void PropagateUniqueKeysThroughProject(LogicalPlanNode input, LogicalPlanNode project)
+    {
+        foreach (var inputKey in input.Properties.UniqueKeys)
+        {
+            var projectedKey = new LogicalUniqueKey();
+            foreach (var keyColumn in inputKey.Columns)
+            {
+                BoundColumn? projectedColumn = null;
+                foreach (var outputColumn in project.OutputColumns)
+                {
+                    if (SameColumn(outputColumn, keyColumn))
+                    {
+                        projectedColumn = outputColumn;
+                        break;
+                    }
+                }
+
+                if (projectedColumn == null)
+                {
+                    projectedKey.Columns.Clear();
+                    break;
+                }
+
+                projectedKey.Columns.Add(projectedColumn);
+            }
+
+            if (projectedKey.Columns.Count > 0)
+                project.Properties.UniqueKeys.Add(projectedKey);
+        }
+    }
+
+    private static bool SameColumn(BoundColumn left, BoundColumn right)
+        => left.Table.SourceIndex == right.Table.SourceIndex &&
+           left.ColumnIndex == right.ColumnIndex &&
+           string.Equals(left.Table.BindingName, right.Table.BindingName, System.StringComparison.OrdinalIgnoreCase);
+}

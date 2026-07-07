@@ -77,6 +77,76 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void Prune_RemovesUnusedScanColumnsButKeepsFilterColumns()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT"),
+                Column("email", "TEXT")));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age > 20");
+
+        var plan = LogicalProjectionPruner.Prune(LogicalPlanBuilder.Build(bound));
+
+        Assert.Equal(new[] { "name" }, plan.Root.OutputColumns.Select(c => c.ColumnName).ToArray());
+        Assert.Empty(plan.Root.Properties.UniqueKeys);
+
+        var filter = Assert.Single(plan.Root.Children);
+        Assert.Equal(new[] { "name", "age" }, filter.OutputColumns.Select(c => c.ColumnName).ToArray());
+
+        var scan = Assert.Single(filter.Children);
+        Assert.Equal(LogicalPlanKind.Scan, scan.Kind);
+        Assert.Equal(new[] { "name", "age" }, scan.OutputColumns.Select(c => c.ColumnName).ToArray());
+    }
+
+    [Fact]
+    public void Prune_PreservesPrimaryKeyUniquenessWhenProjected()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT"),
+                Column("email", "TEXT")));
+        var bound = Bind(schema, "SELECT id, name FROM users WHERE age > 20");
+
+        var plan = LogicalProjectionPruner.Prune(LogicalPlanBuilder.Build(bound));
+
+        var key = Assert.Single(plan.Root.Properties.UniqueKeys);
+        Assert.Equal("id", Assert.Single(key.Columns).ColumnName);
+
+        var scan = Assert.Single(Assert.Single(plan.Root.Children).Children);
+        Assert.Equal(new[] { "id", "name", "age" }, scan.OutputColumns.Select(c => c.ColumnName).ToArray());
+    }
+
+    [Fact]
+    public void Prune_SplitsRequiredColumnsAcrossJoinInputs()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("email", "TEXT")),
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("user_id", "INT"),
+                Column("total", "INT"),
+                Column("status", "TEXT")));
+        var bound = Bind(schema,
+            "SELECT u.name FROM users u JOIN orders o ON o.user_id = u.id WHERE o.total > 10");
+
+        var plan = LogicalProjectionPruner.Prune(LogicalPlanBuilder.Build(bound));
+
+        var filter = Assert.Single(plan.Root.Children);
+        var join = Assert.Single(filter.Children);
+        Assert.Equal(LogicalPlanKind.Join, join.Kind);
+        Assert.Equal(new[] { "id", "name" }, join.Children[0].OutputColumns.Select(c => c.ColumnName).ToArray());
+        Assert.Equal(new[] { "user_id", "total" }, join.Children[1].OutputColumns.Select(c => c.ColumnName).ToArray());
+        Assert.Equal(new[] { "name" }, plan.Root.OutputColumns.Select(c => c.ColumnName).ToArray());
+    }
+
+    [Fact]
     public void Validate_RejectsMalformedProject()
     {
         var malformed = new LogicalPlan
