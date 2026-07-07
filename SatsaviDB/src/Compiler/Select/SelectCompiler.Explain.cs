@@ -102,8 +102,6 @@ public static partial class SelectCompiler
         if (select.Prior != null ||
             select.CompoundOp != CompoundOp.None ||
             select.Distinct ||
-            select.GroupBy is { Count: > 0 } ||
-            select.Having != null ||
             select.Ctes is { Count: > 0 })
         {
             return false;

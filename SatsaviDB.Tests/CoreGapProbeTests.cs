@@ -131,11 +131,26 @@ public class CoreGapProbeTests : IDisposable
         DbHelper.Exec(_conn, "CREATE TABLE logical_explain_ordered(id INT PRIMARY KEY, age INT, name TEXT)");
 
         var rows = DbHelper.Query(_conn,
-            "EXPLAIN QUERY PLAN SELECT age, COUNT(*) FROM logical_explain_ordered GROUP BY age");
+            "EXPLAIN QUERY PLAN SELECT DISTINCT age FROM logical_explain_ordered");
         var details = rows.Select(r => r[3]).ToArray();
 
         Assert.DoesNotContain("LOGICAL OPTIMIZATION", details);
+        Assert.Contains(details, d => d.StartsWith("DISTINCT", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ExplainQueryPlan_UsesLogicalPlanner_ForGroupedAggregate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE logical_explain_grouped(id INT PRIMARY KEY, age INT, amount INT)");
+
+        var rows = DbHelper.Query(_conn,
+            "EXPLAIN QUERY PLAN SELECT age, COUNT(*), SUM(amount) FROM logical_explain_grouped GROUP BY age HAVING SUM(amount) > 10 ORDER BY age LIMIT 3");
+        var details = rows.Select(r => r[3]).ToArray();
+
+        Assert.Contains("LOGICAL OPTIMIZATION", details);
         Assert.Contains(details, d => d.StartsWith("AGGREGATE", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("LIMIT/OFFSET", StringComparison.Ordinal));
     }
 
     [Fact]

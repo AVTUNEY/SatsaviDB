@@ -10,6 +10,7 @@ public enum LogicalPlanKind
     Join,
     Sort,
     Limit,
+    Aggregate,
 }
 
 public sealed class LogicalPlanNode
@@ -17,6 +18,8 @@ public sealed class LogicalPlanNode
     public LogicalPlanKind Kind { get; }
     public List<LogicalPlanNode> Children { get; } = new();
     public List<BoundProjection> Projections { get; } = new();
+    public List<BoundExpression> GroupBy { get; } = new();
+    public List<BoundExpression> Aggregates { get; } = new();
     public List<BoundOrderBy> OrderBy { get; } = new();
     public List<BoundColumn> OutputColumns { get; } = new();
     public LogicalPlanProperties Properties { get; } = new();
@@ -82,6 +85,26 @@ public static class LogicalPlanBuilder
             CopyOutputColumns(input.Children[0], input);
             CopyProperties(input.Children[0], input);
             AddReferencedColumns(input.Properties.ReferencedColumns, select.Where);
+        }
+
+        if (select.GroupBy.Count > 0 || select.Aggregates.Count > 0 || select.Having != null)
+        {
+            var aggregate = new LogicalPlanNode(LogicalPlanKind.Aggregate)
+            {
+                Predicate = select.Having,
+                Detail = select.GroupBy.Count == 0 ? "AGGREGATE global" : $"AGGREGATE {select.GroupBy.Count} group key(s)",
+            }.Add(input);
+            aggregate.GroupBy.AddRange(select.GroupBy);
+            aggregate.Aggregates.AddRange(select.Aggregates);
+            CopyOutputColumns(input, aggregate);
+            CopyProperties(input, aggregate);
+            foreach (var groupBy in select.GroupBy)
+                AddReferencedColumns(aggregate.Properties.ReferencedColumns, groupBy);
+            foreach (var aggregateCall in select.Aggregates)
+                AddReferencedColumns(aggregate.Properties.ReferencedColumns, aggregateCall);
+            if (select.Having != null)
+                AddReferencedColumns(aggregate.Properties.ReferencedColumns, select.Having);
+            input = aggregate;
         }
 
         if (select.OrderBy.Count > 0)
@@ -346,6 +369,7 @@ public static class LogicalPlanValidator
             LogicalPlanKind.Join => 2,
             LogicalPlanKind.Sort => 1,
             LogicalPlanKind.Limit => 1,
+            LogicalPlanKind.Aggregate => 1,
             _ => -1,
         };
 
@@ -363,6 +387,13 @@ public static class LogicalPlanValidator
             throw new SatsaviException("logical plan invariant failure: sort has no order keys");
         if (node.Kind == LogicalPlanKind.Limit && node.Limit == null && node.Offset == null)
             throw new SatsaviException("logical plan invariant failure: limit has neither limit nor offset");
+        if (node.Kind == LogicalPlanKind.Aggregate &&
+            node.GroupBy.Count == 0 &&
+            node.Aggregates.Count == 0 &&
+            node.Predicate == null)
+        {
+            throw new SatsaviException("logical plan invariant failure: aggregate has no group keys or aggregate calls");
+        }
         if (isRoot && node.Kind != LogicalPlanKind.Project)
             throw new SatsaviException("logical plan invariant failure: root must be project");
 
@@ -420,6 +451,7 @@ public static class LogicalProjectionPruner
             LogicalPlanKind.Project => PruneProject(node),
             LogicalPlanKind.Limit => PruneLimit(node, requiredColumns),
             LogicalPlanKind.Sort => PruneSort(node, requiredColumns),
+            LogicalPlanKind.Aggregate => PruneAggregate(node, requiredColumns),
             LogicalPlanKind.Filter => PruneFilter(node, requiredColumns),
             LogicalPlanKind.Join => PruneJoin(node, requiredColumns),
             LogicalPlanKind.Scan => PruneScan(node, requiredColumns),
@@ -492,6 +524,36 @@ public static class LogicalProjectionPruner
             AddOrdering(sort.Properties.ProvidedOrdering, item);
         }
         return sort;
+    }
+
+    private static LogicalPlanNode PruneAggregate(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)
+    {
+        var childRequired = new List<BoundColumn>();
+        AddDistinctColumns(childRequired, requiredColumns);
+        foreach (var groupBy in node.GroupBy)
+            CollectColumns(groupBy, childRequired);
+        foreach (var aggregate in node.Aggregates)
+            CollectColumns(aggregate, childRequired);
+        if (node.Predicate != null)
+            CollectColumns(node.Predicate, childRequired);
+
+        var child = PruneNode(node.Children[0], childRequired);
+        var aggregateNode = new LogicalPlanNode(LogicalPlanKind.Aggregate)
+        {
+            Predicate = node.Predicate,
+            Detail = node.Detail,
+        }.Add(child);
+        aggregateNode.GroupBy.AddRange(node.GroupBy);
+        aggregateNode.Aggregates.AddRange(node.Aggregates);
+        aggregateNode.OutputColumns.AddRange(child.OutputColumns);
+        RecomputePassthroughProperties(aggregateNode, child);
+        foreach (var groupBy in node.GroupBy)
+            CollectColumns(groupBy, aggregateNode.Properties.ReferencedColumns);
+        foreach (var aggregate in node.Aggregates)
+            CollectColumns(aggregate, aggregateNode.Properties.ReferencedColumns);
+        if (node.Predicate != null)
+            CollectColumns(node.Predicate, aggregateNode.Properties.ReferencedColumns);
+        return aggregateNode;
     }
 
     private static LogicalPlanNode PruneFilter(LogicalPlanNode node, IReadOnlyList<BoundColumn> requiredColumns)

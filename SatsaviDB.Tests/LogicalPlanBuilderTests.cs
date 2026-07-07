@@ -242,6 +242,34 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void Optimize_AddsAggregateBelowSortAndLimit()
+    {
+        var schema = SchemaWith(
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("customer_id", "INT"),
+                Column("amount", "INT")));
+        var bound = Bind(schema,
+            "SELECT customer_id, COUNT(*), SUM(amount) FROM orders GROUP BY customer_id HAVING SUM(amount) > 10 ORDER BY customer_id LIMIT 5");
+
+        var plan = new LogicalOptimizer().Optimize(bound);
+
+        var limit = Assert.Single(plan.Root.Children);
+        Assert.Equal(LogicalPlanKind.Limit, limit.Kind);
+        var sort = Assert.Single(limit.Children);
+        Assert.Equal(LogicalPlanKind.Sort, sort.Kind);
+        var aggregate = Assert.Single(sort.Children);
+        Assert.Equal(LogicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Equal("customer_id", Assert.Single(aggregate.GroupBy).Column!.ColumnName);
+        Assert.Equal(new[] { "COUNT", "SUM" }, aggregate.Aggregates.Select(a => a.Name).ToArray());
+        Assert.NotNull(aggregate.Predicate);
+
+        var scan = Assert.Single(aggregate.Children);
+        Assert.Equal(new[] { "amount", "customer_id" },
+            scan.OutputColumns.Select(c => c.ColumnName).OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
     public void PhysicalPlan_UsesOptimizedLogicalTreeAndHashJoinForEquijoin()
     {
         var schema = SchemaWith(
@@ -308,6 +336,24 @@ public sealed class LogicalPlanBuilderTests
 
         Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(details, d => d.StartsWith("LIMIT/OFFSET", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void PhysicalPlan_MapsAggregate()
+    {
+        var schema = SchemaWith(
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("customer_id", "INT"),
+                Column("amount", "INT")));
+        var bound = Bind(schema, "SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var aggregate = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Contains("group by", aggregate.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(PhysicalPlanKind.TableScan, Assert.Single(aggregate.Children).Kind);
     }
 
     [Fact]

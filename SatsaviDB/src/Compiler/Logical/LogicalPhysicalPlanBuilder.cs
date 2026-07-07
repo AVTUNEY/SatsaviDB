@@ -58,6 +58,7 @@ public static class LogicalPhysicalPlanBuilder
             LogicalPlanKind.Join => BuildJoin(node, schema),
             LogicalPlanKind.Sort => BuildSort(node, schema),
             LogicalPlanKind.Limit => BuildLimit(node, schema),
+            LogicalPlanKind.Aggregate => BuildAggregate(node, schema),
             _ => throw new SatsaviException($"logical physical planning failure: unsupported node kind {node.Kind}"),
         };
     }
@@ -118,6 +119,20 @@ public static class LogicalPhysicalPlanBuilder
             PhysicalPlanKind.Limit,
             "LIMIT/OFFSET")
             .Add(child);
+    }
+
+    private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema)
+    {
+        var child = BuildNode(node.Children[0], schema);
+        var detail = node.GroupBy.Count == 0
+            ? "AGGREGATE global"
+            : $"AGGREGATE group by {DescribeGroupBy(node)}";
+        return new PhysicalPlanNode(
+            PhysicalPlanKind.Aggregate,
+            detail)
+        {
+            Predicate = node.Predicate?.Source,
+        }.Add(child);
     }
 
     private static PhysicalPlanNode BuildJoin(LogicalPlanNode node, DatabaseSchema? schema)
@@ -757,6 +772,17 @@ public static class LogicalPhysicalPlanBuilder
         return string.Join(", ", parts);
     }
 
+    private static string DescribeGroupBy(LogicalPlanNode node)
+    {
+        if (node.GroupBy.Count == 0)
+            return "global";
+
+        var parts = new List<string>();
+        foreach (var expression in node.GroupBy)
+            parts.Add(ExpressionName(expression));
+        return string.Join(", ", parts);
+    }
+
     private readonly record struct RowidPredicateTerm(string Op, WhereTerm WhereTerm);
     private readonly record struct IndexPredicateTerm(string Op, WhereTerm WhereTerm);
     private readonly record struct IndexAccessCandidate(
@@ -797,6 +823,7 @@ public static class LogicalPhysicalPlanValidator
             PhysicalPlanKind.Project => 1,
             PhysicalPlanKind.Sort => 1,
             PhysicalPlanKind.Limit => 1,
+            PhysicalPlanKind.Aggregate => 1,
             PhysicalPlanKind.NestedLoopJoin or PhysicalPlanKind.HashJoin => 2,
             _ => -1,
         };

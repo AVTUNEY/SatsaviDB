@@ -24,11 +24,15 @@ public sealed class Binder
 
         if (select.Where != null)
             bound.Where = BindExpression(select.Where, scope);
+        BindGroupBy(select, scope, bound);
+        if (select.Having != null)
+            bound.Having = BindExpression(select.Having, scope);
         BindOrderBy(select, scope, bound);
         if (select.Limit != null)
             bound.Limit = BindExpression(select.Limit, scope);
         if (select.Offset != null)
             bound.Offset = BindExpression(select.Offset, scope);
+        CollectAggregates(bound);
 
         BoundQueryValidator.Validate(bound);
         return bound;
@@ -93,6 +97,15 @@ public sealed class Binder
                 OutputName = column.Alias ?? InferOutputName(expression),
             });
         }
+    }
+
+    private void BindGroupBy(Select select, BindingScope scope, BoundSelect bound)
+    {
+        if (select.GroupBy == null)
+            return;
+
+        foreach (var expression in select.GroupBy)
+            bound.GroupBy.Add(BindExpression(expression, scope));
     }
 
     private void BindOrderBy(Select select, BindingScope scope, BoundSelect bound)
@@ -188,6 +201,13 @@ public sealed class Binder
                 Name = "rowid",
                 TableName = expr.TableName,
             }, scope),
+            ExprKind.Star => new BoundExpression
+            {
+                Kind = BoundExpressionKind.Star,
+                SourceKind = expr.Kind,
+                Source = expr,
+                Name = "*",
+            },
             ExprKind.Unary => BindCallLikeExpression(BoundExpressionKind.Unary, expr, scope),
             ExprKind.Binary => BindCallLikeExpression(BoundExpressionKind.Binary, expr, scope),
             ExprKind.Function => BindCallLikeExpression(BoundExpressionKind.Function, expr, scope),
@@ -195,6 +215,47 @@ public sealed class Binder
         };
 
         return bound;
+    }
+
+    private static void CollectAggregates(BoundSelect bound)
+    {
+        foreach (var projection in bound.Projections)
+            CollectAggregates(projection.Expression, bound.Aggregates);
+        if (bound.Having != null)
+            CollectAggregates(bound.Having, bound.Aggregates);
+        foreach (var orderBy in bound.OrderBy)
+            CollectAggregates(orderBy.Expression, bound.Aggregates);
+    }
+
+    private static void CollectAggregates(BoundExpression expression, List<BoundExpression> result)
+    {
+        if (IsAggregateCall(expression))
+        {
+            if (!ContainsSameSource(result, expression))
+                result.Add(expression);
+            return;
+        }
+
+        foreach (var arg in expression.Args)
+            CollectAggregates(arg, result);
+    }
+
+    private static bool IsAggregateCall(BoundExpression expression)
+        => expression.Kind == BoundExpressionKind.Function &&
+           expression.Source.Over == null &&
+           !string.IsNullOrWhiteSpace(expression.Name) &&
+           SqlCompilerUtilities.AggNames.Contains(expression.Name);
+
+    private static bool ContainsSameSource(IEnumerable<BoundExpression> expressions, BoundExpression candidate)
+    {
+        var sql = StatementSerializer.ExprToSql(candidate.Source);
+        foreach (var expression in expressions)
+        {
+            if (string.Equals(StatementSerializer.ExprToSql(expression.Source), sql, System.StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     private static BoundExpression BindColumnExpression(Expr expr, BindingScope scope)

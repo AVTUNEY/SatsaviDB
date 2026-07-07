@@ -18,8 +18,11 @@ public sealed class BoundSelect
 {
     public List<BoundTable> From { get; } = new();
     public List<BoundProjection> Projections { get; } = new();
+    public List<BoundExpression> GroupBy { get; } = new();
+    public List<BoundExpression> Aggregates { get; } = new();
     public List<BoundOrderBy> OrderBy { get; } = new();
     public BoundExpression? Where { get; set; }
+    public BoundExpression? Having { get; set; }
     public BoundExpression? Limit { get; set; }
     public BoundExpression? Offset { get; set; }
 }
@@ -164,11 +167,17 @@ public static class BoundQueryValidator
         foreach (var projection in select.Projections)
             ValidateExpression(projection.Expression);
 
+        foreach (var groupBy in select.GroupBy)
+            ValidateExpression(groupBy);
+        foreach (var aggregate in select.Aggregates)
+            ValidateExpression(aggregate);
         foreach (var orderBy in select.OrderBy)
             ValidateExpression(orderBy.Expression);
 
         if (select.Where != null)
             ValidateExpression(select.Where);
+        if (select.Having != null)
+            ValidateExpression(select.Having);
         if (select.Limit != null)
             ValidateExpression(select.Limit);
         if (select.Offset != null)
