@@ -273,7 +273,7 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
-    public void LogicalPlannerExecutionAccessPath_ResidualPredicateFallsBack()
+    public void LogicalPlannerExecutionAccessPath_ResidualPredicateIsEvaluated()
     {
         DbHelper.Exec(_conn, "CREATE TABLE logical_exec_residual(id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
         DbHelper.Exec(_conn, "CREATE INDEX idx_logical_exec_residual_age ON logical_exec_residual(age)");
@@ -286,6 +286,24 @@ public class QueryOptimizationTests : IDisposable
 
         var rows = DbHelper.Column(_conn,
             "SELECT id FROM logical_exec_residual WHERE age = 30 AND name = 'keep'");
+
+        Assert.Equal(["1"], rows);
+    }
+
+    [Fact]
+    public void LogicalPlannerExecutionAccessPath_UnrecognizedResidualFallsBack()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE logical_exec_complex(id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_logical_exec_complex_age ON logical_exec_complex(age)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO logical_exec_complex VALUES
+                (1, 30, 'keep'),
+                (2, 30, 'drop'),
+                (3, 40, 'keep')
+        """);
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM logical_exec_complex WHERE age = 30 AND name || '' = 'keep'");
 
         Assert.Equal(["1"], rows);
     }

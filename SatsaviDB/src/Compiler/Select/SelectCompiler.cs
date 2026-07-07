@@ -1436,7 +1436,7 @@ public static partial class SelectCompiler
                type.StartsWith("DEC", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static QueryPlan? TryBuildLogicalExecutionAccessPath(Select sel, DatabaseSchema schema)
+    private static QueryPlan? TryBuildLogicalExecutionAccessPath(Select sel, DatabaseSchema schema, bool caseSensitiveLike)
     {
         if (sel.From.Count != 1 ||
             sel.From[0].TableName == null ||
@@ -1456,8 +1456,28 @@ public static partial class SelectCompiler
             if (accessPath == null)
                 return null;
 
-            var whereTerms = CollectWhereTerms(sel.Where);
-            if (whereTerms.Count == 0 || accessPath.UsedTerms.Count != whereTerms.Count)
+            if (accessPath.UsedTerms.Count == 0)
+                return null;
+
+            var residualWhere = RemovePlannedAccessTerms(sel.Where, accessPath);
+            if (residualWhere != null && accessPath.RemainingTerms.Count == 0)
+                return null;
+            if (residualWhere != null && sel.OrderBy is { Count: > 0 })
+                return null;
+
+            var source = sel.From[0];
+            var tableName = source.TableName!;
+            var table = schema.FindTable(tableName, source.SchemaName ?? "main");
+            if (table == null)
+                return null;
+
+            var oldAccessPath = SelectQueryPlan(
+                CollectWhereTerms(sel.Where),
+                source.Alias ?? tableName,
+                table,
+                schema,
+                caseSensitiveLike);
+            if (!SameExecutionAccessPath(accessPath, oldAccessPath))
                 return null;
 
             return accessPath;
@@ -1489,6 +1509,30 @@ public static partial class SelectCompiler
         return null;
     }
 
+    private static bool SameExecutionAccessPath(QueryPlan left, QueryPlan right)
+    {
+        if (left.Type != right.Type)
+            return false;
+
+        if (!string.Equals(left.IndexName ?? "", right.IndexName ?? "", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return (left.IndexPrefixTerms?.Count ?? 0) == (right.IndexPrefixTerms?.Count ?? 0);
+    }
+
+    private static void MarkUntrackedResidualIfNeeded(Expr? where, QueryPlan plan)
+    {
+        var residualWhere = RemovePlannedAccessTerms(where, plan);
+        if (residualWhere == null || plan.RemainingTerms.Count > 0)
+            return;
+
+        plan.RemainingTerms.Add(new WhereTerm
+        {
+            ExprSql = StatementSerializer.ExprToSql(residualWhere),
+            ValueExpr = residualWhere,
+        });
+    }
+
     internal static void CompileSelect(
         Select sel,
         VdbeBuilder b,
@@ -1507,7 +1551,7 @@ public static partial class SelectCompiler
         var selectPlan = SelectPlanBuilder.Build(sel, schema, caseSensitiveLike, out var plannedForExecution);
         sel = plannedForExecution;
         PlanInvariantValidator.Validate(sel, selectPlan, schema);
-        var logicalExecutionAccessPath = TryBuildLogicalExecutionAccessPath(sel, schema);
+        var logicalExecutionAccessPath = TryBuildLogicalExecutionAccessPath(sel, schema, caseSensitiveLike);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
 
@@ -3101,6 +3145,7 @@ public static partial class SelectCompiler
                     ?? logicalExecutionAccessPath
                     ?? selectPlan.SingleTableAccessPath
                     ?? SelectQueryPlan(terms, tAlias, tInfo, schema, caseSensitiveLike);
+                MarkUntrackedResidualIfNeeded(sel.Where, qplan);
 
                 if (qplan.Type == QueryPlan.PlanType.RowidEquality)
                 {

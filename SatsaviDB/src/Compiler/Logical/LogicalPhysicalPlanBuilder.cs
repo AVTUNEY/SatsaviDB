@@ -218,6 +218,7 @@ public static class LogicalPhysicalPlanBuilder
                     EqualityTerm = term.WhereTerm,
                 };
                 plan.UsedTerms.Add(term.WhereTerm);
+                PopulateRemainingTerms(plan, predicate.Source);
                 physical = new PhysicalPlanNode(
                     PhysicalPlanKind.RowidSeek,
                     $"ROWID SEEK {table.Name}")
@@ -254,6 +255,7 @@ public static class LogicalPhysicalPlanBuilder
             rangePlan.UsedTerms.Add(lower.Value.WhereTerm);
         if (upper != null)
             rangePlan.UsedTerms.Add(upper.Value.WhereTerm);
+        PopulateRemainingTerms(rangePlan, predicate.Source);
 
         physical = new PhysicalPlanNode(
             PhysicalPlanKind.RowidRangeScan,
@@ -472,6 +474,7 @@ public static class LogicalPhysicalPlanBuilder
                     plan.UsedTerms.Add(lower.Value.WhereTerm);
                 if (upper != null)
                     plan.UsedTerms.Add(upper.Value.WhereTerm);
+                PopulateRemainingTerms(plan, predicate.Source);
                 return true;
             }
         }
@@ -487,7 +490,52 @@ public static class LogicalPhysicalPlanBuilder
         };
         foreach (var term in prefixTerms)
             plan.UsedTerms.Add(term);
+        PopulateRemainingTerms(plan, predicate.Source);
         return true;
+    }
+
+    private static void PopulateRemainingTerms(QueryPlan plan, Expr? predicate)
+    {
+        plan.RemainingTerms.Clear();
+        plan.RemainingTerms.AddRange(QueryPlanningHelpers.CollectWhereTerms(predicate));
+        foreach (var term in plan.UsedTerms)
+            RemoveMatchingTerm(plan.RemainingTerms, term);
+    }
+
+    private static void RemoveMatchingTerm(List<WhereTerm> terms, WhereTerm usedTerm)
+    {
+        for (int i = 0; i < terms.Count; i++)
+        {
+            if (WhereTermsMatch(terms[i], usedTerm))
+            {
+                terms.RemoveAt(i);
+                return;
+            }
+        }
+    }
+
+    private static bool WhereTermsMatch(WhereTerm left, WhereTerm right)
+    {
+        if (!string.Equals(left.Op, right.Op, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (!string.Equals(left.ColName, right.ColName, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (!string.IsNullOrEmpty(left.TableAlias) &&
+            !string.IsNullOrEmpty(right.TableAlias) &&
+            !string.Equals(left.TableAlias, right.TableAlias, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!string.Equals(left.ExprSql ?? "", right.ExprSql ?? "", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return string.Equals(
+            StatementSerializer.ExprToSql(left.ValueExpr),
+            StatementSerializer.ExprToSql(right.ValueExpr),
+            StringComparison.OrdinalIgnoreCase);
     }
 
     private static void CollectRowidPredicateTerms(

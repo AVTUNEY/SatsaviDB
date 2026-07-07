@@ -486,6 +486,28 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void PhysicalPlan_IndexSeekKeepsResidualTerms()
+    {
+        var users = Table("users",
+            Column("id", "INT", primaryKey: true),
+            Column("name", "TEXT"),
+            Column("age", "INT"));
+        var schema = SchemaWith(users);
+        schema.AddIndex(Index("idx_users_age", users, "age"));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age = 30 AND name = 'alice'");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal("age", Assert.Single(seek.AccessPath!.UsedTerms).ColName);
+        var residual = Assert.Single(seek.AccessPath.RemainingTerms);
+        Assert.Equal("name", residual.ColName);
+        Assert.Equal("=", residual.Op);
+    }
+
+    [Fact]
     public void PhysicalPlan_UsesIndexRangeForIndexedColumnRange()
     {
         var users = Table("users",
