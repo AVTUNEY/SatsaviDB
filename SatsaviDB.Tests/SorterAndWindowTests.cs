@@ -202,6 +202,34 @@ public sealed class SorterCompareTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_EqualityPrefixIndex_StreamsWithTableLookupForAggregateArgs()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales_stream_qty (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, qty INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_stream_qty_category_amount ON sales_stream_qty(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_qty VALUES (1,7,20,2)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_qty VALUES (2,8,10,9)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_qty VALUES (3,7,10,4)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_qty VALUES (4,7,20,5)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_qty VALUES (5,8,20,7)");
+
+        var result = DbHelper.Query(_conn,
+            "SELECT amount, COUNT(*), SUM(qty) FROM sales_stream_qty WHERE category = 7 GROUP BY amount");
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal(new[] { "10", "1", "4" }, result[0]);
+        Assert.Equal(new[] { "20", "2", "7" }, result[1]);
+
+        var opcodes = DbHelper.Query(_conn,
+            "EXPLAIN SELECT amount, COUNT(*), SUM(qty) FROM sales_stream_qty WHERE category = 7 GROUP BY amount");
+
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "SorterOpen"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "SeekGE"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "IdxGT"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "NotExists"));
+    }
+
+    [Fact]
     public void Explain_NonCoveringIndexedGroupBy_UsesHashGroupAgg()
     {
         DbHelper.Exec(_conn, "CREATE INDEX idx_t_grp ON t(grp)");

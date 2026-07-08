@@ -5690,6 +5690,7 @@ public static partial class SelectCompiler
             QueryPlan? streamingGroupByIndexPlan = null;
             int streamingGroupByKeyOffset = 0;
             bool isStreamingGroupBy = false;
+            bool isEqualityPrefixStreamingGroupBy = false;
             bool isRowidStreamingGroupBy = false;
             if (hasGroupBy && !hasAggOrderBy && cursorMap.Count == 1 && sel.Where == null
                 && hiddenWrappedAggs.Count == 0 && wrappedAggColSet.Count == 0
@@ -5761,6 +5762,7 @@ public static partial class SelectCompiler
                                     streamingGroupByIndexPlan = qplan;
                                     streamingGroupByKeyOffset = prefixCount;
                                     isStreamingGroupBy = true;
+                                    isEqualityPrefixStreamingGroupBy = true;
                                 }
                             }
                         }
@@ -5849,7 +5851,7 @@ public static partial class SelectCompiler
             }
             if (isStreamingGroupBy && !isCoveringGroupBy)
             {
-                if (!isRowidStreamingGroupBy)
+                if (!isRowidStreamingGroupBy && !isEqualityPrefixStreamingGroupBy)
                 {
                     isStreamingGroupBy = false;
                     streamingGroupByIndex = null;
