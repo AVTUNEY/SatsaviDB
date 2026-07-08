@@ -725,6 +725,71 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void PhysicalPlan_StreamingAggregateExposesGroupKeyOrdering()
+    {
+        var sales = Table("sales",
+            Column("id", "INT", primaryKey: true),
+            Column("category", "INT"),
+            Column("amount", "INT"));
+        var schema = SchemaWith(sales);
+        schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
+        var bound = Bind(schema,
+            "SELECT category, amount, COUNT(*) FROM sales WHERE category >= 1 GROUP BY category, amount");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var aggregate = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Equal(PhysicalAggregateStrategy.Streaming, aggregate.AggregateStrategy);
+        Assert.Equal(new[] { "category", "amount" },
+            aggregate.Properties.ProvidedOrdering.Select(o => o.Column.ColumnName).ToArray());
+    }
+
+    [Fact]
+    public void PhysicalPlan_RemovesSortAfterStreamingAggregateForGroupKeyPrefix()
+    {
+        var sales = Table("sales",
+            Column("id", "INT", primaryKey: true),
+            Column("category", "INT"),
+            Column("amount", "INT"));
+        var schema = SchemaWith(sales);
+        schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
+        var bound = Bind(schema,
+            "SELECT category, amount, COUNT(*) FROM sales WHERE category >= 1 GROUP BY category, amount ORDER BY category LIMIT 2");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        Assert.Equal(PhysicalPlanKind.Project, physical.Kind);
+        var limit = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Limit, limit.Kind);
+        var aggregate = Assert.Single(limit.Children);
+        Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Equal(PhysicalAggregateStrategy.Streaming, aggregate.AggregateStrategy);
+    }
+
+    [Fact]
+    public void PhysicalPlan_KeepsSortAfterStreamingAggregateForNonPrefixGroupKeyOrder()
+    {
+        var sales = Table("sales",
+            Column("id", "INT", primaryKey: true),
+            Column("category", "INT"),
+            Column("amount", "INT"));
+        var schema = SchemaWith(sales);
+        schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
+        var bound = Bind(schema,
+            "SELECT category, amount, COUNT(*) FROM sales WHERE category >= 1 GROUP BY category, amount ORDER BY amount LIMIT 2");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var limit = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Limit, limit.Kind);
+        var sort = Assert.Single(limit.Children);
+        Assert.Equal(PhysicalPlanKind.Sort, sort.Kind);
+        var aggregate = Assert.Single(sort.Children);
+        Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+    }
+
+    [Fact]
     public void PhysicalPlan_UsesIndexRangeForIndexedColumnRange()
     {
         var users = Table("users",

@@ -147,13 +147,18 @@ public static class LogicalPhysicalPlanBuilder
         var detail = node.GroupBy.Count == 0
             ? $"{AggregateStrategyName(strategy)} AGGREGATE global"
             : $"{AggregateStrategyName(strategy)} AGGREGATE group by {DescribeGroupBy(node)}";
-        return new PhysicalPlanNode(
+        var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Aggregate,
             detail)
         {
             Predicate = node.Predicate?.Source,
             AggregateStrategy = strategy,
         }.Add(child);
+
+        if (strategy == PhysicalAggregateStrategy.Streaming)
+            AddStreamingAggregateProperties(physical, child, node.GroupBy);
+
+        return physical;
     }
 
     private static PhysicalAggregateStrategy ChooseAggregateStrategy(LogicalPlanNode node, PhysicalPlanNode child)
@@ -577,6 +582,46 @@ public static class LogicalPhysicalPlanBuilder
         }
 
         return true;
+    }
+
+    private static void AddStreamingAggregateProperties(
+        PhysicalPlanNode aggregate,
+        PhysicalPlanNode child,
+        IReadOnlyList<BoundExpression> groupBy)
+    {
+        int providedIndex = 0;
+        foreach (var expression in groupBy)
+        {
+            if (expression.Column == null)
+                return;
+
+            var groupColumn = ToPhysicalColumn(expression.Column);
+            if (ContainsPhysicalColumn(child.Properties.EqualityColumns, groupColumn))
+            {
+                AddEqualityColumn(aggregate, groupColumn);
+                continue;
+            }
+
+            while (providedIndex < child.Properties.ProvidedOrdering.Count &&
+                   ContainsPhysicalColumn(child.Properties.EqualityColumns, child.Properties.ProvidedOrdering[providedIndex].Column))
+            {
+                providedIndex++;
+            }
+
+            if (providedIndex >= child.Properties.ProvidedOrdering.Count)
+                return;
+
+            var childOrdering = child.Properties.ProvidedOrdering[providedIndex];
+            if (!SamePhysicalColumn(childOrdering.Column, groupColumn))
+                return;
+
+            aggregate.Properties.ProvidedOrdering.Add(new PhysicalOrdering
+            {
+                Column = groupColumn,
+                Descending = childOrdering.Descending
+            });
+            providedIndex++;
+        }
     }
 
     private static bool ContainsPhysicalColumn(

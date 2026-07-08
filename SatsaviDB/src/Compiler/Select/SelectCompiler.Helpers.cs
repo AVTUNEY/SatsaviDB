@@ -2806,7 +2806,7 @@ public static partial class SelectCompiler
 
     private static bool AggregateOrderByMatchesGroupBy(List<Expr>? groupBy, List<OrderByItem>? orderBy)
     {
-        if (groupBy == null || orderBy == null || groupBy.Count == 0 || orderBy.Count != groupBy.Count)
+        if (groupBy == null || orderBy == null || groupBy.Count == 0 || orderBy.Count == 0 || orderBy.Count > groupBy.Count)
             return false;
 
         for (int i = 0; i < orderBy.Count; i++)

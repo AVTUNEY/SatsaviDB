@@ -269,6 +269,44 @@ public sealed class SorterCompareTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_IndexOrder_OrderByGroupKeyPrefixAvoidsOutputSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales_stream_prefix (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, qty INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_stream_prefix_category_amount ON sales_stream_prefix(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_prefix VALUES (1,2,20,2)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_prefix VALUES (2,1,30,4)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_prefix VALUES (3,1,10,5)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_prefix VALUES (4,2,10,9)");
+
+        var result = DbHelper.Query(_conn,
+            "SELECT category, amount, COUNT(*) FROM sales_stream_prefix GROUP BY category, amount ORDER BY category LIMIT 2");
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal("1", result[0][0]);
+        Assert.Equal("1", result[1][0]);
+
+        var opcodes = DbHelper.Query(_conn,
+            "EXPLAIN SELECT category, amount, COUNT(*) FROM sales_stream_prefix GROUP BY category, amount ORDER BY category LIMIT 2");
+
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "SorterOpen"));
+    }
+
+    [Fact]
+    public void GroupBy_IndexOrder_OrderByNonPrefixGroupKeyKeepsOutputSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales_stream_nonprefix (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, qty INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_stream_nonprefix_category_amount ON sales_stream_nonprefix(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_nonprefix VALUES (1,2,20,2)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_nonprefix VALUES (2,1,30,4)");
+
+        var opcodes = DbHelper.Query(_conn,
+            "EXPLAIN SELECT category, amount, SUM(qty) FROM sales_stream_nonprefix GROUP BY category, amount ORDER BY amount");
+
+        Assert.Contains(opcodes, r => r.Any(c => c == "SorterOpen"));
+    }
+
+    [Fact]
     public void Explain_NonCoveringIndexedGroupBy_UsesHashGroupAgg()
     {
         DbHelper.Exec(_conn, "CREATE INDEX idx_t_grp ON t(grp)");
