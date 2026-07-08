@@ -1541,6 +1541,8 @@ public static partial class SelectCompiler
         StringInterningPool? pool,
         bool caseSensitiveLike)
     {
+        if (PhysicalPlanCompiler.TryCompile(sel, b, schema, pool, caseSensitiveLike))
+            return;
 
         if (sel.Prior != null)
         {
