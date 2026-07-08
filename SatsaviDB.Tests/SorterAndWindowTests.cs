@@ -152,6 +152,56 @@ public sealed class SorterCompareTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_IntegerPrimaryKey_StreamsWithoutGroupAggState()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE pk_stream (id INTEGER PRIMARY KEY, val INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO pk_stream VALUES (3,30)");
+        DbHelper.Exec(_conn, "INSERT INTO pk_stream VALUES (1,10)");
+        DbHelper.Exec(_conn, "INSERT INTO pk_stream VALUES (2,20)");
+
+        var result = DbHelper.Query(_conn,
+            "SELECT id, COUNT(*), SUM(val) FROM pk_stream WHERE val >= 20 GROUP BY id");
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal(new[] { "2", "1", "20" }, result[0]);
+        Assert.Equal(new[] { "3", "1", "30" }, result[1]);
+
+        var opcodes = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, COUNT(*), SUM(val) FROM pk_stream WHERE val >= 20 GROUP BY id");
+
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "SorterOpen"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "AggStep"));
+    }
+
+    [Fact]
+    public void GroupBy_EqualityPrefixIndex_StreamsWithinPrefix()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales_stream (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_stream_category_amount ON sales_stream(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream VALUES (1,7,20)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream VALUES (2,8,10)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream VALUES (3,7,10)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream VALUES (4,7,20)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream VALUES (5,8,20)");
+
+        var result = DbHelper.Query(_conn,
+            "SELECT amount, COUNT(*) FROM sales_stream WHERE category = 7 GROUP BY amount");
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal(new[] { "10", "1" }, result[0]);
+        Assert.Equal(new[] { "20", "2" }, result[1]);
+
+        var opcodes = DbHelper.Query(_conn,
+            "EXPLAIN SELECT amount, COUNT(*) FROM sales_stream WHERE category = 7 GROUP BY amount");
+
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "SorterOpen"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "SeekGE"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "IdxGT"));
+    }
+
+    [Fact]
     public void Explain_NonCoveringIndexedGroupBy_UsesHashGroupAgg()
     {
         DbHelper.Exec(_conn, "CREATE INDEX idx_t_grp ON t(grp)");

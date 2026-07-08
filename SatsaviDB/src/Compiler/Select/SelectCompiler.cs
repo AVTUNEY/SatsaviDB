@@ -5687,7 +5687,10 @@ public static partial class SelectCompiler
             }
 
             IndexInfo? streamingGroupByIndex = null;
+            QueryPlan? streamingGroupByIndexPlan = null;
+            int streamingGroupByKeyOffset = 0;
             bool isStreamingGroupBy = false;
+            bool isRowidStreamingGroupBy = false;
             if (hasGroupBy && !hasAggOrderBy && cursorMap.Count == 1 && sel.Where == null
                 && hiddenWrappedAggs.Count == 0 && wrappedAggColSet.Count == 0
                 && filterSlotMap.Count == 0 && nGroupBy > 0)
@@ -5707,8 +5710,84 @@ public static partial class SelectCompiler
                                 if (!string.Equals(idx.Columns[i], gbCols[i], StringComparison.OrdinalIgnoreCase))
                                 { matches = false; break; }
                             }
-                            if (matches) { streamingGroupByIndex = idx; isStreamingGroupBy = true; break; }
+                            if (matches) { streamingGroupByIndex = idx; isStreamingGroupBy = true; streamingGroupByKeyOffset = 0; break; }
                         }
+                    }
+                }
+            }
+
+            if (!isStreamingGroupBy &&
+                hasGroupBy &&
+                !hasAggOrderBy &&
+                cursorMap.Count == 1 &&
+                sel.Where != null &&
+                hiddenWrappedAggs.Count == 0 &&
+                wrappedAggColSet.Count == 0 &&
+                filterSlotMap.Count == 0 &&
+                nGroupBy > 0)
+            {
+                bool allGroupBySimple = sel.GroupBy!.All(g => g.Kind == ExprKind.Column && g.Name != null);
+                if (allGroupBySimple)
+                {
+                    var tableEntry = ctx.Tables.Find(t => t.Cursor == cursorMap[0].cursor);
+                    if (!string.IsNullOrEmpty(tableEntry.Alias) && tableEntry.Table != null)
+                    {
+                        var terms = CollectWhereTerms(sel.Where);
+                        var qplan = SelectQueryPlan(terms, tableEntry.Alias, tableEntry.Table, schema);
+                        if (qplan.Type == QueryPlan.PlanType.IndexEquality &&
+                            qplan.IndexPrefixTerms is { Count: > 0 } &&
+                            qplan.RemainingTerms.Count == 0)
+                        {
+                            var idx = schema.FindIndex(qplan.IndexName!);
+                            int prefixCount = qplan.IndexPrefixTerms.Count;
+                            if (idx != null && idx.Columns.Count >= prefixCount + nGroupBy)
+                            {
+                                bool matches = true;
+                                for (int i = 0; i < nGroupBy; i++)
+                                {
+                                    if (!string.Equals(
+                                            idx.Columns[prefixCount + i],
+                                            sel.GroupBy![i].Name,
+                                            StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        matches = false;
+                                        break;
+                                    }
+                                }
+
+                                if (matches)
+                                {
+                                    streamingGroupByIndex = idx;
+                                    streamingGroupByIndexPlan = qplan;
+                                    streamingGroupByKeyOffset = prefixCount;
+                                    isStreamingGroupBy = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isStreamingGroupBy &&
+                hasGroupBy &&
+                !hasAggOrderBy &&
+                cursorMap.Count == 1 &&
+                hiddenWrappedAggs.Count == 0 &&
+                wrappedAggColSet.Count == 0 &&
+                filterSlotMap.Count == 0 &&
+                !sel.Distinct &&
+                nGroupBy == 1 &&
+                sel.GroupBy![0].Kind == ExprKind.Column)
+            {
+                string? groupColumnName = sel.GroupBy[0].Name;
+                if (groupColumnName != null)
+                {
+                    var tableEntry = ctx.Tables.Find(t => t.Cursor == cursorMap[0].cursor);
+                    var pkColumn = tableEntry.Table?.FindColumn(groupColumnName);
+                    if (pkColumn != null && IsIntegerPrimaryKey(pkColumn))
+                    {
+                        isStreamingGroupBy = true;
+                        isRowidStreamingGroupBy = true;
                     }
                 }
             }
@@ -5770,8 +5849,11 @@ public static partial class SelectCompiler
             }
             if (isStreamingGroupBy && !isCoveringGroupBy)
             {
-                isStreamingGroupBy = false;
-                streamingGroupByIndex = null;
+                if (!isRowidStreamingGroupBy)
+                {
+                    isStreamingGroupBy = false;
+                    streamingGroupByIndex = null;
+                }
             }
 
             bool canUseHashGroupByFastPath =
@@ -5802,9 +5884,17 @@ public static partial class SelectCompiler
 
             if (isStreamingGroupBy)
             {
-                int gbIdxCsr = cursorCount++;
-                b.AllocCursor(gbIdxCsr + 1);
-                b.AddOp4Str(Opcode.OpenIndex, gbIdxCsr, 0, 0, streamingGroupByIndex!.Name);
+                int gbScanCsr;
+                if (isRowidStreamingGroupBy)
+                {
+                    gbScanCsr = cursorMap[0].cursor;
+                }
+                else
+                {
+                    gbScanCsr = cursorCount++;
+                    b.AllocCursor(gbScanCsr + 1);
+                    b.AddOp4Str(Opcode.OpenIndex, gbScanCsr, 0, 0, streamingGroupByIndex!.Name);
+                }
 
                 foreach (var (ci, fn, _, star, _) in aggInfoList)
                 {
@@ -5835,19 +5925,50 @@ public static partial class SelectCompiler
                 }
 
                 int gbEndLabel = b.MakeLabel();
-                b.AddOp2(Opcode.Rewind, gbIdxCsr, gbEndLabel);
+                int gbScanEndLabel = b.MakeLabel();
+                int? streamingPrefixStop = null;
+                int streamingPrefixCols = 0;
+                if (!isRowidStreamingGroupBy && streamingGroupByIndexPlan?.IndexPrefixTerms is { Count: > 0 } prefixTerms)
+                {
+                    streamingPrefixCols = prefixTerms.Count;
+                    int prefixReg = ctx.AllocTemp(streamingPrefixCols);
+                    for (int i = 0; i < prefixTerms.Count; i++)
+                        ExprCompiler.Compile(prefixTerms[i].ValueExpr, prefixReg + i, ctx);
+                    b.AddOp4Int(Opcode.SeekGE, gbScanCsr, gbScanEndLabel, prefixReg, streamingPrefixCols);
+                    streamingPrefixStop = prefixReg;
+                }
+                else
+                {
+                    b.AddOp2(Opcode.Rewind, gbScanCsr, gbScanEndLabel);
+                }
+
                 int gbLoopTop = b.Vdbe.NOp;
+                if (streamingPrefixStop.HasValue)
+                    b.AddOp4Int(Opcode.IdxGT, gbScanCsr, gbScanEndLabel, streamingPrefixStop.Value, streamingPrefixCols);
+
+                int gbSkipRowLabel = b.MakeLabel();
+                bool streamingIndexCoversWhere = streamingGroupByIndexPlan != null &&
+                    streamingGroupByIndexPlan.RemainingTerms.Count == 0;
+                if (sel.Where != null && !streamingIndexCoversWhere)
+                {
+                    int condReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(sel.Where, condReg, ctx);
+                    b.AddOp2(Opcode.IfNot, condReg, gbSkipRowLabel);
+                }
 
                 if (isCoveringGroupBy)
                 {
                     for (int k = 0; k < nGroupBy; k++)
-                        b.AddOp3(Opcode.Column, gbIdxCsr, k, curGbBase + k);
+                        b.AddOp3(Opcode.Column, gbScanCsr, streamingGroupByKeyOffset + k, curGbBase + k);
                 }
                 else
                 {
-                    int gbRowidTmp = ctx.AllocTemp();
-                    b.AddOp2(Opcode.IdxRowid, gbIdxCsr, gbRowidTmp);
-                    b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, gbEndLabel, gbRowidTmp);
+                    if (!isRowidStreamingGroupBy)
+                    {
+                        int gbRowidTmp = ctx.AllocTemp();
+                        b.AddOp2(Opcode.IdxRowid, gbScanCsr, gbRowidTmp);
+                        b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, gbEndLabel, gbRowidTmp);
+                    }
                     for (int k = 0; k < nGroupBy; k++)
                         ExprCompiler.Compile(sel.GroupBy![k], curGbBase + k, ctx);
                 }
@@ -5916,8 +6037,10 @@ public static partial class SelectCompiler
                     else
                         b.AddOp4Str(Opcode.AggStep, 0, 0, resultBase + ci4, fn4);
                 }
-                b.AddOp2(Opcode.Next, gbIdxCsr, gbLoopTop);
+                b.ResolveLabel(gbSkipRowLabel);
+                b.AddOp2(Opcode.Next, gbScanCsr, gbLoopTop);
 
+                b.ResolveLabel(gbScanEndLabel);
                 int afterFinalSL = b.MakeLabel();
                 b.AddOp2(Opcode.If, firstRowFlagS, afterFinalSL);
                 foreach (var (ci6, fn6, _, star6Final, _) in aggInfoList)
