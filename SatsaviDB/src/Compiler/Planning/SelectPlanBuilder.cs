@@ -319,7 +319,7 @@ public static class SelectPlanBuilder
         bool caseSensitiveLike)
     {
         var terms = QueryPlanningHelpers.CollectWhereTerms(where);
-        return SelectCompiler.SelectQueryPlan(terms, alias, table, schema, caseSensitiveLike);
+        return AccessPathPlanner.Plan(terms, alias, table, schema, caseSensitiveLike);
     }
 
     private static PhysicalPlanNode CreateScanNode(TableInfo table, string alias, QueryPlan accessPath)
