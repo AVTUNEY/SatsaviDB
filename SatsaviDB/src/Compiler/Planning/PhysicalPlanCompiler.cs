@@ -103,10 +103,22 @@ internal static class PhysicalPlanCompiler
             return false;
         var from = select.From[0];
 
+        bool canUseReverseIndexRangeOrder =
+            accessKind == AccessKind.IndexRangeScan &&
+            accessNode.AccessPath?.IndexName != null &&
+            schema.FindIndex(accessNode.AccessPath.IndexName) is { } reverseRangeIndex &&
+            CanUseReverseIndexRangeOrder(select, table, reverseRangeIndex, accessNode.AccessPath);
+        bool canUseReverseRowidRangeOrder =
+            accessKind == AccessKind.RowidRangeScan &&
+            accessNode.AccessPath != null &&
+            CanUseReverseRowidRangeOrder(select, table, accessNode.AccessPath);
+
         if (select.Where != null &&
             select.OrderBy is { Count: > 0 } &&
             accessKind != AccessKind.TableScan &&
-            needsSort)
+            needsSort &&
+            !canUseReverseIndexRangeOrder &&
+            !canUseReverseRowidRangeOrder)
         {
             return false;
         }
@@ -1103,11 +1115,15 @@ internal static class PhysicalPlanCompiler
         OpenReadTable(table, cursor, b);
 
         var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
+        bool reverseRangeScan = needsSort && CanUseReverseRowidRangeOrder(select, table, accessPath);
+        if (reverseRangeScan)
+            needsSort = false;
+
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
 
-        int loopTop = EmitRowidRangePosition(accessPath, cursor, ctx, b, endLabel);
+        int loopTop = EmitRowidRangePosition(accessPath, cursor, ctx, b, endLabel, reverseRangeScan);
 
         int skipRowLabel = b.MakeLabel();
         if (select.Where != null)
@@ -1121,7 +1137,7 @@ internal static class PhysicalPlanCompiler
         EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, cursor, loopTop);
+        b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, cursor, loopTop);
         b.ResolveLabel(endLabel);
         EmitSortDrain(sort, projectedColumns.Count, limit, b);
         b.AddOp0(Opcode.Halt);
@@ -1261,19 +1277,37 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        var index = schema.FindIndex(accessPath.IndexName!);
+        bool reverseRangeScan = needsSort &&
+            index != null &&
+            CanUseReverseIndexRangeOrder(select, table, index, accessPath);
+        if (reverseRangeScan)
+            needsSort = false;
+
+        bool covering = !needsSort &&
+            index != null &&
+            CanUseCoveringIndex(select, table, index, projectedColumns);
+        if (covering)
+            OpenReadIndex(accessPath.IndexName!, indexCursor, b);
+        else
+            OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
 
         var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        if (covering)
+            AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
 
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
-        int loopTop = EmitIndexRangePosition(accessPath, indexCursor, ctx, b, endLabel);
+        int loopTop = EmitIndexRangePosition(accessPath, indexCursor, ctx, b, endLabel, reverseRangeScan);
 
-        int rowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
         int skipRowLabel = b.MakeLabel();
-        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        if (!covering)
+        {
+            int rowidReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+            b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        }
 
         if (select.Where != null)
         {
@@ -1286,7 +1320,7 @@ internal static class PhysicalPlanCompiler
         EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);
         b.ResolveLabel(endLabel);
         EmitSortDrain(sort, projectedColumns.Count, limit, b);
         b.AddOp0(Opcode.Halt);
@@ -1328,8 +1362,36 @@ internal static class PhysicalPlanCompiler
         int cursor,
         CompileContext ctx,
         VdbeBuilder b,
-        int endLabel)
+        int endLabel,
+        bool reverseRangeScan = false)
     {
+        if (reverseRangeScan)
+        {
+            if (accessPath.UpperBound != null)
+            {
+                int reverseUpperReg = ctx.AllocTemp();
+                ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, reverseUpperReg, ctx);
+                b.AddOp4Int(accessPath.UpperOp == "<=" ? Opcode.SeekLE : Opcode.SeekLT, cursor, endLabel, reverseUpperReg, 1);
+            }
+            else
+            {
+                b.AddOp2(Opcode.Last, cursor, endLabel);
+            }
+
+            int reverseLoopTop = b.Vdbe.NOp;
+            if (accessPath.LowerBound != null)
+            {
+                int lowerReg = ctx.AllocTemp();
+                ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, lowerReg, ctx);
+                int reverseCurrentRowidReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Rowid, cursor, reverseCurrentRowidReg);
+                var stopOpcode = accessPath.LowerOp == ">=" ? Opcode.Lt : Opcode.Le;
+                b.AddOp3(stopOpcode, reverseCurrentRowidReg, endLabel, lowerReg);
+            }
+
+            return reverseLoopTop;
+        }
+
         if (accessPath.LowerBound != null)
         {
             int lowerReg = ctx.AllocTemp();
@@ -1365,11 +1427,39 @@ internal static class PhysicalPlanCompiler
         int indexCursor,
         CompileContext ctx,
         VdbeBuilder b,
-        int endLabel)
+        int endLabel,
+        bool reverseRangeScan = false)
     {
         int prefixKeyCols = accessPath.IndexPrefixTerms?.Count ?? 0;
         int keyCols = prefixKeyCols + 1;
         int keyReg = ctx.AllocTemp(keyCols);
+
+        if (reverseRangeScan)
+        {
+            if (accessPath.UpperBound != null)
+            {
+                CompileIndexPrefix(accessPath, keyReg, ctx);
+                ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
+                var seekOp = accessPath.UpperOp == "<=" ? Opcode.SeekLE : Opcode.SeekLT;
+                b.AddOp4Int(seekOp, indexCursor, endLabel, keyReg, keyCols);
+            }
+            else
+            {
+                b.AddOp2(Opcode.Last, indexCursor, endLabel);
+            }
+
+            int reverseLoopTop = b.Vdbe.NOp;
+            if (accessPath.LowerBound != null)
+            {
+                int lowerReg = ctx.AllocTemp(keyCols);
+                CompileIndexPrefix(accessPath, lowerReg, ctx);
+                ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, lowerReg + prefixKeyCols, ctx);
+                var stopOp = accessPath.LowerOp == ">=" ? Opcode.IdxLT : Opcode.IdxLE;
+                b.AddOp4Int(stopOp, indexCursor, endLabel, lowerReg, keyCols);
+            }
+
+            return reverseLoopTop;
+        }
 
         if (accessPath.LowerBound != null)
         {
@@ -1659,6 +1749,69 @@ internal static class PhysicalPlanCompiler
                     new CompileContext.ColumnReadOverride(indexCursor, indexColumn, false);
             }
         }
+    }
+
+    private static bool CanUseReverseRowidRangeOrder(
+        Select select,
+        TableInfo table,
+        QueryPlan accessPath)
+    {
+        if (accessPath.Type != QueryPlan.PlanType.RowidRange ||
+            select.OrderBy is not { Count: 1 } ||
+            !select.OrderBy[0].Desc ||
+            select.WithTies)
+        {
+            return false;
+        }
+
+        var orderExpr = select.OrderBy[0].Expr;
+        if (orderExpr.Kind != ExprKind.Column || orderExpr.Name == null)
+            return false;
+
+        var orderColumn = table.FindColumn(orderExpr.Name);
+        return orderColumn != null && QueryPlanningHelpers.IsIntegerPrimaryKey(orderColumn);
+    }
+
+    private static bool CanUseReverseIndexRangeOrder(
+        Select select,
+        TableInfo table,
+        IndexInfo index,
+        QueryPlan accessPath)
+    {
+        if (accessPath.Type != QueryPlan.PlanType.IndexRange ||
+            accessPath.IndexPrefixTerms is { Count: > 0 } ||
+            select.OrderBy is not { Count: 1 } ||
+            !select.OrderBy[0].Desc ||
+            select.WithTies)
+        {
+            return false;
+        }
+
+        var orderExpr = select.OrderBy[0].Expr;
+        if (orderExpr.Kind != ExprKind.Column || orderExpr.Name == null)
+            return false;
+
+        var orderColumn = table.FindColumn(orderExpr.Name);
+        if (orderColumn == null)
+            return false;
+
+        if (accessPath.LowerBound != null &&
+            !string.Equals(accessPath.LowerBound.Value.ColName, orderColumn.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (accessPath.UpperBound != null &&
+            !string.Equals(accessPath.UpperBound.Value.ColName, orderColumn.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        int indexColumn = FindIndexColumn(index, orderColumn.Name);
+        if (indexColumn != 0)
+            return false;
+
+        return index.Descending.Count <= indexColumn || !index.Descending[indexColumn];
     }
 
     private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)

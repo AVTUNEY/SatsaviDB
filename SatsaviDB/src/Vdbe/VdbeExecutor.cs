@@ -3072,7 +3072,39 @@ public sealed partial class VdbeExecutor
                 case Opcode.SeekLE:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.IndexData == null) break;
+                        if (cur?.IndexData == null)
+                        {
+                            if (cur?.PBtCursor == null) break;
+
+                            long rid = IntVal(aMem[op.P3]);
+                            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: true, out bool foundHigher);
+                            bool found = false;
+                            if (rc2 == ResultCode.OK)
+                            {
+                                if (foundHigher)
+                                {
+                                    rc2 = cur.PBtCursor.Previous(0);
+                                    found = rc2 == ResultCode.OK && !cur.PBtCursor.Eof();
+                                }
+                                else
+                                {
+                                    rc2 = cur.PBtCursor.Last(out int pRes);
+                                    found = rc2 == ResultCode.OK && pRes == 0;
+                                }
+                            }
+
+                            if (!found)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+
+                            InvalidateCursorRowCache(cur);
+                            cur.NullRow = false;
+                            break;
+                        }
+
                         int nCols = op.P4.I;
                         var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
 
@@ -3092,7 +3124,39 @@ public sealed partial class VdbeExecutor
                 case Opcode.SeekLT:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.IndexData == null) break;
+                        if (cur?.IndexData == null)
+                        {
+                            if (cur?.PBtCursor == null) break;
+
+                            long rid = IntVal(aMem[op.P3]);
+                            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: false, out bool foundGreaterOrEqual);
+                            bool found = false;
+                            if (rc2 == ResultCode.OK)
+                            {
+                                if (foundGreaterOrEqual)
+                                {
+                                    rc2 = cur.PBtCursor.Previous(0);
+                                    found = rc2 == ResultCode.OK && !cur.PBtCursor.Eof();
+                                }
+                                else
+                                {
+                                    rc2 = cur.PBtCursor.Last(out int pRes);
+                                    found = rc2 == ResultCode.OK && pRes == 0;
+                                }
+                            }
+
+                            if (!found)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+
+                            InvalidateCursorRowCache(cur);
+                            cur.NullRow = false;
+                            break;
+                        }
+
                         int nCols = op.P4.I;
                         var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
                         int pos = cur.IndexData.FindFirstGE(keys, nCols) - 1;

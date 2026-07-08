@@ -130,6 +130,34 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void RowidRangeDescendingOrder_StreamsReverseWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_rowid_range_desc (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_rowid_range_desc VALUES (1, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_rowid_range_desc VALUES (2, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_rowid_range_desc VALUES (3, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_rowid_range_desc VALUES (4, 'Drew')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_rowid_range_desc VALUES (5, 'Evan')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, name FROM physical_rowid_range_desc WHERE id > 1 AND id < 5 ORDER BY id DESC LIMIT 3");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "4", "Drew" }, rows[0]);
+        Assert.Equal(new[] { "3", "Cara" }, rows[1]);
+        Assert.Equal(new[] { "2", "Bob" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, name FROM physical_rowid_range_desc WHERE id > 1 AND id < 5 ORDER BY id DESC LIMIT 3");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SeekLT");
+        Assert.Contains(explain, r => r[1] == "Le");
+        Assert.Contains(explain, r => r[1] == "Prev");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
     public void IndexSeekProjection_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_index_seek (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
@@ -222,6 +250,66 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "OpenIndex");
         Assert.Contains(explain, r => r[1] == "SeekGE");
         Assert.Contains(explain, r => r[1] == "IdxGE");
+    }
+
+    [Fact]
+    public void CoveredIndexRangeProjection_AvoidsTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_range_cover (id INTEGER PRIMARY KEY, price INTEGER, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_range_cover_price_category ON physical_index_range_cover(price, category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_cover VALUES (1, 10, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_cover VALUES (2, 20, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_cover VALUES (3, 30, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_cover VALUES (4, 40, 'c')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT price, category FROM physical_index_range_cover WHERE price >= 20 AND price <= 40 AND category = 'b' ORDER BY price");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "20", "b" }, rows[0]);
+        Assert.Equal(new[] { "30", "b" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT price, category FROM physical_index_range_cover WHERE price >= 20 AND price <= 40 AND category = 'b' ORDER BY price");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
+    public void CoveredIndexRangeDescendingOrder_StreamsReverseWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_range_desc (id INTEGER PRIMARY KEY, price INTEGER, category TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_range_desc_price_category ON physical_index_range_desc(price, category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_desc VALUES (1, 10, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_desc VALUES (2, 20, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_desc VALUES (3, 30, 'c')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_desc VALUES (4, 40, 'd')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_desc VALUES (5, 50, 'e')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT price, category FROM physical_index_range_desc WHERE price >= 20 AND price <= 50 ORDER BY price DESC LIMIT 3");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "50", "e" }, rows[0]);
+        Assert.Equal(new[] { "40", "d" }, rows[1]);
+        Assert.Equal(new[] { "30", "c" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT price, category FROM physical_index_range_desc WHERE price >= 20 AND price <= 50 ORDER BY price DESC LIMIT 3");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekLE");
+        Assert.Contains(explain, r => r[1] == "IdxLT");
+        Assert.Contains(explain, r => r[1] == "Prev");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
     }
 
     [Fact]
