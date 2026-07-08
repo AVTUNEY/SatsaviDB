@@ -1,20 +1,14 @@
 namespace SatsaviDB.Compiler;
 
-public static partial class SelectCompiler
+internal static class SelectNormalizer
 {
-    private static Select NormalizeForCompilation(
+    public static Select NormalizeForCompilation(
         Select select,
         DatabaseSchema schema,
         bool caseSensitiveLike)
     {
         select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
-
-        NormalizeRightJoins(select);
-        TryReorderSelectiveInnerJoinGraph(select, schema);
-        TryReorderTwoTableSelectiveInnerJoin(select, schema);
-        TryReorderTwoTableAggregateJoin(select, schema);
-        TryReorderThreeTableAggregateJoin(select, schema);
-
+        LegacyJoinReorderRules.Apply(select, schema);
         return select;
     }
 }

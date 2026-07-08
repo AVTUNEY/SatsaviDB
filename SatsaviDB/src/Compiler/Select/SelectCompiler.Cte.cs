@@ -458,44 +458,4 @@ public static partial class SelectCompiler
         }
     }
 
-    private static void NormalizeRightJoins(Select sel)
-    {
-        if (sel.From.Count < 2) return;
-        for (int i = 1; i < sel.From.Count; i++)
-        {
-            var fi = sel.From[i];
-            if ((fi.Join & JoinType.Right) == 0) continue;
-
-            var prev = sel.From[i - 1];
-            sel.From[i - 1] = fi;
-            sel.From[i] = prev;
-
-            sel.From[i - 1] = new FromItem
-            {
-                TableName = sel.From[i - 1].TableName,
-                Alias = sel.From[i - 1].Alias,
-                SubSelect = sel.From[i - 1].SubSelect,
-                JoinOn = sel.From[i - 1].JoinOn,
-                JoinUsing = sel.From[i - 1].JoinUsing,
-                ValuesList = sel.From[i - 1].ValuesList,
-                ValuesColumns = sel.From[i - 1].ValuesColumns,
-                SchemaName = sel.From[i - 1].SchemaName,
-                Join = JoinType.None,
-            };
-
-            var newJoin = (fi.Join & ~JoinType.Right) | JoinType.Left;
-            sel.From[i] = new FromItem
-            {
-                TableName = prev.TableName,
-                Alias = prev.Alias,
-                SubSelect = prev.SubSelect,
-                JoinOn = fi.JoinOn,
-                JoinUsing = fi.JoinUsing,
-                ValuesList = prev.ValuesList,
-                ValuesColumns = prev.ValuesColumns,
-                SchemaName = prev.SchemaName,
-                Join = newJoin,
-            };
-        }
-    }
 }
