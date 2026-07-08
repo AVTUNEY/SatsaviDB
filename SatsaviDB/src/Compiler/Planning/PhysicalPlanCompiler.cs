@@ -13,6 +13,7 @@ internal static class PhysicalPlanCompiler
     {
         TableScan,
         RowidSeek,
+        RowidRangeScan,
     }
 
     public static bool TryCompile(
@@ -81,6 +82,11 @@ internal static class PhysicalPlanCompiler
                 if (accessNode.AccessPath?.EqualityTerm == null)
                     return false;
                 EmitSimpleRowidSeekProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                return true;
+            case AccessKind.RowidRangeScan:
+                if (accessNode.AccessPath == null)
+                    return false;
+                EmitSimpleRowidRangeProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
                 return true;
             default:
                 return false;
@@ -160,6 +166,16 @@ internal static class PhysicalPlanCompiler
         {
             accessNode = child;
             accessKind = AccessKind.RowidSeek;
+            return true;
+        }
+
+        if (child.Kind == PhysicalPlanKind.RowidRangeScan &&
+            child.Table != null &&
+            child.AccessPath?.Type == QueryPlan.PlanType.RowidRange &&
+            (child.AccessPath.LowerBound != null || child.AccessPath.UpperBound != null))
+        {
+            accessNode = child;
+            accessKind = AccessKind.RowidRangeScan;
             return true;
         }
 
@@ -260,6 +276,69 @@ internal static class PhysicalPlanCompiler
         SetColumnNames(select, projectedColumns, b);
     }
 
+    private static void EmitSimpleRowidRangeProjection(
+        Select select,
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int cursor = 0;
+        OpenReadTable(table, cursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
+        int endLabel = b.MakeLabel();
+
+        if (accessPath.LowerBound != null)
+        {
+            int lowerReg = ctx.AllocTemp();
+            ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, lowerReg, ctx);
+            b.AddOp4Int(accessPath.LowerOp == ">" ? Opcode.SeekGT : Opcode.SeekGE, cursor, endLabel, lowerReg, 1);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Rewind, cursor, endLabel);
+        }
+
+        int upperReg = -1;
+        if (accessPath.UpperBound != null)
+        {
+            upperReg = ctx.AllocTemp();
+            ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, upperReg, ctx);
+        }
+
+        int loopTop = b.Vdbe.NOp;
+        int currentRowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Rowid, cursor, currentRowidReg);
+        if (upperReg >= 0)
+        {
+            var stopOpcode = accessPath.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(stopOpcode, currentRowidReg, endLabel, upperReg);
+        }
+
+        int skipRowLabel = b.MakeLabel();
+        if (select.Where != null && accessPath.RemainingTerms.Count > 0)
+        {
+            int condReg = ctx.AllocTemp();
+            ExprCompiler.Compile(select.Where, condReg, ctx);
+            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+        }
+
+        EmitProjectedColumns(projectedColumns, cursor, b);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, cursor, loopTop);
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
     private static CompileContext CreateSingleTableContext(
         Select select,
         TableInfo table,
@@ -274,6 +353,17 @@ internal static class PhysicalPlanCompiler
         };
         ctx.Tables.Add((select.From[0].Alias ?? select.From[0].TableName, table, cursor));
         return ctx;
+    }
+
+    private static void OpenReadTable(TableInfo table, int cursor, VdbeBuilder b)
+    {
+        int rootPage = table.RootPage > 0 ? table.RootPage : 1;
+        b.AllocCursor(cursor + 1);
+        bool isAttached = !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+        if (isAttached)
+            b.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{table.Schema}.{table.Name}");
+        else
+            b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
     }
 
     private static void EmitProjectedColumns(
