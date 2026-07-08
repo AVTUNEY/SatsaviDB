@@ -103,6 +103,14 @@ internal static class PhysicalPlanCompiler
             return false;
         var from = select.From[0];
 
+        if (select.Where != null &&
+            select.OrderBy is { Count: > 0 } &&
+            accessKind != AccessKind.TableScan &&
+            (needsSort || accessNode.AccessPath?.RemainingTerms.Count > 0))
+        {
+            return false;
+        }
+
         var projectedColumns = new List<ColumnInfo>(select.Columns.Count);
         var projectedColumnIndexes = new HashSet<int>();
         foreach (var column in select.Columns)
@@ -189,8 +197,6 @@ internal static class PhysicalPlanCompiler
         }
 
         if (select.From.Count != 1 || select.Columns.Count == 0)
-            return false;
-        if (select.OrderBy is { Count: > 0 } && select.Where != null)
             return false;
         if (!CanCompileSimpleLimit(select))
             return false;
@@ -1005,7 +1011,7 @@ internal static class PhysicalPlanCompiler
         }
 
         EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx);
+        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.Next, cursor, loopTop);
@@ -1057,7 +1063,7 @@ internal static class PhysicalPlanCompiler
         }
 
         EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx);
+        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.ResolveLabel(endLabel);
@@ -1100,7 +1106,7 @@ internal static class PhysicalPlanCompiler
         }
 
         EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx);
+        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.Next, cursor, loopTop);
@@ -1150,7 +1156,7 @@ internal static class PhysicalPlanCompiler
         }
 
         EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx);
+        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.Next, indexCursor, loopTop);
@@ -1192,7 +1198,7 @@ internal static class PhysicalPlanCompiler
         b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
 
         EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx);
+        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.Next, indexCursor, loopTop);
@@ -1253,7 +1259,7 @@ internal static class PhysicalPlanCompiler
         }
 
         EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx);
+        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.Next, indexCursor, loopTop);
@@ -1446,6 +1452,21 @@ internal static class PhysicalPlanCompiler
         b.AddOp4(Opcode.SorterOpen, sorterCursor, orderByCount, 0,
             new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
 
+        if (select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
+            select.Offset == null &&
+            !select.WithTies)
+        {
+            b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+            b.Vdbe.SortMetadata[sorterCursor] = new SortMetadata
+            {
+                SorterCursor = sorterCursor,
+                UseExternalSort = true,
+                Limit = (int)select.Limit.IntVal,
+                SortColumnCount = orderByCount,
+                SortDescending = descFlags.Length > 0 && descFlags[0] == 1
+            };
+        }
+
         int sortBase = ctx.AllocTemp(orderByCount + resultColumnCount);
         return new SortState(sorterCursor, sortBase, orderByCount);
     }
@@ -1456,7 +1477,8 @@ internal static class PhysicalPlanCompiler
         int cursor,
         SortState sort,
         VdbeBuilder b,
-        CompileContext ctx)
+        CompileContext ctx,
+        int skipRowLabel)
     {
         if (!sort.HasSort)
         {
@@ -1466,6 +1488,9 @@ internal static class PhysicalPlanCompiler
 
         for (int i = 0; i < sort.OrderByCount; i++)
             ExprCompiler.Compile(select.OrderBy![i].Expr, sort.SortBase + i, ctx);
+
+        if (CanUseSorterCheck(select))
+            b.AddOp3(Opcode.SorterCheck, sort.Cursor, skipRowLabel, sort.SortBase);
 
         int resultBase = sort.SortBase + sort.OrderByCount;
         for (int i = 0; i < projectedColumns.Count; i++)
@@ -1480,6 +1505,13 @@ internal static class PhysicalPlanCompiler
         }
 
         b.AddOp3(Opcode.SorterInsert, sort.Cursor, sort.SortBase, sort.OrderByCount + projectedColumns.Count);
+    }
+
+    private static bool CanUseSorterCheck(Select select)
+    {
+        return select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
+            select.Offset == null &&
+            !select.WithTies;
     }
 
     private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)

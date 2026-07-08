@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using SatsaviDB;
+using SatsaviDB.Compiler;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -417,6 +419,14 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "SorterOpen");
         Assert.Contains(explain, r => r[1] == "SorterData");
         Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+
+        var opcodes = DbHelper.Column(_conn, "EXPLAIN SELECT id, name FROM physical_sort_limit ORDER BY age LIMIT 2", col: 1);
+        int sorterCheck = opcodes.IndexOf("SorterCheck");
+        int rowid = opcodes.IndexOf("Rowid");
+        int sorterInsert = opcodes.IndexOf("SorterInsert");
+        Assert.True(sorterCheck >= 0);
+        Assert.True(rowid > sorterCheck);
+        Assert.True(sorterInsert > rowid);
     }
 
     [Fact]
@@ -438,6 +448,115 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
         Assert.Contains(explain, r => r[1] == "SorterOpen");
         Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+    }
+
+    [Fact]
+    public void SortLimitProjection_MarksPhysicalSorterForTopK()
+    {
+        var parser = new Parser("SELECT id, name FROM physical_topk ORDER BY age DESC LIMIT 2");
+        var select = Assert.IsType<Select>(Assert.Single(parser.ParseAll()));
+        var schema = new DatabaseSchema();
+        schema.AddTable(new TableInfo
+        {
+            Name = "physical_topk",
+            RootPage = 2,
+            Columns = new List<ColumnInfo>
+            {
+                new() { Name = "id", TypeName = "INTEGER", Index = 0 },
+                new() { Name = "age", TypeName = "INTEGER", Index = 1 },
+                new() { Name = "name", TypeName = "TEXT", Index = 2 },
+            }
+        });
+
+        var compiled = SelectCompiler.Compile(select, schema);
+
+        Assert.NotNull(compiled.Vdbe.SortMetadata);
+        var sortMeta = Assert.Single(compiled.Vdbe.SortMetadata.Values);
+        Assert.True(sortMeta.UseExternalSort);
+        Assert.Equal(2, sortMeta.Limit);
+        Assert.Equal(1, sortMeta.SortColumnCount);
+        Assert.True(sortMeta.SortDescending);
+        Assert.Contains(compiled.Vdbe.AOp, op => op.Opcode == Vdbe.Opcode.Noop && op.P4.Z == "physical-plan compiler");
+    }
+
+    [Fact]
+    public void WhereSortProjection_UsesPhysicalCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_where_sort (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort VALUES (3, 30, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort VALUES (4, 10, 'Drew')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_where_sort WHERE age > 20 ORDER BY name");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "3", "Bob" }, rows[0]);
+        Assert.Equal(new[] { "1", "Cara" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_where_sort WHERE age > 20 ORDER BY name");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+    }
+
+    [Fact]
+    public void WhereSortLimitProjection_UsesPhysicalTopKPruning()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_where_sort_limit (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort_limit VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort_limit VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort_limit VALUES (3, 30, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_where_sort_limit VALUES (4, 10, 'Drew')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_where_sort_limit WHERE age > 10 ORDER BY age DESC LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1", "Cara" }, rows[0]);
+        Assert.Equal(new[] { "3", "Bob" }, rows[1]);
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT id, name FROM physical_where_sort_limit WHERE age > 10 ORDER BY age DESC LIMIT 2",
+            col: 1);
+
+        Assert.Contains("SorterOpen", opcodes);
+        int ifNot = opcodes.IndexOf("IfNot");
+        int sorterCheck = opcodes.IndexOf("SorterCheck");
+        int sorterInsert = opcodes.IndexOf("SorterInsert");
+        Assert.True(ifNot >= 0);
+        Assert.True(sorterCheck > ifNot);
+        Assert.True(sorterInsert > sorterCheck);
+    }
+
+    [Fact]
+    public void WhereOrderByCompositeIndex_StreamsWithoutSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_idx_order (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_idx_order_category_amount ON physical_idx_order(category, amount)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO physical_idx_order VALUES
+                (1, 7, 30, 'c'),
+                (2, 7, 10, 'a'),
+                (3, 8, 5, 'x'),
+                (4, 7, 20, 'b')
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, amount FROM physical_idx_order WHERE category = 7 ORDER BY amount LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "7", "10" }, rows[0]);
+        Assert.Equal(new[] { "7", "20" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT category, amount FROM physical_idx_order WHERE category = 7 ORDER BY amount LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterInsert");
     }
 
     [Fact]
