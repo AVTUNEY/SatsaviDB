@@ -5451,35 +5451,12 @@ public static partial class SelectCompiler
             }
 
 
-            bool hasAggOrderBy = sel.OrderBy != null && sel.OrderBy.Count > 0;
-            int nAggOrderBy = hasAggOrderBy ? sel.OrderBy!.Count : 0;
+            bool requestedAggOrderBy = sel.OrderBy != null && sel.OrderBy.Count > 0;
+            bool orderByMatchesGroupBy = !sel.WithTies && AggregateOrderByMatchesGroupBy(sel.GroupBy, sel.OrderBy);
+            bool hasAggOrderBy = requestedAggOrderBy;
+            int nAggOrderBy = requestedAggOrderBy ? sel.OrderBy!.Count : 0;
             int aggOutSorterCur = -1;
             int aggOutSortBase = -1;
-            if (hasAggOrderBy)
-            {
-                aggOutSorterCur = cursorCount++;
-                b.AllocCursor(aggOutSorterCur + 1);
-                var descFlagsOut = new int[nAggOrderBy];
-                for (int k = 0; k < nAggOrderBy; k++)
-                    descFlagsOut[k] = sel.OrderBy![k].Desc ? 1 : 0;
-
-                b.AddOp4(Opcode.SorterOpen, aggOutSorterCur, nAggOrderBy, 0,
-                         new P4Union { Ai = descFlagsOut }, P4Type.IntArray);
-                if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null && !sel.WithTies)
-                {
-                    var sortMeta = new SortMetadata
-                    {
-                        SorterCursor = aggOutSorterCur,
-                        UseExternalSort = true,
-                        Limit = (int)sel.Limit.IntVal,
-                        SortColumnCount = nAggOrderBy,
-                        SortDescending = descFlagsOut.Length > 0 && descFlagsOut[0] == 1
-                    };
-                    b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
-                    b.Vdbe.SortMetadata[aggOutSorterCur] = sortMeta;
-                }
-                aggOutSortBase = ctx.AllocTemp(nAggOrderBy + nCols);
-            }
 
             bool hasGroupBy = sel.GroupBy != null && sel.GroupBy.Count > 0;
             int nGroupBy = hasGroupBy ? sel.GroupBy!.Count : 0;
@@ -5692,7 +5669,7 @@ public static partial class SelectCompiler
             bool isStreamingGroupBy = false;
             bool isEqualityPrefixStreamingGroupBy = false;
             bool isRowidStreamingGroupBy = false;
-            if (hasGroupBy && !hasAggOrderBy && cursorMap.Count == 1 && sel.Where == null
+            if (hasGroupBy && (!requestedAggOrderBy || orderByMatchesGroupBy) && cursorMap.Count == 1 && sel.Where == null
                 && hiddenWrappedAggs.Count == 0 && wrappedAggColSet.Count == 0
                 && filterSlotMap.Count == 0 && nGroupBy > 0)
             {
@@ -5719,7 +5696,7 @@ public static partial class SelectCompiler
 
             if (!isStreamingGroupBy &&
                 hasGroupBy &&
-                !hasAggOrderBy &&
+                (!requestedAggOrderBy || orderByMatchesGroupBy) &&
                 cursorMap.Count == 1 &&
                 sel.Where != null &&
                 hiddenWrappedAggs.Count == 0 &&
@@ -5772,7 +5749,7 @@ public static partial class SelectCompiler
 
             if (!isStreamingGroupBy &&
                 hasGroupBy &&
-                !hasAggOrderBy &&
+                (!requestedAggOrderBy || orderByMatchesGroupBy) &&
                 cursorMap.Count == 1 &&
                 hiddenWrappedAggs.Count == 0 &&
                 wrappedAggColSet.Count == 0 &&
@@ -5883,6 +5860,38 @@ public static partial class SelectCompiler
                 allGroupKeysProjected &&
                 !hasHiddenHavingAggs &&
                 !sel.From.Any(fi => (fi.Join & JoinType.Full) != 0);
+
+            if (isStreamingGroupBy && orderByMatchesGroupBy)
+            {
+                hasAggOrderBy = false;
+                nAggOrderBy = 0;
+            }
+
+            if (hasAggOrderBy)
+            {
+                aggOutSorterCur = cursorCount++;
+                b.AllocCursor(aggOutSorterCur + 1);
+                var descFlagsOut = new int[nAggOrderBy];
+                for (int k = 0; k < nAggOrderBy; k++)
+                    descFlagsOut[k] = sel.OrderBy![k].Desc ? 1 : 0;
+
+                b.AddOp4(Opcode.SorterOpen, aggOutSorterCur, nAggOrderBy, 0,
+                         new P4Union { Ai = descFlagsOut }, P4Type.IntArray);
+                if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null && !sel.WithTies)
+                {
+                    var sortMeta = new SortMetadata
+                    {
+                        SorterCursor = aggOutSorterCur,
+                        UseExternalSort = true,
+                        Limit = (int)sel.Limit.IntVal,
+                        SortColumnCount = nAggOrderBy,
+                        SortDescending = descFlagsOut.Length > 0 && descFlagsOut[0] == 1
+                    };
+                    b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+                    b.Vdbe.SortMetadata[aggOutSorterCur] = sortMeta;
+                }
+                aggOutSortBase = ctx.AllocTemp(nAggOrderBy + nCols);
+            }
 
             if (isStreamingGroupBy)
             {

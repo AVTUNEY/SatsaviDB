@@ -2804,6 +2804,28 @@ public static partial class SelectCompiler
         }
     }
 
+    private static bool AggregateOrderByMatchesGroupBy(List<Expr>? groupBy, List<OrderByItem>? orderBy)
+    {
+        if (groupBy == null || orderBy == null || groupBy.Count == 0 || orderBy.Count != groupBy.Count)
+            return false;
+
+        for (int i = 0; i < orderBy.Count; i++)
+        {
+            if (orderBy[i].Desc)
+                return false;
+
+            if (!string.Equals(
+                    StatementSerializer.ExprToSql(orderBy[i].Expr),
+                    StatementSerializer.ExprToSql(groupBy[i]),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void ResolveGroupByOrdinals(List<Expr>? groupBy, List<ResultColumn> resultExprs)
     {
         if (groupBy == null) return;

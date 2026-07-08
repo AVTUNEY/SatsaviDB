@@ -230,6 +230,45 @@ public sealed class SorterCompareTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_EqualityPrefixIndex_OrderByGroupKeyAvoidsOutputSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales_stream_ordered (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, qty INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_stream_ordered_category_amount ON sales_stream_ordered(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_ordered VALUES (1,7,20,2)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_ordered VALUES (2,7,10,4)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_ordered VALUES (3,7,20,5)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_ordered VALUES (4,8,10,9)");
+
+        var result = DbHelper.Query(_conn,
+            "SELECT amount, SUM(qty) FROM sales_stream_ordered WHERE category = 7 GROUP BY amount ORDER BY amount LIMIT 1");
+
+        Assert.Single(result);
+        Assert.Equal(new[] { "10", "4" }, result[0]);
+
+        var opcodes = DbHelper.Query(_conn,
+            "EXPLAIN SELECT amount, SUM(qty) FROM sales_stream_ordered WHERE category = 7 GROUP BY amount ORDER BY amount LIMIT 1");
+
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "GroupAggOpen"));
+        Assert.DoesNotContain(opcodes, r => r.Any(c => c == "SorterOpen"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "SeekGE"));
+        Assert.Contains(opcodes, r => r.Any(c => c == "IdxGT"));
+    }
+
+    [Fact]
+    public void GroupBy_EqualityPrefixIndex_OrderByGroupKeyDescKeepsOutputSorter()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sales_stream_ordered_desc (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, qty INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_sales_stream_ordered_desc_category_amount ON sales_stream_ordered_desc(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_ordered_desc VALUES (1,7,20,2)");
+        DbHelper.Exec(_conn, "INSERT INTO sales_stream_ordered_desc VALUES (2,7,10,4)");
+
+        var opcodes = DbHelper.Query(_conn,
+            "EXPLAIN SELECT amount, SUM(qty) FROM sales_stream_ordered_desc WHERE category = 7 GROUP BY amount ORDER BY amount DESC");
+
+        Assert.Contains(opcodes, r => r.Any(c => c == "SorterOpen"));
+    }
+
+    [Fact]
     public void Explain_NonCoveringIndexedGroupBy_UsesHashGroupAgg()
     {
         DbHelper.Exec(_conn, "CREATE INDEX idx_t_grp ON t(grp)");
