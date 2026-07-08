@@ -560,6 +560,34 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void CoveredIndexResidualPredicate_UsesPhysicalCompilerWithoutTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_cover_residual (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_cover_residual_category_amount_note ON physical_cover_residual(category, amount, note)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO physical_cover_residual VALUES
+                (1, 7, 30, 'c'),
+                (2, 7, 10, 'a'),
+                (3, 8, 5, 'x'),
+                (4, 7, 20, 'b')
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, note FROM physical_cover_residual WHERE category = 7 AND note = 'b' ORDER BY amount");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "7", "b" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT category, note FROM physical_cover_residual WHERE category = 7 AND note = 'b' ORDER BY amount");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
     public void SortLimitOffsetProjection_AppliesOffsetAfterSorting()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_sort_limit_offset (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");

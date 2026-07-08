@@ -4,9 +4,12 @@ namespace SatsaviDB.Compiler;
 
 public partial class CompileContext
 {
+    public readonly record struct ColumnReadOverride(int Cursor, int Column, bool IsRowid);
+
     public VdbeBuilder Builder = null!;
     public DatabaseSchema Schema = null!;
     public List<(string? Alias, TableInfo Table, int Cursor)> Tables = new();
+    public Dictionary<(int Cursor, int Column), ColumnReadOverride>? ColumnReadOverrides;
 
     public (int cursor, int col) ResolveColumn(string? tbl, string colName)
     {
@@ -98,6 +101,7 @@ public partial class CompileContext
         HavingResultMap = parent.HavingResultMap;
         HavingResultExprMap = parent.HavingResultExprMap;
         ExprSqlKeyCache = parent.ExprSqlKeyCache;
+        ColumnReadOverrides = parent.ColumnReadOverrides;
     }
     public CompileContext() { }
 
@@ -110,6 +114,28 @@ public partial class CompileContext
             ExprSqlKeyCache[expr] = key;
         }
         return key;
+    }
+}
+
+public static partial class ExprCompiler
+{
+    private static bool TryCompileColumnReadOverride(
+        CompileContext ctx,
+        int cursor,
+        int column,
+        int targetReg)
+    {
+        if (ctx.ColumnReadOverrides == null ||
+            !ctx.ColumnReadOverrides.TryGetValue((cursor, column), out var mapped))
+        {
+            return false;
+        }
+
+        if (mapped.IsRowid)
+            ctx.Builder.AddOp2(Opcode.IdxRowid, mapped.Cursor, targetReg);
+        else
+            ctx.Builder.AddOp3(Opcode.Column, mapped.Cursor, mapped.Column, targetReg);
+        return true;
     }
 }
 
@@ -231,7 +257,10 @@ public static partial class ExprCompiler
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-                    if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
+                    if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
+                    {
+                    }
+                    else if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
                     {
                         Compile(colInfo.GeneratedExpr, targetReg, ctx);
                     }

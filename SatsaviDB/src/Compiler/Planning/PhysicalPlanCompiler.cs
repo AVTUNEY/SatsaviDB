@@ -106,7 +106,7 @@ internal static class PhysicalPlanCompiler
         if (select.Where != null &&
             select.OrderBy is { Count: > 0 } &&
             accessKind != AccessKind.TableScan &&
-            (needsSort || accessNode.AccessPath?.RemainingTerms.Count > 0))
+            needsSort)
         {
             return false;
         }
@@ -146,6 +146,18 @@ internal static class PhysicalPlanCompiler
                 if (orderColumn == null)
                     return false;
             }
+        }
+
+        if (select.Where != null &&
+            select.OrderBy is { Count: > 0 } &&
+            accessKind != AccessKind.TableScan &&
+            accessNode.AccessPath?.RemainingTerms.Count > 0)
+        {
+            var index = accessNode.AccessPath.IndexName == null
+                ? null
+                : schema.FindIndex(accessNode.AccessPath.IndexName);
+            if (index == null || !CanUseCoveringIndex(select, table, index, projectedColumns))
+                return false;
         }
 
         switch (accessKind)
@@ -1133,9 +1145,18 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        var index = schema.FindIndex(accessPath.IndexName!);
+        bool covering = !needsSort &&
+            index != null &&
+            CanUseCoveringIndex(select, table, index, projectedColumns);
+        if (covering)
+            OpenReadIndex(accessPath.IndexName!, indexCursor, b);
+        else
+            OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
 
         var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        if (covering)
+            AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
 
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
@@ -1143,10 +1164,13 @@ internal static class PhysicalPlanCompiler
 
         int loopTop = EmitIndexEqualityPosition(accessPath, indexCursor, ctx, b, endLabel);
 
-        int rowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
         int skipRowLabel = b.MakeLabel();
-        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        if (!covering)
+        {
+            int rowidReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+            b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        }
 
         if (select.Where != null)
         {
@@ -1482,7 +1506,7 @@ internal static class PhysicalPlanCompiler
     {
         if (!sort.HasSort)
         {
-            EmitProjectedColumns(projectedColumns, cursor, b);
+            EmitProjectedColumns(projectedColumns, cursor, b, ctx);
             return;
         }
 
@@ -1512,6 +1536,129 @@ internal static class PhysicalPlanCompiler
         return select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
             select.Offset == null &&
             !select.WithTies;
+    }
+
+    private static bool CanUseCoveringIndex(
+        Select select,
+        TableInfo table,
+        IndexInfo index,
+        IReadOnlyList<ColumnInfo> projectedColumns)
+    {
+        foreach (var column in projectedColumns)
+        {
+            if (!IsColumnCoveredByIndex(table, index, column))
+                return false;
+        }
+
+        if (!ExpressionCoveredByIndex(select.Where, table, index))
+            return false;
+
+        if (select.OrderBy != null)
+        {
+            foreach (var orderBy in select.OrderBy)
+            {
+                if (!ExpressionCoveredByIndex(orderBy.Expr, table, index))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ExpressionCoveredByIndex(Expr? expr, TableInfo table, IndexInfo index)
+    {
+        if (expr == null)
+            return true;
+
+        if (expr.Kind == ExprKind.Column)
+        {
+            if (expr.Name == null)
+                return false;
+            var column = table.FindColumn(expr.Name);
+            return column == null || IsColumnCoveredByIndex(table, index, column);
+        }
+
+        if (expr.Kind == ExprKind.Rowid)
+            return HasIntegerPrimaryKey(table);
+
+        if (expr.Kind == ExprKind.Subquery ||
+            expr.Kind == ExprKind.In_Select ||
+            expr.Kind == ExprKind.Exists)
+        {
+            return false;
+        }
+
+        if (!ExpressionCoveredByIndex(expr.LeftExpr, table, index))
+            return false;
+
+        if (!ExpressionCoveredByIndex(expr.Filter, table, index))
+            return false;
+
+        if (expr.Args != null)
+        {
+            foreach (var arg in expr.Args)
+                if (!ExpressionCoveredByIndex(arg, table, index))
+                    return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsColumnCoveredByIndex(TableInfo table, IndexInfo index, ColumnInfo column)
+    {
+        if (column.IsGenerated && !column.IsStored)
+            return false;
+        if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+            return true;
+        return FindIndexColumn(index, column.Name) >= 0;
+    }
+
+    private static bool HasIntegerPrimaryKey(TableInfo table)
+    {
+        foreach (var column in table.Columns)
+            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+                return true;
+        return false;
+    }
+
+    private static int FindIndexColumn(IndexInfo index, string columnName)
+    {
+        for (int i = 0; i < index.Columns.Count; i++)
+        {
+            if (index.ColumnExprs.Count > i && index.ColumnExprs[i] != null)
+                continue;
+            if (string.Equals(index.Columns[i], columnName, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private static void AddCoveringIndexOverrides(
+        CompileContext ctx,
+        TableInfo table,
+        IndexInfo index,
+        int tableCursor,
+        int indexCursor)
+    {
+        ctx.ColumnReadOverrides ??= new Dictionary<(int Cursor, int Column), CompileContext.ColumnReadOverride>();
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            var column = table.Columns[i];
+            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+            {
+                ctx.ColumnReadOverrides[(tableCursor, i)] =
+                    new CompileContext.ColumnReadOverride(indexCursor, -1, true);
+                continue;
+            }
+
+            int indexColumn = FindIndexColumn(index, column.Name);
+            if (indexColumn >= 0)
+            {
+                ctx.ColumnReadOverrides[(tableCursor, i)] =
+                    new CompileContext.ColumnReadOverride(indexCursor, indexColumn, false);
+            }
+        }
     }
 
     private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)
@@ -1626,15 +1773,28 @@ internal static class PhysicalPlanCompiler
     private static void EmitProjectedColumns(
         IReadOnlyList<ColumnInfo> projectedColumns,
         int cursor,
-        VdbeBuilder b)
+        VdbeBuilder b,
+        CompileContext? ctx = null)
     {
         int resultBase = b.AllocReg(projectedColumns.Count);
         for (int i = 0; i < projectedColumns.Count; i++)
         {
-            if (QueryPlanningHelpers.IsIntegerPrimaryKey(projectedColumns[i]))
+            if (ctx?.ColumnReadOverrides != null &&
+                ctx.ColumnReadOverrides.TryGetValue((cursor, projectedColumns[i].Index), out var mapped))
+            {
+                if (mapped.IsRowid)
+                    b.AddOp2(Opcode.IdxRowid, mapped.Cursor, resultBase + i);
+                else
+                    b.AddOp3(Opcode.Column, mapped.Cursor, mapped.Column, resultBase + i);
+            }
+            else if (QueryPlanningHelpers.IsIntegerPrimaryKey(projectedColumns[i]))
+            {
                 b.AddOp2(Opcode.Rowid, cursor, resultBase + i);
+            }
             else
+            {
                 b.AddOp3(Opcode.Column, cursor, projectedColumns[i].Index, resultBase + i);
+            }
         }
         b.AddOp2(Opcode.ResultRow, resultBase, projectedColumns.Count);
     }

@@ -411,6 +411,12 @@ public static partial class ExprCompiler
             return;
         }
 
+        if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
+        {
+            columnRegs?[(cursor, col)] = targetReg;
+            return;
+        }
+
         if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
         {
             Compile(colInfo.GeneratedExpr, targetReg, ctx);
