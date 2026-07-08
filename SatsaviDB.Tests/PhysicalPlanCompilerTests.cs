@@ -223,6 +223,31 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexScanProjection_UsesIndexOrderThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_scan (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_scan_age ON physical_index_scan(age)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan VALUES (3, 30, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_scan ORDER BY age");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "2", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "3", "Bob" }, rows[1]);
+        Assert.Equal(new[] { "1", "Cara" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_scan ORDER BY age");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "Rewind");
+        Assert.Contains(explain, r => r[1] == "IdxRowid");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
     public void DuplicateProjection_FallsBackToLegacySelectCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_duplicate (id INTEGER PRIMARY KEY, name TEXT)");

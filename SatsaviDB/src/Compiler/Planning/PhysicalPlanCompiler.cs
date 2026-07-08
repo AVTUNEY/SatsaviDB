@@ -14,6 +14,7 @@ internal static class PhysicalPlanCompiler
         TableScan,
         RowidSeek,
         RowidRangeScan,
+        IndexScan,
         IndexSeek,
         IndexRangeScan,
     }
@@ -90,6 +91,11 @@ internal static class PhysicalPlanCompiler
                     return false;
                 EmitSimpleRowidRangeProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
                 return true;
+            case AccessKind.IndexScan:
+                if (accessNode.AccessPath?.IndexName == null)
+                    return false;
+                EmitSimpleIndexScanProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                return true;
             case AccessKind.IndexSeek:
                 if (accessNode.AccessPath == null)
                     return false;
@@ -113,7 +119,6 @@ internal static class PhysicalPlanCompiler
             select.Distinct ||
             select.GroupBy is { Count: > 0 } ||
             select.Having != null ||
-            select.OrderBy is { Count: > 0 } ||
             select.Limit != null ||
             select.Offset != null ||
             select.WindowDefs is { Count: > 0 })
@@ -122,6 +127,8 @@ internal static class PhysicalPlanCompiler
         }
 
         if (select.From.Count != 1 || select.Columns.Count == 0)
+            return false;
+        if (select.OrderBy is { Count: > 0 } && select.Where != null)
             return false;
 
         var from = select.From[0];
@@ -188,6 +195,16 @@ internal static class PhysicalPlanCompiler
         {
             accessNode = child;
             accessKind = AccessKind.RowidRangeScan;
+            return true;
+        }
+
+        if (child.Kind == PhysicalPlanKind.IndexScan &&
+            child.Table != null &&
+            child.AccessPath?.Type == QueryPlan.PlanType.FullScan &&
+            child.AccessPath.IndexName != null)
+        {
+            accessNode = child;
+            accessKind = AccessKind.IndexScan;
             return true;
         }
 
@@ -415,6 +432,44 @@ internal static class PhysicalPlanCompiler
             ExprCompiler.Compile(select.Where, condReg, ctx);
             b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
         }
+
+        EmitProjectedColumns(projectedColumns, tableCursor, b);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void EmitSimpleIndexScanProjection(
+        Select select,
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTable(table, tableCursor, b);
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, accessPath.IndexName!);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        int skipRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
 
         EmitProjectedColumns(projectedColumns, tableCursor, b);
         b.ResolveLabel(skipRowLabel);

@@ -112,6 +112,12 @@ public static class LogicalPhysicalPlanBuilder
 
     private static PhysicalPlanNode BuildSort(LogicalPlanNode node, DatabaseSchema? schema)
     {
+        if (schema != null &&
+            TryBuildOrderingIndexScan(node, schema, out var orderedScan))
+        {
+            return orderedScan;
+        }
+
         var child = BuildNode(node.Children[0], schema);
         if (OrderingSatisfies(
                 child.Properties.ProvidedOrdering,
@@ -127,6 +133,49 @@ public static class LogicalPhysicalPlanBuilder
             .Add(child);
         AddOrdering(physical, node.OrderBy);
         return physical;
+    }
+
+    private static bool TryBuildOrderingIndexScan(
+        LogicalPlanNode sort,
+        DatabaseSchema schema,
+        out PhysicalPlanNode physical)
+    {
+        physical = null!;
+        if (sort.Children.Count != 1 || sort.Children[0].Kind != LogicalPlanKind.Scan)
+            return false;
+
+        var scan = sort.Children[0];
+        if (scan.Table == null || sort.OrderBy.Count == 0)
+            return false;
+
+        var table = scan.Table.Table;
+        IndexInfo? best = null;
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (!IndexOrderingSatisfies(index, table, sort.OrderBy))
+                continue;
+
+            if (best == null || CompareGroupingIndexes(index, best) < 0)
+                best = index;
+        }
+
+        if (best == null)
+            return false;
+
+        var plan = new QueryPlan
+        {
+            Type = QueryPlan.PlanType.FullScan,
+            IndexName = best.Name,
+        };
+        physical = new PhysicalPlanNode(
+            PhysicalPlanKind.IndexScan,
+            $"INDEX SCAN {table.Name} USING {best.Name}")
+        {
+            Table = table,
+            AccessPath = plan,
+        };
+        AddIndexProperties(physical, best, table);
+        return true;
     }
 
     private static PhysicalPlanNode BuildLimit(LogicalPlanNode node, DatabaseSchema? schema)
@@ -813,6 +862,30 @@ public static class LogicalPhysicalPlanBuilder
         {
             var expression = groupBy[i];
             if (expression.Column == null)
+                return false;
+
+            if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (index.ColumnIndexes[i] != expression.Column.ColumnIndex)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IndexOrderingSatisfies(
+        IndexInfo index,
+        TableInfo table,
+        IReadOnlyList<BoundOrderBy> orderBy)
+    {
+        if (orderBy.Count == 0 || index.ColumnIndexes.Count < orderBy.Count)
+            return false;
+
+        for (int i = 0; i < orderBy.Count; i++)
+        {
+            var expression = orderBy[i].Expression;
+            if (expression.Column == null || orderBy[i].Descending)
                 return false;
 
             if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
