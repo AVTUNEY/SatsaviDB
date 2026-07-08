@@ -128,6 +128,101 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexSeekProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_seek (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_seek_category ON physical_index_seek(category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_seek VALUES (1, 3, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_seek VALUES (2, 7, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_seek VALUES (3, 7, 'Cara')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_seek WHERE category = 7");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "Bob" }, rows[0]);
+        Assert.Equal(new[] { "3", "Cara" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_seek WHERE category = 7");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+        Assert.Contains(explain, r => r[1] == "IdxRowid");
+        Assert.Contains(explain, r => r[1] == "NotExists");
+    }
+
+    [Fact]
+    public void IndexSeekProjection_EvaluatesResidualWherePredicate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_seek_residual (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_seek_residual_category ON physical_index_seek_residual(category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_seek_residual VALUES (1, 7, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_seek_residual VALUES (2, 7, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_seek_residual WHERE category = 7 AND name = 'Bob'");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "Bob" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_seek_residual WHERE category = 7 AND name = 'Bob'");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
+    public void IndexRangeProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_range (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_range_age ON physical_index_range(age)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range VALUES (1, 18, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range VALUES (2, 25, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range VALUES (3, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range VALUES (4, 70, 'Drew')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_range WHERE age >= 20 AND age < 65");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "Bob" }, rows[0]);
+        Assert.Equal(new[] { "3", "Cara" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_range WHERE age >= 20 AND age < 65");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "IdxRowid");
+        Assert.Contains(explain, r => r[1] == "NotExists");
+    }
+
+    [Fact]
+    public void IndexRangeProjection_UsesCompositeEqualityPrefix()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_range_composite (id INTEGER PRIMARY KEY, tenant_id INTEGER, kind TEXT, created_at INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_range_composite ON physical_index_range_composite(tenant_id, kind, created_at)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_composite VALUES (1, 7, 'login', 90)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_composite VALUES (2, 7, 'login', 120)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_composite VALUES (3, 7, 'logout', 130)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_composite VALUES (4, 8, 'login', 140)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_range_composite VALUES (5, 7, 'login', 220)");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, created_at FROM physical_index_range_composite WHERE tenant_id = 7 AND kind = 'login' AND created_at >= 100 AND created_at < 200");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "120" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, created_at FROM physical_index_range_composite WHERE tenant_id = 7 AND kind = 'login' AND created_at >= 100 AND created_at < 200");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+    }
+
+    [Fact]
     public void DuplicateProjection_FallsBackToLegacySelectCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_duplicate (id INTEGER PRIMARY KEY, name TEXT)");

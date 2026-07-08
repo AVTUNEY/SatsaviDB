@@ -14,6 +14,8 @@ internal static class PhysicalPlanCompiler
         TableScan,
         RowidSeek,
         RowidRangeScan,
+        IndexSeek,
+        IndexRangeScan,
     }
 
     public static bool TryCompile(
@@ -87,6 +89,16 @@ internal static class PhysicalPlanCompiler
                 if (accessNode.AccessPath == null)
                     return false;
                 EmitSimpleRowidRangeProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                return true;
+            case AccessKind.IndexSeek:
+                if (accessNode.AccessPath == null)
+                    return false;
+                EmitSimpleIndexSeekProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                return true;
+            case AccessKind.IndexRangeScan:
+                if (accessNode.AccessPath == null)
+                    return false;
+                EmitSimpleIndexRangeProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
                 return true;
             default:
                 return false;
@@ -176,6 +188,27 @@ internal static class PhysicalPlanCompiler
         {
             accessNode = child;
             accessKind = AccessKind.RowidRangeScan;
+            return true;
+        }
+
+        if (child.Kind == PhysicalPlanKind.IndexSeek &&
+            child.Table != null &&
+            child.AccessPath?.Type == QueryPlan.PlanType.IndexEquality &&
+            child.AccessPath.IndexName != null)
+        {
+            accessNode = child;
+            accessKind = AccessKind.IndexSeek;
+            return true;
+        }
+
+        if (child.Kind == PhysicalPlanKind.IndexRangeScan &&
+            child.Table != null &&
+            child.AccessPath?.Type == QueryPlan.PlanType.IndexRange &&
+            child.AccessPath.IndexName != null &&
+            (child.AccessPath.LowerBound != null || child.AccessPath.UpperBound != null))
+        {
+            accessNode = child;
+            accessKind = AccessKind.IndexRangeScan;
             return true;
         }
 
@@ -323,7 +356,7 @@ internal static class PhysicalPlanCompiler
         }
 
         int skipRowLabel = b.MakeLabel();
-        if (select.Where != null && accessPath.RemainingTerms.Count > 0)
+        if (select.Where != null)
         {
             int condReg = ctx.AllocTemp();
             ExprCompiler.Compile(select.Where, condReg, ctx);
@@ -337,6 +370,159 @@ internal static class PhysicalPlanCompiler
         b.AddOp0(Opcode.Halt);
 
         SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void EmitSimpleIndexSeekProjection(
+        Select select,
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTable(table, tableCursor, b);
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, accessPath.IndexName!);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        int keyCols = accessPath.IndexPrefixTerms?.Count ?? 0;
+        if (keyCols == 0)
+            keyCols = 1;
+        int keyReg = ctx.AllocTemp(keyCols);
+        CompileIndexEqualityKey(accessPath, keyReg, ctx);
+
+        int endLabel = b.MakeLabel();
+        b.AddOp4Int(Opcode.SeekGE, indexCursor, endLabel, keyReg, keyCols);
+
+        int loopTop = b.Vdbe.NOp;
+        b.AddOp4Int(Opcode.IdxGT, indexCursor, endLabel, keyReg, keyCols);
+
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        int skipRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+
+        if (select.Where != null)
+        {
+            int condReg = ctx.AllocTemp();
+            ExprCompiler.Compile(select.Where, condReg, ctx);
+            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+        }
+
+        EmitProjectedColumns(projectedColumns, tableCursor, b);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void CompileIndexEqualityKey(QueryPlan accessPath, int destReg, CompileContext ctx)
+    {
+        if (accessPath.IndexPrefixTerms is { Count: > 0 })
+        {
+            CompileIndexPrefix(accessPath, destReg, ctx);
+        }
+        else
+        {
+            ExprCompiler.Compile(accessPath.EqualityTerm!.Value.ValueExpr, destReg, ctx);
+        }
+    }
+
+    private static void EmitSimpleIndexRangeProjection(
+        Select select,
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTable(table, tableCursor, b);
+        b.AllocCursor(indexCursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, accessPath.IndexName!);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        int prefixKeyCols = accessPath.IndexPrefixTerms?.Count ?? 0;
+        int keyCols = prefixKeyCols + 1;
+        int keyReg = ctx.AllocTemp(keyCols);
+
+        int endLabel = b.MakeLabel();
+        if (accessPath.LowerBound != null)
+        {
+            CompileIndexPrefix(accessPath, keyReg, ctx);
+            ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
+            var seekOp = accessPath.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+            b.AddOp4Int(seekOp, indexCursor, endLabel, keyReg, keyCols);
+        }
+        else if (prefixKeyCols > 0)
+        {
+            CompileIndexPrefix(accessPath, keyReg, ctx);
+            b.AddOp4Int(Opcode.SeekGE, indexCursor, endLabel, keyReg, prefixKeyCols);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
+        }
+
+        int loopTop = b.Vdbe.NOp;
+        if (accessPath.UpperBound != null)
+        {
+            int upperReg = ctx.AllocTemp(keyCols);
+            CompileIndexPrefix(accessPath, upperReg, ctx);
+            ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, upperReg + prefixKeyCols, ctx);
+            var stopOp = accessPath.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
+            b.AddOp4Int(stopOp, indexCursor, endLabel, upperReg, keyCols);
+        }
+        else if (prefixKeyCols > 0)
+        {
+            int prefixStopReg = ctx.AllocTemp(prefixKeyCols);
+            CompileIndexPrefix(accessPath, prefixStopReg, ctx);
+            b.AddOp4Int(Opcode.IdxGT, indexCursor, endLabel, prefixStopReg, prefixKeyCols);
+        }
+
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        int skipRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+
+        if (select.Where != null)
+        {
+            int condReg = ctx.AllocTemp();
+            ExprCompiler.Compile(select.Where, condReg, ctx);
+            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+        }
+
+        EmitProjectedColumns(projectedColumns, tableCursor, b);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void CompileIndexPrefix(QueryPlan accessPath, int destReg, CompileContext ctx)
+    {
+        if (accessPath.IndexPrefixTerms == null)
+            return;
+
+        for (int i = 0; i < accessPath.IndexPrefixTerms.Count; i++)
+            ExprCompiler.Compile(accessPath.IndexPrefixTerms[i].ValueExpr, destReg + i, ctx);
     }
 
     private static CompileContext CreateSingleTableContext(
