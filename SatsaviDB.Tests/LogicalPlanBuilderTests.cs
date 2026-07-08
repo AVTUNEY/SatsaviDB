@@ -374,8 +374,66 @@ public sealed class LogicalPlanBuilderTests
 
         var aggregate = Assert.Single(physical.Children);
         Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Equal(PhysicalAggregateStrategy.Hash, aggregate.AggregateStrategy);
         Assert.Contains("group by", aggregate.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(PhysicalPlanKind.TableScan, Assert.Single(aggregate.Children).Kind);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesScalarAggregateForGlobalAggregate()
+    {
+        var schema = SchemaWith(
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("customer_id", "INT"),
+                Column("amount", "INT")));
+        var bound = Bind(schema, "SELECT COUNT(*) FROM orders");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var aggregate = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Equal(PhysicalAggregateStrategy.Scalar, aggregate.AggregateStrategy);
+        Assert.Contains("SCALAR", aggregate.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesStreamingAggregateWhenInputOrderedByGroupKey()
+    {
+        var schema = SchemaWith(
+            Table("orders",
+                Column("id", "INT", primaryKey: true),
+                Column("amount", "INT")));
+        var bound = Bind(schema, "SELECT id, COUNT(*) FROM orders GROUP BY id");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var aggregate = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Equal(PhysicalAggregateStrategy.Streaming, aggregate.AggregateStrategy);
+        Assert.Contains("STREAMING", aggregate.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PhysicalPlan_UsesStreamingAggregateForEqualityPrefixIndexGroupKey()
+    {
+        var sales = Table("sales",
+            Column("id", "INT", primaryKey: true),
+            Column("category", "INT"),
+            Column("amount", "INT"));
+        var schema = SchemaWith(sales);
+        schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
+        var bound = Bind(schema,
+            "SELECT amount, COUNT(*) FROM sales WHERE category = 7 GROUP BY amount");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var aggregate = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
+        Assert.Equal(PhysicalAggregateStrategy.Streaming, aggregate.AggregateStrategy);
+        var filter = Assert.Single(aggregate.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, Assert.Single(filter.Children).Kind);
     }
 
     [Fact]
@@ -528,6 +586,7 @@ public sealed class LogicalPlanBuilderTests
         Assert.Contains(seek.Properties.CoveredColumns, c => c.ColumnName == "age");
         Assert.Contains(seek.Properties.CoveredColumns, c => c.ColumnName == "name");
         Assert.Contains(seek.Properties.CoveredColumns, c => c.ColumnName == "id");
+        Assert.Contains(seek.Properties.EqualityColumns, c => c.ColumnName == "age");
     }
 
     [Fact]
@@ -597,6 +656,72 @@ public sealed class LogicalPlanBuilderTests
         var sort = Assert.Single(limit.Children);
         Assert.Equal(PhysicalPlanKind.Sort, sort.Kind);
         Assert.Contains("DESC", sort.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PhysicalPlan_RemovesSortForEqualityPrefixIndexOrdering()
+    {
+        var sales = Table("sales",
+            Column("id", "INT", primaryKey: true),
+            Column("category", "INT"),
+            Column("amount", "INT"));
+        var schema = SchemaWith(sales);
+        schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
+        var bound = Bind(schema, "SELECT amount FROM sales WHERE category = 7 ORDER BY amount LIMIT 5");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var limit = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Limit, limit.Kind);
+        var filter = Assert.Single(limit.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal(new[] { "category" }, seek.Properties.EqualityColumns.Select(c => c.ColumnName).ToArray());
+    }
+
+    [Fact]
+    public void PhysicalPlan_RemovesSortForMultiColumnEqualityPrefixIndexOrdering()
+    {
+        var events = Table("events",
+            Column("id", "INT", primaryKey: true),
+            Column("tenant_id", "INT"),
+            Column("kind", "TEXT"),
+            Column("created_at", "INT"));
+        var schema = SchemaWith(events);
+        schema.AddIndex(Index("idx_events_tenant_kind_created", events, "tenant_id", "kind", "created_at"));
+        var bound = Bind(schema,
+            "SELECT created_at FROM events WHERE tenant_id = 7 AND kind = 'login' ORDER BY created_at LIMIT 5");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var limit = Assert.Single(physical.Children);
+        var filter = Assert.Single(limit.Children);
+        var seek = Assert.Single(filter.Children);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, seek.Kind);
+        Assert.Equal(new[] { "tenant_id", "kind" },
+            seek.Properties.EqualityColumns.Select(c => c.ColumnName).ToArray());
+    }
+
+    [Fact]
+    public void PhysicalPlan_KeepsSortForEqualityPrefixIndexOrderingDirectionMismatch()
+    {
+        var sales = Table("sales",
+            Column("id", "INT", primaryKey: true),
+            Column("category", "INT"),
+            Column("amount", "INT"));
+        var schema = SchemaWith(sales);
+        schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
+        var bound = Bind(schema, "SELECT amount FROM sales WHERE category = 7 ORDER BY amount DESC LIMIT 5");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var limit = Assert.Single(physical.Children);
+        var sort = Assert.Single(limit.Children);
+        Assert.Equal(PhysicalPlanKind.Sort, sort.Kind);
+        var filter = Assert.Single(sort.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        Assert.Equal(PhysicalPlanKind.IndexSeek, Assert.Single(filter.Children).Kind);
     }
 
     [Fact]

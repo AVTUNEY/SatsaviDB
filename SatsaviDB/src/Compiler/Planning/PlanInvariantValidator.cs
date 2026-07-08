@@ -232,6 +232,19 @@ public static class PlanInvariantValidator
             throw new SatsaviException(
                 $"planner invariant failure: physical plan node '{node.Kind}' has {childCount} child(ren), expected {expectedChildren}");
 
+        if (node.Kind == PhysicalPlanKind.Aggregate &&
+            node.AggregateStrategy == PhysicalAggregateStrategy.None)
+        {
+            throw new SatsaviException("planner invariant failure: aggregate physical plan node has no strategy");
+        }
+
+        if (node.Kind != PhysicalPlanKind.Aggregate &&
+            node.AggregateStrategy != PhysicalAggregateStrategy.None)
+        {
+            throw new SatsaviException(
+                $"planner invariant failure: non-aggregate physical plan node '{node.Kind}' has aggregate strategy {node.AggregateStrategy}");
+        }
+
         foreach (var child in node.Children)
             ValidatePhysicalNodeKinds(child);
     }

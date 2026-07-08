@@ -217,7 +217,15 @@ public static class SelectPlanBuilder
             string keys = select.GroupBy == null || select.GroupBy.Count == 0
                 ? "global"
                 : string.Join(", ", select.GroupBy.Select(ExprSql));
-            input = new PhysicalPlanNode(PhysicalPlanKind.Aggregate, $"AGGREGATE group by {keys}").Add(input);
+            var strategy = select.GroupBy == null || select.GroupBy.Count == 0
+                ? PhysicalAggregateStrategy.Scalar
+                : PhysicalAggregateStrategy.Hash;
+            input = new PhysicalPlanNode(
+                PhysicalPlanKind.Aggregate,
+                $"{AggregateStrategyName(strategy)} AGGREGATE group by {keys}")
+            {
+                AggregateStrategy = strategy,
+            }.Add(input);
         }
 
         if (select.Distinct)
@@ -474,6 +482,14 @@ public static class SelectPlanBuilder
         PhysicalPlanKind.IndexedJoin => "INDEXED JOIN",
         PhysicalPlanKind.RowidLookupJoin => "ROWID LOOKUP JOIN",
         _ => "NESTED LOOP JOIN"
+    };
+
+    private static string AggregateStrategyName(PhysicalAggregateStrategy strategy) => strategy switch
+    {
+        PhysicalAggregateStrategy.Scalar => "SCALAR",
+        PhysicalAggregateStrategy.Streaming => "STREAMING",
+        PhysicalAggregateStrategy.Hash => "HASH",
+        _ => "UNKNOWN"
     };
 
     private static string DescribeTerms(QueryPlan plan)

@@ -67,6 +67,14 @@ public enum PhysicalPlanKind
     Compound,
 }
 
+public enum PhysicalAggregateStrategy
+{
+    None,
+    Scalar,
+    Streaming,
+    Hash,
+}
+
 public sealed class PhysicalPlanNode
 {
     public PhysicalPlanKind Kind { get; }
@@ -76,6 +84,7 @@ public sealed class PhysicalPlanNode
     public QueryPlan? AccessPath { get; init; }
     public TableInfo? Table { get; init; }
     public Expr? Predicate { get; init; }
+    public PhysicalAggregateStrategy AggregateStrategy { get; init; }
     public long EstimatedRows { get; set; } = -1;
     public double EstimatedCost { get; set; } = -1;
 

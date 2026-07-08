@@ -163,7 +163,7 @@ public class CoreGapProbeTests : IDisposable
         var details = rows.Select(r => r[3]).ToArray();
 
         Assert.Contains("LOGICAL OPTIMIZATION", details);
-        Assert.Contains(details, d => d.StartsWith("AGGREGATE", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.Contains("AGGREGATE", StringComparison.Ordinal));
         Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
         Assert.Contains(details, d => d.StartsWith("LIMIT/OFFSET", StringComparison.Ordinal));
     }

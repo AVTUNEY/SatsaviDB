@@ -113,8 +113,13 @@ public static class LogicalPhysicalPlanBuilder
     private static PhysicalPlanNode BuildSort(LogicalPlanNode node, DatabaseSchema? schema)
     {
         var child = BuildNode(node.Children[0], schema);
-        if (OrderingSatisfies(child.Properties.ProvidedOrdering, node.OrderBy))
+        if (OrderingSatisfies(
+                child.Properties.ProvidedOrdering,
+                child.Properties.EqualityColumns,
+                node.OrderBy))
+        {
             return child;
+        }
 
         var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Sort,
@@ -138,15 +143,30 @@ public static class LogicalPhysicalPlanBuilder
     private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema)
     {
         var child = BuildNode(node.Children[0], schema);
+        var strategy = ChooseAggregateStrategy(node, child);
         var detail = node.GroupBy.Count == 0
-            ? "AGGREGATE global"
-            : $"AGGREGATE group by {DescribeGroupBy(node)}";
+            ? $"{AggregateStrategyName(strategy)} AGGREGATE global"
+            : $"{AggregateStrategyName(strategy)} AGGREGATE group by {DescribeGroupBy(node)}";
         return new PhysicalPlanNode(
             PhysicalPlanKind.Aggregate,
             detail)
         {
             Predicate = node.Predicate?.Source,
+            AggregateStrategy = strategy,
         }.Add(child);
+    }
+
+    private static PhysicalAggregateStrategy ChooseAggregateStrategy(LogicalPlanNode node, PhysicalPlanNode child)
+    {
+        if (node.GroupBy.Count == 0)
+            return PhysicalAggregateStrategy.Scalar;
+
+        return GroupingOrderingSatisfies(
+            child.Properties.ProvidedOrdering,
+            child.Properties.EqualityColumns,
+            node.GroupBy)
+                ? PhysicalAggregateStrategy.Streaming
+                : PhysicalAggregateStrategy.Hash;
     }
 
     private static PhysicalPlanNode BuildDistinct(LogicalPlanNode node, DatabaseSchema? schema)
@@ -345,6 +365,9 @@ public static class LogicalPhysicalPlanBuilder
         foreach (var column in from.Properties.CoveredColumns)
             AddCoveredColumn(to, column);
 
+        foreach (var column in from.Properties.EqualityColumns)
+            AddEqualityColumn(to, column);
+
         to.Properties.ReadsFromIndex = from.Properties.ReadsFromIndex;
     }
 
@@ -401,6 +424,20 @@ public static class LogicalPhysicalPlanBuilder
             node.Properties.ProvidedOrdering.Add(new PhysicalOrdering { Column = column });
         }
 
+        if (node.AccessPath?.IndexPrefixTerms != null)
+        {
+            foreach (var term in node.AccessPath.IndexPrefixTerms)
+            {
+                if (!string.Equals(term.Op, "=", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                int columnIndex = table.Columns.FindIndex(c =>
+                    string.Equals(c.Name, term.ColName, StringComparison.OrdinalIgnoreCase));
+                if (columnIndex >= 0)
+                    AddEqualityColumn(node, new PhysicalColumnReference(table.Name, term.ColName, columnIndex));
+            }
+        }
+
         AddRowidCoveredColumn(node, table);
     }
 
@@ -436,6 +473,17 @@ public static class LogicalPhysicalPlanBuilder
         node.Properties.CoveredColumns.Add(column);
     }
 
+    private static void AddEqualityColumn(PhysicalPlanNode node, PhysicalColumnReference column)
+    {
+        foreach (var existing in node.Properties.EqualityColumns)
+        {
+            if (SamePhysicalColumn(existing, column))
+                return;
+        }
+
+        node.Properties.EqualityColumns.Add(column);
+    }
+
     private static PhysicalColumnReference ToPhysicalColumn(BoundColumn column)
         => new(column.Table.TableName, column.ColumnName, column.ColumnIndex);
 
@@ -446,27 +494,99 @@ public static class LogicalPhysicalPlanBuilder
 
     private static bool OrderingSatisfies(
         IReadOnlyList<PhysicalOrdering> provided,
+        IReadOnlyList<PhysicalColumnReference> equalityColumns,
         IReadOnlyList<BoundOrderBy> required)
     {
         if (required.Count == 0)
             return true;
-        if (provided.Count < required.Count)
-            return false;
 
-        for (int i = 0; i < required.Count; i++)
+        int providedIndex = 0;
+        int requiredIndex = 0;
+        while (requiredIndex < required.Count)
         {
-            var expression = required[i].Expression;
+            var expression = required[requiredIndex].Expression;
             if (expression.Column == null)
                 return false;
 
-            if (provided[i].Descending != required[i].Descending)
+            var requiredColumn = ToPhysicalColumn(expression.Column);
+            if (ContainsPhysicalColumn(equalityColumns, requiredColumn))
+            {
+                requiredIndex++;
+                continue;
+            }
+
+            while (providedIndex < provided.Count &&
+                   ContainsPhysicalColumn(equalityColumns, provided[providedIndex].Column))
+            {
+                providedIndex++;
+            }
+
+            if (providedIndex >= provided.Count)
                 return false;
 
-            if (!SamePhysicalColumn(provided[i].Column, ToPhysicalColumn(expression.Column)))
+            if (provided[providedIndex].Descending != required[requiredIndex].Descending)
                 return false;
+
+            if (!SamePhysicalColumn(provided[providedIndex].Column, requiredColumn))
+                return false;
+
+            providedIndex++;
+            requiredIndex++;
         }
 
         return true;
+    }
+
+    private static bool GroupingOrderingSatisfies(
+        IReadOnlyList<PhysicalOrdering> provided,
+        IReadOnlyList<PhysicalColumnReference> equalityColumns,
+        IReadOnlyList<BoundExpression> groupBy)
+    {
+        if (groupBy.Count == 0)
+            return true;
+
+        int providedIndex = 0;
+        int groupIndex = 0;
+        while (groupIndex < groupBy.Count)
+        {
+            var expression = groupBy[groupIndex];
+            if (expression.Column == null)
+                return false;
+
+            var groupColumn = ToPhysicalColumn(expression.Column);
+            if (ContainsPhysicalColumn(equalityColumns, groupColumn))
+            {
+                groupIndex++;
+                continue;
+            }
+
+            while (providedIndex < provided.Count &&
+                   ContainsPhysicalColumn(equalityColumns, provided[providedIndex].Column))
+            {
+                providedIndex++;
+            }
+
+            if (providedIndex >= provided.Count)
+                return false;
+
+            if (!SamePhysicalColumn(provided[providedIndex].Column, groupColumn))
+                return false;
+
+            providedIndex++;
+            groupIndex++;
+        }
+
+        return true;
+    }
+
+    private static bool ContainsPhysicalColumn(
+        IReadOnlyList<PhysicalColumnReference> columns,
+        PhysicalColumnReference column)
+    {
+        foreach (var existing in columns)
+            if (SamePhysicalColumn(existing, column))
+                return true;
+        return false;
     }
 
     private static void EmitPhysicalRows(
@@ -970,6 +1090,15 @@ public static class LogicalPhysicalPlanBuilder
             _ => "NESTED LOOP",
         };
 
+    private static string AggregateStrategyName(PhysicalAggregateStrategy strategy)
+        => strategy switch
+        {
+            PhysicalAggregateStrategy.Scalar => "SCALAR",
+            PhysicalAggregateStrategy.Streaming => "STREAMING",
+            PhysicalAggregateStrategy.Hash => "HASH",
+            _ => "UNKNOWN",
+        };
+
     private static string ExpressionName(BoundExpression? expression)
         => string.IsNullOrWhiteSpace(expression?.Name) ? "predicate" : expression!.Name!;
 
@@ -1053,6 +1182,19 @@ public static class LogicalPhysicalPlanValidator
 
         if (node.Kind == PhysicalPlanKind.Filter && node.Predicate == null)
             throw new SatsaviException("logical physical plan invariant failure: filter has no predicate");
+
+        if (node.Kind == PhysicalPlanKind.Aggregate &&
+            node.AggregateStrategy == PhysicalAggregateStrategy.None)
+        {
+            throw new SatsaviException("logical physical plan invariant failure: aggregate has no strategy");
+        }
+
+        if (node.Kind != PhysicalPlanKind.Aggregate &&
+            node.AggregateStrategy != PhysicalAggregateStrategy.None)
+        {
+            throw new SatsaviException(
+                $"logical physical plan invariant failure: non-aggregate node {node.Kind} has aggregate strategy {node.AggregateStrategy}");
+        }
 
         foreach (var child in node.Children)
             ValidateNode(child, isRoot: false);
