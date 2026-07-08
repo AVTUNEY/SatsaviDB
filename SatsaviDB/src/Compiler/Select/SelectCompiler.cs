@@ -1540,16 +1540,15 @@ public static partial class SelectCompiler
         DatabaseSchema schema,
         StringInterningPool? pool,
         bool caseSensitiveLike)
+        => SelectPipeline.Compile(sel, b, schema, pool, caseSensitiveLike);
+
+    internal static void CompileLegacySelect(
+        Select sel,
+        VdbeBuilder b,
+        DatabaseSchema schema,
+        StringInterningPool? pool,
+        bool caseSensitiveLike)
     {
-        if (PhysicalPlanCompiler.TryCompile(sel, b, schema, pool, caseSensitiveLike))
-            return;
-
-        if (sel.Prior != null)
-        {
-            CompoundSelectCompiler.Compile(sel, b, schema);
-            return;
-        }
-
         sel = NormalizeForCompilation(sel, schema, caseSensitiveLike);
         var selectPlan = SelectPlanBuilder.Build(sel, schema, caseSensitiveLike, out var plannedForExecution);
         sel = plannedForExecution;

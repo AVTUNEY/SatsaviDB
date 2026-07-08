@@ -18,7 +18,7 @@ public static class SqlStatementCompiler
         switch (stmt)
         {
             case Select sel:
-                SelectCompiler.CompileSelect(sel, b, schema, pool, caseSensitiveLike);
+                SelectPipeline.Compile(sel, b, schema, pool, caseSensitiveLike);
                 break;
             case InsertStmt ins:
                 DmlCompiler.Compile(ins, b, schema);
