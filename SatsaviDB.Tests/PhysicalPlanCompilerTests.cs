@@ -248,6 +248,346 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void LimitProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_limit (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit VALUES (1, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit VALUES (2, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit VALUES (3, 'Cara')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_limit LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "2", "Bob" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_limit LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+    }
+
+    [Fact]
+    public void LimitZeroProjection_StopsBeforeScan()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_limit_zero (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit_zero VALUES (1, 'Alice')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_limit_zero LIMIT 0");
+
+        Assert.Empty(rows);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_limit_zero LIMIT 0");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
+    public void LimitOffsetProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_limit_offset (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit_offset VALUES (1, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit_offset VALUES (2, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit_offset VALUES (3, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_limit_offset VALUES (4, 'Drew')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_limit_offset LIMIT 2 OFFSET 1");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "Bob" }, rows[0]);
+        Assert.Equal(new[] { "3", "Cara" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_limit_offset LIMIT 2 OFFSET 1");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IfPos");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+    }
+
+    [Fact]
+    public void OrderedIndexScanLimit_StopsThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_scan_limit (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_scan_limit_age ON physical_index_scan_limit(age)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan_limit VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan_limit VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan_limit VALUES (3, 30, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_scan_limit ORDER BY age LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "3", "Bob" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_scan_limit ORDER BY age LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
+    public void SortProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_sort (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort VALUES (3, 30, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_sort ORDER BY age");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "2", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "3", "Bob" }, rows[1]);
+        Assert.Equal(new[] { "1", "Cara" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_sort ORDER BY age");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+        Assert.Contains(explain, r => r[1] == "SorterSort");
+        Assert.Contains(explain, r => r[1] == "SorterData");
+        Assert.Contains(explain, r => r[1] == "SorterNext");
+    }
+
+    [Fact]
+    public void SortProjection_HandlesDescendingOrder()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_sort_desc (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_desc VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_desc VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_desc VALUES (3, 30, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_sort_desc ORDER BY age DESC");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "1", "Cara" }, rows[0]);
+        Assert.Equal(new[] { "3", "Bob" }, rows[1]);
+        Assert.Equal(new[] { "2", "Alice" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_sort_desc ORDER BY age DESC");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
+    public void SortProjection_AllowsProjectedSortColumn()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_sort_projected (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_projected VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_projected VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_projected VALUES (3, 30, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT age, name FROM physical_sort_projected ORDER BY age");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "20", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "30", "Bob" }, rows[1]);
+        Assert.Equal(new[] { "40", "Cara" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT age, name FROM physical_sort_projected ORDER BY age");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "SorterData");
+    }
+
+    [Fact]
+    public void SortLimitProjection_AppliesLimitAfterSorting()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_sort_limit (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit VALUES (3, 30, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit VALUES (4, 10, 'Drew')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_sort_limit ORDER BY age LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "4", "Drew" }, rows[0]);
+        Assert.Equal(new[] { "2", "Alice" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_sort_limit ORDER BY age LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "SorterData");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+    }
+
+    [Fact]
+    public void SortLimitProjection_AllowsProjectedSortColumn()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_sort_limit_projected (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_projected VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_projected VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_projected VALUES (3, 30, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT age FROM physical_sort_limit_projected ORDER BY age LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "20" }, rows[0]);
+        Assert.Equal(new[] { "30" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT age FROM physical_sort_limit_projected ORDER BY age LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+    }
+
+    [Fact]
+    public void SortLimitOffsetProjection_AppliesOffsetAfterSorting()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_sort_limit_offset (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_offset VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_offset VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_offset VALUES (3, 30, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_offset VALUES (4, 10, 'Drew')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_sort_limit_offset ORDER BY age LIMIT 2 OFFSET 1");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "3", "Bob" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_sort_limit_offset ORDER BY age LIMIT 2 OFFSET 1");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "IfPos");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+    }
+
+    [Fact]
+    public void CountStarAggregate_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_count_star (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star VALUES (1, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star VALUES (2, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star VALUES (3, 'Cara')");
+
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM physical_count_star");
+
+        Assert.Equal("3", count);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*) FROM physical_count_star");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Count");
+        Assert.DoesNotContain(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
+    public void CountStarAggregate_WithWhereFallsBackToLegacyCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_count_star_filtered (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_count_star_filtered_amount ON physical_count_star_filtered(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star_filtered VALUES (1, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star_filtered VALUES (2, 50)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star_filtered VALUES (3, 500)");
+
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM physical_count_star_filtered WHERE amount >= 50");
+
+        Assert.Equal("2", count);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*) FROM physical_count_star_filtered WHERE amount >= 50");
+
+        Assert.DoesNotContain(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IndexCountRange");
+        Assert.DoesNotContain(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
+    public void TableAggregate_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_table_agg (id INTEGER PRIMARY KEY, age INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_table_agg VALUES (1, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_table_agg VALUES (2, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_table_agg VALUES (3, NULL)");
+
+        var rows = DbHelper.Query(_conn, "SELECT COUNT(age), SUM(age) FROM physical_table_agg");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "30" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(age), SUM(age) FROM physical_table_agg");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "TableAgg");
+        Assert.DoesNotContain(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
+    public void TableAggregate_MixesCountStarWithColumnAggregate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_table_agg_mixed (id INTEGER PRIMARY KEY, score INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_table_agg_mixed VALUES (1, 7)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_table_agg_mixed VALUES (2, 11)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_table_agg_mixed VALUES (3, NULL)");
+
+        var rows = DbHelper.Query(_conn, "SELECT COUNT(*), COUNT(score), SUM(score) FROM physical_table_agg_mixed");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "3", "2", "18" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*), COUNT(score), SUM(score) FROM physical_table_agg_mixed");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "TableAgg");
+        Assert.DoesNotContain(explain, r => r[1] == "Count");
+    }
+
+    [Fact]
+    public void FilteredAggregate_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg (id INTEGER PRIMARY KEY, age INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg VALUES (1, 20, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg VALUES (2, 30, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg VALUES (3, 40, 15)");
+
+        var rows = DbHelper.Query(_conn, "SELECT COUNT(age), SUM(amount) FROM physical_filtered_agg WHERE age >= 30");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "25" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(age), SUM(amount) FROM physical_filtered_agg WHERE age >= 30");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+        Assert.Contains(explain, r => r[1] == "AggFinal");
+        Assert.DoesNotContain(explain, r => r[1] == "TableAgg");
+    }
+
+    [Fact]
+    public void FilteredAggregate_UsesIndexedRangeThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_indexed (id INTEGER PRIMARY KEY, age INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_indexed_age ON physical_filtered_agg_indexed(age)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_indexed VALUES (1, 20, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_indexed VALUES (2, 30, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_indexed VALUES (3, 40, 15)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_indexed VALUES (4, 50, 20)");
+
+        var rows = DbHelper.Query(_conn, "SELECT SUM(amount), MAX(age) FROM physical_filtered_agg_indexed WHERE age >= 30 AND age < 50");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "25", "40" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT SUM(amount), MAX(age) FROM physical_filtered_agg_indexed WHERE age >= 30 AND age < 50");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
     public void DuplicateProjection_FallsBackToLegacySelectCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_duplicate (id INTEGER PRIMARY KEY, name TEXT)");

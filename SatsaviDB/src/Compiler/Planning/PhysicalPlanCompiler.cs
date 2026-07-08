@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Functions;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
 
@@ -17,6 +18,37 @@ internal static class PhysicalPlanCompiler
         IndexScan,
         IndexSeek,
         IndexRangeScan,
+    }
+
+    private readonly struct LimitState
+    {
+        public readonly int LimitReg;
+        public readonly int OffsetReg;
+
+        public LimitState(int limitReg, int offsetReg)
+        {
+            LimitReg = limitReg;
+            OffsetReg = offsetReg;
+        }
+
+        public bool HasLimit => LimitReg >= 0;
+        public bool HasOffset => OffsetReg >= 0;
+    }
+
+    private readonly struct SortState
+    {
+        public readonly int Cursor;
+        public readonly int SortBase;
+        public readonly int OrderByCount;
+
+        public SortState(int cursor, int sortBase, int orderByCount)
+        {
+            Cursor = cursor;
+            SortBase = sortBase;
+            OrderByCount = orderByCount;
+        }
+
+        public bool HasSort => Cursor >= 0;
     }
 
     public static bool TryCompile(
@@ -41,15 +73,35 @@ internal static class PhysicalPlanCompiler
             return false;
         }
 
-        if (!TryMatchSimpleProjectionAccess(physical, out var accessNode, out var accessKind))
+        if (TryMatchSimpleCountStarAggregate(select, physical, out var aggregateAccessNode) &&
+            TryResolveSingleTable(select, schema, aggregateAccessNode, out var aggregateTable))
+        {
+            EmitSimpleCountStarAggregate(select, aggregateTable, b, schema);
+            return true;
+        }
+
+        if (TryMatchSimpleTableAggregate(select, physical, out var tableAggregateAccessNode) &&
+            TryResolveSingleTable(select, schema, tableAggregateAccessNode, out var tableAggregateTable) &&
+            TryBuildTableAggSpec(select, tableAggregateTable, out var tableAggSpec))
+        {
+            EmitSimpleTableAggregate(select, tableAggregateTable, tableAggSpec, b);
+            return true;
+        }
+
+        if (TryMatchSimpleFilteredAggregate(select, physical, out var filteredAggregateAccessNode, out var filteredAggregateAccessKind) &&
+            TryResolveSingleTable(select, schema, filteredAggregateAccessNode, out var filteredAggregateTable) &&
+            CanCompileAggregateProjection(select, filteredAggregateTable))
+        {
+            EmitSimpleFilteredAggregate(select, filteredAggregateTable, filteredAggregateAccessNode, filteredAggregateAccessKind, b, schema);
+            return true;
+        }
+
+        if (!TryMatchSimpleProjectionAccess(physical, out var accessNode, out var accessKind, out var needsSort))
             return false;
 
+        if (!TryResolveSingleTable(select, schema, accessNode, out var table))
+            return false;
         var from = select.From[0];
-        var table = schema.FindTable(from.TableName!, from.SchemaName ?? "main");
-        if (table == null || table != accessNode.Table)
-            return false;
-        if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
-            return false;
 
         var projectedColumns = new List<ColumnInfo>(select.Columns.Count);
         var projectedColumnIndexes = new HashSet<int>();
@@ -76,35 +128,47 @@ internal static class PhysicalPlanCompiler
             projectedColumns.Add(tableColumn);
         }
 
+        if (select.OrderBy is { Count: > 0 })
+        {
+            foreach (var item in select.OrderBy)
+            {
+                if (item.Expr.Kind != ExprKind.Column || item.Expr.Name == null)
+                    return false;
+                var orderColumn = table.FindColumn(item.Expr.Name);
+                if (orderColumn == null)
+                    return false;
+            }
+        }
+
         switch (accessKind)
         {
             case AccessKind.TableScan:
-                EmitSimpleTableProjection(select, table, projectedColumns, b, schema);
+                EmitSimpleTableProjection(select, table, projectedColumns, needsSort, b, schema);
                 return true;
             case AccessKind.RowidSeek:
                 if (accessNode.AccessPath?.EqualityTerm == null)
                     return false;
-                EmitSimpleRowidSeekProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleRowidSeekProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.RowidRangeScan:
                 if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleRowidRangeProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleRowidRangeProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexScan:
                 if (accessNode.AccessPath?.IndexName == null)
                     return false;
-                EmitSimpleIndexScanProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleIndexScanProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexSeek:
                 if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleIndexSeekProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleIndexSeekProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexRangeScan:
                 if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleIndexRangeProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleIndexRangeProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             default:
                 return false;
@@ -119,8 +183,6 @@ internal static class PhysicalPlanCompiler
             select.Distinct ||
             select.GroupBy is { Count: > 0 } ||
             select.Having != null ||
-            select.Limit != null ||
-            select.Offset != null ||
             select.WindowDefs is { Count: > 0 })
         {
             return false;
@@ -129,6 +191,8 @@ internal static class PhysicalPlanCompiler
         if (select.From.Count != 1 || select.Columns.Count == 0)
             return false;
         if (select.OrderBy is { Count: > 0 } && select.Where != null)
+            return false;
+        if (!CanCompileSimpleLimit(select))
             return false;
 
         var from = select.From[0];
@@ -155,14 +219,33 @@ internal static class PhysicalPlanCompiler
     private static bool TryMatchSimpleProjectionAccess(
         PhysicalPlanNode node,
         out PhysicalPlanNode accessNode,
-        out AccessKind accessKind)
+        out AccessKind accessKind,
+        out bool needsSort)
     {
         accessNode = null!;
         accessKind = AccessKind.TableScan;
+        needsSort = false;
         if (node.Kind != PhysicalPlanKind.Project || node.Children.Count != 1)
             return false;
 
         var child = node.Children[0];
+        if (child.Kind == PhysicalPlanKind.Limit)
+        {
+            if (child.Children.Count != 1)
+                return false;
+
+            child = child.Children[0];
+        }
+
+        if (child.Kind == PhysicalPlanKind.Sort)
+        {
+            if (child.Children.Count != 1)
+                return false;
+
+            needsSort = true;
+            child = child.Children[0];
+        }
+
         if (child.Kind == PhysicalPlanKind.Filter)
         {
             if (child.Children.Count != 1)
@@ -170,6 +253,17 @@ internal static class PhysicalPlanCompiler
 
             child = child.Children[0];
         }
+
+        return TryMatchAccessNode(child, out accessNode, out accessKind);
+    }
+
+    private static bool TryMatchAccessNode(
+        PhysicalPlanNode child,
+        out PhysicalPlanNode accessNode,
+        out AccessKind accessKind)
+    {
+        accessNode = null!;
+        accessKind = AccessKind.TableScan;
 
         if (child.Kind == PhysicalPlanKind.TableScan && child.Table != null)
         {
@@ -232,10 +326,652 @@ internal static class PhysicalPlanCompiler
         return false;
     }
 
+    private static bool TryMatchSimpleCountStarAggregate(
+        Select select,
+        PhysicalPlanNode node,
+        out PhysicalPlanNode accessNode)
+    {
+        accessNode = null!;
+        if (select.Where != null ||
+            select.OrderBy is { Count: > 0 } ||
+            select.Limit != null ||
+            select.Offset != null ||
+            !IsCountStarSelect(select))
+        {
+            return false;
+        }
+
+        if (node.Kind != PhysicalPlanKind.Project || node.Children.Count != 1)
+            return false;
+
+        var aggregate = node.Children[0];
+        if (aggregate.Kind != PhysicalPlanKind.Aggregate ||
+            aggregate.AggregateStrategy != PhysicalAggregateStrategy.Scalar ||
+            aggregate.Children.Count != 1)
+        {
+            return false;
+        }
+
+        var child = aggregate.Children[0];
+        if (child.Kind != PhysicalPlanKind.TableScan || child.Table == null)
+            return false;
+
+        accessNode = child;
+        return true;
+    }
+
+    private static bool TryMatchSimpleTableAggregate(
+        Select select,
+        PhysicalPlanNode node,
+        out PhysicalPlanNode accessNode)
+    {
+        accessNode = null!;
+        if (select.Where != null ||
+            select.OrderBy is { Count: > 0 } ||
+            select.Limit != null ||
+            select.Offset != null)
+        {
+            return false;
+        }
+
+        if (node.Kind != PhysicalPlanKind.Project || node.Children.Count != 1)
+            return false;
+
+        var aggregate = node.Children[0];
+        if (aggregate.Kind != PhysicalPlanKind.Aggregate ||
+            aggregate.AggregateStrategy != PhysicalAggregateStrategy.Scalar ||
+            aggregate.Children.Count != 1)
+        {
+            return false;
+        }
+
+        var child = aggregate.Children[0];
+        if (child.Kind != PhysicalPlanKind.TableScan || child.Table == null)
+            return false;
+
+        accessNode = child;
+        return true;
+    }
+
+    private static bool TryMatchSimpleFilteredAggregate(
+        Select select,
+        PhysicalPlanNode node,
+        out PhysicalPlanNode accessNode,
+        out AccessKind accessKind)
+    {
+        accessNode = null!;
+        accessKind = AccessKind.TableScan;
+        if (select.Where == null ||
+            select.OrderBy is { Count: > 0 } ||
+            select.Limit != null ||
+            select.Offset != null ||
+            IsCountStarSelect(select))
+        {
+            return false;
+        }
+
+        if (node.Kind != PhysicalPlanKind.Project || node.Children.Count != 1)
+            return false;
+
+        var aggregate = node.Children[0];
+        if (aggregate.Kind != PhysicalPlanKind.Aggregate ||
+            aggregate.AggregateStrategy != PhysicalAggregateStrategy.Scalar ||
+            aggregate.Children.Count != 1)
+        {
+            return false;
+        }
+
+        var child = aggregate.Children[0];
+        if (child.Kind == PhysicalPlanKind.Filter)
+        {
+            if (child.Children.Count != 1)
+                return false;
+
+            child = child.Children[0];
+        }
+
+        return TryMatchAccessNode(child, out accessNode, out accessKind);
+    }
+
+    private static bool TryResolveSingleTable(
+        Select select,
+        DatabaseSchema schema,
+        PhysicalPlanNode accessNode,
+        out TableInfo table)
+    {
+        table = null!;
+        var from = select.From[0];
+        var resolved = schema.FindTable(from.TableName!, from.SchemaName ?? "main");
+        if (resolved == null || resolved != accessNode.Table)
+            return false;
+        if (resolved.RootPage <= 0 || resolved.IsView || resolved.IsFts5 || resolved.IsRTree || resolved.IsFts5Vocab)
+            return false;
+
+        table = resolved;
+        return true;
+    }
+
+    private static bool CanCompileAggregateProjection(Select select, TableInfo table)
+    {
+        var alias = select.From[0].Alias ?? select.From[0].TableName;
+        foreach (var column in select.Columns)
+        {
+            var expr = column.Expression;
+            if (expr?.Kind != ExprKind.Function ||
+                expr.Over != null ||
+                expr.Filter != null ||
+                expr.Distinct ||
+                ToFastAggregateKind(expr.Name) == SatsaviAggFastKind.None)
+            {
+                return false;
+            }
+
+            if (expr.Args is { Count: 1 } && expr.Args[0].Kind == ExprKind.Star)
+            {
+                if (!string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                continue;
+            }
+
+            if (expr.Args is not { Count: 1 } || expr.Args[0].Kind != ExprKind.Column)
+                return false;
+
+            var colExpr = expr.Args[0];
+            if (!string.IsNullOrEmpty(colExpr.TableName) &&
+                !string.Equals(colExpr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (table.FindColumn(colExpr.Name ?? "") == null)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool CanCompileSimpleLimit(Select select)
+    {
+        if (select.WithTies)
+            return false;
+
+        if (select.Limit != null && !IsNonNegativeIntegerLiteral(select.Limit))
+            return false;
+
+        if (select.Offset != null && !IsNonNegativeIntegerLiteral(select.Offset))
+            return false;
+
+        return select.Offset == null || select.Limit != null;
+    }
+
+    private static bool IsNonNegativeIntegerLiteral(Expr expr)
+        => expr.Kind == ExprKind.Lit_Int && expr.IntVal >= 0;
+
+    private static bool IsCountStarSelect(Select select)
+    {
+        if (select.Columns.Count != 1)
+            return false;
+
+        var column = select.Columns[0];
+        return !column.IsStar &&
+            column.TableStar == null &&
+            IsCountStarExpr(column.Expression);
+    }
+
+    private static bool IsCountStarExpr(Expr? expr)
+        => expr?.Kind == ExprKind.Function &&
+           string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+           expr.Over == null &&
+           expr.Filter == null &&
+           !expr.Distinct &&
+           expr.Args is { Count: 1 } &&
+           expr.Args[0].Kind == ExprKind.Star;
+
+    private static void EmitSimpleCountStarAggregate(
+        Select select,
+        TableInfo table,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        OpenReadTable(table, tableCursor, b);
+
+        int countCursor = tableCursor;
+        var fullIndex = FindFirstFullIndex(schema, table);
+        if (fullIndex != null)
+        {
+            const int indexCursor = 1;
+            countCursor = indexCursor;
+            OpenReadIndex(fullIndex.Name, indexCursor, b);
+        }
+
+        int resultReg = b.AllocReg(1);
+        b.AddOp2(Opcode.Count, countCursor, resultReg);
+        b.AddOp2(Opcode.ResultRow, resultReg, 1);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        b.SetColName(0, 0, select.Columns[0].Alias ?? "COUNT(*)");
+    }
+
+    private static IndexInfo? FindFirstFullIndex(DatabaseSchema schema, TableInfo table)
+    {
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (index.WhereExpr == null)
+                return index;
+        }
+
+        return null;
+    }
+
+    private static bool TryBuildTableAggSpec(
+        Select select,
+        TableInfo table,
+        out TableAggSpec spec)
+    {
+        spec = null!;
+        var funcs = new TableAggFuncSpec[select.Columns.Count];
+        var columnSlots = new Dictionary<int, int>();
+        var columnIndexes = new List<int>();
+        var alias = select.From[0].Alias ?? select.From[0].TableName;
+
+        for (int i = 0; i < select.Columns.Count; i++)
+        {
+            var expr = select.Columns[i].Expression;
+            if (expr?.Kind != ExprKind.Function ||
+                expr.Over != null ||
+                expr.Filter != null ||
+                expr.Distinct)
+            {
+                return false;
+            }
+
+            var kind = ToFastAggregateKind(expr.Name);
+            if (kind == SatsaviAggFastKind.None)
+                return false;
+
+            int argCount;
+            int columnIndex;
+            if (kind == SatsaviAggFastKind.Count &&
+                expr.Args is { Count: 1 } &&
+                expr.Args[0].Kind == ExprKind.Star)
+            {
+                argCount = 0;
+                columnIndex = -1;
+            }
+            else
+            {
+                if (expr.Args is not { Count: 1 } || expr.Args[0].Kind != ExprKind.Column)
+                    return false;
+
+                var colExpr = expr.Args[0];
+                if (!string.IsNullOrEmpty(colExpr.TableName) &&
+                    !string.Equals(colExpr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                var column = table.FindColumn(colExpr.Name ?? "");
+                if (column == null)
+                    return false;
+
+                columnIndex = column.Index;
+                argCount = 1;
+            }
+
+            int argSlot = -1;
+            if (argCount > 0 && !columnSlots.TryGetValue(columnIndex, out argSlot))
+            {
+                argSlot = columnIndexes.Count;
+                columnSlots[columnIndex] = argSlot;
+                columnIndexes.Add(columnIndex);
+            }
+
+            funcs[i] = new TableAggFuncSpec
+            {
+                FastKind = kind,
+                ArgCount = argCount,
+                ColumnIndex = columnIndex,
+                ArgSlot = argSlot,
+                ResultColumnIndex = i
+            };
+        }
+
+        spec = new TableAggSpec
+        {
+            Functions = funcs,
+            ColumnIndexes = columnIndexes.ToArray()
+        };
+        return true;
+    }
+
+    private static SatsaviAggFastKind ToFastAggregateKind(string? name)
+        => name?.ToLowerInvariant() switch
+        {
+            "count" => SatsaviAggFastKind.Count,
+            "sum" => SatsaviAggFastKind.Sum,
+            "total" => SatsaviAggFastKind.Total,
+            "avg" => SatsaviAggFastKind.Avg,
+            "min" => SatsaviAggFastKind.Min,
+            "max" => SatsaviAggFastKind.Max,
+            _ => SatsaviAggFastKind.None
+        };
+
+    private static void EmitSimpleTableAggregate(
+        Select select,
+        TableInfo table,
+        TableAggSpec spec,
+        VdbeBuilder b)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        OpenReadTable(table, tableCursor, b);
+
+        int resultBase = b.AllocReg(select.Columns.Count);
+        b.AddOp4(Opcode.TableAgg, tableCursor, resultBase, select.Columns.Count,
+            new P4Union { P = spec }, P4Type.TableAggSpec);
+        b.AddOp2(Opcode.ResultRow, resultBase, select.Columns.Count);
+        b.AddOp0(Opcode.Halt);
+
+        b.SetNumCols(select.Columns.Count);
+        for (int i = 0; i < select.Columns.Count; i++)
+            b.SetColName(i, 0, select.Columns[i].Alias ?? StatementSerializer.ExprToSql(select.Columns[i].Expression));
+    }
+
+    private static void EmitSimpleFilteredAggregate(
+        Select select,
+        TableInfo table,
+        PhysicalPlanNode accessNode,
+        AccessKind accessKind,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        switch (accessKind)
+        {
+            case AccessKind.TableScan:
+                EmitFilteredAggregateTableScan(select, table, b, schema);
+                break;
+            case AccessKind.RowidSeek:
+                if (accessNode.AccessPath?.EqualityTerm == null)
+                    return;
+                EmitFilteredAggregateRowidSeek(select, table, accessNode.AccessPath, b, schema);
+                break;
+            case AccessKind.RowidRangeScan:
+                if (accessNode.AccessPath == null)
+                    return;
+                EmitFilteredAggregateRowidRange(select, table, accessNode.AccessPath, b, schema);
+                break;
+            case AccessKind.IndexSeek:
+                if (accessNode.AccessPath == null)
+                    return;
+                EmitFilteredAggregateIndexSeek(select, table, accessNode.AccessPath, b, schema);
+                break;
+            case AccessKind.IndexRangeScan:
+                if (accessNode.AccessPath == null)
+                    return;
+                EmitFilteredAggregateIndexRange(select, table, accessNode.AccessPath, b, schema);
+                break;
+            case AccessKind.IndexScan:
+                if (accessNode.AccessPath?.IndexName == null)
+                    return;
+                EmitFilteredAggregateIndexScan(select, table, accessNode.AccessPath, b, schema);
+                break;
+        }
+    }
+
+    private static void EmitFilteredAggregateTableScan(
+        Select select,
+        TableInfo table,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        EmitProgramHeader(b);
+
+        const int cursor = 0;
+        OpenReadTable(table, cursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
+        int resultBase = b.AllocReg(select.Columns.Count);
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, cursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+        int skipRowLabel = b.MakeLabel();
+
+        EmitFilteredAggregateCurrentRow(select, resultBase, ctx, b, skipRowLabel);
+        b.AddOp2(Opcode.Next, cursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitAggregateFinal(select, resultBase, b);
+    }
+
+    private static void EmitFilteredAggregateRowidSeek(
+        Select select,
+        TableInfo table,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        EmitProgramHeader(b);
+
+        const int cursor = 0;
+        OpenReadTable(table, cursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
+        int rowidReg = ctx.AllocTemp();
+        ExprCompiler.Compile(accessPath.EqualityTerm!.Value.ValueExpr, rowidReg, ctx);
+
+        int resultBase = b.AllocReg(select.Columns.Count);
+        int endLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, cursor, endLabel, rowidReg);
+
+        int skipRowLabel = b.MakeLabel();
+        EmitFilteredAggregateCurrentRow(select, resultBase, ctx, b, skipRowLabel);
+        b.ResolveLabel(endLabel);
+        EmitAggregateFinal(select, resultBase, b);
+    }
+
+    private static void EmitFilteredAggregateRowidRange(
+        Select select,
+        TableInfo table,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        EmitProgramHeader(b);
+
+        const int cursor = 0;
+        OpenReadTable(table, cursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
+        int resultBase = b.AllocReg(select.Columns.Count);
+        int endLabel = b.MakeLabel();
+
+        int loopTop = EmitRowidRangePosition(accessPath, cursor, ctx, b, endLabel);
+
+        int skipRowLabel = b.MakeLabel();
+        EmitFilteredAggregateCurrentRow(select, resultBase, ctx, b, skipRowLabel);
+        b.AddOp2(Opcode.Next, cursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitAggregateFinal(select, resultBase, b);
+    }
+
+    private static void EmitFilteredAggregateIndexSeek(
+        Select select,
+        TableInfo table,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        EmitProgramHeader(b);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        int resultBase = b.AllocReg(select.Columns.Count);
+        int endLabel = b.MakeLabel();
+
+        int loopTop = EmitIndexEqualityPosition(accessPath, indexCursor, ctx, b, endLabel);
+        EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitAggregateFinal(select, resultBase, b);
+    }
+
+    private static void EmitFilteredAggregateIndexScan(
+        Select select,
+        TableInfo table,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        EmitProgramHeader(b);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        int resultBase = b.AllocReg(select.Columns.Count);
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+        EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitAggregateFinal(select, resultBase, b);
+    }
+
+    private static void EmitFilteredAggregateIndexRange(
+        Select select,
+        TableInfo table,
+        QueryPlan accessPath,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        EmitProgramHeader(b);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        int resultBase = b.AllocReg(select.Columns.Count);
+        int endLabel = b.MakeLabel();
+
+        int loopTop = EmitIndexRangePosition(accessPath, indexCursor, ctx, b, endLabel);
+
+        EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitAggregateFinal(select, resultBase, b);
+    }
+
+    private static void EmitFilteredAggregateIndexRow(
+        Select select,
+        int tableCursor,
+        int indexCursor,
+        int resultBase,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        int skipRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        EmitFilteredAggregateCurrentRow(select, resultBase, ctx, b, skipRowLabel);
+    }
+
+    private static void EmitFilteredAggregateCurrentRow(
+        Select select,
+        int resultBase,
+        CompileContext ctx,
+        VdbeBuilder b,
+        int skipRowLabel)
+    {
+        EmitWherePredicate(select, ctx, b, skipRowLabel);
+        EmitAggregateSteps(select, resultBase, ctx, b);
+        b.ResolveLabel(skipRowLabel);
+    }
+
+    private static void EmitWherePredicate(
+        Select select,
+        CompileContext ctx,
+        VdbeBuilder b,
+        int skipRowLabel)
+    {
+        if (select.Where == null)
+            return;
+
+        int condReg = ctx.AllocTemp();
+        ExprCompiler.Compile(select.Where, condReg, ctx);
+        b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+    }
+
+    private static void EmitAggregateSteps(
+        Select select,
+        int resultBase,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        for (int i = 0; i < select.Columns.Count; i++)
+        {
+            var expr = select.Columns[i].Expression!;
+            string functionName = expr.Name ?? "count";
+            bool countStar = string.Equals(functionName, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+                expr.Args is { Count: 1 } &&
+                expr.Args[0].Kind == ExprKind.Star;
+            int argCount = countStar ? 0 : expr.Args?.Count ?? 0;
+            int argBase = argCount > 0 ? ctx.AllocTemp(argCount) : 0;
+            for (int arg = 0; arg < argCount; arg++)
+                ExprCompiler.Compile(expr.Args![arg], argBase + arg, ctx);
+
+            b.AddOp4Str(Opcode.AggStep, argCount, argBase, resultBase + i, functionName);
+        }
+    }
+
+    private static void EmitAggregateFinal(
+        Select select,
+        int resultBase,
+        VdbeBuilder b)
+    {
+        for (int i = 0; i < select.Columns.Count; i++)
+        {
+            var expr = select.Columns[i].Expression!;
+            b.AddOp4Str(Opcode.AggFinal, resultBase + i, resultBase + i, 0, expr.Name ?? "count");
+        }
+
+        b.AddOp2(Opcode.ResultRow, resultBase, select.Columns.Count);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(select.Columns.Count);
+        for (int i = 0; i < select.Columns.Count; i++)
+            b.SetColName(i, 0, select.Columns[i].Alias ?? StatementSerializer.ExprToSql(select.Columns[i].Expression));
+    }
+
+    private static void EmitProgramHeader(VdbeBuilder b)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+    }
+
     private static void EmitSimpleTableProjection(
         Select select,
         TableInfo table,
         IReadOnlyList<ColumnInfo> projectedColumns,
+        bool needsSort,
         VdbeBuilder b,
         DatabaseSchema schema)
     {
@@ -254,28 +990,27 @@ internal static class PhysicalPlanCompiler
             b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
 
         int endLabel = b.MakeLabel();
+        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
+        var limit = EmitLimitSetup(select, ctx, b, endLabel);
         b.AddOp2(Opcode.Rewind, cursor, endLabel);
         int loopTop = b.Vdbe.NOp;
         int skipRowLabel = b.MakeLabel();
 
         if (select.Where != null)
         {
-            var ctx = new CompileContext
-            {
-                Builder = b,
-                Schema = schema
-            };
-            ctx.Tables.Add((select.From[0].Alias ?? select.From[0].TableName, table, cursor));
-
             int condReg = ctx.AllocTemp();
             ExprCompiler.Compile(select.Where, condReg, ctx);
             b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
         }
 
-        EmitProjectedColumns(projectedColumns, cursor, b);
+        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
+        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx);
+        EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.Next, cursor, loopTop);
         b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
         b.AddOp0(Opcode.Halt);
 
         SetColumnNames(select, projectedColumns, b);
@@ -286,6 +1021,7 @@ internal static class PhysicalPlanCompiler
         TableInfo table,
         IReadOnlyList<ColumnInfo> projectedColumns,
         QueryPlan accessPath,
+        bool needsSort,
         VdbeBuilder b,
         DatabaseSchema schema)
     {
@@ -308,6 +1044,8 @@ internal static class PhysicalPlanCompiler
         ExprCompiler.Compile(accessPath.EqualityTerm!.Value.ValueExpr, rowidReg, ctx);
 
         int endLabel = b.MakeLabel();
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
+        var limit = EmitLimitSetup(select, ctx, b, endLabel);
         b.AddOp3(Opcode.NotExists, cursor, endLabel, rowidReg);
 
         int skipRowLabel = b.MakeLabel();
@@ -318,9 +1056,12 @@ internal static class PhysicalPlanCompiler
             b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
         }
 
-        EmitProjectedColumns(projectedColumns, cursor, b);
+        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
+        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx);
+        EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
         b.AddOp0(Opcode.Halt);
 
         SetColumnNames(select, projectedColumns, b);
@@ -331,6 +1072,7 @@ internal static class PhysicalPlanCompiler
         TableInfo table,
         IReadOnlyList<ColumnInfo> projectedColumns,
         QueryPlan accessPath,
+        bool needsSort,
         VdbeBuilder b,
         DatabaseSchema schema)
     {
@@ -344,7 +1086,220 @@ internal static class PhysicalPlanCompiler
 
         var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
         int endLabel = b.MakeLabel();
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
+        var limit = EmitLimitSetup(select, ctx, b, endLabel);
 
+        int loopTop = EmitRowidRangePosition(accessPath, cursor, ctx, b, endLabel);
+
+        int skipRowLabel = b.MakeLabel();
+        if (select.Where != null)
+        {
+            int condReg = ctx.AllocTemp();
+            ExprCompiler.Compile(select.Where, condReg, ctx);
+            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+        }
+
+        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
+        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx);
+        EmitLimitAfterRow(limit, sort, b, endLabel);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, cursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void EmitSimpleIndexSeekProjection(
+        Select select,
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        QueryPlan accessPath,
+        bool needsSort,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+
+        int endLabel = b.MakeLabel();
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
+        var limit = EmitLimitSetup(select, ctx, b, endLabel);
+
+        int loopTop = EmitIndexEqualityPosition(accessPath, indexCursor, ctx, b, endLabel);
+
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        int skipRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+
+        if (select.Where != null)
+        {
+            int condReg = ctx.AllocTemp();
+            ExprCompiler.Compile(select.Where, condReg, ctx);
+            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+        }
+
+        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
+        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx);
+        EmitLimitAfterRow(limit, sort, b, endLabel);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void EmitSimpleIndexScanProjection(
+        Select select,
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        QueryPlan accessPath,
+        bool needsSort,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+        int endLabel = b.MakeLabel();
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
+        var limit = EmitLimitSetup(select, ctx, b, endLabel);
+        b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        int skipRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+
+        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
+        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx);
+        EmitLimitAfterRow(limit, sort, b, endLabel);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void CompileIndexEqualityKey(QueryPlan accessPath, int destReg, CompileContext ctx)
+    {
+        if (accessPath.IndexPrefixTerms is { Count: > 0 })
+        {
+            CompileIndexPrefix(accessPath, destReg, ctx);
+        }
+        else
+        {
+            ExprCompiler.Compile(accessPath.EqualityTerm!.Value.ValueExpr, destReg, ctx);
+        }
+    }
+
+    private static void EmitSimpleIndexRangeProjection(
+        Select select,
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        QueryPlan accessPath,
+        bool needsSort,
+        VdbeBuilder b,
+        DatabaseSchema schema)
+    {
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+
+        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
+
+        int endLabel = b.MakeLabel();
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
+        var limit = EmitLimitSetup(select, ctx, b, endLabel);
+        int loopTop = EmitIndexRangePosition(accessPath, indexCursor, ctx, b, endLabel);
+
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+        int skipRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+
+        if (select.Where != null)
+        {
+            int condReg = ctx.AllocTemp();
+            ExprCompiler.Compile(select.Where, condReg, ctx);
+            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+        }
+
+        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
+        EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx);
+        EmitLimitAfterRow(limit, sort, b, endLabel);
+        b.ResolveLabel(skipRowLabel);
+        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
+        b.AddOp0(Opcode.Halt);
+
+        SetColumnNames(select, projectedColumns, b);
+    }
+
+    private static void CompileIndexPrefix(QueryPlan accessPath, int destReg, CompileContext ctx)
+    {
+        if (accessPath.IndexPrefixTerms == null)
+            return;
+
+        for (int i = 0; i < accessPath.IndexPrefixTerms.Count; i++)
+            ExprCompiler.Compile(accessPath.IndexPrefixTerms[i].ValueExpr, destReg + i, ctx);
+    }
+
+    private static int EmitIndexEqualityPosition(
+        QueryPlan accessPath,
+        int indexCursor,
+        CompileContext ctx,
+        VdbeBuilder b,
+        int endLabel)
+    {
+        int keyCols = accessPath.IndexPrefixTerms?.Count ?? 0;
+        if (keyCols == 0)
+            keyCols = 1;
+
+        int keyReg = ctx.AllocTemp(keyCols);
+        CompileIndexEqualityKey(accessPath, keyReg, ctx);
+
+        b.AddOp4Int(Opcode.SeekGE, indexCursor, endLabel, keyReg, keyCols);
+        int loopTop = b.Vdbe.NOp;
+        b.AddOp4Int(Opcode.IdxGT, indexCursor, endLabel, keyReg, keyCols);
+        return loopTop;
+    }
+
+    private static int EmitRowidRangePosition(
+        QueryPlan accessPath,
+        int cursor,
+        CompileContext ctx,
+        VdbeBuilder b,
+        int endLabel)
+    {
         if (accessPath.LowerBound != null)
         {
             int lowerReg = ctx.AllocTemp();
@@ -372,151 +1327,20 @@ internal static class PhysicalPlanCompiler
             b.AddOp3(stopOpcode, currentRowidReg, endLabel, upperReg);
         }
 
-        int skipRowLabel = b.MakeLabel();
-        if (select.Where != null)
-        {
-            int condReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Where, condReg, ctx);
-            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
-        }
-
-        EmitProjectedColumns(projectedColumns, cursor, b);
-        b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, cursor, loopTop);
-        b.ResolveLabel(endLabel);
-        b.AddOp0(Opcode.Halt);
-
-        SetColumnNames(select, projectedColumns, b);
+        return loopTop;
     }
 
-    private static void EmitSimpleIndexSeekProjection(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
+    private static int EmitIndexRangePosition(
         QueryPlan accessPath,
+        int indexCursor,
+        CompileContext ctx,
         VdbeBuilder b,
-        DatabaseSchema schema)
+        int endLabel)
     {
-        int initAddr = b.AddOp1(Opcode.Init, 0);
-        b.JumpHere(initAddr);
-        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
-        b.AddOp3(Opcode.Transaction, 0, 0, 0);
-
-        const int tableCursor = 0;
-        const int indexCursor = 1;
-        OpenReadTable(table, tableCursor, b);
-        b.AllocCursor(indexCursor + 1);
-        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, accessPath.IndexName!);
-
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
-        int keyCols = accessPath.IndexPrefixTerms?.Count ?? 0;
-        if (keyCols == 0)
-            keyCols = 1;
-        int keyReg = ctx.AllocTemp(keyCols);
-        CompileIndexEqualityKey(accessPath, keyReg, ctx);
-
-        int endLabel = b.MakeLabel();
-        b.AddOp4Int(Opcode.SeekGE, indexCursor, endLabel, keyReg, keyCols);
-
-        int loopTop = b.Vdbe.NOp;
-        b.AddOp4Int(Opcode.IdxGT, indexCursor, endLabel, keyReg, keyCols);
-
-        int rowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
-        int skipRowLabel = b.MakeLabel();
-        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
-
-        if (select.Where != null)
-        {
-            int condReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Where, condReg, ctx);
-            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
-        }
-
-        EmitProjectedColumns(projectedColumns, tableCursor, b);
-        b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, indexCursor, loopTop);
-        b.ResolveLabel(endLabel);
-        b.AddOp0(Opcode.Halt);
-
-        SetColumnNames(select, projectedColumns, b);
-    }
-
-    private static void EmitSimpleIndexScanProjection(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        QueryPlan accessPath,
-        VdbeBuilder b,
-        DatabaseSchema schema)
-    {
-        int initAddr = b.AddOp1(Opcode.Init, 0);
-        b.JumpHere(initAddr);
-        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
-        b.AddOp3(Opcode.Transaction, 0, 0, 0);
-
-        const int tableCursor = 0;
-        const int indexCursor = 1;
-        OpenReadTable(table, tableCursor, b);
-        b.AllocCursor(indexCursor + 1);
-        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, accessPath.IndexName!);
-
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
-        int endLabel = b.MakeLabel();
-        b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
-        int loopTop = b.Vdbe.NOp;
-
-        int rowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
-        int skipRowLabel = b.MakeLabel();
-        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
-
-        EmitProjectedColumns(projectedColumns, tableCursor, b);
-        b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, indexCursor, loopTop);
-        b.ResolveLabel(endLabel);
-        b.AddOp0(Opcode.Halt);
-
-        SetColumnNames(select, projectedColumns, b);
-    }
-
-    private static void CompileIndexEqualityKey(QueryPlan accessPath, int destReg, CompileContext ctx)
-    {
-        if (accessPath.IndexPrefixTerms is { Count: > 0 })
-        {
-            CompileIndexPrefix(accessPath, destReg, ctx);
-        }
-        else
-        {
-            ExprCompiler.Compile(accessPath.EqualityTerm!.Value.ValueExpr, destReg, ctx);
-        }
-    }
-
-    private static void EmitSimpleIndexRangeProjection(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        QueryPlan accessPath,
-        VdbeBuilder b,
-        DatabaseSchema schema)
-    {
-        int initAddr = b.AddOp1(Opcode.Init, 0);
-        b.JumpHere(initAddr);
-        b.AddOp4Str(Opcode.Noop, 0, 0, 0, Marker);
-        b.AddOp3(Opcode.Transaction, 0, 0, 0);
-
-        const int tableCursor = 0;
-        const int indexCursor = 1;
-        OpenReadTable(table, tableCursor, b);
-        b.AllocCursor(indexCursor + 1);
-        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, accessPath.IndexName!);
-
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int prefixKeyCols = accessPath.IndexPrefixTerms?.Count ?? 0;
         int keyCols = prefixKeyCols + 1;
         int keyReg = ctx.AllocTemp(keyCols);
 
-        int endLabel = b.MakeLabel();
         if (accessPath.LowerBound != null)
         {
             CompileIndexPrefix(accessPath, keyReg, ctx);
@@ -550,34 +1374,177 @@ internal static class PhysicalPlanCompiler
             b.AddOp4Int(Opcode.IdxGT, indexCursor, endLabel, prefixStopReg, prefixKeyCols);
         }
 
-        int rowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
-        int skipRowLabel = b.MakeLabel();
-        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
-
-        if (select.Where != null)
-        {
-            int condReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Where, condReg, ctx);
-            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
-        }
-
-        EmitProjectedColumns(projectedColumns, tableCursor, b);
-        b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, indexCursor, loopTop);
-        b.ResolveLabel(endLabel);
-        b.AddOp0(Opcode.Halt);
-
-        SetColumnNames(select, projectedColumns, b);
+        return loopTop;
     }
 
-    private static void CompileIndexPrefix(QueryPlan accessPath, int destReg, CompileContext ctx)
+    private static LimitState EmitLimitSetup(
+        Select select,
+        CompileContext ctx,
+        VdbeBuilder b,
+        int endLabel)
     {
-        if (accessPath.IndexPrefixTerms == null)
+        if (select.Limit == null)
+            return new LimitState(-1, -1);
+
+        int limitReg = ctx.AllocTemp();
+        ExprCompiler.Compile(select.Limit, limitReg, ctx);
+        b.AddOp2(Opcode.IfNot, limitReg, endLabel);
+
+        int offsetReg = -1;
+        if (select.Offset != null)
+        {
+            offsetReg = ctx.AllocTemp();
+            ExprCompiler.Compile(select.Offset, offsetReg, ctx);
+        }
+
+        return new LimitState(limitReg, offsetReg);
+    }
+
+    private static void EmitLimitBeforeRow(LimitState limit, SortState sort, VdbeBuilder b, int skipRowLabel)
+    {
+        if (sort.HasSort)
             return;
 
-        for (int i = 0; i < accessPath.IndexPrefixTerms.Count; i++)
-            ExprCompiler.Compile(accessPath.IndexPrefixTerms[i].ValueExpr, destReg + i, ctx);
+        if (limit.HasOffset)
+            b.AddOp3(Opcode.IfPos, limit.OffsetReg, skipRowLabel, 1);
+    }
+
+    private static void EmitLimitAfterRow(LimitState limit, SortState sort, VdbeBuilder b, int endLabel)
+    {
+        if (sort.HasSort)
+            return;
+
+        if (limit.HasLimit)
+            b.AddOp2(Opcode.DecrJumpZero, limit.LimitReg, endLabel);
+    }
+
+    private static SortState EmitSortSetup(
+        Select select,
+        int resultColumnCount,
+        bool needsSort,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        if (!needsSort)
+            return new SortState(-1, -1, 0);
+
+        int orderByCount = select.OrderBy?.Count ?? 0;
+        if (orderByCount == 0)
+            return new SortState(-1, -1, 0);
+
+        const int sorterCursor = 2;
+        b.AllocCursor(sorterCursor + 1);
+
+        var descFlags = new int[orderByCount];
+        var collFlags = new string?[orderByCount];
+        for (int i = 0; i < orderByCount; i++)
+        {
+            descFlags[i] = select.OrderBy![i].Desc ? 1 : 0;
+            collFlags[i] = ExprCompiler.GetOrderByCollation(select.OrderBy[i].Expr, ctx);
+        }
+
+        b.AddOp4(Opcode.SorterOpen, sorterCursor, orderByCount, 0,
+            new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
+
+        int sortBase = ctx.AllocTemp(orderByCount + resultColumnCount);
+        return new SortState(sorterCursor, sortBase, orderByCount);
+    }
+
+    private static void EmitOutputColumns(
+        Select select,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        int cursor,
+        SortState sort,
+        VdbeBuilder b,
+        CompileContext ctx)
+    {
+        if (!sort.HasSort)
+        {
+            EmitProjectedColumns(projectedColumns, cursor, b);
+            return;
+        }
+
+        for (int i = 0; i < sort.OrderByCount; i++)
+            ExprCompiler.Compile(select.OrderBy![i].Expr, sort.SortBase + i, ctx);
+
+        int resultBase = sort.SortBase + sort.OrderByCount;
+        for (int i = 0; i < projectedColumns.Count; i++)
+        {
+            int sortKeyIndex = FindSortKeyIndex(select, projectedColumns[i], ctx);
+            if (sortKeyIndex >= 0)
+                b.AddOp2(Opcode.SCopy, sort.SortBase + sortKeyIndex, resultBase + i);
+            else if (QueryPlanningHelpers.IsIntegerPrimaryKey(projectedColumns[i]))
+                b.AddOp2(Opcode.Rowid, cursor, resultBase + i);
+            else
+                b.AddOp3(Opcode.Column, cursor, projectedColumns[i].Index, resultBase + i);
+        }
+
+        b.AddOp3(Opcode.SorterInsert, sort.Cursor, sort.SortBase, sort.OrderByCount + projectedColumns.Count);
+    }
+
+    private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)
+    {
+        if (select.OrderBy == null)
+            return -1;
+
+        for (int i = 0; i < select.OrderBy.Count; i++)
+        {
+            var expr = select.OrderBy[i].Expr;
+            if (expr.Kind != ExprKind.Column || expr.Name == null)
+                continue;
+
+            if (!string.Equals(expr.Name, projectedColumn.Name, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!string.IsNullOrEmpty(expr.TableName))
+            {
+                bool matchesTable = false;
+                foreach (var (alias, table, _) in ctx.Tables)
+                {
+                    if (table.Columns.Count <= projectedColumn.Index || table.Columns[projectedColumn.Index] != projectedColumn)
+                        continue;
+
+                    if (string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchesTable = true;
+                        break;
+                    }
+                }
+
+                if (!matchesTable)
+                    continue;
+            }
+
+            return i;
+        }
+
+        return -1;
+    }
+
+    private static void EmitSortDrain(SortState sort, int resultColumnCount, LimitState limit, VdbeBuilder b)
+    {
+        if (!sort.HasSort)
+            return;
+
+        int sortEndLabel = b.MakeLabel();
+        b.AddOp1(Opcode.SorterSort, sort.Cursor);
+        b.AddOp2(Opcode.Rewind, sort.Cursor, sortEndLabel);
+
+        int drainTop = b.Vdbe.NOp;
+        int nextRowLabel = b.MakeLabel();
+        if (limit.HasOffset)
+            b.AddOp3(Opcode.IfPos, limit.OffsetReg, nextRowLabel, 1);
+
+        int dataBase = b.AllocReg(resultColumnCount);
+        b.AddOp3(Opcode.SorterData, sort.Cursor, dataBase, resultColumnCount);
+        b.AddOp2(Opcode.ResultRow, dataBase, resultColumnCount);
+        if (limit.HasLimit)
+            b.AddOp2(Opcode.DecrJumpZero, limit.LimitReg, sortEndLabel);
+
+        b.ResolveLabel(nextRowLabel);
+        b.AddOp2(Opcode.SorterNext, sort.Cursor, drainTop);
+        b.ResolveLabel(sortEndLabel);
     }
 
     private static CompileContext CreateSingleTableContext(
@@ -605,6 +1572,23 @@ internal static class PhysicalPlanCompiler
             b.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{table.Schema}.{table.Name}");
         else
             b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+    }
+
+    private static void OpenReadIndex(string indexName, int cursor, VdbeBuilder b)
+    {
+        b.AllocCursor(cursor + 1);
+        b.AddOp4Str(Opcode.OpenIndex, cursor, 0, 0, indexName);
+    }
+
+    private static void OpenReadTableAndIndex(
+        TableInfo table,
+        string indexName,
+        int tableCursor,
+        int indexCursor,
+        VdbeBuilder b)
+    {
+        OpenReadTable(table, tableCursor, b);
+        OpenReadIndex(indexName, indexCursor, b);
     }
 
     private static void EmitProjectedColumns(
