@@ -69,12 +69,14 @@ public static class LogicalPhysicalPlanBuilder
         if (node.Table == null)
             throw new SatsaviException("logical physical planning failure: scan has no table");
 
-        return new PhysicalPlanNode(
+        var physical = new PhysicalPlanNode(
             PhysicalPlanKind.TableScan,
             $"SCAN {node.Table.TableName} AS {node.Table.BindingName}")
         {
             Table = node.Table.Table,
         };
+        AddRowidOrdering(physical, node.Table.Table);
+        return physical;
     }
 
     private static PhysicalPlanNode BuildFilter(LogicalPlanNode node, DatabaseSchema? schema)
@@ -87,39 +89,50 @@ public static class LogicalPhysicalPlanBuilder
                   TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, out var indexAccess)
                     ? indexAccess
                     : BuildNode(node.Children[0], schema);
-        return new PhysicalPlanNode(
+        var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Filter,
             $"FILTER {ExpressionName(node.Predicate)}")
         {
             Predicate = node.Predicate?.Source,
         }.Add(child);
+        CopyPhysicalProperties(child, physical);
+        return physical;
     }
 
     private static PhysicalPlanNode BuildProject(LogicalPlanNode node, DatabaseSchema? schema)
     {
         var child = BuildNode(node.Children[0], schema);
-        return new PhysicalPlanNode(
+        var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Project,
             $"PROJECT {node.Projections.Count} column(s)")
             .Add(child);
+        CopyPhysicalProperties(child, physical);
+        return physical;
     }
 
     private static PhysicalPlanNode BuildSort(LogicalPlanNode node, DatabaseSchema? schema)
     {
         var child = BuildNode(node.Children[0], schema);
-        return new PhysicalPlanNode(
+        if (OrderingSatisfies(child.Properties.ProvidedOrdering, node.OrderBy))
+            return child;
+
+        var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Sort,
             $"SORT {DescribeOrderBy(node)}")
             .Add(child);
+        AddOrdering(physical, node.OrderBy);
+        return physical;
     }
 
     private static PhysicalPlanNode BuildLimit(LogicalPlanNode node, DatabaseSchema? schema)
     {
         var child = BuildNode(node.Children[0], schema);
-        return new PhysicalPlanNode(
+        var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Limit,
             "LIMIT/OFFSET")
             .Add(child);
+        CopyPhysicalProperties(child, physical);
+        return physical;
     }
 
     private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema)
@@ -226,6 +239,7 @@ public static class LogicalPhysicalPlanBuilder
                     Table = table,
                     AccessPath = plan,
                 };
+                AddRowidOrdering(physical, table);
                 return true;
             }
         }
@@ -264,6 +278,7 @@ public static class LogicalPhysicalPlanBuilder
             Table = table,
             AccessPath = rangePlan,
         };
+        AddRowidOrdering(physical, table);
         return true;
     }
 
@@ -312,6 +327,145 @@ public static class LogicalPhysicalPlanBuilder
             Table = table,
             AccessPath = best.Value.Plan,
         };
+        AddIndexProperties(physical, best.Value.Index, table);
+        return true;
+    }
+
+    private static void CopyPhysicalProperties(PhysicalPlanNode from, PhysicalPlanNode to)
+    {
+        foreach (var ordering in from.Properties.ProvidedOrdering)
+        {
+            to.Properties.ProvidedOrdering.Add(new PhysicalOrdering
+            {
+                Column = ordering.Column,
+                Descending = ordering.Descending,
+            });
+        }
+
+        foreach (var column in from.Properties.CoveredColumns)
+            AddCoveredColumn(to, column);
+
+        to.Properties.ReadsFromIndex = from.Properties.ReadsFromIndex;
+    }
+
+    private static void AddOrdering(PhysicalPlanNode node, IEnumerable<BoundOrderBy> orderBy)
+    {
+        foreach (var item in orderBy)
+        {
+            if (item.Expression.Column == null)
+                continue;
+
+            node.Properties.ProvidedOrdering.Add(new PhysicalOrdering
+            {
+                Column = ToPhysicalColumn(item.Expression.Column),
+                Descending = item.Descending,
+            });
+        }
+    }
+
+    private static void AddRowidOrdering(PhysicalPlanNode node, TableInfo table)
+    {
+        int pkIndex = table.PkColumnIndex;
+        if (pkIndex < 0)
+        {
+            for (int i = 0; i < table.Columns.Count; i++)
+            {
+                if (QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]))
+                {
+                    pkIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (pkIndex >= 0 && pkIndex < table.Columns.Count)
+        {
+            node.Properties.ProvidedOrdering.Add(new PhysicalOrdering
+            {
+                Column = new PhysicalColumnReference(table.Name, table.Columns[pkIndex].Name, pkIndex),
+            });
+        }
+    }
+
+    private static void AddIndexProperties(PhysicalPlanNode node, IndexInfo index, TableInfo table)
+    {
+        node.Properties.ReadsFromIndex = true;
+
+        for (int i = 0; i < index.Columns.Count; i++)
+        {
+            var columnName = index.Columns[i];
+            var columnIndex = i < index.ColumnIndexes.Count ? index.ColumnIndexes[i] : table.Columns.FindIndex(c =>
+                string.Equals(c.Name, columnName, StringComparison.OrdinalIgnoreCase));
+            var column = new PhysicalColumnReference(table.Name, columnName, columnIndex);
+            AddCoveredColumn(node, column);
+            node.Properties.ProvidedOrdering.Add(new PhysicalOrdering { Column = column });
+        }
+
+        AddRowidCoveredColumn(node, table);
+    }
+
+    private static void AddRowidCoveredColumn(PhysicalPlanNode node, TableInfo table)
+    {
+        int pkIndex = table.PkColumnIndex;
+        if (pkIndex < 0)
+        {
+            for (int i = 0; i < table.Columns.Count; i++)
+            {
+                if (QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]))
+                {
+                    pkIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (pkIndex < 0)
+            return;
+
+        AddCoveredColumn(node, new PhysicalColumnReference(table.Name, table.Columns[pkIndex].Name, pkIndex));
+    }
+
+    private static void AddCoveredColumn(PhysicalPlanNode node, PhysicalColumnReference column)
+    {
+        foreach (var existing in node.Properties.CoveredColumns)
+        {
+            if (SamePhysicalColumn(existing, column))
+                return;
+        }
+
+        node.Properties.CoveredColumns.Add(column);
+    }
+
+    private static PhysicalColumnReference ToPhysicalColumn(BoundColumn column)
+        => new(column.Table.TableName, column.ColumnName, column.ColumnIndex);
+
+    private static bool SamePhysicalColumn(PhysicalColumnReference left, PhysicalColumnReference right)
+        => left.ColumnIndex == right.ColumnIndex &&
+           string.Equals(left.TableName, right.TableName, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(left.ColumnName, right.ColumnName, StringComparison.OrdinalIgnoreCase);
+
+    private static bool OrderingSatisfies(
+        IReadOnlyList<PhysicalOrdering> provided,
+        IReadOnlyList<BoundOrderBy> required)
+    {
+        if (required.Count == 0)
+            return true;
+        if (provided.Count < required.Count)
+            return false;
+
+        for (int i = 0; i < required.Count; i++)
+        {
+            var expression = required[i].Expression;
+            if (expression.Column == null)
+                return false;
+
+            if (provided[i].Descending != required[i].Descending)
+                return false;
+
+            if (!SamePhysicalColumn(provided[i].Column, ToPhysicalColumn(expression.Column)))
+                return false;
+        }
+
         return true;
     }
 

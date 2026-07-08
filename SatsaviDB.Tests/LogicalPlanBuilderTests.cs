@@ -508,6 +508,98 @@ public sealed class LogicalPlanBuilderTests
     }
 
     [Fact]
+    public void PhysicalPlan_IndexAccessExposesOrderingAndCoveredColumns()
+    {
+        var users = Table("users",
+            Column("id", "INT", primaryKey: true),
+            Column("name", "TEXT"),
+            Column("age", "INT"));
+        var schema = SchemaWith(users);
+        schema.AddIndex(Index("idx_users_age_name", users, "age", "name"));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age = 30");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var filter = Assert.Single(physical.Children);
+        var seek = Assert.Single(filter.Children);
+        Assert.True(seek.Properties.ReadsFromIndex);
+        Assert.Equal(new[] { "age", "name" },
+            seek.Properties.ProvidedOrdering.Select(o => o.Column.ColumnName).ToArray());
+        Assert.Contains(seek.Properties.CoveredColumns, c => c.ColumnName == "age");
+        Assert.Contains(seek.Properties.CoveredColumns, c => c.ColumnName == "name");
+        Assert.Contains(seek.Properties.CoveredColumns, c => c.ColumnName == "id");
+    }
+
+    [Fact]
+    public void PhysicalPlan_SortProvidedOrderingPropagatesThroughProject()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT name FROM users ORDER BY name");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var ordering = Assert.Single(physical.Properties.ProvidedOrdering);
+        Assert.Equal("name", ordering.Column.ColumnName);
+        Assert.False(ordering.Descending);
+    }
+
+    [Fact]
+    public void PhysicalPlan_RowidOrderingPropagatesThroughLimit()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT")));
+        var bound = Bind(schema, "SELECT id FROM users WHERE id >= 10 LIMIT 5");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var ordering = Assert.Single(physical.Properties.ProvidedOrdering);
+        Assert.Equal("id", ordering.Column.ColumnName);
+    }
+
+    [Fact]
+    public void PhysicalPlan_RemovesSortWhenChildProvidesOrdering()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT")));
+        var bound = Bind(schema, "SELECT id FROM users WHERE id >= 10 ORDER BY id LIMIT 5");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        Assert.Equal(PhysicalPlanKind.Project, physical.Kind);
+        var limit = Assert.Single(physical.Children);
+        Assert.Equal(PhysicalPlanKind.Limit, limit.Kind);
+        var filter = Assert.Single(limit.Children);
+        Assert.Equal(PhysicalPlanKind.Filter, filter.Kind);
+        Assert.Equal(PhysicalPlanKind.RowidRangeScan, Assert.Single(filter.Children).Kind);
+    }
+
+    [Fact]
+    public void PhysicalPlan_KeepsSortWhenChildOrderingDoesNotMatch()
+    {
+        var schema = SchemaWith(
+            Table("users",
+                Column("id", "INT", primaryKey: true),
+                Column("name", "TEXT"),
+                Column("age", "INT")));
+        var bound = Bind(schema, "SELECT name FROM users WHERE age > 20 ORDER BY name DESC LIMIT 5");
+
+        var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+
+        var limit = Assert.Single(physical.Children);
+        var sort = Assert.Single(limit.Children);
+        Assert.Equal(PhysicalPlanKind.Sort, sort.Kind);
+        Assert.Contains("DESC", sort.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void PhysicalPlan_UsesIndexRangeForIndexedColumnRange()
     {
         var users = Table("users",

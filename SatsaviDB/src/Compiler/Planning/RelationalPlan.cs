@@ -72,6 +72,7 @@ public sealed class PhysicalPlanNode
     public PhysicalPlanKind Kind { get; }
     public string Detail { get; }
     public List<PhysicalPlanNode> Children { get; } = new();
+    public PhysicalPlanProperties Properties { get; } = new();
     public QueryPlan? AccessPath { get; init; }
     public TableInfo? Table { get; init; }
     public Expr? Predicate { get; init; }
@@ -90,6 +91,25 @@ public sealed class PhysicalPlanNode
         return this;
     }
 }
+
+public sealed class PhysicalPlanProperties
+{
+    public List<PhysicalOrdering> ProvidedOrdering { get; } = new();
+    public List<PhysicalColumnReference> CoveredColumns { get; } = new();
+    public List<PhysicalColumnReference> EqualityColumns { get; } = new();
+    public bool ReadsFromIndex { get; set; }
+}
+
+public sealed class PhysicalOrdering
+{
+    public required PhysicalColumnReference Column { get; init; }
+    public bool Descending { get; init; }
+}
+
+public readonly record struct PhysicalColumnReference(
+    string TableName,
+    string ColumnName,
+    int ColumnIndex);
 
 public readonly record struct ExplainPlanRow(int Id, int Parent, string Detail);
 
