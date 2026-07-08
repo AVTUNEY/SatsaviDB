@@ -142,7 +142,10 @@ public static class LogicalPhysicalPlanBuilder
 
     private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema)
     {
-        var child = BuildNode(node.Children[0], schema);
+        var child = schema != null &&
+            TryBuildGroupingOrderedAccessPath(node.Children[0], node.GroupBy, schema, out var orderedChild)
+                ? orderedChild
+                : BuildNode(node.Children[0], schema);
         var strategy = ChooseAggregateStrategy(node, child);
         var detail = node.GroupBy.Count == 0
             ? $"{AggregateStrategyName(strategy)} AGGREGATE global"
@@ -353,6 +356,68 @@ public static class LogicalPhysicalPlanBuilder
             AccessPath = best.Value.Plan,
         };
         AddIndexProperties(physical, best.Value.Index, table);
+        return true;
+    }
+
+    private static bool TryBuildGroupingOrderedAccessPath(
+        LogicalPlanNode node,
+        IReadOnlyList<BoundExpression> groupBy,
+        DatabaseSchema schema,
+        out PhysicalPlanNode physical)
+    {
+        physical = null!;
+        if (groupBy.Count == 0)
+            return false;
+
+        if (node.Kind == LogicalPlanKind.Filter &&
+            node.Children.Count == 1 &&
+            node.Children[0].Kind == LogicalPlanKind.Scan &&
+            TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, out var indexAccess) &&
+            GroupingOrderingSatisfies(
+                indexAccess.Properties.ProvidedOrdering,
+                indexAccess.Properties.EqualityColumns,
+                groupBy))
+        {
+            physical = new PhysicalPlanNode(
+                PhysicalPlanKind.Filter,
+                $"FILTER {ExpressionName(node.Predicate)}")
+            {
+                Predicate = node.Predicate?.Source,
+            }.Add(indexAccess);
+            CopyPhysicalProperties(indexAccess, physical);
+            return true;
+        }
+
+        if (node.Kind != LogicalPlanKind.Scan || node.Table == null)
+            return false;
+
+        var table = node.Table.Table;
+        IndexInfo? best = null;
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (IndexOrderingMatchesGroupBy(index, table, groupBy) &&
+                (best == null || CompareGroupingIndexes(index, best) < 0))
+            {
+                best = index;
+            }
+        }
+
+        if (best == null)
+            return false;
+
+        var plan = new QueryPlan
+        {
+            Type = QueryPlan.PlanType.FullScan,
+            IndexName = best.Name,
+        };
+        physical = new PhysicalPlanNode(
+            PhysicalPlanKind.IndexScan,
+            $"INDEX SCAN {table.Name} USING {best.Name}")
+        {
+            Table = table,
+            AccessPath = plan,
+        };
+        AddIndexProperties(physical, best, table);
         return true;
     }
 
@@ -667,6 +732,8 @@ public static class LogicalPhysicalPlanBuilder
                 $"SEARCH {node.Table.Name} USING INTEGER PRIMARY KEY RANGE ({DescribeTerms(node.AccessPath)})",
             PhysicalPlanKind.IndexSeek =>
                 $"SEARCH {node.Table.Name} USING INDEX {node.AccessPath.IndexName} ({DescribeTerms(node.AccessPath)})",
+            PhysicalPlanKind.IndexScan =>
+                $"SCAN {node.Table.Name} USING INDEX {node.AccessPath.IndexName}",
             PhysicalPlanKind.IndexRangeScan =>
                 $"SEARCH {node.Table.Name} USING INDEX {node.AccessPath.IndexName} ({DescribeTerms(node.AccessPath)})",
             _ => node.Detail,
@@ -723,6 +790,39 @@ public static class LogicalPhysicalPlanBuilder
             return widthCompare;
 
         return string.Compare(left.Index.Name, right.Index.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int CompareGroupingIndexes(IndexInfo left, IndexInfo right)
+    {
+        int widthCompare = left.ColumnIndexes.Count.CompareTo(right.ColumnIndexes.Count);
+        if (widthCompare != 0)
+            return widthCompare;
+
+        return string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IndexOrderingMatchesGroupBy(
+        IndexInfo index,
+        TableInfo table,
+        IReadOnlyList<BoundExpression> groupBy)
+    {
+        if (groupBy.Count == 0 || index.ColumnIndexes.Count < groupBy.Count)
+            return false;
+
+        for (int i = 0; i < groupBy.Count; i++)
+        {
+            var expression = groupBy[i];
+            if (expression.Column == null)
+                return false;
+
+            if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (index.ColumnIndexes[i] != expression.Column.ColumnIndex)
+                return false;
+        }
+
+        return true;
     }
 
     private static long EstimateIndexCandidateRows(IndexInfo index, QueryPlan plan)
@@ -1205,6 +1305,11 @@ public static class LogicalPhysicalPlanValidator
         int expectedChildren = node.Kind switch
         {
             PhysicalPlanKind.TableScan => 0,
+            PhysicalPlanKind.IndexScan => 0,
+            PhysicalPlanKind.IndexSeek => 0,
+            PhysicalPlanKind.IndexRangeScan => 0,
+            PhysicalPlanKind.RowidSeek => 0,
+            PhysicalPlanKind.RowidRangeScan => 0,
             PhysicalPlanKind.Filter => 1,
             PhysicalPlanKind.Project => 1,
             PhysicalPlanKind.Sort => 1,

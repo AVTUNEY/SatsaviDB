@@ -22,6 +22,7 @@ public static class PlanCostEstimator
             PhysicalPlanKind.TableScan => EstimateTableScan(node),
             PhysicalPlanKind.RowidSeek => (1, 1d),
             PhysicalPlanKind.RowidRangeScan => EstimateRangeScan(node, fraction: 0.25),
+            PhysicalPlanKind.IndexScan => EstimateIndexScan(node),
             PhysicalPlanKind.IndexSeek => EstimateIndexSeek(node, schema),
             PhysicalPlanKind.IndexRangeScan => EstimateRangeScan(node, fraction: 0.10),
             PhysicalPlanKind.IndexMultiPointScan => EstimateIndexMultiPoint(node, schema),
@@ -52,6 +53,12 @@ public static class PlanCostEstimator
     {
         long rows = EstimateTableRows(node.Table);
         return (rows, rows);
+    }
+
+    private static (long Rows, double Cost) EstimateIndexScan(PhysicalPlanNode node)
+    {
+        long rows = EstimateTableRows(node.Table);
+        return (rows, rows * 0.9);
     }
 
     private static (long Rows, double Cost) EstimateIndexSeek(PhysicalPlanNode node, DatabaseSchema schema)

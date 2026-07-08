@@ -734,7 +734,7 @@ public sealed class LogicalPlanBuilderTests
         var schema = SchemaWith(sales);
         schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
         var bound = Bind(schema,
-            "SELECT category, amount, COUNT(*) FROM sales WHERE category >= 1 GROUP BY category, amount");
+            "SELECT category, amount, COUNT(*) FROM sales GROUP BY category, amount");
 
         var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
 
@@ -743,6 +743,7 @@ public sealed class LogicalPlanBuilderTests
         Assert.Equal(PhysicalAggregateStrategy.Streaming, aggregate.AggregateStrategy);
         Assert.Equal(new[] { "category", "amount" },
             aggregate.Properties.ProvidedOrdering.Select(o => o.Column.ColumnName).ToArray());
+        Assert.Equal(PhysicalPlanKind.IndexScan, Assert.Single(aggregate.Children).Kind);
     }
 
     [Fact]
@@ -755,7 +756,7 @@ public sealed class LogicalPlanBuilderTests
         var schema = SchemaWith(sales);
         schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
         var bound = Bind(schema,
-            "SELECT category, amount, COUNT(*) FROM sales WHERE category >= 1 GROUP BY category, amount ORDER BY category LIMIT 2");
+            "SELECT category, amount, COUNT(*) FROM sales GROUP BY category, amount ORDER BY category LIMIT 2");
 
         var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
 
@@ -765,6 +766,7 @@ public sealed class LogicalPlanBuilderTests
         var aggregate = Assert.Single(limit.Children);
         Assert.Equal(PhysicalPlanKind.Aggregate, aggregate.Kind);
         Assert.Equal(PhysicalAggregateStrategy.Streaming, aggregate.AggregateStrategy);
+        Assert.Equal(PhysicalPlanKind.IndexScan, Assert.Single(aggregate.Children).Kind);
     }
 
     [Fact]
@@ -777,7 +779,7 @@ public sealed class LogicalPlanBuilderTests
         var schema = SchemaWith(sales);
         schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
         var bound = Bind(schema,
-            "SELECT category, amount, COUNT(*) FROM sales WHERE category >= 1 GROUP BY category, amount ORDER BY amount LIMIT 2");
+            "SELECT category, amount, COUNT(*) FROM sales GROUP BY category, amount ORDER BY amount LIMIT 2");
 
         var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
 
@@ -979,6 +981,28 @@ public sealed class LogicalPlanBuilderTests
 
         Assert.Contains(rows, r => r.Detail.Contains(
             "SEARCH events USING INDEX idx_events_tenant_kind_created (tenant_id=? AND kind=? AND created_at>=? AND created_at<?)",
+            StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Explain_DescribesGroupedIndexScan()
+    {
+        var sales = Table("sales",
+            Column("id", "INT", primaryKey: true),
+            Column("category", "INT"),
+            Column("amount", "INT"));
+        var schema = SchemaWith(sales);
+        schema.AddIndex(Index("idx_sales_category_amount", sales, "category", "amount"));
+        var bound = Bind(schema,
+            "SELECT category, amount, COUNT(*) FROM sales GROUP BY category, amount ORDER BY category");
+
+        var rows = LogicalPhysicalPlanBuilder.Explain(bound, schema);
+
+        Assert.Contains(rows, r => r.Detail.Contains(
+            "SCAN sales USING INDEX idx_sales_category_amount",
+            StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(rows, r => r.Detail.Contains(
+            "STREAMING AGGREGATE",
             StringComparison.OrdinalIgnoreCase));
     }
 

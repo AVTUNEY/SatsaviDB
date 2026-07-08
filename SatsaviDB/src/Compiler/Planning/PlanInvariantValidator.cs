@@ -210,6 +210,7 @@ public static class PlanInvariantValidator
             PhysicalPlanKind.TableValuedFunctionScan or
             PhysicalPlanKind.RowidSeek or
             PhysicalPlanKind.RowidRangeScan or
+            PhysicalPlanKind.IndexScan or
             PhysicalPlanKind.IndexSeek or
             PhysicalPlanKind.IndexRangeScan or
             PhysicalPlanKind.IndexMultiPointScan or

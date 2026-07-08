@@ -47,6 +47,7 @@ public enum PhysicalPlanKind
     TableScan,
     RowidSeek,
     RowidRangeScan,
+    IndexScan,
     IndexSeek,
     IndexRangeScan,
     IndexMultiPointScan,

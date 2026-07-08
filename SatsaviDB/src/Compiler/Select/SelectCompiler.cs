@@ -1493,6 +1493,7 @@ public static partial class SelectCompiler
         if (node.AccessPath != null &&
             node.Kind is PhysicalPlanKind.RowidSeek or
                 PhysicalPlanKind.RowidRangeScan or
+                PhysicalPlanKind.IndexScan or
                 PhysicalPlanKind.IndexSeek or
                 PhysicalPlanKind.IndexRangeScan)
         {
