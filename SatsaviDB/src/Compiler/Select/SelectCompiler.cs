@@ -188,45 +188,17 @@ public static partial class SelectCompiler
                     ?? SelectQueryPlan(terms, tAlias, tInfo, schema, caseSensitiveLike);
                 MarkUntrackedResidualIfNeeded(sel.Where, qplan);
 
-                if (qplan.Type == QueryPlan.PlanType.RowidEquality)
+                if (TryCompileLegacyRowidEquality(
+                    sel,
+                    resultShape,
+                    qplan,
+                    ctx,
+                    b,
+                    tCursor,
+                    limitReg,
+                    offsetReg,
+                    limitZeroLabel))
                 {
-
-                    int rowidReg3 = ctx.AllocTemp();
-                    ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, rowidReg3, ctx);
-                    int exitLbl2 = b.MakeLabel();
-                    b.AddOp3(Opcode.NotExists, tCursor, exitLbl2, rowidReg3);
-
-                    int skipLbl2 = -1;
-                    if (qplan.RemainingTerms.Count > 0 && sel.Where != null)
-                    {
-                        int condReg3 = ctx.AllocTemp();
-                        ExprCompiler.Compile(sel.Where, condReg3, ctx);
-                        skipLbl2 = b.MakeLabel();
-                        b.AddOp2(Opcode.IfNot, condReg3, skipLbl2);
-                    }
-                    if (offsetReg >= 0)
-                    {
-                        int dontSkipL = b.MakeLabel();
-                        b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL);
-                        b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                        if (skipLbl2 < 0) skipLbl2 = b.MakeLabel();
-                        b.AddOp2(Opcode.Goto, 0, skipLbl2);
-                        b.ResolveLabel(dontSkipL);
-                    }
-                    int baseReg3 = ctx.AllocTemp(Math.Max(nCols, 1));
-                    for (int i = 0; i < nCols; i++)
-                        ExprCompiler.Compile(resultExprs[i].Expression!, baseReg3 + i, ctx);
-                    b.AddOp2(Opcode.ResultRow, baseReg3, nCols);
-                    if (skipLbl2 != -1) b.ResolveLabel(skipLbl2);
-                    b.ResolveLabel(exitLbl2);
-                    if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
-                    b.AddOp0(Opcode.Halt);
-                    b.SetNumCols(nCols);
-                    for (int i = 0; i < nCols; i++)
-                    {
-                        string cn3 = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                        b.SetColName(i, 0, cn3);
-                    }
                     return;
                 }
                 else if (qplan.Type == QueryPlan.PlanType.RowidRange)
