@@ -2875,43 +2875,20 @@ public static partial class SelectCompiler
                     noGrpHidRegs,
                     noGroupScan.ColumnRegs);
 
-                b.ResolveLabel(skipLabel);
-
-                for (int i = cursorMap.Count - 1; i >= 0; i--)
-                {
-                    var (cursor, endLabel) = cursorMap[i];
-                    if (i > 0 && noGroupScan.LoopTops[i] < 0)
-                    {
-                        b.ResolveLabel(endLabel);
-                        continue;
-                    }
-                    int nextCursorN = (i > 0 && indexProbeA[i] != null) ? idxProbeCursorA[i] : cursor;
-                    b.AddOp2(Opcode.Next, nextCursorN, noGroupScan.LoopTops[i]);
-                    b.ResolveLabel(endLabel);
-
-                    if (i > 0 && matchedRegsA[i] >= 0)
-                    {
-                        int afterNullLA = b.MakeLabel();
-                        b.AddOp2(Opcode.If, matchedRegsA[i], afterNullLA);
-                        b.AddOp2(Opcode.NullRow, cursor, 0);
-                        EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
-                        b.ResolveLabel(afterNullLA);
-                    }
-                }
-
-                for (int i = 1; i < cursorMap.Count; i++)
-                {
-                    var fi2 = sel.From[i];
-                    if ((fi2.Join & JoinType.Full) == 0) continue;
-
-                    int leftCursorA = cursorMap[i - 1].cursor;
-                    int rightCursorA = cursorMap[i].cursor;
-
-                    EmitLegacyFullOuterUnmatchedRows(leftCursorA, rightCursorA, joinOnCondsA[i], ctx, b, () =>
-                    {
-                        EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
-                    });
-                }
+                EmitNoGroupAggregateLoopAdvance(
+                    noGroupScan,
+                    sel,
+                    resultExprs,
+                    resultBase,
+                    nCols,
+                    cursorMap,
+                    joinOnCondsA,
+                    matchedRegsA,
+                    indexProbeA,
+                    idxProbeCursorA,
+                    skipLabel,
+                    ctx,
+                    b);
 
                 EmitNoGroupAggregateFinalResult(
                     sel,

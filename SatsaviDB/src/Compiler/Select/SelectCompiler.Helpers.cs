@@ -2989,6 +2989,61 @@ public static partial class SelectCompiler
         }
     }
 
+    private static void EmitNoGroupAggregateLoopAdvance(
+        NoGroupAggregateScanContext scan,
+        Select sel,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        List<(int cursor, int endLabel)> cursorMap,
+        Expr?[] joinOnConds,
+        int[] matchedRegs,
+        IndexJoinProbe?[] indexProbe,
+        int[] idxProbeCursor,
+        int skipLabel,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        b.ResolveLabel(skipLabel);
+
+        for (int i = cursorMap.Count - 1; i >= 0; i--)
+        {
+            var (cursor, endLabel) = cursorMap[i];
+            if (i > 0 && scan.LoopTops[i] < 0)
+            {
+                b.ResolveLabel(endLabel);
+                continue;
+            }
+
+            int nextCursor = (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
+            b.AddOp2(Opcode.Next, nextCursor, scan.LoopTops[i]);
+            b.ResolveLabel(endLabel);
+
+            if (i > 0 && matchedRegs[i] >= 0)
+            {
+                int afterNull = b.MakeLabel();
+                b.AddOp2(Opcode.If, matchedRegs[i], afterNull);
+                b.AddOp2(Opcode.NullRow, cursor, 0);
+                EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
+                b.ResolveLabel(afterNull);
+            }
+        }
+
+        for (int i = 1; i < cursorMap.Count; i++)
+        {
+            var fi = sel.From[i];
+            if ((fi.Join & JoinType.Full) == 0)
+                continue;
+
+            int leftCursor = cursorMap[i - 1].cursor;
+            int rightCursor = cursorMap[i].cursor;
+            EmitLegacyFullOuterUnmatchedRows(leftCursor, rightCursor, joinOnConds[i], ctx, b, () =>
+            {
+                EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
+            });
+        }
+    }
+
     private static GroupAggSpec BuildGroupAggSpec(
         int stateId,
         int nGroupBy,
