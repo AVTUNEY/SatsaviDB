@@ -2547,27 +2547,26 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.Goto, 0, grpAccLabel);
 
                 b.ResolveLabel(grpChangedLabel);
-                foreach (var (ci3, fn3, _, _, _) in aggInfoList)
-                    b.AddOp4Str(Opcode.AggFinal, resultBase + ci3, resultBase + ci3, 0, fn3);
-                foreach (var (hfn3, hReg3) in hiddenHavingAggs)
-                    b.AddOp4Str(Opcode.AggFinal, hReg3, hReg3, 0, hfn3);
-
-                foreach (var (wfn, _, _, _, wHidReg, wAggExpr) in hiddenWrappedAggs)
-                    b.AddOp4Str(Opcode.AggFinal, wHidReg, wHidReg, 0, wfn);
-                if (wrappedAggColSet.Count > 0)
-                {
-                    var savedMap = ctx.HavingResultMap;
-                    var savedExprMap = ctx.HavingResultExprMap;
-                    ctx.HavingResultMap = havingMap;
-                    ctx.HavingResultExprMap = havingExprMap;
-                    foreach (var (ci2w, _) in nonAggInfoList)
-                        if (wrappedAggColSet.Contains(ci2w))
-                            ExprCompiler.Compile(resultExprs[ci2w].Expression!, resultBase + ci2w, ctx);
-                    ctx.HavingResultMap = savedMap;
-                    ctx.HavingResultExprMap = savedExprMap;
-                }
-                EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
-                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, havingExprMap);
+                EmitGroupedSorterFinalResult(
+                    sel,
+                    b,
+                    ctx,
+                    resultExprs,
+                    resultBase,
+                    nCols,
+                    aggInfoList,
+                    nonAggInfoList,
+                    hiddenWrappedAggs,
+                    hiddenHavingAggs,
+                    wrappedAggColSet,
+                    havingMap,
+                    havingExprMap,
+                    grpEndLabel,
+                    aggOutSorterCur,
+                    nAggOrderBy,
+                    aggOutSortBase,
+                    aggLimitReg,
+                    aggOffsetReg);
 
                 for (int i = 0; i < nCols; i++) b.AddOp2(Opcode.Null, 0, resultBase + i);
 
@@ -2577,60 +2576,43 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
                 if (totalDataCols > 0)
                     b.AddOp3(Opcode.SorterData, groupSorterCur, dataRegBase, totalDataCols);
-                foreach (var (ci4, fn4, na4, star4, slot4) in aggInfoList)
-                {
-                    int actualNA = star4 ? 0 : na4;
-                    int? fSkip = null;
-                    if (filterSlotMap.TryGetValue(ci4, out int fSlot4))
-                    {
-
-                        int fBoolReg = dataRegBase + totalAggSlots + totalStoredNonAggSlots + hiddenWrappedArgSlots + fSlot4;
-                        fSkip = b.MakeLabel();
-                        b.AddOp2(Opcode.IfNot, fBoolReg, fSkip.Value);
-                    }
-                    b.AddOp4Str(Opcode.AggStep, actualNA,
-                                 actualNA > 0 ? dataRegBase + slot4 : 0,
-                                 resultBase + ci4, fn4);
-                    if (fSkip.HasValue) b.ResolveLabel(fSkip.Value);
-                }
-                foreach (var (ci5, slot5) in groupedStoredNonAggInfoList)
-                    b.AddOp2(Opcode.SCopy,
-                              dataRegBase + totalAggSlots + slot5, resultBase + ci5);
-                foreach (var (ci5g, groupKeySlot) in groupedNonAggGroupKeyMap)
-                    b.AddOp2(Opcode.SCopy, curKeyBase + groupKeySlot, resultBase + ci5g);
-
-                foreach (var (hfnA, hRegA) in hiddenHavingAggs)
-                    b.AddOp4Str(Opcode.AggStep, 0, 0, hRegA, hfnA);
-
-                foreach (var (wfnS, wNA, wStar, wArgSlot, wHidRegS, _) in hiddenWrappedAggs)
-                {
-                    int dataArgBase = wStar ? 0 : (dataRegBase + totalAggSlots + totalStoredNonAggSlots + wArgSlot);
-                    b.AddOp4Str(Opcode.AggStep, wNA, dataArgBase, wHidRegS, wfnS);
-                }
+                EmitGroupedSorterAccumulateRow(
+                    b,
+                    dataRegBase,
+                    totalAggSlots,
+                    totalStoredNonAggSlots,
+                    hiddenWrappedArgSlots,
+                    resultBase,
+                    curKeyBase,
+                    aggInfoList,
+                    groupedStoredNonAggInfoList,
+                    groupedNonAggGroupKeyMap,
+                    hiddenHavingAggs,
+                    hiddenWrappedAggs,
+                    filterSlotMap);
 
                 b.AddOp2(Opcode.SorterNext, groupSorterCur, grpReadTop);
 
-                foreach (var (ci6, fn6, _, _, _) in aggInfoList)
-                    b.AddOp4Str(Opcode.AggFinal, resultBase + ci6, resultBase + ci6, 0, fn6);
-                foreach (var (hfn6, hReg6) in hiddenHavingAggs)
-                    b.AddOp4Str(Opcode.AggFinal, hReg6, hReg6, 0, hfn6);
-
-                foreach (var (wfn6, _, _, _, wHidReg6, _) in hiddenWrappedAggs)
-                    b.AddOp4Str(Opcode.AggFinal, wHidReg6, wHidReg6, 0, wfn6);
-                if (wrappedAggColSet.Count > 0)
-                {
-                    var savedMap6 = ctx.HavingResultMap;
-                    var savedExprMap6 = ctx.HavingResultExprMap;
-                    ctx.HavingResultMap = havingMap;
-                    ctx.HavingResultExprMap = havingExprMap;
-                    foreach (var (ci2w6, _) in nonAggInfoList)
-                        if (wrappedAggColSet.Contains(ci2w6))
-                            ExprCompiler.Compile(resultExprs[ci2w6].Expression!, resultBase + ci2w6, ctx);
-                    ctx.HavingResultMap = savedMap6;
-                    ctx.HavingResultExprMap = savedExprMap6;
-                }
-                EmitHavingAndResult(sel, resultBase, nCols, grpEndLabel, ctx, b, havingMap,
-                    aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, havingExprMap);
+                EmitGroupedSorterFinalResult(
+                    sel,
+                    b,
+                    ctx,
+                    resultExprs,
+                    resultBase,
+                    nCols,
+                    aggInfoList,
+                    nonAggInfoList,
+                    hiddenWrappedAggs,
+                    hiddenHavingAggs,
+                    wrappedAggColSet,
+                    havingMap,
+                    havingExprMap,
+                    grpEndLabel,
+                    aggOutSorterCur,
+                    nAggOrderBy,
+                    aggOutSortBase,
+                    aggLimitReg,
+                    aggOffsetReg);
                 b.ResolveLabel(grpEndLabel);
                 } // end if (!isOuterKeyStreamingGroupBy) — sort phase
             }

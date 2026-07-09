@@ -2733,6 +2733,106 @@ public static partial class SelectCompiler
         b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
     }
 
+    private static void EmitGroupedSorterFinalResult(
+        Select sel,
+        VdbeBuilder b,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        List<(int ci, int slot)> nonAggInfoList,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        List<(string fn, int hidReg)> hiddenHavingAggs,
+        HashSet<int> wrappedAggColSet,
+        Dictionary<string, int> havingMap,
+        Dictionary<Expr, int> havingExprMap,
+        int outputEndLabel,
+        int aggOutSorterCur,
+        int nAggOrderBy,
+        int aggOutSortBase,
+        int aggLimitReg,
+        int aggOffsetReg)
+    {
+        foreach (var (ci, fn, _, _, _) in aggInfoList)
+            b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
+
+        foreach (var (fn, register) in hiddenHavingAggs)
+            b.AddOp4Str(Opcode.AggFinal, register, register, 0, fn);
+
+        foreach (var (fn, _, _, _, register, _) in hiddenWrappedAggs)
+            b.AddOp4Str(Opcode.AggFinal, register, register, 0, fn);
+
+        if (wrappedAggColSet.Count > 0)
+        {
+            var savedMap = ctx.HavingResultMap;
+            var savedExprMap = ctx.HavingResultExprMap;
+            ctx.HavingResultMap = havingMap;
+            ctx.HavingResultExprMap = havingExprMap;
+            foreach (var (ci, _) in nonAggInfoList)
+            {
+                if (wrappedAggColSet.Contains(ci))
+                    ExprCompiler.Compile(resultExprs[ci].Expression!, resultBase + ci, ctx);
+            }
+            ctx.HavingResultMap = savedMap;
+            ctx.HavingResultExprMap = savedExprMap;
+        }
+
+        EmitHavingAndResult(sel, resultBase, nCols, outputEndLabel, ctx, b, havingMap,
+            aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, havingExprMap);
+    }
+
+    private static void EmitGroupedSorterAccumulateRow(
+        VdbeBuilder b,
+        int dataRegBase,
+        int totalAggSlots,
+        int totalStoredNonAggSlots,
+        int hiddenWrappedArgSlots,
+        int resultBase,
+        int curKeyBase,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        List<(int ci, int slot)> groupedStoredNonAggInfoList,
+        Dictionary<int, int> groupedNonAggGroupKeyMap,
+        List<(string fn, int hidReg)> hiddenHavingAggs,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        Dictionary<int, int> filterSlotMap)
+    {
+        foreach (var (ci, fn, na, star, slot) in aggInfoList)
+        {
+            int actualArgCount = star ? 0 : na;
+            int? filterSkip = null;
+            if (filterSlotMap.TryGetValue(ci, out int filterSlot))
+            {
+                int filterReg = dataRegBase + totalAggSlots + totalStoredNonAggSlots
+                                + hiddenWrappedArgSlots + filterSlot;
+                filterSkip = b.MakeLabel();
+                b.AddOp2(Opcode.IfNot, filterReg, filterSkip.Value);
+            }
+
+            b.AddOp4Str(Opcode.AggStep, actualArgCount,
+                actualArgCount > 0 ? dataRegBase + slot : 0,
+                resultBase + ci, fn);
+
+            if (filterSkip.HasValue)
+                b.ResolveLabel(filterSkip.Value);
+        }
+
+        foreach (var (ci, slot) in groupedStoredNonAggInfoList)
+            b.AddOp2(Opcode.SCopy, dataRegBase + totalAggSlots + slot, resultBase + ci);
+
+        foreach (var (ci, groupKeySlot) in groupedNonAggGroupKeyMap)
+            b.AddOp2(Opcode.SCopy, curKeyBase + groupKeySlot, resultBase + ci);
+
+        foreach (var (fn, register) in hiddenHavingAggs)
+            b.AddOp4Str(Opcode.AggStep, 0, 0, register, fn);
+
+        foreach (var (fn, argCount, star, argSlot, register, _) in hiddenWrappedAggs)
+        {
+            int argBase = star ? 0 : dataRegBase + totalAggSlots + totalStoredNonAggSlots + argSlot;
+            b.AddOp4Str(Opcode.AggStep, argCount, argBase, register, fn);
+        }
+    }
+
     private static void EmitAggStepForExpression(
         Expr expr,
         int resultReg,
