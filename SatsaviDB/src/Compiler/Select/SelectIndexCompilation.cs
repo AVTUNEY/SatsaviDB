@@ -6,24 +6,81 @@ namespace SatsaviDB.Compiler;
 
 public static partial class SelectCompiler
 {
-    private static bool TryCompileLegacyIndexAccess(
-        Select sel,
-        LegacyResultShape resultShape,
-        QueryPlan qplan,
-        TableInfo table,
-        DatabaseSchema schema,
-        CompileContext ctx,
-        VdbeBuilder b,
-        ref int cursorCount,
-        int tableCursor,
-        int limitReg,
-        int offsetReg,
-        int limitZeroLabel,
-        bool hasOrderBy,
-        int orderByCount,
-        int sortBase,
-        int sorterCursor)
+    private sealed class LegacySelectCodegenContext
     {
+        public LegacySelectCodegenContext(
+            Select select,
+            LegacyResultShape resultShape,
+            QueryPlan accessPath,
+            TableInfo table,
+            DatabaseSchema schema,
+            CompileContext compile,
+            VdbeBuilder builder,
+            int cursorCount,
+            int tableCursor,
+            int limitReg,
+            int offsetReg,
+            int limitZeroLabel,
+            bool hasOrderBy,
+            int orderByCount,
+            int sortBase,
+            int sorterCursor)
+        {
+            Select = select;
+            ResultShape = resultShape;
+            AccessPath = accessPath;
+            Table = table;
+            Schema = schema;
+            Compile = compile;
+            Builder = builder;
+            CursorCount = cursorCount;
+            TableCursor = tableCursor;
+            LimitReg = limitReg;
+            OffsetReg = offsetReg;
+            LimitZeroLabel = limitZeroLabel;
+            HasOrderBy = hasOrderBy;
+            OrderByCount = orderByCount;
+            SortBase = sortBase;
+            SorterCursor = sorterCursor;
+        }
+
+        public Select Select { get; }
+        public LegacyResultShape ResultShape { get; }
+        public QueryPlan AccessPath { get; }
+        public TableInfo Table { get; }
+        public DatabaseSchema Schema { get; }
+        public CompileContext Compile { get; }
+        public VdbeBuilder Builder { get; }
+        public int CursorCount { get; set; }
+        public int TableCursor { get; }
+        public int LimitReg { get; }
+        public int OffsetReg { get; }
+        public int LimitZeroLabel { get; }
+        public bool HasOrderBy { get; }
+        public int OrderByCount { get; }
+        public int SortBase { get; }
+        public int SorterCursor { get; }
+    }
+
+    private static bool TryCompileLegacyIndexAccess(
+        LegacySelectCodegenContext codegen)
+    {
+        var sel = codegen.Select;
+        var resultShape = codegen.ResultShape;
+        var qplan = codegen.AccessPath;
+        var table = codegen.Table;
+        var schema = codegen.Schema;
+        var ctx = codegen.Compile;
+        var b = codegen.Builder;
+        int tableCursor = codegen.TableCursor;
+        int limitReg = codegen.LimitReg;
+        int offsetReg = codegen.OffsetReg;
+        int limitZeroLabel = codegen.LimitZeroLabel;
+        bool hasOrderBy = codegen.HasOrderBy;
+        int orderByCount = codegen.OrderByCount;
+        int sortBase = codegen.SortBase;
+        int sorterCursor = codegen.SorterCursor;
+
         if (qplan.Type != QueryPlan.PlanType.IndexEquality &&
             qplan.Type != QueryPlan.PlanType.IndexRange &&
             qplan.Type != QueryPlan.PlanType.IndexIsNull)
@@ -74,7 +131,7 @@ public static partial class SelectCompiler
             }
         }
 
-        int indexCursor = cursorCount++;
+        int indexCursor = codegen.CursorCount++;
         b.AllocCursor(indexCursor + 1);
         b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, qplan.IndexName!);
 
@@ -439,23 +496,24 @@ public static partial class SelectCompiler
     }
 
     private static bool TryCompileLegacyIndexMultiPoint(
-        Select sel,
-        LegacyResultShape resultShape,
-        QueryPlan qplan,
-        TableInfo table,
-        DatabaseSchema schema,
-        CompileContext ctx,
-        VdbeBuilder b,
-        ref int cursorCount,
-        int tableCursor,
-        int limitReg,
-        int offsetReg,
-        int limitZeroLabel,
-        bool hasOrderBy,
-        int orderByCount,
-        int sortBase,
-        int sorterCursor)
+        LegacySelectCodegenContext codegen)
     {
+        var sel = codegen.Select;
+        var resultShape = codegen.ResultShape;
+        var qplan = codegen.AccessPath;
+        var table = codegen.Table;
+        var schema = codegen.Schema;
+        var ctx = codegen.Compile;
+        var b = codegen.Builder;
+        int tableCursor = codegen.TableCursor;
+        int limitReg = codegen.LimitReg;
+        int offsetReg = codegen.OffsetReg;
+        int limitZeroLabel = codegen.LimitZeroLabel;
+        bool hasOrderBy = codegen.HasOrderBy;
+        int orderByCount = codegen.OrderByCount;
+        int sortBase = codegen.SortBase;
+        int sorterCursor = codegen.SorterCursor;
+
         if (qplan.Type != QueryPlan.PlanType.IndexMultiPoint || qplan.InValues == null)
             return false;
 
@@ -466,7 +524,7 @@ public static partial class SelectCompiler
         var resultExprs = resultShape.ResultExprs;
         int nCols = resultShape.ColumnCount;
 
-        int indexCursor = cursorCount++;
+        int indexCursor = codegen.CursorCount++;
         b.AllocCursor(indexCursor + 1);
         b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, qplan.IndexName!);
 
@@ -607,18 +665,19 @@ public static partial class SelectCompiler
     }
 
     private static bool TryCompileLegacyIndexLikePrefixRange(
-        Select sel,
-        LegacyResultShape resultShape,
-        QueryPlan qplan,
-        DatabaseSchema schema,
-        CompileContext ctx,
-        VdbeBuilder b,
-        ref int cursorCount,
-        int tableCursor,
-        int limitReg,
-        int offsetReg,
-        int limitZeroLabel)
+        LegacySelectCodegenContext codegen)
     {
+        var sel = codegen.Select;
+        var resultShape = codegen.ResultShape;
+        var qplan = codegen.AccessPath;
+        var schema = codegen.Schema;
+        var ctx = codegen.Compile;
+        var b = codegen.Builder;
+        int tableCursor = codegen.TableCursor;
+        int limitReg = codegen.LimitReg;
+        int offsetReg = codegen.OffsetReg;
+        int limitZeroLabel = codegen.LimitZeroLabel;
+
         if (qplan.Type != QueryPlan.PlanType.IndexLikePrefixRange || qplan.LikePrefixes == null)
             return false;
 
@@ -629,7 +688,7 @@ public static partial class SelectCompiler
         var resultExprs = resultShape.ResultExprs;
         int nCols = resultShape.ColumnCount;
 
-        int indexCursor = cursorCount++;
+        int indexCursor = codegen.CursorCount++;
         b.AllocCursor(indexCursor + 1);
         b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, qplan.IndexName!);
 

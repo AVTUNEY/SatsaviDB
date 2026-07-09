@@ -187,6 +187,23 @@ public static partial class SelectCompiler
                     ?? selectPlan.SingleTableAccessPath
                     ?? SelectQueryPlan(terms, tAlias, tInfo, schema, caseSensitiveLike);
                 MarkUntrackedResidualIfNeeded(sel.Where, qplan);
+                var indexCodegen = new LegacySelectCodegenContext(
+                    sel,
+                    resultShape,
+                    qplan,
+                    tInfo,
+                    schema,
+                    ctx,
+                    b,
+                    cursorCount,
+                    tCursor,
+                    limitReg,
+                    offsetReg,
+                    limitZeroLabel,
+                    hasOrderBy,
+                    nOrderBy,
+                    sortBase,
+                    sorterCursor);
 
                 if (TryCompileLegacyRowidEquality(
                     sel,
@@ -219,47 +236,17 @@ public static partial class SelectCompiler
                          qplan.Type == QueryPlan.PlanType.IndexRange ||
                          qplan.Type == QueryPlan.PlanType.IndexIsNull)
                 {
-                    if (TryCompileLegacyIndexAccess(
-                        sel,
-                        resultShape,
-                        qplan,
-                        tInfo,
-                        schema,
-                        ctx,
-                        b,
-                        ref cursorCount,
-                        tCursor,
-                        limitReg,
-                        offsetReg,
-                        limitZeroLabel,
-                        hasOrderBy,
-                        nOrderBy,
-                        sortBase,
-                        sorterCursor))
+                    if (TryCompileLegacyIndexAccess(indexCodegen))
                     {
+                        cursorCount = indexCodegen.CursorCount;
                         return;
                     }
                 }
                 else if (qplan.Type == QueryPlan.PlanType.IndexMultiPoint)
                 {
-                    if (TryCompileLegacyIndexMultiPoint(
-                        sel,
-                        resultShape,
-                        qplan,
-                        tInfo,
-                        schema,
-                        ctx,
-                        b,
-                        ref cursorCount,
-                        tCursor,
-                        limitReg,
-                        offsetReg,
-                        limitZeroLabel,
-                        hasOrderBy,
-                        nOrderBy,
-                        sortBase,
-                        sorterCursor))
+                    if (TryCompileLegacyIndexMultiPoint(indexCodegen))
                     {
+                        cursorCount = indexCodegen.CursorCount;
                         return;
                     }
                 }
@@ -268,19 +255,9 @@ public static partial class SelectCompiler
                          !hasOrderBy &&
                          !sel.Distinct)
                 {
-                    if (TryCompileLegacyIndexLikePrefixRange(
-                        sel,
-                        resultShape,
-                        qplan,
-                        schema,
-                        ctx,
-                        b,
-                        ref cursorCount,
-                        tCursor,
-                        limitReg,
-                        offsetReg,
-                        limitZeroLabel))
+                    if (TryCompileLegacyIndexLikePrefixRange(indexCodegen))
                     {
+                        cursorCount = indexCodegen.CursorCount;
                         return;
                     }
                 }
