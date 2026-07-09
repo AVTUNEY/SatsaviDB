@@ -98,12 +98,12 @@ public static partial class SelectCompiler
         int limitHitLabel,
         CompileContext ctx,
         VdbeBuilder b,
-        int preNullLabelToResolve = -1)
+        int? preNullLabelToResolve = null)
     {
         int afterNull = b.MakeLabel();
         b.AddOp2(Opcode.If, matchedReg, afterNull);
-        if (preNullLabelToResolve >= 0)
-            b.ResolveLabel(preNullLabelToResolve);
+        if (preNullLabelToResolve.HasValue)
+            b.ResolveLabel(preNullLabelToResolve.Value);
         b.AddOp2(Opcode.NullRow, nullCursor, 0);
 
         if (where != null)
