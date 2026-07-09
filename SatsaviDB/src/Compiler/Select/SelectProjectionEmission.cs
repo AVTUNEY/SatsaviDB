@@ -131,4 +131,184 @@ public static partial class SelectCompiler
 
         b.ResolveLabel(afterNull);
     }
+
+    private static void EmitLegacyOrderedResultDrain(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        int sorterCursor,
+        int indexCursorForOrder,
+        IndexInfo? matchingCompositeIndex,
+        bool reverseIndexScan,
+        List<(int cursor, int endLabel)> cursorMap,
+        int columnCount,
+        int orderByCount,
+        int limitReg,
+        int offsetReg,
+        int limitZeroLabel,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        int sortEndLabel = b.MakeLabel();
+
+        if (matchingCompositeIndex != null)
+        {
+            b.AddOp4Str(Opcode.OpenIndex, indexCursorForOrder, 0, 0, matchingCompositeIndex.Name);
+            b.AddOp2(reverseIndexScan ? Opcode.Last : Opcode.Rewind, indexCursorForOrder, sortEndLabel);
+        }
+        else
+        {
+            b.AddOp1(Opcode.SorterSort, sorterCursor);
+            b.AddOp2(Opcode.Rewind, sorterCursor, sortEndLabel);
+        }
+
+        int resultBase = ctx.AllocTemp(Math.Max(columnCount, 1));
+        int distinctSetReg = -1;
+        int distinctKeyReg = -1;
+        if (sel.Distinct)
+        {
+            distinctSetReg = ctx.AllocTemp();
+            distinctKeyReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.Null, 0, distinctSetReg);
+        }
+
+        int sortLoopTop = b.Vdbe.NOp;
+
+        int sortSkipLabel = -1;
+        if (offsetReg >= 0)
+        {
+            int dontSkipLabel = b.MakeLabel();
+            sortSkipLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipLabel);
+            b.AddOp2(Opcode.AddImm, offsetReg, -1);
+            b.AddOp2(Opcode.Goto, 0, sortSkipLabel);
+            b.ResolveLabel(dontSkipLabel);
+        }
+
+        if (matchingCompositeIndex != null)
+        {
+            int rowidReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.IdxRowid, indexCursorForOrder, rowidReg);
+
+            int? indexSkipLabel = null;
+            if (!TryEmitCoveredIndexResult(
+                matchingCompositeIndex,
+                ctx.Tables[0].Table,
+                resultExprs,
+                indexCursorForOrder,
+                rowidReg,
+                resultBase,
+                ctx,
+                b))
+            {
+                indexSkipLabel = b.MakeLabel();
+                b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, indexSkipLabel.Value, rowidReg);
+
+                for (int i = 0; i < columnCount; i++)
+                    ExprCompiler.Compile(resultExprs[i].Expression!, resultBase + i, ctx);
+            }
+
+            int distinctSkipLabel = -1;
+            if (sel.Distinct)
+            {
+                distinctSkipLabel = b.MakeLabel();
+                b.AddOp3(Opcode.MakeRecord, resultBase, columnCount, distinctKeyReg);
+                b.AddOp3(Opcode.EphHas, distinctSetReg, distinctSkipLabel, distinctKeyReg);
+                b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+            }
+
+            b.AddOp2(Opcode.ResultRow, resultBase, columnCount);
+
+            int limitHitLabel = -1;
+            if (limitReg >= 0)
+            {
+                limitHitLabel = b.MakeLabel();
+                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+            }
+
+            if (sel.Distinct)
+                b.ResolveLabel(distinctSkipLabel);
+            if (offsetReg >= 0)
+                b.ResolveLabel(sortSkipLabel);
+
+            if (indexSkipLabel.HasValue)
+                b.ResolveLabel(indexSkipLabel.Value);
+            b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, indexCursorForOrder, sortLoopTop);
+            b.ResolveLabel(sortEndLabel);
+            if (limitReg >= 0)
+                b.ResolveLabel(limitHitLabel);
+        }
+        else
+        {
+            b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, columnCount);
+
+            int distinctSkipLabel = -1;
+            if (sel.Distinct)
+            {
+                distinctSkipLabel = b.MakeLabel();
+                b.AddOp3(Opcode.MakeRecord, resultBase, columnCount, distinctKeyReg);
+                b.AddOp3(Opcode.EphHas, distinctSetReg, distinctSkipLabel, distinctKeyReg);
+                b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+            }
+
+            b.AddOp2(Opcode.ResultRow, resultBase, columnCount);
+
+            bool withTies = sel.WithTies && limitReg >= 0 && orderByCount > 0;
+            int limitHitLabel = -1;
+            int tiesSetupLabel = -1;
+            if (limitReg >= 0)
+            {
+                if (withTies)
+                {
+                    tiesSetupLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, tiesSetupLabel);
+                }
+                else
+                {
+                    limitHitLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                }
+            }
+
+            if (sel.Distinct)
+                b.ResolveLabel(distinctSkipLabel);
+            if (offsetReg >= 0)
+                b.ResolveLabel(sortSkipLabel);
+
+            b.AddOp2(Opcode.SorterNext, sorterCursor, sortLoopTop);
+            b.ResolveLabel(sortEndLabel);
+
+            if (withTies)
+            {
+                int finalEndLabel = b.MakeLabel();
+                b.AddOp2(Opcode.Goto, 0, finalEndLabel);
+
+                b.ResolveLabel(tiesSetupLabel);
+                int savedKeyBase = ctx.AllocTemp(orderByCount);
+                b.AddOp3(Opcode.SorterKeys, sorterCursor, savedKeyBase, orderByCount);
+
+                int tiesFirstLabel = b.MakeLabel();
+                b.AddOp2(Opcode.SorterNext, sorterCursor, tiesFirstLabel);
+                b.AddOp2(Opcode.Goto, 0, finalEndLabel);
+
+                b.ResolveLabel(tiesFirstLabel);
+                int tiesLoopTop = b.Vdbe.NOp;
+                int checkKeyBase = ctx.AllocTemp(orderByCount);
+                b.AddOp3(Opcode.SorterKeys, sorterCursor, checkKeyBase, orderByCount);
+                for (int k = 0; k < orderByCount; k++)
+                    b.AddOp3(Opcode.NeNull, savedKeyBase + k, finalEndLabel, checkKeyBase + k);
+                b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, columnCount);
+                b.AddOp2(Opcode.ResultRow, resultBase, columnCount);
+                b.AddOp2(Opcode.SorterNext, sorterCursor, tiesLoopTop);
+
+                b.ResolveLabel(finalEndLabel);
+            }
+            else if (limitReg >= 0)
+            {
+                b.ResolveLabel(limitHitLabel);
+            }
+        }
+
+        if (limitReg >= 0)
+            b.ResolveLabel(limitZeroLabel);
+    }
 }

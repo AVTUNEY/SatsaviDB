@@ -1027,162 +1027,21 @@ public static partial class SelectCompiler
                 b.ResolveLabel(fojEnd2);
             }
 
-            int sortEndLabel = b.MakeLabel();
-
-            if (matchingCompositeIndex != null)
-            {
-                b.AddOp4Str(Opcode.OpenIndex, indexCursorForOrder, 0, 0, matchingCompositeIndex.Name);
-                b.AddOp2(reverseIndexScan ? Opcode.Last : Opcode.Rewind, indexCursorForOrder, sortEndLabel);
-            }
-            else
-            {
-                b.AddOp1(Opcode.SorterSort, sorterCursor);
-                b.AddOp2(Opcode.Rewind, sorterCursor, sortEndLabel);
-            }
-
-            int resultBase = ctx.AllocTemp(Math.Max(nCols, 1));
-            int obDistSetReg = -1;
-            int obDistKeyReg = -1;
-            if (sel.Distinct)
-            {
-                obDistSetReg = ctx.AllocTemp();
-                obDistKeyReg = ctx.AllocTemp();
-                b.AddOp2(Opcode.Null, 0, obDistSetReg);
-            }
-
-            int sortLoopTop = b.Vdbe.NOp;
-
-            int sortSkipLabel = -1;
-            if (offsetReg >= 0)
-            {
-                int dontSkipL2 = b.MakeLabel();
-                sortSkipLabel = b.MakeLabel();
-                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL2);
-                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, sortSkipLabel);
-                b.ResolveLabel(dontSkipL2);
-            }
-
-            if (matchingCompositeIndex != null)
-            {
-                int rowidReg = ctx.AllocTemp();
-                b.AddOp2(Opcode.IdxRowid, indexCursorForOrder, rowidReg);
-
-                int idxSkipL = -1;
-                if (!TryEmitCoveredIndexResult(
-                    matchingCompositeIndex,
-                    ctx.Tables[0].Table,
-                    resultExprs,
-                    indexCursorForOrder,
-                    rowidReg,
-                    resultBase,
-                    ctx,
-                    b))
-                {
-                    idxSkipL = b.MakeLabel();
-                    b.AddOp3(Opcode.NotExists, cursorMap[0].cursor, idxSkipL, rowidReg);
-
-                    for (int i = 0; i < nCols; i++)
-                        ExprCompiler.Compile(resultExprs[i].Expression!, resultBase + i, ctx);
-                }
-
-                int sortDistSkipLabel = -1;
-                if (sel.Distinct)
-                {
-                    sortDistSkipLabel = b.MakeLabel();
-                    b.AddOp3(Opcode.MakeRecord, resultBase, nCols, obDistKeyReg);
-                    b.AddOp3(Opcode.EphHas, obDistSetReg, sortDistSkipLabel, obDistKeyReg);
-                    b.AddOp3(Opcode.EphAdd, obDistSetReg, 0, obDistKeyReg);
-                }
-                b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-
-                int sortLimitHitLabel = -1;
-                if (limitReg >= 0)
-                {
-                    sortLimitHitLabel = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, sortLimitHitLabel);
-                }
-
-                if (sel.Distinct) b.ResolveLabel(sortDistSkipLabel);
-                if (offsetReg >= 0) b.ResolveLabel(sortSkipLabel);
-
-                if (idxSkipL >= 0) b.ResolveLabel(idxSkipL);
-                b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, indexCursorForOrder, sortLoopTop);
-                b.ResolveLabel(sortEndLabel);
-                if (limitReg >= 0) b.ResolveLabel(sortLimitHitLabel);
-            }
-            else
-            {
-
-                b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, nCols);
-
-                int sortDistSkipLabel = -1;
-                if (sel.Distinct)
-                {
-                    sortDistSkipLabel = b.MakeLabel();
-                    b.AddOp3(Opcode.MakeRecord, resultBase, nCols, obDistKeyReg);
-                    b.AddOp3(Opcode.EphHas, obDistSetReg, sortDistSkipLabel, obDistKeyReg);
-                    b.AddOp3(Opcode.EphAdd, obDistSetReg, 0, obDistKeyReg);
-                }
-                b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-
-                bool doWithTies = sel.WithTies && limitReg >= 0 && nOrderBy > 0;
-                int sortLimitHitLabel = -1;
-                int tiesSetupLabel = -1;
-                if (limitReg >= 0)
-                {
-                    if (doWithTies)
-                    {
-                        tiesSetupLabel = b.MakeLabel();
-                        b.AddOp2(Opcode.DecrJumpZero, limitReg, tiesSetupLabel);
-                    }
-                    else
-                    {
-                        sortLimitHitLabel = b.MakeLabel();
-                        b.AddOp2(Opcode.DecrJumpZero, limitReg, sortLimitHitLabel);
-                    }
-                }
-
-                if (sel.Distinct) b.ResolveLabel(sortDistSkipLabel);
-                if (offsetReg >= 0) b.ResolveLabel(sortSkipLabel);
-
-                b.AddOp2(Opcode.SorterNext, sorterCursor, sortLoopTop);
-                b.ResolveLabel(sortEndLabel);
-
-                if (doWithTies)
-                {
-                    int finalEndLabel = b.MakeLabel();
-                    b.AddOp2(Opcode.Goto, 0, finalEndLabel);
-
-                    // tiesSetupLabel: limit just hit — cursor is still on last emitted row
-                    b.ResolveLabel(tiesSetupLabel);
-                    int savedKeyBase = ctx.AllocTemp(nOrderBy);
-                    b.AddOp3(Opcode.SorterKeys, sorterCursor, savedKeyBase, nOrderBy);
-
-                    // Advance to first candidate; if exhausted, we're done
-                    int tiesFirstLabel = b.MakeLabel();
-                    b.AddOp2(Opcode.SorterNext, sorterCursor, tiesFirstLabel); // more rows → jump to loop
-                    b.AddOp2(Opcode.Goto, 0, finalEndLabel);                   // no more rows → done
-
-                    // Ties comparison loop: compare each row's ORDER BY keys to saved keys
-                    b.ResolveLabel(tiesFirstLabel);
-                    int tiesLoopTop = b.Vdbe.NOp; // concrete back-edge address
-                    int checkKeyBase = ctx.AllocTemp(nOrderBy);
-                    b.AddOp3(Opcode.SorterKeys, sorterCursor, checkKeyBase, nOrderBy);
-                    for (int k = 0; k < nOrderBy; k++)
-                        b.AddOp3(Opcode.NeNull, savedKeyBase + k, finalEndLabel, checkKeyBase + k);
-                    b.AddOp3(Opcode.SorterData, sorterCursor, resultBase, nCols);
-                    b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-                    b.AddOp2(Opcode.SorterNext, sorterCursor, tiesLoopTop); // more rows → continue loop
-
-                    b.ResolveLabel(finalEndLabel);
-                }
-                else if (limitReg >= 0)
-                {
-                    b.ResolveLabel(sortLimitHitLabel);
-                }
-            }
-            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
+            EmitLegacyOrderedResultDrain(
+                sel,
+                resultExprs,
+                sorterCursor,
+                indexCursorForOrder,
+                matchingCompositeIndex,
+                reverseIndexScan,
+                cursorMap,
+                nCols,
+                nOrderBy,
+                limitReg,
+                offsetReg,
+                limitZeroLabel,
+                ctx,
+                b);
         }
         else
         {
