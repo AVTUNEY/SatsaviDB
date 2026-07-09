@@ -124,47 +124,18 @@ public static partial class SelectCompiler
             QueryPlan? singleTablePlan = orderPlanning.SingleTablePlan;
             bool plannedIndexProvidesOrder = orderPlanning.PlannedIndexProvidesOrder;
 
-            int sorterCursor = -1;
-            int sortBase = -1;
-            int indexCursorForOrder = -1;
-            if (hasOrderBy && !canSkipSorter && !plannedIndexProvidesOrder)
-            {
-                if (matchingCompositeIndex == null)
-                {
-                    sorterCursor = cursorCount++;
-                    b.AllocCursor(sorterCursor + 1);
-                    sortBase = ctx.AllocTemp(nOrderBy + nCols);
-
-                    var descFlags = new int[nOrderBy];
-                    for (int k = 0; k < nOrderBy; k++)
-                        descFlags[k] = sel.OrderBy![k].Desc ? 1 : 0;
-                    var collFlags = new string?[nOrderBy];
-                    for (int k = 0; k < nOrderBy; k++)
-                        collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
-
-                    if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } && sel.Offset == null && !sel.WithTies)
-                    {
-                        var sortMeta = new SortMetadata
-                        {
-                            SorterCursor = sorterCursor,
-                            UseExternalSort = true,
-                            Limit = (int)sel.Limit.IntVal,
-                            SortColumnCount = nOrderBy,
-                            SortDescending = descFlags.Length > 0 && descFlags[0] == 1
-                        };
-                        b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
-                        b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
-                    }
-
-                    b.AddOp4(Opcode.SorterOpen, sorterCursor, nOrderBy, 0,
-                             new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
-                }
-                else
-                {
-                    indexCursorForOrder = cursorCount++;
-                    b.AllocCursor(indexCursorForOrder + 1);
-                }
-            }
+            var orderOutputSetup = SetupLegacyOrderOutput(
+                sel,
+                resultShape,
+                orderPlanning,
+                ctx,
+                b,
+                hasOrderBy,
+                nOrderBy,
+                ref cursorCount);
+            int sorterCursor = orderOutputSetup.SorterCursor;
+            int sortBase = orderOutputSetup.SortBase;
+            int indexCursorForOrder = orderOutputSetup.IndexCursorForOrder;
 
             if (cursorMap.Count == 1 && ctx.Tables.Count >= 1)
             {

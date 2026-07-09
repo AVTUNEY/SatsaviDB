@@ -1,0 +1,75 @@
+using System.Collections.Generic;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Compiler;
+
+public static partial class SelectCompiler
+{
+    private sealed class LegacyOrderOutputSetup
+    {
+        public int SorterCursor { get; init; } = -1;
+        public int SortBase { get; init; } = -1;
+        public int IndexCursorForOrder { get; init; } = -1;
+    }
+
+    private static LegacyOrderOutputSetup SetupLegacyOrderOutput(
+        Select sel,
+        LegacyResultShape resultShape,
+        LegacyOrderPlanning orderPlanning,
+        CompileContext ctx,
+        VdbeBuilder b,
+        bool hasOrderBy,
+        int nOrderBy,
+        ref int cursorCount)
+    {
+        if (!hasOrderBy || orderPlanning.CanSkipSorter || orderPlanning.PlannedIndexProvidesOrder)
+            return new LegacyOrderOutputSetup();
+
+        if (orderPlanning.MatchingCompositeIndex != null)
+        {
+            int indexCursorForOrder = cursorCount++;
+            b.AllocCursor(indexCursorForOrder + 1);
+            return new LegacyOrderOutputSetup { IndexCursorForOrder = indexCursorForOrder };
+        }
+
+        int sorterCursor = cursorCount++;
+        b.AllocCursor(sorterCursor + 1);
+        int sortBase = ctx.AllocTemp(nOrderBy + resultShape.ColumnCount);
+
+        var descFlags = new int[nOrderBy];
+        for (int k = 0; k < nOrderBy; k++)
+            descFlags[k] = sel.OrderBy![k].Desc ? 1 : 0;
+
+        var collFlags = new string?[nOrderBy];
+        for (int k = 0; k < nOrderBy; k++)
+            collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
+
+        if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } && sel.Offset == null && !sel.WithTies)
+        {
+            var sortMeta = new SortMetadata
+            {
+                SorterCursor = sorterCursor,
+                UseExternalSort = true,
+                Limit = (int)sel.Limit.IntVal,
+                SortColumnCount = nOrderBy,
+                SortDescending = descFlags.Length > 0 && descFlags[0] == 1
+            };
+            b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+            b.Vdbe.SortMetadata[sorterCursor] = sortMeta;
+        }
+
+        b.AddOp4(
+            Opcode.SorterOpen,
+            sorterCursor,
+            nOrderBy,
+            0,
+            new P4Union { Ai = descFlags, P = collFlags },
+            P4Type.IntArray);
+
+        return new LegacyOrderOutputSetup
+        {
+            SorterCursor = sorterCursor,
+            SortBase = sortBase
+        };
+    }
+}
