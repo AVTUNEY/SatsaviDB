@@ -2702,6 +2702,31 @@ public static partial class SelectCompiler
         public int OuterInValueLoopTop;
     }
 
+    private sealed class LegacyAggregateJoinTailContext
+    {
+        public Select Sel = null!;
+        public VdbeBuilder Builder = null!;
+        public CompileContext CompileCtx = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public Expr? LateWhere;
+        public bool UseJoinHashAgg;
+        public int NGroupBy;
+        public int GroupKeyBase;
+        public int GroupArgBase;
+        public int GroupAggStateId;
+        public GroupAggSpec? GroupAggSpec;
+        public int GroupSortBase;
+        public int GroupSorterCursor;
+        public int TotalSorterCols;
+        public int TotalAggSlots;
+        public int TotalStoredNonAggSlots;
+        public int HiddenWrappedArgSlots;
+        public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
+        public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
+        public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
+        public Dictionary<int, int> FilterSlotMap = [];
+    }
+
     private static void PrepareGroupedSorterDrainState(GroupedSorterDrainContext drain)
     {
         var sel = drain.Sel;
@@ -3069,6 +3094,56 @@ public static partial class SelectCompiler
         }
 
         b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
+    }
+
+    private static void EmitLegacyAggregateOuterNullRow(
+        LegacyAggregateJoinTailContext tail,
+        int cursor,
+        int matchedReg,
+        int? noMatchLabel = null)
+    {
+        var b = tail.Builder;
+        var ctx = tail.CompileCtx;
+
+        int afterNull = b.MakeLabel();
+        b.AddOp2(Opcode.If, matchedReg, afterNull);
+        if (noMatchLabel.HasValue)
+            b.ResolveLabel(noMatchLabel.Value);
+
+        b.AddOp2(Opcode.NullRow, cursor, 0);
+        if (tail.LateWhere != null)
+        {
+            int nullCondReg = ctx.AllocTemp();
+            ExprCompiler.Compile(tail.LateWhere, nullCondReg, ctx);
+            b.AddOp2(Opcode.IfNot, nullCondReg, afterNull);
+        }
+
+        if (tail.UseJoinHashAgg)
+        {
+            EmitGroupAggStep(tail.Sel, b, ctx, tail.ResultExprs, tail.NGroupBy,
+                tail.GroupKeyBase, tail.GroupArgBase, tail.GroupAggStateId, tail.GroupAggSpec!);
+        }
+        else
+        {
+            EmitGroupedSorterInsertRow(
+                tail.Sel,
+                b,
+                ctx,
+                tail.ResultExprs,
+                tail.NGroupBy,
+                tail.GroupSortBase,
+                tail.GroupSorterCursor,
+                tail.TotalSorterCols,
+                tail.TotalAggSlots,
+                tail.TotalStoredNonAggSlots,
+                tail.HiddenWrappedArgSlots,
+                tail.AggInfoList,
+                tail.GroupedStoredNonAggInfoList,
+                tail.HiddenWrappedAggs,
+                tail.FilterSlotMap);
+        }
+
+        b.ResolveLabel(afterNull);
     }
 
     private static void EmitGroupedSorterFinalResult(GroupedSorterDrainContext drain)

@@ -2162,6 +2162,31 @@ public static partial class SelectCompiler
                 }
                 b.ResolveLabel(grpSkipLabel);
 
+                var aggregateJoinTail = new LegacyAggregateJoinTailContext
+                {
+                    Sel = sel,
+                    Builder = b,
+                    CompileCtx = ctx,
+                    ResultExprs = resultExprs,
+                    LateWhere = lateWhereA,
+                    UseJoinHashAgg = useJoinHashAgg,
+                    NGroupBy = nGroupBy,
+                    GroupKeyBase = groupKeyBase,
+                    GroupArgBase = groupArgBase,
+                    GroupAggStateId = groupAggStateId,
+                    GroupAggSpec = groupAggSpec,
+                    GroupSortBase = grpSortBase,
+                    GroupSorterCursor = groupSorterCur,
+                    TotalSorterCols = totalSorterCols,
+                    TotalAggSlots = totalAggSlots,
+                    TotalStoredNonAggSlots = totalStoredNonAggSlots,
+                    HiddenWrappedArgSlots = hiddenWrappedArgSlots,
+                    AggInfoList = aggInfoList,
+                    GroupedStoredNonAggInfoList = groupedStoredNonAggInfoList,
+                    HiddenWrappedAggs = hiddenWrappedAggs,
+                    FilterSlotMap = filterSlotMap
+                };
+
                 for (int i = cursorMap.Count - 1; i >= 0; i--)
                 {
                     var (cur, endLbl) = cursorMap[i];
@@ -2173,41 +2198,11 @@ public static partial class SelectCompiler
                         {
                             if (!isOuterKeyStreamingGroupBy)
                             {
-                                int afterNullLHA = b.MakeLabel();
-                                b.AddOp2(Opcode.If, matchedRegsA[i], afterNullLHA);
-                                b.ResolveLabel(hashJoinNoMatchLabelA[i]);
-                                b.AddOp2(Opcode.NullRow, cur, 0);
-                                if (lateWhereA != null)
-                                {
-                                    int nullCondR = ctx.AllocTemp();
-                                    ExprCompiler.Compile(lateWhereA, nullCondR, ctx);
-                                    b.AddOp2(Opcode.IfNot, nullCondR, afterNullLHA);
-                                }
-                                if (useJoinHashAgg)
-                                {
-                                    EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
-                                        groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec!);
-                                }
-                                else
-                                {
-                                    EmitGroupedSorterInsertRow(
-                                        sel,
-                                        b,
-                                        ctx,
-                                        resultExprs,
-                                        nGroupBy,
-                                        grpSortBase,
-                                        groupSorterCur,
-                                        totalSorterCols,
-                                        totalAggSlots,
-                                        totalStoredNonAggSlots,
-                                        hiddenWrappedArgSlots,
-                                        aggInfoList,
-                                        groupedStoredNonAggInfoList,
-                                        hiddenWrappedAggs,
-                                        filterSlotMap);
-                                }
-                                b.ResolveLabel(afterNullLHA);
+                                EmitLegacyAggregateOuterNullRow(
+                                    aggregateJoinTail,
+                                    cur,
+                                    matchedRegsA[i],
+                                    hashJoinNoMatchLabelA[i]);
                             }
                             else
                                 b.ResolveLabel(hashJoinNoMatchLabelA[i]); // OKS: no action; accumulators stay null
@@ -2266,40 +2261,7 @@ public static partial class SelectCompiler
 
                     if (i > 0 && matchedRegsA[i] >= 0 && !isOuterKeyStreamingGroupBy)
                     {
-                        int afterNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.If, matchedRegsA[i], afterNullL);
-                        b.AddOp2(Opcode.NullRow, cur, 0);
-                        if (lateWhereA != null)
-                        {
-                            int nullCondR = ctx.AllocTemp();
-                            ExprCompiler.Compile(lateWhereA, nullCondR, ctx);
-                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
-                        }
-                        if (useJoinHashAgg)
-                        {
-                            EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
-                                groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec!);
-                        }
-                        else
-                        {
-                            EmitGroupedSorterInsertRow(
-                                sel,
-                                b,
-                                ctx,
-                                resultExprs,
-                                nGroupBy,
-                                grpSortBase,
-                                groupSorterCur,
-                                totalSorterCols,
-                                totalAggSlots,
-                                totalStoredNonAggSlots,
-                                hiddenWrappedArgSlots,
-                                aggInfoList,
-                                groupedStoredNonAggInfoList,
-                                hiddenWrappedAggs,
-                                filterSlotMap);
-                        }
-                        b.ResolveLabel(afterNullL);
+                        EmitLegacyAggregateOuterNullRow(aggregateJoinTail, cur, matchedRegsA[i]);
                     }
                 }
 
