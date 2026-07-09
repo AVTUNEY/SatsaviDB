@@ -2168,7 +2168,23 @@ public static partial class SelectCompiler
                     Builder = b,
                     CompileCtx = ctx,
                     ResultExprs = resultExprs,
+                    CursorMap = cursorMap,
+                    LoopTops = grpLoopTops,
+                    MatchedRegs = matchedRegsA,
+                    HashJoinHtId = hashJoinHtIdA,
+                    HashJoinMatchReg = hashJoinMatchRegA,
+                    HashJoinMatchTop = hashJoinMatchTopA,
+                    HashJoinNoMatchLabel = hashJoinNoMatchLabelA,
+                    IndexProbe = indexProbeA,
+                    IdxProbeCursor = idxProbeCursorA,
+                    HasOuterIndexPlan = outerIndexPlanA != null,
+                    OuterIndexCursor = outerIndexCursorA,
+                    OuterInValueCursor = outerInValueCursorA,
+                    OuterInValueAdvanceLabel = outerInValueAdvanceLabelA,
+                    OuterInValueLoopTop = outerInValueLoopTopA,
+                    IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
                     LateWhere = lateWhereA,
+                    AggregateJoinColumnRegs = aggregateJoinColumnRegs,
                     UseJoinHashAgg = useJoinHashAgg,
                     NGroupBy = nGroupBy,
                     GroupKeyBase = groupKeyBase,
@@ -2182,88 +2198,20 @@ public static partial class SelectCompiler
                     TotalStoredNonAggSlots = totalStoredNonAggSlots,
                     HiddenWrappedArgSlots = hiddenWrappedArgSlots,
                     AggInfoList = aggInfoList,
+                    NonAggInfoList = nonAggInfoList,
                     GroupedStoredNonAggInfoList = groupedStoredNonAggInfoList,
                     HiddenWrappedAggs = hiddenWrappedAggs,
-                    FilterSlotMap = filterSlotMap
+                    FilterSlotMap = filterSlotMap,
+                    ResultBase = resultBase,
+                    NCols = nCols,
+                    AggOutSorterCur = aggOutSorterCur,
+                    NAggOrderBy = nAggOrderBy,
+                    AggOutSortBase = aggOutSortBase,
+                    AggLimitReg = aggLimitReg,
+                    AggOffsetReg = aggOffsetReg
                 };
 
-                for (int i = cursorMap.Count - 1; i >= 0; i--)
-                {
-                    var (cur, endLbl) = cursorMap[i];
-                    if (i > 0 && grpLoopTops[i] == -2)
-                    {
-                        b.AddOp2(Opcode.NextHashMatch, hashJoinHtIdA[i], hashJoinMatchRegA[i]);
-                        b.AddOp2(Opcode.If, hashJoinMatchRegA[i], hashJoinMatchTopA[i]);
-                        if (matchedRegsA[i] >= 0)
-                        {
-                            if (!isOuterKeyStreamingGroupBy)
-                            {
-                                EmitLegacyAggregateOuterNullRow(
-                                    aggregateJoinTail,
-                                    cur,
-                                    matchedRegsA[i],
-                                    hashJoinNoMatchLabelA[i]);
-                            }
-                            else
-                                b.ResolveLabel(hashJoinNoMatchLabelA[i]); // OKS: no action; accumulators stay null
-                        }
-                        b.ResolveLabel(endLbl);
-                        continue;
-                    }
-                    if (i > 0 && grpLoopTops[i] == -1)
-                    {
-                        b.ResolveLabel(endLbl);
-                        continue;
-                    }
-                    int nextCursorG = i == 0 && outerIndexPlanA != null
-                        ? outerIndexCursorA
-                        : (i > 0 && indexProbeA[i] != null) ? idxProbeCursorA[i] : cur;
-                    if (isOuterKeyStreamingGroupBy && i == 0)
-                    {
-                        var oksHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                        var oksHavingExprMap = new Dictionary<Expr, int>();
-                        foreach (var (ciH, _, _, _, _) in aggInfoList)
-                        {
-                            AddHavingResultMapping(oksHavingMap, oksHavingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
-                            string? hAlias = resultExprs[ciH].Alias;
-                            if (!string.IsNullOrEmpty(hAlias)) oksHavingMap[hAlias] = resultBase + ciH;
-                        }
-
-                        if (matchedRegsA[1] >= 0)
-                        {
-                            int afterNullOKS = b.MakeLabel();
-                            b.AddOp2(Opcode.If, matchedRegsA[1], afterNullOKS);
-                            foreach (var (ci, fn, na, star, _) in aggInfoList)
-                                if (star || na == 0)
-                                    b.AddOp4Str(Opcode.AggStep, 0, 0, resultBase + ci, fn);
-                            b.ResolveLabel(afterNullOKS);
-                        }
-
-                        foreach (var (ci, fn, _, _, _) in aggInfoList)
-                            b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
-                        foreach (var (ci2, _) in nonAggInfoList)
-                        {
-                            if (aggregateJoinColumnRegs != null)
-                                ExprCompiler.CompileWithColumnCache(resultExprs[ci2].Expression!, resultBase + ci2, ctx, aggregateJoinColumnRegs);
-                            else
-                                ExprCompiler.Compile(resultExprs[ci2].Expression!, resultBase + ci2, ctx);
-                        }
-                        EmitHavingAndResult(sel, resultBase, nCols, endLbl, ctx, b, oksHavingMap,
-                            aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, oksHavingExprMap);
-                    }
-                    b.AddOp2(Opcode.Next, nextCursorG, grpLoopTops[i]);
-                    if (i == 0 && outerInValueCursorA >= 0)
-                    {
-                        b.ResolveLabel(outerInValueAdvanceLabelA);
-                        b.AddOp2(Opcode.Next, outerInValueCursorA, outerInValueLoopTopA);
-                    }
-                    b.ResolveLabel(endLbl);
-
-                    if (i > 0 && matchedRegsA[i] >= 0 && !isOuterKeyStreamingGroupBy)
-                    {
-                        EmitLegacyAggregateOuterNullRow(aggregateJoinTail, cur, matchedRegsA[i]);
-                    }
-                }
+                EmitLegacyAggregateJoinLoopTail(aggregateJoinTail);
 
                 if (useJoinHashAgg)
                 {
@@ -2388,50 +2336,22 @@ public static partial class SelectCompiler
                     return;
                 }
 
-                if (cursorMap.Count > 0)
-                {
-                    for (int i = 1; i < cursorMap.Count; i++)
+                PrepareNoGroupAggregateJoinInputs(
+                    new NoGroupAggregateJoinSetupContext
                     {
-                        if (indexProbeA[i] != null)
-                        {
-                            idxProbeCursorA[i] = cursorCount++;
-                            b.AllocCursor(idxProbeCursorA[i] + 1);
-                            b.AddOp4Str(Opcode.OpenIndex, idxProbeCursorA[i], 0, 0, indexProbeA[i]!.Value.IndexName);
-                            idxProbeKeyColsA[i] = Math.Max(1, indexProbeA[i]!.Value.KeyColumnCount);
-                            idxProbeKeyRegA[i] = ctx.AllocTemp(idxProbeKeyColsA[i]);
-                        }
-                    }
-                    EmitNoGroupAggregateOuterScanStart(noGroupScan, cursorMap, ctx, b);
-                    for (int i = 1; i < cursorMap.Count; i++)
-                    {
-                        if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 0, matchedRegsA[i]);
-                        if (tvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvfJN))
-                        {
-                            for (int ai = 0; ai < tvfJN.args.Count; ai++)
-                                ExprCompiler.Compile(tvfJN.args[ai], tvfJN.argReg + ai, ctx);
-                            if (tvfJN.args.Count == 0) b.AddOp2(Opcode.Null, 0, tvfJN.argReg);
-                            b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJN.argReg, tvfJN.args.Count, tvfJN.funcName);
-                        }
-                        if (rowidProbeExprA[i] != null)
-                        {
-                            noGroupScan.LoopTops.Add(-1);
-                        }
-                        else if (indexProbeA[i] != null)
-                        {
-                            CompileIndexProbeKey(indexProbeA[i]!.Value, idxProbeKeyRegA[i], ctx, noGroupScan.ColumnRegs);
-                            if (matchedRegsA[i] >= 0)
-                                for (int keyCol = 0; keyCol < idxProbeKeyColsA[i]; keyCol++)
-                                    b.AddOp2(Opcode.IsNull, idxProbeKeyRegA[i] + keyCol, cursorMap[i].endLabel);
-                            b.AddOp4Int(Opcode.SeekGE, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
-                            noGroupScan.LoopTops.Add(b.Vdbe.NOp);
-                        }
-                        else
-                        {
-                            b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
-                            noGroupScan.LoopTops.Add(b.Vdbe.NOp);
-                        }
-                    }
-                }
+                        Scan = noGroupScan,
+                        CursorMap = cursorMap,
+                        MatchedRegs = matchedRegsA,
+                        RowidProbeExpr = rowidProbeExprA,
+                        IndexProbe = indexProbeA,
+                        IdxProbeCursor = idxProbeCursorA,
+                        IdxProbeKeyReg = idxProbeKeyRegA,
+                        IdxProbeKeyCols = idxProbeKeyColsA,
+                        TvfJoinInfo = tvfJoinInfo
+                    },
+                    ctx,
+                    b,
+                    ref cursorCount);
 
                 int skipLabel = b.MakeLabel();
                 EmitNoGroupAggregatePredicates(
