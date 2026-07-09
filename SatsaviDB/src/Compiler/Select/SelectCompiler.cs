@@ -421,34 +421,8 @@ public static partial class SelectCompiler
             var loopTops = new List<int>();
             if (cursorMap.Count > 0)
             {
-                for (int i = 1; i < cursorMap.Count; i++)
-                {
-                    if (indexProbe[i] != null)
-                    {
-                        idxProbeCursor[i] = cursorCount++;
-                        b.AllocCursor(idxProbeCursor[i] + 1);
-                        b.AddOp4Str(Opcode.OpenIndex, idxProbeCursor[i], 0, 0, indexProbe[i]!.Value.IndexName);
-                        idxProbeKeyCols[i] = Math.Max(1, indexProbe[i]!.Value.KeyColumnCount);
-                        idxProbeKeyReg[i] = ctx.AllocTemp(idxProbeKeyCols[i]);
-                    }
-                }
-
-                // Build hash tables for hash join cursors before the outer scan begins.
-                for (int i = 1; i < cursorMap.Count; i++)
-                {
-                    if (hashJoinKey[i] == null) continue;
-                    if (indexProbe[i] != null || rowidProbeExpr[i] != null) continue;
-                    var spec = new HashJoinSpec(cursorMap[i].cursor, 0, 0, hashJoinHtId[i]);
-                    b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = spec }, P4Type.HashTableSpec);
-                    int endBuildL = b.MakeLabel();
-                    b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, endBuildL);
-                    int buildTop = b.Vdbe.NOp;
-                    int innerKeyReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(hashJoinKey[i]!.Value.InnerKey, innerKeyReg, ctx);
-                    b.AddOp3(Opcode.AddRowToHashTable, hashJoinHtId[i], cursorMap[i].cursor, innerKeyReg);
-                    b.AddOp2(Opcode.Next, cursorMap[i].cursor, buildTop);
-                    b.ResolveLabel(endBuildL);
-                }
+                OpenLegacyJoinIndexProbes(joinAnalysis, cursorMap, ctx, b, ref cursorCount);
+                EmitLegacyHashJoinBuilds(joinAnalysis, cursorMap, ctx, b);
 
                 EmitRTreeFilterIfNeeded(cursorMap[0].cursor, rTreeCursors, sel.Where, ctx, b);
                 if (outerIndexPlan != null)

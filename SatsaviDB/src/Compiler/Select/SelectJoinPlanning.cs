@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
@@ -135,5 +137,49 @@ public static partial class SelectCompiler
         analysis.NextHashTableId = nextHashTableId;
 
         return analysis;
+    }
+
+    private static void OpenLegacyJoinIndexProbes(
+        LegacyJoinAnalysis analysis,
+        List<(int cursor, int endLabel)> cursorMap,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount)
+    {
+        for (int i = 1; i < cursorMap.Count; i++)
+        {
+            if (analysis.IndexProbe[i] == null)
+                continue;
+
+            analysis.IdxProbeCursor[i] = cursorCount++;
+            b.AllocCursor(analysis.IdxProbeCursor[i] + 1);
+            b.AddOp4Str(Opcode.OpenIndex, analysis.IdxProbeCursor[i], 0, 0, analysis.IndexProbe[i]!.Value.IndexName);
+            analysis.IdxProbeKeyCols[i] = Math.Max(1, analysis.IndexProbe[i]!.Value.KeyColumnCount);
+            analysis.IdxProbeKeyReg[i] = ctx.AllocTemp(analysis.IdxProbeKeyCols[i]);
+        }
+    }
+
+    private static void EmitLegacyHashJoinBuilds(
+        LegacyJoinAnalysis analysis,
+        List<(int cursor, int endLabel)> cursorMap,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        for (int i = 1; i < cursorMap.Count; i++)
+        {
+            if (analysis.HashJoinKey[i] == null) continue;
+            if (analysis.IndexProbe[i] != null || analysis.RowidProbeExpr[i] != null) continue;
+
+            var spec = new HashJoinSpec(cursorMap[i].cursor, 0, 0, analysis.HashJoinHtId[i]);
+            b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = spec }, P4Type.HashTableSpec);
+            int endBuildLabel = b.MakeLabel();
+            b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, endBuildLabel);
+            int buildTop = b.Vdbe.NOp;
+            int innerKeyReg = ctx.AllocTemp();
+            ExprCompiler.Compile(analysis.HashJoinKey[i]!.Value.InnerKey, innerKeyReg, ctx);
+            b.AddOp3(Opcode.AddRowToHashTable, analysis.HashJoinHtId[i], cursorMap[i].cursor, innerKeyReg);
+            b.AddOp2(Opcode.Next, cursorMap[i].cursor, buildTop);
+            b.ResolveLabel(endBuildLabel);
+        }
     }
 }
