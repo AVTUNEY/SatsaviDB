@@ -2443,66 +2443,34 @@ public static partial class SelectCompiler
 
                 if (!isOuterKeyStreamingGroupBy && !useJoinHashAgg)
                 {
-                b.AddOp1(Opcode.SorterSort, groupSorterCur);
-                int grpEndLabel = b.MakeLabel();
-                b.AddOp2(Opcode.Rewind, groupSorterCur, grpEndLabel);
-
-                int prevKeyBase = ctx.AllocTemp(nGroupBy);
-                int curKeyBase = ctx.AllocTemp(nGroupBy);
-                int firstRowFlagReg = ctx.AllocTemp();
-                int dataRegBase = ctx.AllocTemp(Math.Max(totalDataCols, 1));
-                for (int k = 0; k < nGroupBy; k++) b.AddOp2(Opcode.Null, 0, prevKeyBase + k);
-                b.AddOp2(Opcode.Integer, 1, firstRowFlagReg);
-
-
-                var (havingMap, havingExprMap, hiddenHavingAggs) = PrepareGroupedSorterDrainState(
-                    sel,
-                    b,
-                    ctx,
-                    resultExprs,
-                    nGroupBy,
-                    prevKeyBase,
-                    resultBase,
-                    aggInfoList,
-                    nonAggInfoList,
-                    hiddenWrappedAggs,
-                    hiddenWrappedAggKeyMap,
-                    wrappedAggColSet);
-
-                EmitGroupedSorterDrainLoop(
-                    sel,
-                    b,
-                    ctx,
-                    resultExprs,
-                    groupSorterCur,
-                    grpEndLabel,
-                    nGroupBy,
-                    prevKeyBase,
-                    curKeyBase,
-                    firstRowFlagReg,
-                    dataRegBase,
-                    totalDataCols,
-                    totalAggSlots,
-                    totalStoredNonAggSlots,
-                    hiddenWrappedArgSlots,
-                    resultBase,
-                    nCols,
-                    aggInfoList,
-                    nonAggInfoList,
-                    groupedStoredNonAggInfoList,
-                    groupedNonAggGroupKeyMap,
-                    hiddenWrappedAggs,
-                    hiddenHavingAggs,
-                    wrappedAggColSet,
-                    havingMap,
-                    havingExprMap,
-                    filterSlotMap,
-                    aggOutSorterCur,
-                    nAggOrderBy,
-                    aggOutSortBase,
-                    aggLimitReg,
-                    aggOffsetReg);
-                b.ResolveLabel(grpEndLabel);
+                    EmitGroupedSorterDrain(new GroupedSorterDrainContext
+                    {
+                        Sel = sel,
+                        Builder = b,
+                        CompileCtx = ctx,
+                        ResultExprs = resultExprs,
+                        GroupSorterCur = groupSorterCur,
+                        NGroupBy = nGroupBy,
+                        TotalDataCols = totalDataCols,
+                        TotalAggSlots = totalAggSlots,
+                        TotalStoredNonAggSlots = totalStoredNonAggSlots,
+                        HiddenWrappedArgSlots = hiddenWrappedArgSlots,
+                        ResultBase = resultBase,
+                        NCols = nCols,
+                        AggInfoList = aggInfoList,
+                        NonAggInfoList = nonAggInfoList,
+                        GroupedStoredNonAggInfoList = groupedStoredNonAggInfoList,
+                        GroupedNonAggGroupKeyMap = groupedNonAggGroupKeyMap,
+                        HiddenWrappedAggs = hiddenWrappedAggs,
+                        HiddenWrappedAggKeyMap = hiddenWrappedAggKeyMap,
+                        WrappedAggColSet = wrappedAggColSet,
+                        FilterSlotMap = filterSlotMap,
+                        AggOutSorterCur = aggOutSorterCur,
+                        NAggOrderBy = nAggOrderBy,
+                        AggOutSortBase = aggOutSortBase,
+                        AggLimitReg = aggLimitReg,
+                        AggOffsetReg = aggOffsetReg
+                    });
                 } // end if (!isOuterKeyStreamingGroupBy) — sort phase
             }
             else

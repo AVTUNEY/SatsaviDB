@@ -2610,6 +2610,43 @@ public static partial class SelectCompiler
         }
     }
 
+    private sealed class GroupedSorterDrainContext
+    {
+        public Select Sel = null!;
+        public VdbeBuilder Builder = null!;
+        public CompileContext CompileCtx = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public int GroupSorterCur;
+        public int NGroupBy;
+        public int TotalDataCols;
+        public int TotalAggSlots;
+        public int TotalStoredNonAggSlots;
+        public int HiddenWrappedArgSlots;
+        public int ResultBase;
+        public int NCols;
+        public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
+        public List<(int ci, int slot)> NonAggInfoList = [];
+        public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
+        public Dictionary<int, int> GroupedNonAggGroupKeyMap = [];
+        public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
+        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<int> WrappedAggColSet = [];
+        public Dictionary<int, int> FilterSlotMap = [];
+        public int AggOutSorterCur;
+        public int NAggOrderBy;
+        public int AggOutSortBase;
+        public int AggLimitReg;
+        public int AggOffsetReg;
+        public int GroupEndLabel;
+        public int PrevKeyBase;
+        public int CurKeyBase;
+        public int FirstRowFlagReg;
+        public int DataRegBase;
+        public Dictionary<string, int> HavingMap = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<Expr, int> HavingExprMap = [];
+        public List<(string fn, int hidReg)> HiddenHavingAggs = [];
+    }
+
     private static (
         Dictionary<string, int> HavingMap,
         Dictionary<Expr, int> HavingExprMap,
@@ -2935,121 +2972,132 @@ public static partial class SelectCompiler
         }
     }
 
-    private static void EmitGroupedSorterDrainLoop(
-        Select sel,
-        VdbeBuilder b,
-        CompileContext ctx,
-        List<ResultColumn> resultExprs,
-        int groupSorterCur,
-        int grpEndLabel,
-        int nGroupBy,
-        int prevKeyBase,
-        int curKeyBase,
-        int firstRowFlagReg,
-        int dataRegBase,
-        int totalDataCols,
-        int totalAggSlots,
-        int totalStoredNonAggSlots,
-        int hiddenWrappedArgSlots,
-        int resultBase,
-        int nCols,
-        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
-        List<(int ci, int slot)> nonAggInfoList,
-        List<(int ci, int slot)> groupedStoredNonAggInfoList,
-        Dictionary<int, int> groupedNonAggGroupKeyMap,
-        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
-        List<(string fn, int hidReg)> hiddenHavingAggs,
-        HashSet<int> wrappedAggColSet,
-        Dictionary<string, int> havingMap,
-        Dictionary<Expr, int> havingExprMap,
-        Dictionary<int, int> filterSlotMap,
-        int aggOutSorterCur,
-        int nAggOrderBy,
-        int aggOutSortBase,
-        int aggLimitReg,
-        int aggOffsetReg)
+    private static void EmitGroupedSorterDrain(GroupedSorterDrainContext drain)
     {
+        var b = drain.Builder;
+        var ctx = drain.CompileCtx;
+
+        b.AddOp1(Opcode.SorterSort, drain.GroupSorterCur);
+        drain.GroupEndLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, drain.GroupSorterCur, drain.GroupEndLabel);
+
+        drain.PrevKeyBase = ctx.AllocTemp(drain.NGroupBy);
+        drain.CurKeyBase = ctx.AllocTemp(drain.NGroupBy);
+        drain.FirstRowFlagReg = ctx.AllocTemp();
+        drain.DataRegBase = ctx.AllocTemp(Math.Max(drain.TotalDataCols, 1));
+        for (int k = 0; k < drain.NGroupBy; k++)
+            b.AddOp2(Opcode.Null, 0, drain.PrevKeyBase + k);
+        b.AddOp2(Opcode.Integer, 1, drain.FirstRowFlagReg);
+
+        var (havingMap, havingExprMap, hiddenHavingAggs) = PrepareGroupedSorterDrainState(
+            drain.Sel,
+            b,
+            ctx,
+            drain.ResultExprs,
+            drain.NGroupBy,
+            drain.PrevKeyBase,
+            drain.ResultBase,
+            drain.AggInfoList,
+            drain.NonAggInfoList,
+            drain.HiddenWrappedAggs,
+            drain.HiddenWrappedAggKeyMap,
+            drain.WrappedAggColSet);
+
+        drain.HavingMap = havingMap;
+        drain.HavingExprMap = havingExprMap;
+        drain.HiddenHavingAggs = hiddenHavingAggs;
+
+        EmitGroupedSorterDrainLoop(drain);
+
+        b.ResolveLabel(drain.GroupEndLabel);
+    }
+
+    private static void EmitGroupedSorterDrainLoop(GroupedSorterDrainContext drain)
+    {
+        var b = drain.Builder;
+        var ctx = drain.CompileCtx;
+
         int grpReadTop = b.Vdbe.NOp;
-        b.AddOp3(Opcode.SorterKeys, groupSorterCur, curKeyBase, nGroupBy);
+        b.AddOp3(Opcode.SorterKeys, drain.GroupSorterCur, drain.CurKeyBase, drain.NGroupBy);
 
         int grpAccLabel = b.MakeLabel();
-        b.AddOp2(Opcode.If, firstRowFlagReg, grpAccLabel);
+        b.AddOp2(Opcode.If, drain.FirstRowFlagReg, grpAccLabel);
 
         int grpChangedLabel = b.MakeLabel();
-        for (int k = 0; k < nGroupBy; k++)
-            b.AddOp3(Opcode.Ne, curKeyBase + k, grpChangedLabel, prevKeyBase + k);
+        for (int k = 0; k < drain.NGroupBy; k++)
+            b.AddOp3(Opcode.Ne, drain.CurKeyBase + k, grpChangedLabel, drain.PrevKeyBase + k);
         b.AddOp2(Opcode.Goto, 0, grpAccLabel);
 
         b.ResolveLabel(grpChangedLabel);
         EmitGroupedSorterFinalResult(
-            sel,
+            drain.Sel,
             b,
             ctx,
-            resultExprs,
-            resultBase,
-            nCols,
-            aggInfoList,
-            nonAggInfoList,
-            hiddenWrappedAggs,
-            hiddenHavingAggs,
-            wrappedAggColSet,
-            havingMap,
-            havingExprMap,
-            grpEndLabel,
-            aggOutSorterCur,
-            nAggOrderBy,
-            aggOutSortBase,
-            aggLimitReg,
-            aggOffsetReg);
+            drain.ResultExprs,
+            drain.ResultBase,
+            drain.NCols,
+            drain.AggInfoList,
+            drain.NonAggInfoList,
+            drain.HiddenWrappedAggs,
+            drain.HiddenHavingAggs,
+            drain.WrappedAggColSet,
+            drain.HavingMap,
+            drain.HavingExprMap,
+            drain.GroupEndLabel,
+            drain.AggOutSorterCur,
+            drain.NAggOrderBy,
+            drain.AggOutSortBase,
+            drain.AggLimitReg,
+            drain.AggOffsetReg);
 
-        for (int i = 0; i < nCols; i++)
-            b.AddOp2(Opcode.Null, 0, resultBase + i);
+        for (int i = 0; i < drain.NCols; i++)
+            b.AddOp2(Opcode.Null, 0, drain.ResultBase + i);
 
         b.ResolveLabel(grpAccLabel);
-        b.AddOp2(Opcode.Integer, 0, firstRowFlagReg);
-        for (int k = 0; k < nGroupBy; k++)
-            b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
+        b.AddOp2(Opcode.Integer, 0, drain.FirstRowFlagReg);
+        for (int k = 0; k < drain.NGroupBy; k++)
+            b.AddOp2(Opcode.SCopy, drain.CurKeyBase + k, drain.PrevKeyBase + k);
 
-        if (totalDataCols > 0)
-            b.AddOp3(Opcode.SorterData, groupSorterCur, dataRegBase, totalDataCols);
+        if (drain.TotalDataCols > 0)
+            b.AddOp3(Opcode.SorterData, drain.GroupSorterCur, drain.DataRegBase, drain.TotalDataCols);
 
         EmitGroupedSorterAccumulateRow(
             b,
-            dataRegBase,
-            totalAggSlots,
-            totalStoredNonAggSlots,
-            hiddenWrappedArgSlots,
-            resultBase,
-            curKeyBase,
-            aggInfoList,
-            groupedStoredNonAggInfoList,
-            groupedNonAggGroupKeyMap,
-            hiddenHavingAggs,
-            hiddenWrappedAggs,
-            filterSlotMap);
+            drain.DataRegBase,
+            drain.TotalAggSlots,
+            drain.TotalStoredNonAggSlots,
+            drain.HiddenWrappedArgSlots,
+            drain.ResultBase,
+            drain.CurKeyBase,
+            drain.AggInfoList,
+            drain.GroupedStoredNonAggInfoList,
+            drain.GroupedNonAggGroupKeyMap,
+            drain.HiddenHavingAggs,
+            drain.HiddenWrappedAggs,
+            drain.FilterSlotMap);
 
-        b.AddOp2(Opcode.SorterNext, groupSorterCur, grpReadTop);
+        b.AddOp2(Opcode.SorterNext, drain.GroupSorterCur, grpReadTop);
 
         EmitGroupedSorterFinalResult(
-            sel,
+            drain.Sel,
             b,
             ctx,
-            resultExprs,
-            resultBase,
-            nCols,
-            aggInfoList,
-            nonAggInfoList,
-            hiddenWrappedAggs,
-            hiddenHavingAggs,
-            wrappedAggColSet,
-            havingMap,
-            havingExprMap,
-            grpEndLabel,
-            aggOutSorterCur,
-            nAggOrderBy,
-            aggOutSortBase,
-            aggLimitReg,
-            aggOffsetReg);
+            drain.ResultExprs,
+            drain.ResultBase,
+            drain.NCols,
+            drain.AggInfoList,
+            drain.NonAggInfoList,
+            drain.HiddenWrappedAggs,
+            drain.HiddenHavingAggs,
+            drain.WrappedAggColSet,
+            drain.HavingMap,
+            drain.HavingExprMap,
+            drain.GroupEndLabel,
+            drain.AggOutSorterCur,
+            drain.NAggOrderBy,
+            drain.AggOutSortBase,
+            drain.AggLimitReg,
+            drain.AggOffsetReg);
     }
 
     private static void EmitAggStepForExpression(
