@@ -664,57 +664,33 @@ public static partial class SelectCompiler
 
                 b.ResolveLabel(skipLabel);
 
-                for (int i = cursorMap.Count - 1; i >= 0; i--)
+                EmitLegacyDirectJoinLoopTail(new LegacyDirectJoinTailContext
                 {
-                    var (cursor, endLabel) = cursorMap[i];
-                    if (i > 0 && loopTops[i] == -2)
-                    {
-                        b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
-                        b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
-                        if (matchedRegs[i] >= 0)
-                        {
-                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
-                                cursor, directBaseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b,
-                                hashJoinNoMatchLabel[i]);
-                        }
-                        b.ResolveLabel(endLabel);
-                        continue;
-                    }
-                    if (i > 0 && loopTops[i] == -1)
-                    {
-                        b.ResolveLabel(endLabel);
-                        if (matchedRegs[i] >= 0)
-                        {
-                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
-                                cursor, directBaseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
-                        }
-                        continue;
-                    }
-                    if (i > 0 && loopTops[i] == -3)
-                    {
-                        b.AddOp2(Opcode.Next, idxProbeCursor[i], deferredIndexProbeLoopTop[i]);
-                        b.ResolveLabel(endLabel);
-                        continue;
-                    }
-                    if (i == 0)
-                        b.ResolveLabel(outerAdvanceLabel);
-                    int nextCursor1 = i == 0 && outerIndexCursor >= 0
-                        ? outerIndexCursor
-                        : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
-                    b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
-                    if (i == 0 && outerInValueCursor >= 0)
-                    {
-                        b.ResolveLabel(outerInValueAdvanceLabel);
-                        b.AddOp2(Opcode.Next, outerInValueCursor, outerInValueLoopTop);
-                    }
-                    b.ResolveLabel(endLabel);
-
-                    if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
-                    {
-                        EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
-                            cursor, directBaseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
-                    }
-                }
+                    Sel = sel,
+                    Builder = b,
+                    CompileCtx = ctx,
+                    ResultExprs = resultExprs,
+                    CursorMap = cursorMap,
+                    LoopTops = loopTops,
+                    MatchedRegs = matchedRegs,
+                    HashJoinHtId = hashJoinHtId,
+                    HashJoinMatchReg = hashJoinMatchReg,
+                    HashJoinMatchTop = hashJoinMatchTop,
+                    HashJoinNoMatchLabel = hashJoinNoMatchLabel,
+                    IndexProbe = indexProbe,
+                    IdxProbeCursor = idxProbeCursor,
+                    DeferredIndexProbeLoopTop = deferredIndexProbeLoopTop,
+                    BaseReg = directBaseReg,
+                    NCols = nCols,
+                    OffsetReg = offsetReg,
+                    LimitReg = limitReg,
+                    LimitHitLabel = limitHitLabel,
+                    OuterAdvanceLabel = outerAdvanceLabel,
+                    OuterIndexCursor = outerIndexCursor,
+                    OuterInValueCursor = outerInValueCursor,
+                    OuterInValueAdvanceLabel = outerInValueAdvanceLabel,
+                    OuterInValueLoopTop = outerInValueLoopTop
+                });
 
                 if (limitReg >= 0) b.ResolveLabel(limitHitLabel);
                 EmitLegacyResultMetadata(resultExprs, nCols, -1, limitZeroLabel, b);
@@ -753,57 +729,33 @@ public static partial class SelectCompiler
 
                 b.ResolveLabel(skipLabel);
 
-                for (int i = cursorMap.Count - 1; i >= 0; i--)
+                EmitLegacyDirectJoinLoopTail(new LegacyDirectJoinTailContext
                 {
-                    var (cursor, endLabel) = cursorMap[i];
-                    if (i > 0 && loopTops[i] == -2)
-                    {
-                        b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
-                        b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
-                        if (matchedRegs[i] >= 0)
-                        {
-                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
-                                cursor, baseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b,
-                                hashJoinNoMatchLabel[i]);
-                        }
-                        b.ResolveLabel(endLabel);
-                        continue;
-                    }
-                    if (i > 0 && loopTops[i] == -1)
-                    {
-                        b.ResolveLabel(endLabel);
-                        if (matchedRegs[i] >= 0)
-                        {
-                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
-                                cursor, baseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
-                        }
-                        continue;
-                    }
-                    if (i > 0 && loopTops[i] == -3)
-                    {
-                        b.AddOp2(Opcode.Next, idxProbeCursor[i], deferredIndexProbeLoopTop[i]);
-                        b.ResolveLabel(endLabel);
-                        continue;
-                    }
-                    if (i == 0)
-                        b.ResolveLabel(outerAdvanceLabel);
-                    int nextCursor1 = i == 0 && outerIndexCursor >= 0
-                        ? outerIndexCursor
-                        : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
-                    b.AddOp2(Opcode.Next, nextCursor1, loopTops[i]);
-                    if (i == 0 && outerInValueCursor >= 0)
-                    {
-                        b.ResolveLabel(outerInValueAdvanceLabel);
-                        b.AddOp2(Opcode.Next, outerInValueCursor, outerInValueLoopTop);
-                    }
-                    b.ResolveLabel(endLabel);
-
-                    if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
-                    {
-                        EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
-                            cursor, baseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
-                    }
-                }
+                    Sel = sel,
+                    Builder = b,
+                    CompileCtx = ctx,
+                    ResultExprs = resultExprs,
+                    CursorMap = cursorMap,
+                    LoopTops = loopTops,
+                    MatchedRegs = matchedRegs,
+                    HashJoinHtId = hashJoinHtId,
+                    HashJoinMatchReg = hashJoinMatchReg,
+                    HashJoinMatchTop = hashJoinMatchTop,
+                    HashJoinNoMatchLabel = hashJoinNoMatchLabel,
+                    IndexProbe = indexProbe,
+                    IdxProbeCursor = idxProbeCursor,
+                    DeferredIndexProbeLoopTop = deferredIndexProbeLoopTop,
+                    BaseReg = baseReg,
+                    NCols = nCols,
+                    OffsetReg = offsetReg,
+                    LimitReg = limitReg,
+                    LimitHitLabel = limitHitLabel,
+                    OuterAdvanceLabel = outerAdvanceLabel,
+                    OuterIndexCursor = outerIndexCursor,
+                    OuterInValueCursor = outerInValueCursor,
+                    OuterInValueAdvanceLabel = outerInValueAdvanceLabel,
+                    OuterInValueLoopTop = outerInValueLoopTop
+                });
 
                 for (int i = 1; i < cursorMap.Count; i++)
                 {

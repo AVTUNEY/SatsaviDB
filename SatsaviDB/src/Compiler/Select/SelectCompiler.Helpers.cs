@@ -2647,6 +2647,34 @@ public static partial class SelectCompiler
         public List<(string fn, int hidReg)> HiddenHavingAggs = [];
     }
 
+    private sealed class LegacyDirectJoinTailContext
+    {
+        public Select Sel = null!;
+        public VdbeBuilder Builder = null!;
+        public CompileContext CompileCtx = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public List<(int cursor, int endLabel)> CursorMap = [];
+        public List<int> LoopTops = [];
+        public int[] MatchedRegs = [];
+        public int[] HashJoinHtId = [];
+        public int[] HashJoinMatchReg = [];
+        public int[] HashJoinMatchTop = [];
+        public int[] HashJoinNoMatchLabel = [];
+        public IndexJoinProbe?[] IndexProbe = [];
+        public int[] IdxProbeCursor = [];
+        public int[] DeferredIndexProbeLoopTop = [];
+        public int BaseReg;
+        public int NCols;
+        public int OffsetReg;
+        public int LimitReg;
+        public int LimitHitLabel;
+        public int OuterAdvanceLabel;
+        public int OuterIndexCursor;
+        public int OuterInValueCursor;
+        public int OuterInValueAdvanceLabel;
+        public int OuterInValueLoopTop;
+    }
+
     private static void PrepareGroupedSorterDrainState(GroupedSorterDrainContext drain)
     {
         var sel = drain.Sel;
@@ -2735,6 +2763,71 @@ public static partial class SelectCompiler
                 havingMap[key] = register;
                 havingExprMap[aggExpr] = register;
                 drain.HiddenHavingAggs.Add((fn, register));
+            }
+        }
+    }
+
+    private static void EmitLegacyDirectJoinLoopTail(LegacyDirectJoinTailContext tail)
+    {
+        var b = tail.Builder;
+
+        for (int i = tail.CursorMap.Count - 1; i >= 0; i--)
+        {
+            var (cursor, endLabel) = tail.CursorMap[i];
+            if (i > 0 && tail.LoopTops[i] == -2)
+            {
+                b.AddOp2(Opcode.NextHashMatch, tail.HashJoinHtId[i], tail.HashJoinMatchReg[i]);
+                b.AddOp2(Opcode.If, tail.HashJoinMatchReg[i], tail.HashJoinMatchTop[i]);
+                if (tail.MatchedRegs[i] >= 0)
+                {
+                    EmitLegacyDirectOuterNullResult(tail.ResultExprs, tail.Sel.Where, tail.MatchedRegs[i],
+                        cursor, tail.BaseReg, tail.NCols, tail.OffsetReg, tail.LimitReg, tail.LimitHitLabel,
+                        tail.CompileCtx, b, tail.HashJoinNoMatchLabel[i]);
+                }
+                b.ResolveLabel(endLabel);
+                continue;
+            }
+
+            if (i > 0 && tail.LoopTops[i] == -1)
+            {
+                b.ResolveLabel(endLabel);
+                if (tail.MatchedRegs[i] >= 0)
+                {
+                    EmitLegacyDirectOuterNullResult(tail.ResultExprs, tail.Sel.Where, tail.MatchedRegs[i],
+                        cursor, tail.BaseReg, tail.NCols, tail.OffsetReg, tail.LimitReg, tail.LimitHitLabel,
+                        tail.CompileCtx, b);
+                }
+                continue;
+            }
+
+            if (i > 0 && tail.LoopTops[i] == -3)
+            {
+                b.AddOp2(Opcode.Next, tail.IdxProbeCursor[i], tail.DeferredIndexProbeLoopTop[i]);
+                b.ResolveLabel(endLabel);
+                continue;
+            }
+
+            if (i == 0)
+                b.ResolveLabel(tail.OuterAdvanceLabel);
+
+            int nextCursor = i == 0 && tail.OuterIndexCursor >= 0
+                ? tail.OuterIndexCursor
+                : (i > 0 && tail.IndexProbe[i] != null) ? tail.IdxProbeCursor[i] : cursor;
+            b.AddOp2(Opcode.Next, nextCursor, tail.LoopTops[i]);
+
+            if (i == 0 && tail.OuterInValueCursor >= 0)
+            {
+                b.ResolveLabel(tail.OuterInValueAdvanceLabel);
+                b.AddOp2(Opcode.Next, tail.OuterInValueCursor, tail.OuterInValueLoopTop);
+            }
+
+            b.ResolveLabel(endLabel);
+
+            if (i > 0 && tail.MatchedRegs[i] >= 0 && tail.LoopTops[i] != -2)
+            {
+                EmitLegacyDirectOuterNullResult(tail.ResultExprs, tail.Sel.Where, tail.MatchedRegs[i],
+                    cursor, tail.BaseReg, tail.NCols, tail.OffsetReg, tail.LimitReg, tail.LimitHitLabel,
+                    tail.CompileCtx, b);
             }
         }
     }
