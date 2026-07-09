@@ -60,31 +60,11 @@ public static partial class SelectCompiler
         var rTreeCursors = materializedSources.RTreeCursors;
         var tvfJoinInfo = materializedSources.TvfJoinInfo;
 
-        var resultExprs = ExpandResultColumns(sel.Columns, ctx);
-        int nCols = resultExprs.Count;
-
-
-        ResolveOrderByAliases(sel.OrderBy, resultExprs);
-        ResolveGroupByOrdinals(sel.GroupBy, resultExprs);
-
-        if (sel.WindowDefs != null && sel.WindowDefs.Count > 0)
-        {
-            var namedWindows = WindowDictionaryPool.Rent();
-            foreach (var (wname, wspec) in sel.WindowDefs)
-                namedWindows[wname] = wspec;
-            foreach (var re in resultExprs)
-                ResolveWindowNames(re.Expression, namedWindows);
-            WindowDictionaryPool.Return(namedWindows);
-        }
-
-        bool isAgg = sel.GroupBy != null && sel.GroupBy.Count > 0;
-        bool hasWindowFuncs = false;
-        foreach (var re in resultExprs)
-        {
-            if (!isAgg && ContainsAggCall(re.Expression)) isAgg = true;
-            if (!hasWindowFuncs && HasWindowFunc(re.Expression)) hasWindowFuncs = true;
-            if (isAgg && hasWindowFuncs) break;
-        }
+        var resultShape = AnalyzeLegacyResultShape(sel, ctx);
+        var resultExprs = resultShape.ResultExprs;
+        int nCols = resultShape.ColumnCount;
+        bool isAgg = resultShape.IsAggregate;
+        bool hasWindowFuncs = resultShape.HasWindowFunctions;
 
         if (TryCompileSimpleCountStar(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
         {
