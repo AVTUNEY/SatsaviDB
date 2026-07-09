@@ -652,66 +652,17 @@ public static partial class SelectCompiler
                     b.ResolveLabel(dontSkipL);
                 }
 
-                var directProjectionColumnRegs = predicateColumnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
-                int directCachedBaseReg = -1;
-                bool directProjectionIsCached = !sel.Distinct &&
-                    TryGetContiguousCachedProjectionBase(resultExprs, ctx, directProjectionColumnRegs, out directCachedBaseReg);
-                int directCachedFirstReg = -1;
-                int directCachedSecondReg = -1;
-                bool directProjectionIsTwoCached = !sel.Distinct &&
-                    !directProjectionIsCached &&
-                    TryGetTwoCachedProjectionRegs(resultExprs, ctx, directProjectionColumnRegs, out directCachedFirstReg, out directCachedSecondReg);
-                bool directProjectionIsCachedThenCompiled = false;
-                int directCachedThirdReg = -1;
-                bool directProjectionIsThreeRegs = false;
-                if (!sel.Distinct &&
-                    !directProjectionIsCached &&
-                    !directProjectionIsTwoCached &&
-                    resultExprs.Count == 2 &&
-                    TryGetCachedProjectionReg(resultExprs[0].Expression, ctx, directProjectionColumnRegs, out directCachedFirstReg))
-                {
-                    directCachedSecondReg = directBaseReg + 1;
-                    ExprCompiler.CompileWithColumnCache(resultExprs[1].Expression!, directCachedSecondReg, ctx, directProjectionColumnRegs);
-                    directProjectionIsCachedThenCompiled = true;
-                }
-                if (!sel.Distinct &&
-                    !directProjectionIsCached &&
-                    !directProjectionIsTwoCached &&
-                    !directProjectionIsCachedThenCompiled &&
-                    resultExprs.Count == 3 &&
-                    TryGetCachedProjectionReg(resultExprs[0].Expression, ctx, directProjectionColumnRegs, out directCachedFirstReg) &&
-                    TryGetCachedProjectionReg(resultExprs[1].Expression, ctx, directProjectionColumnRegs, out directCachedSecondReg))
-                {
-                    directProjectionIsThreeRegs = true;
-                    if (!TryGetCachedProjectionReg(resultExprs[2].Expression, ctx, directProjectionColumnRegs, out directCachedThirdReg))
-                    {
-                        directCachedThirdReg = directBaseReg + 2;
-                        ExprCompiler.CompileWithColumnCache(resultExprs[2].Expression!, directCachedThirdReg, ctx, directProjectionColumnRegs);
-                    }
-                }
-                if (!directProjectionIsCached && !directProjectionIsTwoCached && !directProjectionIsCachedThenCompiled && !directProjectionIsThreeRegs)
-                {
-                    for (int i = 0; i < nCols; i++)
-                    {
-                        if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs))
-                            ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, directBaseReg + i, ctx, directProjectionColumnRegs);
-                    }
-                }
-
-                if (sel.Distinct)
-                {
-                    b.AddOp3(Opcode.MakeRecord, directBaseReg, nCols, distinctKeyReg);
-                    b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, distinctKeyReg);
-                    b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
-                }
-                if (directProjectionIsTwoCached)
-                    b.AddOp2(Opcode.ResultRow2, directCachedFirstReg, directCachedSecondReg);
-                else if (directProjectionIsCachedThenCompiled)
-                    b.AddOp2(Opcode.ResultRow2, directCachedFirstReg, directCachedSecondReg);
-                else if (directProjectionIsThreeRegs)
-                    b.AddOp3(Opcode.ResultRow3, directCachedFirstReg, directCachedSecondReg, directCachedThirdReg);
-                else
-                    b.AddOp2(Opcode.ResultRow, directProjectionIsCached ? directCachedBaseReg : directBaseReg, nCols);
+                EmitLegacyDirectProjectionResult(
+                    resultExprs,
+                    sel.Distinct,
+                    directBaseReg,
+                    predicateColumnRegs,
+                    distinctSetReg,
+                    distinctKeyReg,
+                    skipLabel,
+                    ctx,
+                    b,
+                    allowCachedThenCompiled: true);
 
                 int limitHitLabel = -1;
                 if (limitReg >= 0)
@@ -860,52 +811,17 @@ public static partial class SelectCompiler
                     b.ResolveLabel(dontSkipL);
                 }
 
-                var projectionColumnRegs = predicateColumnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
-                int cachedBaseReg = -1;
-                bool projectionIsCached = !sel.Distinct &&
-                    TryGetContiguousCachedProjectionBase(resultExprs, ctx, projectionColumnRegs, out cachedBaseReg);
-                int cachedFirstReg = -1;
-                int cachedSecondReg = -1;
-                bool projectionIsTwoCached = !sel.Distinct &&
-                    !projectionIsCached &&
-                    TryGetTwoCachedProjectionRegs(resultExprs, ctx, projectionColumnRegs, out cachedFirstReg, out cachedSecondReg);
-                int cachedThirdReg = -1;
-                bool projectionIsThreeRegs = false;
-                if (!sel.Distinct &&
-                    !projectionIsCached &&
-                    !projectionIsTwoCached &&
-                    resultExprs.Count == 3 &&
-                    TryGetCachedProjectionReg(resultExprs[0].Expression, ctx, projectionColumnRegs, out cachedFirstReg) &&
-                    TryGetCachedProjectionReg(resultExprs[1].Expression, ctx, projectionColumnRegs, out cachedSecondReg))
-                {
-                    projectionIsThreeRegs = true;
-                    if (!TryGetCachedProjectionReg(resultExprs[2].Expression, ctx, projectionColumnRegs, out cachedThirdReg))
-                    {
-                        cachedThirdReg = baseReg + 2;
-                        ExprCompiler.CompileWithColumnCache(resultExprs[2].Expression!, cachedThirdReg, ctx, projectionColumnRegs);
-                    }
-                }
-                if (!projectionIsCached && !projectionIsTwoCached && !projectionIsThreeRegs)
-                {
-                    for (int i = 0; i < nCols; i++)
-                    {
-                        if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs))
-                            ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, baseReg + i, ctx, projectionColumnRegs);
-                    }
-                }
-
-                if (sel.Distinct)
-                {
-                    b.AddOp3(Opcode.MakeRecord, baseReg, nCols, distinctKeyReg);
-                    b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, distinctKeyReg);
-                    b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
-                }
-                if (projectionIsTwoCached)
-                    b.AddOp2(Opcode.ResultRow2, cachedFirstReg, cachedSecondReg);
-                else if (projectionIsThreeRegs)
-                    b.AddOp3(Opcode.ResultRow3, cachedFirstReg, cachedSecondReg, cachedThirdReg);
-                else
-                    b.AddOp2(Opcode.ResultRow, projectionIsCached ? cachedBaseReg : baseReg, nCols);
+                EmitLegacyDirectProjectionResult(
+                    resultExprs,
+                    sel.Distinct,
+                    baseReg,
+                    predicateColumnRegs,
+                    distinctSetReg,
+                    distinctKeyReg,
+                    skipLabel,
+                    ctx,
+                    b,
+                    allowCachedThenCompiled: false);
 
                 int limitHitLabel = -1;
                 if (limitReg >= 0)
