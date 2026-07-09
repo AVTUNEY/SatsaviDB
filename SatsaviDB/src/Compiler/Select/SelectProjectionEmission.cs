@@ -311,4 +311,40 @@ public static partial class SelectCompiler
         if (limitReg >= 0)
             b.ResolveLabel(limitZeroLabel);
     }
+
+    private static void EmitLegacyAggregateOrderedResultDrain(
+        int sorterCursor,
+        int columnCount,
+        int limitReg,
+        int offsetReg,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        int drainEndLabel = b.MakeLabel();
+        b.AddOp1(Opcode.SorterSort, sorterCursor);
+        b.AddOp2(Opcode.Rewind, sorterCursor, drainEndLabel);
+        int drainLoopTop = b.Vdbe.NOp;
+        int drainBase = ctx.AllocTemp(columnCount);
+
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.IfNot, limitReg, drainEndLabel);
+
+        if (offsetReg >= 0)
+        {
+            int dontSkipLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipLabel);
+            b.AddOp2(Opcode.AddImm, offsetReg, -1);
+            b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTop);
+            b.ResolveLabel(dontSkipLabel);
+        }
+
+        b.AddOp3(Opcode.SorterData, sorterCursor, drainBase, columnCount);
+        b.AddOp2(Opcode.ResultRow, drainBase, columnCount);
+
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.DecrJumpZero, limitReg, drainEndLabel);
+
+        b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTop);
+        b.ResolveLabel(drainEndLabel);
+    }
 }

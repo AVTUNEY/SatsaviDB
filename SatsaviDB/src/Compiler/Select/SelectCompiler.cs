@@ -3318,28 +3318,13 @@ public static partial class SelectCompiler
 
             if (hasAggOrderBy)
             {
-                int aggDrainEndLabel = b.MakeLabel();
-                b.AddOp1(Opcode.SorterSort, aggOutSorterCur);
-                b.AddOp2(Opcode.Rewind, aggOutSorterCur, aggDrainEndLabel);
-                int aggDrainTop = b.Vdbe.NOp;
-                int drainBase = ctx.AllocTemp(nCols);
-
-                if (aggLimitReg >= 0)
-                    b.AddOp2(Opcode.IfNot, aggLimitReg, aggDrainEndLabel);
-                if (aggOffsetReg >= 0)
-                {
-                    int aggDrainDontSkip = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, aggOffsetReg, aggDrainDontSkip);
-                    b.AddOp2(Opcode.AddImm, aggOffsetReg, -1);
-                    b.AddOp2(Opcode.SorterNext, aggOutSorterCur, aggDrainTop);
-                    b.ResolveLabel(aggDrainDontSkip);
-                }
-                b.AddOp3(Opcode.SorterData, aggOutSorterCur, drainBase, nCols);
-                b.AddOp2(Opcode.ResultRow, drainBase, nCols);
-                if (aggLimitReg >= 0)
-                    b.AddOp2(Opcode.DecrJumpZero, aggLimitReg, aggDrainEndLabel);
-                b.AddOp2(Opcode.SorterNext, aggOutSorterCur, aggDrainTop);
-                b.ResolveLabel(aggDrainEndLabel);
+                EmitLegacyAggregateOrderedResultDrain(
+                    aggOutSorterCur,
+                    nCols,
+                    aggLimitReg,
+                    aggOffsetReg,
+                    ctx,
+                    b);
             }
         }
 
