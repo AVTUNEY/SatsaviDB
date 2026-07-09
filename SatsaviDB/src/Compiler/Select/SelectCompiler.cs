@@ -1616,23 +1616,8 @@ public static partial class SelectCompiler
 
                 var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 var hashHavingExprMap = new Dictionary<Expr, int>();
-                foreach (var (ciH, _, _, _, _) in aggInfoList)
-                {
-                    AddHavingResultMapping(hashHavingMap, hashHavingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
-                    string? aggAlias = resultExprs[ciH].Alias;
-                    if (!string.IsNullOrEmpty(aggAlias))
-                        hashHavingMap[aggAlias] = resultBase + ciH;
-                }
-                for (int k = 0; k < nGroupBy; k++)
-                {
-                    int resultCol = groupKeyResultColumns[k];
-                    if (resultCol < 0) continue;
-                    AddHavingResultMapping(hashHavingMap, hashHavingExprMap, sel.GroupBy![k], resultBase + resultCol);
-                    if (!string.IsNullOrEmpty(resultExprs[resultCol].Alias))
-                        hashHavingMap[resultExprs[resultCol].Alias!] = resultBase + resultCol;
-                    if (sel.GroupBy![k].Kind == ExprKind.Column && !string.IsNullOrEmpty(sel.GroupBy![k].Name))
-                        hashHavingMap[sel.GroupBy![k].Name!] = resultBase + resultCol;
-                }
+                BuildGroupedHavingResultMaps(sel, resultExprs, aggInfoList, groupKeyResultColumns,
+                    resultBase, hashHavingMap, hashHavingExprMap);
 
                 int hashEndLabel = b.MakeLabel();
                 b.AddOp2(Opcode.GroupAggRewind, groupAggStateId, hashEndLabel);
@@ -2503,23 +2488,8 @@ public static partial class SelectCompiler
                 {
                     var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                     var hashHavingExprMap = new Dictionary<Expr, int>();
-                    foreach (var (ciH, _, _, _, _) in aggInfoList)
-                    {
-                        AddHavingResultMapping(hashHavingMap, hashHavingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
-                        string? aggAlias = resultExprs[ciH].Alias;
-                        if (!string.IsNullOrEmpty(aggAlias))
-                            hashHavingMap[aggAlias] = resultBase + ciH;
-                    }
-                    for (int k = 0; k < nGroupBy; k++)
-                    {
-                        int resultCol = groupKeyResultColumns[k];
-                        if (resultCol < 0) continue;
-                        AddHavingResultMapping(hashHavingMap, hashHavingExprMap, sel.GroupBy![k], resultBase + resultCol);
-                        if (!string.IsNullOrEmpty(resultExprs[resultCol].Alias))
-                            hashHavingMap[resultExprs[resultCol].Alias!] = resultBase + resultCol;
-                        if (sel.GroupBy![k].Kind == ExprKind.Column && !string.IsNullOrEmpty(sel.GroupBy![k].Name))
-                            hashHavingMap[sel.GroupBy![k].Name!] = resultBase + resultCol;
-                    }
+                    BuildGroupedHavingResultMaps(sel, resultExprs, aggInfoList, groupKeyResultColumns,
+                        resultBase, hashHavingMap, hashHavingExprMap);
 
                     EmitGroupAggResults(sel, resultBase, nCols, groupAggStateId, ctx, b, groupAggSpec!,
                         hashHavingMap, aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy,

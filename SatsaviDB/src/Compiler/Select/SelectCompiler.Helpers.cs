@@ -2575,6 +2575,41 @@ public static partial class SelectCompiler
             exprMap[expr] = register;
     }
 
+    private static void BuildGroupedHavingResultMaps(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int[] groupKeyResultColumns,
+        int resultBase,
+        Dictionary<string, int> havingMap,
+        Dictionary<Expr, int> havingExprMap)
+    {
+        foreach (var (ci, _, _, _, _) in aggInfoList)
+        {
+            AddHavingResultMapping(havingMap, havingExprMap, resultExprs[ci].Expression, resultBase + ci);
+            string? alias = resultExprs[ci].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                havingMap[alias] = resultBase + ci;
+        }
+
+        if (sel.GroupBy == null)
+            return;
+
+        for (int k = 0; k < sel.GroupBy.Count; k++)
+        {
+            int resultCol = k < groupKeyResultColumns.Length ? groupKeyResultColumns[k] : -1;
+            if (resultCol < 0)
+                continue;
+
+            AddHavingResultMapping(havingMap, havingExprMap, sel.GroupBy[k], resultBase + resultCol);
+            string? alias = resultExprs[resultCol].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                havingMap[alias] = resultBase + resultCol;
+            if (sel.GroupBy[k].Kind == ExprKind.Column && !string.IsNullOrEmpty(sel.GroupBy[k].Name))
+                havingMap[sel.GroupBy[k].Name!] = resultBase + resultCol;
+        }
+    }
+
     private static void EmitGroupAggStep(
         Select sel,
         VdbeBuilder b,
