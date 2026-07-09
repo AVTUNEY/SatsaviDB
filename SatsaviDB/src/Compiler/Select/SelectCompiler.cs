@@ -2455,159 +2455,48 @@ public static partial class SelectCompiler
                 b.AddOp2(Opcode.Integer, 1, firstRowFlagReg);
 
 
-                for (int h = 0; h < hiddenWrappedAggs.Count; h++)
-                {
-                    int hr = ctx.AllocTemp();
-                    b.AddOp2(Opcode.Null, 0, hr);
-                    var (fn, nA, star, argSlot, _, aggExpr) = hiddenWrappedAggs[h];
-                    hiddenWrappedAggs[h] = (fn, nA, star, argSlot, hr, aggExpr);
-                }
-
-                var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                var havingExprMap = new Dictionary<Expr, int>();
-                foreach (var (ciH, _, _, _, _) in aggInfoList)
-                {
-                    AddHavingResultMapping(havingMap, havingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
-
-                    string? alias2 = resultExprs[ciH].Alias;
-                    if (!string.IsNullOrEmpty(alias2))
-                        havingMap[alias2] = resultBase + ciH;
-                }
-                for (int k = 0; k < nGroupBy; k++)
-                {
-                    AddHavingResultMapping(havingMap, havingExprMap, sel.GroupBy![k], prevKeyBase + k);
-                }
-
-
-                foreach (var (fn, nA, star, argSlot, hidReg, aggExpr) in hiddenWrappedAggs)
-                {
-                    AddHavingResultMapping(havingMap, havingExprMap, aggExpr, hidReg);
-                }
-
-                foreach (var (naKey, idx) in hiddenWrappedAggKeyMap)
-                {
-                    if (idx != -1) continue;
-                    foreach (var (ci, _, _, _, _) in aggInfoList)
-                    {
-                        if (string.Equals(StatementSerializer.ExprToSql(resultExprs[ci].Expression), naKey, StringComparison.OrdinalIgnoreCase))
-                        {
-                            havingMap[naKey] = resultBase + ci;
-                            break;
-                        }
-                    }
-                }
-
-                foreach (var (ci2, _) in nonAggInfoList)
-                {
-                    if (!wrappedAggColSet.Contains(ci2)) continue;
-                    string? wAlias = resultExprs[ci2].Alias;
-                    if (!string.IsNullOrEmpty(wAlias))
-                        havingMap[wAlias] = resultBase + ci2;
-                }
-
-                var hiddenHavingAggs = new List<(string fn, int hidReg)>();
-                if (sel.Having != null)
-                {
-                    var havingAggExprs = new List<Expr>();
-                    CollectAggCalls(sel.Having, havingAggExprs);
-                    var inSelectKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var (ci, _, _, _, _) in aggInfoList)
-                        inSelectKeys.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
-                    foreach (var aggExpr in havingAggExprs)
-                    {
-                        string hKey = StatementSerializer.ExprToSql(aggExpr);
-                        if (!inSelectKeys.Contains(hKey))
-                        {
-                            string hFn = aggExpr.Name ?? "count";
-                            bool hStar = hFn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
-                                           && aggExpr.Args?.Count == 1
-                                           && aggExpr.Args[0].Kind == ExprKind.Star;
-                            if (hStar)
-                            {
-                                int hidReg = ctx.AllocTemp();
-                                b.AddOp2(Opcode.Null, 0, hidReg);
-                                havingMap[hKey] = hidReg;
-                                havingExprMap[aggExpr] = hidReg;
-                                hiddenHavingAggs.Add((hFn, hidReg));
-                            }
-                        }
-                    }
-                }
-
-                int grpReadTop = b.Vdbe.NOp;
-                b.AddOp3(Opcode.SorterKeys, groupSorterCur, curKeyBase, nGroupBy);
-
-                int grpAccLabel = b.MakeLabel();
-
-                b.AddOp2(Opcode.If, firstRowFlagReg, grpAccLabel);
-
-                int grpChangedLabel = b.MakeLabel();
-                for (int k = 0; k < nGroupBy; k++)
-                    b.AddOp3(Opcode.Ne, curKeyBase + k, grpChangedLabel, prevKeyBase + k);
-                b.AddOp2(Opcode.Goto, 0, grpAccLabel);
-
-                b.ResolveLabel(grpChangedLabel);
-                EmitGroupedSorterFinalResult(
+                var (havingMap, havingExprMap, hiddenHavingAggs) = PrepareGroupedSorterDrainState(
                     sel,
                     b,
                     ctx,
                     resultExprs,
+                    nGroupBy,
+                    prevKeyBase,
                     resultBase,
-                    nCols,
                     aggInfoList,
                     nonAggInfoList,
                     hiddenWrappedAggs,
-                    hiddenHavingAggs,
-                    wrappedAggColSet,
-                    havingMap,
-                    havingExprMap,
-                    grpEndLabel,
-                    aggOutSorterCur,
-                    nAggOrderBy,
-                    aggOutSortBase,
-                    aggLimitReg,
-                    aggOffsetReg);
+                    hiddenWrappedAggKeyMap,
+                    wrappedAggColSet);
 
-                for (int i = 0; i < nCols; i++) b.AddOp2(Opcode.Null, 0, resultBase + i);
-
-                b.ResolveLabel(grpAccLabel);
-                b.AddOp2(Opcode.Integer, 0, firstRowFlagReg);
-                for (int k = 0; k < nGroupBy; k++)
-                    b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
-                if (totalDataCols > 0)
-                    b.AddOp3(Opcode.SorterData, groupSorterCur, dataRegBase, totalDataCols);
-                EmitGroupedSorterAccumulateRow(
+                EmitGroupedSorterDrainLoop(
+                    sel,
                     b,
+                    ctx,
+                    resultExprs,
+                    groupSorterCur,
+                    grpEndLabel,
+                    nGroupBy,
+                    prevKeyBase,
+                    curKeyBase,
+                    firstRowFlagReg,
                     dataRegBase,
+                    totalDataCols,
                     totalAggSlots,
                     totalStoredNonAggSlots,
                     hiddenWrappedArgSlots,
                     resultBase,
-                    curKeyBase,
-                    aggInfoList,
-                    groupedStoredNonAggInfoList,
-                    groupedNonAggGroupKeyMap,
-                    hiddenHavingAggs,
-                    hiddenWrappedAggs,
-                    filterSlotMap);
-
-                b.AddOp2(Opcode.SorterNext, groupSorterCur, grpReadTop);
-
-                EmitGroupedSorterFinalResult(
-                    sel,
-                    b,
-                    ctx,
-                    resultExprs,
-                    resultBase,
                     nCols,
                     aggInfoList,
                     nonAggInfoList,
+                    groupedStoredNonAggInfoList,
+                    groupedNonAggGroupKeyMap,
                     hiddenWrappedAggs,
                     hiddenHavingAggs,
                     wrappedAggColSet,
                     havingMap,
                     havingExprMap,
-                    grpEndLabel,
+                    filterSlotMap,
                     aggOutSorterCur,
                     nAggOrderBy,
                     aggOutSortBase,
