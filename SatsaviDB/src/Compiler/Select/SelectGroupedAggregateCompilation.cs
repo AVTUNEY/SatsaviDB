@@ -1,0 +1,712 @@
+using System;
+using System.Collections.Generic;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Compiler;
+
+public static partial class SelectCompiler
+{
+    private static void BuildGroupedHavingResultMaps(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int[] groupKeyResultColumns,
+        int resultBase,
+        Dictionary<string, int> havingMap,
+        Dictionary<Expr, int> havingExprMap)
+    {
+        foreach (var (ci, _, _, _, _) in aggInfoList)
+        {
+            AddHavingResultMapping(havingMap, havingExprMap, resultExprs[ci].Expression, resultBase + ci);
+            string? alias = resultExprs[ci].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                havingMap[alias] = resultBase + ci;
+        }
+
+        if (sel.GroupBy == null)
+            return;
+
+        for (int k = 0; k < sel.GroupBy.Count; k++)
+        {
+            int resultCol = k < groupKeyResultColumns.Length ? groupKeyResultColumns[k] : -1;
+            if (resultCol < 0)
+                continue;
+
+            AddHavingResultMapping(havingMap, havingExprMap, sel.GroupBy[k], resultBase + resultCol);
+            string? alias = resultExprs[resultCol].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                havingMap[alias] = resultBase + resultCol;
+            if (sel.GroupBy[k].Kind == ExprKind.Column && !string.IsNullOrEmpty(sel.GroupBy[k].Name))
+                havingMap[sel.GroupBy[k].Name!] = resultBase + resultCol;
+        }
+    }
+
+    private sealed class GroupedSorterDrainContext
+    {
+        public Select Sel = null!;
+        public VdbeBuilder Builder = null!;
+        public CompileContext CompileCtx = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public int GroupSorterCur;
+        public int NGroupBy;
+        public int TotalDataCols;
+        public int TotalAggSlots;
+        public int TotalStoredNonAggSlots;
+        public int HiddenWrappedArgSlots;
+        public int ResultBase;
+        public int NCols;
+        public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
+        public List<(int ci, int slot)> NonAggInfoList = [];
+        public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
+        public Dictionary<int, int> GroupedNonAggGroupKeyMap = [];
+        public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
+        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<int> WrappedAggColSet = [];
+        public Dictionary<int, int> FilterSlotMap = [];
+        public int AggOutSorterCur;
+        public int NAggOrderBy;
+        public int AggOutSortBase;
+        public int AggLimitReg;
+        public int AggOffsetReg;
+        public int GroupEndLabel;
+        public int PrevKeyBase;
+        public int CurKeyBase;
+        public int FirstRowFlagReg;
+        public int DataRegBase;
+        public Dictionary<string, int> HavingMap = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<Expr, int> HavingExprMap = [];
+        public List<(string fn, int hidReg)> HiddenHavingAggs = [];
+    }
+
+    private sealed class LegacyAggregateJoinTailContext
+    {
+        public Select Sel = null!;
+        public VdbeBuilder Builder = null!;
+        public CompileContext CompileCtx = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public List<(int cursor, int endLabel)> CursorMap = [];
+        public List<int> LoopTops = [];
+        public int[] MatchedRegs = [];
+        public int[] HashJoinHtId = [];
+        public int[] HashJoinMatchReg = [];
+        public int[] HashJoinMatchTop = [];
+        public int[] HashJoinNoMatchLabel = [];
+        public IndexJoinProbe?[] IndexProbe = [];
+        public int[] IdxProbeCursor = [];
+        public bool HasOuterIndexPlan;
+        public int OuterIndexCursor;
+        public int OuterInValueCursor;
+        public int OuterInValueAdvanceLabel;
+        public int OuterInValueLoopTop;
+        public bool IsOuterKeyStreamingGroupBy;
+        public Expr? LateWhere;
+        public Dictionary<(int Cursor, int Column), int>? AggregateJoinColumnRegs;
+        public bool UseJoinHashAgg;
+        public int NGroupBy;
+        public int GroupKeyBase;
+        public int GroupArgBase;
+        public int GroupAggStateId;
+        public GroupAggSpec? GroupAggSpec;
+        public int GroupSortBase;
+        public int GroupSorterCursor;
+        public int TotalSorterCols;
+        public int TotalAggSlots;
+        public int TotalStoredNonAggSlots;
+        public int HiddenWrappedArgSlots;
+        public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
+        public List<(int ci, int slot)> NonAggInfoList = [];
+        public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
+        public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
+        public Dictionary<int, int> FilterSlotMap = [];
+        public int ResultBase;
+        public int NCols;
+        public int AggOutSorterCur;
+        public int NAggOrderBy;
+        public int AggOutSortBase;
+        public int AggLimitReg;
+        public int AggOffsetReg;
+    }
+
+    private static void PrepareGroupedSorterDrainState(GroupedSorterDrainContext drain)
+    {
+        var sel = drain.Sel;
+        var b = drain.Builder;
+        var ctx = drain.CompileCtx;
+        var resultExprs = drain.ResultExprs;
+        var havingMap = drain.HavingMap;
+        var havingExprMap = drain.HavingExprMap;
+
+        havingMap.Clear();
+        havingExprMap.Clear();
+        drain.HiddenHavingAggs.Clear();
+
+        for (int h = 0; h < drain.HiddenWrappedAggs.Count; h++)
+        {
+            int register = ctx.AllocTemp();
+            b.AddOp2(Opcode.Null, 0, register);
+            var (fn, argCount, star, argSlot, _, aggExpr) = drain.HiddenWrappedAggs[h];
+            drain.HiddenWrappedAggs[h] = (fn, argCount, star, argSlot, register, aggExpr);
+        }
+
+        foreach (var (ci, _, _, _, _) in drain.AggInfoList)
+        {
+            AddHavingResultMapping(havingMap, havingExprMap, resultExprs[ci].Expression, drain.ResultBase + ci);
+
+            string? alias = resultExprs[ci].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                havingMap[alias] = drain.ResultBase + ci;
+        }
+
+        for (int k = 0; k < drain.NGroupBy; k++)
+            AddHavingResultMapping(havingMap, havingExprMap, sel.GroupBy![k], drain.PrevKeyBase + k);
+
+        foreach (var (_, _, _, _, register, aggExpr) in drain.HiddenWrappedAggs)
+            AddHavingResultMapping(havingMap, havingExprMap, aggExpr, register);
+
+        foreach (var (key, index) in drain.HiddenWrappedAggKeyMap)
+        {
+            if (index != -1)
+                continue;
+
+            foreach (var (ci, _, _, _, _) in drain.AggInfoList)
+            {
+                if (!string.Equals(StatementSerializer.ExprToSql(resultExprs[ci].Expression),
+                        key, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                havingMap[key] = drain.ResultBase + ci;
+                break;
+            }
+        }
+
+        foreach (var (ci, _) in drain.NonAggInfoList)
+        {
+            if (!drain.WrappedAggColSet.Contains(ci))
+                continue;
+
+            string? alias = resultExprs[ci].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                havingMap[alias] = drain.ResultBase + ci;
+        }
+
+        if (sel.Having != null)
+        {
+            var havingAggExprs = new List<Expr>();
+            CollectAggCalls(sel.Having, havingAggExprs);
+            var inSelectKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (ci, _, _, _, _) in drain.AggInfoList)
+                inSelectKeys.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
+
+            foreach (var aggExpr in havingAggExprs)
+            {
+                string key = StatementSerializer.ExprToSql(aggExpr);
+                if (inSelectKeys.Contains(key))
+                    continue;
+
+                string fn = aggExpr.Name ?? "count";
+                bool countStar = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+                                 && aggExpr.Args?.Count == 1
+                                 && aggExpr.Args[0].Kind == ExprKind.Star;
+                if (!countStar)
+                    continue;
+
+                int register = ctx.AllocTemp();
+                b.AddOp2(Opcode.Null, 0, register);
+                havingMap[key] = register;
+                havingExprMap[aggExpr] = register;
+                drain.HiddenHavingAggs.Add((fn, register));
+            }
+        }
+    }
+
+    private static void EmitGroupAggStep(
+        Select sel,
+        VdbeBuilder b,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        int nGroupBy,
+        int groupKeyBase,
+        int groupArgBase,
+        int groupAggStateId,
+        GroupAggSpec groupAggSpec,
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
+    {
+        for (int k = 0; k < nGroupBy; k++)
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(sel.GroupBy![k], groupKeyBase + k, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(sel.GroupBy![k], groupKeyBase + k, ctx);
+        }
+
+        var emittedArgSlots = groupAggSpec.ArgSlotCount > 0 ? new bool[groupAggSpec.ArgSlotCount] : [];
+        foreach (var fn in groupAggSpec.Functions)
+        {
+            if (fn.ArgCount <= 0)
+                continue;
+
+            var args = resultExprs[fn.ResultColumnIndex].Expression!.Args!;
+            for (int j = 0; j < fn.ArgCount; j++)
+            {
+                int slot = fn.ArgOffset + j;
+                if ((uint)slot >= (uint)emittedArgSlots.Length || emittedArgSlots[slot])
+                    continue;
+                emittedArgSlots[slot] = true;
+                if (columnRegs != null)
+                    ExprCompiler.CompileWithColumnCache(args[j], groupArgBase + slot, ctx, columnRegs);
+                else
+                    ExprCompiler.Compile(args[j], groupArgBase + slot, ctx);
+            }
+        }
+
+        b.AddOp4(Opcode.GroupAggStep, groupAggStateId, groupKeyBase, groupArgBase,
+            new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+    }
+
+    private static void EmitGroupedSorterInsertRow(
+        Select sel,
+        VdbeBuilder b,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        int nGroupBy,
+        int grpSortBase,
+        int groupSorterCur,
+        int totalSorterCols,
+        int totalAggSlots,
+        int totalStoredNonAggSlots,
+        int hiddenWrappedArgSlots,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        List<(int ci, int slot)> groupedStoredNonAggInfoList,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        Dictionary<int, int> filterSlotMap,
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
+    {
+        for (int k = 0; k < nGroupBy; k++)
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(sel.GroupBy![k], grpSortBase + k, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
+        }
+
+        foreach (var (ci, _, na, star, slot) in aggInfoList)
+        {
+            int actualArgCount = star ? 0 : na;
+            for (int j = 0; j < actualArgCount; j++)
+            {
+                if (columnRegs != null)
+                    ExprCompiler.CompileWithColumnCache(resultExprs[ci].Expression!.Args![j],
+                        grpSortBase + nGroupBy + slot + j, ctx, columnRegs);
+                else
+                    ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
+                        grpSortBase + nGroupBy + slot + j, ctx);
+            }
+        }
+
+        foreach (var (ci, slot) in groupedStoredNonAggInfoList)
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(resultExprs[ci].Expression!,
+                    grpSortBase + nGroupBy + totalAggSlots + slot, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(resultExprs[ci].Expression!,
+                    grpSortBase + nGroupBy + totalAggSlots + slot, ctx);
+        }
+
+        foreach (var (_, argCount, star, argSlot, _, aggExpr) in hiddenWrappedAggs)
+        {
+            if (star || aggExpr.Args == null)
+                continue;
+
+            for (int j = 0; j < argCount && j < aggExpr.Args.Count; j++)
+            {
+                int targetReg = grpSortBase + nGroupBy + totalAggSlots + totalStoredNonAggSlots + argSlot + j;
+                if (columnRegs != null)
+                    ExprCompiler.CompileWithColumnCache(aggExpr.Args[j], targetReg, ctx, columnRegs);
+                else
+                    ExprCompiler.Compile(aggExpr.Args[j], targetReg, ctx);
+            }
+        }
+
+        int filterBaseOffset = nGroupBy + totalAggSlots + totalStoredNonAggSlots + hiddenWrappedArgSlots;
+        foreach (var (ci, filterSlot) in filterSlotMap)
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(resultExprs[ci].Expression!.Filter!,
+                    grpSortBase + filterBaseOffset + filterSlot, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(resultExprs[ci].Expression!.Filter!,
+                    grpSortBase + filterBaseOffset + filterSlot, ctx);
+        }
+
+        b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
+    }
+
+    private static void EmitLegacyAggregateOuterNullRow(
+        LegacyAggregateJoinTailContext tail,
+        int cursor,
+        int matchedReg,
+        int? noMatchLabel = null)
+    {
+        var b = tail.Builder;
+        var ctx = tail.CompileCtx;
+
+        int afterNull = b.MakeLabel();
+        b.AddOp2(Opcode.If, matchedReg, afterNull);
+        if (noMatchLabel.HasValue)
+            b.ResolveLabel(noMatchLabel.Value);
+
+        b.AddOp2(Opcode.NullRow, cursor, 0);
+        if (tail.LateWhere != null)
+        {
+            int nullCondReg = ctx.AllocTemp();
+            ExprCompiler.Compile(tail.LateWhere, nullCondReg, ctx);
+            b.AddOp2(Opcode.IfNot, nullCondReg, afterNull);
+        }
+
+        if (tail.UseJoinHashAgg)
+        {
+            EmitGroupAggStep(tail.Sel, b, ctx, tail.ResultExprs, tail.NGroupBy,
+                tail.GroupKeyBase, tail.GroupArgBase, tail.GroupAggStateId, tail.GroupAggSpec!);
+        }
+        else
+        {
+            EmitGroupedSorterInsertRow(
+                tail.Sel,
+                b,
+                ctx,
+                tail.ResultExprs,
+                tail.NGroupBy,
+                tail.GroupSortBase,
+                tail.GroupSorterCursor,
+                tail.TotalSorterCols,
+                tail.TotalAggSlots,
+                tail.TotalStoredNonAggSlots,
+                tail.HiddenWrappedArgSlots,
+                tail.AggInfoList,
+                tail.GroupedStoredNonAggInfoList,
+                tail.HiddenWrappedAggs,
+                tail.FilterSlotMap);
+        }
+
+        b.ResolveLabel(afterNull);
+    }
+
+    private static void EmitLegacyOuterKeyStreamingAggregateResult(
+        LegacyAggregateJoinTailContext tail,
+        int endLabel)
+    {
+        var b = tail.Builder;
+        var ctx = tail.CompileCtx;
+
+        var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var havingExprMap = new Dictionary<Expr, int>();
+        foreach (var (ci, _, _, _, _) in tail.AggInfoList)
+        {
+            AddHavingResultMapping(havingMap, havingExprMap, tail.ResultExprs[ci].Expression, tail.ResultBase + ci);
+            string? alias = tail.ResultExprs[ci].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                havingMap[alias] = tail.ResultBase + ci;
+        }
+
+        if (tail.MatchedRegs[1] >= 0)
+        {
+            int afterNull = b.MakeLabel();
+            b.AddOp2(Opcode.If, tail.MatchedRegs[1], afterNull);
+            foreach (var (ci, fn, na, star, _) in tail.AggInfoList)
+                if (star || na == 0)
+                    b.AddOp4Str(Opcode.AggStep, 0, 0, tail.ResultBase + ci, fn);
+            b.ResolveLabel(afterNull);
+        }
+
+        foreach (var (ci, fn, _, _, _) in tail.AggInfoList)
+            b.AddOp4Str(Opcode.AggFinal, tail.ResultBase + ci, tail.ResultBase + ci, 0, fn);
+
+        foreach (var (ci, _) in tail.NonAggInfoList)
+        {
+            if (tail.AggregateJoinColumnRegs != null)
+                ExprCompiler.CompileWithColumnCache(tail.ResultExprs[ci].Expression!, tail.ResultBase + ci,
+                    ctx, tail.AggregateJoinColumnRegs);
+            else
+                ExprCompiler.Compile(tail.ResultExprs[ci].Expression!, tail.ResultBase + ci, ctx);
+        }
+
+        EmitHavingAndResult(tail.Sel, tail.ResultBase, tail.NCols, endLabel, ctx, b, havingMap,
+            tail.AggOutSorterCur, tail.NAggOrderBy, tail.AggOutSortBase, tail.Sel.OrderBy,
+            tail.AggLimitReg, tail.AggOffsetReg, havingExprMap);
+    }
+
+    private static void EmitLegacyAggregateJoinLoopTail(LegacyAggregateJoinTailContext tail)
+    {
+        var b = tail.Builder;
+
+        for (int i = tail.CursorMap.Count - 1; i >= 0; i--)
+        {
+            var (cursor, endLabel) = tail.CursorMap[i];
+            if (i > 0 && tail.LoopTops[i] == -2)
+            {
+                b.AddOp2(Opcode.NextHashMatch, tail.HashJoinHtId[i], tail.HashJoinMatchReg[i]);
+                b.AddOp2(Opcode.If, tail.HashJoinMatchReg[i], tail.HashJoinMatchTop[i]);
+                if (tail.MatchedRegs[i] >= 0)
+                {
+                    if (!tail.IsOuterKeyStreamingGroupBy)
+                    {
+                        EmitLegacyAggregateOuterNullRow(
+                            tail,
+                            cursor,
+                            tail.MatchedRegs[i],
+                            tail.HashJoinNoMatchLabel[i]);
+                    }
+                    else
+                    {
+                        b.ResolveLabel(tail.HashJoinNoMatchLabel[i]); // OKS: no action; accumulators stay null
+                    }
+                }
+
+                b.ResolveLabel(endLabel);
+                continue;
+            }
+
+            if (i > 0 && tail.LoopTops[i] == -1)
+            {
+                b.ResolveLabel(endLabel);
+                continue;
+            }
+
+            int nextCursor = i == 0 && tail.HasOuterIndexPlan
+                ? tail.OuterIndexCursor
+                : (i > 0 && tail.IndexProbe[i] != null) ? tail.IdxProbeCursor[i] : cursor;
+
+            if (tail.IsOuterKeyStreamingGroupBy && i == 0)
+                EmitLegacyOuterKeyStreamingAggregateResult(tail, endLabel);
+
+            b.AddOp2(Opcode.Next, nextCursor, tail.LoopTops[i]);
+            if (i == 0 && tail.OuterInValueCursor >= 0)
+            {
+                b.ResolveLabel(tail.OuterInValueAdvanceLabel);
+                b.AddOp2(Opcode.Next, tail.OuterInValueCursor, tail.OuterInValueLoopTop);
+            }
+
+            b.ResolveLabel(endLabel);
+
+            if (i > 0 && tail.MatchedRegs[i] >= 0 && !tail.IsOuterKeyStreamingGroupBy)
+                EmitLegacyAggregateOuterNullRow(tail, cursor, tail.MatchedRegs[i]);
+        }
+    }
+
+    private static void EmitGroupedSorterFinalResult(GroupedSorterDrainContext drain)
+    {
+        var b = drain.Builder;
+        var ctx = drain.CompileCtx;
+
+        foreach (var (ci, fn, _, _, _) in drain.AggInfoList)
+            b.AddOp4Str(Opcode.AggFinal, drain.ResultBase + ci, drain.ResultBase + ci, 0, fn);
+
+        foreach (var (fn, register) in drain.HiddenHavingAggs)
+            b.AddOp4Str(Opcode.AggFinal, register, register, 0, fn);
+
+        foreach (var (fn, _, _, _, register, _) in drain.HiddenWrappedAggs)
+            b.AddOp4Str(Opcode.AggFinal, register, register, 0, fn);
+
+        if (drain.WrappedAggColSet.Count > 0)
+        {
+            var savedMap = ctx.HavingResultMap;
+            var savedExprMap = ctx.HavingResultExprMap;
+            ctx.HavingResultMap = drain.HavingMap;
+            ctx.HavingResultExprMap = drain.HavingExprMap;
+            foreach (var (ci, _) in drain.NonAggInfoList)
+            {
+                if (drain.WrappedAggColSet.Contains(ci))
+                    ExprCompiler.Compile(drain.ResultExprs[ci].Expression!, drain.ResultBase + ci, ctx);
+            }
+            ctx.HavingResultMap = savedMap;
+            ctx.HavingResultExprMap = savedExprMap;
+        }
+
+        EmitHavingAndResult(drain.Sel, drain.ResultBase, drain.NCols, drain.GroupEndLabel, ctx, b, drain.HavingMap,
+            drain.AggOutSorterCur, drain.NAggOrderBy, drain.AggOutSortBase, drain.Sel.OrderBy,
+            drain.AggLimitReg, drain.AggOffsetReg, drain.HavingExprMap);
+    }
+
+    private static void EmitGroupedSorterAccumulateRow(GroupedSorterDrainContext drain)
+    {
+        var b = drain.Builder;
+
+        foreach (var (ci, fn, na, star, slot) in drain.AggInfoList)
+        {
+            int actualArgCount = star ? 0 : na;
+            int? filterSkip = null;
+            if (drain.FilterSlotMap.TryGetValue(ci, out int filterSlot))
+            {
+                int filterReg = drain.DataRegBase + drain.TotalAggSlots + drain.TotalStoredNonAggSlots
+                                + drain.HiddenWrappedArgSlots + filterSlot;
+                filterSkip = b.MakeLabel();
+                b.AddOp2(Opcode.IfNot, filterReg, filterSkip.Value);
+            }
+
+            b.AddOp4Str(Opcode.AggStep, actualArgCount,
+                actualArgCount > 0 ? drain.DataRegBase + slot : 0,
+                drain.ResultBase + ci, fn);
+
+            if (filterSkip.HasValue)
+                b.ResolveLabel(filterSkip.Value);
+        }
+
+        foreach (var (ci, slot) in drain.GroupedStoredNonAggInfoList)
+            b.AddOp2(Opcode.SCopy, drain.DataRegBase + drain.TotalAggSlots + slot, drain.ResultBase + ci);
+
+        foreach (var (ci, groupKeySlot) in drain.GroupedNonAggGroupKeyMap)
+            b.AddOp2(Opcode.SCopy, drain.CurKeyBase + groupKeySlot, drain.ResultBase + ci);
+
+        foreach (var (fn, register) in drain.HiddenHavingAggs)
+            b.AddOp4Str(Opcode.AggStep, 0, 0, register, fn);
+
+        foreach (var (fn, argCount, star, argSlot, register, _) in drain.HiddenWrappedAggs)
+        {
+            int argBase = star
+                ? 0
+                : drain.DataRegBase + drain.TotalAggSlots + drain.TotalStoredNonAggSlots + argSlot;
+            b.AddOp4Str(Opcode.AggStep, argCount, argBase, register, fn);
+        }
+    }
+
+    private static void EmitGroupedSorterDrain(GroupedSorterDrainContext drain)
+    {
+        var b = drain.Builder;
+        var ctx = drain.CompileCtx;
+
+        b.AddOp1(Opcode.SorterSort, drain.GroupSorterCur);
+        drain.GroupEndLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, drain.GroupSorterCur, drain.GroupEndLabel);
+
+        drain.PrevKeyBase = ctx.AllocTemp(drain.NGroupBy);
+        drain.CurKeyBase = ctx.AllocTemp(drain.NGroupBy);
+        drain.FirstRowFlagReg = ctx.AllocTemp();
+        drain.DataRegBase = ctx.AllocTemp(Math.Max(drain.TotalDataCols, 1));
+        for (int k = 0; k < drain.NGroupBy; k++)
+            b.AddOp2(Opcode.Null, 0, drain.PrevKeyBase + k);
+        b.AddOp2(Opcode.Integer, 1, drain.FirstRowFlagReg);
+
+        PrepareGroupedSorterDrainState(drain);
+
+        EmitGroupedSorterDrainLoop(drain);
+
+        b.ResolveLabel(drain.GroupEndLabel);
+    }
+
+    private static void EmitGroupedSorterDrainLoop(GroupedSorterDrainContext drain)
+    {
+        var b = drain.Builder;
+
+        int grpReadTop = b.Vdbe.NOp;
+        b.AddOp3(Opcode.SorterKeys, drain.GroupSorterCur, drain.CurKeyBase, drain.NGroupBy);
+
+        int grpAccLabel = b.MakeLabel();
+        b.AddOp2(Opcode.If, drain.FirstRowFlagReg, grpAccLabel);
+
+        int grpChangedLabel = b.MakeLabel();
+        for (int k = 0; k < drain.NGroupBy; k++)
+            b.AddOp3(Opcode.Ne, drain.CurKeyBase + k, grpChangedLabel, drain.PrevKeyBase + k);
+        b.AddOp2(Opcode.Goto, 0, grpAccLabel);
+
+        b.ResolveLabel(grpChangedLabel);
+        EmitGroupedSorterFinalResult(drain);
+
+        for (int i = 0; i < drain.NCols; i++)
+            b.AddOp2(Opcode.Null, 0, drain.ResultBase + i);
+
+        b.ResolveLabel(grpAccLabel);
+        b.AddOp2(Opcode.Integer, 0, drain.FirstRowFlagReg);
+        for (int k = 0; k < drain.NGroupBy; k++)
+            b.AddOp2(Opcode.SCopy, drain.CurKeyBase + k, drain.PrevKeyBase + k);
+
+        if (drain.TotalDataCols > 0)
+            b.AddOp3(Opcode.SorterData, drain.GroupSorterCur, drain.DataRegBase, drain.TotalDataCols);
+
+        EmitGroupedSorterAccumulateRow(drain);
+
+        b.AddOp2(Opcode.SorterNext, drain.GroupSorterCur, grpReadTop);
+
+        EmitGroupedSorterFinalResult(drain);
+    }
+
+    private static GroupAggSpec BuildGroupAggSpec(
+        int stateId,
+        int nGroupBy,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int[] groupKeyResultColumns)
+    {
+        var argSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int nextArgSlot = 0;
+        var funcs = new GroupAggFuncSpec[aggInfoList.Count];
+
+        for (int i = 0; i < aggInfoList.Count; i++)
+        {
+            var ai = aggInfoList[i];
+            int actualNA = ai.star ? 0 : ai.na;
+            int argOffset = 0;
+            if (actualNA == 1)
+            {
+                string argKey = StatementSerializer.ExprToSql(resultExprs[ai.ci].Expression!.Args![0]);
+                if (!argSlots.TryGetValue(argKey, out argOffset))
+                {
+                    argOffset = nextArgSlot++;
+                    argSlots[argKey] = argOffset;
+                }
+            }
+            else if (actualNA > 1)
+            {
+                argOffset = nextArgSlot;
+                nextArgSlot += actualNA;
+            }
+
+            funcs[i] = new GroupAggFuncSpec
+            {
+                FunctionName = ai.fn,
+                ArgCount = actualNA,
+                ArgOffset = argOffset,
+                ResultColumnIndex = ai.ci
+            };
+        }
+
+        return new GroupAggSpec
+        {
+            StateId = stateId,
+            KeyCount = nGroupBy,
+            ArgSlotCount = nextArgSlot,
+            Functions = funcs,
+            GroupKeyResultColumns = groupKeyResultColumns
+        };
+    }
+
+    private static void EmitGroupAggResults(
+        Select sel,
+        int resultBase,
+        int nCols,
+        int groupAggStateId,
+        CompileContext ctx,
+        VdbeBuilder b,
+        GroupAggSpec groupAggSpec,
+        Dictionary<string, int> havingMap,
+        int aggOutSorterCur = -1,
+        int nAggOrderBy = 0,
+        int aggOutSortBase = -1,
+        List<OrderByItem>? orderBy = null,
+        int limitReg = -1,
+        int offsetReg = -1,
+        Dictionary<Expr, int>? havingExprMap = null)
+    {
+        int hashEndLabel = b.MakeLabel();
+        b.AddOp2(Opcode.GroupAggRewind, groupAggStateId, hashEndLabel);
+        int hashReadTop = b.Vdbe.NOp;
+        for (int i = 0; i < nCols; i++)
+            b.AddOp2(Opcode.Null, 0, resultBase + i);
+        b.AddOp4(Opcode.GroupAggLoad, groupAggStateId, resultBase, 0,
+            new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+        EmitHavingAndResult(sel, resultBase, nCols, hashEndLabel, ctx, b, havingMap,
+            aggOutSorterCur, nAggOrderBy, aggOutSortBase, orderBy, limitReg, offsetReg, havingExprMap);
+        b.AddOp2(Opcode.GroupAggNext, groupAggStateId, hashReadTop);
+        b.ResolveLabel(hashEndLabel);
+    }
+}

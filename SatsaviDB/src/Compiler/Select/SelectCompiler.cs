@@ -2336,87 +2336,37 @@ public static partial class SelectCompiler
                     return;
                 }
 
-                PrepareNoGroupAggregateJoinInputs(
-                    new NoGroupAggregateJoinSetupContext
+                EmitNoGroupAggregateExecution(
+                    new NoGroupAggregateExecutionContext
                     {
+                        Sel = sel,
                         Scan = noGroupScan,
+                        ResultExprs = resultExprs,
+                        ResultBase = resultBase,
+                        NCols = nCols,
+                        AggInfoList = aggInfoList,
+                        NonAggInfoList = nonAggInfoList,
+                        HiddenWrappedAggs = hiddenWrappedAggs,
+                        HiddenAggRegs = noGrpHidRegs,
+                        WrappedAggColSet = wrappedAggColSet,
                         CursorMap = cursorMap,
-                        MatchedRegs = matchedRegsA,
+                        JoinOnConds = joinOnCondsA,
                         RowidProbeExpr = rowidProbeExprA,
                         IndexProbe = indexProbeA,
+                        MatchedRegs = matchedRegsA,
                         IdxProbeCursor = idxProbeCursorA,
                         IdxProbeKeyReg = idxProbeKeyRegA,
                         IdxProbeKeyCols = idxProbeKeyColsA,
-                        TvfJoinInfo = tvfJoinInfo
+                        InnerTableInfo = innerTableInfoA,
+                        InnerIndexInfo = innerIndexInfoA,
+                        TvfJoinInfo = tvfJoinInfo,
+                        AggOutSorterCur = hasAggOrderBy ? aggOutSorterCur : -1,
+                        NAggOrderBy = nAggOrderBy,
+                        AggOutSortBase = aggOutSortBase
                     },
                     ctx,
                     b,
                     ref cursorCount);
-
-                int skipLabel = b.MakeLabel();
-                EmitNoGroupAggregatePredicates(
-                    sel,
-                    noGroupScan,
-                    resultExprs,
-                    aggInfoList,
-                    nonAggInfoList,
-                    cursorMap,
-                    joinOnCondsA,
-                    rowidProbeExprA,
-                    indexProbeA,
-                    matchedRegsA,
-                    idxProbeCursorA,
-                    idxProbeKeyRegA,
-                    idxProbeKeyColsA,
-                    innerTableInfoA,
-                    innerIndexInfoA,
-                    skipLabel,
-                    ctx,
-                    b);
-
-                EmitNoGroupAggregateRowSteps(
-                    b,
-                    ctx,
-                    resultExprs,
-                    resultBase,
-                    nCols,
-                    wrappedAggColSet,
-                    hiddenWrappedAggs,
-                    noGrpHidRegs,
-                    noGroupScan.ColumnRegs);
-
-                EmitNoGroupAggregateLoopAdvance(
-                    noGroupScan,
-                    sel,
-                    resultExprs,
-                    resultBase,
-                    nCols,
-                    cursorMap,
-                    joinOnCondsA,
-                    matchedRegsA,
-                    indexProbeA,
-                    idxProbeCursorA,
-                    skipLabel,
-                    ctx,
-                    b);
-
-                EmitNoGroupAggregateFinalResult(
-                    sel,
-                    b,
-                    ctx,
-                    resultExprs,
-                    resultBase,
-                    nCols,
-                    aggInfoList,
-                    nonAggInfoList,
-                    hiddenWrappedAggs,
-                    noGrpHidRegs,
-                    wrappedAggColSet,
-                    hasAggOrderBy ? aggOutSorterCur : -1,
-                    nAggOrderBy,
-                    aggOutSortBase,
-                    -1,
-                    -1);
             }
 
 
