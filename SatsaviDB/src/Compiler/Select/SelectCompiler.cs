@@ -2268,62 +2268,23 @@ public static partial class SelectCompiler
                 }
                 else
                 {
-                    for (int k = 0; k < nGroupBy; k++)
-                    {
-                        if (aggregateJoinColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(sel.GroupBy![k], grpSortBase + k, ctx, aggregateJoinColumnRegs);
-                        else
-                            ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
-                    }
-                    foreach (var (ci, fn, na, star, slot) in aggInfoList)
-                    {
-                        int actualNA = star ? 0 : na;
-                        for (int j = 0; j < actualNA; j++)
-                        {
-                            if (aggregateJoinColumnRegs != null)
-                                ExprCompiler.CompileWithColumnCache(resultExprs[ci].Expression!.Args![j],
-                                    grpSortBase + nGroupBy + slot + j, ctx, aggregateJoinColumnRegs);
-                            else
-                                ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
-                                    grpSortBase + nGroupBy + slot + j, ctx);
-                        }
-                    }
-                    foreach (var (ci2, slot2) in groupedStoredNonAggInfoList)
-                    {
-                        if (aggregateJoinColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(resultExprs[ci2].Expression!,
-                                grpSortBase + nGroupBy + totalAggSlots + slot2, ctx, aggregateJoinColumnRegs);
-                        else
-                            ExprCompiler.Compile(resultExprs[ci2].Expression!,
-                                grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
-                    }
-
-                    foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
-                    {
-                        if (!wStarPh1 && wAggExprPh1.Args != null)
-                            for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
-                            {
-                                if (aggregateJoinColumnRegs != null)
-                                    ExprCompiler.CompileWithColumnCache(wAggExprPh1.Args[j],
-                                        grpSortBase + nGroupBy + totalAggSlots + totalStoredNonAggSlots + wArgSlotPh1 + j, ctx, aggregateJoinColumnRegs);
-                                else
-                                    ExprCompiler.Compile(wAggExprPh1.Args[j],
-                                        grpSortBase + nGroupBy + totalAggSlots + totalStoredNonAggSlots + wArgSlotPh1 + j, ctx);
-                            }
-                    }
-
-                    int filterBaseOffset = nGroupBy + totalAggSlots + totalStoredNonAggSlots + hiddenWrappedArgSlots;
-                    foreach (var (ciF, fSlotF) in filterSlotMap)
-                    {
-                        if (aggregateJoinColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(resultExprs[ciF].Expression!.Filter!,
-                                grpSortBase + filterBaseOffset + fSlotF, ctx, aggregateJoinColumnRegs);
-                        else
-                            ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
-                                grpSortBase + filterBaseOffset + fSlotF, ctx);
-                    }
-
-                    b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
+                    EmitGroupedSorterInsertRow(
+                        sel,
+                        b,
+                        ctx,
+                        resultExprs,
+                        nGroupBy,
+                        grpSortBase,
+                        groupSorterCur,
+                        totalSorterCols,
+                        totalAggSlots,
+                        totalStoredNonAggSlots,
+                        hiddenWrappedArgSlots,
+                        aggInfoList,
+                        groupedStoredNonAggInfoList,
+                        hiddenWrappedAggs,
+                        filterSlotMap,
+                        aggregateJoinColumnRegs);
                 }
                 b.ResolveLabel(grpSkipLabel);
 
@@ -2355,30 +2316,22 @@ public static partial class SelectCompiler
                                 }
                                 else
                                 {
-                                    for (int k = 0; k < nGroupBy; k++)
-                                        ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
-                                    foreach (var (ci, fn, na, star, slot) in aggInfoList)
-                                    {
-                                        int actualNA = star ? 0 : na;
-                                        for (int j = 0; j < actualNA; j++)
-                                            ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
-                                                                 grpSortBase + nGroupBy + slot + j, ctx);
-                                    }
-                                    foreach (var (ci2, slot2) in groupedStoredNonAggInfoList)
-                                        ExprCompiler.Compile(resultExprs[ci2].Expression!,
-                                                             grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
-                                    foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
-                                    {
-                                        if (!wStarPh1 && wAggExprPh1.Args != null)
-                                            for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
-                                                ExprCompiler.Compile(wAggExprPh1.Args[j],
-                                                    grpSortBase + nGroupBy + totalAggSlots + totalStoredNonAggSlots + wArgSlotPh1 + j, ctx);
-                                    }
-                                    int filterBaseOffsetHA = nGroupBy + totalAggSlots + totalStoredNonAggSlots + hiddenWrappedArgSlots;
-                                    foreach (var (ciF, fSlotF) in filterSlotMap)
-                                        ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
-                                            grpSortBase + filterBaseOffsetHA + fSlotF, ctx);
-                                    b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
+                                    EmitGroupedSorterInsertRow(
+                                        sel,
+                                        b,
+                                        ctx,
+                                        resultExprs,
+                                        nGroupBy,
+                                        grpSortBase,
+                                        groupSorterCur,
+                                        totalSorterCols,
+                                        totalAggSlots,
+                                        totalStoredNonAggSlots,
+                                        hiddenWrappedArgSlots,
+                                        aggInfoList,
+                                        groupedStoredNonAggInfoList,
+                                        hiddenWrappedAggs,
+                                        filterSlotMap);
                                 }
                                 b.ResolveLabel(afterNullLHA);
                             }
@@ -2455,30 +2408,22 @@ public static partial class SelectCompiler
                         }
                         else
                         {
-                            for (int k = 0; k < nGroupBy; k++)
-                                ExprCompiler.Compile(sel.GroupBy![k], grpSortBase + k, ctx);
-                            foreach (var (ci, fn, na, star, slot) in aggInfoList)
-                            {
-                                int actualNA = star ? 0 : na;
-                                for (int j = 0; j < actualNA; j++)
-                                    ExprCompiler.Compile(resultExprs[ci].Expression!.Args![j],
-                                                         grpSortBase + nGroupBy + slot + j, ctx);
-                            }
-                            foreach (var (ci2, slot2) in groupedStoredNonAggInfoList)
-                                ExprCompiler.Compile(resultExprs[ci2].Expression!,
-                                                     grpSortBase + nGroupBy + totalAggSlots + slot2, ctx);
-                            foreach (var (wfnPh1, wNAPh1, wStarPh1, wArgSlotPh1, _, wAggExprPh1) in hiddenWrappedAggs)
-                            {
-                                if (!wStarPh1 && wAggExprPh1.Args != null)
-                                    for (int j = 0; j < wNAPh1 && j < wAggExprPh1.Args.Count; j++)
-                                        ExprCompiler.Compile(wAggExprPh1.Args[j],
-                                            grpSortBase + nGroupBy + totalAggSlots + totalStoredNonAggSlots + wArgSlotPh1 + j, ctx);
-                            }
-                            int filterBaseOffsetN = nGroupBy + totalAggSlots + totalStoredNonAggSlots + hiddenWrappedArgSlots;
-                            foreach (var (ciF, fSlotF) in filterSlotMap)
-                                ExprCompiler.Compile(resultExprs[ciF].Expression!.Filter!,
-                                    grpSortBase + filterBaseOffsetN + fSlotF, ctx);
-                            b.AddOp3(Opcode.SorterInsert, groupSorterCur, grpSortBase, totalSorterCols);
+                            EmitGroupedSorterInsertRow(
+                                sel,
+                                b,
+                                ctx,
+                                resultExprs,
+                                nGroupBy,
+                                grpSortBase,
+                                groupSorterCur,
+                                totalSorterCols,
+                                totalAggSlots,
+                                totalStoredNonAggSlots,
+                                hiddenWrappedArgSlots,
+                                aggInfoList,
+                                groupedStoredNonAggInfoList,
+                                hiddenWrappedAggs,
+                                filterSlotMap);
                         }
                         b.ResolveLabel(afterNullL);
                     }
