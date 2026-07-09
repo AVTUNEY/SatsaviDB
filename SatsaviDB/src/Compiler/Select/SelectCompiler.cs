@@ -66,45 +66,8 @@ public static partial class SelectCompiler
         bool isAgg = resultShape.IsAggregate;
         bool hasWindowFuncs = resultShape.HasWindowFunctions;
 
-        if (TryCompileSimpleCountStar(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
-        {
+        if (TryCompileLegacyFastPath(sel, resultShape, schema, ctx, b, ref cursorCount, cursorMap))
             return;
-        }
-
-        if (TryCompileSimpleTableAggregates(sel, resultExprs, ctx, b, cursorMap))
-        {
-            return;
-        }
-
-        if (TryCompileThreeBucketCaseCount(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
-        {
-            return;
-        }
-
-        if (hasWindowFuncs && TryCompileStreamingBoundedRowsSumWindow(sel, resultExprs, ctx, b, ref cursorCount))
-        {
-            return;
-        }
-
-        if (hasWindowFuncs && TryCompileStreamingRankDenseRankWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
-        {
-            return;
-        }
-
-        if (hasWindowFuncs && TryCompileStreamingPartitionedRowNumberWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
-        {
-            return;
-        }
-
-        if (hasWindowFuncs && TryCompileStreamingOrderedRunningWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
-        {
-            return;
-        }
-
-        if (TryCompileIndexedCountGroupBy(sel, resultExprs, schema, ctx, b, ref cursorCount))
-        {
-            return;
-        }
 
         if (hasWindowFuncs && !isAgg)
         {
