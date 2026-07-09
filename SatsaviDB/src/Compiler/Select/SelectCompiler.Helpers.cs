@@ -2619,6 +2619,111 @@ public static partial class SelectCompiler
             new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
     }
 
+    private static void EmitAggStepForExpression(
+        Expr expr,
+        int resultReg,
+        CompileContext ctx,
+        VdbeBuilder b,
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
+    {
+        string funcName = expr.Name ?? "count";
+        bool isCountStar = funcName.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+                           && expr.Args?.Count == 1
+                           && expr.Args[0].Kind == ExprKind.Star;
+        int argCount = isCountStar ? 0 : (expr.Args?.Count ?? 0);
+        int argBase = argCount > 0 ? ctx.AllocTemp(argCount) : 0;
+
+        for (int i = 0; i < argCount; i++)
+        {
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(expr.Args![i], argBase + i, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(expr.Args![i], argBase + i, ctx);
+        }
+
+        int? filterSkip = null;
+        if (expr.Filter != null)
+        {
+            int filterReg = ctx.AllocTemp();
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(expr.Filter, filterReg, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(expr.Filter, filterReg, ctx);
+            filterSkip = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, filterReg, filterSkip.Value);
+        }
+
+        b.AddOp4Str(Opcode.AggStep, argCount, argBase, resultReg, funcName);
+        if (filterSkip.HasValue)
+            b.ResolveLabel(filterSkip.Value);
+    }
+
+    private static void EmitNoGroupAggregateFinalResult(
+        Select sel,
+        VdbeBuilder b,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        List<(int ci, int slot)> nonAggInfoList,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        int[] noGrpHidRegs,
+        HashSet<int> wrappedAggColSet,
+        int aggOutSorterCur,
+        int nAggOrderBy,
+        int aggOutSortBase,
+        int aggLimitReg,
+        int aggOffsetReg)
+    {
+        foreach (var (ci, fn, _, _, _) in aggInfoList)
+            b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
+
+        var noGrpHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var noGrpHavingExprMap = new Dictionary<Expr, int>();
+        foreach (var (ciH, _, _, _, _) in aggInfoList)
+        {
+            AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, resultExprs[ciH].Expression, resultBase + ciH);
+            string? alias = resultExprs[ciH].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                noGrpHavingMap[alias] = resultBase + ciH;
+        }
+
+        foreach (var (ciN, _) in nonAggInfoList)
+        {
+            string? alias = resultExprs[ciN].Alias;
+            if (!string.IsNullOrEmpty(alias))
+                noGrpHavingMap[alias] = resultBase + ciN;
+        }
+
+        if (hiddenWrappedAggs.Count > 0)
+        {
+            for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
+            {
+                var (wfn, _, _, _, _, wAggExpr) = hiddenWrappedAggs[wh];
+                b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn);
+                AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, wAggExpr, noGrpHidRegs[wh]);
+            }
+
+            var savedMap = ctx.HavingResultMap;
+            var savedExprMap = ctx.HavingResultExprMap;
+            ctx.HavingResultMap = noGrpHavingMap;
+            ctx.HavingResultExprMap = noGrpHavingExprMap;
+            foreach (var (ci, _) in nonAggInfoList)
+            {
+                if (wrappedAggColSet.Contains(ci))
+                    ExprCompiler.Compile(resultExprs[ci].Expression!, resultBase + ci, ctx);
+            }
+            ctx.HavingResultMap = savedMap;
+            ctx.HavingResultExprMap = savedExprMap;
+        }
+
+        int endLabel = b.MakeLabel();
+        EmitHavingAndResult(sel, resultBase, nCols, endLabel, ctx, b, noGrpHavingMap,
+            aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy, aggLimitReg, aggOffsetReg, noGrpHavingExprMap);
+        b.ResolveLabel(endLabel);
+    }
+
     private static GroupAggSpec BuildGroupAggSpec(
         int stateId,
         int nGroupBy,

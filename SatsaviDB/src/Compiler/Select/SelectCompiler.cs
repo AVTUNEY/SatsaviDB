@@ -2993,32 +2993,7 @@ public static partial class SelectCompiler
                     var expr = resultExprs[i].Expression;
                     if (IsAggCall(expr))
                     {
-                        string funcName = expr!.Name ?? "count";
-                        bool isCountStar = funcName.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
-                                             && expr.Args?.Count == 1
-                                             && expr.Args[0].Kind == ExprKind.Star;
-                        int nArgs = isCountStar ? 0 : (expr.Args?.Count ?? 0);
-                        int argBase = nArgs > 0 ? ctx.AllocTemp(nArgs) : 0;
-                        for (int j = 0; j < nArgs; j++)
-                        {
-                            if (noGrpJoinColumnRegs != null)
-                                ExprCompiler.CompileWithColumnCache(expr.Args![j], argBase + j, ctx, noGrpJoinColumnRegs);
-                            else
-                                ExprCompiler.Compile(expr.Args![j], argBase + j, ctx);
-                        }
-                        int? filterSkip = null;
-                        if (expr.Filter != null)
-                        {
-                            int filterReg = ctx.AllocTemp();
-                            if (noGrpJoinColumnRegs != null)
-                                ExprCompiler.CompileWithColumnCache(expr.Filter, filterReg, ctx, noGrpJoinColumnRegs);
-                            else
-                                ExprCompiler.Compile(expr.Filter, filterReg, ctx);
-                            filterSkip = b.MakeLabel();
-                            b.AddOp2(Opcode.IfNot, filterReg, filterSkip.Value);
-                        }
-                        b.AddOp4Str(Opcode.AggStep, nArgs, argBase, resultBase + i, funcName);
-                        if (filterSkip.HasValue) b.ResolveLabel(filterSkip.Value);
+                        EmitAggStepForExpression(expr!, resultBase + i, ctx, b, noGrpJoinColumnRegs);
                     }
                     else if (wrappedAggColSet.Contains(i))
                     {
@@ -3071,15 +3046,7 @@ public static partial class SelectCompiler
                         {
                             var expr3 = resultExprs[ci3].Expression;
                             if (!IsAggCall(expr3)) continue;
-                            string fn3 = expr3!.Name ?? "count";
-                            bool isStar3 = fn3.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
-                                           && expr3.Args?.Count == 1
-                                           && expr3.Args[0].Kind == ExprKind.Star;
-                            int nArgs3 = isStar3 ? 0 : (expr3.Args?.Count ?? 0);
-                            int argBase3 = nArgs3 > 0 ? ctx.AllocTemp(nArgs3) : 0;
-                            for (int j3 = 0; j3 < nArgs3; j3++)
-                                ExprCompiler.Compile(expr3.Args![j3], argBase3 + j3, ctx);
-                            b.AddOp4Str(Opcode.AggStep, nArgs3, argBase3, resultBase + ci3, fn3);
+                            EmitAggStepForExpression(expr3!, resultBase + ci3, ctx, b);
                         }
                         b.ResolveLabel(afterNullLA);
                     }
@@ -3093,130 +3060,34 @@ public static partial class SelectCompiler
                     int leftCursorA = cursorMap[i - 1].cursor;
                     int rightCursorA = cursorMap[i].cursor;
 
-                    int fojEndA = b.MakeLabel();
-                    int fojTopA = b.MakeLabel();
-                    int fojAEndA = b.MakeLabel();
-                    int fojATopA = b.MakeLabel();
-                    int fojFoundA = ctx.AllocTemp();
-                    int fojSkipA = b.MakeLabel();
-
-                    b.AddOp2(Opcode.Rewind, rightCursorA, fojEndA);
-                    b.ResolveLabel(fojTopA);
-
-                    b.AddOp2(Opcode.Integer, 0, fojFoundA);
-                    b.AddOp2(Opcode.Rewind, leftCursorA, fojAEndA);
-                    b.ResolveLabel(fojATopA);
-                    if (joinOnCondsA[i] != null)
+                    EmitLegacyFullOuterUnmatchedRows(leftCursorA, rightCursorA, joinOnCondsA[i], ctx, b, () =>
                     {
-                        int onRA = ctx.AllocTemp();
-                        ExprCompiler.Compile(joinOnCondsA[i]!, onRA, ctx);
-                        int skipAMatchA = b.MakeLabel();
-                        b.AddOp2(Opcode.IfNot, onRA, skipAMatchA);
-                        b.AddOp2(Opcode.Integer, 1, fojFoundA);
-                        b.AddOp2(Opcode.Goto, 0, fojAEndA);
-                        b.ResolveLabel(skipAMatchA);
-                    }
-                    else
-                    {
-                        b.AddOp2(Opcode.Integer, 1, fojFoundA);
-                        b.AddOp2(Opcode.Goto, 0, fojAEndA);
-                    }
-                    b.AddOp2(Opcode.Next, leftCursorA, fojATopA);
-                    b.ResolveLabel(fojAEndA);
-
-                    b.AddOp2(Opcode.If, fojFoundA, fojSkipA);
-
-                    b.AddOp2(Opcode.NullRow, leftCursorA, 0);
-
-                    for (int ci2 = 0; ci2 < nCols; ci2++)
-                    {
-                        var expr2 = resultExprs[ci2].Expression;
-                        if (IsAggCall(expr2))
+                        for (int ci2 = 0; ci2 < nCols; ci2++)
                         {
-                            string fn2 = expr2!.Name ?? "count";
-                            bool isStar2 = fn2.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
-                                           && expr2.Args?.Count == 1
-                                           && expr2.Args[0].Kind == ExprKind.Star;
-                            int nArgs2 = isStar2 ? 0 : (expr2.Args?.Count ?? 0);
-                            int argBase2 = nArgs2 > 0 ? ctx.AllocTemp(nArgs2) : 0;
-                            for (int j2 = 0; j2 < nArgs2; j2++)
-                                ExprCompiler.Compile(expr2.Args![j2], argBase2 + j2, ctx);
-                            b.AddOp4Str(Opcode.AggStep, nArgs2, argBase2, resultBase + ci2, fn2);
+                            var expr2 = resultExprs[ci2].Expression;
+                            if (IsAggCall(expr2))
+                                EmitAggStepForExpression(expr2!, resultBase + ci2, ctx, b);
                         }
-                    }
-                    b.ResolveLabel(fojSkipA);
-                    b.AddOp2(Opcode.Next, rightCursorA, fojTopA);
-                    b.ResolveLabel(fojEndA);
+                    });
                 }
 
-                foreach (var (ci, fn, _, _, _) in aggInfoList)
-                    b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
-
-                if (hiddenWrappedAggs.Count > 0)
-                {
-                    var noGrpHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                    var noGrpHavingExprMap = new Dictionary<Expr, int>();
-                    for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
-                    {
-                        var (wfn6, _, _, _, _, wAggExpr6) = hiddenWrappedAggs[wh];
-                        b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn6);
-                        AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, wAggExpr6, noGrpHidRegs[wh]);
-                    }
-                    var savedMap6 = ctx.HavingResultMap;
-                    var savedExprMap6 = ctx.HavingResultExprMap;
-                    ctx.HavingResultMap = noGrpHavingMap;
-                    ctx.HavingResultExprMap = noGrpHavingExprMap;
-                    foreach (var (ci6, _) in nonAggInfoList)
-                        if (wrappedAggColSet.Contains(ci6))
-                            ExprCompiler.Compile(resultExprs[ci6].Expression!, resultBase + ci6, ctx);
-                    ctx.HavingResultMap = savedMap6;
-                    ctx.HavingResultExprMap = savedExprMap6;
-                }
-
-                int havSkip = -1;
-                if (sel.Having != null)
-                {
-                    int hav = ctx.AllocTemp();
-                    ExprCompiler.Compile(sel.Having, hav, ctx);
-                    havSkip = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, hav, havSkip);
-                }
-                if (hasAggOrderBy)
-                {
-
-                    var noGrpObMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                    var noGrpObExprMap = new Dictionary<Expr, int>();
-                    foreach (var (ciH, _, _, _, _) in aggInfoList)
-                    {
-                        AddHavingResultMapping(noGrpObMap, noGrpObExprMap, resultExprs[ciH].Expression, resultBase + ciH);
-                        string? alias2 = resultExprs[ciH].Alias;
-                        if (!string.IsNullOrEmpty(alias2))
-                            noGrpObMap[alias2] = resultBase + ciH;
-                    }
-
-                    foreach (var (ciN, _) in nonAggInfoList)
-                    {
-                        string? alias3 = resultExprs[ciN].Alias;
-                        if (!string.IsNullOrEmpty(alias3))
-                            noGrpObMap[alias3] = resultBase + ciN;
-                    }
-                    var savedMapOb = ctx.HavingResultMap;
-                    var savedExprMapOb = ctx.HavingResultExprMap;
-                    ctx.HavingResultMap = noGrpObMap;
-                    ctx.HavingResultExprMap = noGrpObExprMap;
-                    for (int k = 0; k < nAggOrderBy; k++)
-                        ExprCompiler.Compile(sel.OrderBy![k].Expr, aggOutSortBase + k, ctx);
-                    ctx.HavingResultMap = savedMapOb;
-                    ctx.HavingResultExprMap = savedExprMapOb;
-                    for (int k = 0; k < nCols; k++)
-                        b.AddOp2(Opcode.SCopy, resultBase + k, aggOutSortBase + nAggOrderBy + k);
-                    b.AddOp3(Opcode.SorterInsert, aggOutSorterCur, aggOutSortBase, nAggOrderBy + nCols);
-                }
-                else
-                {
-                    b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-                }
-                if (havSkip != -1) b.ResolveLabel(havSkip);
+                EmitNoGroupAggregateFinalResult(
+                    sel,
+                    b,
+                    ctx,
+                    resultExprs,
+                    resultBase,
+                    nCols,
+                    aggInfoList,
+                    nonAggInfoList,
+                    hiddenWrappedAggs,
+                    noGrpHidRegs,
+                    wrappedAggColSet,
+                    hasAggOrderBy ? aggOutSorterCur : -1,
+                    nAggOrderBy,
+                    aggOutSortBase,
+                    -1,
+                    -1);
             }
 
 
