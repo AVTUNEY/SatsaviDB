@@ -726,13 +726,7 @@ public static partial class SelectCompiler
                 }
 
                 if (limitReg >= 0) b.ResolveLabel(limitHitLabel);
-                b.AddOp0(Opcode.Halt);
-                b.SetNumCols(nCols);
-                for (int i = 0; i < nCols; i++)
-                {
-                    string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                    b.SetColName(i, 0, cn);
-                }
+                EmitLegacyResultMetadata(resultExprs, nCols, -1, limitZeroLabel, b);
                 return;
             }
             else
@@ -875,16 +869,7 @@ public static partial class SelectCompiler
                 }
 
                 if (limitReg >= 0) b.ResolveLabel(limitHitLabel);
-                if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
-                b.AddOp0(Opcode.Halt);
-                b.SetNumCols(nCols);
-                for (int i = 0; i < nCols; i++)
-                {
-                    string cn = resultExprs[i].Alias
-                        ?? ExprToName(resultExprs[i].Expression)
-                        ?? $"col{i}";
-                    b.SetColName(i, 0, cn);
-                }
+                EmitLegacyResultMetadata(resultExprs, nCols, limitReg, limitZeroLabel, b);
                 return;
             }
 
@@ -1947,13 +1932,7 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.ResultRow, resultBase, nCols);
                     b.AddOp2(Opcode.RowidJoinGroupNext, fastGroupStateId, fastLoopTop);
                     b.ResolveLabel(fastEndLabel);
-                    b.AddOp0(Opcode.Halt);
-                    b.SetNumCols(nCols);
-                    for (int i = 0; i < nCols; i++)
-                    {
-                        string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                        b.SetColName(i, 0, cn);
-                    }
+                    EmitLegacyResultMetadata(resultExprs, nCols, -1, 0, b);
                     return;
                 }
 
@@ -2916,13 +2895,7 @@ public static partial class SelectCompiler
                         new P4Union { Ai = new[] { fastJoinColumn, fastSumColumn, lowerReg, lowerStrict, upperReg, upperMode, useSmallInnerRowidSet } },
                         P4Type.IntArray);
                     b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-                    b.AddOp0(Opcode.Halt);
-                    b.SetNumCols(nCols);
-                    for (int i = 0; i < nCols; i++)
-                    {
-                        string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                        b.SetColName(i, 0, cn);
-                    }
+                    EmitLegacyResultMetadata(resultExprs, nCols, -1, 0, b);
                     return;
                 }
 
@@ -3328,16 +3301,7 @@ public static partial class SelectCompiler
             }
         }
 
-        b.AddOp0(Opcode.Halt);
-
-        b.SetNumCols(nCols);
-        for (int i = 0; i < nCols; i++)
-        {
-            string colName = resultExprs[i].Alias
-                ?? ExprToName(resultExprs[i].Expression)
-                ?? $"col{i}";
-            b.SetColName(i, 0, colName);
-        }
+        EmitLegacyResultMetadata(resultExprs, nCols, -1, 0, b);
     }
 
 }
