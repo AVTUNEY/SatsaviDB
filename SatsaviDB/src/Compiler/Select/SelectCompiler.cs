@@ -2988,40 +2988,16 @@ public static partial class SelectCompiler
                     b.AddOp2(Opcode.IfNot, condReg, skipLabel);
                 }
 
-                for (int i = 0; i < nCols; i++)
-                {
-                    var expr = resultExprs[i].Expression;
-                    if (IsAggCall(expr))
-                    {
-                        EmitAggStepForExpression(expr!, resultBase + i, ctx, b, noGrpJoinColumnRegs);
-                    }
-                    else if (wrappedAggColSet.Contains(i))
-                    {
-
-                    }
-                    else
-                    {
-                        if (noGrpJoinColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(expr!, resultBase + i, ctx, noGrpJoinColumnRegs);
-                        else
-                            ExprCompiler.Compile(expr!, resultBase + i, ctx);
-                    }
-                }
-
-                for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
-                {
-                    var (wfn, wNA, wStar, _, _, wAggExpr) = hiddenWrappedAggs[wh];
-                    int argReg = wStar ? 0 : ctx.AllocTemp(Math.Max(wNA, 1));
-                    if (!wStar && wAggExpr.Args != null)
-                        for (int j = 0; j < wNA && j < wAggExpr.Args.Count; j++)
-                        {
-                            if (noGrpJoinColumnRegs != null)
-                                ExprCompiler.CompileWithColumnCache(wAggExpr.Args[j], argReg + j, ctx, noGrpJoinColumnRegs);
-                            else
-                                ExprCompiler.Compile(wAggExpr.Args[j], argReg + j, ctx);
-                        }
-                    b.AddOp4Str(Opcode.AggStep, wNA, argReg, noGrpHidRegs[wh], wfn);
-                }
+                EmitNoGroupAggregateRowSteps(
+                    b,
+                    ctx,
+                    resultExprs,
+                    resultBase,
+                    nCols,
+                    wrappedAggColSet,
+                    hiddenWrappedAggs,
+                    noGrpHidRegs,
+                    noGrpJoinColumnRegs);
 
                 b.ResolveLabel(skipLabel);
 
@@ -3042,12 +3018,7 @@ public static partial class SelectCompiler
                         int afterNullLA = b.MakeLabel();
                         b.AddOp2(Opcode.If, matchedRegsA[i], afterNullLA);
                         b.AddOp2(Opcode.NullRow, cursor, 0);
-                        for (int ci3 = 0; ci3 < nCols; ci3++)
-                        {
-                            var expr3 = resultExprs[ci3].Expression;
-                            if (!IsAggCall(expr3)) continue;
-                            EmitAggStepForExpression(expr3!, resultBase + ci3, ctx, b);
-                        }
+                        EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
                         b.ResolveLabel(afterNullLA);
                     }
                 }
@@ -3062,12 +3033,7 @@ public static partial class SelectCompiler
 
                     EmitLegacyFullOuterUnmatchedRows(leftCursorA, rightCursorA, joinOnCondsA[i], ctx, b, () =>
                     {
-                        for (int ci2 = 0; ci2 < nCols; ci2++)
-                        {
-                            var expr2 = resultExprs[ci2].Expression;
-                            if (IsAggCall(expr2))
-                                EmitAggStepForExpression(expr2!, resultBase + ci2, ctx, b);
-                        }
+                        EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
                     });
                 }
 

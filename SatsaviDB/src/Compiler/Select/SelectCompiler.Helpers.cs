@@ -2724,6 +2724,67 @@ public static partial class SelectCompiler
         b.ResolveLabel(endLabel);
     }
 
+    private static void EmitNoGroupAggregateRowSteps(
+        VdbeBuilder b,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        HashSet<int> wrappedAggColSet,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        int[] noGrpHidRegs,
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
+    {
+        for (int i = 0; i < nCols; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (IsAggCall(expr))
+            {
+                EmitAggStepForExpression(expr!, resultBase + i, ctx, b, columnRegs);
+            }
+            else if (!wrappedAggColSet.Contains(i))
+            {
+                if (columnRegs != null)
+                    ExprCompiler.CompileWithColumnCache(expr!, resultBase + i, ctx, columnRegs);
+                else
+                    ExprCompiler.Compile(expr!, resultBase + i, ctx);
+            }
+        }
+
+        for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
+        {
+            var (wfn, wArgCount, wStar, _, _, wAggExpr) = hiddenWrappedAggs[wh];
+            int argReg = wStar ? 0 : ctx.AllocTemp(Math.Max(wArgCount, 1));
+            if (!wStar && wAggExpr.Args != null)
+            {
+                for (int j = 0; j < wArgCount && j < wAggExpr.Args.Count; j++)
+                {
+                    if (columnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(wAggExpr.Args[j], argReg + j, ctx, columnRegs);
+                    else
+                        ExprCompiler.Compile(wAggExpr.Args[j], argReg + j, ctx);
+                }
+            }
+            b.AddOp4Str(Opcode.AggStep, wArgCount, argReg, noGrpHidRegs[wh], wfn);
+        }
+    }
+
+    private static void EmitNoGroupAggregateVisibleAggSteps(
+        VdbeBuilder b,
+        CompileContext ctx,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
+    {
+        for (int i = 0; i < nCols; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (IsAggCall(expr))
+                EmitAggStepForExpression(expr!, resultBase + i, ctx, b, columnRegs);
+        }
+    }
+
     private static GroupAggSpec BuildGroupAggSpec(
         int stateId,
         int nGroupBy,
