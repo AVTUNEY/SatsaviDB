@@ -347,4 +347,54 @@ public static partial class SelectCompiler
         b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTop);
         b.ResolveLabel(drainEndLabel);
     }
+
+    private static void EmitLegacyFullOuterUnmatchedRows(
+        int leftCursor,
+        int rightCursor,
+        Expr? joinCondition,
+        CompileContext ctx,
+        VdbeBuilder b,
+        Action emitUnmatchedRow)
+    {
+        int endLabel = b.MakeLabel();
+        int topLabel = b.MakeLabel();
+        int leftEndLabel = b.MakeLabel();
+        int leftTopLabel = b.MakeLabel();
+        int foundReg = ctx.AllocTemp();
+        int skipLabel = b.MakeLabel();
+
+        b.AddOp2(Opcode.Rewind, rightCursor, endLabel);
+        b.ResolveLabel(topLabel);
+
+        b.AddOp2(Opcode.Integer, 0, foundReg);
+        b.AddOp2(Opcode.Rewind, leftCursor, leftEndLabel);
+        b.ResolveLabel(leftTopLabel);
+
+        if (joinCondition != null)
+        {
+            int onReg = ctx.AllocTemp();
+            ExprCompiler.Compile(joinCondition, onReg, ctx);
+            int skipMatchLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, onReg, skipMatchLabel);
+            b.AddOp2(Opcode.Integer, 1, foundReg);
+            b.AddOp2(Opcode.Goto, 0, leftEndLabel);
+            b.ResolveLabel(skipMatchLabel);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Integer, 1, foundReg);
+            b.AddOp2(Opcode.Goto, 0, leftEndLabel);
+        }
+
+        b.AddOp2(Opcode.Next, leftCursor, leftTopLabel);
+        b.ResolveLabel(leftEndLabel);
+
+        b.AddOp2(Opcode.If, foundReg, skipLabel);
+        b.AddOp2(Opcode.NullRow, leftCursor, 0);
+        emitUnmatchedRow();
+
+        b.ResolveLabel(skipLabel);
+        b.AddOp2(Opcode.Next, rightCursor, topLabel);
+        b.ResolveLabel(endLabel);
+    }
 }

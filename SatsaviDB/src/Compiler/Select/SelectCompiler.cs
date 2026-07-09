@@ -822,50 +822,14 @@ public static partial class SelectCompiler
                     int leftCursor = cursorMap[i - 1].cursor;
                     int rightCursor = cursorMap[i].cursor;
 
-                    int fojEnd = b.MakeLabel();
-                    int fojNext = b.MakeLabel();
-                    int fojTopLbl = b.MakeLabel();
-                    int fojAEnd = b.MakeLabel();
-                    int fojATop = b.MakeLabel();
-                    int fojFound = ctx.AllocTemp();
-                    int fojSkip = b.MakeLabel();
-
-                    b.AddOp2(Opcode.Rewind, rightCursor, fojEnd);
-                    b.ResolveLabel(fojTopLbl);
-
-                    b.AddOp2(Opcode.Integer, 0, fojFound);
-                    b.AddOp2(Opcode.Rewind, leftCursor, fojAEnd);
-                    b.ResolveLabel(fojATop);
-                    if (joinOnConds[i] != null)
+                    EmitLegacyFullOuterUnmatchedRows(leftCursor, rightCursor, joinOnConds[i], ctx, b, () =>
                     {
-                        int onR = ctx.AllocTemp();
-                        ExprCompiler.Compile(joinOnConds[i]!, onR, ctx);
-                        int skipAMatch = b.MakeLabel();
-                        b.AddOp2(Opcode.IfNot, onR, skipAMatch);
-                        b.AddOp2(Opcode.Integer, 1, fojFound);
-                        b.AddOp2(Opcode.Goto, 0, fojAEnd);
-                        b.ResolveLabel(skipAMatch);
-                    }
-                    else
-                    {
-                        b.AddOp2(Opcode.Integer, 1, fojFound);
-                        b.AddOp2(Opcode.Goto, 0, fojAEnd);
-                    }
-                    b.AddOp2(Opcode.Next, leftCursor, fojATop);
-                    b.ResolveLabel(fojAEnd);
-
-                    b.AddOp2(Opcode.If, fojFound, fojSkip);
-
-                    b.AddOp2(Opcode.NullRow, leftCursor, 0);
-                    for (int k = 0; k < nCols; k++)
-                        ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
-                    b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                    if (limitReg >= 0)
-                        b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-
-                    b.ResolveLabel(fojSkip);
-                    b.AddOp2(Opcode.Next, rightCursor, fojTopLbl);
-                    b.ResolveLabel(fojEnd);
+                        for (int k = 0; k < nCols; k++)
+                            ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
+                        b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+                        if (limitReg >= 0)
+                            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+                    });
                 }
 
                 if (limitReg >= 0) b.ResolveLabel(limitHitLabel);
@@ -969,47 +933,14 @@ public static partial class SelectCompiler
                 int leftCursor2 = cursorMap[i - 1].cursor;
                 int rightCursor2 = cursorMap[i].cursor;
 
-                int fojEnd2 = b.MakeLabel();
-                int fojTopLbl2 = b.MakeLabel();
-                int fojAEnd2 = b.MakeLabel();
-                int fojATop2 = b.MakeLabel();
-                int fojFound2 = ctx.AllocTemp();
-                int fojSkip2 = b.MakeLabel();
-
-                b.AddOp2(Opcode.Rewind, rightCursor2, fojEnd2);
-                b.ResolveLabel(fojTopLbl2);
-
-                b.AddOp2(Opcode.Integer, 0, fojFound2);
-                b.AddOp2(Opcode.Rewind, leftCursor2, fojAEnd2);
-                b.ResolveLabel(fojATop2);
-                if (joinOnConds[i] != null)
+                EmitLegacyFullOuterUnmatchedRows(leftCursor2, rightCursor2, joinOnConds[i], ctx, b, () =>
                 {
-                    int onR2 = ctx.AllocTemp();
-                    ExprCompiler.Compile(joinOnConds[i]!, onR2, ctx);
-                    int skipMatch2 = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, onR2, skipMatch2);
-                    b.AddOp2(Opcode.Integer, 1, fojFound2);
-                    b.AddOp2(Opcode.Goto, 0, fojAEnd2);
-                    b.ResolveLabel(skipMatch2);
-                }
-                else
-                {
-                    b.AddOp2(Opcode.Integer, 1, fojFound2);
-                    b.AddOp2(Opcode.Goto, 0, fojAEnd2);
-                }
-                b.AddOp2(Opcode.Next, leftCursor2, fojATop2);
-                b.ResolveLabel(fojAEnd2);
-
-                b.AddOp2(Opcode.If, fojFound2, fojSkip2);
-                b.AddOp2(Opcode.NullRow, leftCursor2, 0);
-                for (int k = 0; k < nOrderBy; k++)
-                    ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
-                for (int k = 0; k < nCols; k++)
-                    ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
-                b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
-                b.ResolveLabel(fojSkip2);
-                b.AddOp2(Opcode.Next, rightCursor2, fojTopLbl2);
-                b.ResolveLabel(fojEnd2);
+                    for (int k = 0; k < nOrderBy; k++)
+                        ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
+                    for (int k = 0; k < nCols; k++)
+                        ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
+                    b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                });
             }
 
             EmitLegacyOrderedResultDrain(
