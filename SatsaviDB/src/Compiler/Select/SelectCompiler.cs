@@ -242,182 +242,25 @@ public static partial class SelectCompiler
                 }
                 else if (qplan.Type == QueryPlan.PlanType.IndexMultiPoint)
                 {
-                    var idxInfoMP = schema.FindIndex(qplan.IndexName!);
-                    if (idxInfoMP != null && qplan.InValues != null)
+                    if (TryCompileLegacyIndexMultiPoint(
+                        sel,
+                        resultShape,
+                        qplan,
+                        tInfo,
+                        schema,
+                        ctx,
+                        b,
+                        ref cursorCount,
+                        tCursor,
+                        limitReg,
+                        offsetReg,
+                        limitZeroLabel,
+                        hasOrderBy,
+                        nOrderBy,
+                        sortBase,
+                        sorterCursor))
                     {
-                        int idxCsrMP = cursorCount++;
-                        b.AllocCursor(idxCsrMP + 1);
-                        b.AddOp4Str(Opcode.OpenIndex, idxCsrMP, 0, 0, qplan.IndexName!);
-
-                        int nKeyColsMP = 1;
-                        int keyRegMP = ctx.AllocTemp(nKeyColsMP);
-                        int idxRowidRegMP = ctx.AllocTemp();
-
-                        // Shared label to jump to when LIMIT is exhausted mid-loop
-                        int earlyExitMP = limitReg >= 0 ? b.MakeLabel() : -1;
-                        bool canUseCoveredMP =
-                            qplan.RemainingTerms.Count == 0 &&
-                            (!hasOrderBy || TryOrderLiteralInValuesForIndexOrder(
-                                idxInfoMP,
-                                tInfo,
-                                sel.OrderBy,
-                                qplan.InValues,
-                                sel.WithTies,
-                                sel.Distinct,
-                                out _)) &&
-                            CanUseCoveredIndexResult(idxInfoMP, tInfo, resultExprs, ctx);
-
-                        List<Expr>? orderedInValuesMP = null;
-                        bool canStreamOrderedMP = hasOrderBy && TryOrderLiteralInValuesForIndexOrder(
-                            idxInfoMP,
-                            tInfo,
-                            sel.OrderBy,
-                            qplan.InValues,
-                            sel.WithTies,
-                            sel.Distinct,
-                            out orderedInValuesMP);
-                        var inValuesToScanMP = orderedInValuesMP ?? qplan.InValues;
-
-                        foreach (var valExpr in inValuesToScanMP)
-                        {
-                            int nextValLabel = b.MakeLabel();
-
-                            ExprCompiler.Compile(valExpr, keyRegMP, ctx);
-                            b.AddOp4Int(Opcode.SeekGE, idxCsrMP, nextValLabel, keyRegMP, nKeyColsMP);
-
-                            int loopTopMP = b.Vdbe.NOp;
-                            b.AddOp4Int(Opcode.IdxGT, idxCsrMP, nextValLabel, keyRegMP, nKeyColsMP);
-
-                            b.AddOp2(Opcode.IdxRowid, idxCsrMP, idxRowidRegMP);
-
-                            if (canUseCoveredMP)
-                            {
-                                int skipLblCoveredMP = -1;
-                                if (offsetReg >= 0)
-                                {
-                                    int dontSkipCoveredMP = b.MakeLabel();
-                                    skipLblCoveredMP = b.MakeLabel();
-                                    b.AddOp2(Opcode.IfNot, offsetReg, dontSkipCoveredMP);
-                                    b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                                    b.AddOp2(Opcode.Goto, 0, skipLblCoveredMP);
-                                    b.ResolveLabel(dontSkipCoveredMP);
-                                }
-
-                                int baseRegCoveredMP = ctx.AllocTemp(Math.Max(nCols, 1));
-                                TryEmitCoveredIndexResult(
-                                    idxInfoMP,
-                                    tInfo,
-                                    resultExprs,
-                                    idxCsrMP,
-                                    idxRowidRegMP,
-                                    baseRegCoveredMP,
-                                    ctx,
-                                    b);
-                                b.AddOp2(Opcode.ResultRow, baseRegCoveredMP, nCols);
-
-                                if (limitReg >= 0)
-                                    b.AddOp2(Opcode.DecrJumpZero, limitReg, earlyExitMP);
-
-                                if (skipLblCoveredMP != -1) b.ResolveLabel(skipLblCoveredMP);
-                                b.AddOp2(Opcode.Next, idxCsrMP, loopTopMP);
-                                b.ResolveLabel(nextValLabel);
-                                continue;
-                            }
-
-                            int idxSkipLMP = b.MakeLabel();
-                            b.AddOp3(Opcode.NotExists, tCursor, idxSkipLMP, idxRowidRegMP);
-
-                            int skipLblMP = -1;
-                            if (sel.Where != null && qplan.RemainingTerms.Count > 0)
-                            {
-                                int condRegMP = ctx.AllocTemp();
-                                ExprCompiler.Compile(sel.Where, condRegMP, ctx);
-                                skipLblMP = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, condRegMP, skipLblMP);
-                            }
-
-                            if (offsetReg >= 0)
-                            {
-                                int dontSkipMP = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipMP);
-                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                                if (skipLblMP < 0) skipLblMP = b.MakeLabel();
-                                b.AddOp2(Opcode.Goto, 0, skipLblMP);
-                                b.ResolveLabel(dontSkipMP);
-                            }
-
-                            if (!hasOrderBy || canStreamOrderedMP)
-                            {
-                                int baseRegMP = ctx.AllocTemp(Math.Max(nCols, 1));
-                                for (int i = 0; i < nCols; i++)
-                                    ExprCompiler.Compile(resultExprs[i].Expression!, baseRegMP + i, ctx);
-                                b.AddOp2(Opcode.ResultRow, baseRegMP, nCols);
-
-                                if (limitReg >= 0)
-                                    b.AddOp2(Opcode.DecrJumpZero, limitReg, earlyExitMP);
-                            }
-                            else
-                            {
-                                for (int k = 0; k < nOrderBy; k++)
-                                    ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
-                                for (int k = 0; k < nCols; k++)
-                                    ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
-                                b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
-                            }
-
-                            if (skipLblMP != -1) b.ResolveLabel(skipLblMP);
-                            b.ResolveLabel(idxSkipLMP);
-                            b.AddOp2(Opcode.Next, idxCsrMP, loopTopMP);
-                            b.ResolveLabel(nextValLabel);
-                        }
-
-                        if (earlyExitMP >= 0) b.ResolveLabel(earlyExitMP);
-
-                        if (!hasOrderBy || canStreamOrderedMP)
-                        {
-                            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
-                            b.AddOp0(Opcode.Halt);
-                            b.SetNumCols(nCols);
-                            for (int i = 0; i < nCols; i++)
-                            {
-                                string cnMP = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                                b.SetColName(i, 0, cnMP);
-                            }
-                            return;
-                        }
-                        else
-                        {
-                            b.AddOp1(Opcode.SorterSort, sorterCursor);
-                            int drainEndMP = b.MakeLabel();
-                            int drainBaseMP = ctx.AllocTemp(Math.Max(nCols, 1));
-                            b.AddOp2(Opcode.Rewind, sorterCursor, drainEndMP);
-                            int drainLoopTopMP = b.Vdbe.NOp;
-
-                            b.AddOp3(Opcode.SorterData, sorterCursor, drainBaseMP, nCols);
-                            b.AddOp2(Opcode.ResultRow, drainBaseMP, nCols);
-                            if (limitReg >= 0)
-                            {
-                                int limHitDMP = b.MakeLabel();
-                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limHitDMP);
-                                b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTopMP);
-                                b.ResolveLabel(drainEndMP);
-                                b.ResolveLabel(limHitDMP);
-                            }
-                            else
-                            {
-                                b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTopMP);
-                                b.ResolveLabel(drainEndMP);
-                            }
-                            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
-                            b.AddOp0(Opcode.Halt);
-                            b.SetNumCols(nCols);
-                            for (int i = 0; i < nCols; i++)
-                            {
-                                string cnMP = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                                b.SetColName(i, 0, cnMP);
-                            }
-                            return;
-                        }
+                        return;
                     }
                 }
                 else if (qplan.Type == QueryPlan.PlanType.IndexLikePrefixRange &&
@@ -425,78 +268,19 @@ public static partial class SelectCompiler
                          !hasOrderBy &&
                          !sel.Distinct)
                 {
-                    var idxInfoLike = schema.FindIndex(qplan.IndexName!);
-                    if (idxInfoLike != null)
+                    if (TryCompileLegacyIndexLikePrefixRange(
+                        sel,
+                        resultShape,
+                        qplan,
+                        schema,
+                        ctx,
+                        b,
+                        ref cursorCount,
+                        tCursor,
+                        limitReg,
+                        offsetReg,
+                        limitZeroLabel))
                     {
-                        int idxCsrLike = cursorCount++;
-                        b.AllocCursor(idxCsrLike + 1);
-                        b.AddOp4Str(Opcode.OpenIndex, idxCsrLike, 0, 0, qplan.IndexName!);
-
-                        int keyRegLike = ctx.AllocTemp();
-                        int upperRegLike = ctx.AllocTemp();
-                        int idxRowidRegLike = ctx.AllocTemp();
-                        int earlyExitLike = limitReg >= 0 ? b.MakeLabel() : -1;
-
-                        foreach (var likePrefix in qplan.LikePrefixes)
-                        {
-                            string? upperPrefix = IncrementString(likePrefix);
-                            if (upperPrefix == null)
-                                continue;
-
-                            int nextPrefixLabel = b.MakeLabel();
-                            b.AddOp4Str(Opcode.String8, 0, keyRegLike, 0, likePrefix);
-                            b.AddOp4Str(Opcode.String8, 0, upperRegLike, 0, upperPrefix);
-                            b.AddOp4Int(Opcode.SeekGE, idxCsrLike, nextPrefixLabel, keyRegLike, 1);
-
-                            int likeLoopTop = b.Vdbe.NOp;
-                            b.AddOp4Int(Opcode.IdxGE, idxCsrLike, nextPrefixLabel, upperRegLike, 1);
-                            b.AddOp2(Opcode.IdxRowid, idxCsrLike, idxRowidRegLike);
-
-                            int idxSkipLike = b.MakeLabel();
-                            b.AddOp3(Opcode.NotExists, tCursor, idxSkipLike, idxRowidRegLike);
-
-                            int skipLike = -1;
-                            if (sel.Where != null && qplan.RemainingTerms.Count > 0)
-                            {
-                                int condRegLike = ctx.AllocTemp();
-                                ExprCompiler.Compile(sel.Where, condRegLike, ctx);
-                                skipLike = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, condRegLike, skipLike);
-                            }
-
-                            if (offsetReg >= 0)
-                            {
-                                int dontSkipLike = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipLike);
-                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                                if (skipLike < 0) skipLike = b.MakeLabel();
-                                b.AddOp2(Opcode.Goto, 0, skipLike);
-                                b.ResolveLabel(dontSkipLike);
-                            }
-
-                            int baseRegLike = ctx.AllocTemp(Math.Max(nCols, 1));
-                            for (int i = 0; i < nCols; i++)
-                                ExprCompiler.Compile(resultExprs[i].Expression!, baseRegLike + i, ctx);
-                            b.AddOp2(Opcode.ResultRow, baseRegLike, nCols);
-
-                            if (limitReg >= 0)
-                                b.AddOp2(Opcode.DecrJumpZero, limitReg, earlyExitLike);
-
-                            if (skipLike != -1) b.ResolveLabel(skipLike);
-                            b.ResolveLabel(idxSkipLike);
-                            b.AddOp2(Opcode.Next, idxCsrLike, likeLoopTop);
-                            b.ResolveLabel(nextPrefixLabel);
-                        }
-
-                        if (earlyExitLike >= 0) b.ResolveLabel(earlyExitLike);
-                        if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(nCols);
-                        for (int i = 0; i < nCols; i++)
-                        {
-                            string cnLike = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                            b.SetColName(i, 0, cnLike);
-                        }
                         return;
                     }
                 }
