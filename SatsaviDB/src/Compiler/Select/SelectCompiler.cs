@@ -141,68 +141,19 @@ public static partial class SelectCompiler
             {
                 var (tAlias, tInfo, tCursor) = ctx.Tables[0];
 
-                bool distinctCanSatisfyOrder = !hasOrderBy || DistinctOrderByMatchesProjection(sel.OrderBy, resultExprs);
-                if (sel.Distinct && !isAgg && !hasWindowFuncs && distinctCanSatisfyOrder &&
-                    sel.Where == null && (sel.GroupBy == null || sel.GroupBy.Count == 0) &&
-                    sel.Having == null && sel.Offset == null)
+                if (TryCompileLegacyDistinctIndexShortcut(
+                    sel,
+                    resultShape,
+                    schema,
+                    ctx,
+                    b,
+                    hasOrderBy,
+                    hasWindowFuncs,
+                    limitReg,
+                    limitZeroLabel,
+                    ref cursorCount))
                 {
-                    var distinctColNames = new List<string>(nCols);
-                    bool allSimpleColRefs = true;
-                    foreach (var rc in resultExprs)
-                    {
-                        if (rc.Expression?.Kind != ExprKind.Column || rc.Expression.Name == null)
-                        { allSimpleColRefs = false; break; }
-                        distinctColNames.Add(rc.Expression.Name);
-                    }
-
-                    if (allSimpleColRefs && distinctColNames.Count > 0)
-                    {
-                        IndexInfo? distinctIdx = null;
-                        foreach (var idx in schema.IndexesForTable(tInfo.Name))
-                        {
-                            if (idx.Columns.Count < distinctColNames.Count) continue;
-                            bool colsMatch = true;
-                            for (int k = 0; k < distinctColNames.Count; k++)
-                            {
-                                if (!string.Equals(idx.Columns[k], distinctColNames[k], StringComparison.OrdinalIgnoreCase))
-                                { colsMatch = false; break; }
-                                if (hasOrderBy && idx.Descending.Count > k && idx.Descending[k])
-                                { colsMatch = false; break; }
-                            }
-                            if (colsMatch) { distinctIdx = idx; break; }
-                        }
-
-                        if (distinctIdx != null)
-                        {
-                            int distIdxCsr = cursorCount++;
-                            b.AllocCursor(distIdxCsr + 1);
-                            b.AddOp4Str(Opcode.OpenIndex, distIdxCsr, 0, 0, distinctIdx.Name);
-
-                            int distExitLabel = b.MakeLabel();
-                            b.AddOp2(Opcode.Rewind, distIdxCsr, distExitLabel);
-
-                            int distLoopTop = b.Vdbe.NOp;
-                            int distKeyReg = ctx.AllocTemp(nCols);
-                            for (int i = 0; i < nCols; i++)
-                                b.AddOp3(Opcode.Column, distIdxCsr, i, distKeyReg + i);
-                            b.AddOp2(Opcode.ResultRow, distKeyReg, nCols);
-                            if (limitReg >= 0)
-                                b.AddOp2(Opcode.DecrJumpZero, limitReg, distExitLabel);
-                            b.AddOp4Int(Opcode.SeekGT, distIdxCsr, distExitLabel, distKeyReg, nCols);
-                            b.AddOp2(Opcode.Goto, 0, distLoopTop);
-
-                            b.ResolveLabel(distExitLabel);
-                            if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
-                            b.AddOp0(Opcode.Halt);
-                            b.SetNumCols(nCols);
-                            for (int i = 0; i < nCols; i++)
-                            {
-                                string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                                b.SetColName(i, 0, cn);
-                            }
-                            return;
-                        }
-                    }
+                    return;
                 }
 
                 if (hasOrderBy &&
