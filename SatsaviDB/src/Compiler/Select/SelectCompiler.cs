@@ -781,110 +781,32 @@ public static partial class SelectCompiler
             }
 
             b.ResolveLabel(skipLabel);
-            for (int i = cursorMap.Count - 1; i >= 0; i--)
+            EmitLegacyOrderedJoinLoopTail(new LegacyOrderedJoinTailContext
             {
-                var (cursor, endLabel) = cursorMap[i];
-                if (i > 0 && loopTops[i] == -2)
-                {
-                    b.AddOp2(Opcode.NextHashMatch, hashJoinHtId[i], hashJoinMatchReg[i]);
-                    b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
-                    if (matchedRegs[i] >= 0)
-                    {
-                        // LEFT JOIN hash join: emit null row if outer row had no matching inner rows
-                        int afterNullLH = b.MakeLabel();
-                        b.AddOp2(Opcode.If, matchedRegs[i], afterNullLH);
-                        b.ResolveLabel(hashJoinNoMatchLabel[i]);
-                        b.AddOp2(Opcode.NullRow, cursor, 0);
-                        if (sel.Where != null)
-                        {
-                            int nullCondR = ctx.AllocTemp();
-                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullLH);
-                        }
-                        for (int k = 0; k < nOrderBy; k++)
-                            ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
-                        for (int k = 0; k < nCols; k++)
-                            ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
-                        b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
-                        b.ResolveLabel(afterNullLH);
-                    }
-                    b.ResolveLabel(endLabel);
-                    continue;
-                }
-                if (i > 0 && loopTops[i] == -1)
-                {
-                    b.ResolveLabel(endLabel);
-                    if (matchedRegs[i] >= 0)
-                    {
-                        int afterNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
-                        b.AddOp2(Opcode.NullRow, cursor, 0);
-                        if (sel.Where != null)
-                        {
-                            int nullCondR = ctx.AllocTemp();
-                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
-                        }
-                        for (int k = 0; k < nOrderBy; k++)
-                            ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
-                        for (int k = 0; k < nCols; k++)
-                            ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
-                        b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
-                        b.ResolveLabel(afterNullL);
-                    }
-                    continue;
-                }
-                if (i == 0)
-                    b.ResolveLabel(outerAdvanceLabel);
-                int nextCursor2 = i == 0 && outerIndexCursor >= 0
-                    ? outerIndexCursor
-                    : (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
-                b.AddOp2(Opcode.Next, nextCursor2, loopTops[i]);
-                if (i == 0 && outerInValueCursor >= 0)
-                {
-                    b.ResolveLabel(outerInValueAdvanceLabel);
-                    b.AddOp2(Opcode.Next, outerInValueCursor, outerInValueLoopTop);
-                }
-                b.ResolveLabel(endLabel);
-
-                if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
-                {
-                    int afterNullL = b.MakeLabel();
-                    b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
-                    b.AddOp2(Opcode.NullRow, cursor, 0);
-                    if (sel.Where != null)
-                    {
-                        int nullCondR = ctx.AllocTemp();
-                        ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                        b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
-                    }
-                    for (int k = 0; k < nOrderBy; k++)
-                        ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
-                    for (int k = 0; k < nCols; k++)
-                        ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
-                    b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
-                    b.ResolveLabel(afterNullL);
-                }
-            }
-
-
-            for (int i = 1; i < cursorMap.Count; i++)
-            {
-                var fi2 = sel.From[i];
-                if ((fi2.Join & JoinType.Full) == 0) continue;
-
-                int leftCursor2 = cursorMap[i - 1].cursor;
-                int rightCursor2 = cursorMap[i].cursor;
-
-                EmitLegacyFullOuterUnmatchedRows(leftCursor2, rightCursor2, joinOnConds[i], ctx, b, () =>
-                {
-                    for (int k = 0; k < nOrderBy; k++)
-                        ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
-                    for (int k = 0; k < nCols; k++)
-                        ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
-                    b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
-                });
-            }
+                Sel = sel,
+                Builder = b,
+                CompileCtx = ctx,
+                ResultExprs = resultExprs,
+                CursorMap = cursorMap,
+                LoopTops = loopTops,
+                MatchedRegs = matchedRegs,
+                JoinOnConds = joinOnConds,
+                HashJoinHtId = hashJoinHtId,
+                HashJoinMatchReg = hashJoinMatchReg,
+                HashJoinMatchTop = hashJoinMatchTop,
+                HashJoinNoMatchLabel = hashJoinNoMatchLabel,
+                IndexProbe = indexProbe,
+                IdxProbeCursor = idxProbeCursor,
+                SorterCursor = sorterCursor,
+                SortBase = sortBase,
+                NOrderBy = nOrderBy,
+                NCols = nCols,
+                OuterAdvanceLabel = outerAdvanceLabel,
+                OuterIndexCursor = outerIndexCursor,
+                OuterInValueCursor = outerInValueCursor,
+                OuterInValueAdvanceLabel = outerInValueAdvanceLabel,
+                OuterInValueLoopTop = outerInValueLoopTop
+            });
 
             EmitLegacyOrderedResultDrain(
                 sel,
