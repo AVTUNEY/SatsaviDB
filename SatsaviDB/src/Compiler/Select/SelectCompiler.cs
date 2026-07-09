@@ -201,91 +201,18 @@ public static partial class SelectCompiler
                 {
                     return;
                 }
-                else if (qplan.Type == QueryPlan.PlanType.RowidRange)
+                else if (TryCompileLegacyRowidRange(
+                    sel,
+                    resultShape,
+                    qplan,
+                    tInfo,
+                    ctx,
+                    b,
+                    tCursor,
+                    limitReg,
+                    offsetReg,
+                    limitZeroLabel))
                 {
-                    int rowidRangeExit = b.MakeLabel();
-                    int lowerReg3 = -1;
-                    if (qplan.LowerBound != null)
-                    {
-                        lowerReg3 = ctx.AllocTemp();
-                        ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, lowerReg3, ctx);
-                        b.AddOp4Int(qplan.LowerOp == ">" ? Opcode.SeekGT : Opcode.SeekGE, tCursor, rowidRangeExit, lowerReg3, 1);
-                    }
-                    else
-                    {
-                        b.AddOp2(Opcode.Rewind, tCursor, rowidRangeExit);
-                    }
-
-                    int upperReg3 = -1;
-                    if (qplan.UpperBound != null)
-                    {
-                        upperReg3 = ctx.AllocTemp();
-                        ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, upperReg3, ctx);
-                    }
-
-                    int rowidRangeTop = b.Vdbe.NOp;
-                    int currentRowidReg3 = ctx.AllocTemp();
-                    b.AddOp2(Opcode.Rowid, tCursor, currentRowidReg3);
-                    if (upperReg3 >= 0)
-                    {
-                        var stopOp = qplan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                        b.AddOp3(stopOp, currentRowidReg3, rowidRangeExit, upperReg3);
-                    }
-
-                    int skipLbl3 = -1;
-                    Dictionary<(int Cursor, int Column), int>? rowidRangeColumnRegs = null;
-                    if (qplan.RemainingTerms.Count > 0 && sel.Where != null)
-                    {
-                        skipLbl3 = b.MakeLabel();
-                        rowidRangeColumnRegs = new Dictionary<(int Cursor, int Column), int>(4);
-                        SeedRowidColumnCache(rowidRangeColumnRegs, tInfo, tCursor, currentRowidReg3);
-                        if (!ExprCompiler.TryEmitJumpIfFalse(sel.Where, skipLbl3, ctx, rowidRangeColumnRegs))
-                        {
-                            int condReg3 = ctx.AllocTemp();
-                            ExprCompiler.CompileWithColumnCache(sel.Where, condReg3, ctx, rowidRangeColumnRegs);
-                            b.AddOp2(Opcode.IfNot, condReg3, skipLbl3);
-                        }
-                    }
-
-                    if (offsetReg >= 0)
-                    {
-                        int dontSkipL = b.MakeLabel();
-                        b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL);
-                        b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                        if (skipLbl3 < 0) skipLbl3 = b.MakeLabel();
-                        b.AddOp2(Opcode.Goto, 0, skipLbl3);
-                        b.ResolveLabel(dontSkipL);
-                    }
-
-                    int baseReg3 = ctx.AllocTemp(Math.Max(nCols, 1));
-                    rowidRangeColumnRegs ??= new Dictionary<(int Cursor, int Column), int>(Math.Max(4, nCols));
-                    SeedRowidColumnCache(rowidRangeColumnRegs, tInfo, tCursor, currentRowidReg3);
-                    for (int i = 0; i < nCols; i++)
-                    {
-                        if (!ExprCompiler.TryCopyCachedColumn(resultExprs[i].Expression!, baseReg3 + i, ctx, rowidRangeColumnRegs))
-                            ExprCompiler.CompileWithColumnCache(resultExprs[i].Expression!, baseReg3 + i, ctx, rowidRangeColumnRegs);
-                    }
-                    b.AddOp2(Opcode.ResultRow, baseReg3, nCols);
-
-                    int limitHitRowidRange = -1;
-                    if (limitReg >= 0)
-                    {
-                        limitHitRowidRange = b.MakeLabel();
-                        b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitRowidRange);
-                    }
-
-                    if (skipLbl3 != -1) b.ResolveLabel(skipLbl3);
-                    b.AddOp2(Opcode.Next, tCursor, rowidRangeTop);
-                    b.ResolveLabel(rowidRangeExit);
-                    if (limitHitRowidRange >= 0) b.ResolveLabel(limitHitRowidRange);
-                    if (limitReg >= 0) b.ResolveLabel(limitZeroLabel);
-                    b.AddOp0(Opcode.Halt);
-                    b.SetNumCols(nCols);
-                    for (int i = 0; i < nCols; i++)
-                    {
-                        string cn3 = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
-                        b.SetColName(i, 0, cn3);
-                    }
                     return;
                 }
                 else if (qplan.Type == QueryPlan.PlanType.IndexEquality ||
