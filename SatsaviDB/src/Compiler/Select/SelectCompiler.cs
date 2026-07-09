@@ -263,81 +263,32 @@ public static partial class SelectCompiler
                 }
             }
 
-            var joinOnConds = new Expr?[cursorMap.Count];
-            var matchedRegs = new int[cursorMap.Count];
-            var rowidProbeExpr = new Expr?[cursorMap.Count];
-            var indexProbe = new IndexJoinProbe?[cursorMap.Count];
-            var deferredIndexProbe = new bool[cursorMap.Count];
             var physicalJoinStrategies = selectPlan.JoinStrategies;
-            var idxProbeCursor = new int[cursorMap.Count];
-            var idxProbeKeyReg = new int[cursorMap.Count];
-            var idxProbeKeyCols = new int[cursorMap.Count];
-            var deferredIndexProbeLoopTop = new int[cursorMap.Count];
-            var innerIndexInfo = new IndexInfo?[cursorMap.Count];
-            var innerTableInfo = new TableInfo?[cursorMap.Count];
-            var innerIndexCoversJoinBody = new bool[cursorMap.Count];
-            for (int i = 0; i < cursorMap.Count; i++) { matchedRegs[i] = -1; idxProbeCursor[i] = -1; idxProbeKeyReg[i] = -1; idxProbeKeyCols[i] = 1; deferredIndexProbeLoopTop[i] = -1; }
-            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
-            {
-                var fi = sel.From[i];
-                joinOnConds[i] = BuildJoinCondExpr(fi);
-                if ((fi.Join & (JoinType.Left | JoinType.Full)) != 0)
-                    matchedRegs[i] = ctx.AllocTemp();
-            }
-
-            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
-            {
-                if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
-                if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
-                TableInfo? innerTi = null;
-                int innerCur = cursorMap[i].cursor;
-                foreach (var (_, t, c) in ctx.Tables) if (c == innerCur) { innerTi = t; break; }
-                innerTableInfo[i] = innerTi;
-
-                var plannedJoinKind = i < physicalJoinStrategies.Count
-                    ? physicalJoinStrategies[i]
-                    : PhysicalPlanKind.NestedLoopJoin;
-
-                if (plannedJoinKind == PhysicalPlanKind.RowidLookupJoin)
-                    rowidProbeExpr[i] = TryGetRowidJoinProbe(joinOnConds[i], innerCur, innerTi, ctx);
-
-                if (rowidProbeExpr[i] == null && plannedJoinKind == PhysicalPlanKind.IndexedJoin)
-                {
-                    indexProbe[i] = TryGetIndexJoinProbe(joinOnConds[i], innerCur, innerTi, ctx, schema);
-                    if (indexProbe[i] != null &&
-                        IndexProbeRefsPriorIndexProbe(indexProbe[i]!.Value, i, cursorMap, indexProbe, ctx))
-                    {
-                        deferredIndexProbe[i] = matchedRegs[i] < 0;
-                        if (!deferredIndexProbe[i])
-                            indexProbe[i] = null;
-                    }
-                    if (indexProbe[i] != null && innerTi != null)
-                    {
-                        innerIndexInfo[i] = schema.FindIndex(indexProbe[i]!.Value.IndexName);
-                        innerTableInfo[i] = innerTi;
-                    }
-                }
-            }
-
-            var hashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count];
-            var hashJoinHtId = new int[cursorMap.Count];
-            var hashJoinMatchTop = new int[cursorMap.Count];
-            var hashJoinMatchReg = new int[cursorMap.Count];
-            var hashJoinNoMatchLabel = new int[cursorMap.Count];
-            int nextHtId = 0;
-            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
-            {
-                if (i >= physicalJoinStrategies.Count || physicalJoinStrategies[i] != PhysicalPlanKind.HashJoin) continue;
-                if (rowidProbeExpr[i] != null || indexProbe[i] != null) continue;
-                if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
-                if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
-                var hk = TryGetHashJoinKey(joinOnConds[i], cursorMap[i].cursor, ctx);
-                if (hk != null && !ExprRefsPriorIndexProbe(hk.Value.OuterKey, i, cursorMap, indexProbe, ctx))
-                {
-                    hashJoinKey[i] = hk;
-                    hashJoinHtId[i] = nextHtId++;
-                }
-            }
+            var joinAnalysis = AnalyzeLegacyJoins(
+                sel,
+                cursorMap,
+                physicalJoinStrategies,
+                tvfJoinInfo,
+                rTreeCursors,
+                ctx,
+                schema);
+            var joinOnConds = joinAnalysis.JoinOnConds;
+            var matchedRegs = joinAnalysis.MatchedRegs;
+            var rowidProbeExpr = joinAnalysis.RowidProbeExpr;
+            var indexProbe = joinAnalysis.IndexProbe;
+            var deferredIndexProbe = joinAnalysis.DeferredIndexProbe;
+            var idxProbeCursor = joinAnalysis.IdxProbeCursor;
+            var idxProbeKeyReg = joinAnalysis.IdxProbeKeyReg;
+            var idxProbeKeyCols = joinAnalysis.IdxProbeKeyCols;
+            var deferredIndexProbeLoopTop = joinAnalysis.DeferredIndexProbeLoopTop;
+            var innerIndexInfo = joinAnalysis.InnerIndexInfo;
+            var innerTableInfo = joinAnalysis.InnerTableInfo;
+            var innerIndexCoversJoinBody = joinAnalysis.InnerIndexCoversJoinBody;
+            var hashJoinKey = joinAnalysis.HashJoinKey;
+            var hashJoinHtId = joinAnalysis.HashJoinHtId;
+            var hashJoinMatchTop = joinAnalysis.HashJoinMatchTop;
+            var hashJoinMatchReg = joinAnalysis.HashJoinMatchReg;
+            var hashJoinNoMatchLabel = joinAnalysis.HashJoinNoMatchLabel;
 
             int baseReg = hasOrderBy ? -1 : ctx.AllocTemp(Math.Max(nCols, 1));
 
