@@ -682,31 +682,9 @@ public static partial class SelectCompiler
                         b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
                         if (matchedRegs[i] >= 0)
                         {
-                            // LEFT JOIN hash join: emit null row if outer row had no matching inner rows
-                            int afterNullLH = b.MakeLabel();
-                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullLH);
-                            b.ResolveLabel(hashJoinNoMatchLabel[i]);
-                            b.AddOp2(Opcode.NullRow, cursor, 0);
-                            if (sel.Where != null)
-                            {
-                                int nullCondR = ctx.AllocTemp();
-                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullLH);
-                            }
-                            if (offsetReg >= 0)
-                            {
-                                int dontSkipNull = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                                b.AddOp2(Opcode.Goto, 0, afterNullLH);
-                                b.ResolveLabel(dontSkipNull);
-                            }
-                            for (int k = 0; k < nCols; k++)
-                                ExprCompiler.Compile(resultExprs[k].Expression!, directBaseReg + k, ctx);
-                            b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
-                            if (limitReg >= 0)
-                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-                            b.ResolveLabel(afterNullLH);
+                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
+                                cursor, directBaseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b,
+                                hashJoinNoMatchLabel[i]);
                         }
                         b.ResolveLabel(endLabel);
                         continue;
@@ -716,29 +694,8 @@ public static partial class SelectCompiler
                         b.ResolveLabel(endLabel);
                         if (matchedRegs[i] >= 0)
                         {
-                            int afterNullL = b.MakeLabel();
-                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
-                            b.AddOp2(Opcode.NullRow, cursor, 0);
-                            if (sel.Where != null)
-                            {
-                                int nullCondR = ctx.AllocTemp();
-                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
-                            }
-                            if (offsetReg >= 0)
-                            {
-                                int dontSkipNull = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                                b.AddOp2(Opcode.Goto, 0, afterNullL);
-                                b.ResolveLabel(dontSkipNull);
-                            }
-                            for (int k = 0; k < nCols; k++)
-                                ExprCompiler.Compile(resultExprs[k].Expression!, directBaseReg + k, ctx);
-                            b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
-                            if (limitReg >= 0)
-                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-                            b.ResolveLabel(afterNullL);
+                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
+                                cursor, directBaseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
                         }
                         continue;
                     }
@@ -763,29 +720,8 @@ public static partial class SelectCompiler
 
                     if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
                     {
-                        int afterNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
-                        b.AddOp2(Opcode.NullRow, cursor, 0);
-                        if (sel.Where != null)
-                        {
-                            int nullCondR = ctx.AllocTemp();
-                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
-                        }
-                        if (offsetReg >= 0)
-                        {
-                            int dontSkipNull = b.MakeLabel();
-                            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-                            b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                            b.AddOp2(Opcode.Goto, 0, afterNullL);
-                            b.ResolveLabel(dontSkipNull);
-                        }
-                        for (int k = 0; k < nCols; k++)
-                            ExprCompiler.Compile(resultExprs[k].Expression!, directBaseReg + k, ctx);
-                        b.AddOp2(Opcode.ResultRow, directBaseReg, nCols);
-                        if (limitReg >= 0)
-                            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-                        b.ResolveLabel(afterNullL);
+                        EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
+                            cursor, directBaseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
                     }
                 }
 
@@ -841,31 +777,9 @@ public static partial class SelectCompiler
                         b.AddOp2(Opcode.If, hashJoinMatchReg[i], hashJoinMatchTop[i]);
                         if (matchedRegs[i] >= 0)
                         {
-                            // LEFT JOIN hash join: emit null row if outer row had no matching inner rows
-                            int afterNullLH = b.MakeLabel();
-                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullLH);
-                            b.ResolveLabel(hashJoinNoMatchLabel[i]);
-                            b.AddOp2(Opcode.NullRow, cursor, 0);
-                            if (sel.Where != null)
-                            {
-                                int nullCondR = ctx.AllocTemp();
-                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullLH);
-                            }
-                            if (offsetReg >= 0)
-                            {
-                                int dontSkipNull = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                                b.AddOp2(Opcode.Goto, 0, afterNullLH);
-                                b.ResolveLabel(dontSkipNull);
-                            }
-                            for (int k = 0; k < nCols; k++)
-                                ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
-                            b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                            if (limitReg >= 0)
-                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-                            b.ResolveLabel(afterNullLH);
+                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
+                                cursor, baseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b,
+                                hashJoinNoMatchLabel[i]);
                         }
                         b.ResolveLabel(endLabel);
                         continue;
@@ -875,29 +789,8 @@ public static partial class SelectCompiler
                         b.ResolveLabel(endLabel);
                         if (matchedRegs[i] >= 0)
                         {
-                            int afterNullL = b.MakeLabel();
-                            b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
-                            b.AddOp2(Opcode.NullRow, cursor, 0);
-                            if (sel.Where != null)
-                            {
-                                int nullCondR = ctx.AllocTemp();
-                                ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                                b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
-                            }
-                            if (offsetReg >= 0)
-                            {
-                                int dontSkipNull = b.MakeLabel();
-                                b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-                                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                                b.AddOp2(Opcode.Goto, 0, afterNullL);
-                                b.ResolveLabel(dontSkipNull);
-                            }
-                            for (int k = 0; k < nCols; k++)
-                                ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
-                            b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                            if (limitReg >= 0)
-                                b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-                            b.ResolveLabel(afterNullL);
+                            EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
+                                cursor, baseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
                         }
                         continue;
                     }
@@ -922,29 +815,8 @@ public static partial class SelectCompiler
 
                     if (i > 0 && matchedRegs[i] >= 0 && loopTops[i] != -2)
                     {
-                        int afterNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.If, matchedRegs[i], afterNullL);
-                        b.AddOp2(Opcode.NullRow, cursor, 0);
-                        if (sel.Where != null)
-                        {
-                            int nullCondR = ctx.AllocTemp();
-                            ExprCompiler.Compile(sel.Where, nullCondR, ctx);
-                            b.AddOp2(Opcode.IfNot, nullCondR, afterNullL);
-                        }
-                        if (offsetReg >= 0)
-                        {
-                            int dontSkipNull = b.MakeLabel();
-                            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-                            b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                            b.AddOp2(Opcode.Goto, 0, afterNullL);
-                            b.ResolveLabel(dontSkipNull);
-                        }
-                        for (int k = 0; k < nCols; k++)
-                            ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
-                        b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                        if (limitReg >= 0)
-                            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-                        b.ResolveLabel(afterNullL);
+                        EmitLegacyDirectOuterNullResult(resultExprs, sel.Where, matchedRegs[i],
+                            cursor, baseReg, nCols, offsetReg, limitReg, limitHitLabel, ctx, b);
                     }
                 }
 

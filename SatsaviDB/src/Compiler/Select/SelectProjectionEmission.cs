@@ -85,4 +85,50 @@ public static partial class SelectCompiler
         else
             b.AddOp2(Opcode.ResultRow, projectionIsCached ? cachedBaseReg : baseReg, columnCount);
     }
+
+    private static void EmitLegacyDirectOuterNullResult(
+        List<ResultColumn> resultExprs,
+        Expr? where,
+        int matchedReg,
+        int nullCursor,
+        int baseReg,
+        int columnCount,
+        int offsetReg,
+        int limitReg,
+        int limitHitLabel,
+        CompileContext ctx,
+        VdbeBuilder b,
+        int preNullLabelToResolve = -1)
+    {
+        int afterNull = b.MakeLabel();
+        b.AddOp2(Opcode.If, matchedReg, afterNull);
+        if (preNullLabelToResolve >= 0)
+            b.ResolveLabel(preNullLabelToResolve);
+        b.AddOp2(Opcode.NullRow, nullCursor, 0);
+
+        if (where != null)
+        {
+            int nullCondReg = ctx.AllocTemp();
+            ExprCompiler.Compile(where, nullCondReg, ctx);
+            b.AddOp2(Opcode.IfNot, nullCondReg, afterNull);
+        }
+
+        if (offsetReg >= 0)
+        {
+            int dontSkipNull = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
+            b.AddOp2(Opcode.AddImm, offsetReg, -1);
+            b.AddOp2(Opcode.Goto, 0, afterNull);
+            b.ResolveLabel(dontSkipNull);
+        }
+
+        for (int k = 0; k < columnCount; k++)
+            ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
+        b.AddOp2(Opcode.ResultRow, baseReg, columnCount);
+
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
+
+        b.ResolveLabel(afterNull);
+    }
 }
