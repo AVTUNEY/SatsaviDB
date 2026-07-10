@@ -73,33 +73,24 @@ public static partial class SelectCompiler
                 requestedAggOrderBy,
                 orderByMatchesGroupBy,
                 hiddenWrappedAggs.Count);
-            IndexInfo? streamingGroupByIndex = streamingPlan.StreamingGroupByIndex;
-            QueryPlan? streamingGroupByIndexPlan = streamingPlan.StreamingGroupByIndexPlan;
-            int streamingGroupByKeyOffset = streamingPlan.StreamingGroupByKeyOffset;
-            bool isStreamingGroupBy = streamingPlan.IsStreamingGroupBy;
-            bool isEqualityPrefixStreamingGroupBy = streamingPlan.IsEqualityPrefixStreamingGroupBy;
-            bool isRowidStreamingGroupBy = streamingPlan.IsRowidStreamingGroupBy;
-            bool isOuterKeyStreamingGroupBy = streamingPlan.IsOuterKeyStreamingGroupBy;
-            bool isCoveringGroupBy = streamingPlan.IsCoveringGroupBy;
-
             var executionModes = AnalyzeLegacyAggregateExecutionModes(
                 sel,
                 cursorMap,
                 aggregateShape,
                 hasGroupBy,
-                isStreamingGroupBy,
-                isOuterKeyStreamingGroupBy);
+                streamingPlan.IsStreamingGroupBy,
+                streamingPlan.IsOuterKeyStreamingGroupBy);
 
             var aggregateOutput = SetupLegacyAggregateOutputState(
                 sel,
                 nCols,
-                isStreamingGroupBy,
+                streamingPlan.IsStreamingGroupBy,
                 orderByMatchesGroupBy,
                 ctx,
                 b,
                 ref cursorCount);
 
-            if (isStreamingGroupBy)
+            if (streamingPlan.IsStreamingGroupBy)
             {
                 EmitStreamingGroupByAggregate(
                     sel,
@@ -113,11 +104,11 @@ public static partial class SelectCompiler
                     aggInfoList,
                     nonAggInfoList,
                     nGroupBy,
-                    streamingGroupByIndex,
-                    streamingGroupByIndexPlan,
-                    streamingGroupByKeyOffset,
-                    isRowidStreamingGroupBy,
-                    isCoveringGroupBy,
+                    streamingPlan.StreamingGroupByIndex,
+                    streamingPlan.StreamingGroupByIndexPlan,
+                    streamingPlan.StreamingGroupByKeyOffset,
+                    streamingPlan.IsRowidStreamingGroupBy,
+                    streamingPlan.IsCoveringGroupBy,
                     aggregateOutput.LimitReg,
                     aggregateOutput.OffsetReg);
             }
@@ -145,7 +136,7 @@ public static partial class SelectCompiler
             {
                 var groupedExecution = SetupGroupedAggregateExecutionState(
                     executionModes.CanUseHashGroupByJoinFastPath,
-                    isOuterKeyStreamingGroupBy,
+                    streamingPlan.IsOuterKeyStreamingGroupBy,
                     nGroupBy,
                     totalSorterCols,
                     resultExprs,
@@ -245,7 +236,7 @@ public static partial class SelectCompiler
                             LoopTops = grpLoopTops,
                             SkipLabel = grpSkipLabel,
                             EarlyWhere = earlyWhereA,
-                            IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
+                            IsOuterKeyStreamingGroupBy = streamingPlan.IsOuterKeyStreamingGroupBy,
                             ResultBase = resultBase,
                             AggInfoList = aggInfoList,
                             RowidProbeExpr = joinState.RowidProbeExpr,
@@ -303,7 +294,7 @@ public static partial class SelectCompiler
                         CompileCtx = ctx,
                         ResultExprs = resultExprs,
                         CursorMap = cursorMap,
-                        IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
+                        IsOuterKeyStreamingGroupBy = streamingPlan.IsOuterKeyStreamingGroupBy,
                         UseJoinHashAgg = groupedExecution.UseJoinHashAgg,
                         ResultBase = resultBase,
                         NGroupBy = nGroupBy,
@@ -347,7 +338,7 @@ public static partial class SelectCompiler
                     OuterInValueCursor = outerInValueCursorA,
                     OuterInValueAdvanceLabel = outerInValueAdvanceLabelA,
                     OuterInValueLoopTop = outerInValueLoopTopA,
-                    IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
+                    IsOuterKeyStreamingGroupBy = streamingPlan.IsOuterKeyStreamingGroupBy,
                     LateWhere = lateWhereA,
                     AggregateJoinColumnRegs = aggregateJoinColumnRegs,
                     UseJoinHashAgg = groupedExecution.UseJoinHashAgg,
