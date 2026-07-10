@@ -250,6 +250,34 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexMultiPointWithSorter_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_in_sort (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_in_sort_category ON physical_index_in_sort(category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_sort VALUES (1, 3, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_sort VALUES (2, 7, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_sort VALUES (3, 9, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_sort VALUES (4, 11, 'Drew')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, name FROM physical_index_in_sort WHERE category IN (3, 9) ORDER BY name");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "3", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "1", "Cara" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, name FROM physical_index_in_sort WHERE category IN (3, 9) ORDER BY name");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+    }
+
+    [Fact]
     public void IndexLikePrefixProjection_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_index_like_prefix (id INTEGER PRIMARY KEY, name TEXT)");
@@ -1182,6 +1210,61 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
         Assert.Contains(explain, r => r[1] == "OpenIndex");
         Assert.Contains(explain, r => r[1] == "Multiply");
+    }
+
+    [Fact]
+    public void IndexedWhereWithSorterExpressionProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_expr_projection_indexed_sort (id INTEGER PRIMARY KEY, category INTEGER, price REAL, stock INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_expr_projection_indexed_sort_category ON physical_expr_projection_indexed_sort(category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection_indexed_sort VALUES (3, 7, 2.0, 100)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection_indexed_sort VALUES (1, 7, 10.0, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection_indexed_sort VALUES (2, 9, 4.0, 20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, price * stock AS inventory_value FROM physical_expr_projection_indexed_sort WHERE category = 7 ORDER BY id");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1", "50.0" }, rows[0]);
+        Assert.Equal(new[] { "3", "200.0" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, price * stock AS inventory_value FROM physical_expr_projection_indexed_sort WHERE category = 7 ORDER BY id");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+        Assert.Contains(explain, r => r[1] == "Multiply");
+    }
+
+    [Fact]
+    public void EqualityPrefixCompositeIndexReverseOrder_StreamsThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_eq_prefix_reverse (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_eq_prefix_reverse_category_amount ON physical_eq_prefix_reverse(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_eq_prefix_reverse VALUES (1, 7, 30)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_eq_prefix_reverse VALUES (2, 7, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_eq_prefix_reverse VALUES (3, 8, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_eq_prefix_reverse VALUES (4, 7, 20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, amount FROM physical_eq_prefix_reverse WHERE category = 7 ORDER BY amount DESC LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "7", "30" }, rows[0]);
+        Assert.Equal(new[] { "7", "20" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT category, amount FROM physical_eq_prefix_reverse WHERE category = 7 ORDER BY amount DESC LIMIT 2");
+        var opcodes = explain.Select(r => r[1]).ToList();
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.Contains("SeekLE", opcodes);
+        Assert.Contains("IdxLT", opcodes);
+        Assert.Contains("Prev", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+        Assert.DoesNotContain("SorterInsert", opcodes);
     }
 
     [Fact]

@@ -124,6 +124,11 @@ internal static class PhysicalPlanCompiler
             accessNode.AccessPath?.IndexName != null &&
             schema.FindIndex(accessNode.AccessPath.IndexName) is { } reverseRangeIndex &&
             CanUseReverseIndexRangeOrder(planningSelect, table, reverseRangeIndex, accessNode.AccessPath);
+        bool canUseReverseIndexEqualityPrefixOrder =
+            accessKind == AccessKind.IndexSeek &&
+            accessNode.AccessPath?.IndexName != null &&
+            schema.FindIndex(accessNode.AccessPath.IndexName) is { } reverseSeekIndex &&
+            CanUseReverseIndexEqualityPrefixOrder(planningSelect, reverseSeekIndex, accessNode.AccessPath);
         bool canUseReverseRowidRangeOrder =
             accessKind == AccessKind.RowidRangeScan &&
             accessNode.AccessPath != null &&
@@ -176,7 +181,7 @@ internal static class PhysicalPlanCompiler
             case AccessKind.IndexSeek:
                 if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleIndexSeekProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
+                EmitSimpleIndexSeekProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, canUseReverseIndexEqualityPrefixOrder, b, schema);
                 return true;
             case AccessKind.IndexRangeScan:
                 if (accessNode.AccessPath == null)
@@ -184,9 +189,11 @@ internal static class PhysicalPlanCompiler
                 EmitSimpleIndexRangeProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexMultiPointScan:
-                if (accessNode.AccessPath == null || needsSort)
+                if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleIndexMultiPointProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, b, schema);
+                if (needsSort && CanStreamIndexMultiPointInOrder(executionSelect, table, accessNode.AccessPath, schema))
+                    return false;
+                EmitSimpleIndexMultiPointProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexLikePrefixRangeScan:
                 if (accessNode.AccessPath == null || needsSort)
@@ -1588,6 +1595,7 @@ internal static class PhysicalPlanCompiler
         IReadOnlyList<ColumnInfo> projectedColumns,
         QueryPlan accessPath,
         bool needsSort,
+        bool reverseEqualityPrefixScan,
         VdbeBuilder b,
         DatabaseSchema schema)
     {
@@ -1599,6 +1607,8 @@ internal static class PhysicalPlanCompiler
         const int tableCursor = 0;
         const int indexCursor = 1;
         var index = schema.FindIndex(accessPath.IndexName!);
+        if (reverseEqualityPrefixScan)
+            needsSort = false;
         bool covering = !needsSort &&
             index != null &&
             CanUseCoveringIndex(select, table, index, projectedColumns);
@@ -1615,7 +1625,7 @@ internal static class PhysicalPlanCompiler
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
 
-        int loopTop = EmitIndexEqualityPosition(accessPath, indexCursor, ctx, b, endLabel);
+        int loopTop = EmitIndexEqualityPosition(accessPath, indexCursor, ctx, b, endLabel, reverseEqualityPrefixScan);
 
         int skipRowLabel = b.MakeLabel();
         if (!covering)
@@ -1636,7 +1646,7 @@ internal static class PhysicalPlanCompiler
         EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, indexCursor, loopTop);
+        b.AddOp2(reverseEqualityPrefixScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);
         b.ResolveLabel(endLabel);
         EmitSortDrain(sort, projectedColumns.Count, limit, b);
         b.AddOp0(Opcode.Halt);
@@ -1691,6 +1701,7 @@ internal static class PhysicalPlanCompiler
         TableInfo table,
         IReadOnlyList<ColumnInfo> projectedColumns,
         QueryPlan accessPath,
+        bool needsSort,
         VdbeBuilder b,
         DatabaseSchema schema)
     {
@@ -1705,7 +1716,7 @@ internal static class PhysicalPlanCompiler
 
         var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int endLabel = b.MakeLabel();
-        var sort = new SortState(-1, -1, 0);
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
         int keyReg = ctx.AllocTemp();
         int rowidReg = ctx.AllocTemp();
@@ -1739,6 +1750,7 @@ internal static class PhysicalPlanCompiler
         }
 
         b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
         b.AddOp0(Opcode.Halt);
 
         SetColumnNames(select, projectedColumns, b);
@@ -1907,7 +1919,8 @@ internal static class PhysicalPlanCompiler
         int indexCursor,
         CompileContext ctx,
         VdbeBuilder b,
-        int endLabel)
+        int endLabel,
+        bool reverseEqualityPrefixScan = false)
     {
         int keyCols = IndexSeekKeyColumnCount(accessPath);
         int keyReg = ctx.AllocTemp(keyCols);
@@ -1919,11 +1932,11 @@ internal static class PhysicalPlanCompiler
         else
         {
             CompileIndexEqualityKey(accessPath, keyReg, ctx);
-            b.AddOp4Int(Opcode.SeekGE, indexCursor, endLabel, keyReg, keyCols);
+            b.AddOp4Int(reverseEqualityPrefixScan ? Opcode.SeekLE : Opcode.SeekGE, indexCursor, endLabel, keyReg, keyCols);
         }
 
         int loopTop = b.Vdbe.NOp;
-        b.AddOp4Int(Opcode.IdxGT, indexCursor, endLabel, keyReg, keyCols);
+        b.AddOp4Int(reverseEqualityPrefixScan ? Opcode.IdxLT : Opcode.IdxGT, indexCursor, endLabel, keyReg, keyCols);
         return loopTop;
     }
 
@@ -2415,6 +2428,39 @@ internal static class PhysicalPlanCompiler
             return false;
 
         return index.Descending.Count <= indexColumn || !index.Descending[indexColumn];
+    }
+
+    private static bool CanUseReverseIndexEqualityPrefixOrder(
+        Select select,
+        IndexInfo index,
+        QueryPlan accessPath)
+    {
+        return SelectCompiler.TryUseIndexForEqualityPrefixOrder(
+                index,
+                accessPath,
+                select.OrderBy,
+                select.WithTies,
+                select.Distinct,
+                out bool reverseScan) &&
+            reverseScan;
+    }
+
+    private static bool CanStreamIndexMultiPointInOrder(
+        Select select,
+        TableInfo table,
+        QueryPlan accessPath,
+        DatabaseSchema schema)
+    {
+        return accessPath.IndexName != null &&
+            schema.FindIndex(accessPath.IndexName) is { } index &&
+            SelectCompiler.TryOrderLiteralInValuesForIndexOrder(
+                index,
+                table,
+                select.OrderBy,
+                accessPath.InValues,
+                select.WithTies,
+                select.Distinct,
+                out _);
     }
 
     private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)
