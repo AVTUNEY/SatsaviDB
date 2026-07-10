@@ -1,10 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Text;
-using SatsaviDB.Functions;
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Vdbe;
-using VdbeType = SatsaviDB.Vdbe.Vdbe;
+using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
@@ -23,6 +19,7 @@ public static partial class SelectCompiler
 
     internal static List<WhereTerm> CollectWhereTerms(Expr? where) => QueryPlanningHelpers.CollectWhereTerms(where);
     internal static bool IsIntegerPrimaryKey(ColumnInfo col) => QueryPlanningHelpers.IsIntegerPrimaryKey(col);
+
     internal static QueryPlan SelectQueryPlan(
         List<WhereTerm> terms,
         string alias,
@@ -62,8 +59,6 @@ public static partial class SelectCompiler
         }
         return result;
     }
-
-
 
     internal static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)
     {
@@ -229,5 +224,4 @@ public static partial class SelectCompiler
             return x.Kind.CompareTo(y.Kind);
         }
     }
-
 }
