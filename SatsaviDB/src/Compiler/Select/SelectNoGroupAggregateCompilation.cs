@@ -228,6 +228,24 @@ public static partial class SelectCompiler
         public int AggOffsetReg = -1;
     }
 
+    private sealed class FastNoGroupRowidJoinAggregateContext
+    {
+        public Select Sel = null!;
+        public NoGroupAggregateScanContext Scan = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public int ResultBase;
+        public int NCols;
+        public List<(int cursor, int endLabel)> CursorMap = [];
+        public int[] MatchedRegs = [];
+        public Expr?[] RowidProbeExpr = [];
+        public IndexJoinProbe?[] IndexProbe = [];
+        public TableInfo?[] InnerTableInfo = [];
+        public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
+        public List<(int ci, int slot)> NonAggInfoList = [];
+        public bool HasAggregateOrderBy;
+        public int HiddenWrappedAggregateCount;
+    }
+
     private static NoGroupAggregateScanContext CreateNoGroupAggregateScanContext(
         Select sel,
         DatabaseSchema schema,
@@ -267,6 +285,91 @@ public static partial class SelectCompiler
         }
 
         return scan;
+    }
+
+    private static bool TryEmitFastNoGroupRowidJoinAggregate(
+        FastNoGroupRowidJoinAggregateContext fastPath,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        var sel = fastPath.Sel;
+        var scan = fastPath.Scan;
+        var cursorMap = fastPath.CursorMap;
+
+        if (cursorMap.Count != 2 ||
+            scan.OuterRowidPlan == null ||
+            !fastPath.MatchedRegs.All(r => r < 0) ||
+            fastPath.RowidProbeExpr[1] == null ||
+            fastPath.IndexProbe[1] != null ||
+            fastPath.HasAggregateOrderBy ||
+            fastPath.HiddenWrappedAggregateCount != 0)
+        {
+            return false;
+        }
+
+        if (!TryGetFastRowidJoinSumColumns(
+                fastPath.ResultExprs,
+                fastPath.RowidProbeExpr[1],
+                cursorMap[0].cursor,
+                scan.OuterTableInfo,
+                cursorMap[1].cursor,
+                scan.LateWhere,
+                sel.Having,
+                fastPath.AggInfoList,
+                fastPath.NonAggInfoList.Count,
+                ctx,
+                out int fastJoinColumn,
+                out int fastSumColumn))
+        {
+            return false;
+        }
+
+        if (!InnerCursorUnusedAfterPlanning(scan.LateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
+                fastPath.ResultExprs, fastPath.AggInfoList, fastPath.NonAggInfoList, cursorMap[1].cursor, ctx))
+        {
+            return false;
+        }
+
+        int lowerReg = -1;
+        int lowerStrict = 0;
+        int upperReg = -1;
+        int upperMode = 0;
+
+        if (scan.OuterRowidPlan.Type == QueryPlan.PlanType.RowidEquality)
+        {
+            ExprCompiler.Compile(scan.OuterRowidPlan.EqualityTerm!.Value.ValueExpr, scan.OuterRowidKeyReg, ctx);
+            lowerReg = scan.OuterRowidKeyReg;
+            upperReg = scan.OuterRowidKeyReg;
+            upperMode = 2;
+        }
+        else
+        {
+            if (scan.OuterRowidPlan.LowerBound != null)
+            {
+                ExprCompiler.Compile(scan.OuterRowidPlan.LowerBound.Value.ValueExpr, scan.OuterRowidKeyReg, ctx);
+                lowerReg = scan.OuterRowidKeyReg;
+                lowerStrict = scan.OuterRowidPlan.LowerOp == ">" ? 1 : 0;
+            }
+
+            if (scan.OuterRowidPlan.UpperBound != null)
+            {
+                ExprCompiler.Compile(scan.OuterRowidPlan.UpperBound.Value.ValueExpr, scan.OuterRowidUpperReg, ctx);
+                upperReg = scan.OuterRowidUpperReg;
+                upperMode = scan.OuterRowidPlan.UpperOp == "<=" ? 2 : 1;
+            }
+        }
+
+        int useSmallInnerRowidSet = ShouldUseRowidPayloadCache(fastPath.InnerTableInfo[1]) ? 1 : 0;
+        b.AddOp4(
+            Opcode.RowidJoinSum,
+            cursorMap[0].cursor,
+            cursorMap[1].cursor,
+            fastPath.ResultBase,
+            new P4Union { Ai = new[] { fastJoinColumn, fastSumColumn, lowerReg, lowerStrict, upperReg, upperMode, useSmallInnerRowidSet } },
+            P4Type.IntArray);
+        b.AddOp2(Opcode.ResultRow, fastPath.ResultBase, fastPath.NCols);
+        EmitLegacyResultMetadata(fastPath.ResultExprs, fastPath.NCols, -1, 0, b);
+        return true;
     }
 
     private static void EmitNoGroupAggregateOuterScanStart(

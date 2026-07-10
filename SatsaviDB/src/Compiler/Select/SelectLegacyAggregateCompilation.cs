@@ -61,94 +61,37 @@ public static partial class SelectCompiler
             var groupedNonAggGroupKeyMap = aggregateShape.GroupedNonAggGroupKeyMap;
             int totalStoredNonAggSlots = aggregateShape.TotalStoredNonAggSlots;
             var groupKeyResultColumns = aggregateShape.GroupKeyResultColumns;
-            bool allGroupKeysProjected = aggregateShape.AllGroupKeysProjected;
-            bool hasHiddenHavingAggs = aggregateShape.HasHiddenHavingAggs;
             var filterSlotMap = aggregateShape.FilterSlotMap;
             int totalDataCols = aggregateShape.TotalDataCols;
             int totalSorterCols = aggregateShape.TotalSorterCols;
 
-            var joinOnCondsA = new Expr?[cursorMap.Count];
-            var matchedRegsA = new int[cursorMap.Count];
-            for (int i = 0; i < cursorMap.Count; i++) matchedRegsA[i] = -1;
-            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
-            {
-                var fi = sel.From[i];
-                joinOnCondsA[i] = BuildJoinCondExpr(fi);
-                if ((fi.Join & (JoinType.Left | JoinType.Full)) != 0)
-                    matchedRegsA[i] = ctx.AllocTemp();
-            }
-
-            var rowidProbeExprA = new Expr?[cursorMap.Count];
-            var indexProbeA = new IndexJoinProbe?[cursorMap.Count];
-            var physicalJoinStrategiesA = selectPlan.JoinStrategies;
-            var indexProbeRowidOnlyA = new bool[cursorMap.Count];
-            var idxProbeCursorA = new int[cursorMap.Count];
-            var idxProbeKeyRegA = new int[cursorMap.Count];
-            var idxProbeKeyColsA = new int[cursorMap.Count];
-            var innerIndexInfoA = new IndexInfo?[cursorMap.Count];
-            var innerTableInfoA = new TableInfo?[cursorMap.Count];
-            var innerIndexCoversJoinBodyA = new bool[cursorMap.Count];
-            for (int i = 0; i < cursorMap.Count; i++) { idxProbeCursorA[i] = -1; idxProbeKeyRegA[i] = -1; idxProbeKeyColsA[i] = 1; }
-            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
-            {
-                if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
-                if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
-                TableInfo? innerTiA = null;
-                int innerCurA = cursorMap[i].cursor;
-                foreach (var (_, t, c) in ctx.Tables) if (c == innerCurA) { innerTiA = t; break; }
-                innerTableInfoA[i] = innerTiA;
-
-                var plannedJoinKindA = i < physicalJoinStrategiesA.Count
-                    ? physicalJoinStrategiesA[i]
-                    : PhysicalPlanKind.NestedLoopJoin;
-
-                if (matchedRegsA[i] < 0 && plannedJoinKindA == PhysicalPlanKind.RowidLookupJoin)
-                    rowidProbeExprA[i] = TryGetRowidJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx);
-
-                if (rowidProbeExprA[i] == null && plannedJoinKindA == PhysicalPlanKind.IndexedJoin)
-                {
-                    indexProbeA[i] = TryGetIndexJoinProbe(joinOnCondsA[i], innerCurA, innerTiA, ctx, schema);
-                    if (indexProbeA[i] != null &&
-                        IndexProbeRefsPriorIndexProbe(indexProbeA[i]!.Value, i, cursorMap, indexProbeA, ctx))
-                    {
-                        indexProbeA[i] = null;
-                    }
-                    if (indexProbeA[i] != null && innerTiA != null)
-                    {
-                        innerIndexInfoA[i] = schema.FindIndex(indexProbeA[i]!.Value.IndexName);
-                        innerTableInfoA[i] = innerTiA;
-                    }
-                }
-            }
-
-            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
-            {
-                if (indexProbeA[i] == null || indexProbeA[i]!.Value.Residual != null)
-                    continue;
-                if (InnerCursorRefsRequireOnlyRowid(sel, resultExprs, aggInfoList, nonAggInfoList,
-                        cursorMap[i].cursor, ctx))
-                    indexProbeRowidOnlyA[i] = true;
-            }
-
-            var hashJoinKeyA = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count];
-            var hashJoinHtIdA = new int[cursorMap.Count];
-            var hashJoinMatchTopA = new int[cursorMap.Count];
-            var hashJoinMatchRegA = new int[cursorMap.Count];
-            var hashJoinNoMatchLabelA = new int[cursorMap.Count];
-            int nextHtIdA = 100;
-            for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
-            {
-                if (i >= physicalJoinStrategiesA.Count || physicalJoinStrategiesA[i] != PhysicalPlanKind.HashJoin) continue;
-                if (rowidProbeExprA[i] != null || indexProbeA[i] != null) continue;
-                if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
-                if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
-                var hk = TryGetHashJoinKey(joinOnCondsA[i], cursorMap[i].cursor, ctx);
-                if (hk != null && !ExprRefsPriorIndexProbe(hk.Value.OuterKey, i, cursorMap, indexProbeA, ctx))
-                {
-                    hashJoinKeyA[i] = hk;
-                    hashJoinHtIdA[i] = nextHtIdA++;
-                }
-            }
+            var joinState = AnalyzeLegacyAggregateJoinState(
+                sel,
+                selectPlan,
+                schema,
+                ctx,
+                cursorMap,
+                rTreeCursors,
+                tvfJoinInfo,
+                resultExprs,
+                aggInfoList,
+                nonAggInfoList);
+            var joinOnCondsA = joinState.JoinOnConds;
+            var matchedRegsA = joinState.MatchedRegs;
+            var rowidProbeExprA = joinState.RowidProbeExpr;
+            var indexProbeA = joinState.IndexProbe;
+            var indexProbeRowidOnlyA = joinState.IndexProbeRowidOnly;
+            var idxProbeCursorA = joinState.IdxProbeCursor;
+            var idxProbeKeyRegA = joinState.IdxProbeKeyReg;
+            var idxProbeKeyColsA = joinState.IdxProbeKeyCols;
+            var innerIndexInfoA = joinState.InnerIndexInfo;
+            var innerTableInfoA = joinState.InnerTableInfo;
+            var innerIndexCoversJoinBodyA = joinState.InnerIndexCoversJoinBody;
+            var hashJoinKeyA = joinState.HashJoinKey;
+            var hashJoinHtIdA = joinState.HashJoinHtId;
+            var hashJoinMatchTopA = joinState.HashJoinMatchTop;
+            var hashJoinMatchRegA = joinState.HashJoinMatchReg;
+            var hashJoinNoMatchLabelA = joinState.HashJoinNoMatchLabel;
 
             var streamingPlan = AnalyzeLegacyAggregateStreamingPlan(
                 sel,
@@ -174,31 +117,13 @@ public static partial class SelectCompiler
             bool isOuterKeyStreamingGroupBy = streamingPlan.IsOuterKeyStreamingGroupBy;
             bool isCoveringGroupBy = streamingPlan.IsCoveringGroupBy;
 
-            bool canUseHashGroupByFastPath =
-                hasGroupBy &&
-                cursorMap.Count == 1 &&
-                !isStreamingGroupBy &&
-                hiddenWrappedAggs.Count == 0 &&
-                wrappedAggColSet.Count == 0 &&
-                filterSlotMap.Count == 0 &&
-                !sel.Distinct &&
-                groupedStoredNonAggInfoList.Count == 0 &&
-                allGroupKeysProjected &&
-                !hasHiddenHavingAggs;
-
-            bool canUseHashGroupByJoinFastPath =
-                hasGroupBy &&
-                cursorMap.Count > 1 &&
-                !isStreamingGroupBy &&
-                !isOuterKeyStreamingGroupBy &&
-                hiddenWrappedAggs.Count == 0 &&
-                wrappedAggColSet.Count == 0 &&
-                filterSlotMap.Count == 0 &&
-                !sel.Distinct &&
-                groupedStoredNonAggInfoList.Count == 0 &&
-                allGroupKeysProjected &&
-                !hasHiddenHavingAggs &&
-                !sel.From.Any(fi => (fi.Join & JoinType.Full) != 0);
+            var executionModes = AnalyzeLegacyAggregateExecutionModes(
+                sel,
+                cursorMap,
+                aggregateShape,
+                hasGroupBy,
+                isStreamingGroupBy,
+                isOuterKeyStreamingGroupBy);
 
             if (isStreamingGroupBy && orderByMatchesGroupBy)
             {
@@ -208,28 +133,15 @@ public static partial class SelectCompiler
 
             if (hasAggOrderBy)
             {
-                aggOutSorterCur = cursorCount++;
-                b.AllocCursor(aggOutSorterCur + 1);
-                var descFlagsOut = new int[nAggOrderBy];
-                for (int k = 0; k < nAggOrderBy; k++)
-                    descFlagsOut[k] = sel.OrderBy![k].Desc ? 1 : 0;
-
-                b.AddOp4(Opcode.SorterOpen, aggOutSorterCur, nAggOrderBy, 0,
-                         new P4Union { Ai = descFlagsOut }, P4Type.IntArray);
-                if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null && !sel.WithTies)
-                {
-                    var sortMeta = new SortMetadata
-                    {
-                        SorterCursor = aggOutSorterCur,
-                        UseExternalSort = true,
-                        Limit = (int)sel.Limit.IntVal,
-                        SortColumnCount = nAggOrderBy,
-                        SortDescending = descFlagsOut.Length > 0 && descFlagsOut[0] == 1
-                    };
-                    b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
-                    b.Vdbe.SortMetadata[aggOutSorterCur] = sortMeta;
-                }
-                aggOutSortBase = ctx.AllocTemp(nAggOrderBy + nCols);
+                var aggregateOrderOutput = SetupLegacyAggregateOrderOutput(
+                    sel,
+                    nCols,
+                    nAggOrderBy,
+                    ctx,
+                    b,
+                    ref cursorCount);
+                aggOutSorterCur = aggregateOrderOutput.SorterCursor;
+                aggOutSortBase = aggregateOrderOutput.SortBase;
             }
 
             if (isStreamingGroupBy)
@@ -254,7 +166,7 @@ public static partial class SelectCompiler
                     aggLimitReg,
                     aggOffsetReg);
             }
-            else if (canUseHashGroupByFastPath)
+            else if (executionModes.CanUseHashGroupByFastPath)
             {
                 EmitHashGroupByFastPath(
                     sel,
@@ -276,7 +188,7 @@ public static partial class SelectCompiler
             }
             else if (hasGroupBy)
             {
-                bool useJoinHashAgg = canUseHashGroupByJoinFastPath;
+                bool useJoinHashAgg = executionModes.CanUseHashGroupByJoinFastPath;
                 int groupAggStateId = -1;
                 GroupAggSpec? groupAggSpec = null;
                 int groupKeyBase = -1;
@@ -555,64 +467,27 @@ public static partial class SelectCompiler
                     cursorMap,
                     matchedRegsA);
 
-                if (cursorMap.Count == 2 &&
-                    noGroupScan.OuterRowidPlan != null &&
-                    matchedRegsA.All(r => r < 0) &&
-                    rowidProbeExprA[1] != null &&
-                    indexProbeA[1] == null &&
-                    !hasAggOrderBy &&
-                    hiddenWrappedAggs.Count == 0 &&
-                    TryGetFastRowidJoinSumColumns(
-                        resultExprs,
-                        rowidProbeExprA[1],
-                        cursorMap[0].cursor,
-                        noGroupScan.OuterTableInfo,
-                        cursorMap[1].cursor,
-                        noGroupScan.LateWhere,
-                        sel.Having,
-                        aggInfoList,
-                        nonAggInfoList.Count,
+                if (TryEmitFastNoGroupRowidJoinAggregate(
+                        new FastNoGroupRowidJoinAggregateContext
+                        {
+                            Sel = sel,
+                            Scan = noGroupScan,
+                            ResultExprs = resultExprs,
+                            ResultBase = resultBase,
+                            NCols = nCols,
+                            CursorMap = cursorMap,
+                            MatchedRegs = matchedRegsA,
+                            RowidProbeExpr = rowidProbeExprA,
+                            IndexProbe = indexProbeA,
+                            InnerTableInfo = innerTableInfoA,
+                            AggInfoList = aggInfoList,
+                            NonAggInfoList = nonAggInfoList,
+                            HasAggregateOrderBy = hasAggOrderBy,
+                            HiddenWrappedAggregateCount = hiddenWrappedAggs.Count
+                        },
                         ctx,
-                        out int fastJoinColumn,
-                        out int fastSumColumn) &&
-                    InnerCursorUnusedAfterPlanning(noGroupScan.LateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
-                        resultExprs, aggInfoList, nonAggInfoList, cursorMap[1].cursor, ctx))
+                        b))
                 {
-                    int lowerReg = -1;
-                    int lowerStrict = 0;
-                    int upperReg = -1;
-                    int upperMode = 0;
-
-                    if (noGroupScan.OuterRowidPlan.Type == QueryPlan.PlanType.RowidEquality)
-                    {
-                        ExprCompiler.Compile(noGroupScan.OuterRowidPlan.EqualityTerm!.Value.ValueExpr, noGroupScan.OuterRowidKeyReg, ctx);
-                        lowerReg = noGroupScan.OuterRowidKeyReg;
-                        upperReg = noGroupScan.OuterRowidKeyReg;
-                        upperMode = 2;
-                    }
-                    else
-                    {
-                        if (noGroupScan.OuterRowidPlan.LowerBound != null)
-                        {
-                            ExprCompiler.Compile(noGroupScan.OuterRowidPlan.LowerBound.Value.ValueExpr, noGroupScan.OuterRowidKeyReg, ctx);
-                            lowerReg = noGroupScan.OuterRowidKeyReg;
-                            lowerStrict = noGroupScan.OuterRowidPlan.LowerOp == ">" ? 1 : 0;
-                        }
-
-                        if (noGroupScan.OuterRowidPlan.UpperBound != null)
-                        {
-                            ExprCompiler.Compile(noGroupScan.OuterRowidPlan.UpperBound.Value.ValueExpr, noGroupScan.OuterRowidUpperReg, ctx);
-                            upperReg = noGroupScan.OuterRowidUpperReg;
-                            upperMode = noGroupScan.OuterRowidPlan.UpperOp == "<=" ? 2 : 1;
-                        }
-                    }
-
-                    int useSmallInnerRowidSet = ShouldUseRowidPayloadCache(innerTableInfoA[1]) ? 1 : 0;
-                    b.AddOp4(Opcode.RowidJoinSum, cursorMap[0].cursor, cursorMap[1].cursor, resultBase,
-                        new P4Union { Ai = new[] { fastJoinColumn, fastSumColumn, lowerReg, lowerStrict, upperReg, upperMode, useSmallInnerRowidSet } },
-                        P4Type.IntArray);
-                    b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-                    EmitLegacyResultMetadata(resultExprs, nCols, -1, 0, b);
                     return;
                 }
 

@@ -18,6 +18,188 @@ public static partial class SelectCompiler
         public bool IsCoveringGroupBy;
     }
 
+    private sealed class LegacyAggregateJoinState
+    {
+        public Expr?[] JoinOnConds = [];
+        public int[] MatchedRegs = [];
+        public Expr?[] RowidProbeExpr = [];
+        public IndexJoinProbe?[] IndexProbe = [];
+        public bool[] IndexProbeRowidOnly = [];
+        public int[] IdxProbeCursor = [];
+        public int[] IdxProbeKeyReg = [];
+        public int[] IdxProbeKeyCols = [];
+        public IndexInfo?[] InnerIndexInfo = [];
+        public TableInfo?[] InnerTableInfo = [];
+        public bool[] InnerIndexCoversJoinBody = [];
+        public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
+        public int[] HashJoinHtId = [];
+        public int[] HashJoinMatchTop = [];
+        public int[] HashJoinMatchReg = [];
+        public int[] HashJoinNoMatchLabel = [];
+    }
+
+    private sealed class LegacyAggregateExecutionModes
+    {
+        public bool CanUseHashGroupByFastPath;
+        public bool CanUseHashGroupByJoinFastPath;
+    }
+
+    private static LegacyAggregateJoinState AnalyzeLegacyAggregateJoinState(
+        Select sel,
+        SelectPlan selectPlan,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        List<(int cursor, int endLabel)> cursorMap,
+        Dictionary<int, (TableInfo ti, string? alias)> rTreeCursors,
+        Dictionary<int, (string funcName, List<Expr> args, int argReg)> tvfJoinInfo,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        List<(int ci, int slot)> nonAggInfoList)
+    {
+        var state = new LegacyAggregateJoinState
+        {
+            JoinOnConds = new Expr?[cursorMap.Count],
+            MatchedRegs = new int[cursorMap.Count],
+            RowidProbeExpr = new Expr?[cursorMap.Count],
+            IndexProbe = new IndexJoinProbe?[cursorMap.Count],
+            IndexProbeRowidOnly = new bool[cursorMap.Count],
+            IdxProbeCursor = new int[cursorMap.Count],
+            IdxProbeKeyReg = new int[cursorMap.Count],
+            IdxProbeKeyCols = new int[cursorMap.Count],
+            InnerIndexInfo = new IndexInfo?[cursorMap.Count],
+            InnerTableInfo = new TableInfo?[cursorMap.Count],
+            InnerIndexCoversJoinBody = new bool[cursorMap.Count],
+            HashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count],
+            HashJoinHtId = new int[cursorMap.Count],
+            HashJoinMatchTop = new int[cursorMap.Count],
+            HashJoinMatchReg = new int[cursorMap.Count],
+            HashJoinNoMatchLabel = new int[cursorMap.Count]
+        };
+
+        for (int i = 0; i < cursorMap.Count; i++)
+        {
+            state.MatchedRegs[i] = -1;
+            state.IdxProbeCursor[i] = -1;
+            state.IdxProbeKeyReg[i] = -1;
+            state.IdxProbeKeyCols[i] = 1;
+        }
+
+        for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+        {
+            var fi = sel.From[i];
+            state.JoinOnConds[i] = BuildJoinCondExpr(fi);
+            if ((fi.Join & (JoinType.Left | JoinType.Full)) != 0)
+                state.MatchedRegs[i] = ctx.AllocTemp();
+        }
+
+        var physicalJoinStrategies = selectPlan.JoinStrategies;
+        for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+        {
+            if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
+            if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
+
+            TableInfo? innerTable = null;
+            int innerCursor = cursorMap[i].cursor;
+            foreach (var (_, table, cursor) in ctx.Tables)
+            {
+                if (cursor != innerCursor)
+                    continue;
+
+                innerTable = table;
+                break;
+            }
+
+            state.InnerTableInfo[i] = innerTable;
+
+            var plannedJoinKind = i < physicalJoinStrategies.Count
+                ? physicalJoinStrategies[i]
+                : PhysicalPlanKind.NestedLoopJoin;
+
+            if (state.MatchedRegs[i] < 0 && plannedJoinKind == PhysicalPlanKind.RowidLookupJoin)
+                state.RowidProbeExpr[i] = TryGetRowidJoinProbe(state.JoinOnConds[i], innerCursor, innerTable, ctx);
+
+            if (state.RowidProbeExpr[i] == null && plannedJoinKind == PhysicalPlanKind.IndexedJoin)
+            {
+                state.IndexProbe[i] = TryGetIndexJoinProbe(state.JoinOnConds[i], innerCursor, innerTable, ctx, schema);
+                if (state.IndexProbe[i] != null &&
+                    IndexProbeRefsPriorIndexProbe(state.IndexProbe[i]!.Value, i, cursorMap, state.IndexProbe, ctx))
+                {
+                    state.IndexProbe[i] = null;
+                }
+
+                if (state.IndexProbe[i] != null && innerTable != null)
+                {
+                    state.InnerIndexInfo[i] = schema.FindIndex(state.IndexProbe[i]!.Value.IndexName);
+                    state.InnerTableInfo[i] = innerTable;
+                }
+            }
+        }
+
+        for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+        {
+            if (state.IndexProbe[i] == null || state.IndexProbe[i]!.Value.Residual != null)
+                continue;
+
+            if (InnerCursorRefsRequireOnlyRowid(sel, resultExprs, aggInfoList, nonAggInfoList,
+                    cursorMap[i].cursor, ctx))
+                state.IndexProbeRowidOnly[i] = true;
+        }
+
+        int nextHashTableId = 100;
+        for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
+        {
+            if (i >= physicalJoinStrategies.Count || physicalJoinStrategies[i] != PhysicalPlanKind.HashJoin) continue;
+            if (state.RowidProbeExpr[i] != null || state.IndexProbe[i] != null) continue;
+            if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
+            if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
+
+            var hashJoinKey = TryGetHashJoinKey(state.JoinOnConds[i], cursorMap[i].cursor, ctx);
+            if (hashJoinKey != null && !ExprRefsPriorIndexProbe(hashJoinKey.Value.OuterKey, i, cursorMap,
+                    state.IndexProbe, ctx))
+            {
+                state.HashJoinKey[i] = hashJoinKey;
+                state.HashJoinHtId[i] = nextHashTableId++;
+            }
+        }
+
+        return state;
+    }
+
+    private static LegacyAggregateExecutionModes AnalyzeLegacyAggregateExecutionModes(
+        Select sel,
+        List<(int cursor, int endLabel)> cursorMap,
+        LegacyAggregateShape aggregateShape,
+        bool hasGroupBy,
+        bool isStreamingGroupBy,
+        bool isOuterKeyStreamingGroupBy)
+    {
+        bool shapeCanUseHashGroupBy =
+            aggregateShape.HiddenWrappedAggs.Count == 0 &&
+            aggregateShape.WrappedAggColSet.Count == 0 &&
+            aggregateShape.FilterSlotMap.Count == 0 &&
+            !sel.Distinct &&
+            aggregateShape.GroupedStoredNonAggInfoList.Count == 0 &&
+            aggregateShape.AllGroupKeysProjected &&
+            !aggregateShape.HasHiddenHavingAggs;
+
+        return new LegacyAggregateExecutionModes
+        {
+            CanUseHashGroupByFastPath =
+                hasGroupBy &&
+                cursorMap.Count == 1 &&
+                !isStreamingGroupBy &&
+                shapeCanUseHashGroupBy,
+
+            CanUseHashGroupByJoinFastPath =
+                hasGroupBy &&
+                cursorMap.Count > 1 &&
+                !isStreamingGroupBy &&
+                !isOuterKeyStreamingGroupBy &&
+                shapeCanUseHashGroupBy &&
+                !sel.From.Any(fi => (fi.Join & JoinType.Full) != 0)
+        };
+    }
+
     private static LegacyAggregateStreamingPlan AnalyzeLegacyAggregateStreamingPlan(
         Select sel,
         DatabaseSchema schema,
