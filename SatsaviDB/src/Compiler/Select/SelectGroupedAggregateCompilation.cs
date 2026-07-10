@@ -263,6 +263,62 @@ public static partial class SelectCompiler
             new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
     }
 
+    private static void EmitHashGroupByFastPath(
+        Select sel,
+        CompileContext ctx,
+        VdbeBuilder b,
+        List<(int cursor, int endLabel)> cursorMap,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        int nGroupBy,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int[] groupKeyResultColumns,
+        int aggOutSorterCur,
+        int nAggOrderBy,
+        int aggOutSortBase,
+        int aggLimitReg,
+        int aggOffsetReg,
+        ref int cursorCount)
+    {
+        int groupAggStateId = cursorCount++;
+        var groupAggSpec = BuildGroupAggSpec(groupAggStateId, nGroupBy, resultExprs,
+            aggInfoList, groupKeyResultColumns);
+
+        b.AddOp4(Opcode.GroupAggOpen, groupAggStateId, 0, 0,
+            new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+
+        int groupKeyBase = ctx.AllocTemp(nGroupBy);
+        int groupArgBase = groupAggSpec.ArgSlotCount > 0 ? ctx.AllocTemp(groupAggSpec.ArgSlotCount) : 0;
+
+        b.AddOp2(Opcode.Rewind, cursorMap[0].cursor, cursorMap[0].endLabel);
+        int hashLoopTop = b.Vdbe.NOp;
+
+        int hashSkipLabel = b.MakeLabel();
+        if (sel.Where != null)
+        {
+            int condReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Where, condReg, ctx);
+            b.AddOp2(Opcode.IfNot, condReg, hashSkipLabel);
+        }
+
+        EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
+            groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec);
+        b.ResolveLabel(hashSkipLabel);
+
+        b.AddOp2(Opcode.Next, cursorMap[0].cursor, hashLoopTop);
+        b.ResolveLabel(cursorMap[0].endLabel);
+
+        var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var hashHavingExprMap = new Dictionary<Expr, int>();
+        BuildGroupedHavingResultMaps(sel, resultExprs, aggInfoList, groupKeyResultColumns,
+            resultBase, hashHavingMap, hashHavingExprMap);
+
+        EmitGroupAggResults(sel, resultBase, nCols, groupAggStateId, ctx, b, groupAggSpec,
+            hashHavingMap, aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy,
+            aggLimitReg, aggOffsetReg, hashHavingExprMap);
+    }
+
     private static void EmitGroupedSorterInsertRow(
         Select sel,
         VdbeBuilder b,
