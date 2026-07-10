@@ -278,6 +278,36 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void CoveredIndexMultiPointResidual_AvoidsTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_in_cover_residual (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_in_cover_residual_category ON physical_index_in_cover_residual(category)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_in_cover_residual_category_name ON physical_index_in_cover_residual(category, name)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_cover_residual VALUES (1, 3, 'keep')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_cover_residual VALUES (2, 3, 'drop')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_cover_residual VALUES (3, 9, 'keep')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in_cover_residual VALUES (4, 11, 'keep')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, name FROM physical_index_in_cover_residual WHERE category IN (3, 9) AND name = 'keep' ORDER BY category");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "3", "keep" }, rows[0]);
+        Assert.Equal(new[] { "9", "keep" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT category, name FROM physical_index_in_cover_residual WHERE category IN (3, 9) AND name = 'keep' ORDER BY category");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+        Assert.Contains(explain, r => r[1] == "IndexColumnStringNe");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
     public void IndexLikePrefixProjection_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_index_like_prefix (id INTEGER PRIMARY KEY, name TEXT)");
@@ -331,6 +361,36 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void CoveredIndexLikePrefixResidual_AvoidsTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_like_cover_residual (id INTEGER PRIMARY KEY, name TEXT, tag TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_like_cover_residual_name ON physical_index_like_cover_residual(name)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_like_cover_residual_name_tag ON physical_index_like_cover_residual(name, tag)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_cover_residual VALUES (1, 'Prod00100', 'keep')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_cover_residual VALUES (2, 'prod00101', 'drop')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_cover_residual VALUES (3, 'prod00102', 'keep')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_cover_residual VALUES (4, 'Other', 'keep')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT name, tag FROM physical_index_like_cover_residual WHERE name LIKE 'prod001%' AND tag = 'keep' ORDER BY name");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => r[0] == "Prod00100" && r[1] == "keep");
+        Assert.Contains(rows, r => r[0] == "prod00102" && r[1] == "keep");
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT name, tag FROM physical_index_like_cover_residual WHERE name LIKE 'prod001%' AND tag = 'keep' ORDER BY name");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "IndexColumnStringNe");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
     public void CaseSensitiveLikeBackedIndexRange_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
@@ -356,6 +416,63 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "SeekGE");
         Assert.Contains(explain, r => r[1] == "IdxGE");
         Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.DoesNotContain(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
+    public void CaseSensitiveLikeBackedIndexRange_WithTableResidualStaysPhysical()
+    {
+        DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(_conn, "CREATE TABLE physical_case_like_range_residual (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_case_like_range_residual_name ON physical_case_like_range_residual(name)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range_residual VALUES (1, 'Prod00100', 30)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range_residual VALUES (2, 'Prod00101', 18)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range_residual VALUES (3, 'prod00102', 40)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range_residual VALUES (4, 'Prod00200', 50)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, age FROM physical_case_like_range_residual WHERE name LIKE 'Prod001%' AND age > 20 ORDER BY id");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "1", "30" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, age FROM physical_case_like_range_residual WHERE name LIKE 'Prod001%' AND age > 20 ORDER BY id");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "NotExists");
+        Assert.Contains(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
+    public void CaseSensitiveLikeBackedCoveringIndexRange_WithResidualAvoidsTableLookup()
+    {
+        DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(_conn, "CREATE TABLE physical_case_like_cover_residual (id INTEGER PRIMARY KEY, name TEXT, tag TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_case_like_cover_residual_name_tag ON physical_case_like_cover_residual(name, tag)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_cover_residual VALUES (1, 'Prod00100', 'keep')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_cover_residual VALUES (2, 'Prod00101', 'drop')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_cover_residual VALUES (3, 'prod00102', 'keep')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_cover_residual VALUES (4, 'Prod00200', 'keep')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT name, tag FROM physical_case_like_cover_residual WHERE name LIKE 'Prod001%' AND tag = 'keep' ORDER BY name");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "Prod00100", "keep" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT name, tag FROM physical_case_like_cover_residual WHERE name LIKE 'Prod001%' AND tag = 'keep' ORDER BY name");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "IndexColumnStringNe");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
         Assert.DoesNotContain(explain, r => r[1] == "IfNot");
     }
 
@@ -491,6 +608,32 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "OpenIndex");
         Assert.Contains(explain, r => r[1] == "Rewind");
         Assert.Contains(explain, r => r[1] == "IdxRowid");
+        Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
+    public void CoveredIndexScanProjection_AvoidsTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_scan_cover (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_scan_cover_age_name ON physical_index_scan_cover(age, name)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan_cover VALUES (1, 40, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan_cover VALUES (2, 20, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_scan_cover VALUES (3, 30, 'Bob')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, age, name FROM physical_index_scan_cover ORDER BY age");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "2", "20", "Alice" }, rows[0]);
+        Assert.Equal(new[] { "3", "30", "Bob" }, rows[1]);
+        Assert.Equal(new[] { "1", "40", "Cara" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, age, name FROM physical_index_scan_cover ORDER BY age");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "Rewind");
+        Assert.Contains(explain, r => r[1] == "IdxRowid");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
         Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
     }
 
@@ -1108,6 +1251,34 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void FilteredAggregate_WithInWhereUsesCoveringIndexWithoutTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_in_cover (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_in_cover_category ON physical_filtered_agg_in_cover(category)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_in_cover_category_amount ON physical_filtered_agg_in_cover(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in_cover VALUES (1, 3, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in_cover VALUES (2, 7, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in_cover VALUES (3, 9, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in_cover VALUES (4, 11, 40)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_in_cover WHERE category IN (3, 9)");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "25" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_in_cover WHERE category IN (3, 9)");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+    }
+
+    [Fact]
     public void FilteredAggregate_WithLikePrefixUsesPhysicalIndexRange()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_like (id INTEGER PRIMARY KEY, name TEXT, amount INTEGER)");
@@ -1128,6 +1299,33 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "SeekGE");
         Assert.Contains(explain, r => r[1] == "IdxGE");
         Assert.Contains(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
+    public void FilteredAggregate_WithLikePrefixUsesCoveringIndexWithoutTableLookup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_like_cover (id INTEGER PRIMARY KEY, name TEXT, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_like_cover_name ON physical_filtered_agg_like_cover(name)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_like_cover_name_amount ON physical_filtered_agg_like_cover(name, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_like_cover VALUES (1, 'Prod00100', 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_like_cover VALUES (2, 'prod00101', 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_like_cover VALUES (3, 'Other', 20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_like_cover WHERE name LIKE 'prod001%'");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "15" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_like_cover WHERE name LIKE 'prod001%'");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
     }
 
     [Fact]

@@ -1,13 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
 using SatsaviDB.Functions;
 using SatsaviDB.Utils.Caching;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
-internal static class PhysicalPlanCompiler
+internal static partial class PhysicalPlanCompiler
 {
     private const string Marker = "physical-plan compiler";
 
@@ -21,37 +20,6 @@ internal static class PhysicalPlanCompiler
         IndexRangeScan,
         IndexMultiPointScan,
         IndexLikePrefixRangeScan,
-    }
-
-    private readonly struct LimitState
-    {
-        public readonly int LimitReg;
-        public readonly int OffsetReg;
-
-        public LimitState(int limitReg, int offsetReg)
-        {
-            LimitReg = limitReg;
-            OffsetReg = offsetReg;
-        }
-
-        public bool HasLimit => LimitReg >= 0;
-        public bool HasOffset => OffsetReg >= 0;
-    }
-
-    private readonly struct SortState
-    {
-        public readonly int Cursor;
-        public readonly int SortBase;
-        public readonly int OrderByCount;
-
-        public SortState(int cursor, int sortBase, int orderByCount)
-        {
-            Cursor = cursor;
-            SortBase = sortBase;
-            OrderByCount = orderByCount;
-        }
-
-        public bool HasSort => Cursor >= 0;
     }
 
     public static bool TryCompile(
@@ -97,6 +65,21 @@ internal static class PhysicalPlanCompiler
             TryResolveSingleTable(planningSelect, schema, filteredAggregateAccessNode, out var filteredAggregateTable) &&
             CanCompileAggregateProjection(planningSelect, filteredAggregateTable))
         {
+            if (filteredAggregateAccessNode.AccessPath is { IndexName: not null } filteredAggregateAccessPath &&
+                filteredAggregateAccessKind is (AccessKind.IndexSeek or AccessKind.IndexRangeScan or
+                    AccessKind.IndexMultiPointScan or AccessKind.IndexLikePrefixRangeScan) &&
+                TryFindCoveringAggregateReplacementAccessPath(
+                    planningSelect,
+                    filteredAggregateTable,
+                    filteredAggregateAccessPath,
+                    schema,
+                    out var coveringAggregateAccessPath))
+            {
+                filteredAggregateAccessNode = CloneAccessNodeWithAccessPath(
+                    filteredAggregateAccessNode,
+                    coveringAggregateAccessPath);
+            }
+
             if (IsCountStarSelect(planningSelect) &&
                 TryEmitIndexedFilteredCountStarAggregate(
                     planningSelect,
@@ -134,7 +117,8 @@ internal static class PhysicalPlanCompiler
 
         var accessPath = accessNode.AccessPath;
         if (accessPath?.IndexName != null &&
-            accessKind is AccessKind.IndexSeek or AccessKind.IndexRangeScan &&
+            accessKind is (AccessKind.IndexSeek or AccessKind.IndexRangeScan or
+                AccessKind.IndexMultiPointScan or AccessKind.IndexLikePrefixRangeScan) &&
             TryFindCoveringReplacementAccessPath(
                 executionSelect,
                 table,
@@ -190,12 +174,6 @@ internal static class PhysicalPlanCompiler
             case AccessKind.IndexRangeScan:
                 if (accessPath == null)
                     return false;
-                if (IsLikePrefixBackedIndexRange(accessPath) &&
-                    accessPath.RemainingTerms.Count > 0 &&
-                    !IsSingleLikePrefixPredicateCoveredByRange(executionSelect.Where, accessPath))
-                {
-                    return false;
-                }
                 EmitSimpleIndexRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexMultiPointScan:
@@ -1228,14 +1206,14 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForFilteredAggregate(
+            select, table, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int resultBase = b.AllocReg(select.Columns.Count);
         int endLabel = b.MakeLabel();
 
         int loopTop = EmitIndexEqualityPosition(accessPath, indexCursor, ctx, b, endLabel);
-        EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+        EmitFilteredAggregateIndexRow(select, table, accessPath, index, tableCursor, indexCursor, resultBase, ctx, b, covering);
         b.AddOp2(Opcode.Next, indexCursor, loopTop);
         b.ResolveLabel(endLabel);
         EmitAggregateFinal(select, resultBase, b);
@@ -1252,14 +1230,14 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForFilteredAggregate(
+            select, table, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int resultBase = b.AllocReg(select.Columns.Count);
         int endLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
         int loopTop = b.Vdbe.NOp;
-        EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+        EmitFilteredAggregateIndexRow(select, table, accessPath, index, tableCursor, indexCursor, resultBase, ctx, b, covering);
         b.AddOp2(Opcode.Next, indexCursor, loopTop);
         b.ResolveLabel(endLabel);
         EmitAggregateFinal(select, resultBase, b);
@@ -1276,9 +1254,9 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForFilteredAggregate(
+            select, table, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int resultBase = b.AllocReg(select.Columns.Count);
         int keyReg = ctx.AllocTemp();
 
@@ -1290,7 +1268,7 @@ internal static class PhysicalPlanCompiler
 
             int loopTop = b.Vdbe.NOp;
             b.AddOp4Int(Opcode.IdxGT, indexCursor, nextValueLabel, keyReg, 1);
-            EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+            EmitFilteredAggregateIndexRow(select, table, accessPath, index, tableCursor, indexCursor, resultBase, ctx, b, covering);
             b.AddOp2(Opcode.Next, indexCursor, loopTop);
             b.ResolveLabel(nextValueLabel);
         }
@@ -1309,9 +1287,9 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForFilteredAggregate(
+            select, table, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int resultBase = b.AllocReg(select.Columns.Count);
         int lowerReg = ctx.AllocTemp();
         int upperReg = ctx.AllocTemp();
@@ -1329,7 +1307,7 @@ internal static class PhysicalPlanCompiler
 
             int loopTop = b.Vdbe.NOp;
             b.AddOp4Int(Opcode.IdxGE, indexCursor, nextPrefixLabel, upperReg, 1);
-            EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+            EmitFilteredAggregateIndexRow(select, table, accessPath, index, tableCursor, indexCursor, resultBase, ctx, b, covering);
             b.AddOp2(Opcode.Next, indexCursor, loopTop);
             b.ResolveLabel(nextPrefixLabel);
         }
@@ -1348,15 +1326,15 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForFilteredAggregate(
+            select, table, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int resultBase = b.AllocReg(select.Columns.Count);
         int endLabel = b.MakeLabel();
 
         int loopTop = EmitIndexRangePosition(accessPath, indexCursor, ctx, b, endLabel);
 
-        EmitFilteredAggregateIndexRow(select, tableCursor, indexCursor, resultBase, ctx, b);
+        EmitFilteredAggregateIndexRow(select, table, accessPath, index, tableCursor, indexCursor, resultBase, ctx, b, covering);
         b.AddOp2(Opcode.Next, indexCursor, loopTop);
         b.ResolveLabel(endLabel);
         EmitAggregateFinal(select, resultBase, b);
@@ -1364,17 +1342,49 @@ internal static class PhysicalPlanCompiler
 
     private static void EmitFilteredAggregateIndexRow(
         Select select,
+        TableInfo table,
+        QueryPlan accessPath,
+        IndexInfo? index,
         int tableCursor,
         int indexCursor,
         int resultBase,
         CompileContext ctx,
-        VdbeBuilder b)
+        VdbeBuilder b,
+        bool covering)
     {
-        int rowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
         int skipRowLabel = b.MakeLabel();
-        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        if (!covering)
+        {
+            int rowidReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+            b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        }
+
+        if (covering &&
+            accessPath.Type == QueryPlan.PlanType.IndexLikePrefixRange &&
+            TryEmitCoveredAggregateResidual(accessPath, index, table, indexCursor, b, skipRowLabel))
+        {
+            EmitAggregateSteps(select, resultBase, ctx, b);
+            b.ResolveLabel(skipRowLabel);
+            return;
+        }
+
         EmitFilteredAggregateCurrentRow(select, resultBase, ctx, b, skipRowLabel);
+    }
+
+    private static bool TryEmitCoveredAggregateResidual(
+        QueryPlan accessPath,
+        IndexInfo? index,
+        TableInfo table,
+        int indexCursor,
+        VdbeBuilder b,
+        int skipRowLabel)
+    {
+        if (accessPath.RemainingTerms.Count == 0)
+            return true;
+
+        return index != null &&
+            TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index, table, indexCursor, b, skipRowLabel);
     }
 
     private static void EmitFilteredAggregateCurrentRow(
@@ -1616,19 +1626,10 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        var index = schema.FindIndex(accessPath.IndexName!);
         if (reverseEqualityPrefixScan)
             needsSort = false;
-        bool covering = index != null &&
-            CanUseCoveringIndex(select, table, index, projectedColumns);
-        if (covering)
-            OpenReadIndex(accessPath.IndexName!, indexCursor, b);
-        else
-            OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
-
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
-        if (covering)
-            AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
+        bool covering = OpenIndexForProjection(
+            select, table, projectedColumns, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
@@ -1681,19 +1682,22 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForProjection(
+            select, table, projectedColumns, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out _);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
         b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
         int loopTop = b.Vdbe.NOp;
 
-        int rowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
         int skipRowLabel = b.MakeLabel();
-        b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        if (!covering)
+        {
+            int rowidReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+            b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+        }
 
         EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
         EmitOutputColumns(select, projectedColumns, tableCursor, sort, b, ctx, skipRowLabel);
@@ -1723,14 +1727,14 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForProjection(
+            select, table, projectedColumns, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
         int keyReg = ctx.AllocTemp();
-        int rowidReg = ctx.AllocTemp();
+        int rowidReg = covering ? -1 : ctx.AllocTemp();
 
         foreach (var valueExpr in accessPath.InValues!)
         {
@@ -1742,10 +1746,16 @@ internal static class PhysicalPlanCompiler
             b.AddOp4Int(Opcode.IdxGT, indexCursor, nextValueLabel, keyReg, 1);
 
             int skipRowLabel = b.MakeLabel();
-            b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
-            b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+            if (!covering)
+            {
+                b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+                b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+            }
 
-            if (select.Where != null && accessPath.RemainingTerms.Count > 0)
+            if (select.Where != null &&
+                accessPath.RemainingTerms.Count > 0 &&
+                (!covering ||
+                 !TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index!, table, indexCursor, b, skipRowLabel)))
             {
                 int condReg = ctx.AllocTemp();
                 ExprCompiler.Compile(select.Where, condReg, ctx);
@@ -1783,15 +1793,15 @@ internal static class PhysicalPlanCompiler
 
         const int tableCursor = 0;
         const int indexCursor = 1;
-        OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
+        bool covering = OpenIndexForProjection(
+            select, table, projectedColumns, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out var index);
 
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
         int lowerReg = ctx.AllocTemp();
         int upperReg = ctx.AllocTemp();
-        int rowidReg = ctx.AllocTemp();
+        int rowidReg = covering ? -1 : ctx.AllocTemp();
 
         foreach (var prefix in accessPath.LikePrefixes!)
         {
@@ -1808,10 +1818,16 @@ internal static class PhysicalPlanCompiler
             b.AddOp4Int(Opcode.IdxGE, indexCursor, nextPrefixLabel, upperReg, 1);
 
             int skipRowLabel = b.MakeLabel();
-            b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
-            b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+            if (!covering)
+            {
+                b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
+                b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
+            }
 
-            if (select.Where != null && accessPath.RemainingTerms.Count > 0)
+            if (select.Where != null &&
+                accessPath.RemainingTerms.Count > 0 &&
+                (!covering ||
+                 !TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index!, table, indexCursor, b, skipRowLabel)))
             {
                 int condReg = ctx.AllocTemp();
                 ExprCompiler.Compile(select.Where, condReg, ctx);
@@ -1874,16 +1890,8 @@ internal static class PhysicalPlanCompiler
         if (reverseRangeScan)
             needsSort = false;
 
-        bool covering = index != null &&
-            CanUseCoveringIndex(select, table, index, projectedColumns);
-        if (covering)
-            OpenReadIndex(accessPath.IndexName!, indexCursor, b);
-        else
-            OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
-
-        var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
-        if (covering)
-            AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
+        bool covering = OpenIndexForProjection(
+            select, table, projectedColumns, accessPath, b, schema, tableCursor, indexCursor, out var ctx, out index);
 
         int endLabel = b.MakeLabel();
         var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
@@ -2125,779 +2133,4 @@ internal static class PhysicalPlanCompiler
         return loopTop;
     }
 
-    private static LimitState EmitLimitSetup(
-        Select select,
-        CompileContext ctx,
-        VdbeBuilder b,
-        int endLabel)
-    {
-        if (select.Limit == null)
-            return new LimitState(-1, -1);
-
-        int limitReg = ctx.AllocTemp();
-        ExprCompiler.Compile(select.Limit, limitReg, ctx);
-        b.AddOp2(Opcode.IfNot, limitReg, endLabel);
-
-        int offsetReg = -1;
-        if (select.Offset != null)
-        {
-            offsetReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Offset, offsetReg, ctx);
-        }
-
-        return new LimitState(limitReg, offsetReg);
-    }
-
-    private static void EmitLimitBeforeRow(LimitState limit, SortState sort, VdbeBuilder b, int skipRowLabel)
-    {
-        if (sort.HasSort)
-            return;
-
-        if (limit.HasOffset)
-            b.AddOp3(Opcode.IfPos, limit.OffsetReg, skipRowLabel, 1);
-    }
-
-    private static void EmitLimitAfterRow(LimitState limit, SortState sort, VdbeBuilder b, int endLabel)
-    {
-        if (sort.HasSort)
-            return;
-
-        if (limit.HasLimit)
-            b.AddOp2(Opcode.DecrJumpZero, limit.LimitReg, endLabel);
-    }
-
-    private static SortState EmitSortSetup(
-        Select select,
-        int resultColumnCount,
-        bool needsSort,
-        CompileContext ctx,
-        VdbeBuilder b)
-    {
-        if (!needsSort)
-            return new SortState(-1, -1, 0);
-
-        int orderByCount = select.OrderBy?.Count ?? 0;
-        if (orderByCount == 0)
-            return new SortState(-1, -1, 0);
-
-        const int sorterCursor = 2;
-        b.AllocCursor(sorterCursor + 1);
-
-        var descFlags = new int[orderByCount];
-        var collFlags = new string?[orderByCount];
-        for (int i = 0; i < orderByCount; i++)
-        {
-            descFlags[i] = select.OrderBy![i].Desc ? 1 : 0;
-            collFlags[i] = ExprCompiler.GetOrderByCollation(select.OrderBy[i].Expr, ctx);
-        }
-
-        b.AddOp4(Opcode.SorterOpen, sorterCursor, orderByCount, 0,
-            new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
-
-        if (select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
-            select.Offset == null &&
-            !select.WithTies)
-        {
-            b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
-            b.Vdbe.SortMetadata[sorterCursor] = new SortMetadata
-            {
-                SorterCursor = sorterCursor,
-                UseExternalSort = true,
-                Limit = (int)select.Limit.IntVal,
-                SortColumnCount = orderByCount,
-                SortDescending = descFlags.Length > 0 && descFlags[0] == 1
-            };
-        }
-
-        int sortBase = ctx.AllocTemp(orderByCount + resultColumnCount);
-        return new SortState(sorterCursor, sortBase, orderByCount);
-    }
-
-    private static void EmitOutputColumns(
-        Select select,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        int cursor,
-        SortState sort,
-        VdbeBuilder b,
-        CompileContext ctx,
-        int skipRowLabel)
-    {
-        if (!sort.HasSort)
-        {
-            EmitProjectedColumns(select, projectedColumns, cursor, b, ctx);
-            return;
-        }
-
-        for (int i = 0; i < sort.OrderByCount; i++)
-            ExprCompiler.Compile(select.OrderBy![i].Expr, sort.SortBase + i, ctx);
-
-        if (CanUseSorterCheck(select))
-            b.AddOp3(Opcode.SorterCheck, sort.Cursor, skipRowLabel, sort.SortBase);
-
-        int resultBase = sort.SortBase + sort.OrderByCount;
-        for (int i = 0; i < projectedColumns.Count; i++)
-        {
-            int sortKeyIndex = FindSortKeyIndex(select, projectedColumns[i], ctx);
-            if (sortKeyIndex >= 0)
-                b.AddOp2(Opcode.SCopy, sort.SortBase + sortKeyIndex, resultBase + i);
-            else
-                EmitProjectedColumnValue(select, projectedColumns, i, cursor, resultBase + i, b, ctx);
-        }
-
-        b.AddOp3(Opcode.SorterInsert, sort.Cursor, sort.SortBase, sort.OrderByCount + projectedColumns.Count);
-    }
-
-    private static bool CanUseSorterCheck(Select select)
-    {
-        return select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
-            select.Offset == null &&
-            !select.WithTies;
-    }
-
-    private static bool CanUseCoveringIndex(
-        Select select,
-        TableInfo table,
-        IndexInfo index,
-        IReadOnlyList<ColumnInfo> projectedColumns)
-    {
-        foreach (var column in projectedColumns)
-        {
-            if (!IsColumnCoveredByIndex(table, index, column))
-                return false;
-        }
-
-        if (!ExpressionCoveredByIndex(select.Where, table, index))
-            return false;
-
-        if (select.OrderBy != null)
-        {
-            foreach (var orderBy in select.OrderBy)
-            {
-                if (!ExpressionCoveredByIndex(orderBy.Expr, table, index))
-                    return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool TryFindCoveringReplacementAccessPath(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        QueryPlan accessPath,
-        bool needsSort,
-        DatabaseSchema schema,
-        out QueryPlan replacement)
-    {
-        replacement = accessPath;
-        var currentIndex = accessPath.IndexName == null ? null : schema.FindIndex(accessPath.IndexName);
-        if (currentIndex != null && CanUseCoveringIndex(select, table, currentIndex, projectedColumns))
-            return false;
-
-        foreach (var candidate in schema.IndexesForTable(table.Name))
-        {
-            if (accessPath.IndexName != null &&
-                string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (candidate.WhereExpr != null ||
-                !PlanMatchesIndexPrefix(accessPath, candidate) ||
-                !CanUseCoveringIndex(select, table, candidate, projectedColumns))
-            {
-                continue;
-            }
-
-            if (!needsSort &&
-                select.OrderBy is { Count: > 0 } &&
-                !ReplacementPreservesIndexOrder(select, accessPath, candidate))
-            {
-                continue;
-            }
-
-            replacement = CloneAccessPathWithIndex(accessPath, candidate.Name);
-            return true;
-        }
-
-        return false;
-    }
-
-    private static bool IsLikePrefixBackedIndexRange(QueryPlan accessPath)
-    {
-        if (accessPath.Type != QueryPlan.PlanType.IndexRange)
-            return false;
-
-        foreach (var term in accessPath.UsedTerms)
-            if (term.Op == "LIKE_PREFIX")
-                return true;
-
-        return false;
-    }
-
-    private static bool IsSingleLikePrefixPredicateCoveredByRange(Expr? where, QueryPlan accessPath)
-    {
-        if (where == null ||
-            accessPath.Type != QueryPlan.PlanType.IndexRange ||
-            accessPath.LowerBound == null ||
-            accessPath.UpperBound == null)
-        {
-            return false;
-        }
-
-        if (!TryGetSimpleLikePrefixPredicate(where, out var columnName, out var tableAlias, out var prefix))
-            return false;
-
-        if (!HasMatchingLikePrefixUsedTerm(accessPath, columnName, tableAlias, prefix))
-            return false;
-
-        var lower = accessPath.LowerBound.Value;
-        var upper = accessPath.UpperBound.Value;
-        return lower.ValueExpr.Kind == ExprKind.Lit_String &&
-            upper.ValueExpr.Kind == ExprKind.Lit_String &&
-            string.Equals(lower.ValueExpr.StrVal, prefix, StringComparison.Ordinal) &&
-            string.Equals(upper.ValueExpr.StrVal, IncrementString(prefix), StringComparison.Ordinal);
-    }
-
-    private static bool TryGetSimpleLikePrefixPredicate(
-        Expr expr,
-        out string columnName,
-        out string tableName,
-        out string prefix)
-    {
-        columnName = "";
-        tableName = "";
-        prefix = "";
-
-        if (expr.Kind != ExprKind.Like ||
-            expr.Negated ||
-            expr.Args is not { Count: 2 })
-        {
-            return false;
-        }
-
-        var lhs = expr.Args[0];
-        var rhs = expr.Args[1];
-        if (lhs.Kind != ExprKind.Column ||
-            lhs.Name == null ||
-            rhs.Kind != ExprKind.Lit_String ||
-            !TryGetSimpleAsciiLikePrefix(rhs.StrVal ?? "", out prefix))
-        {
-            return false;
-        }
-
-        columnName = lhs.Name;
-        tableName = lhs.TableName ?? "";
-        return true;
-    }
-
-    private static bool TryGetSimpleAsciiLikePrefix(string pattern, out string prefix)
-    {
-        prefix = "";
-        if (pattern.Length == 0 || pattern[^1] != '%')
-            return false;
-
-        for (int i = 0; i < pattern.Length - 1; i++)
-            if (pattern[i] is '%' or '_')
-                return false;
-
-        prefix = pattern[..^1];
-        return prefix.Length > 0;
-    }
-
-    private static bool HasMatchingLikePrefixUsedTerm(
-        QueryPlan accessPath,
-        string columnName,
-        string tableAlias,
-        string prefix)
-    {
-        foreach (var term in accessPath.UsedTerms)
-        {
-            if (term.Op == "LIKE_PREFIX" &&
-                string.Equals(term.ColName, columnName, StringComparison.OrdinalIgnoreCase) &&
-                (string.IsNullOrEmpty(term.TableAlias) ||
-                 string.IsNullOrEmpty(tableAlias) ||
-                 string.Equals(term.TableAlias, tableAlias, StringComparison.OrdinalIgnoreCase)) &&
-                term.ValueExpr.Kind == ExprKind.Lit_String &&
-                string.Equals(term.ValueExpr.StrVal, prefix, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool ReplacementPreservesIndexOrder(Select select, QueryPlan accessPath, IndexInfo candidate)
-    {
-        return SelectCompiler.TryUseIndexForSingleColumnOrder(
-                candidate,
-                select.OrderBy,
-                select.WithTies,
-                select.Distinct,
-                out _) ||
-            SelectCompiler.TryUseIndexForEqualityPrefixOrder(
-                candidate,
-                accessPath,
-                select.OrderBy,
-                select.WithTies,
-                select.Distinct,
-                out _);
-    }
-
-    private static QueryPlan CloneAccessPathWithIndex(QueryPlan source, string indexName)
-    {
-        var clone = new QueryPlan
-        {
-            Type = source.Type,
-            EqualityTerm = source.EqualityTerm,
-            LowerBound = source.LowerBound,
-            UpperBound = source.UpperBound,
-            LowerOp = source.LowerOp,
-            UpperOp = source.UpperOp,
-            IndexName = indexName,
-            IndexPrefixTerms = source.IndexPrefixTerms == null ? null : new List<WhereTerm>(source.IndexPrefixTerms),
-            InValues = source.InValues == null ? null : new List<Expr>(source.InValues),
-            LikePrefixes = source.LikePrefixes == null ? null : new List<string>(source.LikePrefixes)
-        };
-        clone.UsedTerms.AddRange(source.UsedTerms);
-        clone.RemainingTerms.AddRange(source.RemainingTerms);
-        return clone;
-    }
-
-    private static bool PlanMatchesIndexPrefix(QueryPlan plan, IndexInfo index)
-    {
-        if (index.Columns.Count == 0)
-            return false;
-
-        for (int i = 0; i < index.Columns.Count; i++)
-            if (index.ColumnExprs.Count > i && index.ColumnExprs[i] != null)
-                return false;
-
-        int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
-        for (int i = 0; i < prefixCount; i++)
-            if (!TermMatchesIndexColumn(plan.IndexPrefixTerms![i], index.Columns[i]))
-                return false;
-
-        if (plan.Type == QueryPlan.PlanType.IndexRange)
-        {
-            var rangeTerm = plan.LowerBound ?? plan.UpperBound;
-            if (rangeTerm == null)
-                return prefixCount > 0;
-            return index.Columns.Count > prefixCount &&
-                   TermMatchesIndexColumn(rangeTerm.Value, index.Columns[prefixCount]);
-        }
-
-        if (prefixCount > 0)
-            return true;
-
-        return plan.EqualityTerm != null &&
-               TermMatchesIndexColumn(plan.EqualityTerm.Value, index.Columns[0]);
-    }
-
-    private static bool TermMatchesIndexColumn(WhereTerm term, string indexColumn)
-        => term.ExprSql == null &&
-           string.Equals(term.ColName, indexColumn, StringComparison.OrdinalIgnoreCase);
-
-    private static bool TryEmitCoveredIndexResidualTerms(
-        IReadOnlyList<WhereTerm> terms,
-        IndexInfo index,
-        TableInfo table,
-        int indexCursor,
-        VdbeBuilder b,
-        int falseLabel)
-    {
-        if (terms.Count == 0)
-            return false;
-
-        foreach (var term in terms)
-        {
-            if (term.Op is not ("=" or "==") ||
-                term.ExprSql != null ||
-                term.ValueExpr.Kind != ExprKind.Lit_String ||
-                term.ValueExpr.Collation != null)
-            {
-                return false;
-            }
-
-            var column = table.FindColumn(term.ColName);
-            if (column == null || column.Collation != null)
-                return false;
-
-            int indexColumn = FindIndexColumn(index, column.Name);
-            if (indexColumn < 0)
-                return false;
-
-            b.AddOp4(Opcode.IndexColumnStringNe, indexCursor, falseLabel, indexColumn,
-                new P4Union { Blob = Encoding.UTF8.GetBytes(term.ValueExpr.StrVal ?? "") }, P4Type.Blob);
-        }
-
-        return true;
-    }
-
-    private static bool ExpressionCoveredByIndex(Expr? expr, TableInfo table, IndexInfo index)
-    {
-        if (expr == null)
-            return true;
-
-        if (expr.Kind == ExprKind.Column)
-        {
-            if (expr.Name == null)
-                return false;
-            var column = table.FindColumn(expr.Name);
-            return column == null || IsColumnCoveredByIndex(table, index, column);
-        }
-
-        if (expr.Kind == ExprKind.Rowid)
-            return HasIntegerPrimaryKey(table);
-
-        if (expr.Kind == ExprKind.Subquery ||
-            expr.Kind == ExprKind.In_Select ||
-            expr.Kind == ExprKind.Exists)
-        {
-            return false;
-        }
-
-        if (!ExpressionCoveredByIndex(expr.LeftExpr, table, index))
-            return false;
-
-        if (!ExpressionCoveredByIndex(expr.Filter, table, index))
-            return false;
-
-        if (expr.Args != null)
-        {
-            foreach (var arg in expr.Args)
-                if (!ExpressionCoveredByIndex(arg, table, index))
-                    return false;
-        }
-
-        return true;
-    }
-
-    private static bool IsColumnCoveredByIndex(TableInfo table, IndexInfo index, ColumnInfo column)
-    {
-        if (column.DefaultExpr != null && !column.IsGenerated)
-            return false;
-        if (column.IsGenerated && !column.IsStored)
-            return false;
-        if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
-            return true;
-        return FindIndexColumn(index, column.Name) >= 0;
-    }
-
-    private static bool HasIntegerPrimaryKey(TableInfo table)
-    {
-        foreach (var column in table.Columns)
-            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
-                return true;
-        return false;
-    }
-
-    private static int FindIndexColumn(IndexInfo index, string columnName)
-    {
-        for (int i = 0; i < index.Columns.Count; i++)
-        {
-            if (index.ColumnExprs.Count > i && index.ColumnExprs[i] != null)
-                continue;
-            if (string.Equals(index.Columns[i], columnName, StringComparison.OrdinalIgnoreCase))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private static void AddCoveringIndexOverrides(
-        CompileContext ctx,
-        TableInfo table,
-        IndexInfo index,
-        int tableCursor,
-        int indexCursor)
-    {
-        ctx.ColumnReadOverrides ??= new Dictionary<(int Cursor, int Column), CompileContext.ColumnReadOverride>();
-        for (int i = 0; i < table.Columns.Count; i++)
-        {
-            var column = table.Columns[i];
-            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
-            {
-                ctx.ColumnReadOverrides[(tableCursor, i)] =
-                    new CompileContext.ColumnReadOverride(indexCursor, -1, true);
-                continue;
-            }
-
-            int indexColumn = FindIndexColumn(index, column.Name);
-            if (indexColumn >= 0)
-            {
-                ctx.ColumnReadOverrides[(tableCursor, i)] =
-                    new CompileContext.ColumnReadOverride(indexCursor, indexColumn, false);
-            }
-        }
-    }
-
-    private static bool CanUseReverseRowidRangeOrder(
-        Select select,
-        TableInfo table,
-        QueryPlan accessPath)
-    {
-        if (accessPath.Type != QueryPlan.PlanType.RowidRange ||
-            select.OrderBy is not { Count: 1 } ||
-            !select.OrderBy[0].Desc ||
-            select.WithTies)
-        {
-            return false;
-        }
-
-        var orderExpr = select.OrderBy[0].Expr;
-        if (orderExpr.Kind != ExprKind.Column || orderExpr.Name == null)
-            return false;
-
-        var orderColumn = table.FindColumn(orderExpr.Name);
-        return orderColumn != null && QueryPlanningHelpers.IsIntegerPrimaryKey(orderColumn);
-    }
-
-    private static bool CanUseReverseIndexRangeOrder(
-        Select select,
-        TableInfo table,
-        IndexInfo index,
-        QueryPlan accessPath)
-    {
-        if (accessPath.Type != QueryPlan.PlanType.IndexRange ||
-            accessPath.IndexPrefixTerms is { Count: > 0 } ||
-            select.OrderBy is not { Count: 1 } ||
-            !select.OrderBy[0].Desc ||
-            select.WithTies)
-        {
-            return false;
-        }
-
-        var orderExpr = select.OrderBy[0].Expr;
-        if (orderExpr.Kind != ExprKind.Column || orderExpr.Name == null)
-            return false;
-
-        var orderColumn = table.FindColumn(orderExpr.Name);
-        if (orderColumn == null)
-            return false;
-
-        if (accessPath.LowerBound != null &&
-            !string.Equals(accessPath.LowerBound.Value.ColName, orderColumn.Name, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        if (accessPath.UpperBound != null &&
-            !string.Equals(accessPath.UpperBound.Value.ColName, orderColumn.Name, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        int indexColumn = FindIndexColumn(index, orderColumn.Name);
-        if (indexColumn != 0)
-            return false;
-
-        return index.Descending.Count <= indexColumn || !index.Descending[indexColumn];
-    }
-
-    private static bool CanUseReverseIndexEqualityPrefixOrder(
-        Select select,
-        IndexInfo index,
-        QueryPlan accessPath)
-    {
-        return SelectCompiler.TryUseIndexForEqualityPrefixOrder(
-                index,
-                accessPath,
-                select.OrderBy,
-                select.WithTies,
-                select.Distinct,
-                out bool reverseScan) &&
-            reverseScan;
-    }
-
-    private static bool CanStreamIndexMultiPointInOrder(
-        Select select,
-        TableInfo table,
-        QueryPlan accessPath,
-        DatabaseSchema schema)
-    {
-        return accessPath.IndexName != null &&
-            schema.FindIndex(accessPath.IndexName) is { } index &&
-            SelectCompiler.TryOrderLiteralInValuesForIndexOrder(
-                index,
-                table,
-                select.OrderBy,
-                accessPath.InValues,
-                select.WithTies,
-                select.Distinct,
-                out _);
-    }
-
-    private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)
-    {
-        if (select.OrderBy == null)
-            return -1;
-
-        for (int i = 0; i < select.OrderBy.Count; i++)
-        {
-            var expr = select.OrderBy[i].Expr;
-            if (expr.Kind != ExprKind.Column || expr.Name == null)
-                continue;
-
-            if (!string.Equals(expr.Name, projectedColumn.Name, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(expr.TableName))
-            {
-                bool matchesTable = false;
-                foreach (var (alias, table, _) in ctx.Tables)
-                {
-                    if (table.Columns.Count <= projectedColumn.Index || table.Columns[projectedColumn.Index] != projectedColumn)
-                        continue;
-
-                    if (string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        matchesTable = true;
-                        break;
-                    }
-                }
-
-                if (!matchesTable)
-                    continue;
-            }
-
-            return i;
-        }
-
-        return -1;
-    }
-
-    private static void EmitSortDrain(SortState sort, int resultColumnCount, LimitState limit, VdbeBuilder b)
-    {
-        if (!sort.HasSort)
-            return;
-
-        int sortEndLabel = b.MakeLabel();
-        b.AddOp1(Opcode.SorterSort, sort.Cursor);
-        b.AddOp2(Opcode.Rewind, sort.Cursor, sortEndLabel);
-
-        int drainTop = b.Vdbe.NOp;
-        int nextRowLabel = b.MakeLabel();
-        if (limit.HasOffset)
-            b.AddOp3(Opcode.IfPos, limit.OffsetReg, nextRowLabel, 1);
-
-        int dataBase = b.AllocReg(resultColumnCount);
-        b.AddOp3(Opcode.SorterData, sort.Cursor, dataBase, resultColumnCount);
-        b.AddOp2(Opcode.ResultRow, dataBase, resultColumnCount);
-        if (limit.HasLimit)
-            b.AddOp2(Opcode.DecrJumpZero, limit.LimitReg, sortEndLabel);
-
-        b.ResolveLabel(nextRowLabel);
-        b.AddOp2(Opcode.SorterNext, sort.Cursor, drainTop);
-        b.ResolveLabel(sortEndLabel);
-    }
-
-    private static CompileContext CreateSingleTableContext(
-        Select select,
-        TableInfo table,
-        int cursor,
-        VdbeBuilder b,
-        DatabaseSchema schema)
-    {
-        var ctx = new CompileContext
-        {
-            Builder = b,
-            Schema = schema
-        };
-        ctx.Tables.Add((select.From[0].Alias ?? select.From[0].TableName, table, cursor));
-        return ctx;
-    }
-
-    private static void OpenReadTable(TableInfo table, int cursor, VdbeBuilder b)
-    {
-        int rootPage = table.RootPage > 0 ? table.RootPage : 1;
-        b.AllocCursor(cursor + 1);
-        bool isAttached = !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
-        if (isAttached)
-            b.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{table.Schema}.{table.Name}");
-        else
-            b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
-    }
-
-    private static void OpenReadIndex(string indexName, int cursor, VdbeBuilder b)
-    {
-        b.AllocCursor(cursor + 1);
-        b.AddOp4Str(Opcode.OpenIndex, cursor, 0, 0, indexName);
-    }
-
-    private static void OpenReadTableAndIndex(
-        TableInfo table,
-        string indexName,
-        int tableCursor,
-        int indexCursor,
-        VdbeBuilder b)
-    {
-        OpenReadTable(table, tableCursor, b);
-        OpenReadIndex(indexName, indexCursor, b);
-    }
-
-    private static void EmitProjectedColumns(
-        Select select,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        int cursor,
-        VdbeBuilder b,
-        CompileContext? ctx = null)
-    {
-        int resultBase = b.AllocReg(projectedColumns.Count);
-        for (int i = 0; i < projectedColumns.Count; i++)
-            EmitProjectedColumnValue(select, projectedColumns, i, cursor, resultBase + i, b, ctx);
-        b.AddOp2(Opcode.ResultRow, resultBase, projectedColumns.Count);
-    }
-
-    private static void EmitProjectedColumnValue(
-        Select select,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        int projectionIndex,
-        int cursor,
-        int targetReg,
-        VdbeBuilder b,
-        CompileContext? ctx)
-    {
-        var column = projectedColumns[projectionIndex];
-        if (NeedsExpressionProjection(column) && ctx != null)
-        {
-            ExprCompiler.Compile(select.Columns[projectionIndex].Expression!, targetReg, ctx);
-        }
-        else if (ctx?.ColumnReadOverrides != null &&
-            ctx.ColumnReadOverrides.TryGetValue((cursor, column.Index), out var mapped))
-        {
-            if (mapped.IsRowid)
-                b.AddOp2(Opcode.IdxRowid, mapped.Cursor, targetReg);
-            else
-                b.AddOp3(Opcode.Column, mapped.Cursor, mapped.Column, targetReg);
-        }
-        else if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
-        {
-            b.AddOp2(Opcode.Rowid, cursor, targetReg);
-        }
-        else
-        {
-            b.AddOp3(Opcode.Column, cursor, column.Index, targetReg);
-        }
-    }
-
-    private static bool NeedsExpressionProjection(ColumnInfo column)
-        => (column.DefaultExpr != null && !column.IsGenerated) ||
-           (column.IsGenerated && !column.IsStored);
-
-    private static void SetColumnNames(
-        Select select,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        VdbeBuilder b)
-    {
-        b.SetNumCols(projectedColumns.Count);
-        for (int i = 0; i < projectedColumns.Count; i++)
-        {
-            string name = select.Columns[i].Alias ?? projectedColumns[i].Name;
-            b.SetColName(i, 0, name);
-        }
-    }
 }
