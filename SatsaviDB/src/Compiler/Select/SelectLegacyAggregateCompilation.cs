@@ -25,26 +25,8 @@ public static partial class SelectCompiler
             for (int i = 0; i < nCols; i++)
                 b.AddOp2(Opcode.Null, 0, resultBase + i);
 
-            int aggLimitReg = -1;
-            int aggOffsetReg = -1;
-            if (sel.Limit != null)
-            {
-                aggLimitReg = ctx.AllocTemp();
-                ExprCompiler.Compile(sel.Limit, aggLimitReg, ctx);
-            }
-            if (sel.Offset != null)
-            {
-                aggOffsetReg = ctx.AllocTemp();
-                ExprCompiler.Compile(sel.Offset, aggOffsetReg, ctx);
-            }
-
-
             bool requestedAggOrderBy = sel.OrderBy != null && sel.OrderBy.Count > 0;
             bool orderByMatchesGroupBy = !sel.WithTies && AggregateOrderByMatchesGroupBy(sel.GroupBy, sel.OrderBy);
-            bool hasAggOrderBy = requestedAggOrderBy;
-            int nAggOrderBy = requestedAggOrderBy ? sel.OrderBy!.Count : 0;
-            int aggOutSorterCur = -1;
-            int aggOutSortBase = -1;
 
             bool hasGroupBy = sel.GroupBy != null && sel.GroupBy.Count > 0;
             int nGroupBy = hasGroupBy ? sel.GroupBy!.Count : 0;
@@ -76,23 +58,6 @@ public static partial class SelectCompiler
                 resultExprs,
                 aggInfoList,
                 nonAggInfoList);
-            var joinOnCondsA = joinState.JoinOnConds;
-            var matchedRegsA = joinState.MatchedRegs;
-            var rowidProbeExprA = joinState.RowidProbeExpr;
-            var indexProbeA = joinState.IndexProbe;
-            var indexProbeRowidOnlyA = joinState.IndexProbeRowidOnly;
-            var idxProbeCursorA = joinState.IdxProbeCursor;
-            var idxProbeKeyRegA = joinState.IdxProbeKeyReg;
-            var idxProbeKeyColsA = joinState.IdxProbeKeyCols;
-            var innerIndexInfoA = joinState.InnerIndexInfo;
-            var innerTableInfoA = joinState.InnerTableInfo;
-            var innerIndexCoversJoinBodyA = joinState.InnerIndexCoversJoinBody;
-            var hashJoinKeyA = joinState.HashJoinKey;
-            var hashJoinHtIdA = joinState.HashJoinHtId;
-            var hashJoinMatchTopA = joinState.HashJoinMatchTop;
-            var hashJoinMatchRegA = joinState.HashJoinMatchReg;
-            var hashJoinNoMatchLabelA = joinState.HashJoinNoMatchLabel;
-
             var streamingPlan = AnalyzeLegacyAggregateStreamingPlan(
                 sel,
                 schema,
@@ -125,24 +90,14 @@ public static partial class SelectCompiler
                 isStreamingGroupBy,
                 isOuterKeyStreamingGroupBy);
 
-            if (isStreamingGroupBy && orderByMatchesGroupBy)
-            {
-                hasAggOrderBy = false;
-                nAggOrderBy = 0;
-            }
-
-            if (hasAggOrderBy)
-            {
-                var aggregateOrderOutput = SetupLegacyAggregateOrderOutput(
-                    sel,
-                    nCols,
-                    nAggOrderBy,
-                    ctx,
-                    b,
-                    ref cursorCount);
-                aggOutSorterCur = aggregateOrderOutput.SorterCursor;
-                aggOutSortBase = aggregateOrderOutput.SortBase;
-            }
+            var aggregateOutput = SetupLegacyAggregateOutputState(
+                sel,
+                nCols,
+                isStreamingGroupBy,
+                orderByMatchesGroupBy,
+                ctx,
+                b,
+                ref cursorCount);
 
             if (isStreamingGroupBy)
             {
@@ -163,8 +118,8 @@ public static partial class SelectCompiler
                     streamingGroupByKeyOffset,
                     isRowidStreamingGroupBy,
                     isCoveringGroupBy,
-                    aggLimitReg,
-                    aggOffsetReg);
+                    aggregateOutput.LimitReg,
+                    aggregateOutput.OffsetReg);
             }
             else if (executionModes.CanUseHashGroupByFastPath)
             {
@@ -179,11 +134,11 @@ public static partial class SelectCompiler
                     nGroupBy,
                     aggInfoList,
                     groupKeyResultColumns,
-                    aggOutSorterCur,
-                    nAggOrderBy,
-                    aggOutSortBase,
-                    aggLimitReg,
-                    aggOffsetReg,
+                    aggregateOutput.SorterCursor,
+                    aggregateOutput.OrderByCount,
+                    aggregateOutput.SortBase,
+                    aggregateOutput.LimitReg,
+                    aggregateOutput.OffsetReg,
                     ref cursorCount);
             }
             else if (hasGroupBy)
@@ -213,10 +168,10 @@ public static partial class SelectCompiler
                     b,
                     caseSensitiveLike,
                     cursorMap,
-                    matchedRegsA.All(r => r < 0),
+                    joinState.MatchedRegs.All(r => r < 0),
                     earlyWhereA,
                     lateWhereA,
-                    joinOnCondsA,
+                    joinState.JoinOnConds,
                     resultExprs,
                     ref cursorCount);
                 earlyWhereA = outerAccessA.EarlyWhere;
@@ -243,12 +198,12 @@ public static partial class SelectCompiler
                         outerRowidPlanA,
                         outerRowidKeyRegA,
                         outerRowidUpperRegA,
-                        matchedRegsA.All(r => r < 0),
-                        rowidProbeExprA,
-                        indexProbeA,
-                        hasAggOrderBy,
+                        joinState.MatchedRegs.All(r => r < 0),
+                        joinState.RowidProbeExpr,
+                        joinState.IndexProbe,
+                        aggregateOutput.HasOrderBy,
                         outerTableInfoA,
-                        innerTableInfoA,
+                        joinState.InnerTableInfo,
                         lateWhereA,
                         aggInfoList,
                         nonAggInfoList.Count,
@@ -262,13 +217,13 @@ public static partial class SelectCompiler
                     ctx,
                     cursorMap,
                     lateWhereA,
-                    joinOnCondsA,
+                    joinState.JoinOnConds,
                     resultExprs,
-                    matchedRegsA,
-                    indexProbeA,
-                    innerIndexInfoA,
-                    innerTableInfoA,
-                    innerIndexCoversJoinBodyA);
+                    joinState.MatchedRegs,
+                    joinState.IndexProbe,
+                    joinState.InnerIndexInfo,
+                    joinState.InnerTableInfo,
+                    joinState.InnerIndexCoversJoinBody);
 
                 int grpSkipLabel = b.MakeLabel();
                 if (groupedExecution.UseJoinHashAgg)
@@ -293,16 +248,16 @@ public static partial class SelectCompiler
                             IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
                             ResultBase = resultBase,
                             AggInfoList = aggInfoList,
-                            RowidProbeExpr = rowidProbeExprA,
-                            IndexProbe = indexProbeA,
-                            MatchedRegs = matchedRegsA,
-                            IdxProbeCursor = idxProbeCursorA,
-                            IdxProbeKeyReg = idxProbeKeyRegA,
-                            IdxProbeKeyCols = idxProbeKeyColsA,
-                            HashJoinKey = hashJoinKeyA,
-                            HashJoinHtId = hashJoinHtIdA,
-                            HashJoinMatchReg = hashJoinMatchRegA,
-                            HashJoinNoMatchLabel = hashJoinNoMatchLabelA,
+                            RowidProbeExpr = joinState.RowidProbeExpr,
+                            IndexProbe = joinState.IndexProbe,
+                            MatchedRegs = joinState.MatchedRegs,
+                            IdxProbeCursor = joinState.IdxProbeCursor,
+                            IdxProbeKeyReg = joinState.IdxProbeKeyReg,
+                            IdxProbeKeyCols = joinState.IdxProbeKeyCols,
+                            HashJoinKey = joinState.HashJoinKey,
+                            HashJoinHtId = joinState.HashJoinHtId,
+                            HashJoinMatchReg = joinState.HashJoinMatchReg,
+                            HashJoinNoMatchLabel = joinState.HashJoinNoMatchLabel,
                             TvfJoinInfo = tvfJoinInfo
                         },
                         ref cursorCount);
@@ -321,20 +276,20 @@ public static partial class SelectCompiler
                             CursorMap = cursorMap,
                             SkipLabel = grpSkipLabel,
                             LateWhere = lateWhereA,
-                            JoinOnConds = joinOnCondsA,
-                            RowidProbeExpr = rowidProbeExprA,
-                            IndexProbe = indexProbeA,
-                            MatchedRegs = matchedRegsA,
-                            IdxProbeCursor = idxProbeCursorA,
-                            IdxProbeKeyReg = idxProbeKeyRegA,
-                            IdxProbeKeyCols = idxProbeKeyColsA,
-                            IndexProbeRowidOnly = indexProbeRowidOnlyA,
-                            InnerIndexInfo = innerIndexInfoA,
-                            InnerTableInfo = innerTableInfoA,
-                            InnerIndexCoversJoinBody = innerIndexCoversJoinBodyA,
-                            HashJoinKey = hashJoinKeyA,
-                            HashJoinMatchReg = hashJoinMatchRegA,
-                            HashJoinMatchTop = hashJoinMatchTopA,
+                            JoinOnConds = joinState.JoinOnConds,
+                            RowidProbeExpr = joinState.RowidProbeExpr,
+                            IndexProbe = joinState.IndexProbe,
+                            MatchedRegs = joinState.MatchedRegs,
+                            IdxProbeCursor = joinState.IdxProbeCursor,
+                            IdxProbeKeyReg = joinState.IdxProbeKeyReg,
+                            IdxProbeKeyCols = joinState.IdxProbeKeyCols,
+                            IndexProbeRowidOnly = joinState.IndexProbeRowidOnly,
+                            InnerIndexInfo = joinState.InnerIndexInfo,
+                            InnerTableInfo = joinState.InnerTableInfo,
+                            InnerIndexCoversJoinBody = joinState.InnerIndexCoversJoinBody,
+                            HashJoinKey = joinState.HashJoinKey,
+                            HashJoinMatchReg = joinState.HashJoinMatchReg,
+                            HashJoinMatchTop = joinState.HashJoinMatchTop,
                             AggInfoList = aggInfoList,
                             NonAggInfoList = nonAggInfoList,
                             ColumnRegs = outerCoveredColumnRegsA
@@ -366,8 +321,8 @@ public static partial class SelectCompiler
                         GroupedStoredNonAggInfoList = groupedStoredNonAggInfoList,
                         HiddenWrappedAggs = hiddenWrappedAggs,
                         FilterSlotMap = filterSlotMap,
-                        IndexProbeRowidOnly = indexProbeRowidOnlyA,
-                        IdxProbeCursor = idxProbeCursorA,
+                        IndexProbeRowidOnly = joinState.IndexProbeRowidOnly,
+                        IdxProbeCursor = joinState.IdxProbeCursor,
                         ColumnRegs = aggregateJoinColumnRegs
                     });
                 b.ResolveLabel(grpSkipLabel);
@@ -380,13 +335,13 @@ public static partial class SelectCompiler
                     ResultExprs = resultExprs,
                     CursorMap = cursorMap,
                     LoopTops = grpLoopTops,
-                    MatchedRegs = matchedRegsA,
-                    HashJoinHtId = hashJoinHtIdA,
-                    HashJoinMatchReg = hashJoinMatchRegA,
-                    HashJoinMatchTop = hashJoinMatchTopA,
-                    HashJoinNoMatchLabel = hashJoinNoMatchLabelA,
-                    IndexProbe = indexProbeA,
-                    IdxProbeCursor = idxProbeCursorA,
+                    MatchedRegs = joinState.MatchedRegs,
+                    HashJoinHtId = joinState.HashJoinHtId,
+                    HashJoinMatchReg = joinState.HashJoinMatchReg,
+                    HashJoinMatchTop = joinState.HashJoinMatchTop,
+                    HashJoinNoMatchLabel = joinState.HashJoinNoMatchLabel,
+                    IndexProbe = joinState.IndexProbe,
+                    IdxProbeCursor = joinState.IdxProbeCursor,
                     HasOuterIndexPlan = outerIndexPlanA != null,
                     OuterIndexCursor = outerIndexCursorA,
                     OuterInValueCursor = outerInValueCursorA,
@@ -419,11 +374,11 @@ public static partial class SelectCompiler
                     FilterSlotMap = filterSlotMap,
                     ResultBase = resultBase,
                     NCols = nCols,
-                    AggOutSorterCur = aggOutSorterCur,
-                    NAggOrderBy = nAggOrderBy,
-                    AggOutSortBase = aggOutSortBase,
-                    AggLimitReg = aggLimitReg,
-                    AggOffsetReg = aggOffsetReg
+                    AggOutSorterCur = aggregateOutput.SorterCursor,
+                    NAggOrderBy = aggregateOutput.OrderByCount,
+                    AggOutSortBase = aggregateOutput.SortBase,
+                    AggLimitReg = aggregateOutput.LimitReg,
+                    AggOffsetReg = aggregateOutput.OffsetReg
                 };
 
                 EmitLegacyAggregateJoinLoopTail(aggregateJoinTail);
@@ -440,7 +395,7 @@ public static partial class SelectCompiler
                     ctx,
                     caseSensitiveLike,
                     cursorMap,
-                    matchedRegsA);
+                    joinState.MatchedRegs);
 
                 if (TryEmitFastNoGroupRowidJoinAggregate(
                         new FastNoGroupRowidJoinAggregateContext
@@ -451,13 +406,13 @@ public static partial class SelectCompiler
                             ResultBase = resultBase,
                             NCols = nCols,
                             CursorMap = cursorMap,
-                            MatchedRegs = matchedRegsA,
-                            RowidProbeExpr = rowidProbeExprA,
-                            IndexProbe = indexProbeA,
-                            InnerTableInfo = innerTableInfoA,
+                            MatchedRegs = joinState.MatchedRegs,
+                            RowidProbeExpr = joinState.RowidProbeExpr,
+                            IndexProbe = joinState.IndexProbe,
+                            InnerTableInfo = joinState.InnerTableInfo,
                             AggInfoList = aggInfoList,
                             NonAggInfoList = nonAggInfoList,
-                            HasAggregateOrderBy = hasAggOrderBy,
+                            HasAggregateOrderBy = aggregateOutput.HasOrderBy,
                             HiddenWrappedAggregateCount = hiddenWrappedAggs.Count
                         },
                         ctx,
@@ -480,19 +435,19 @@ public static partial class SelectCompiler
                         HiddenAggRegs = noGrpHidRegs,
                         WrappedAggColSet = wrappedAggColSet,
                         CursorMap = cursorMap,
-                        JoinOnConds = joinOnCondsA,
-                        RowidProbeExpr = rowidProbeExprA,
-                        IndexProbe = indexProbeA,
-                        MatchedRegs = matchedRegsA,
-                        IdxProbeCursor = idxProbeCursorA,
-                        IdxProbeKeyReg = idxProbeKeyRegA,
-                        IdxProbeKeyCols = idxProbeKeyColsA,
-                        InnerTableInfo = innerTableInfoA,
-                        InnerIndexInfo = innerIndexInfoA,
+                        JoinOnConds = joinState.JoinOnConds,
+                        RowidProbeExpr = joinState.RowidProbeExpr,
+                        IndexProbe = joinState.IndexProbe,
+                        MatchedRegs = joinState.MatchedRegs,
+                        IdxProbeCursor = joinState.IdxProbeCursor,
+                        IdxProbeKeyReg = joinState.IdxProbeKeyReg,
+                        IdxProbeKeyCols = joinState.IdxProbeKeyCols,
+                        InnerTableInfo = joinState.InnerTableInfo,
+                        InnerIndexInfo = joinState.InnerIndexInfo,
                         TvfJoinInfo = tvfJoinInfo,
-                        AggOutSorterCur = hasAggOrderBy ? aggOutSorterCur : -1,
-                        NAggOrderBy = nAggOrderBy,
-                        AggOutSortBase = aggOutSortBase
+                        AggOutSorterCur = aggregateOutput.HasOrderBy ? aggregateOutput.SorterCursor : -1,
+                        NAggOrderBy = aggregateOutput.OrderByCount,
+                        AggOutSortBase = aggregateOutput.SortBase
                     },
                     ctx,
                     b,
@@ -500,13 +455,13 @@ public static partial class SelectCompiler
             }
 
 
-            if (hasAggOrderBy)
+            if (aggregateOutput.HasOrderBy)
             {
                 EmitLegacyAggregateOrderedResultDrain(
-                    aggOutSorterCur,
+                    aggregateOutput.SorterCursor,
                     nCols,
-                    aggLimitReg,
-                    aggOffsetReg,
+                    aggregateOutput.LimitReg,
+                    aggregateOutput.OffsetReg,
                     ctx,
                     b);
             }

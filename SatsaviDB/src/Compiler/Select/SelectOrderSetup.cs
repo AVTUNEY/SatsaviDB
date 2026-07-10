@@ -18,6 +18,16 @@ public static partial class SelectCompiler
         public int SortBase { get; init; } = -1;
     }
 
+    private sealed class LegacyAggregateOutputState
+    {
+        public bool HasOrderBy;
+        public int OrderByCount;
+        public int SorterCursor = -1;
+        public int SortBase = -1;
+        public int LimitReg = -1;
+        public int OffsetReg = -1;
+    }
+
     private static LegacyOrderOutputSetup SetupLegacyOrderOutput(
         Select sel,
         LegacyResultShape resultShape,
@@ -121,5 +131,53 @@ public static partial class SelectCompiler
             SorterCursor = sorterCursor,
             SortBase = ctx.AllocTemp(orderByCount + columnCount)
         };
+    }
+
+    private static LegacyAggregateOutputState SetupLegacyAggregateOutputState(
+        Select sel,
+        int columnCount,
+        bool isStreamingGroupBy,
+        bool orderByMatchesGroupBy,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount)
+    {
+        var output = new LegacyAggregateOutputState
+        {
+            HasOrderBy = sel.OrderBy != null && sel.OrderBy.Count > 0,
+            OrderByCount = sel.OrderBy != null ? sel.OrderBy.Count : 0
+        };
+
+        if (sel.Limit != null)
+        {
+            output.LimitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Limit, output.LimitReg, ctx);
+        }
+
+        if (sel.Offset != null)
+        {
+            output.OffsetReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Offset, output.OffsetReg, ctx);
+        }
+
+        if (isStreamingGroupBy && orderByMatchesGroupBy)
+        {
+            output.HasOrderBy = false;
+            output.OrderByCount = 0;
+        }
+
+        if (!output.HasOrderBy)
+            return output;
+
+        var orderOutput = SetupLegacyAggregateOrderOutput(
+            sel,
+            columnCount,
+            output.OrderByCount,
+            ctx,
+            b,
+            ref cursorCount);
+        output.SorterCursor = orderOutput.SorterCursor;
+        output.SortBase = orderOutput.SortBase;
+        return output;
     }
 }
