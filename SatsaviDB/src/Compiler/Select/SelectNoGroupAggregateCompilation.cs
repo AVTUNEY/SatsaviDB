@@ -261,6 +261,91 @@ public static partial class SelectCompiler
         return registers;
     }
 
+    private static bool EmitLegacyNoGroupAggregateSelect(
+        Select sel,
+        DatabaseSchema schema,
+        bool caseSensitiveLike,
+        CompileContext ctx,
+        VdbeBuilder b,
+        List<(int cursor, int endLabel)> cursorMap,
+        Dictionary<int, (string funcName, List<Expr> args, int argReg)> tvfJoinInfo,
+        List<ResultColumn> resultExprs,
+        int nCols,
+        int resultBase,
+        LegacyAggregateShape aggregateShape,
+        LegacyAggregateJoinState joinState,
+        LegacyAggregateOutputState aggregateOutput,
+        ref int cursorCount)
+    {
+        var hiddenAggRegs = InitializeNoGroupHiddenAggregateRegisters(aggregateShape.HiddenWrappedAggs, ctx, b);
+
+        var noGroupScan = CreateNoGroupAggregateScanContext(
+            sel,
+            schema,
+            ctx,
+            caseSensitiveLike,
+            cursorMap,
+            joinState.MatchedRegs);
+
+        if (TryEmitFastNoGroupRowidJoinAggregate(
+                new FastNoGroupRowidJoinAggregateContext
+                {
+                    Sel = sel,
+                    Scan = noGroupScan,
+                    ResultExprs = resultExprs,
+                    ResultBase = resultBase,
+                    NCols = nCols,
+                    CursorMap = cursorMap,
+                    MatchedRegs = joinState.MatchedRegs,
+                    RowidProbeExpr = joinState.RowidProbeExpr,
+                    IndexProbe = joinState.IndexProbe,
+                    InnerTableInfo = joinState.InnerTableInfo,
+                    AggInfoList = aggregateShape.AggInfoList,
+                    NonAggInfoList = aggregateShape.NonAggInfoList,
+                    HasAggregateOrderBy = aggregateOutput.HasOrderBy,
+                    HiddenWrappedAggregateCount = aggregateShape.HiddenWrappedAggs.Count
+                },
+                ctx,
+                b))
+        {
+            return true;
+        }
+
+        EmitNoGroupAggregateExecution(
+            new NoGroupAggregateExecutionContext
+            {
+                Sel = sel,
+                Scan = noGroupScan,
+                ResultExprs = resultExprs,
+                ResultBase = resultBase,
+                NCols = nCols,
+                AggInfoList = aggregateShape.AggInfoList,
+                NonAggInfoList = aggregateShape.NonAggInfoList,
+                HiddenWrappedAggs = aggregateShape.HiddenWrappedAggs,
+                HiddenAggRegs = hiddenAggRegs,
+                WrappedAggColSet = aggregateShape.WrappedAggColSet,
+                CursorMap = cursorMap,
+                JoinOnConds = joinState.JoinOnConds,
+                RowidProbeExpr = joinState.RowidProbeExpr,
+                IndexProbe = joinState.IndexProbe,
+                MatchedRegs = joinState.MatchedRegs,
+                IdxProbeCursor = joinState.IdxProbeCursor,
+                IdxProbeKeyReg = joinState.IdxProbeKeyReg,
+                IdxProbeKeyCols = joinState.IdxProbeKeyCols,
+                InnerTableInfo = joinState.InnerTableInfo,
+                InnerIndexInfo = joinState.InnerIndexInfo,
+                TvfJoinInfo = tvfJoinInfo,
+                AggOutSorterCur = aggregateOutput.HasOrderBy ? aggregateOutput.SorterCursor : -1,
+                NAggOrderBy = aggregateOutput.OrderByCount,
+                AggOutSortBase = aggregateOutput.SortBase
+            },
+            ctx,
+            b,
+            ref cursorCount);
+
+        return false;
+    }
+
     private static NoGroupAggregateScanContext CreateNoGroupAggregateScanContext(
         Select sel,
         DatabaseSchema schema,
