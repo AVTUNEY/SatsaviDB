@@ -409,100 +409,36 @@ public static partial class SelectCompiler
                 if (sel.Where != null && cursorMap.Count > 1)
                     SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhereA, out lateWhereA);
 
-                QueryPlan? outerIndexPlanA = null;
-                int outerIndexCursorA = -1;
-                int outerIndexKeyRegA = -1;
-                int outerIndexKeyColsA = 0;
-                int outerIndexRowidRegA = -1;
-                int outerInValueCursorA = -1;
-                int outerInValueAdvanceLabelA = -1;
-                int outerInValueLoopTopA = -1;
-                IndexInfo? outerIndexInfoA = null;
-                TableInfo? outerTableInfoA = null;
-                bool outerIndexCoversJoinBodyA = false;
+                var outerAccessA = PlanGroupedAggregateOuterAccess(
+                    sel,
+                    schema,
+                    ctx,
+                    b,
+                    caseSensitiveLike,
+                    cursorMap,
+                    matchedRegsA.All(r => r < 0),
+                    earlyWhereA,
+                    lateWhereA,
+                    joinOnCondsA,
+                    resultExprs,
+                    ref cursorCount);
+                earlyWhereA = outerAccessA.EarlyWhere;
+                lateWhereA = outerAccessA.LateWhere;
+                QueryPlan? outerIndexPlanA = outerAccessA.IndexPlan;
+                int outerIndexCursorA = outerAccessA.IndexCursor;
+                int outerIndexKeyRegA = outerAccessA.IndexKeyReg;
+                int outerIndexKeyColsA = outerAccessA.IndexKeyCols;
+                int outerIndexRowidRegA = outerAccessA.IndexRowidReg;
+                int outerInValueCursorA = outerAccessA.InValueCursor;
+                int outerInValueAdvanceLabelA = outerAccessA.InValueAdvanceLabel;
+                int outerInValueLoopTopA = outerAccessA.InValueLoopTop;
+                IndexInfo? outerIndexInfoA = outerAccessA.IndexInfo;
+                TableInfo? outerTableInfoA = outerAccessA.TableInfo;
+                bool outerIndexCoversJoinBodyA = outerAccessA.IndexCoversJoinBody;
                 Dictionary<(int Cursor, int Column), int>? outerCoveredColumnRegsA = null;
-                QueryPlan? outerRowidPlanA = null;
-                int outerRowidKeyRegA = -1;
-                int outerRowidUpperRegA = -1;
-                for (int i = 0; i < ctx.Tables.Count; i++)
-                {
-                    if (ctx.Tables[i].Cursor == cursorMap[0].cursor)
-                    {
-                        outerTableInfoA = ctx.Tables[i].Table;
-                        break;
-                    }
-                }
-                if (cursorMap.Count > 1 &&
-                    matchedRegsA.All(r => r < 0) &&
-                    TryPlanOuterIndexScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScanA))
-                {
-                    outerIndexPlanA = plannedOuterIndexScanA;
-                    earlyWhereA = RemovePlannedAccessTerms(earlyWhereA, outerIndexPlanA);
-                    outerIndexInfoA = schema.FindIndex(outerIndexPlanA.IndexName!);
-                    for (int i = 0; i < ctx.Tables.Count; i++)
-                    {
-                        if (ctx.Tables[i].Cursor == cursorMap[0].cursor)
-                        {
-                            outerTableInfoA = ctx.Tables[i].Table;
-                            break;
-                        }
-                    }
-                    if (outerIndexInfoA != null &&
-                        outerTableInfoA != null)
-                    {
-                        outerIndexCoversJoinBodyA = CanUseCoveredAggregateJoinScan(
-                            outerIndexInfoA,
-                            outerTableInfoA,
-                            cursorMap[0].cursor,
-                            earlyWhereA,
-                            lateWhereA,
-                            joinOnCondsA,
-                            sel.OrderBy,
-                            resultExprs,
-                            sel,
-                            ctx);
-                    }
-
-                    outerIndexCursorA = cursorCount++;
-                    b.AllocCursor(outerIndexCursorA + 1);
-                    b.AddOp4Str(Opcode.OpenIndex, outerIndexCursorA, 0, 0, outerIndexPlanA.IndexName!);
-
-                    int prefixKeyColsA = outerIndexPlanA.IndexPrefixTerms?.Count ?? 0;
-                    outerIndexKeyColsA = outerIndexPlanA.Type == QueryPlan.PlanType.IndexEquality && prefixKeyColsA > 0
-                        ? prefixKeyColsA
-                        : prefixKeyColsA + 1;
-                    outerIndexKeyRegA = ctx.AllocTemp(Math.Max(outerIndexKeyColsA, 1));
-                    outerIndexRowidRegA = ctx.AllocTemp();
-
-                    if (outerIndexPlanA.Type == QueryPlan.PlanType.IndexMultiPoint)
-                    {
-                        outerInValueCursorA = cursorCount++;
-                        b.AllocCursor(outerInValueCursorA + 1);
-                        b.AddOp2(Opcode.OpenEphemeral, outerInValueCursorA, 0);
-
-                        int valueRowidRegA = ctx.AllocTemp();
-                        int valueRecordRegA = ctx.AllocTemp();
-                        b.AddOp2(Opcode.Integer, 0, valueRowidRegA);
-                        foreach (var valueExpr in outerIndexPlanA.InValues!)
-                        {
-                            ExprCompiler.Compile(valueExpr, outerIndexKeyRegA, ctx);
-                            b.AddOp3(Opcode.MakeRecord, outerIndexKeyRegA, 1, valueRecordRegA);
-                            b.AddOp2(Opcode.AddImm, valueRowidRegA, 1);
-                            b.AddOp3(Opcode.Insert, outerInValueCursorA, valueRecordRegA, valueRowidRegA);
-                        }
-                    }
-                }
-                else if (cursorMap.Count > 1 &&
-                    matchedRegsA.All(r => r < 0) &&
-                    TryPlanOuterRowidScan(earlyWhereA, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScanA))
-                {
-                    outerRowidPlanA = plannedOuterRowidScanA;
-                    earlyWhereA = RemovePlannedAccessTerms(earlyWhereA, outerRowidPlanA);
-                    lateWhereA = RemovePlannedAccessTerms(lateWhereA, outerRowidPlanA);
-                    outerRowidKeyRegA = ctx.AllocTemp();
-                    if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidRange && outerRowidPlanA.UpperBound != null)
-                        outerRowidUpperRegA = ctx.AllocTemp();
-                }
+                QueryPlan? outerRowidPlanA = outerAccessA.RowidPlan;
+                int outerRowidKeyRegA = outerAccessA.RowidKeyReg;
+                int outerRowidUpperRegA = outerAccessA.RowidUpperReg;
 
                 if (TryEmitFastRowidJoinGroupedAggregate(
                         sel,

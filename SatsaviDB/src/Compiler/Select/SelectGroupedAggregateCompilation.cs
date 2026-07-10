@@ -78,6 +78,26 @@ public static partial class SelectCompiler
         public List<(string fn, int hidReg)> HiddenHavingAggs = [];
     }
 
+    private sealed class GroupedAggregateOuterAccess
+    {
+        public Expr? EarlyWhere;
+        public Expr? LateWhere;
+        public QueryPlan? IndexPlan;
+        public int IndexCursor = -1;
+        public int IndexKeyReg = -1;
+        public int IndexKeyCols;
+        public int IndexRowidReg = -1;
+        public int InValueCursor = -1;
+        public int InValueAdvanceLabel = -1;
+        public int InValueLoopTop = -1;
+        public IndexInfo? IndexInfo;
+        public TableInfo? TableInfo;
+        public bool IndexCoversJoinBody;
+        public QueryPlan? RowidPlan;
+        public int RowidKeyReg = -1;
+        public int RowidUpperReg = -1;
+    }
+
     private sealed class LegacyAggregateJoinTailContext
     {
         public Select Sel = null!;
@@ -426,6 +446,99 @@ public static partial class SelectCompiler
         b.ResolveLabel(fastEndLabel);
         EmitLegacyResultMetadata(resultExprs, nCols, -1, 0, b);
         return true;
+    }
+
+    private static GroupedAggregateOuterAccess PlanGroupedAggregateOuterAccess(
+        Select sel,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        VdbeBuilder b,
+        bool caseSensitiveLike,
+        List<(int cursor, int endLabel)> cursorMap,
+        bool noMatchedJoinRegs,
+        Expr? earlyWhere,
+        Expr? lateWhere,
+        Expr?[] joinOnConds,
+        List<ResultColumn> resultExprs,
+        ref int cursorCount)
+    {
+        var access = new GroupedAggregateOuterAccess
+        {
+            EarlyWhere = earlyWhere,
+            LateWhere = lateWhere
+        };
+
+        if (cursorMap.Count == 0)
+            return access;
+
+        access.TableInfo = FindTableForCursor(ctx, cursorMap[0].cursor);
+
+        if (cursorMap.Count > 1 &&
+            noMatchedJoinRegs &&
+            TryPlanOuterIndexScan(access.EarlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterIndexScan))
+        {
+            access.IndexPlan = plannedOuterIndexScan;
+            access.EarlyWhere = RemovePlannedAccessTerms(access.EarlyWhere, access.IndexPlan);
+            access.IndexInfo = schema.FindIndex(access.IndexPlan.IndexName!);
+            access.TableInfo = FindTableForCursor(ctx, cursorMap[0].cursor);
+
+            if (access.IndexInfo != null && access.TableInfo != null)
+            {
+                access.IndexCoversJoinBody = CanUseCoveredAggregateJoinScan(
+                    access.IndexInfo,
+                    access.TableInfo,
+                    cursorMap[0].cursor,
+                    access.EarlyWhere,
+                    access.LateWhere,
+                    joinOnConds,
+                    sel.OrderBy,
+                    resultExprs,
+                    sel,
+                    ctx);
+            }
+
+            access.IndexCursor = cursorCount++;
+            b.AllocCursor(access.IndexCursor + 1);
+            b.AddOp4Str(Opcode.OpenIndex, access.IndexCursor, 0, 0, access.IndexPlan.IndexName!);
+
+            int prefixKeyCols = access.IndexPlan.IndexPrefixTerms?.Count ?? 0;
+            access.IndexKeyCols = access.IndexPlan.Type == QueryPlan.PlanType.IndexEquality && prefixKeyCols > 0
+                ? prefixKeyCols
+                : prefixKeyCols + 1;
+            access.IndexKeyReg = ctx.AllocTemp(Math.Max(access.IndexKeyCols, 1));
+            access.IndexRowidReg = ctx.AllocTemp();
+
+            if (access.IndexPlan.Type == QueryPlan.PlanType.IndexMultiPoint)
+            {
+                access.InValueCursor = cursorCount++;
+                b.AllocCursor(access.InValueCursor + 1);
+                b.AddOp2(Opcode.OpenEphemeral, access.InValueCursor, 0);
+
+                int valueRowidReg = ctx.AllocTemp();
+                int valueRecordReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Integer, 0, valueRowidReg);
+                foreach (var valueExpr in access.IndexPlan.InValues!)
+                {
+                    ExprCompiler.Compile(valueExpr, access.IndexKeyReg, ctx);
+                    b.AddOp3(Opcode.MakeRecord, access.IndexKeyReg, 1, valueRecordReg);
+                    b.AddOp2(Opcode.AddImm, valueRowidReg, 1);
+                    b.AddOp3(Opcode.Insert, access.InValueCursor, valueRecordReg, valueRowidReg);
+                }
+            }
+        }
+        else if (cursorMap.Count > 1 &&
+            noMatchedJoinRegs &&
+            TryPlanOuterRowidScan(access.EarlyWhere, ctx, schema, caseSensitiveLike, cursorMap[0].cursor, out var plannedOuterRowidScan))
+        {
+            access.RowidPlan = plannedOuterRowidScan;
+            access.EarlyWhere = RemovePlannedAccessTerms(access.EarlyWhere, access.RowidPlan);
+            access.LateWhere = RemovePlannedAccessTerms(access.LateWhere, access.RowidPlan);
+            access.RowidKeyReg = ctx.AllocTemp();
+            if (access.RowidPlan.Type == QueryPlan.PlanType.RowidRange && access.RowidPlan.UpperBound != null)
+                access.RowidUpperReg = ctx.AllocTemp();
+        }
+
+        return access;
     }
 
     private static void EmitGroupedSorterInsertRow(
