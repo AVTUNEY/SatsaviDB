@@ -131,12 +131,17 @@ public static partial class SelectCompiler
         public int GroupSortBase;
         public int GroupSorterCursor;
         public int TotalSorterCols;
+        public int TotalDataCols;
         public int TotalAggSlots;
         public int TotalStoredNonAggSlots;
         public int HiddenWrappedArgSlots;
         public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
         public List<(int ci, int slot)> NonAggInfoList = [];
         public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
+        public int[] GroupKeyResultColumns = [];
+        public Dictionary<int, int> GroupedNonAggGroupKeyMap = [];
+        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<int> WrappedAggColSet = [];
         public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
         public Dictionary<int, int> FilterSlotMap = [];
         public int ResultBase;
@@ -172,6 +177,64 @@ public static partial class SelectCompiler
         public int[] HashJoinMatchReg = [];
         public int[] HashJoinNoMatchLabel = [];
         public Dictionary<int, (string funcName, List<Expr> args, int argReg)> TvfJoinInfo = [];
+    }
+
+    private sealed class GroupedAggregateRowQualificationContext
+    {
+        public Select Sel = null!;
+        public VdbeBuilder Builder = null!;
+        public CompileContext CompileCtx = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public List<(int cursor, int endLabel)> CursorMap = [];
+        public int SkipLabel;
+        public Expr? LateWhere;
+        public Expr?[] JoinOnConds = [];
+        public Expr?[] RowidProbeExpr = [];
+        public IndexJoinProbe?[] IndexProbe = [];
+        public int[] MatchedRegs = [];
+        public int[] IdxProbeCursor = [];
+        public int[] IdxProbeKeyReg = [];
+        public int[] IdxProbeKeyCols = [];
+        public bool[] IndexProbeRowidOnly = [];
+        public IndexInfo?[] InnerIndexInfo = [];
+        public TableInfo?[] InnerTableInfo = [];
+        public bool[] InnerIndexCoversJoinBody = [];
+        public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
+        public int[] HashJoinMatchReg = [];
+        public int[] HashJoinMatchTop = [];
+        public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
+        public List<(int ci, int slot)> NonAggInfoList = [];
+        public Dictionary<(int Cursor, int Column), int>? ColumnRegs;
+    }
+
+    private sealed class GroupedAggregateRowEmissionContext
+    {
+        public Select Sel = null!;
+        public VdbeBuilder Builder = null!;
+        public CompileContext CompileCtx = null!;
+        public List<ResultColumn> ResultExprs = [];
+        public List<(int cursor, int endLabel)> CursorMap = [];
+        public bool IsOuterKeyStreamingGroupBy;
+        public bool UseJoinHashAgg;
+        public int ResultBase;
+        public int NGroupBy;
+        public int GroupKeyBase;
+        public int GroupArgBase;
+        public int GroupAggStateId;
+        public GroupAggSpec? GroupAggSpec;
+        public int GroupSortBase;
+        public int GroupSorterCursor;
+        public int TotalSorterCols;
+        public int TotalAggSlots;
+        public int TotalStoredNonAggSlots;
+        public int HiddenWrappedArgSlots;
+        public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
+        public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
+        public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
+        public Dictionary<int, int> FilterSlotMap = [];
+        public bool[] IndexProbeRowidOnly = [];
+        public int[] IdxProbeCursor = [];
+        public Dictionary<(int Cursor, int Column), int>? ColumnRegs;
     }
 
     private static void PrepareGroupedSorterDrainState(GroupedSorterDrainContext drain)
@@ -851,6 +914,250 @@ public static partial class SelectCompiler
         return outerCoveredColumnRegs;
     }
 
+    private static Dictionary<(int Cursor, int Column), int>? EmitGroupedAggregateRowQualification(
+        GroupedAggregateRowQualificationContext qualification)
+    {
+        var sel = qualification.Sel;
+        var b = qualification.Builder;
+        var ctx = qualification.CompileCtx;
+        var resultExprs = qualification.ResultExprs;
+        var cursorMap = qualification.CursorMap;
+        var columnRegs = qualification.ColumnRegs;
+
+        for (int i = 1; i < cursorMap.Count; i++)
+        {
+            if (qualification.JoinOnConds[i] == null)
+            {
+                if (qualification.MatchedRegs[i] >= 0)
+                    b.AddOp2(Opcode.Integer, 1, qualification.MatchedRegs[i]);
+                continue;
+            }
+
+            if (qualification.RowidProbeExpr[i] != null)
+            {
+                int rowidReg = ctx.AllocTemp();
+                if (columnRegs != null)
+                    ExprCompiler.CompileWithColumnCache(qualification.RowidProbeExpr[i]!, rowidReg, ctx, columnRegs);
+                else
+                    ExprCompiler.Compile(qualification.RowidProbeExpr[i]!, rowidReg, ctx);
+
+                b.AddOp2(Opcode.MustBeInt, rowidReg, qualification.SkipLabel);
+                int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, qualification.SkipLabel, rowidReg);
+                if (InnerCursorUnusedAfterPlanning(qualification.LateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
+                        resultExprs, qualification.AggInfoList, qualification.NonAggInfoList, cursorMap[i].cursor, ctx))
+                    b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
+                else
+                    b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(qualification.InnerTableInfo[i]);
+                continue;
+            }
+
+            if (qualification.IndexProbe[i] != null)
+            {
+                b.AddOp4Int(Opcode.IdxGT, qualification.IdxProbeCursor[i], cursorMap[i].endLabel,
+                    qualification.IdxProbeKeyReg[i], qualification.IdxProbeKeyCols[i]);
+
+                if (qualification.InnerIndexCoversJoinBody[i] &&
+                    qualification.InnerIndexInfo[i] != null &&
+                    qualification.InnerTableInfo[i] != null)
+                {
+                    var requiredInnerColumns = CollectReferencedTableColumnsForCache(
+                        qualification.InnerTableInfo[i]!,
+                        cursorMap[i].cursor,
+                        ctx,
+                        IndexProbeCacheExpressions(resultExprs, sel.OrderBy, qualification.LateWhere,
+                            qualification.IndexProbe[i]!.Value.Residual, sel.Having, qualification.JoinOnConds, i,
+                            sel.GroupBy));
+
+                    int rowidReg = -1;
+                    if (CoveredCacheNeedsRowid(qualification.InnerTableInfo[i]!, requiredInnerColumns))
+                    {
+                        rowidReg = ctx.AllocTemp();
+                        b.AddOp2(Opcode.IdxRowid, qualification.IdxProbeCursor[i], rowidReg);
+                    }
+
+                    var innerCoveredRegs = EmitCoveredIndexColumnCache(
+                        qualification.InnerIndexInfo[i]!,
+                        qualification.InnerTableInfo[i]!,
+                        cursorMap[i].cursor,
+                        qualification.IdxProbeCursor[i],
+                        rowidReg,
+                        ctx,
+                        b,
+                        requiredInnerColumns);
+
+                    if (columnRegs == null)
+                        columnRegs = innerCoveredRegs;
+                    else
+                        foreach (var kv in innerCoveredRegs)
+                            columnRegs[kv.Key] = kv.Value;
+                }
+                else if (!qualification.IndexProbeRowidOnly[i])
+                {
+                    int rowidReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.IdxRowid, qualification.IdxProbeCursor[i], rowidReg);
+                    int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, qualification.SkipLabel, rowidReg);
+                    b.Vdbe.AOp[notExistsOp].P5 =
+                        RowidPayloadCacheMode(qualification.InnerTableInfo[i], qualification.InnerIndexInfo[i]);
+
+                    if (qualification.InnerIndexInfo[i] != null && qualification.InnerTableInfo[i] != null)
+                    {
+                        var requiredInnerColumns = CollectReferencedTableColumnsForCache(
+                            qualification.InnerTableInfo[i]!,
+                            cursorMap[i].cursor,
+                            ctx,
+                            IndexProbeCacheExpressions(resultExprs, sel.OrderBy, qualification.LateWhere,
+                                qualification.IndexProbe[i]!.Value.Residual, sel.Having, qualification.JoinOnConds, i,
+                                sel.GroupBy));
+
+                        var partialInnerRegs = EmitCoveredIndexColumnCache(
+                            qualification.InnerIndexInfo[i]!,
+                            qualification.InnerTableInfo[i]!,
+                            cursorMap[i].cursor,
+                            qualification.IdxProbeCursor[i],
+                            rowidReg,
+                            ctx,
+                            b,
+                            requiredInnerColumns);
+
+                        if (partialInnerRegs.Count > 0)
+                        {
+                            if (columnRegs == null)
+                                columnRegs = partialInnerRegs;
+                            else
+                                foreach (var kv in partialInnerRegs)
+                                    columnRegs[kv.Key] = kv.Value;
+                        }
+                    }
+                }
+
+                if (qualification.IndexProbe[i]!.Value.Residual != null)
+                {
+                    int residualReg = ctx.AllocTemp();
+                    if (columnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(qualification.IndexProbe[i]!.Value.Residual!, residualReg,
+                            ctx, columnRegs);
+                    else
+                        ExprCompiler.Compile(qualification.IndexProbe[i]!.Value.Residual!, residualReg, ctx);
+                    b.AddOp2(Opcode.IfNot, residualReg, qualification.SkipLabel);
+                }
+
+                if (qualification.MatchedRegs[i] >= 0)
+                    b.AddOp2(Opcode.Integer, 1, qualification.MatchedRegs[i]);
+                continue;
+            }
+
+            if (qualification.HashJoinKey[i] != null)
+            {
+                qualification.HashJoinMatchTop[i] = b.Vdbe.NOp;
+                int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, qualification.SkipLabel,
+                    qualification.HashJoinMatchReg[i]);
+                b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(qualification.InnerTableInfo[i]);
+
+                if (qualification.JoinOnConds[i] != null)
+                {
+                    int condReg = ctx.AllocTemp();
+                    if (columnRegs != null)
+                        ExprCompiler.CompileWithColumnCache(qualification.JoinOnConds[i]!, condReg, ctx, columnRegs);
+                    else
+                        ExprCompiler.Compile(qualification.JoinOnConds[i]!, condReg, ctx);
+                    b.AddOp2(Opcode.IfNot, condReg, qualification.SkipLabel);
+                }
+
+                if (qualification.MatchedRegs[i] >= 0)
+                    b.AddOp2(Opcode.Integer, 1, qualification.MatchedRegs[i]);
+                continue;
+            }
+
+            int joinCondReg = ctx.AllocTemp();
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(qualification.JoinOnConds[i]!, joinCondReg, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(qualification.JoinOnConds[i]!, joinCondReg, ctx);
+            b.AddOp2(Opcode.IfNot, joinCondReg, qualification.SkipLabel);
+            if (qualification.MatchedRegs[i] >= 0)
+                b.AddOp2(Opcode.Integer, 1, qualification.MatchedRegs[i]);
+        }
+
+        if (qualification.LateWhere != null)
+        {
+            int whereReg = ctx.AllocTemp();
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(qualification.LateWhere, whereReg, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(qualification.LateWhere, whereReg, ctx);
+            b.AddOp2(Opcode.IfNot, whereReg, qualification.SkipLabel);
+        }
+
+        return columnRegs;
+    }
+
+    private static void EmitGroupedAggregateRow(GroupedAggregateRowEmissionContext emission)
+    {
+        var sel = emission.Sel;
+        var b = emission.Builder;
+        var ctx = emission.CompileCtx;
+        var resultExprs = emission.ResultExprs;
+
+        if (emission.IsOuterKeyStreamingGroupBy)
+        {
+            foreach (var (ci, fn, na, star, _) in emission.AggInfoList)
+            {
+                int actualArgCount = star ? 0 : na;
+                if (actualArgCount > 0)
+                {
+                    int argReg = ctx.AllocTemp(actualArgCount);
+                    for (int j = 0; j < actualArgCount; j++)
+                    {
+                        var argExpr = resultExprs[ci].Expression!.Args![j];
+                        if (emission.IndexProbeRowidOnly[1] &&
+                            TryCompileIndexProbeRowidArg(argExpr, emission.CursorMap[1].cursor,
+                                emission.IdxProbeCursor[1], argReg + j, ctx, b))
+                            continue;
+
+                        if (emission.ColumnRegs != null)
+                            ExprCompiler.CompileWithColumnCache(argExpr, argReg + j, ctx, emission.ColumnRegs);
+                        else
+                            ExprCompiler.Compile(argExpr, argReg + j, ctx);
+                    }
+
+                    b.AddOp4Str(Opcode.AggStep, actualArgCount, argReg, emission.ResultBase + ci, fn);
+                }
+                else
+                {
+                    b.AddOp4Str(Opcode.AggStep, 0, 0, emission.ResultBase + ci, fn);
+                }
+            }
+
+            return;
+        }
+
+        if (emission.UseJoinHashAgg)
+        {
+            EmitGroupAggStep(sel, b, ctx, resultExprs, emission.NGroupBy,
+                emission.GroupKeyBase, emission.GroupArgBase, emission.GroupAggStateId,
+                emission.GroupAggSpec!, emission.ColumnRegs);
+            return;
+        }
+
+        EmitGroupedSorterInsertRow(
+            sel,
+            b,
+            ctx,
+            resultExprs,
+            emission.NGroupBy,
+            emission.GroupSortBase,
+            emission.GroupSorterCursor,
+            emission.TotalSorterCols,
+            emission.TotalAggSlots,
+            emission.TotalStoredNonAggSlots,
+            emission.HiddenWrappedArgSlots,
+            emission.AggInfoList,
+            emission.GroupedStoredNonAggInfoList,
+            emission.HiddenWrappedAggs,
+            emission.FilterSlotMap,
+            emission.ColumnRegs);
+    }
+
     private static void EmitGroupedSorterInsertRow(
         Select sel,
         VdbeBuilder b,
@@ -1080,6 +1387,66 @@ public static partial class SelectCompiler
             if (i > 0 && tail.MatchedRegs[i] >= 0 && !tail.IsOuterKeyStreamingGroupBy)
                 EmitLegacyAggregateOuterNullRow(tail, cursor, tail.MatchedRegs[i]);
         }
+    }
+
+    private static void EmitGroupedAggregateResults(LegacyAggregateJoinTailContext tail)
+    {
+        if (tail.UseJoinHashAgg)
+        {
+            var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var hashHavingExprMap = new Dictionary<Expr, int>();
+            BuildGroupedHavingResultMaps(tail.Sel, tail.ResultExprs, tail.AggInfoList, tail.GroupKeyResultColumns,
+                tail.ResultBase, hashHavingMap, hashHavingExprMap);
+
+            EmitGroupAggResults(
+                tail.Sel,
+                tail.ResultBase,
+                tail.NCols,
+                tail.GroupAggStateId,
+                tail.CompileCtx,
+                tail.Builder,
+                tail.GroupAggSpec!,
+                hashHavingMap,
+                tail.AggOutSorterCur,
+                tail.NAggOrderBy,
+                tail.AggOutSortBase,
+                tail.Sel.OrderBy,
+                tail.AggLimitReg,
+                tail.AggOffsetReg,
+                hashHavingExprMap);
+        }
+
+        if (tail.IsOuterKeyStreamingGroupBy || tail.UseJoinHashAgg)
+            return;
+
+        EmitGroupedSorterDrain(new GroupedSorterDrainContext
+        {
+            Sel = tail.Sel,
+            Builder = tail.Builder,
+            CompileCtx = tail.CompileCtx,
+            ResultExprs = tail.ResultExprs,
+            GroupSorterCur = tail.GroupSorterCursor,
+            NGroupBy = tail.NGroupBy,
+            TotalDataCols = tail.TotalDataCols,
+            TotalAggSlots = tail.TotalAggSlots,
+            TotalStoredNonAggSlots = tail.TotalStoredNonAggSlots,
+            HiddenWrappedArgSlots = tail.HiddenWrappedArgSlots,
+            ResultBase = tail.ResultBase,
+            NCols = tail.NCols,
+            AggInfoList = tail.AggInfoList,
+            NonAggInfoList = tail.NonAggInfoList,
+            GroupedStoredNonAggInfoList = tail.GroupedStoredNonAggInfoList,
+            GroupedNonAggGroupKeyMap = tail.GroupedNonAggGroupKeyMap,
+            HiddenWrappedAggs = tail.HiddenWrappedAggs,
+            HiddenWrappedAggKeyMap = tail.HiddenWrappedAggKeyMap,
+            WrappedAggColSet = tail.WrappedAggColSet,
+            FilterSlotMap = tail.FilterSlotMap,
+            AggOutSorterCur = tail.AggOutSorterCur,
+            NAggOrderBy = tail.NAggOrderBy,
+            AggOutSortBase = tail.AggOutSortBase,
+            AggLimitReg = tail.AggLimitReg,
+            AggOffsetReg = tail.AggOffsetReg
+        });
     }
 
     private static void EmitGroupedSorterFinalResult(GroupedSorterDrainContext drain)

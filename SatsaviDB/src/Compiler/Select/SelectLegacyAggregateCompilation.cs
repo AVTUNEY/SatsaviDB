@@ -520,194 +520,66 @@ public static partial class SelectCompiler
                     outerInValueLoopTopA = outerAccessA.InValueLoopTop;
                 }
 
-                Dictionary<(int Cursor, int Column), int>? aggregateJoinColumnRegs = outerCoveredColumnRegsA;
+                Dictionary<(int Cursor, int Column), int>? aggregateJoinColumnRegs =
+                    EmitGroupedAggregateRowQualification(
+                        new GroupedAggregateRowQualificationContext
+                        {
+                            Sel = sel,
+                            Builder = b,
+                            CompileCtx = ctx,
+                            ResultExprs = resultExprs,
+                            CursorMap = cursorMap,
+                            SkipLabel = grpSkipLabel,
+                            LateWhere = lateWhereA,
+                            JoinOnConds = joinOnCondsA,
+                            RowidProbeExpr = rowidProbeExprA,
+                            IndexProbe = indexProbeA,
+                            MatchedRegs = matchedRegsA,
+                            IdxProbeCursor = idxProbeCursorA,
+                            IdxProbeKeyReg = idxProbeKeyRegA,
+                            IdxProbeKeyCols = idxProbeKeyColsA,
+                            IndexProbeRowidOnly = indexProbeRowidOnlyA,
+                            InnerIndexInfo = innerIndexInfoA,
+                            InnerTableInfo = innerTableInfoA,
+                            InnerIndexCoversJoinBody = innerIndexCoversJoinBodyA,
+                            HashJoinKey = hashJoinKeyA,
+                            HashJoinMatchReg = hashJoinMatchRegA,
+                            HashJoinMatchTop = hashJoinMatchTopA,
+                            AggInfoList = aggInfoList,
+                            NonAggInfoList = nonAggInfoList,
+                            ColumnRegs = outerCoveredColumnRegsA
+                        });
 
-                for (int i = 1; i < cursorMap.Count; i++)
-                {
-                    if (joinOnCondsA[i] == null)
+                EmitGroupedAggregateRow(
+                    new GroupedAggregateRowEmissionContext
                     {
-                        if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
-                        continue;
-                    }
-                    if (rowidProbeExprA[i] != null)
-                    {
-                        int rowidR = ctx.AllocTemp();
-                        if (outerCoveredColumnRegsA != null)
-                            ExprCompiler.CompileWithColumnCache(rowidProbeExprA[i]!, rowidR, ctx, outerCoveredColumnRegsA);
-                        else
-                            ExprCompiler.Compile(rowidProbeExprA[i]!, rowidR, ctx);
-                        b.AddOp2(Opcode.MustBeInt, rowidR, grpSkipLabel);
-                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR);
-                        if (InnerCursorUnusedAfterPlanning(lateWhereA, sel.GroupBy, sel.Having, sel.OrderBy,
-                                resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
-                            b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
-                        else
-                            b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i]);
-                        continue;
-                    }
-                    if (indexProbeA[i] != null)
-                    {
-                        b.AddOp4Int(Opcode.IdxGT, idxProbeCursorA[i], cursorMap[i].endLabel, idxProbeKeyRegA[i], idxProbeKeyColsA[i]);
-                        if (innerIndexCoversJoinBodyA[i] && innerIndexInfoA[i] != null && innerTableInfoA[i] != null)
-                        {
-                            var requiredInnerColumnsA = CollectReferencedTableColumnsForCache(
-                                innerTableInfoA[i]!,
-                                cursorMap[i].cursor,
-                                ctx,
-                                IndexProbeCacheExpressions(resultExprs, sel.OrderBy, lateWhereA, indexProbeA[i]!.Value.Residual, sel.Having, joinOnCondsA, i, sel.GroupBy));
-                            int rowidR3 = -1;
-                            if (CoveredCacheNeedsRowid(innerTableInfoA[i]!, requiredInnerColumnsA))
-                            {
-                                rowidR3 = ctx.AllocTemp();
-                                b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
-                            }
-                            var innerCoveredRegsA = EmitCoveredIndexColumnCache(
-                                innerIndexInfoA[i]!,
-                                innerTableInfoA[i]!,
-                                cursorMap[i].cursor,
-                                idxProbeCursorA[i],
-                                rowidR3,
-                                ctx,
-                                b,
-                                requiredInnerColumnsA);
-                            if (aggregateJoinColumnRegs == null)
-                                aggregateJoinColumnRegs = innerCoveredRegsA;
-                            else
-                                foreach (var kv in innerCoveredRegsA)
-                                    aggregateJoinColumnRegs[kv.Key] = kv.Value;
-                        }
-                        else if (!indexProbeRowidOnlyA[i])
-                        {
-                            int rowidR3 = ctx.AllocTemp();
-                            b.AddOp2(Opcode.IdxRowid, idxProbeCursorA[i], rowidR3);
-                            int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, rowidR3);
-                            b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i], innerIndexInfoA[i]);
-                            if (innerIndexInfoA[i] != null && innerTableInfoA[i] != null)
-                            {
-                                var requiredInnerColumnsA = CollectReferencedTableColumnsForCache(
-                                    innerTableInfoA[i]!,
-                                    cursorMap[i].cursor,
-                                    ctx,
-                                    IndexProbeCacheExpressions(resultExprs, sel.OrderBy, lateWhereA, indexProbeA[i]!.Value.Residual, sel.Having, joinOnCondsA, i, sel.GroupBy));
-                                var partialInnerRegsA = EmitCoveredIndexColumnCache(
-                                    innerIndexInfoA[i]!,
-                                    innerTableInfoA[i]!,
-                                    cursorMap[i].cursor,
-                                    idxProbeCursorA[i],
-                                    rowidR3,
-                                    ctx,
-                                    b,
-                                    requiredInnerColumnsA);
-                                if (partialInnerRegsA.Count > 0)
-                                {
-                                    if (aggregateJoinColumnRegs == null)
-                                        aggregateJoinColumnRegs = partialInnerRegsA;
-                                    else
-                                        foreach (var kv in partialInnerRegsA)
-                                            aggregateJoinColumnRegs[kv.Key] = kv.Value;
-                                }
-                            }
-                        }
-                        if (indexProbeA[i]!.Value.Residual != null)
-                        {
-                            int cRr = ctx.AllocTemp();
-                            if (aggregateJoinColumnRegs != null)
-                                ExprCompiler.CompileWithColumnCache(indexProbeA[i]!.Value.Residual!, cRr, ctx, aggregateJoinColumnRegs);
-                            else
-                                ExprCompiler.Compile(indexProbeA[i]!.Value.Residual!, cRr, ctx);
-                            b.AddOp2(Opcode.IfNot, cRr, grpSkipLabel);
-                        }
-                        if (matchedRegsA[i] >= 0)
-                            b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
-                        continue;
-                    }
-                    if (hashJoinKeyA[i] != null)
-                    {
-                        hashJoinMatchTopA[i] = b.Vdbe.NOp;
-                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, grpSkipLabel, hashJoinMatchRegA[i]);
-                        b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfoA[i]);
-                        if (joinOnCondsA[i] != null)
-                        {
-                            int condRHA = ctx.AllocTemp();
-                            if (aggregateJoinColumnRegs != null)
-                                ExprCompiler.CompileWithColumnCache(joinOnCondsA[i]!, condRHA, ctx, aggregateJoinColumnRegs);
-                            else
-                                ExprCompiler.Compile(joinOnCondsA[i]!, condRHA, ctx);
-                            b.AddOp2(Opcode.IfNot, condRHA, grpSkipLabel);
-                        }
-                        if (matchedRegsA[i] >= 0)
-                            b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
-                        continue;
-                    }
-                    int cR = ctx.AllocTemp();
-                    if (aggregateJoinColumnRegs != null)
-                        ExprCompiler.CompileWithColumnCache(joinOnCondsA[i]!, cR, ctx, aggregateJoinColumnRegs);
-                    else
-                        ExprCompiler.Compile(joinOnCondsA[i]!, cR, ctx);
-                    b.AddOp2(Opcode.IfNot, cR, grpSkipLabel);
-                    if (matchedRegsA[i] >= 0) b.AddOp2(Opcode.Integer, 1, matchedRegsA[i]);
-                }
-
-                if (lateWhereA != null)
-                {
-                    int cR = ctx.AllocTemp();
-                    if (aggregateJoinColumnRegs != null)
-                        ExprCompiler.CompileWithColumnCache(lateWhereA, cR, ctx, aggregateJoinColumnRegs);
-                    else
-                        ExprCompiler.Compile(lateWhereA, cR, ctx);
-                    b.AddOp2(Opcode.IfNot, cR, grpSkipLabel);
-                }
-
-                if (isOuterKeyStreamingGroupBy)
-                {
-                    foreach (var (ci, fn, na, star, _) in aggInfoList)
-                    {
-                        int actualNA = star ? 0 : na;
-                        if (actualNA > 0)
-                        {
-                            int argR = ctx.AllocTemp(actualNA);
-                            for (int j = 0; j < actualNA; j++)
-                            {
-                                var argExpr = resultExprs[ci].Expression!.Args![j];
-                                if (indexProbeRowidOnlyA[1] && TryCompileIndexProbeRowidArg(argExpr, cursorMap[1].cursor,
-                                        idxProbeCursorA[1], argR + j, ctx, b))
-                                    continue;
-                                if (aggregateJoinColumnRegs != null)
-                                    ExprCompiler.CompileWithColumnCache(argExpr, argR + j, ctx, aggregateJoinColumnRegs);
-                                else
-                                    ExprCompiler.Compile(argExpr, argR + j, ctx);
-                            }
-                            b.AddOp4Str(Opcode.AggStep, actualNA, argR, resultBase + ci, fn);
-                        }
-                        else
-                            b.AddOp4Str(Opcode.AggStep, 0, 0, resultBase + ci, fn);
-                    }
-                }
-                else if (useJoinHashAgg)
-                {
-                    EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
-                        groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec!, aggregateJoinColumnRegs);
-                }
-                else
-                {
-                    EmitGroupedSorterInsertRow(
-                        sel,
-                        b,
-                        ctx,
-                        resultExprs,
-                        nGroupBy,
-                        grpSortBase,
-                        groupSorterCur,
-                        totalSorterCols,
-                        totalAggSlots,
-                        totalStoredNonAggSlots,
-                        hiddenWrappedArgSlots,
-                        aggInfoList,
-                        groupedStoredNonAggInfoList,
-                        hiddenWrappedAggs,
-                        filterSlotMap,
-                        aggregateJoinColumnRegs);
-                }
+                        Sel = sel,
+                        Builder = b,
+                        CompileCtx = ctx,
+                        ResultExprs = resultExprs,
+                        CursorMap = cursorMap,
+                        IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
+                        UseJoinHashAgg = useJoinHashAgg,
+                        ResultBase = resultBase,
+                        NGroupBy = nGroupBy,
+                        GroupKeyBase = groupKeyBase,
+                        GroupArgBase = groupArgBase,
+                        GroupAggStateId = groupAggStateId,
+                        GroupAggSpec = groupAggSpec,
+                        GroupSortBase = grpSortBase,
+                        GroupSorterCursor = groupSorterCur,
+                        TotalSorterCols = totalSorterCols,
+                        TotalAggSlots = totalAggSlots,
+                        TotalStoredNonAggSlots = totalStoredNonAggSlots,
+                        HiddenWrappedArgSlots = hiddenWrappedArgSlots,
+                        AggInfoList = aggInfoList,
+                        GroupedStoredNonAggInfoList = groupedStoredNonAggInfoList,
+                        HiddenWrappedAggs = hiddenWrappedAggs,
+                        FilterSlotMap = filterSlotMap,
+                        IndexProbeRowidOnly = indexProbeRowidOnlyA,
+                        IdxProbeCursor = idxProbeCursorA,
+                        ColumnRegs = aggregateJoinColumnRegs
+                    });
                 b.ResolveLabel(grpSkipLabel);
 
                 var aggregateJoinTail = new LegacyAggregateJoinTailContext
@@ -742,12 +614,17 @@ public static partial class SelectCompiler
                     GroupSortBase = grpSortBase,
                     GroupSorterCursor = groupSorterCur,
                     TotalSorterCols = totalSorterCols,
+                    TotalDataCols = totalDataCols,
                     TotalAggSlots = totalAggSlots,
                     TotalStoredNonAggSlots = totalStoredNonAggSlots,
                     HiddenWrappedArgSlots = hiddenWrappedArgSlots,
                     AggInfoList = aggInfoList,
                     NonAggInfoList = nonAggInfoList,
                     GroupedStoredNonAggInfoList = groupedStoredNonAggInfoList,
+                    GroupKeyResultColumns = groupKeyResultColumns,
+                    GroupedNonAggGroupKeyMap = groupedNonAggGroupKeyMap,
+                    HiddenWrappedAggKeyMap = hiddenWrappedAggKeyMap,
+                    WrappedAggColSet = wrappedAggColSet,
                     HiddenWrappedAggs = hiddenWrappedAggs,
                     FilterSlotMap = filterSlotMap,
                     ResultBase = resultBase,
@@ -760,50 +637,7 @@ public static partial class SelectCompiler
                 };
 
                 EmitLegacyAggregateJoinLoopTail(aggregateJoinTail);
-
-                if (useJoinHashAgg)
-                {
-                    var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                    var hashHavingExprMap = new Dictionary<Expr, int>();
-                    BuildGroupedHavingResultMaps(sel, resultExprs, aggInfoList, groupKeyResultColumns,
-                        resultBase, hashHavingMap, hashHavingExprMap);
-
-                    EmitGroupAggResults(sel, resultBase, nCols, groupAggStateId, ctx, b, groupAggSpec!,
-                        hashHavingMap, aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy,
-                        aggLimitReg, aggOffsetReg, hashHavingExprMap);
-                }
-
-                if (!isOuterKeyStreamingGroupBy && !useJoinHashAgg)
-                {
-                    EmitGroupedSorterDrain(new GroupedSorterDrainContext
-                    {
-                        Sel = sel,
-                        Builder = b,
-                        CompileCtx = ctx,
-                        ResultExprs = resultExprs,
-                        GroupSorterCur = groupSorterCur,
-                        NGroupBy = nGroupBy,
-                        TotalDataCols = totalDataCols,
-                        TotalAggSlots = totalAggSlots,
-                        TotalStoredNonAggSlots = totalStoredNonAggSlots,
-                        HiddenWrappedArgSlots = hiddenWrappedArgSlots,
-                        ResultBase = resultBase,
-                        NCols = nCols,
-                        AggInfoList = aggInfoList,
-                        NonAggInfoList = nonAggInfoList,
-                        GroupedStoredNonAggInfoList = groupedStoredNonAggInfoList,
-                        GroupedNonAggGroupKeyMap = groupedNonAggGroupKeyMap,
-                        HiddenWrappedAggs = hiddenWrappedAggs,
-                        HiddenWrappedAggKeyMap = hiddenWrappedAggKeyMap,
-                        WrappedAggColSet = wrappedAggColSet,
-                        FilterSlotMap = filterSlotMap,
-                        AggOutSorterCur = aggOutSorterCur,
-                        NAggOrderBy = nAggOrderBy,
-                        AggOutSortBase = aggOutSortBase,
-                        AggLimitReg = aggLimitReg,
-                        AggOffsetReg = aggOffsetReg
-                    });
-                } // end if (!isOuterKeyStreamingGroupBy) — sort phase
+                EmitGroupedAggregateResults(aggregateJoinTail);
             }
             else
             {
