@@ -46,7 +46,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT name FROM physical_filter WHERE age > 30");
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] == "IndexColumnStringNe");
     }
 
     [Fact]
@@ -801,6 +801,37 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "OpenIndex");
         Assert.DoesNotContain(explain, r => r[1] == "NotExists");
         Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
+    }
+
+    [Fact]
+    public void NonCoveringIndexResidualPredicateWithSorter_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_noncover_residual_sort (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_noncover_residual_sort_category ON physical_noncover_residual_sort(category)");
+        DbHelper.Exec(_conn, """
+            INSERT INTO physical_noncover_residual_sort VALUES
+                (1, 7, 30, 'drop'),
+                (2, 7, 10, 'keep'),
+                (3, 8, 5, 'keep'),
+                (4, 7, 20, 'keep')
+        """);
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, note FROM physical_noncover_residual_sort WHERE category = 7 AND note = 'keep' ORDER BY amount");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "keep" }, rows[0]);
+        Assert.Equal(new[] { "4", "keep" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, note FROM physical_noncover_residual_sort WHERE category = 7 AND note = 'keep' ORDER BY amount");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "NotExists");
+        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
     }
 
     [Fact]
