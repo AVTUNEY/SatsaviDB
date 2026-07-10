@@ -60,14 +60,16 @@ internal static class PhysicalPlanCompiler
         StringInterningPool? pool,
         bool caseSensitiveLike)
     {
-        if (!CanCompileSimpleTableProjection(select))
+        var planningSelect = ResolveOrderByOutputReferences(select);
+
+        if (!CanCompileSimpleTableProjection(planningSelect))
             return false;
 
         BoundSelect bound;
         PhysicalPlanNode physical;
         try
         {
-            bound = new Binder(schema).BindSelect(select);
+            bound = new Binder(schema).BindSelect(planningSelect);
             physical = LogicalPhysicalPlanBuilder.Build(bound, schema, caseSensitiveLike);
         }
         catch (SatsaviException)
@@ -75,28 +77,28 @@ internal static class PhysicalPlanCompiler
             return false;
         }
 
-        if (TryMatchSimpleCountStarAggregate(select, physical, out var aggregateAccessNode) &&
-            TryResolveSingleTable(select, schema, aggregateAccessNode, out var aggregateTable))
+        if (TryMatchSimpleCountStarAggregate(planningSelect, physical, out var aggregateAccessNode) &&
+            TryResolveSingleTable(planningSelect, schema, aggregateAccessNode, out var aggregateTable))
         {
-            EmitSimpleCountStarAggregate(select, aggregateTable, b, schema);
+            EmitSimpleCountStarAggregate(planningSelect, aggregateTable, b, schema);
             return true;
         }
 
-        if (TryMatchSimpleTableAggregate(select, physical, out var tableAggregateAccessNode) &&
-            TryResolveSingleTable(select, schema, tableAggregateAccessNode, out var tableAggregateTable) &&
-            TryBuildTableAggSpec(select, tableAggregateTable, out var tableAggSpec))
+        if (TryMatchSimpleTableAggregate(planningSelect, physical, out var tableAggregateAccessNode) &&
+            TryResolveSingleTable(planningSelect, schema, tableAggregateAccessNode, out var tableAggregateTable) &&
+            TryBuildTableAggSpec(planningSelect, tableAggregateTable, out var tableAggSpec))
         {
-            EmitSimpleTableAggregate(select, tableAggregateTable, tableAggSpec, b);
+            EmitSimpleTableAggregate(planningSelect, tableAggregateTable, tableAggSpec, b);
             return true;
         }
 
-        if (TryMatchSimpleFilteredAggregate(select, physical, out var filteredAggregateAccessNode, out var filteredAggregateAccessKind) &&
-            TryResolveSingleTable(select, schema, filteredAggregateAccessNode, out var filteredAggregateTable) &&
-            CanCompileAggregateProjection(select, filteredAggregateTable))
+        if (TryMatchSimpleFilteredAggregate(planningSelect, physical, out var filteredAggregateAccessNode, out var filteredAggregateAccessKind) &&
+            TryResolveSingleTable(planningSelect, schema, filteredAggregateAccessNode, out var filteredAggregateTable) &&
+            CanCompileAggregateProjection(planningSelect, filteredAggregateTable))
         {
-            if (IsCountStarSelect(select) &&
+            if (IsCountStarSelect(planningSelect) &&
                 TryEmitIndexedFilteredCountStarAggregate(
-                    select,
+                    planningSelect,
                     filteredAggregateTable,
                     filteredAggregateAccessNode,
                     filteredAggregateAccessKind,
@@ -106,122 +108,90 @@ internal static class PhysicalPlanCompiler
                 return true;
             }
 
-            EmitSimpleFilteredAggregate(select, filteredAggregateTable, filteredAggregateAccessNode, filteredAggregateAccessKind, b, schema);
+            EmitSimpleFilteredAggregate(planningSelect, filteredAggregateTable, filteredAggregateAccessNode, filteredAggregateAccessKind, b, schema);
             return true;
         }
 
         if (!TryMatchSimpleProjectionAccess(physical, out var accessNode, out var accessKind, out var needsSort))
             return false;
 
-        if (!TryResolveSingleTable(select, schema, accessNode, out var table))
+        if (!TryResolveSingleTable(planningSelect, schema, accessNode, out var table))
             return false;
-        var from = select.From[0];
+        var from = planningSelect.From[0];
 
         bool canUseReverseIndexRangeOrder =
             accessKind == AccessKind.IndexRangeScan &&
             accessNode.AccessPath?.IndexName != null &&
             schema.FindIndex(accessNode.AccessPath.IndexName) is { } reverseRangeIndex &&
-            CanUseReverseIndexRangeOrder(select, table, reverseRangeIndex, accessNode.AccessPath);
+            CanUseReverseIndexRangeOrder(planningSelect, table, reverseRangeIndex, accessNode.AccessPath);
         bool canUseReverseRowidRangeOrder =
             accessKind == AccessKind.RowidRangeScan &&
             accessNode.AccessPath != null &&
-            CanUseReverseRowidRangeOrder(select, table, accessNode.AccessPath);
+            CanUseReverseRowidRangeOrder(planningSelect, table, accessNode.AccessPath);
 
-        if (select.Where != null &&
-            select.OrderBy is { Count: > 0 } &&
-            accessKind != AccessKind.TableScan &&
-            needsSort &&
-            !canUseReverseIndexRangeOrder &&
-            !canUseReverseRowidRangeOrder)
-        {
+        if (!TryBuildProjectionColumns(planningSelect, from, table, out var executionSelect, out var projectedColumns))
             return false;
-        }
 
-        var projectedColumns = new List<ColumnInfo>(select.Columns.Count);
-        foreach (var column in select.Columns)
+        if (executionSelect.OrderBy is { Count: > 0 })
         {
-            if (column.Expression?.Kind != ExprKind.Column || column.Expression.Name == null)
-                return false;
-
-            if (column.Expression.TableName != null &&
-                !string.Equals(column.Expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(column.Expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            foreach (var item in executionSelect.OrderBy)
             {
-                return false;
-            }
-
-            var tableColumn = table.FindColumn(column.Expression.Name);
-            if (tableColumn == null)
-                return false;
-            if (tableColumn.IsGenerated || tableColumn.DefaultExpr != null)
-                return false;
-
-            projectedColumns.Add(tableColumn);
-        }
-
-        if (select.OrderBy is { Count: > 0 })
-        {
-            foreach (var item in select.OrderBy)
-            {
-                if (item.Expr.Kind != ExprKind.Column || item.Expr.Name == null)
-                    return false;
-                var orderColumn = table.FindColumn(item.Expr.Name);
-                if (orderColumn == null)
+                if (!CanCompileSingleTableExpression(item.Expr, from, table))
                     return false;
             }
         }
 
-        if (select.Where != null &&
-            select.OrderBy is { Count: > 0 } &&
+        if (executionSelect.Where != null &&
+            executionSelect.OrderBy is { Count: > 0 } &&
             accessKind != AccessKind.TableScan &&
             accessNode.AccessPath?.RemainingTerms.Count > 0)
         {
             var index = accessNode.AccessPath.IndexName == null
                 ? null
                 : schema.FindIndex(accessNode.AccessPath.IndexName);
-            if (index == null || !CanUseCoveringIndex(select, table, index, projectedColumns))
+            if (index == null || !CanUseCoveringIndex(planningSelect, table, index, projectedColumns))
                 return false;
         }
 
         switch (accessKind)
         {
             case AccessKind.TableScan:
-                EmitSimpleTableProjection(select, table, projectedColumns, needsSort, b, schema);
+                EmitSimpleTableProjection(executionSelect, table, projectedColumns, needsSort, b, schema);
                 return true;
             case AccessKind.RowidSeek:
                 if (accessNode.AccessPath?.EqualityTerm == null)
                     return false;
-                EmitSimpleRowidSeekProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
+                EmitSimpleRowidSeekProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.RowidRangeScan:
                 if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleRowidRangeProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
+                EmitSimpleRowidRangeProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexScan:
                 if (accessNode.AccessPath?.IndexName == null)
                     return false;
-                EmitSimpleIndexScanProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
+                EmitSimpleIndexScanProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexSeek:
                 if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleIndexSeekProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
+                EmitSimpleIndexSeekProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexRangeScan:
                 if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleIndexRangeProjection(select, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
+                EmitSimpleIndexRangeProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexMultiPointScan:
                 if (accessNode.AccessPath == null || needsSort)
                     return false;
-                EmitSimpleIndexMultiPointProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleIndexMultiPointProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, b, schema);
                 return true;
             case AccessKind.IndexLikePrefixRangeScan:
                 if (accessNode.AccessPath == null || needsSort)
                     return false;
-                EmitSimpleIndexLikePrefixRangeProjection(select, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleIndexLikePrefixRangeProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, b, schema);
                 return true;
             default:
                 return false;
@@ -260,12 +230,245 @@ internal static class PhysicalPlanCompiler
 
         foreach (var column in select.Columns)
         {
-            if (column.IsStar || column.TableStar != null)
+            if (column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star)
+                continue;
+            if (column.Expression == null)
                 return false;
         }
 
         return true;
     }
+
+    private static Select ResolveOrderByOutputReferences(Select select)
+    {
+        if (select.OrderBy == null || select.OrderBy.Count == 0)
+            return select;
+
+        List<OrderByItem>? rewrittenOrderBy = null;
+
+        for (int i = 0; i < select.OrderBy.Count; i++)
+        {
+            var item = select.OrderBy[i];
+            var expression = ResolveOrderByOutputReference(item.Expr, select.Columns);
+            if (!ReferenceEquals(expression, item.Expr))
+            {
+                rewrittenOrderBy ??= CopyOrderByPrefix(select.OrderBy, i);
+                rewrittenOrderBy.Add(CopyOrderByItem(item, expression));
+            }
+            else if (rewrittenOrderBy != null)
+            {
+                rewrittenOrderBy.Add(CopyOrderByItem(item, item.Expr));
+            }
+        }
+
+        return rewrittenOrderBy == null ? select : CopySelectWithOrderBy(select, rewrittenOrderBy);
+    }
+
+    private static Expr ResolveOrderByOutputReference(Expr expression, IReadOnlyList<ResultColumn> columns)
+    {
+        if (expression.Kind == ExprKind.Lit_Int)
+        {
+            long ordinal = expression.IntVal;
+            if (ordinal >= 1 && ordinal <= columns.Count && columns[(int)ordinal - 1].Expression != null)
+                return columns[(int)ordinal - 1].Expression!;
+            return expression;
+        }
+
+        if (expression.Kind != ExprKind.Column || expression.TableName != null || string.IsNullOrEmpty(expression.Name))
+            return expression;
+
+        foreach (var column in columns)
+        {
+            if (column.Alias != null &&
+                string.Equals(column.Alias, expression.Name, StringComparison.OrdinalIgnoreCase) &&
+                column.Expression != null)
+            {
+                return column.Expression;
+            }
+        }
+
+        return expression;
+    }
+
+    private static List<OrderByItem> CopyOrderByPrefix(IReadOnlyList<OrderByItem> orderBy, int count)
+    {
+        var copy = new List<OrderByItem>(orderBy.Count);
+        for (int i = 0; i < count; i++)
+            copy.Add(CopyOrderByItem(orderBy[i], orderBy[i].Expr));
+        return copy;
+    }
+
+    private static OrderByItem CopyOrderByItem(OrderByItem item, Expr expression)
+        => new()
+        {
+            Expr = expression,
+            Desc = item.Desc,
+            NullsLast = item.NullsLast,
+        };
+
+    private static bool CanCompileSingleTableExpression(Expr? expression, FromItem from, TableInfo table)
+    {
+        if (expression == null)
+            return true;
+
+        if (expression.Kind is ExprKind.Subquery or ExprKind.In_Select or ExprKind.Exists)
+            return false;
+
+        if (expression.Kind == ExprKind.Function &&
+            (expression.Over != null || expression.Filter != null || SqlCompilerUtilities.AggNames.Contains(expression.Name ?? "")))
+        {
+            return false;
+        }
+
+        if (expression.Kind == ExprKind.Column)
+        {
+            if (expression.Name == null || table.FindColumn(expression.Name) == null)
+                return false;
+
+            if (expression.TableName != null &&
+                !string.Equals(expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        if (!CanCompileSingleTableExpression(expression.LeftExpr, from, table))
+            return false;
+        if (!CanCompileSingleTableExpression(expression.Filter, from, table))
+            return false;
+
+        if (expression.Args != null)
+            foreach (var arg in expression.Args)
+                if (!CanCompileSingleTableExpression(arg, from, table))
+                    return false;
+
+        return true;
+    }
+
+    private static bool TryBuildProjectionColumns(
+        Select select,
+        FromItem from,
+        TableInfo table,
+        out Select executionSelect,
+        out List<ColumnInfo> projectedColumns)
+    {
+        executionSelect = select;
+        projectedColumns = new List<ColumnInfo>(select.Columns.Count);
+        var expandedColumns = new List<ResultColumn>();
+        bool expandedStar = false;
+
+        foreach (var column in select.Columns)
+        {
+            if (column.IsStar || column.Expression?.Kind == ExprKind.Star || column.TableStar != null)
+            {
+                expandedStar = true;
+                var tableStar = column.TableStar ?? column.Expression?.TableName;
+                if (!string.IsNullOrEmpty(tableStar) &&
+                    !string.Equals(tableStar, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(tableStar, table.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                foreach (var expandedColumn in table.Columns)
+                {
+                    expandedColumns.Add(new ResultColumn
+                    {
+                        Expression = new Expr
+                        {
+                            Kind = ExprKind.Column,
+                            TableName = from.Alias ?? from.TableName,
+                            Name = expandedColumn.Name,
+                        },
+                        Alias = expandedColumn.Name,
+                    });
+                    projectedColumns.Add(expandedColumn);
+                }
+                continue;
+            }
+
+            if (column.Expression?.Kind != ExprKind.Column || column.Expression.Name == null)
+            {
+                if (column.Expression == null ||
+                    !CanCompileSingleTableExpression(column.Expression, from, table))
+                {
+                    return false;
+                }
+
+                expandedColumns.Add(column);
+                projectedColumns.Add(new ColumnInfo
+                {
+                    Name = column.Alias ?? StatementSerializer.ExprToSql(column.Expression),
+                    Index = -1,
+                    DefaultExpr = column.Expression,
+                });
+                continue;
+            }
+
+            if (column.Expression.TableName != null &&
+                !string.Equals(column.Expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(column.Expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var tableColumn = table.FindColumn(column.Expression.Name);
+            if (tableColumn == null)
+            {
+                return false;
+            }
+
+            expandedColumns.Add(column);
+            projectedColumns.Add(tableColumn);
+        }
+
+        if (expandedStar)
+            executionSelect = CopySelectWithColumns(select, expandedColumns);
+        return true;
+    }
+
+    private static Select CopySelectWithColumns(Select select, List<ResultColumn> columns)
+        => new()
+        {
+            OriginalSql = select.OriginalSql,
+            Distinct = select.Distinct,
+            All = select.All,
+            Columns = columns,
+            From = select.From,
+            Where = select.Where,
+            GroupBy = select.GroupBy,
+            Having = select.Having,
+            OrderBy = select.OrderBy,
+            Limit = select.Limit,
+            Offset = select.Offset,
+            WithTies = select.WithTies,
+            CompoundOp = select.CompoundOp,
+            Prior = select.Prior,
+            Ctes = select.Ctes,
+            WindowDefs = select.WindowDefs,
+        };
+
+    private static Select CopySelectWithOrderBy(Select select, List<OrderByItem> orderBy)
+        => new()
+        {
+            OriginalSql = select.OriginalSql,
+            Distinct = select.Distinct,
+            All = select.All,
+            Columns = select.Columns,
+            From = select.From,
+            Where = select.Where,
+            GroupBy = select.GroupBy,
+            Having = select.Having,
+            OrderBy = orderBy,
+            Limit = select.Limit,
+            Offset = select.Offset,
+            WithTies = select.WithTies,
+            CompoundOp = select.CompoundOp,
+            Prior = select.Prior,
+            Ctes = select.Ctes,
+            WindowDefs = select.WindowDefs,
+        };
 
     private static bool TryMatchSimpleProjectionAccess(
         PhysicalPlanNode node,
@@ -1992,7 +2195,7 @@ internal static class PhysicalPlanCompiler
     {
         if (!sort.HasSort)
         {
-            EmitProjectedColumns(projectedColumns, cursor, b, ctx);
+            EmitProjectedColumns(select, projectedColumns, cursor, b, ctx);
             return;
         }
 
@@ -2008,6 +2211,8 @@ internal static class PhysicalPlanCompiler
             int sortKeyIndex = FindSortKeyIndex(select, projectedColumns[i], ctx);
             if (sortKeyIndex >= 0)
                 b.AddOp2(Opcode.SCopy, sort.SortBase + sortKeyIndex, resultBase + i);
+            else if (NeedsExpressionProjection(projectedColumns[i]))
+                ExprCompiler.Compile(select.Columns[i].Expression!, resultBase + i, ctx);
             else if (QueryPlanningHelpers.IsIntegerPrimaryKey(projectedColumns[i]))
                 b.AddOp2(Opcode.Rowid, cursor, resultBase + i);
             else
@@ -2092,6 +2297,8 @@ internal static class PhysicalPlanCompiler
 
     private static bool IsColumnCoveredByIndex(TableInfo table, IndexInfo index, ColumnInfo column)
     {
+        if (column.DefaultExpr != null && !column.IsGenerated)
+            return false;
         if (column.IsGenerated && !column.IsStored)
             return false;
         if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
@@ -2320,6 +2527,7 @@ internal static class PhysicalPlanCompiler
     }
 
     private static void EmitProjectedColumns(
+        Select select,
         IReadOnlyList<ColumnInfo> projectedColumns,
         int cursor,
         VdbeBuilder b,
@@ -2328,7 +2536,11 @@ internal static class PhysicalPlanCompiler
         int resultBase = b.AllocReg(projectedColumns.Count);
         for (int i = 0; i < projectedColumns.Count; i++)
         {
-            if (ctx?.ColumnReadOverrides != null &&
+            if (NeedsExpressionProjection(projectedColumns[i]) && ctx != null)
+            {
+                ExprCompiler.Compile(select.Columns[i].Expression!, resultBase + i, ctx);
+            }
+            else if (ctx?.ColumnReadOverrides != null &&
                 ctx.ColumnReadOverrides.TryGetValue((cursor, projectedColumns[i].Index), out var mapped))
             {
                 if (mapped.IsRowid)
@@ -2347,6 +2559,10 @@ internal static class PhysicalPlanCompiler
         }
         b.AddOp2(Opcode.ResultRow, resultBase, projectedColumns.Count);
     }
+
+    private static bool NeedsExpressionProjection(ColumnInfo column)
+        => (column.DefaultExpr != null && !column.IsGenerated) ||
+           (column.IsGenerated && !column.IsStored);
 
     private static void SetColumnNames(
         Select select,

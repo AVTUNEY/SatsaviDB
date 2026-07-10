@@ -121,7 +121,7 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
-    public void OrderByLimit_UsesSorterCheckBeforeResultMaterialization()
+    public void OrderByExpressionLimit_UsesPhysicalSorterCheckBeforeResultMaterialization()
     {
         DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, price REAL, stock INTEGER)");
         DbHelper.Exec(_conn, """
@@ -136,16 +136,25 @@ public class QueryOptimizationTests : IDisposable
             "SELECT id FROM products ORDER BY price * stock DESC LIMIT 2");
         Assert.Equal(["4", "2"], rows);
 
-        var opcodes = DbHelper.Column(_conn,
-            "EXPLAIN SELECT id FROM products ORDER BY price * stock DESC LIMIT 2", col: 1);
-        int sorterCheck = opcodes.IndexOf("SorterCheckColumnProduct");
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id FROM products ORDER BY price * stock DESC LIMIT 2");
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+
+        var opcodes = explain.Select(r => r[1]).ToList();
+        int sorterCheck = opcodes.IndexOf("SorterCheck");
+        int sorterInsert = opcodes.IndexOf("SorterInsert");
+        int multiply = opcodes.IndexOf("Multiply");
         int rowid = opcodes.IndexOf("Rowid");
         Assert.True(sorterCheck >= 0);
+        Assert.True(sorterInsert > sorterCheck);
+        Assert.True(multiply >= 0);
         Assert.True(rowid > sorterCheck);
-        Assert.DoesNotContain("Multiply", opcodes);
 
-        var offsetOpcodes = DbHelper.Column(_conn,
-            "EXPLAIN SELECT id FROM products ORDER BY price * stock DESC LIMIT 2 OFFSET 1", col: 1);
+        var offsetExplain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id FROM products ORDER BY price * stock DESC LIMIT 2 OFFSET 1");
+        Assert.Contains(offsetExplain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+
+        var offsetOpcodes = offsetExplain.Select(r => r[1]).ToList();
         Assert.DoesNotContain("SorterCheck", offsetOpcodes);
         Assert.DoesNotContain("SorterCheckColumnProduct", offsetOpcodes);
     }

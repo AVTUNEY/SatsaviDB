@@ -1029,4 +1029,204 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
         Assert.Contains(explain, r => r[1] == "Column" && r[2] == "0" && r[3] == "1");
     }
+
+    [Fact]
+    public void DefaultExpressionProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_default_projection (id INTEGER PRIMARY KEY, score INTEGER DEFAULT 7)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_default_projection(id, score) VALUES (1, NULL)");
+
+        var rows = DbHelper.Query(_conn, "SELECT score, score FROM physical_default_projection");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "7", "7" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT score, score FROM physical_default_projection");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "NotNull");
+        Assert.Contains(explain, r => r[1] == "Integer" && r[3] is "1" or "2");
+    }
+
+    [Fact]
+    public void VirtualGeneratedColumnProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_generated_projection (id INTEGER PRIMARY KEY, value INTEGER, doubled INTEGER GENERATED ALWAYS AS (value * 2) VIRTUAL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_generated_projection(id, value) VALUES (1, 6)");
+
+        var rows = DbHelper.Query(_conn, "SELECT doubled FROM physical_generated_projection");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "12" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT doubled FROM physical_generated_projection");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Multiply");
+    }
+
+    [Fact]
+    public void StarProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_star_projection (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_star_projection VALUES (1, 'Alice', 30)");
+
+        var rows = DbHelper.Query(_conn, "SELECT * FROM physical_star_projection");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "1", "Alice", "30" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT * FROM physical_star_projection");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "ResultRow" && r[3] == "3");
+    }
+
+    [Fact]
+    public void TableStarProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_table_star_projection (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_table_star_projection VALUES (1, 'Alice')");
+
+        var rows = DbHelper.Query(_conn, "SELECT p.* FROM physical_table_star_projection p");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "1", "Alice" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT p.* FROM physical_table_star_projection p");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "ResultRow" && r[3] == "2");
+    }
+
+    [Fact]
+    public void MixedStarProjection_PreservesProjectionOrder()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_mixed_star_projection (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_mixed_star_projection VALUES (1, 'Alice')");
+
+        var rows = DbHelper.Query(_conn, "SELECT name, * FROM physical_mixed_star_projection");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "Alice", "1", "Alice" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT name, * FROM physical_mixed_star_projection");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "ResultRow" && r[3] == "3");
+    }
+
+    [Fact]
+    public void OrderByExpression_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_order_expr (id INTEGER PRIMARY KEY, price REAL, stock INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_expr VALUES (1, 10.0, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_expr VALUES (2, 4.0, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_expr VALUES (3, 7.5, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_expr VALUES (4, 2.0, 100)");
+
+        var rows = DbHelper.Query(_conn, "SELECT id FROM physical_order_expr ORDER BY price * stock DESC LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "4" }, rows[0]);
+        Assert.Equal(new[] { "2" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id FROM physical_order_expr ORDER BY price * stock DESC LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Multiply");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+    }
+
+    [Fact]
+    public void ScalarExpressionProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_expr_projection (id INTEGER PRIMARY KEY, price REAL, stock INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection VALUES (1, 10.0, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection VALUES (2, 4.0, 20)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, price * stock AS inventory_value FROM physical_expr_projection ORDER BY id");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1", "50.0" }, rows[0]);
+        Assert.Equal(new[] { "2", "80.0" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, price * stock AS inventory_value FROM physical_expr_projection ORDER BY id");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Multiply");
+        Assert.Contains(explain, r => r[1] == "ResultRow" && r[3] == "2");
+    }
+
+    [Fact]
+    public void IndexedScalarExpressionProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_expr_projection_indexed (id INTEGER PRIMARY KEY, category INTEGER, price REAL, stock INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_expr_projection_indexed_category ON physical_expr_projection_indexed(category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection_indexed VALUES (1, 7, 10.0, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection_indexed VALUES (2, 9, 4.0, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_expr_projection_indexed VALUES (3, 7, 2.0, 100)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, price * stock AS inventory_value FROM physical_expr_projection_indexed WHERE category = 7");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1", "50.0" }, rows[0]);
+        Assert.Equal(new[] { "3", "200.0" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, price * stock AS inventory_value FROM physical_expr_projection_indexed WHERE category = 7");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "Multiply");
+    }
+
+    [Fact]
+    public void OrderByProjectionAlias_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_order_alias (id INTEGER PRIMARY KEY, price REAL, stock INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_alias VALUES (1, 10.0, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_alias VALUES (2, 4.0, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_alias VALUES (3, 2.0, 100)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, price * stock AS inventory_value FROM physical_order_alias ORDER BY inventory_value DESC LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "3", "200.0" }, rows[0]);
+        Assert.Equal(new[] { "2", "80.0" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, price * stock AS inventory_value FROM physical_order_alias ORDER BY inventory_value DESC LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Multiply");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+    }
+
+    [Fact]
+    public void OrderByProjectionOrdinal_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_order_ordinal (id INTEGER PRIMARY KEY, price REAL, stock INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_ordinal VALUES (1, 10.0, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_ordinal VALUES (2, 4.0, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_order_ordinal VALUES (3, 2.0, 100)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT price * stock AS inventory_value, id FROM physical_order_ordinal ORDER BY 1 DESC LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "200.0", "3" }, rows[0]);
+        Assert.Equal(new[] { "80.0", "2" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT price * stock AS inventory_value, id FROM physical_order_ordinal ORDER BY 1 DESC LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Multiply");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+    }
 }
