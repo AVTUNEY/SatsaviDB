@@ -844,6 +844,16 @@ public static partial class ExprCompiler
             return false;
 
         var b = ctx.Builder;
+        if (ctx.ColumnReadOverrides != null &&
+            ctx.ColumnReadOverrides.TryGetValue((cursor, column), out var mapped))
+        {
+            if (mapped.IsRowid)
+                return false;
+
+            cursor = mapped.Cursor;
+            column = mapped.Column;
+        }
+
         b.AddOp4Str(Opcode.LikePrefixColumn, cursor, column, targetReg, prefix);
         b.Vdbe.AOp[^1].P5 = (ushort)(expr.Negated ? 1 : 0);
         return true;

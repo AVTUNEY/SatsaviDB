@@ -46,7 +46,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT name FROM physical_filter WHERE age > 30");
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "IndexColumnStringNe");
+        Assert.Contains(explain, r => r[1] == "IfNot");
     }
 
     [Fact]
@@ -298,7 +298,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "OpenIndex");
         Assert.Contains(explain, r => r[1] == "SeekGE");
         Assert.Contains(explain, r => r[1] == "IdxGE");
-        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.DoesNotContain(explain, r => r[1] == "IfNot");
     }
 
     [Fact]
@@ -328,6 +328,35 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "IdxGE");
         Assert.Contains(explain, r => r[1] == "SorterOpen");
         Assert.Contains(explain, r => r[1] == "SorterInsert");
+    }
+
+    [Fact]
+    public void CaseSensitiveLikeBackedIndexRange_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "PRAGMA case_sensitive_like = 1");
+        DbHelper.Exec(_conn, "CREATE TABLE physical_case_like_range (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_case_like_range_name ON physical_case_like_range(name)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range VALUES (1, 'Prod00100')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range VALUES (2, 'Prod00101')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range VALUES (3, 'prod00102')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_case_like_range VALUES (4, 'Prod00200')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, name FROM physical_case_like_range WHERE name LIKE 'Prod001%' ORDER BY id");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1", "Prod00100" }, rows[0]);
+        Assert.Equal(new[] { "2", "Prod00101" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, name FROM physical_case_like_range WHERE name LIKE 'Prod001%' ORDER BY id");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.DoesNotContain(explain, r => r[1] == "IfNot");
     }
 
     [Fact]
@@ -404,7 +433,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "OpenIndex");
         Assert.Contains(explain, r => r[1] == "SeekGE");
         Assert.Contains(explain, r => r[1] == "IdxGT");
-        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] == "IndexColumnStringNe");
         Assert.DoesNotContain(explain, r => r[1] == "NotExists");
         Assert.DoesNotContain(explain, r => r[1] == "SorterOpen");
     }

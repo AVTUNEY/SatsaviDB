@@ -190,6 +190,12 @@ internal static class PhysicalPlanCompiler
             case AccessKind.IndexRangeScan:
                 if (accessPath == null)
                     return false;
+                if (IsLikePrefixBackedIndexRange(accessPath) &&
+                    accessPath.RemainingTerms.Count > 0 &&
+                    !IsSingleLikePrefixPredicateCoveredByRange(executionSelect.Where, accessPath))
+                {
+                    return false;
+                }
                 EmitSimpleIndexRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexMultiPointScan:
@@ -1805,7 +1811,7 @@ internal static class PhysicalPlanCompiler
             b.AddOp2(Opcode.IdxRowid, indexCursor, rowidReg);
             b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
 
-            if (select.Where != null)
+            if (select.Where != null && accessPath.RemainingTerms.Count > 0)
             {
                 int condReg = ctx.AllocTemp();
                 ExprCompiler.Compile(select.Where, condReg, ctx);
@@ -1892,7 +1898,9 @@ internal static class PhysicalPlanCompiler
             b.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
         }
 
+        bool skipCoveredLikePredicate = IsSingleLikePrefixPredicateCoveredByRange(select.Where, accessPath);
         if (select.Where != null &&
+            !skipCoveredLikePredicate &&
             (!covering ||
              !TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index!, table, indexCursor, b, skipRowLabel)))
         {
@@ -2311,6 +2319,111 @@ internal static class PhysicalPlanCompiler
 
             replacement = CloneAccessPathWithIndex(accessPath, candidate.Name);
             return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsLikePrefixBackedIndexRange(QueryPlan accessPath)
+    {
+        if (accessPath.Type != QueryPlan.PlanType.IndexRange)
+            return false;
+
+        foreach (var term in accessPath.UsedTerms)
+            if (term.Op == "LIKE_PREFIX")
+                return true;
+
+        return false;
+    }
+
+    private static bool IsSingleLikePrefixPredicateCoveredByRange(Expr? where, QueryPlan accessPath)
+    {
+        if (where == null ||
+            accessPath.Type != QueryPlan.PlanType.IndexRange ||
+            accessPath.LowerBound == null ||
+            accessPath.UpperBound == null)
+        {
+            return false;
+        }
+
+        if (!TryGetSimpleLikePrefixPredicate(where, out var columnName, out var tableAlias, out var prefix))
+            return false;
+
+        if (!HasMatchingLikePrefixUsedTerm(accessPath, columnName, tableAlias, prefix))
+            return false;
+
+        var lower = accessPath.LowerBound.Value;
+        var upper = accessPath.UpperBound.Value;
+        return lower.ValueExpr.Kind == ExprKind.Lit_String &&
+            upper.ValueExpr.Kind == ExprKind.Lit_String &&
+            string.Equals(lower.ValueExpr.StrVal, prefix, StringComparison.Ordinal) &&
+            string.Equals(upper.ValueExpr.StrVal, IncrementString(prefix), StringComparison.Ordinal);
+    }
+
+    private static bool TryGetSimpleLikePrefixPredicate(
+        Expr expr,
+        out string columnName,
+        out string tableName,
+        out string prefix)
+    {
+        columnName = "";
+        tableName = "";
+        prefix = "";
+
+        if (expr.Kind != ExprKind.Like ||
+            expr.Negated ||
+            expr.Args is not { Count: 2 })
+        {
+            return false;
+        }
+
+        var lhs = expr.Args[0];
+        var rhs = expr.Args[1];
+        if (lhs.Kind != ExprKind.Column ||
+            lhs.Name == null ||
+            rhs.Kind != ExprKind.Lit_String ||
+            !TryGetSimpleAsciiLikePrefix(rhs.StrVal ?? "", out prefix))
+        {
+            return false;
+        }
+
+        columnName = lhs.Name;
+        tableName = lhs.TableName ?? "";
+        return true;
+    }
+
+    private static bool TryGetSimpleAsciiLikePrefix(string pattern, out string prefix)
+    {
+        prefix = "";
+        if (pattern.Length == 0 || pattern[^1] != '%')
+            return false;
+
+        for (int i = 0; i < pattern.Length - 1; i++)
+            if (pattern[i] is '%' or '_')
+                return false;
+
+        prefix = pattern[..^1];
+        return prefix.Length > 0;
+    }
+
+    private static bool HasMatchingLikePrefixUsedTerm(
+        QueryPlan accessPath,
+        string columnName,
+        string tableAlias,
+        string prefix)
+    {
+        foreach (var term in accessPath.UsedTerms)
+        {
+            if (term.Op == "LIKE_PREFIX" &&
+                string.Equals(term.ColName, columnName, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrEmpty(term.TableAlias) ||
+                 string.IsNullOrEmpty(tableAlias) ||
+                 string.Equals(term.TableAlias, tableAlias, StringComparison.OrdinalIgnoreCase)) &&
+                term.ValueExpr.Kind == ExprKind.Lit_String &&
+                string.Equals(term.ValueExpr.StrVal, prefix, StringComparison.Ordinal))
+            {
+                return true;
+            }
         }
 
         return false;
