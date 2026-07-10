@@ -246,6 +246,21 @@ public static partial class SelectCompiler
         public int HiddenWrappedAggregateCount;
     }
 
+    private static int[] InitializeNoGroupHiddenAggregateRegisters(
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        var registers = new int[hiddenWrappedAggs.Count];
+        for (int i = 0; i < hiddenWrappedAggs.Count; i++)
+        {
+            registers[i] = ctx.AllocTemp();
+            b.AddOp2(Opcode.Null, 0, registers[i]);
+        }
+
+        return registers;
+    }
+
     private static NoGroupAggregateScanContext CreateNoGroupAggregateScanContext(
         Select sel,
         DatabaseSchema schema,

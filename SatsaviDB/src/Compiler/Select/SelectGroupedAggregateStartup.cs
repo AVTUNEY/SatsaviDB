@@ -51,6 +51,40 @@ public static partial class SelectCompiler
         return state;
     }
 
+    private static void MarkGroupedAggregateInnerIndexCoverage(
+        Select sel,
+        CompileContext ctx,
+        List<(int cursor, int endLabel)> cursorMap,
+        Expr? lateWhere,
+        Expr?[] joinOnConds,
+        List<ResultColumn> resultExprs,
+        int[] matchedRegs,
+        IndexJoinProbe?[] indexProbe,
+        IndexInfo?[] innerIndexInfo,
+        TableInfo?[] innerTableInfo,
+        bool[] innerIndexCoversJoinBody)
+    {
+        for (int i = 1; i < cursorMap.Count; i++)
+        {
+            if (indexProbe[i] == null || innerIndexInfo[i] == null || innerTableInfo[i] == null)
+                continue;
+            if (matchedRegs[i] >= 0)
+                continue;
+
+            innerIndexCoversJoinBody[i] = CanUseCoveredAggregateJoinScan(
+                innerIndexInfo[i]!,
+                innerTableInfo[i]!,
+                cursorMap[i].cursor,
+                lateWhere,
+                lateWhere,
+                joinOnConds,
+                sel.OrderBy,
+                resultExprs,
+                sel,
+                ctx);
+        }
+    }
+
     private static GroupedAggregateOuterAccess PlanGroupedAggregateOuterAccess(
         Select sel,
         DatabaseSchema schema,

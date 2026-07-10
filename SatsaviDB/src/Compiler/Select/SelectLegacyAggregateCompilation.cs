@@ -257,25 +257,18 @@ public static partial class SelectCompiler
                     return;
                 }
 
-                for (int i = 1; i < cursorMap.Count; i++)
-                {
-                    if (indexProbeA[i] == null || innerIndexInfoA[i] == null || innerTableInfoA[i] == null)
-                        continue;
-                    if (matchedRegsA[i] >= 0)
-                        continue;
-
-                    innerIndexCoversJoinBodyA[i] = CanUseCoveredAggregateJoinScan(
-                        innerIndexInfoA[i]!,
-                        innerTableInfoA[i]!,
-                        cursorMap[i].cursor,
-                        lateWhereA,
-                        lateWhereA,
-                        joinOnCondsA,
-                        sel.OrderBy,
-                        resultExprs,
-                        sel,
-                        ctx);
-                }
+                MarkGroupedAggregateInnerIndexCoverage(
+                    sel,
+                    ctx,
+                    cursorMap,
+                    lateWhereA,
+                    joinOnCondsA,
+                    resultExprs,
+                    matchedRegsA,
+                    indexProbeA,
+                    innerIndexInfoA,
+                    innerTableInfoA,
+                    innerIndexCoversJoinBodyA);
 
                 int grpSkipLabel = b.MakeLabel();
                 if (groupedExecution.UseJoinHashAgg)
@@ -439,12 +432,7 @@ public static partial class SelectCompiler
             else
             {
 
-                var noGrpHidRegs = new int[hiddenWrappedAggs.Count];
-                for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
-                {
-                    noGrpHidRegs[wh] = ctx.AllocTemp();
-                    b.AddOp2(Opcode.Null, 0, noGrpHidRegs[wh]);
-                }
+                var noGrpHidRegs = InitializeNoGroupHiddenAggregateRegisters(hiddenWrappedAggs, ctx, b);
 
                 var noGroupScan = CreateNoGroupAggregateScanContext(
                     sel,
