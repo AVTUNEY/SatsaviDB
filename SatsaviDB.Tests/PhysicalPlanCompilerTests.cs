@@ -302,6 +302,35 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexLikePrefixWithSorter_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_like_prefix_sort (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_like_prefix_sort_name ON physical_index_like_prefix_sort(name)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_prefix_sort VALUES (3, 'prod00102')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_prefix_sort VALUES (1, 'Prod00100')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_prefix_sort VALUES (2, 'prod00101')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_prefix_sort VALUES (4, 'Other')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, name FROM physical_index_like_prefix_sort WHERE name LIKE 'prod001%' ORDER BY id");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "1", "Prod00100" }, rows[0]);
+        Assert.Equal(new[] { "2", "prod00101" }, rows[1]);
+        Assert.Equal(new[] { "3", "prod00102" }, rows[2]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, name FROM physical_index_like_prefix_sort WHERE name LIKE 'prod001%' ORDER BY id");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "SorterOpen");
+        Assert.Contains(explain, r => r[1] == "SorterInsert");
+    }
+
+    [Fact]
     public void IndexRangeProjection_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_index_range (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");

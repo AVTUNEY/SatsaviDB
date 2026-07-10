@@ -196,9 +196,9 @@ internal static class PhysicalPlanCompiler
                 EmitSimpleIndexMultiPointProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             case AccessKind.IndexLikePrefixRangeScan:
-                if (accessNode.AccessPath == null || needsSort)
+                if (accessNode.AccessPath == null)
                     return false;
-                EmitSimpleIndexLikePrefixRangeProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, b, schema);
+                EmitSimpleIndexLikePrefixRangeProjection(executionSelect, table, projectedColumns, accessNode.AccessPath, needsSort, b, schema);
                 return true;
             default:
                 return false;
@@ -1761,6 +1761,7 @@ internal static class PhysicalPlanCompiler
         TableInfo table,
         IReadOnlyList<ColumnInfo> projectedColumns,
         QueryPlan accessPath,
+        bool needsSort,
         VdbeBuilder b,
         DatabaseSchema schema)
     {
@@ -1775,7 +1776,7 @@ internal static class PhysicalPlanCompiler
 
         var ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
         int endLabel = b.MakeLabel();
-        var sort = new SortState(-1, -1, 0);
+        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
         int lowerReg = ctx.AllocTemp();
         int upperReg = ctx.AllocTemp();
@@ -1815,6 +1816,7 @@ internal static class PhysicalPlanCompiler
         }
 
         b.ResolveLabel(endLabel);
+        EmitSortDrain(sort, projectedColumns.Count, limit, b);
         b.AddOp0(Opcode.Halt);
 
         SetColumnNames(select, projectedColumns, b);
