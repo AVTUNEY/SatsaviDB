@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Compiler;
@@ -50,124 +49,23 @@ public static partial class SelectCompiler
             bool hasGroupBy = sel.GroupBy != null && sel.GroupBy.Count > 0;
             int nGroupBy = hasGroupBy ? sel.GroupBy!.Count : 0;
 
-            var aggInfoList = new List<(int ci, string fn, int na, bool star, int slot)>(nCols);
-            var nonAggInfoList = new List<(int ci, int slot)>(nCols);
-            int totalAggSlots = 0, totalNonAggSlots = 0;
-            for (int i = 0; i < nCols; i++)
-            {
-                var ex = resultExprs[i].Expression;
-                if (IsAggCall(ex))
-                {
-                    string fn = ex!.Name ?? "count";
-                    bool star = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
-                                  && ex.Args?.Count == 1 && ex.Args[0].Kind == ExprKind.Star;
-                    int na = star ? 0 : (ex.Args?.Count ?? 0);
-                    aggInfoList.Add((i, fn, na, star, totalAggSlots));
-                    totalAggSlots += na;
-                }
-                else
-                {
-                    nonAggInfoList.Add((i, totalNonAggSlots));
-                    totalNonAggSlots++;
-                }
-            }
-            var hiddenWrappedAggs = new List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)>();
-            var hiddenWrappedAggKeyMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var wrappedAggColSet = new HashSet<int>();
-            int hiddenWrappedArgSlots = 0;
-
-            var aggExprKeySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (ci, _, _, _, _) in aggInfoList)
-                aggExprKeySet.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
-
-            var nestedAggExprs = new List<Expr>();
-            foreach (var (ciW, _) in nonAggInfoList)
-            {
-                nestedAggExprs.Clear();
-                CollectAggCalls(resultExprs[ciW].Expression, nestedAggExprs);
-                if (nestedAggExprs.Count == 0) continue;
-                wrappedAggColSet.Add(ciW);
-                foreach (var na in nestedAggExprs)
-                {
-                    string naKey = StatementSerializer.ExprToSql(na);
-                    if (hiddenWrappedAggKeyMap.ContainsKey(naKey)) continue;
-                    if (aggExprKeySet.Contains(naKey))
-                    {
-                        hiddenWrappedAggKeyMap[naKey] = -1;
-                        continue;
-                    }
-                    string naFn = na.Name ?? "count";
-                    bool naStar = naFn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
-                                  && na.Args?.Count == 1 && na.Args[0].Kind == ExprKind.Star;
-                    int naArgs = naStar ? 0 : (na.Args?.Count ?? 0);
-                    hiddenWrappedAggKeyMap[naKey] = hiddenWrappedAggs.Count;
-                    hiddenWrappedAggs.Add((naFn, naArgs, naStar, hiddenWrappedArgSlots, 0, na));
-                    hiddenWrappedArgSlots += naArgs;
-                }
-            }
-
-            var groupKeyExprSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            if (hasGroupBy)
-            {
-                for (int k = 0; k < nGroupBy; k++)
-                    groupKeyExprSlots[StatementSerializer.ExprToSql(sel.GroupBy![k])] = k;
-            }
-
-            var groupedStoredNonAggInfoList = new List<(int ci, int slot)>(nonAggInfoList.Count);
-            var groupedNonAggGroupKeyMap = new Dictionary<int, int>();
-            int totalStoredNonAggSlots = 0;
-            foreach (var (ci, _) in nonAggInfoList)
-            {
-                var expr = resultExprs[ci].Expression;
-                if (!wrappedAggColSet.Contains(ci)
-                    && expr != null
-                    && groupKeyExprSlots.TryGetValue(StatementSerializer.ExprToSql(expr), out int groupKeySlot))
-                {
-                    groupedNonAggGroupKeyMap[ci] = groupKeySlot;
-                    continue;
-                }
-
-                groupedStoredNonAggInfoList.Add((ci, totalStoredNonAggSlots));
-                totalStoredNonAggSlots++;
-            }
-
-            var groupKeyResultColumns = new int[nGroupBy];
-            Array.Fill(groupKeyResultColumns, -1);
-            foreach (var (ci, groupKeySlot) in groupedNonAggGroupKeyMap)
-                if ((uint)groupKeySlot < (uint)groupKeyResultColumns.Length && groupKeyResultColumns[groupKeySlot] < 0)
-                    groupKeyResultColumns[groupKeySlot] = ci;
-
-            bool allGroupKeysProjected = true;
-            for (int k = 0; k < groupKeyResultColumns.Length; k++)
-                if (groupKeyResultColumns[k] < 0)
-                {
-                    allGroupKeysProjected = false;
-                    break;
-                }
-
-            bool hasHiddenHavingAggs = false;
-            if (sel.Having != null)
-            {
-                var havingAggExprsProbe = new List<Expr>();
-                CollectAggCalls(sel.Having, havingAggExprsProbe);
-                foreach (var aggExpr in havingAggExprsProbe)
-                {
-                    if (!aggExprKeySet.Contains(StatementSerializer.ExprToSql(aggExpr)))
-                    {
-                        hasHiddenHavingAggs = true;
-                        break;
-                    }
-                }
-            }
-
-            var filterSlotMap = new Dictionary<int, int>();
-            int totalFilterSlots = 0;
-            foreach (var (ci, _, _, _, _) in aggInfoList)
-                if (resultExprs[ci].Expression?.Filter != null)
-                    filterSlotMap[ci] = totalFilterSlots++;
-
-            int totalDataCols = totalAggSlots + totalStoredNonAggSlots + hiddenWrappedArgSlots + totalFilterSlots;
-            int totalSorterCols = nGroupBy + totalDataCols;
+            var aggregateShape = AnalyzeLegacyAggregateShape(sel, resultExprs, nCols, hasGroupBy, nGroupBy);
+            var aggInfoList = aggregateShape.AggInfoList;
+            var nonAggInfoList = aggregateShape.NonAggInfoList;
+            int totalAggSlots = aggregateShape.TotalAggSlots;
+            var hiddenWrappedAggs = aggregateShape.HiddenWrappedAggs;
+            var hiddenWrappedAggKeyMap = aggregateShape.HiddenWrappedAggKeyMap;
+            var wrappedAggColSet = aggregateShape.WrappedAggColSet;
+            int hiddenWrappedArgSlots = aggregateShape.HiddenWrappedArgSlots;
+            var groupedStoredNonAggInfoList = aggregateShape.GroupedStoredNonAggInfoList;
+            var groupedNonAggGroupKeyMap = aggregateShape.GroupedNonAggGroupKeyMap;
+            int totalStoredNonAggSlots = aggregateShape.TotalStoredNonAggSlots;
+            var groupKeyResultColumns = aggregateShape.GroupKeyResultColumns;
+            bool allGroupKeysProjected = aggregateShape.AllGroupKeysProjected;
+            bool hasHiddenHavingAggs = aggregateShape.HasHiddenHavingAggs;
+            var filterSlotMap = aggregateShape.FilterSlotMap;
+            int totalDataCols = aggregateShape.TotalDataCols;
+            int totalSorterCols = aggregateShape.TotalSorterCols;
 
             var joinOnCondsA = new Expr?[cursorMap.Count];
             var matchedRegsA = new int[cursorMap.Count];
