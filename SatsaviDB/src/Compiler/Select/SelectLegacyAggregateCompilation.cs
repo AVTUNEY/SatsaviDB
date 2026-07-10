@@ -504,87 +504,28 @@ public static partial class SelectCompiler
                         outerRowidUpperRegA = ctx.AllocTemp();
                 }
 
-                if (cursorMap.Count == 2 &&
-                    outerRowidPlanA != null &&
-                    matchedRegsA.All(r => r < 0) &&
-                    rowidProbeExprA[1] != null &&
-                    indexProbeA[1] == null &&
-                    !hasAggOrderBy &&
-                    sel.OrderBy == null &&
-                    TryGetFastRowidJoinGroupLabelCountSumColumns(
+                if (TryEmitFastRowidJoinGroupedAggregate(
+                        sel,
+                        ctx,
+                        b,
+                        cursorMap,
                         resultExprs,
-                        sel.GroupBy,
-                        rowidProbeExprA[1],
-                        cursorMap[0].cursor,
+                        resultBase,
+                        nCols,
+                        outerRowidPlanA,
+                        outerRowidKeyRegA,
+                        outerRowidUpperRegA,
+                        matchedRegsA.All(r => r < 0),
+                        rowidProbeExprA,
+                        indexProbeA,
+                        hasAggOrderBy,
                         outerTableInfoA,
-                        cursorMap[1].cursor,
-                        innerTableInfoA[1],
+                        innerTableInfoA,
                         lateWhereA,
-                        sel.Having,
                         aggInfoList,
                         nonAggInfoList.Count,
-                        ctx,
-                        out int fastGroupJoinColumn,
-                        out int fastGroupSumColumn,
-                        out int fastGroupLabelColumn))
+                        ref cursorCount))
                 {
-                    int lowerReg = -1;
-                    int lowerStrict = 0;
-                    int upperReg = -1;
-                    int upperMode = 0;
-
-                    if (outerRowidPlanA.Type == QueryPlan.PlanType.RowidEquality)
-                    {
-                        ExprCompiler.Compile(outerRowidPlanA.EqualityTerm!.Value.ValueExpr, outerRowidKeyRegA, ctx);
-                        lowerReg = outerRowidKeyRegA;
-                        upperReg = outerRowidKeyRegA;
-                        upperMode = 2;
-                    }
-                    else
-                    {
-                        if (outerRowidPlanA.LowerBound != null)
-                        {
-                            ExprCompiler.Compile(outerRowidPlanA.LowerBound.Value.ValueExpr, outerRowidKeyRegA, ctx);
-                            lowerReg = outerRowidKeyRegA;
-                            lowerStrict = outerRowidPlanA.LowerOp == ">" ? 1 : 0;
-                        }
-
-                        if (outerRowidPlanA.UpperBound != null)
-                        {
-                            ExprCompiler.Compile(outerRowidPlanA.UpperBound.Value.ValueExpr, outerRowidUpperRegA, ctx);
-                            upperReg = outerRowidUpperRegA;
-                            upperMode = outerRowidPlanA.UpperOp == "<=" ? 2 : 1;
-                        }
-                    }
-
-                    int fastGroupStateId = cursorCount++;
-                    int useSmallInnerRowidSet = ShouldUseRowidPayloadCache(innerTableInfoA[1]) ? 1 : 0;
-                    b.AddOp4(Opcode.RowidJoinGroupLabelCountSum, cursorMap[0].cursor, cursorMap[1].cursor, fastGroupStateId,
-                        new P4Union
-                        {
-                            Ai = new[]
-                            {
-                                -1,
-                                fastGroupLabelColumn,
-                                fastGroupJoinColumn,
-                                fastGroupSumColumn,
-                                lowerReg,
-                                lowerStrict,
-                                upperReg,
-                                upperMode,
-                                useSmallInnerRowidSet
-                            }
-                        },
-                        P4Type.IntArray);
-
-                    int fastEndLabel = b.MakeLabel();
-                    b.AddOp2(Opcode.RowidJoinGroupRewind, fastGroupStateId, fastEndLabel);
-                    int fastLoopTop = b.Vdbe.NOp;
-                    b.AddOp2(Opcode.RowidJoinGroupLoad, fastGroupStateId, resultBase);
-                    b.AddOp2(Opcode.ResultRow, resultBase, nCols);
-                    b.AddOp2(Opcode.RowidJoinGroupNext, fastGroupStateId, fastLoopTop);
-                    b.ResolveLabel(fastEndLabel);
-                    EmitLegacyResultMetadata(resultExprs, nCols, -1, 0, b);
                     return;
                 }
 

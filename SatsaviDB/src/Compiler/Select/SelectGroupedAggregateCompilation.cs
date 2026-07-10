@@ -319,6 +319,115 @@ public static partial class SelectCompiler
             aggLimitReg, aggOffsetReg, hashHavingExprMap);
     }
 
+    private static bool TryEmitFastRowidJoinGroupedAggregate(
+        Select sel,
+        CompileContext ctx,
+        VdbeBuilder b,
+        List<(int cursor, int endLabel)> cursorMap,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        QueryPlan? outerRowidPlan,
+        int outerRowidKeyReg,
+        int outerRowidUpperReg,
+        bool noMatchedJoinRegs,
+        Expr?[] rowidProbeExpr,
+        IndexJoinProbe?[] indexProbe,
+        bool hasAggOrderBy,
+        TableInfo? outerTableInfo,
+        TableInfo?[] innerTableInfo,
+        Expr? lateWhere,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int nonAggInfoCount,
+        ref int cursorCount)
+    {
+        if (cursorMap.Count != 2 ||
+            outerRowidPlan == null ||
+            !noMatchedJoinRegs ||
+            rowidProbeExpr[1] == null ||
+            indexProbe[1] != null ||
+            hasAggOrderBy ||
+            sel.OrderBy != null ||
+            !TryGetFastRowidJoinGroupLabelCountSumColumns(
+                resultExprs,
+                sel.GroupBy,
+                rowidProbeExpr[1],
+                cursorMap[0].cursor,
+                outerTableInfo,
+                cursorMap[1].cursor,
+                innerTableInfo[1],
+                lateWhere,
+                sel.Having,
+                aggInfoList,
+                nonAggInfoCount,
+                ctx,
+                out int fastGroupJoinColumn,
+                out int fastGroupSumColumn,
+                out int fastGroupLabelColumn))
+        {
+            return false;
+        }
+
+        int lowerReg = -1;
+        int lowerStrict = 0;
+        int upperReg = -1;
+        int upperMode = 0;
+
+        if (outerRowidPlan.Type == QueryPlan.PlanType.RowidEquality)
+        {
+            ExprCompiler.Compile(outerRowidPlan.EqualityTerm!.Value.ValueExpr, outerRowidKeyReg, ctx);
+            lowerReg = outerRowidKeyReg;
+            upperReg = outerRowidKeyReg;
+            upperMode = 2;
+        }
+        else
+        {
+            if (outerRowidPlan.LowerBound != null)
+            {
+                ExprCompiler.Compile(outerRowidPlan.LowerBound.Value.ValueExpr, outerRowidKeyReg, ctx);
+                lowerReg = outerRowidKeyReg;
+                lowerStrict = outerRowidPlan.LowerOp == ">" ? 1 : 0;
+            }
+
+            if (outerRowidPlan.UpperBound != null)
+            {
+                ExprCompiler.Compile(outerRowidPlan.UpperBound.Value.ValueExpr, outerRowidUpperReg, ctx);
+                upperReg = outerRowidUpperReg;
+                upperMode = outerRowidPlan.UpperOp == "<=" ? 2 : 1;
+            }
+        }
+
+        int fastGroupStateId = cursorCount++;
+        int useSmallInnerRowidSet = ShouldUseRowidPayloadCache(innerTableInfo[1]) ? 1 : 0;
+        b.AddOp4(Opcode.RowidJoinGroupLabelCountSum, cursorMap[0].cursor, cursorMap[1].cursor, fastGroupStateId,
+            new P4Union
+            {
+                Ai = new[]
+                {
+                    -1,
+                    fastGroupLabelColumn,
+                    fastGroupJoinColumn,
+                    fastGroupSumColumn,
+                    lowerReg,
+                    lowerStrict,
+                    upperReg,
+                    upperMode,
+                    useSmallInnerRowidSet
+                }
+            },
+            P4Type.IntArray);
+
+        int fastEndLabel = b.MakeLabel();
+        b.AddOp2(Opcode.RowidJoinGroupRewind, fastGroupStateId, fastEndLabel);
+        int fastLoopTop = b.Vdbe.NOp;
+        b.AddOp2(Opcode.RowidJoinGroupLoad, fastGroupStateId, resultBase);
+        b.AddOp2(Opcode.ResultRow, resultBase, nCols);
+        b.AddOp2(Opcode.RowidJoinGroupNext, fastGroupStateId, fastLoopTop);
+        b.ResolveLabel(fastEndLabel);
+        EmitLegacyResultMetadata(resultExprs, nCols, -1, 0, b);
+        return true;
+    }
+
     private static void EmitGroupedSorterInsertRow(
         Select sel,
         VdbeBuilder b,
