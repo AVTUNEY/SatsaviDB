@@ -6,6 +6,51 @@ namespace SatsaviDB.Compiler;
 
 public static partial class SelectCompiler
 {
+    private static GroupedAggregateExecutionState SetupGroupedAggregateExecutionState(
+        bool useJoinHashAgg,
+        bool isOuterKeyStreamingGroupBy,
+        int nGroupBy,
+        int totalSorterCols,
+        List<ResultColumn> resultExprs,
+        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
+        int[] groupKeyResultColumns,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount)
+    {
+        var state = new GroupedAggregateExecutionState
+        {
+            UseJoinHashAgg = useJoinHashAgg
+        };
+
+        if (useJoinHashAgg)
+        {
+            state.GroupAggStateId = cursorCount++;
+            state.GroupAggSpec = BuildGroupAggSpec(state.GroupAggStateId, nGroupBy, resultExprs,
+                aggInfoList, groupKeyResultColumns);
+            state.GroupKeyBase = ctx.AllocTemp(nGroupBy);
+            state.GroupArgBase = state.GroupAggSpec.ArgSlotCount > 0
+                ? ctx.AllocTemp(state.GroupAggSpec.ArgSlotCount)
+                : 0;
+        }
+
+        if (!isOuterKeyStreamingGroupBy && !useJoinHashAgg)
+        {
+            state.GroupSorterCursor = cursorCount++;
+            b.AllocCursor(state.GroupSorterCursor + 1);
+            b.AddOp4(
+                Opcode.SorterOpen,
+                state.GroupSorterCursor,
+                nGroupBy,
+                0,
+                new P4Union { Ai = new int[nGroupBy] },
+                P4Type.IntArray);
+            state.GroupSortBase = ctx.AllocTemp(Math.Max(totalSorterCols, 1));
+        }
+
+        return state;
+    }
+
     private static GroupedAggregateOuterAccess PlanGroupedAggregateOuterAccess(
         Select sel,
         DatabaseSchema schema,

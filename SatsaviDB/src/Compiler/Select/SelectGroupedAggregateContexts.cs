@@ -64,6 +64,17 @@ public static partial class SelectCompiler
         public Dictionary<(int Cursor, int Column), int>? CoveredColumnRegs;
     }
 
+    private sealed class GroupedAggregateExecutionState
+    {
+        public bool UseJoinHashAgg;
+        public int GroupAggStateId = -1;
+        public GroupAggSpec? GroupAggSpec;
+        public int GroupKeyBase = -1;
+        public int GroupArgBase = -1;
+        public int GroupSortBase = -1;
+        public int GroupSorterCursor = -1;
+    }
+
     private sealed class LegacyAggregateJoinTailContext
     {
         public Select Sel = null!;

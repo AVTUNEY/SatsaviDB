@@ -188,30 +188,17 @@ public static partial class SelectCompiler
             }
             else if (hasGroupBy)
             {
-                bool useJoinHashAgg = executionModes.CanUseHashGroupByJoinFastPath;
-                int groupAggStateId = -1;
-                GroupAggSpec? groupAggSpec = null;
-                int groupKeyBase = -1;
-                int groupArgBase = -1;
-                if (useJoinHashAgg)
-                {
-                    groupAggStateId = cursorCount++;
-                    groupAggSpec = BuildGroupAggSpec(groupAggStateId, nGroupBy, resultExprs,
-                        aggInfoList, groupKeyResultColumns);
-                    groupKeyBase = ctx.AllocTemp(nGroupBy);
-                    groupArgBase = groupAggSpec.ArgSlotCount > 0 ? ctx.AllocTemp(groupAggSpec.ArgSlotCount) : 0;
-                }
-
-                int groupSorterCur = -1;
-                int grpSortBase = -1;
-                if (!isOuterKeyStreamingGroupBy && !useJoinHashAgg)
-                {
-                    groupSorterCur = cursorCount++;
-                    b.AllocCursor(groupSorterCur + 1);
-                    b.AddOp4(Opcode.SorterOpen, groupSorterCur, nGroupBy, 0,
-                             new P4Union { Ai = new int[nGroupBy] }, P4Type.IntArray);
-                    grpSortBase = ctx.AllocTemp(Math.Max(totalSorterCols, 1));
-                }
+                var groupedExecution = SetupGroupedAggregateExecutionState(
+                    executionModes.CanUseHashGroupByJoinFastPath,
+                    isOuterKeyStreamingGroupBy,
+                    nGroupBy,
+                    totalSorterCols,
+                    resultExprs,
+                    aggInfoList,
+                    groupKeyResultColumns,
+                    ctx,
+                    b,
+                    ref cursorCount);
 
                 var grpLoopTops = new List<int>();
                 Expr? earlyWhereA = null;
@@ -291,10 +278,10 @@ public static partial class SelectCompiler
                 }
 
                 int grpSkipLabel = b.MakeLabel();
-                if (useJoinHashAgg)
+                if (groupedExecution.UseJoinHashAgg)
                 {
-                    b.AddOp4(Opcode.GroupAggOpen, groupAggStateId, 0, 0,
-                        new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+                    b.AddOp4(Opcode.GroupAggOpen, groupedExecution.GroupAggStateId, 0, 0,
+                        new P4Union { P = groupedExecution.GroupAggSpec }, P4Type.GroupAggSpec);
                 }
 
                 if (cursorMap.Count > 0)
@@ -369,15 +356,15 @@ public static partial class SelectCompiler
                         ResultExprs = resultExprs,
                         CursorMap = cursorMap,
                         IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
-                        UseJoinHashAgg = useJoinHashAgg,
+                        UseJoinHashAgg = groupedExecution.UseJoinHashAgg,
                         ResultBase = resultBase,
                         NGroupBy = nGroupBy,
-                        GroupKeyBase = groupKeyBase,
-                        GroupArgBase = groupArgBase,
-                        GroupAggStateId = groupAggStateId,
-                        GroupAggSpec = groupAggSpec,
-                        GroupSortBase = grpSortBase,
-                        GroupSorterCursor = groupSorterCur,
+                        GroupKeyBase = groupedExecution.GroupKeyBase,
+                        GroupArgBase = groupedExecution.GroupArgBase,
+                        GroupAggStateId = groupedExecution.GroupAggStateId,
+                        GroupAggSpec = groupedExecution.GroupAggSpec,
+                        GroupSortBase = groupedExecution.GroupSortBase,
+                        GroupSorterCursor = groupedExecution.GroupSorterCursor,
                         TotalSorterCols = totalSorterCols,
                         TotalAggSlots = totalAggSlots,
                         TotalStoredNonAggSlots = totalStoredNonAggSlots,
@@ -415,14 +402,14 @@ public static partial class SelectCompiler
                     IsOuterKeyStreamingGroupBy = isOuterKeyStreamingGroupBy,
                     LateWhere = lateWhereA,
                     AggregateJoinColumnRegs = aggregateJoinColumnRegs,
-                    UseJoinHashAgg = useJoinHashAgg,
+                    UseJoinHashAgg = groupedExecution.UseJoinHashAgg,
                     NGroupBy = nGroupBy,
-                    GroupKeyBase = groupKeyBase,
-                    GroupArgBase = groupArgBase,
-                    GroupAggStateId = groupAggStateId,
-                    GroupAggSpec = groupAggSpec,
-                    GroupSortBase = grpSortBase,
-                    GroupSorterCursor = groupSorterCur,
+                    GroupKeyBase = groupedExecution.GroupKeyBase,
+                    GroupArgBase = groupedExecution.GroupArgBase,
+                    GroupAggStateId = groupedExecution.GroupAggStateId,
+                    GroupAggSpec = groupedExecution.GroupAggSpec,
+                    GroupSortBase = groupedExecution.GroupSortBase,
+                    GroupSorterCursor = groupedExecution.GroupSorterCursor,
                     TotalSorterCols = totalSorterCols,
                     TotalDataCols = totalDataCols,
                     TotalAggSlots = totalAggSlots,
