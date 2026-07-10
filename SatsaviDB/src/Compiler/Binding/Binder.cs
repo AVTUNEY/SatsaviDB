@@ -211,9 +211,10 @@ public sealed class Binder
                 Source = expr,
                 Name = "*",
             },
-            ExprKind.Unary => BindCallLikeExpression(BoundExpressionKind.Unary, expr, scope),
+            ExprKind.Unary or ExprKind.IsNull or ExprKind.IsNotNull => BindCallLikeExpression(BoundExpressionKind.Unary, expr, scope),
             ExprKind.Binary => BindCallLikeExpression(BoundExpressionKind.Binary, expr, scope),
-            ExprKind.Function => BindCallLikeExpression(BoundExpressionKind.Function, expr, scope),
+            ExprKind.In_List => BindCallLikeExpression(BoundExpressionKind.Binary, expr, scope),
+            ExprKind.Function or ExprKind.Like or ExprKind.Glob or ExprKind.Regexp => BindCallLikeExpression(BoundExpressionKind.Function, expr, scope),
             _ => throw new SatsaviException($"binder failure: unsupported expression kind '{expr.Kind}'"),
         };
 

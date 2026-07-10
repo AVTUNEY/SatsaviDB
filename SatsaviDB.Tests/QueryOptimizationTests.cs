@@ -322,7 +322,7 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
-    public void Projection_ReusesEarlierProjectedColumnRegister()
+    public void DuplicateProjection_UsesPhysicalCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO products VALUES (1, 'a')");
@@ -331,17 +331,10 @@ public class QueryOptimizationTests : IDisposable
         Assert.Equal("a", row[0]?.ToString());
         Assert.Equal("a", row[1]?.ToString());
 
-        var opcodes = DbHelper.Column(_conn,
-            "EXPLAIN SELECT name, name FROM products", col: 1);
-        int firstColumn = opcodes.IndexOf("FastColumn");
-        if (firstColumn < 0)
-            firstColumn = opcodes.IndexOf("Column");
-        int copy = opcodes.IndexOf("SCopy");
-        int resultRow = opcodes.IndexOf("ResultRow");
-
-        Assert.True(firstColumn >= 0);
-        Assert.True(copy > firstColumn);
-        Assert.True(resultRow > copy);
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT name, name FROM products");
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.True(explain.Count(r => r[1] == "Column" && r[2] == "0" && r[3] == "1") >= 2);
+        Assert.Contains(explain, r => r[1] == "ResultRow");
     }
 
     [Fact]

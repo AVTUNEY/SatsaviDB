@@ -203,6 +203,77 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexIsNullProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_is_null (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_is_null_age ON physical_index_is_null(age)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null VALUES (1, NULL, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null VALUES (2, 30, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null VALUES (3, NULL, 'Cara')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_is_null WHERE age IS NULL");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => r[0] == "1" && r[1] == "Alice");
+        Assert.Contains(rows, r => r[0] == "3" && r[1] == "Cara");
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_is_null WHERE age IS NULL");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "Rewind");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+    }
+
+    [Fact]
+    public void IndexMultiPointProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_in (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_in_category ON physical_index_in(category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in VALUES (1, 3, 'Alice')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in VALUES (2, 7, 'Bob')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in VALUES (3, 9, 'Cara')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_in VALUES (4, 11, 'Drew')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_in WHERE category IN (3, 9)");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => r[0] == "1" && r[1] == "Alice");
+        Assert.Contains(rows, r => r[0] == "3" && r[1] == "Cara");
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_in WHERE category IN (3, 9)");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+    }
+
+    [Fact]
+    public void IndexLikePrefixProjection_ExecutesThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_like_prefix (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_like_prefix_name ON physical_index_like_prefix(name)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_prefix VALUES (1, 'Prod00100')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_prefix VALUES (2, 'prod00101')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_like_prefix VALUES (3, 'Other')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_index_like_prefix WHERE name LIKE 'prod001%'");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => r[0] == "1" && r[1] == "Prod00100");
+        Assert.Contains(rows, r => r[0] == "2" && r[1] == "prod00101");
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_index_like_prefix WHERE name LIKE 'prod001%'");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
     public void IndexRangeProjection_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_index_range (id INTEGER PRIMARY KEY, age INTEGER, name TEXT)");
@@ -718,7 +789,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
-    public void CountStarAggregate_WithWhereFallsBackToLegacyCompiler()
+    public void CountStarAggregate_WithWhereExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_count_star_filtered (id INTEGER PRIMARY KEY, amount INTEGER)");
         DbHelper.Exec(_conn, "CREATE INDEX idx_physical_count_star_filtered_amount ON physical_count_star_filtered(amount)");
@@ -732,7 +803,32 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
 
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*) FROM physical_count_star_filtered WHERE amount >= 50");
 
-        Assert.DoesNotContain(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IndexCountRange");
+        Assert.DoesNotContain(explain, r => r[1] == "AggStep");
+        Assert.DoesNotContain(explain, r => r[1] == "AggFinal");
+    }
+
+    [Fact]
+    public void CountStarAggregate_WithIsNullWhereUsesPhysicalIndexOnlyCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_count_star_null_filtered (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_count_star_null_filtered_amount ON physical_count_star_null_filtered(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star_null_filtered VALUES (1, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star_null_filtered VALUES (2, 50)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_count_star_null_filtered VALUES (3, NULL)");
+
+        var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM physical_count_star_null_filtered WHERE amount IS NULL");
+
+        Assert.Equal("2", count);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*) FROM physical_count_star_null_filtered WHERE amount IS NULL");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "Rewind");
         Assert.Contains(explain, r => r[1] == "IndexCountRange");
         Assert.DoesNotContain(explain, r => r[1] == "AggStep");
     }
@@ -823,7 +919,102 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
-    public void DuplicateProjection_FallsBackToLegacySelectCompiler()
+    public void FilteredAggregate_MixesCountStarWithColumnAggregateThroughPhysicalPlanCompiler()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_mixed (id INTEGER PRIMARY KEY, age INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_mixed_age ON physical_filtered_agg_mixed(age)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_mixed VALUES (1, 20, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_mixed VALUES (2, 30, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_mixed VALUES (3, 40, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_mixed VALUES (4, 50, 20)");
+
+        var rows = DbHelper.Query(_conn, "SELECT COUNT(*), COUNT(amount), SUM(amount) FROM physical_filtered_agg_mixed WHERE age >= 30");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "3", "2", "30" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*), COUNT(amount), SUM(amount) FROM physical_filtered_agg_mixed WHERE age >= 30");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+        Assert.Contains(explain, r => r[1] == "AggFinal");
+    }
+
+    [Fact]
+    public void FilteredAggregate_WithIsNullWhereUsesPhysicalIndexSeek()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_null (id INTEGER PRIMARY KEY, age INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_null_age ON physical_filtered_agg_null(age)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_null VALUES (1, NULL, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_null VALUES (2, 30, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_null VALUES (3, NULL, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_null VALUES (4, NULL, 20)");
+
+        var rows = DbHelper.Query(_conn, "SELECT COUNT(*), COUNT(amount), SUM(amount) FROM physical_filtered_agg_null WHERE age IS NULL");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "3", "2", "25" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*), COUNT(amount), SUM(amount) FROM physical_filtered_agg_null WHERE age IS NULL");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "Rewind");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
+    public void FilteredAggregate_WithInWhereUsesPhysicalIndexMultiPoint()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_in (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_in_category ON physical_filtered_agg_in(category)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in VALUES (1, 3, 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in VALUES (2, 7, 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in VALUES (3, 9, 20)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_in VALUES (4, 11, 40)");
+
+        var rows = DbHelper.Query(_conn, "SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_in WHERE category IN (3, 9)");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "25" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_in WHERE category IN (3, 9)");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGT");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
+    public void FilteredAggregate_WithLikePrefixUsesPhysicalIndexRange()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_filtered_agg_like (id INTEGER PRIMARY KEY, name TEXT, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_filtered_agg_like_name ON physical_filtered_agg_like(name)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_like VALUES (1, 'Prod00100', 5)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_like VALUES (2, 'prod00101', 10)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_filtered_agg_like VALUES (3, 'Other', 20)");
+
+        var rows = DbHelper.Query(_conn, "SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_like WHERE name LIKE 'prod001%'");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "15" }, rows[0]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT COUNT(*), SUM(amount) FROM physical_filtered_agg_like WHERE name LIKE 'prod001%'");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "OpenIndex");
+        Assert.Contains(explain, r => r[1] == "SeekGE");
+        Assert.Contains(explain, r => r[1] == "IdxGE");
+        Assert.Contains(explain, r => r[1] == "AggStep");
+    }
+
+    [Fact]
+    public void DuplicateProjection_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_duplicate (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO physical_duplicate VALUES (1, 'Alice')");
@@ -835,7 +1026,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
 
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT name, name FROM physical_duplicate");
 
-        Assert.DoesNotContain(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "SCopy");
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Column" && r[2] == "0" && r[3] == "1");
     }
 }

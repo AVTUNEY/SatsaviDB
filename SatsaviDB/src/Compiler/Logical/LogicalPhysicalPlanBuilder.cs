@@ -5,20 +5,20 @@ namespace SatsaviDB.Compiler;
 
 public static class LogicalPhysicalPlanBuilder
 {
-    public static PhysicalPlanNode Build(BoundSelect select, DatabaseSchema? schema = null)
-        => Build(new LogicalOptimizer().Optimize(select), schema);
+    public static PhysicalPlanNode Build(BoundSelect select, DatabaseSchema? schema = null, bool caseSensitiveLike = false)
+        => Build(new LogicalOptimizer().Optimize(select), schema, caseSensitiveLike);
 
-    public static LogicalPhysicalPlanningResult BuildWithTrace(BoundSelect select, DatabaseSchema? schema = null)
+    public static LogicalPhysicalPlanningResult BuildWithTrace(BoundSelect select, DatabaseSchema? schema = null, bool caseSensitiveLike = false)
     {
         var optimization = new LogicalOptimizer().OptimizeWithTrace(select);
-        var physical = Build(optimization.OptimizedPlan, schema);
+        var physical = Build(optimization.OptimizedPlan, schema, caseSensitiveLike);
         return new LogicalPhysicalPlanningResult(optimization, physical);
     }
 
-    public static PhysicalPlanNode Build(LogicalPlan plan, DatabaseSchema? schema = null)
+    public static PhysicalPlanNode Build(LogicalPlan plan, DatabaseSchema? schema = null, bool caseSensitiveLike = false)
     {
         LogicalPlanValidator.Validate(plan);
-        var physical = BuildNode(plan.Root, schema);
+        var physical = BuildNode(plan.Root, schema, caseSensitiveLike);
         LogicalPhysicalPlanValidator.Validate(physical);
         if (schema != null)
             PlanCostEstimator.Estimate(physical, schema);
@@ -48,18 +48,18 @@ public static class LogicalPhysicalPlanBuilder
         return rows;
     }
 
-    private static PhysicalPlanNode BuildNode(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildNode(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
         return node.Kind switch
         {
             LogicalPlanKind.Scan => BuildScan(node),
-            LogicalPlanKind.Filter => BuildFilter(node, schema),
-            LogicalPlanKind.Project => BuildProject(node, schema),
-            LogicalPlanKind.Join => BuildJoin(node, schema),
-            LogicalPlanKind.Sort => BuildSort(node, schema),
-            LogicalPlanKind.Limit => BuildLimit(node, schema),
-            LogicalPlanKind.Aggregate => BuildAggregate(node, schema),
-            LogicalPlanKind.Distinct => BuildDistinct(node, schema),
+            LogicalPlanKind.Filter => BuildFilter(node, schema, caseSensitiveLike),
+            LogicalPlanKind.Project => BuildProject(node, schema, caseSensitiveLike),
+            LogicalPlanKind.Join => BuildJoin(node, schema, caseSensitiveLike),
+            LogicalPlanKind.Sort => BuildSort(node, schema, caseSensitiveLike),
+            LogicalPlanKind.Limit => BuildLimit(node, schema, caseSensitiveLike),
+            LogicalPlanKind.Aggregate => BuildAggregate(node, schema, caseSensitiveLike),
+            LogicalPlanKind.Distinct => BuildDistinct(node, schema, caseSensitiveLike),
             _ => throw new SatsaviException($"logical physical planning failure: unsupported node kind {node.Kind}"),
         };
     }
@@ -79,16 +79,16 @@ public static class LogicalPhysicalPlanBuilder
         return physical;
     }
 
-    private static PhysicalPlanNode BuildFilter(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildFilter(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
         var child = node.Children[0].Kind == LogicalPlanKind.Scan &&
             TryBuildRowidAccessPath(node.Children[0], node.Predicate, out var rowidAccess)
                 ? rowidAccess
                 : node.Children[0].Kind == LogicalPlanKind.Scan &&
                   schema != null &&
-                  TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, out var indexAccess)
+                  TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, caseSensitiveLike, out var indexAccess)
                     ? indexAccess
-                    : BuildNode(node.Children[0], schema);
+                    : BuildNode(node.Children[0], schema, caseSensitiveLike);
         var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Filter,
             $"FILTER {ExpressionName(node.Predicate)}")
@@ -99,9 +99,9 @@ public static class LogicalPhysicalPlanBuilder
         return physical;
     }
 
-    private static PhysicalPlanNode BuildProject(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildProject(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
-        var child = BuildNode(node.Children[0], schema);
+        var child = BuildNode(node.Children[0], schema, caseSensitiveLike);
         var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Project,
             $"PROJECT {node.Projections.Count} column(s)")
@@ -110,7 +110,7 @@ public static class LogicalPhysicalPlanBuilder
         return physical;
     }
 
-    private static PhysicalPlanNode BuildSort(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildSort(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
         if (schema != null &&
             TryBuildOrderingIndexScan(node, schema, out var orderedScan))
@@ -118,7 +118,7 @@ public static class LogicalPhysicalPlanBuilder
             return orderedScan;
         }
 
-        var child = BuildNode(node.Children[0], schema);
+        var child = BuildNode(node.Children[0], schema, caseSensitiveLike);
         if (OrderingSatisfies(
                 child.Properties.ProvidedOrdering,
                 child.Properties.EqualityColumns,
@@ -178,9 +178,9 @@ public static class LogicalPhysicalPlanBuilder
         return true;
     }
 
-    private static PhysicalPlanNode BuildLimit(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildLimit(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
-        var child = BuildNode(node.Children[0], schema);
+        var child = BuildNode(node.Children[0], schema, caseSensitiveLike);
         var physical = new PhysicalPlanNode(
             PhysicalPlanKind.Limit,
             "LIMIT/OFFSET")
@@ -189,12 +189,12 @@ public static class LogicalPhysicalPlanBuilder
         return physical;
     }
 
-    private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
         var child = schema != null &&
             TryBuildGroupingOrderedAccessPath(node.Children[0], node.GroupBy, schema, out var orderedChild)
                 ? orderedChild
-                : BuildNode(node.Children[0], schema);
+                : BuildNode(node.Children[0], schema, caseSensitiveLike);
         var strategy = ChooseAggregateStrategy(node, child);
         var detail = node.GroupBy.Count == 0
             ? $"{AggregateStrategyName(strategy)} AGGREGATE global"
@@ -226,19 +226,19 @@ public static class LogicalPhysicalPlanBuilder
                 : PhysicalAggregateStrategy.Hash;
     }
 
-    private static PhysicalPlanNode BuildDistinct(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildDistinct(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
-        var child = BuildNode(node.Children[0], schema);
+        var child = BuildNode(node.Children[0], schema, caseSensitiveLike);
         return new PhysicalPlanNode(
             PhysicalPlanKind.Distinct,
             "DISTINCT")
             .Add(child);
     }
 
-    private static PhysicalPlanNode BuildJoin(LogicalPlanNode node, DatabaseSchema? schema)
+    private static PhysicalPlanNode BuildJoin(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
-        var left = BuildNode(node.Children[0], schema);
-        var right = BuildNode(node.Children[1], schema);
+        var left = BuildNode(node.Children[0], schema, caseSensitiveLike);
+        var right = BuildNode(node.Children[1], schema, caseSensitiveLike);
         var kind = ChooseJoinKind(node);
         return new PhysicalPlanNode(
             kind,
@@ -363,6 +363,7 @@ public static class LogicalPhysicalPlanBuilder
         LogicalPlanNode scan,
         BoundExpression? predicate,
         DatabaseSchema schema,
+        bool caseSensitiveLike,
         out PhysicalPlanNode physical)
     {
         physical = null!;
@@ -376,13 +377,16 @@ public static class LogicalPhysicalPlanBuilder
             if (index.ColumnIndexes.Count == 0)
                 continue;
 
-            if (!TryBuildIndexPrefixPlan(predicate, scan.Table, index, out var plan))
+            if (!TryBuildIndexPrefixPlan(predicate, scan.Table, index, caseSensitiveLike, out var plan))
                 continue;
 
             var kind = plan.Type switch
             {
                 QueryPlan.PlanType.IndexEquality => PhysicalPlanKind.IndexSeek,
+                QueryPlan.PlanType.IndexIsNull => PhysicalPlanKind.IndexSeek,
                 QueryPlan.PlanType.IndexRange => PhysicalPlanKind.IndexRangeScan,
+                QueryPlan.PlanType.IndexMultiPoint => PhysicalPlanKind.IndexMultiPointScan,
+                QueryPlan.PlanType.IndexLikePrefixRange => PhysicalPlanKind.IndexLikePrefixRangeScan,
                 _ => PhysicalPlanKind.TableScan,
             };
             if (kind == PhysicalPlanKind.TableScan)
@@ -421,7 +425,7 @@ public static class LogicalPhysicalPlanBuilder
         if (node.Kind == LogicalPlanKind.Filter &&
             node.Children.Count == 1 &&
             node.Children[0].Kind == LogicalPlanKind.Scan &&
-            TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, out var indexAccess) &&
+            TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, caseSensitiveLike: false, out var indexAccess) &&
             GroupingOrderingSatisfies(
                 indexAccess.Properties.ProvidedOrdering,
                 indexAccess.Properties.EqualityColumns,
@@ -785,6 +789,10 @@ public static class LogicalPhysicalPlanBuilder
                 $"SCAN {node.Table.Name} USING INDEX {node.AccessPath.IndexName}",
             PhysicalPlanKind.IndexRangeScan =>
                 $"SEARCH {node.Table.Name} USING INDEX {node.AccessPath.IndexName} ({DescribeTerms(node.AccessPath)})",
+            PhysicalPlanKind.IndexMultiPointScan =>
+                $"SEARCH {node.Table.Name} USING INDEX {node.AccessPath.IndexName} ({DescribeTerms(node.AccessPath)})",
+            PhysicalPlanKind.IndexLikePrefixRangeScan =>
+                $"SEARCH {node.Table.Name} USING INDEX {node.AccessPath.IndexName} ({DescribeTerms(node.AccessPath)})",
             _ => node.Detail,
         };
     }
@@ -917,6 +925,7 @@ public static class LogicalPhysicalPlanBuilder
         BoundExpression predicate,
         BoundTable table,
         IndexInfo index,
+        bool caseSensitiveLike,
         out QueryPlan plan)
     {
         plan = new QueryPlan();
@@ -966,6 +975,58 @@ public static class LogicalPhysicalPlanBuilder
                     plan.UsedTerms.Add(lower.Value.WhereTerm);
                 if (upper != null)
                     plan.UsedTerms.Add(upper.Value.WhereTerm);
+                PopulateRemainingTerms(plan, predicate.Source);
+                return true;
+            }
+        }
+
+        if (i < index.ColumnIndexes.Count)
+        {
+            int nullColumn = index.ColumnIndexes[i];
+            if (nullColumn < 0 || nullColumn >= table.Table.Columns.Count)
+                return false;
+
+            var nullTerms = new List<IndexPredicateTerm>();
+            CollectIndexPredicateTerms(predicate, table, nullColumn, nullTerms);
+            if (prefixTerms.Count == 0)
+            {
+                var likePrefixTerm = FirstTerm(nullTerms, "LIKE_PREFIX");
+                if (likePrefixTerm != null &&
+                    TryBuildLikePrefixPlan(likePrefixTerm.Value.WhereTerm, index, caseSensitiveLike, out plan))
+                {
+                    PopulateRemainingTerms(plan, predicate.Source);
+                    return true;
+                }
+
+                var inTerm = FirstTerm(nullTerms, "IN");
+                if (inTerm != null && TryExtractInValues(inTerm.Value.WhereTerm.ValueExpr, out var inValues))
+                {
+                    plan = new QueryPlan
+                    {
+                        Type = QueryPlan.PlanType.IndexMultiPoint,
+                        IndexName = index.Name,
+                        EqualityTerm = inTerm.Value.WhereTerm,
+                        InValues = inValues,
+                    };
+                    plan.UsedTerms.Add(inTerm.Value.WhereTerm);
+                    PopulateRemainingTerms(plan, predicate.Source);
+                    return true;
+                }
+            }
+
+            var nullTerm = FirstTerm(nullTerms, "IS NULL");
+            if (nullTerm != null)
+            {
+                plan = new QueryPlan
+                {
+                    Type = QueryPlan.PlanType.IndexIsNull,
+                    IndexName = index.Name,
+                    IndexPrefixTerms = prefixTerms.Count == 0 ? null : prefixTerms,
+                    EqualityTerm = nullTerm.Value.WhereTerm,
+                };
+                foreach (var term in prefixTerms)
+                    plan.UsedTerms.Add(term);
+                plan.UsedTerms.Add(nullTerm.Value.WhereTerm);
                 PopulateRemainingTerms(plan, predicate.Source);
                 return true;
             }
@@ -1124,6 +1185,45 @@ public static class LogicalPhysicalPlanBuilder
         out IndexPredicateTerm term)
     {
         term = default;
+        if (expression.SourceKind == ExprKind.IsNull &&
+            expression.Args.Count == 1 &&
+            IsColumn(expression.Args[0], table, columnIndex))
+        {
+            term = MakeIndexPredicateTerm(table, expression.Args[0].Column!, "IS NULL", new Expr { Kind = ExprKind.Lit_Null }, reversed: false);
+            return true;
+        }
+
+        if (expression.SourceKind == ExprKind.In_List &&
+            !expression.Source.Negated &&
+            expression.Args.Count > 1 &&
+            IsColumn(expression.Args[0], table, columnIndex))
+        {
+            for (int i = 1; i < expression.Args.Count; i++)
+                if (!IsLiteralLike(expression.Args[i]))
+                    return false;
+
+            term = MakeIndexPredicateTerm(table, expression.Args[0].Column!, "IN", expression.Source, reversed: false);
+            return true;
+        }
+
+        if (expression.SourceKind == ExprKind.Like &&
+            !expression.Source.Negated &&
+            expression.Args.Count == 2 &&
+            IsColumn(expression.Args[0], table, columnIndex) &&
+            expression.Args[1].Source.Kind == ExprKind.Lit_String &&
+            ClauseOptimizer.DetectLikePrefix(expression.Args[1].Source.StrVal) is { } prefix)
+        {
+            var whereTerm = new WhereTerm
+            {
+                ColName = expression.Args[0].Column!.ColumnName,
+                TableAlias = table.BindingName,
+                Op = "LIKE_PREFIX",
+                ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = prefix.prefix },
+            };
+            term = new IndexPredicateTerm("LIKE_PREFIX", whereTerm);
+            return true;
+        }
+
         if (expression.Kind != BoundExpressionKind.Binary ||
             expression.Args.Count != 2 ||
             expression.Name is not ("=" or "<" or "<=" or ">" or ">="))
@@ -1177,6 +1277,136 @@ public static class LogicalPhysicalPlanBuilder
                 return term;
         return null;
     }
+
+    private static bool TryExtractInValues(Expr inExpr, out List<Expr> values)
+    {
+        values = new List<Expr>();
+        if (inExpr.Kind != ExprKind.In_List || inExpr.Args == null || inExpr.Args.Count <= 1)
+            return false;
+
+        for (int i = 1; i < inExpr.Args.Count; i++)
+            values.Add(inExpr.Args[i]);
+
+        return values.Count > 0;
+    }
+
+    private static bool TryBuildLikePrefixPlan(WhereTerm likePrefixTerm, IndexInfo index, bool caseSensitiveLike, out QueryPlan plan)
+    {
+        plan = new QueryPlan();
+        string prefix = likePrefixTerm.ValueExpr.StrVal ?? "";
+        if (string.IsNullOrEmpty(prefix))
+            return false;
+
+        if (caseSensitiveLike)
+        {
+            string? nextPrefix = IncrementString(prefix);
+            plan = new QueryPlan
+            {
+                Type = QueryPlan.PlanType.IndexRange,
+                IndexName = index.Name,
+                LowerBound = new WhereTerm
+                {
+                    ColName = likePrefixTerm.ColName,
+                    TableAlias = likePrefixTerm.TableAlias,
+                    Op = ">=",
+                    ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = prefix },
+                },
+                LowerOp = ">=",
+            };
+            if (nextPrefix != null)
+            {
+                plan.UpperBound = new WhereTerm
+                {
+                    ColName = likePrefixTerm.ColName,
+                    TableAlias = likePrefixTerm.TableAlias,
+                    Op = "<",
+                    ValueExpr = new Expr { Kind = ExprKind.Lit_String, StrVal = nextPrefix },
+                };
+                plan.UpperOp = "<";
+            }
+            plan.UsedTerms.Add(likePrefixTerm);
+            return true;
+        }
+
+        if (!TryBuildAsciiCaseLikePrefixes(prefix, out var prefixes))
+            return false;
+
+        plan = new QueryPlan
+        {
+            Type = QueryPlan.PlanType.IndexLikePrefixRange,
+            IndexName = index.Name,
+            EqualityTerm = likePrefixTerm,
+            LikePrefixes = prefixes,
+        };
+        plan.UsedTerms.Add(likePrefixTerm);
+        return true;
+    }
+
+    private static string? IncrementString(string s)
+    {
+        if (s.Length == 0)
+            return null;
+
+        var chars = s.ToCharArray();
+        for (int i = chars.Length - 1; i >= 0; i--)
+        {
+            if (chars[i] < char.MaxValue)
+            {
+                chars[i]++;
+                return new string(chars, 0, i + 1);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryBuildAsciiCaseLikePrefixes(string prefix, out List<string> prefixes)
+    {
+        prefixes = new List<string>(1);
+        if (prefix.Length == 0)
+            return false;
+
+        int alphaCount = 0;
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            char c = prefix[i];
+            if (c > 0x7f)
+                return false;
+            if (IsAsciiLetter(c))
+                alphaCount++;
+        }
+
+        const int MaxCaseVariants = 64;
+        if (alphaCount >= 31 || (1 << alphaCount) > MaxCaseVariants)
+            return false;
+
+        int variantCount = 1 << alphaCount;
+        var chars = prefix.ToCharArray();
+        for (int mask = 0; mask < variantCount; mask++)
+        {
+            int bit = 0;
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char c = prefix[i];
+                if (!IsAsciiLetter(c))
+                {
+                    chars[i] = c;
+                    continue;
+                }
+
+                bool upper = ((mask >> bit) & 1) != 0;
+                chars[i] = upper ? char.ToUpperInvariant(c) : char.ToLowerInvariant(c);
+                bit++;
+            }
+
+            prefixes.Add(new string(chars));
+        }
+
+        return prefixes.Count > 0;
+    }
+
+    private static bool IsAsciiLetter(char c)
+        => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 
     private static IndexPredicateTerm MakeIndexPredicateTerm(
         BoundTable table,
@@ -1381,6 +1611,8 @@ public static class LogicalPhysicalPlanValidator
             PhysicalPlanKind.IndexScan => 0,
             PhysicalPlanKind.IndexSeek => 0,
             PhysicalPlanKind.IndexRangeScan => 0,
+            PhysicalPlanKind.IndexMultiPointScan => 0,
+            PhysicalPlanKind.IndexLikePrefixRangeScan => 0,
             PhysicalPlanKind.RowidSeek => 0,
             PhysicalPlanKind.RowidRangeScan => 0,
             PhysicalPlanKind.Filter => 1,
