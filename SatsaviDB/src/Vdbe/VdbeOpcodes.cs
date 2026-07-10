@@ -1,6 +1,6 @@
 namespace SatsaviDB.Vdbe;
 
-public enum Opcode : int
+public enum Opcode
 {
     Noop = 0,
 
