@@ -179,6 +179,8 @@ internal static partial class PhysicalPlanCompiler
             case AccessKind.IndexRangeScan:
                 if (accessPath == null)
                     return false;
+                if (TryEmitCoveringIndexRangeRowidKeyProjection(executionSelect, table, projectedColumns, accessPath, needsSort, session))
+                    return true;
                 new IndexAccessEmitter(session).EmitIndexRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexMultiPointScan:

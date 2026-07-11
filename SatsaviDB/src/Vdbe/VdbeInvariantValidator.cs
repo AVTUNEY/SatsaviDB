@@ -121,6 +121,7 @@ public static class VdbeInvariantValidator
             case Opcode.RowSetTest:
             case Opcode.IntSetTest:
             case Opcode.IsNullRowidResult:
+            case Opcode.IndexRowidKeyResult:
             case Opcode.IdxConflict:
             case Opcode.SorterCheck:
             case Opcode.SorterCheckColumnProduct:

@@ -298,6 +298,7 @@ public enum Opcode
     MovingSumRowsResult = 371,
     LagLeadDiffRowsResult = 372,
     IsNullRowidResult = 373,
+    IndexRowidKeyResult = 374,
 }
 
 public enum P4Type : sbyte
