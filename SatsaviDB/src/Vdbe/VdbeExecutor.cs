@@ -5726,6 +5726,7 @@ public sealed partial class VdbeExecutor
                                     catch { /* skip tables that fail to query */ }
                                 }
                             }
+                            ickConn.AppendIndexIntegrityErrors(ickSb);
                             if (ickSb.Length > 0) ickResult = ickSb.ToString();
                         }
                         var ickBytes = Encoding.UTF8.GetBytes(ickResult);

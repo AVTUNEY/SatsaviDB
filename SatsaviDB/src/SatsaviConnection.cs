@@ -27,6 +27,7 @@ public sealed class SatsaviConnection : IDisposable
     private int _lastExactSelectSchemaVersion = -1;
     private int _lastExactSelectStatisticsVersion = -1;
     private bool _lastExactSelectCaseSensitiveLike;
+    private Dictionary<string, List<IndexEntry>>? _indexTransactionSnapshot;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     public bool EnableQueryPlanCache { get; set; } = true;
@@ -190,6 +191,7 @@ public sealed class SatsaviConnection : IDisposable
 
         try
         {
+            var indexRows = new List<(string Name, string Sql)>();
             using var cmd = new SatsaviCommand { Connection = this };
             cmd.CommandText = "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master";
             using var reader = cmd.ExecuteReader();
@@ -214,6 +216,23 @@ public sealed class SatsaviConnection : IDisposable
                         throw new SatsaviException($"Malformed schema row for table '{name}'.", ResultCode.Corrupt);
                     Schema.AddTable(ti);
                 }
+                else if (string.Equals(type, "index", StringComparison.OrdinalIgnoreCase))
+                {
+                    indexRows.Add((name, sql));
+                }
+            }
+
+            for (int i = 0; i < indexRows.Count; i++)
+            {
+                var idx = ParseCreateIndex(indexRows[i].Sql, indexRows[i].Name);
+                if (idx == null)
+                    throw new SatsaviException($"Malformed schema row for index '{indexRows[i].Name}'.", ResultCode.Corrupt);
+                if (Schema.FindIndex(idx.Name) != null)
+                    throw new SatsaviException($"Malformed schema: duplicate index '{idx.Name}'.", ResultCode.Corrupt);
+                if (!CanRebuildSimpleIndex(idx))
+                    continue;
+                Schema.AddIndex(idx);
+                RebuildSimpleIndexEntries(idx);
             }
         }
         catch (SatsaviException)
@@ -227,6 +246,197 @@ public sealed class SatsaviConnection : IDisposable
             // SatsaviException above and still fail closed.
         }
     }
+
+    private IndexInfo? ParseCreateIndex(string sql, string name)
+    {
+        try
+        {
+            var stmt = new Parser(sql, _stringPool).ParseOne();
+            if (stmt is not CreateIndexStmt ci) return null;
+
+            var table = Schema.FindTable(ci.Table, ci.Schema ?? "main");
+            if (table == null)
+                throw new SatsaviException($"Malformed schema row for index '{name}': table '{ci.Table}' does not exist.", ResultCode.Corrupt);
+
+            var idx = new IndexInfo
+            {
+                Name = ci.Index.Length > 0 ? ci.Index : name,
+                TableName = ci.Table,
+                TableRootPage = table.RootPage,
+                Unique = ci.Unique,
+                WhereExpr = ci.Where,
+            };
+
+            for (int i = 0; i < ci.Columns.Count; i++)
+            {
+                var indexedColumn = ci.Columns[i];
+                bool isExpr = indexedColumn.Expr != null && indexedColumn.Expr.Kind != ExprKind.Column;
+                string colName = isExpr ? "" : (indexedColumn.Expr?.Name ?? "");
+                idx.Columns.Add(colName);
+                int colIdx = isExpr ? -1 : table.ColumnIndex(colName);
+                idx.ColumnIndexes.Add(colIdx < 0 ? 0 : colIdx);
+                idx.Descending.Add(indexedColumn.Desc);
+                idx.ColumnExprs.Add(isExpr ? indexedColumn.Expr : null);
+            }
+
+            return idx;
+        }
+        catch (SatsaviException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void RebuildSimpleIndexEntries(IndexInfo idx)
+    {
+        var entries = BuildSimpleIndexEntries(idx);
+        if (entries == null)
+            return;
+
+        idx.Entries.Clear();
+        idx.Entries.AddRange(entries);
+        idx.InvalidateExactKeyCache();
+    }
+
+    internal void AppendIndexIntegrityErrors(System.Text.StringBuilder sb)
+    {
+        foreach (var idx in Schema.AllIndexes())
+        {
+            if (!CanRebuildSimpleIndex(idx))
+                continue;
+
+            var expected = BuildSimpleIndexEntries(idx);
+            if (expected == null)
+            {
+                AppendIntegrityError(sb, $"Index \"{idx.Name}\" references missing table \"{idx.TableName}\"");
+                continue;
+            }
+
+            if (idx.Entries.Count != expected.Count)
+            {
+                AppendIntegrityError(sb, $"Index \"{idx.Name}\" entry count mismatch: expected {expected.Count}, found {idx.Entries.Count}");
+                continue;
+            }
+
+            for (int i = 0; i < expected.Count; i++)
+            {
+                var actualEntry = idx.Entries[i];
+                var expectedEntry = expected[i];
+                if (actualEntry.Rowid != expectedEntry.Rowid ||
+                    actualEntry.Keys.Length != expectedEntry.Keys.Length ||
+                    IndexInfo.CompareKeys(actualEntry.Keys, expectedEntry.Keys, expectedEntry.Keys.Length) != 0)
+                {
+                    AppendIntegrityError(sb, $"Index \"{idx.Name}\" entry mismatch at position {i}");
+                    break;
+                }
+            }
+        }
+    }
+
+    private List<IndexEntry>? BuildSimpleIndexEntries(IndexInfo idx)
+    {
+        var table = Schema.FindTable(idx.TableName);
+        if (table == null || idx.Columns.Count == 0)
+            return null;
+
+        var sql = new System.Text.StringBuilder();
+        sql.Append("SELECT rowid");
+        for (int i = 0; i < idx.Columns.Count; i++)
+            sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
+        sql.Append(" FROM ").Append(QuoteIdentifier(idx.TableName));
+
+        var entries = new List<IndexEntry>();
+        using var cmd = new SatsaviCommand { Connection = this, CommandText = sql.ToString() };
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            long rowid = reader.GetInt64(0);
+            var keys = new Mem[idx.Columns.Count];
+            for (int i = 0; i < keys.Length; i++)
+                keys[i] = ReadMem(reader, i + 1);
+
+            int pos = FindInsertPos(entries, keys, rowid, keys.Length);
+            var entry = new IndexEntry(keys, rowid);
+            if (pos == entries.Count)
+                entries.Add(entry);
+            else
+                entries.Insert(pos, entry);
+        }
+
+        return entries;
+    }
+
+    private static void AppendIntegrityError(System.Text.StringBuilder sb, string message)
+    {
+        if (sb.Length > 0) sb.Append('\n');
+        sb.Append(message);
+    }
+
+    private static int FindInsertPos(List<IndexEntry> entries, Mem[] keys, long rowid, int nSearch)
+    {
+        int lo = 0;
+        int hi = entries.Count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            var entry = entries[mid];
+            int cmp = IndexInfo.CompareKeys(entry.Keys, keys, nSearch);
+            if (cmp < 0 || (cmp == 0 && entry.Rowid < rowid))
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    private static bool CanRebuildSimpleIndex(IndexInfo idx)
+    {
+        if (idx.WhereExpr != null || idx.Columns.Count == 0)
+            return false;
+
+        for (int i = 0; i < idx.ColumnExprs.Count; i++)
+            if (idx.ColumnExprs[i] != null)
+                return false;
+
+        return true;
+    }
+
+    private static Mem ReadMem(SatsaviDataReader reader, int ordinal)
+    {
+        var mem = new Mem();
+        switch (reader.GetColumnType(ordinal))
+        {
+            case ColumnType.Null:
+                mem.SetNull();
+                break;
+            case ColumnType.Integer:
+                mem.SetInt64(reader.GetInt64(ordinal));
+                break;
+            case ColumnType.Float:
+                mem.SetDouble(reader.GetDouble(ordinal));
+                break;
+            case ColumnType.Text:
+                var text = reader.GetString(ordinal) ?? "";
+                var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+                mem.SetString(bytes, bytes.Length);
+                break;
+            case ColumnType.Blob:
+                var blob = reader.GetBlob(ordinal) ?? Array.Empty<byte>();
+                mem.SetBlob(blob.ToArray(), blob.Length);
+                break;
+            default:
+                mem.SetNull();
+                break;
+        }
+        return mem;
+    }
+
+    private static string QuoteIdentifier(string name)
+        => "\"" + name.Replace("\"", "\"\"") + "\"";
 
     private TableInfo? ParseCreateTable(string sql, string name, int rootPage)
     {
@@ -345,6 +555,7 @@ public sealed class SatsaviConnection : IDisposable
             throw new SatsaviException("Cannot begin transaction.", rc);
 
         OnExplicitTransactionStarted();
+        CaptureIndexTransactionSnapshot();
     }
 
     internal void CommitTransactionDirect()
@@ -358,6 +569,7 @@ public sealed class SatsaviConnection : IDisposable
         {
             DeferredFkViolations = 0;
             _btree?.Rollback(0, 0);
+            RestoreIndexTransactionSnapshot();
             throw new SatsaviException("FOREIGN KEY constraint failed", (int)ResultCode.Constraint, ExtendedResultCode.ConstraintForeignKey);
         }
 
@@ -365,11 +577,13 @@ public sealed class SatsaviConnection : IDisposable
         if (rc == ResultCode.OK)
         {
             DeferredFkViolations = 0;
+            _indexTransactionSnapshot = null;
             return;
         }
 
         DeferredFkViolations = 0;
         _btree?.Rollback(0, 0);
+        RestoreIndexTransactionSnapshot();
         throw new SatsaviException("Cannot commit transaction.", rc);
     }
 
@@ -381,7 +595,52 @@ public sealed class SatsaviConnection : IDisposable
 
         DeferredFkViolations = 0;
         _btree?.Rollback(0, 0);
+        RestoreIndexTransactionSnapshot();
         OnExplicitTransactionEnded();
+    }
+
+    private void CaptureIndexTransactionSnapshot()
+    {
+        var snapshot = new Dictionary<string, List<IndexEntry>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var index in Schema.AllIndexes())
+        {
+            var entries = new List<IndexEntry>(index.Entries.Count);
+            for (int i = 0; i < index.Entries.Count; i++)
+            {
+                var source = index.Entries[i];
+                var keys = new Mem[source.Keys.Length];
+                for (int k = 0; k < keys.Length; k++)
+                    keys[k] = Mem.CloneMem(source.Keys[k]);
+                entries.Add(new IndexEntry(keys, source.Rowid));
+            }
+            snapshot[index.Name] = entries;
+        }
+        _indexTransactionSnapshot = snapshot;
+    }
+
+    private void RestoreIndexTransactionSnapshot()
+    {
+        var snapshot = _indexTransactionSnapshot;
+        _indexTransactionSnapshot = null;
+        if (snapshot == null)
+            return;
+
+        foreach (var index in Schema.AllIndexes())
+        {
+            if (!snapshot.TryGetValue(index.Name, out var entries))
+                continue;
+
+            index.Entries.Clear();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var source = entries[i];
+                var keys = new Mem[source.Keys.Length];
+                for (int k = 0; k < keys.Length; k++)
+                    keys[k] = Mem.CloneMem(source.Keys[k]);
+                index.Entries.Add(new IndexEntry(keys, source.Rowid));
+            }
+            index.InvalidateExactKeyCache();
+        }
     }
 
     public SatsaviStatement Prepare(string sql)
