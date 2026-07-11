@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using SatsaviDB.Utils.Caching;
+using SatsaviDB.Vdbe;
+
+namespace SatsaviDB.Compiler;
+
+internal static partial class PhysicalPlanCompiler
+{
+    private readonly struct SortState
+    {
+        public readonly int Cursor;
+        public readonly int SortBase;
+        public readonly int OrderByCount;
+
+        public SortState(int cursor, int sortBase, int orderByCount)
+        {
+            Cursor = cursor;
+            SortBase = sortBase;
+            OrderByCount = orderByCount;
+        }
+
+        public bool HasSort => Cursor >= 0;
+    }
+
+    private static SortState EmitSortSetup(
+        Select select,
+        int resultColumnCount,
+        bool needsSort,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        if (!needsSort)
+            return new SortState(-1, -1, 0);
+
+        int orderByCount = select.OrderBy?.Count ?? 0;
+        if (orderByCount == 0)
+            return new SortState(-1, -1, 0);
+
+        const int sorterCursor = 2;
+        b.AllocCursor(sorterCursor + 1);
+
+        var descFlags = new int[orderByCount];
+        var collFlags = new string?[orderByCount];
+        for (int i = 0; i < orderByCount; i++)
+        {
+            descFlags[i] = select.OrderBy![i].Desc ? 1 : 0;
+            collFlags[i] = ExprCompiler.GetOrderByCollation(select.OrderBy[i].Expr, ctx);
+        }
+
+        b.AddOp4(Opcode.SorterOpen, sorterCursor, orderByCount, 0,
+            new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
+
+        if (select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
+            select.Offset == null &&
+            !select.WithTies)
+        {
+            b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
+            b.Vdbe.SortMetadata[sorterCursor] = new SortMetadata
+            {
+                SorterCursor = sorterCursor,
+                UseExternalSort = true,
+                Limit = (int)select.Limit.IntVal,
+                SortColumnCount = orderByCount,
+                SortDescending = descFlags.Length > 0 && descFlags[0] == 1
+            };
+        }
+
+        int sortBase = ctx.AllocTemp(orderByCount + resultColumnCount);
+        return new SortState(sorterCursor, sortBase, orderByCount);
+    }
+
+    private static bool CanUseSorterCheck(Select select)
+    {
+        return select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
+            select.Offset == null &&
+            !select.WithTies;
+    }
+
+    private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)
+    {
+        if (select.OrderBy == null)
+            return -1;
+
+        for (int i = 0; i < select.OrderBy.Count; i++)
+        {
+            var expr = select.OrderBy[i].Expr;
+            if (expr.Kind != ExprKind.Column || expr.Name == null)
+                continue;
+
+            if (!string.Equals(expr.Name, projectedColumn.Name, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!string.IsNullOrEmpty(expr.TableName))
+            {
+                bool matchesTable = false;
+                foreach (var (alias, table, _) in ctx.Tables)
+                {
+                    if (table.Columns.Count <= projectedColumn.Index || table.Columns[projectedColumn.Index] != projectedColumn)
+                        continue;
+
+                    if (string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchesTable = true;
+                        break;
+                    }
+                }
+
+                if (!matchesTable)
+                    continue;
+            }
+
+            return i;
+        }
+
+        return -1;
+    }
+
+    private static void EmitSortDrain(SortState sort, int resultColumnCount, LimitState limit, VdbeBuilder b)
+    {
+        if (!sort.HasSort)
+            return;
+
+        int sortEndLabel = b.MakeLabel();
+        b.AddOp1(Opcode.SorterSort, sort.Cursor);
+        b.AddOp2(Opcode.Rewind, sort.Cursor, sortEndLabel);
+
+        int drainTop = b.Vdbe.NOp;
+        int nextRowLabel = b.MakeLabel();
+        if (limit.HasOffset)
+            b.AddOp3(Opcode.IfPos, limit.OffsetReg, nextRowLabel, 1);
+
+        int dataBase = b.AllocReg(resultColumnCount);
+        b.AddOp3(Opcode.SorterData, sort.Cursor, dataBase, resultColumnCount);
+        b.AddOp2(Opcode.ResultRow, dataBase, resultColumnCount);
+        if (limit.HasLimit)
+            b.AddOp2(Opcode.DecrJumpZero, limit.LimitReg, sortEndLabel);
+
+        b.ResolveLabel(nextRowLabel);
+        b.AddOp2(Opcode.SorterNext, sort.Cursor, drainTop);
+        b.ResolveLabel(sortEndLabel);
+    }
+}
