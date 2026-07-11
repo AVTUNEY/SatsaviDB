@@ -330,23 +330,20 @@ internal sealed class Pager : IDisposable
             }
             else
             {
-                var rc = WriteJournalHeader();
-                if (rc != ResultCode.OK) return rc;
-
-                rc = WriteDirtyPages();
-                if (rc != ResultCode.OK) return rc;
-
-
-                rc = _fd!.Sync(SyncFlags.Normal);
-                if (rc != ResultCode.OK) return rc;
-                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseSync);
-
+                var rc = ResultCode.OK;
                 if (!noSync)
                 {
                     rc = SyncJournal();
                     if (rc != ResultCode.OK) return rc;
                     PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalSync);
                 }
+
+                rc = WriteDirtyPages();
+                if (rc != ResultCode.OK) return rc;
+
+                rc = _fd!.Sync(SyncFlags.Normal);
+                if (rc != ResultCode.OK) return rc;
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseSync);
             }
         }
 

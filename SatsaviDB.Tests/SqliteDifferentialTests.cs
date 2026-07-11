@@ -41,9 +41,48 @@ public sealed class SqliteDifferentialTests : IDisposable
         Assert.Equal(sqliteRows, satsaviRows);
     }
 
+    [Fact]
+    public void GeneratedPredicateQueries_MatchSqlite()
+    {
+        var random = new Random(1729);
+        var predicates = new[]
+        {
+            "age < {0}",
+            "age <= {0}",
+            "age > {0}",
+            "age >= {0}",
+            "age = {0}",
+            "dept_id = {1}",
+            "note IS NULL",
+            "note IS NOT NULL",
+            "age BETWEEN {0} AND {2}",
+            "age IN ({0}, {2}, 41)",
+            "(age >= {0} AND dept_id = {1})",
+            "(age <= {2} OR note IS NULL)",
+        };
+
+        for (int i = 0; i < 80; i++)
+        {
+            int a = random.Next(18, 45);
+            int b = random.Next(1, 3);
+            int c = random.Next(a, 48);
+            string predicate = string.Format(CultureInfo.InvariantCulture, predicates[random.Next(predicates.Length)], a, b, c);
+            string projection = random.Next(3) switch
+            {
+                0 => "id",
+                1 => "id, name",
+                _ => "id, age, dept_id",
+            };
+            string limit = random.Next(4) == 0 ? $" LIMIT {random.Next(0, 6)}" : "";
+            string sql = $"SELECT {projection} FROM diff_users WHERE {predicate} ORDER BY id{limit}";
+
+            AssertSameRows(sql);
+        }
+    }
+
     private void SeedBoth()
     {
-        string[] setup =
+        var setup = new List<string>
         {
             "CREATE TABLE diff_users(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, dept_id INTEGER, note TEXT)",
             "CREATE INDEX idx_diff_users_age ON diff_users(age)",
@@ -51,17 +90,31 @@ public sealed class SqliteDifferentialTests : IDisposable
             "CREATE TABLE diff_depts(id INTEGER PRIMARY KEY, label TEXT)",
             "INSERT INTO diff_depts VALUES (1, 'eng')",
             "INSERT INTO diff_depts VALUES (2, 'ops')",
-            "INSERT INTO diff_users VALUES (1, 'Alice', 30, 1, 'active')",
-            "INSERT INTO diff_users VALUES (2, 'Bob', 41, 2, NULL)",
-            "INSERT INTO diff_users VALUES (3, 'Cara', 19, 1, 'new')",
-            "INSERT INTO diff_users VALUES (4, 'Dino', 30, 2, NULL)",
         };
+
+        var names = new[] { "Alice", "Bob", "Cara", "Dino", "Eve", "Finn", "Gio", "Hana" };
+        for (int i = 1; i <= 32; i++)
+        {
+            string name = $"{names[(i - 1) % names.Length]}-{i}";
+            int age = 18 + ((i * 7) % 29);
+            int deptId = (i % 2) + 1;
+            string note = i % 4 == 0 ? "NULL" : $"'{(i % 3 == 0 ? "new" : "active")}'";
+            setup.Add($"INSERT INTO diff_users VALUES ({i}, '{name}', {age}, {deptId}, {note})");
+        }
 
         foreach (var sql in setup)
         {
             DbHelper.Exec(_satsavi, sql);
             ExecSqlite(sql);
         }
+    }
+
+    private void AssertSameRows(string sql)
+    {
+        var satsaviRows = DbHelper.Query(_satsavi, sql);
+        var sqliteRows = QuerySqlite(sql);
+
+        Assert.Equal(sqliteRows, satsaviRows);
     }
 
     private void ExecSqlite(string sql)
