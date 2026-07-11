@@ -293,6 +293,47 @@ public sealed class WalCrashRecoveryTests
         }
     }
 
+    [Fact]
+    public void Wal_CheckpointAfterReopenAndMoreWrites_PreservesRows()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.db");
+
+        try
+        {
+            Assert.Equal("wal", DbHelper.Scalar(conn, "PRAGMA journal_mode = wal"));
+            DbHelper.Exec(conn, "CREATE TABLE wal_loop(id INTEGER PRIMARY KEY, amount INTEGER)");
+
+            InsertWalLoopRows(conn, 1, 50);
+            Assert.Equal("50", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM wal_loop"));
+
+            conn.Dispose();
+            conn = DbHelper.OpenFile(dbPath);
+            InsertWalLoopRows(conn, 51, 10);
+            Assert.Equal("60", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM wal_loop"));
+
+            conn.Dispose();
+            conn = DbHelper.OpenFile(dbPath);
+            InsertWalLoopRows(conn, 61, 10);
+            Assert.Equal("70", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM wal_loop"));
+
+            conn.Dispose();
+            conn = DbHelper.OpenFile(dbPath);
+            Assert.Equal("70", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM wal_loop"));
+
+            var checkpoint = DbHelper.Query(conn, "PRAGMA wal_checkpoint");
+            Assert.Single(checkpoint);
+            Assert.Equal("70", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM wal_loop"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     private static (SatsaviConnection Conn, string TempDir) OpenSeededWalDatabase()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
@@ -302,5 +343,20 @@ public sealed class WalCrashRecoveryTests
         DbHelper.Query(conn, "PRAGMA wal_checkpoint");
         Assert.Equal("baseline", DbHelper.Scalar(conn, "SELECT name FROM wal_crash WHERE id = 1"));
         return (conn, tempDir);
+    }
+
+    private static void InsertWalLoopRows(SatsaviConnection conn, int startId, int count)
+    {
+        using var insert = conn.CreateCommand();
+        insert.CommandText = "INSERT INTO wal_loop VALUES (?1, ?2)";
+        insert.Prepare();
+        for (int i = 0; i < count; i++)
+        {
+            int id = startId + i;
+            insert.Parameters.Clear();
+            insert.Parameters.AddWithValue("?1", id);
+            insert.Parameters.AddWithValue("?2", id);
+            Assert.Equal(1, insert.ExecuteNonQuery());
+        }
     }
 }

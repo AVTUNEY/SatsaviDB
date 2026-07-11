@@ -86,6 +86,8 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         if (TryExecuteTclDirectNonQuery(out int tclChanges))
             return tclChanges;
+        if (TryExecutePragmaDirectNonQuery(out int pragmaChanges))
+            return pragmaChanges;
         if (TryExecuteScriptNonQuery(out int scriptChanges))
             return scriptChanges;
 
@@ -105,6 +107,55 @@ public sealed class SatsaviCommand : IDisposable
         InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
 
         return (int)changes;
+    }
+
+    private bool TryExecutePragmaDirectNonQuery(out int totalChanges)
+    {
+        totalChanges = 0;
+        if (string.IsNullOrWhiteSpace(_commandText))
+            return false;
+
+        var trimmed = _commandText.AsSpan().Trim();
+        if (trimmed.Length == 0 || trimmed.IndexOf(';') >= 0)
+            return false;
+
+        if (Parameters.InternalList.Count != 0)
+            return false;
+
+        if (!trimmed.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        EnsureConnection();
+
+        Statement ast;
+        try
+        {
+            var parser = new Parser(_commandText);
+            ast = parser.ParseOne();
+        }
+        catch (SatsaviParseException)
+        {
+            return false;
+        }
+
+        if (ast is not PragmaStmt pragma ||
+            pragma.Value == null ||
+            !string.Equals(pragma.Name, "cache_size", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (pragma.Value.Kind != ExprKind.Lit_Int)
+            throw new SatsaviException("PRAGMA cache_size requires an integer value.");
+
+        var requested = pragma.Value.IntVal;
+        var pages = requested < 0 ? -requested : requested;
+        if (pages > int.MaxValue)
+            throw new SatsaviException("PRAGMA cache_size value is too large.");
+
+        Connection!.Btree?.SetCacheSize((int)pages);
+        InvalidateCachesAfterExecution(planAffecting: false, dataAffecting: false);
+        return true;
     }
 
     private bool TryExecuteScriptNonQuery(out int totalChanges)

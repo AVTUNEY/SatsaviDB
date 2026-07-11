@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using SatsaviDB;
 using SatsaviDB.IO;
+using SatsaviDB.Storage;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Benchmarks;
@@ -108,6 +109,8 @@ internal static class Program
             new("write", "delete_indexed", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("wal", "batched_commit", "", CompareSqlite: false, WalBatchedCommit: true),
             new("wal", "checkpoint", "", CompareSqlite: false, WalCheckpoint: true),
+            new("pagecache", "page_cache_hit", "", CompareSqlite: false, PageCacheHit: true),
+            new("pagecache", "page_cache_miss", "", CompareSqlite: false, PageCacheMiss: true),
             new("constraint", "unique_insert", "INSERT INTO unique_target(id, name) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("constraint", "foreign_key_insert", "INSERT INTO child_target(id, parent_id) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
         };
@@ -124,10 +127,12 @@ internal static class Program
             return 0;
         }
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} cache_size={options.CacheSize?.ToString() ?? "default"} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
         Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size");
 
         Seed(conn, options.Rows);
+        if (options.CacheSize.HasValue)
+            Exec(conn, $"PRAGMA cache_size = {options.CacheSize.Value}");
 
         foreach (var benchmark in benchmarks)
         {
@@ -513,6 +518,17 @@ internal static class Program
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
 
+        PCache? pageCache = null;
+        if (benchmark.PageCacheHit || benchmark.PageCacheMiss)
+        {
+            pageCache = new PCache();
+            pageCache.Open(4096, 0, purgeable: true, xStress: null);
+            pageCache.SetCacheSize(Math.Max(16, options.Rows + 16));
+            var page = pageCache.Fetch(1, create: true);
+            if (page != null)
+                pageCache.Release(page);
+        }
+
         if (benchmark.WalBatchedCommit || benchmark.WalCheckpoint)
         {
             for (int i = 0; i < options.WarmupIterations; i++)
@@ -523,7 +539,7 @@ internal static class Program
                     ExecuteWalCheckpoint(conn, options);
             }
         }
-        else if (!benchmark.ParameterizedWrite)
+        else if (!benchmark.ParameterizedWrite && pageCache == null)
         {
             for (int i = 0; i < options.WarmupIterations; i++)
                 Execute(conn, benchmark, i);
@@ -556,7 +572,11 @@ internal static class Program
         for (int i = 0; i < options.Iterations; i++)
         {
             var iterationSw = Stopwatch.StartNew();
-            if (benchmark.WalBatchedCommit)
+            if (benchmark.PageCacheHit)
+                totalRows += ExecutePageCacheHit(pageCache!);
+            else if (benchmark.PageCacheMiss)
+                totalRows += ExecutePageCacheMiss(pageCache!, options, i);
+            else if (benchmark.WalBatchedCommit)
                 totalRows += ExecuteWalBatchedCommit(conn, options);
             else if (benchmark.WalCheckpoint)
                 totalRows += ExecuteWalCheckpoint(conn, options);
@@ -574,6 +594,7 @@ internal static class Program
         sw.Stop();
 
         preparedCommand?.Dispose();
+        pageCache?.Close();
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
         var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
@@ -784,6 +805,22 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePageCacheHit(PCache cache)
+    {
+        var page = cache.Fetch(1, create: false);
+        if (page == null)
+            return 0;
+
+        cache.Release(page);
+        return 1;
+    }
+
+    private static long ExecutePageCacheMiss(PCache cache, BenchmarkOptions options, int iteration)
+    {
+        uint pgno = (uint)(options.Rows + 1024 + iteration);
+        return cache.Fetch(pgno, create: false) == null ? 1 : 0;
+    }
+
     private static long ExecutePreparedRepeated(SqliteCommand cmd, int iterations)
     {
         long rows = 0;
@@ -949,7 +986,9 @@ internal static class Program
         bool NonQuery = false,
         bool ParameterizedWrite = false,
         bool WalBatchedCommit = false,
-        bool WalCheckpoint = false);
+        bool WalCheckpoint = false,
+        bool PageCacheHit = false,
+        bool PageCacheMiss = false);
 
     private sealed class BenchmarkOptions
     {
@@ -962,6 +1001,7 @@ internal static class Program
         public string? ScenarioFilter { get; private init; }
         public string StorageMode { get; private init; } = "memory";
         public string JournalMode { get; private init; } = "rollback";
+        public int? CacheSize { get; private init; }
         public bool InstrumentVfs { get; private init; }
 
         public static BenchmarkOptions Parse(string[] args)
@@ -975,6 +1015,7 @@ internal static class Program
             string? scenario = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SCENARIO");
             string storageMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_STORAGE") ?? "memory";
             string journalMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_JOURNAL") ?? "rollback";
+            int? cacheSize = ReadNullableInt("SATSAVI_BENCH_CACHE_SIZE");
             bool instrumentVfs = ReadBool("SATSAVI_BENCH_INSTRUMENT_VFS");
 
             for (int i = 0; i < args.Length; i++)
@@ -990,6 +1031,7 @@ internal static class Program
                 else if (args[i] == "--no-sqlite") sqlite = false;
                 else if (args[i] == "--storage" && i + 1 < args.Length) storageMode = args[++i];
                 else if (args[i] == "--journal" && i + 1 < args.Length) journalMode = args[++i];
+                else if (args[i] == "--cache-size" && i + 1 < args.Length && int.TryParse(args[++i], out var cs)) cacheSize = cs;
                 else if (args[i] == "--instrument-vfs") instrumentVfs = true;
                 else if (args[i] == "--no-instrument-vfs") instrumentVfs = false;
             }
@@ -1008,6 +1050,7 @@ internal static class Program
                 ScenarioFilter = string.IsNullOrWhiteSpace(scenario) ? null : scenario.Trim(),
                 StorageMode = storageMode,
                 JournalMode = journalMode,
+                CacheSize = cacheSize.HasValue ? Math.Max(1, cacheSize.Value) : null,
                 InstrumentVfs = instrumentVfs,
             };
         }
@@ -1034,6 +1077,9 @@ internal static class Program
 
         private static int ReadInt(string name, int fallback)
             => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : fallback;
+
+        private static int? ReadNullableInt(string name)
+            => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : null;
 
         private static bool ReadBool(string name)
         {

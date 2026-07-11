@@ -50,6 +50,8 @@ public sealed class HybridPageCache : IPagerCache
 
     public PgHdr? DirtyList() => _managed.DirtyList();
 
+    public IEnumerable<PgHdr> AllPages() => _managed.AllPages();
+
     public void CleanAll() => _managed.CleanAll();
 
     public void ClearWritable() => _managed.ClearWritable();

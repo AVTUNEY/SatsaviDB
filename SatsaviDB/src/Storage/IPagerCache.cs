@@ -13,6 +13,7 @@ internal interface IPagerCache
     void Unpin(PgHdr pg);
     int PageCount();
     PgHdr? DirtyList();
+    System.Collections.Generic.IEnumerable<PgHdr> AllPages();
     void CleanAll();
     void ClearWritable();
     void Truncate(uint pgno);

@@ -570,7 +570,17 @@ public sealed partial class VdbeExecutor
                     if (op.P1 == 0)
                     {
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
-                        if (!_v.NoAutoCommit && !inExplicit) _v.Btree?.Commit();
+                        if (!_v.NoAutoCommit && !inExplicit)
+                        {
+                            var commitRc = _v.Btree?.Commit() ?? ResultCode.OK;
+                            if (commitRc != ResultCode.OK)
+                            {
+                                _v.Btree?.Rollback((int)commitRc, 0);
+                                _v.Rc = (int)commitRc;
+                                _v.ZErrMsg = $"commit failed: {commitRc}";
+                                return StepResult.Error;
+                            }
+                        }
                         return StepResult.Done;
                     }
 

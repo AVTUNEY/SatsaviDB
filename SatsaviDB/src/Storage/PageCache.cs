@@ -114,6 +114,9 @@ internal sealed class PCache : IPagerCache
 
     public void Release(PgHdr pg)
     {
+        if (pg.RefCount <= 0)
+            return;
+
         pg.RefCount--;
         if (pg.RefCount == 0 && (pg.Flags & PageFlags.Dirty) == 0)
             LruPushTail(pg);
@@ -174,6 +177,8 @@ internal sealed class PCache : IPagerCache
         }
         return _pDirty;
     }
+
+    public IEnumerable<PgHdr> AllPages() => _pages.Values;
 
     private static PgHdr? MergeSortDirty(PgHdr? list)
     {
@@ -337,9 +342,12 @@ internal sealed class PCache : IPagerCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Unpin(PgHdr pg)
     {
+        if (pg.RefCount <= 0)
+            return;
+
         if (pg.RefCount > 0)
             pg.RefCount--;
-        if (pg.RefCount == 0)
+        if (pg.RefCount == 0 && (pg.Flags & PageFlags.Dirty) == 0)
             LruPushTail(pg);
     }
 

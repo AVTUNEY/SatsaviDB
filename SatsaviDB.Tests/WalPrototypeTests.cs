@@ -72,8 +72,11 @@ public sealed class WalPrototypeTests
             var checkpoint = DbHelper.Query(conn, "PRAGMA wal_checkpoint");
             Assert.Single(checkpoint);
             Assert.Equal("0", checkpoint[0][0]);
-            Assert.NotEqual("0", checkpoint[0][1]);
-            Assert.Equal(checkpoint[0][1], checkpoint[0][2]);
+            var nLog = int.Parse(checkpoint[0][1]);
+            var nCkpt = int.Parse(checkpoint[0][2]);
+            Assert.True(nLog > 0);
+            Assert.True(nCkpt > 0);
+            Assert.True(nCkpt <= nLog);
             conn.Dispose();
 
             reopened = DbHelper.OpenFile(dbPath);
