@@ -111,6 +111,7 @@ internal static class Program
             new("wal", "checkpoint", "", CompareSqlite: false, WalCheckpoint: true),
             new("pagecache", "page_cache_hit", "", CompareSqlite: false, PageCacheHit: true),
             new("pagecache", "page_cache_miss", "", CompareSqlite: false, PageCacheMiss: true),
+            new("schema", "schema_open", "", CompareSqlite: false, SchemaOpen: true),
             new("constraint", "unique_insert", "INSERT INTO unique_target(id, name) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("constraint", "foreign_key_insert", "INSERT INTO child_target(id, parent_id) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
         };
@@ -515,6 +516,12 @@ internal static class Program
 
     private static void RunSatsaviBenchmark(SatsaviConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
     {
+        if (benchmark.SchemaOpen)
+        {
+            RunSatsaviSchemaOpenBenchmark(benchmark, options, run, vfsMetrics);
+            return;
+        }
+
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
 
@@ -605,6 +612,84 @@ internal static class Program
         double p99Ms = Percentile(iterationMs, 0.99);
         Console.WriteLine(
             $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+    }
+
+    private static void RunSatsaviSchemaOpenBenchmark(BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-schema-bench-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "schema.sdb");
+
+        try
+        {
+            CreateSchemaOpenDatabase(dbPath, options);
+
+            for (int i = 0; i < options.WarmupIterations; i++)
+                _ = ExecuteSchemaOpen(dbPath);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var vfsBefore = vfsMetrics?.Snapshot() ?? default;
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            int gen0Before = GC.CollectionCount(0);
+            int gen1Before = GC.CollectionCount(1);
+            int gen2Before = GC.CollectionCount(2);
+            long totalRows = 0;
+
+            var iterationMs = new double[options.Iterations];
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < options.Iterations; i++)
+            {
+                var iterationSw = Stopwatch.StartNew();
+                totalRows += ExecuteSchemaOpen(dbPath);
+                iterationSw.Stop();
+                iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+            }
+            sw.Stop();
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
+            double totalMs = sw.Elapsed.TotalMilliseconds;
+            double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+            Array.Sort(iterationMs);
+            double p95Ms = Percentile(iterationMs, 0.95);
+            double p99Ms = Percentile(iterationMs, 0.99);
+            Console.WriteLine(
+                $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); }
+            catch { }
+        }
+    }
+
+    private static void CreateSchemaOpenDatabase(string dbPath, BenchmarkOptions options)
+    {
+        using var conn = new SatsaviConnection(dbPath);
+        conn.Open();
+        if (options.JournalMode == "wal")
+            Exec(conn, "PRAGMA journal_mode=WAL");
+
+        for (int i = 0; i < options.Rows; i++)
+            Exec(conn, $"CREATE TABLE schema_t_{i}(id INTEGER PRIMARY KEY, value TEXT)");
+    }
+
+    private static long ExecuteSchemaOpen(string dbPath)
+    {
+        using var conn = new SatsaviConnection(dbPath);
+        conn.Open();
+
+        long count = 0;
+        foreach (var table in conn.Schema.AllTables())
+        {
+            if (table.Name.StartsWith("schema_t_", StringComparison.Ordinal))
+                count++;
+        }
+
+        return count;
     }
 
     private static void RunSqliteBenchmark(SqliteConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run)
@@ -988,7 +1073,8 @@ internal static class Program
         bool WalBatchedCommit = false,
         bool WalCheckpoint = false,
         bool PageCacheHit = false,
-        bool PageCacheMiss = false);
+        bool PageCacheMiss = false,
+        bool SchemaOpen = false);
 
     private sealed class BenchmarkOptions
     {

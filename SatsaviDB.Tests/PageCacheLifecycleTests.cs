@@ -72,4 +72,44 @@ public sealed class PageCacheLifecycleTests
 
         Assert.NotNull(cache.Fetch(1, create: false));
     }
+
+    [Fact]
+    public void DirtyList_IncludesPinnedAndUnpinnedDirtyPages()
+    {
+        var cache = new PCache();
+        cache.Open(1024, 0, purgeable: true, xStress: null);
+
+        var pinned = cache.Fetch(2, create: true);
+        var unpinned = cache.Fetch(1, create: true);
+        Assert.NotNull(pinned);
+        Assert.NotNull(unpinned);
+
+        cache.MakeDirty(pinned);
+        cache.MakeDirty(unpinned);
+        cache.Release(unpinned);
+
+        var dirty = cache.DirtyList();
+
+        Assert.Same(unpinned, dirty);
+        Assert.Same(pinned, dirty!.DirtyNext);
+        Assert.Null(dirty.DirtyNext!.DirtyNext);
+    }
+
+    [Fact]
+    public void RepeatedMakeDirty_KeepsPageOnDirtyListOnce()
+    {
+        var cache = new PCache();
+        cache.Open(1024, 0, purgeable: true, xStress: null);
+
+        var page = cache.Fetch(1, create: true);
+        Assert.NotNull(page);
+
+        cache.MakeDirty(page);
+        cache.MakeDirty(page);
+
+        var dirty = cache.DirtyList();
+
+        Assert.Same(page, dirty);
+        Assert.Null(dirty!.DirtyNext);
+    }
 }

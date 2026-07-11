@@ -203,14 +203,28 @@ public sealed class SatsaviConnection : IDisposable
                 if (sql == null || name == null) continue;
                 if (string.Equals(type, "table", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (rootPage <= 0 || rootPage > int.MaxValue)
+                        throw new SatsaviException($"Malformed schema row for table '{name}': invalid root page {rootPage}.", ResultCode.Corrupt);
+
+                    if (Schema.FindTable(name) != null)
+                        throw new SatsaviException($"Malformed schema: duplicate table '{name}'.", ResultCode.Corrupt);
+
                     var ti = ParseCreateTable(sql, name, (int)rootPage);
-                    if (ti != null) Schema.AddTable(ti);
+                    if (ti == null)
+                        throw new SatsaviException($"Malformed schema row for table '{name}'.", ResultCode.Corrupt);
+                    Schema.AddTable(ti);
                 }
             }
         }
-        catch
+        catch (SatsaviException)
         {
-
+            throw;
+        }
+        catch (Exception)
+        {
+            // New empty databases can fail the initial satsavi_master scan before the
+            // catalog table exists. Explicit malformed catalog rows throw
+            // SatsaviException above and still fail closed.
         }
     }
 
