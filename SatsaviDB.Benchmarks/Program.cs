@@ -31,6 +31,7 @@ internal static class Program
             new("predicate", "in_list", "SELECT id FROM bench WHERE category IN (3, 7, 11, 19)"),
             new("predicate", "or_predicate", "SELECT id FROM bench WHERE category = 3 OR amount = 777"),
             new("predicate", "is_null", "SELECT id FROM nullable_data WHERE note IS NULL ORDER BY id"),
+            new("predicate", "is_null_indexed", "SELECT id FROM nullable_data WHERE note IS NULL ORDER BY id", SetupSql: "CREATE INDEX IF NOT EXISTS idx_nullable_note ON nullable_data(note)"),
             new("predicate", "case_expression", "SELECT CASE WHEN amount < 250 THEN 'low' WHEN amount < 750 THEN 'mid' ELSE 'high' END, COUNT(*) FROM bench GROUP BY 1 ORDER BY 1"),
             new("sort", "order_by", "SELECT id, amount FROM bench ORDER BY amount"),
             new("sort", "order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),

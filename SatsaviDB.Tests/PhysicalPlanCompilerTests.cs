@@ -226,6 +226,29 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexIsNullRowidProjection_UsesFusedIndexResult()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_is_null_rowid (id INTEGER PRIMARY KEY, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_is_null_rowid_note ON physical_index_is_null_rowid(note)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid VALUES (1, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid VALUES (2, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid VALUES (3, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid VALUES (4, NULL)");
+
+        var rows = DbHelper.Column(_conn, "SELECT id FROM physical_index_is_null_rowid WHERE note IS NULL ORDER BY id");
+
+        Assert.Equal(new[] { "2", "4" }, rows);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id FROM physical_index_is_null_rowid WHERE note IS NULL ORDER BY id");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IndexRowidResult");
+        Assert.DoesNotContain(explain, r => r[1] == "OpenRead");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "ResultRow");
+    }
+
+    [Fact]
     public void IndexMultiPointProjection_ExecutesThroughPhysicalPlanCompiler()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_index_in (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
@@ -322,6 +345,30 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains(explain, r => r[1] == "IsNullRowidResult");
         Assert.DoesNotContain(explain, r => r[1] == "Column");
         Assert.DoesNotContain(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
+    public void CoveringIndexRangeRowidKeyProjection_UsesFusedResult()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_between_fast (id INTEGER PRIMARY KEY, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_between_fast_amount ON physical_between_fast(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast VALUES (1, 50, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast VALUES (2, 100, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast VALUES (3, 150, 'c')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast VALUES (4, 250, 'd')");
+
+        var rows = DbHelper.Query(_conn, "SELECT id, amount FROM physical_between_fast WHERE amount BETWEEN 100 AND 199");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "100" }, rows[0]);
+        Assert.Equal(new[] { "3", "150" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, amount FROM physical_between_fast WHERE amount BETWEEN 100 AND 199");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IndexRowidKeyResult");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "ResultRow");
     }
 
     [Fact]

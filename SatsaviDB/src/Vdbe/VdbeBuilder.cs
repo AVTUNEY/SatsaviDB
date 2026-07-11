@@ -208,6 +208,7 @@ public sealed class VdbeBuilder
         Opcode.IntSetTest => true,
         Opcode.IsNullRowidResult => true,
         Opcode.IndexRowidKeyResult => true,
+        Opcode.IndexRowidResult => true,
         Opcode.EphSeekFrom => true,
         Opcode.IdxConflict => true,
         Opcode.SorterCheck => true,

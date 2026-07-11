@@ -1551,7 +1551,7 @@ public sealed partial class VdbeExecutor
 
                         while (true)
                         {
-                            bool isNull = TryReadColumnIsNullFast(cur, op.P3, _v.CacheCtr, out bool columnIsNull) &&
+                            bool isNull = TryReadColumnIsNullFast(cur, op.P3, cacheCtr: null, out bool columnIsNull) &&
                                           columnIsNull;
                             long rowid = cur.PBtCursor.IntegerKey();
 
@@ -1559,8 +1559,15 @@ public sealed partial class VdbeExecutor
                             if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
                             {
                                 cur.NullRow = false;
-                                InvalidateCursorRowCache(cur);
-                                _v.CacheCtr++;
+                                if (cur.ARow != null ||
+                                    cur.AType != null ||
+                                    cur.AOffset != null ||
+                                    cur.CacheStatus != uint.MaxValue ||
+                                    cur.HasCachedPayloadRowid)
+                                {
+                                    InvalidateCursorRowCache(cur);
+                                    _v.CacheCtr++;
+                                }
                             }
                             else
                             {
@@ -1609,6 +1616,39 @@ public sealed partial class VdbeExecutor
 
                         _v.PResultRow[0].SetInt64(entry.Rowid);
                         ShallowCopy(entry.Keys[keyColumn], ref _v.PResultRow[1]);
+
+                        cur.IndexReadIdx++;
+                        if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
+                        {
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            _v.CacheCtr++;
+                        }
+                        else
+                        {
+                            cur.NullRow = true;
+                        }
+
+                        _v.Pc = nextPc;
+                        return StepResult.Row;
+                    }
+
+                case Opcode.IndexRowidResult:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        if (cur?.IndexData == null ||
+                            cur.NullRow ||
+                            cur.IndexReadIdx < 0 ||
+                            cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        if (_v.PResultRow == null || _v.PResultRow.Length < 1)
+                            _v.PResultRow = MemArrayPool.Rent(1);
+
+                        _v.PResultRow[0].SetInt64(cur.IndexData.Entries[cur.IndexReadIdx].Rowid);
 
                         cur.IndexReadIdx++;
                         if (cur.IndexReadIdx < cur.IndexData.Entries.Count)

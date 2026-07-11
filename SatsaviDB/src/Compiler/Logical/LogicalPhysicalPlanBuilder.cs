@@ -1174,6 +1174,18 @@ public static class LogicalPhysicalPlanBuilder
             return;
         }
 
+        if (expression.SourceKind == ExprKind.Between &&
+            !expression.Source.Negated &&
+            expression.Args.Count == 3 &&
+            IsColumn(expression.Args[0], table, columnIndex) &&
+            IsLiteralLike(expression.Args[1]) &&
+            IsLiteralLike(expression.Args[2]))
+        {
+            terms.Add(MakeIndexPredicateTerm(table, expression.Args[0].Column!, ">=", expression.Args[1].Source, reversed: false));
+            terms.Add(MakeIndexPredicateTerm(table, expression.Args[0].Column!, "<=", expression.Args[2].Source, reversed: false));
+            return;
+        }
+
         if (TryGetIndexPredicateTerm(expression, table, columnIndex, out var term))
             terms.Add(term);
     }

@@ -174,6 +174,8 @@ internal static partial class PhysicalPlanCompiler
             case AccessKind.IndexSeek:
                 if (accessPath == null)
                     return false;
+                if (TryEmitIndexIsNullRowidProjection(executionSelect, table, projectedColumns, accessPath, needsSort, session))
+                    return true;
                 new IndexAccessEmitter(session).EmitIndexSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort, canUseReverseIndexEqualityPrefixOrder);
                 return true;
             case AccessKind.IndexRangeScan:
