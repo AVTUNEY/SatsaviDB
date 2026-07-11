@@ -48,14 +48,7 @@ internal static partial class PhysicalPlanCompiler
                 Builder.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
             }
 
-            if (select.Where != null &&
-                (!covering ||
-                 !CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
-            {
-                int condReg = ctx.AllocTemp();
-                ExprCompiler.Compile(select.Where, condReg, ctx);
-                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
-            }
+            EmitResidualPredicate(select.Where, accessPath, covering ? index : null, table, indexCursor, ctx, Builder, skipRowLabel);
 
             EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
             EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
@@ -145,15 +138,7 @@ internal static partial class PhysicalPlanCompiler
                     Builder.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
                 }
 
-                if (select.Where != null &&
-                    accessPath.RemainingTerms.Count > 0 &&
-                    (!covering ||
-                     !CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
-                {
-                    int condReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(select.Where, condReg, ctx);
-                    Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
-                }
+                EmitResidualPredicate(select.Where, accessPath, covering ? index : null, table, indexCursor, ctx, Builder, skipRowLabel);
 
                 EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
                 EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
@@ -272,15 +257,8 @@ internal static partial class PhysicalPlanCompiler
             }
 
             bool skipCoveredLikePredicate = IsSingleLikePrefixPredicateCoveredByRange(select.Where, accessPath);
-            if (select.Where != null &&
-                !skipCoveredLikePredicate &&
-                (!covering ||
-                 !CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
-            {
-                int condReg = ctx.AllocTemp();
-                ExprCompiler.Compile(select.Where, condReg, ctx);
-                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
-            }
+            if (!skipCoveredLikePredicate)
+                EmitResidualPredicate(select.Where, accessPath, covering ? index : null, table, indexCursor, ctx, Builder, skipRowLabel);
 
             EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
             EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
@@ -294,6 +272,165 @@ internal static partial class PhysicalPlanCompiler
             SetColumnNames(select, projectedColumns, Builder);
         }
     }
+
+    private static void EmitResidualPredicate(
+        Expr? where,
+        QueryPlan accessPath,
+        IndexInfo? coveringIndex,
+        TableInfo table,
+        int indexCursor,
+        CompileContext ctx,
+        VdbeBuilder b,
+        int falseLabel)
+    {
+        var residual = BuildResidualPredicate(where, accessPath.UsedTerms);
+        if (residual == null)
+            return;
+
+        if (coveringIndex != null &&
+            accessPath.RemainingTerms.Count > 0 &&
+            ExprSatisfiedByUsedTerms(residual, accessPath.RemainingTerms) &&
+            CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, coveringIndex, table, indexCursor, b, falseLabel))
+        {
+            return;
+        }
+
+        int condReg = ctx.AllocTemp();
+        ExprCompiler.Compile(residual, condReg, ctx);
+        b.AddOp2(Opcode.IfNot, condReg, falseLabel);
+    }
+
+    private static Expr? BuildResidualPredicate(Expr? expr, IReadOnlyList<WhereTerm> usedTerms)
+    {
+        if (expr == null)
+            return null;
+
+        if (expr.Kind == ExprKind.Binary &&
+            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            expr.Args?.Count == 2)
+        {
+            var left = BuildResidualPredicate(expr.Args[0], usedTerms);
+            var right = BuildResidualPredicate(expr.Args[1], usedTerms);
+            if (left == null)
+                return right;
+            if (right == null)
+                return left;
+            return new Expr
+            {
+                Kind = ExprKind.Binary,
+                Name = "AND",
+                Args = new List<Expr> { left, right }
+            };
+        }
+
+        return ExprSatisfiedByUsedTerms(expr, usedTerms) ? null : expr;
+    }
+
+    private static bool ExprSatisfiedByUsedTerms(Expr expr, IReadOnlyList<WhereTerm> usedTerms)
+    {
+        if (expr.Kind == ExprKind.Between && !expr.Negated && expr.Args?.Count == 3)
+        {
+            var col = expr.Args[0];
+            if (col.Kind != ExprKind.Column)
+                return false;
+
+            bool lowerMatched = false;
+            bool upperMatched = false;
+            foreach (var term in usedTerms)
+            {
+                if (!ColumnMatchesTerm(col, term))
+                    continue;
+                if (term.Op == ">=" && ExprSqlEquals(expr.Args[1], term.ValueExpr))
+                    lowerMatched = true;
+                else if (term.Op == "<=" && ExprSqlEquals(expr.Args[2], term.ValueExpr))
+                    upperMatched = true;
+            }
+
+            return lowerMatched && upperMatched;
+        }
+
+        foreach (var term in usedTerms)
+            if (ExprMatchesWhereTerm(expr, term))
+                return true;
+
+        return false;
+    }
+
+    private static bool ExprMatchesWhereTerm(Expr expr, WhereTerm term)
+    {
+        if (expr.Kind == ExprKind.In_List &&
+            !expr.Negated &&
+            term.Op == "IN" &&
+            expr.Args is { Count: >= 2 } &&
+            term.ValueExpr.Kind == ExprKind.In_List &&
+            term.ValueExpr.Args is { Count: >= 2 } termArgs &&
+            expr.Args.Count == termArgs.Count &&
+            ColumnMatchesTerm(expr.Args[0], term))
+        {
+            for (int i = 1; i < expr.Args.Count; i++)
+                if (!ExprSqlEquals(expr.Args[i], termArgs[i]))
+                    return false;
+
+            return true;
+        }
+
+        if (expr.Kind == ExprKind.Like &&
+            !expr.Negated &&
+            term.Op == "LIKE_PREFIX" &&
+            expr.Args is { Count: 2 } &&
+            ColumnMatchesTerm(expr.Args[0], term) &&
+            expr.Args[1].Kind == ExprKind.Lit_String)
+        {
+            string pattern = expr.Args[1].StrVal ?? "";
+            return pattern.Length == (term.ValueExpr.StrVal ?? "").Length + 1 &&
+                   pattern.EndsWith('%') &&
+                   string.Equals(pattern[..^1], term.ValueExpr.StrVal, StringComparison.Ordinal);
+        }
+
+        if (expr.Kind == ExprKind.IsNull)
+        {
+            var arg = expr.Args?.Count > 0 ? expr.Args[0] : null;
+            return arg != null &&
+                   term.Op == "IS NULL" &&
+                   ColumnMatchesTerm(arg, term);
+        }
+
+        if (expr.Kind != ExprKind.Binary || expr.Args?.Count != 2)
+            return false;
+
+        string op = expr.Name ?? "";
+        if (string.Equals(op, term.Op, StringComparison.OrdinalIgnoreCase) &&
+            ColumnMatchesTerm(expr.Args[0], term) &&
+            ExprSqlEquals(expr.Args[1], term.ValueExpr))
+        {
+            return true;
+        }
+
+        string flippedOp = QueryPlanningHelpers.FlipOp(op);
+        return string.Equals(flippedOp, term.Op, StringComparison.OrdinalIgnoreCase) &&
+               ColumnMatchesTerm(expr.Args[1], term) &&
+               ExprSqlEquals(expr.Args[0], term.ValueExpr);
+    }
+
+    private static bool ColumnMatchesTerm(Expr expr, WhereTerm term)
+    {
+        if (term.ExprSql != null)
+            return string.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql, StringComparison.OrdinalIgnoreCase);
+
+        if (expr.Kind != ExprKind.Column)
+            return false;
+
+        return string.Equals(expr.Name ?? "", term.ColName, StringComparison.OrdinalIgnoreCase) &&
+               (string.IsNullOrEmpty(term.TableAlias) ||
+                string.IsNullOrEmpty(expr.TableName) ||
+                string.Equals(expr.TableName ?? "", term.TableAlias, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool ExprSqlEquals(Expr left, Expr right)
+        => string.Equals(
+            StatementSerializer.ExprToSql(left),
+            StatementSerializer.ExprToSql(right),
+            StringComparison.OrdinalIgnoreCase);
 
     private static void CompileIndexEqualityKey(QueryPlan accessPath, int destReg, CompileContext ctx)
     {

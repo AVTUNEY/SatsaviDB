@@ -38,9 +38,12 @@ internal static partial class PhysicalPlanCompiler
 
             if (select.Where != null)
             {
-                int condReg = ctx.AllocTemp();
-                ExprCompiler.Compile(select.Where, condReg, ctx);
-                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+                if (!ExprCompiler.TryEmitJumpIfFalse(select.Where, skipRowLabel, ctx))
+                {
+                    int condReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(select.Where, condReg, ctx);
+                    Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+                }
             }
 
             EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
@@ -79,9 +82,13 @@ internal static partial class PhysicalPlanCompiler
             int skipRowLabel = Builder.MakeLabel();
             if (select.Where != null && accessPath.RemainingTerms.Count > 0)
             {
-                int condReg = ctx.AllocTemp();
-                ExprCompiler.Compile(select.Where, condReg, ctx);
-                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+                var residual = BuildResidualPredicate(select.Where, accessPath.UsedTerms);
+                if (residual != null && !ExprCompiler.TryEmitJumpIfFalse(residual, skipRowLabel, ctx))
+                {
+                    int condReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(residual, condReg, ctx);
+                    Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+                }
             }
 
             EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
@@ -121,9 +128,13 @@ internal static partial class PhysicalPlanCompiler
             int skipRowLabel = Builder.MakeLabel();
             if (select.Where != null)
             {
-                int condReg = ctx.AllocTemp();
-                ExprCompiler.Compile(select.Where, condReg, ctx);
-                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+                var residual = BuildResidualPredicate(select.Where, accessPath.UsedTerms);
+                if (residual != null && !ExprCompiler.TryEmitJumpIfFalse(residual, skipRowLabel, ctx))
+                {
+                    int condReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(residual, condReg, ctx);
+                    Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+                }
             }
 
             EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);

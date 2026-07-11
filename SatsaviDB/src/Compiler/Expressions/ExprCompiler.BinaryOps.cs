@@ -134,6 +134,15 @@ public static partial class ExprCompiler
         if (expr.Kind == ExprKind.Exists)
             return TryEmitExistsJumpIfFalse(expr, falseLabel, ctx, columnRegs);
 
+        if (expr.Kind is ExprKind.IsNull or ExprKind.IsNotNull &&
+            expr.Args is { Count: 1 })
+        {
+            int valueReg = ctx.AllocTemp();
+            CompileForPredicate(expr.Args[0], valueReg, ctx, columnRegs);
+            ctx.Builder.AddOp2(expr.Kind == ExprKind.IsNull ? Opcode.NotNull : Opcode.IsNull, valueReg, falseLabel);
+            return true;
+        }
+
         if (expr.Kind == ExprKind.Unary &&
             string.Equals(expr.Name, "NOT", StringComparison.OrdinalIgnoreCase) &&
             expr.Args is { Count: 1 } &&
@@ -358,6 +367,15 @@ public static partial class ExprCompiler
         CompileContext ctx,
         Dictionary<(int Cursor, int Column), int>? columnRegs)
     {
+        if (expr.Kind is ExprKind.IsNull or ExprKind.IsNotNull &&
+            expr.Args is { Count: 1 })
+        {
+            int valueReg = ctx.AllocTemp();
+            CompileForPredicate(expr.Args[0], valueReg, ctx, columnRegs);
+            ctx.Builder.AddOp2(expr.Kind == ExprKind.IsNull ? Opcode.IsNull : Opcode.NotNull, valueReg, trueLabel);
+            return true;
+        }
+
         if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
             return false;
 

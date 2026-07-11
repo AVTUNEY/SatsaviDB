@@ -46,7 +46,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT name FROM physical_filter WHERE age > 30");
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] is "IfNot" or "LeInt");
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
         Assert.Contains(explain, r => r[1] == "NotExists");
-        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] is "IfNot" or "Ne");
     }
 
     [Fact]
@@ -126,7 +126,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_rowid_range_residual WHERE id >= 1 AND id <= 3 AND name = 'Bob'");
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] is "IfNot" or "Ne");
     }
 
     [Fact]
@@ -886,7 +886,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
         Assert.Contains(explain, r => r[1] == "SorterOpen");
-        Assert.Contains(explain, r => r[1] == "IfNot");
+        Assert.Contains(explain, r => r[1] is "IfNot" or "LeInt");
         Assert.Contains(explain, r => r[1] == "SorterInsert");
     }
 
