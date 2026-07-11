@@ -296,6 +296,7 @@ public enum Opcode
     LikePrefixColumn = 369,
     RowidRangeResult = 370,
     MovingSumRowsResult = 371,
+    LagLeadDiffRowsResult = 372,
 }
 
 public enum P4Type : sbyte
@@ -323,4 +324,5 @@ public enum P4Type : sbyte
     GroupAggSpec = -20,
     TableAggSpec = -21,
     MovingSumRowsSpec = -22,
+    LagLeadDiffRowsSpec = -23,
 }

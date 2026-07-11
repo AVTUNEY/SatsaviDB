@@ -87,6 +87,116 @@ public sealed partial class VdbeExecutor
         return StepResult.Row;
     }
 
+    private StepResult ExecuteLagLeadDiffRowsResult(
+        int pc,
+        int nextPc,
+        in VdbeOp op,
+        LagLeadDiffRowsSpec spec,
+        Mem[] aMem)
+    {
+        var current = _v.Cursor(op.P1);
+        if (current?.PBtCursor == null)
+        {
+            _v.Pc = nextPc;
+            return StepResult.Done;
+        }
+
+        int state = spec.StateReg;
+        if (aMem[state].I == 0 || current.PVCur is not LagLeadDiffRowsRuntimeState runtime)
+        {
+            aMem[state].SetInt64(1);
+            runtime = new LagLeadDiffRowsRuntimeState();
+            current.PVCur = runtime;
+
+            if (!ReadLagLeadCurrentRow(current, spec.AmountColumn, out runtime.CurrentRowid, out runtime.CurrentAmount))
+            {
+                _v.Pc = nextPc;
+                return StepResult.Done;
+            }
+
+            runtime.HasCurrent = true;
+            if (MoveNextTableCursor(current) &&
+                ReadLagLeadCurrentRow(current, spec.AmountColumn, out runtime.NextRowid, out runtime.NextAmount))
+            {
+                runtime.HasNext = true;
+            }
+        }
+
+        if (!runtime.HasCurrent ||
+            spec.LimitReg > 0 && IntVal(aMem[spec.LimitReg]) <= 0)
+        {
+            _v.Pc = nextPc;
+            return StepResult.Done;
+        }
+
+        if (_v.PResultRow == null || _v.PResultRow.Length < spec.ResultColumnCount)
+            _v.PResultRow = MemArrayPool.Rent(spec.ResultColumnCount);
+
+        var row = _v.PResultRow;
+        long lagValue = runtime.HasPrevious ? runtime.PreviousAmount : runtime.CurrentAmount;
+        long leadValue = runtime.HasNext ? runtime.NextAmount : runtime.CurrentAmount;
+        row[spec.RowidResultIndex].SetInt64(runtime.CurrentRowid);
+        row[spec.LagDiffResultIndex].SetInt64(runtime.CurrentAmount - lagValue);
+        row[spec.LeadDiffResultIndex].SetInt64(leadValue - runtime.CurrentAmount);
+
+        if (spec.LimitReg > 0)
+            aMem[spec.LimitReg].SetInt64(IntVal(aMem[spec.LimitReg]) - 1);
+
+        runtime.PreviousAmount = runtime.CurrentAmount;
+        runtime.HasPrevious = true;
+
+        if (runtime.HasNext)
+        {
+            runtime.CurrentRowid = runtime.NextRowid;
+            runtime.CurrentAmount = runtime.NextAmount;
+            if (MoveNextTableCursor(current) &&
+                ReadLagLeadCurrentRow(current, spec.AmountColumn, out runtime.NextRowid, out runtime.NextAmount))
+            {
+                runtime.HasNext = true;
+            }
+            else
+            {
+                runtime.HasNext = false;
+            }
+        }
+        else
+        {
+            runtime.HasCurrent = false;
+        }
+
+        _v.Pc = pc;
+        return StepResult.Row;
+    }
+
+    private static bool ReadLagLeadCurrentRow(
+        VdbeCursor cur,
+        int amountColumn,
+        out long rowid,
+        out long amount)
+    {
+        rowid = 0;
+        amount = 0;
+        if (cur.PBtCursor == null || cur.NullRow)
+            return false;
+
+        rowid = cur.PBtCursor.IntegerKey();
+        if (cur.PBtCursor.TryGetLocalPayload(out var payload))
+        {
+            return TryReadTwoInt64ColumnsLocalNoCache(
+                payload,
+                amountColumn,
+                amountColumn,
+                out bool isNull,
+                out amount,
+                out _,
+                out _) &&
+                !isNull;
+        }
+
+        return TryReadInt64ColumnFast(cur, amountColumn, null, out bool fallbackNull, out amount) &&
+               !fallbackNull;
+    }
+
     private bool MoveNextTableCursor(VdbeCursor cur)
     {
         if (cur.PBtCursor == null || cur.NullRow)
@@ -147,5 +257,17 @@ public sealed partial class VdbeExecutor
         public long RowIdAt(int offset) => _rowids[(_head + offset) % _rowids.Length];
         public long ValueAt(int offset) => _values[(_head + offset) % _values.Length];
         public bool NullAt(int offset) => _nulls[(_head + offset) % _nulls.Length];
+    }
+
+    private sealed class LagLeadDiffRowsRuntimeState
+    {
+        public bool HasCurrent;
+        public bool HasPrevious;
+        public bool HasNext;
+        public long CurrentRowid;
+        public long CurrentAmount;
+        public long PreviousAmount;
+        public long NextRowid;
+        public long NextAmount;
     }
 }

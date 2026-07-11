@@ -170,6 +170,212 @@ public static partial class SelectCompiler
         return true;
     }
 
+    private static bool TryCompileStreamingLagLeadDiffWindow(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        CompileContext ctx,
+        VdbeBuilder b,
+        ref int cursorCount,
+        List<(int cursor, int endLabel)> cursorMap)
+    {
+        if (sel.Distinct ||
+            sel.Where != null ||
+            sel.GroupBy is { Count: > 0 } ||
+            sel.Having != null ||
+            sel.OrderBy is { Count: > 0 } ||
+            sel.Offset != null ||
+            sel.WithTies ||
+            sel.From.Count != 1 ||
+            cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1 ||
+            resultExprs.Count != 3)
+        {
+            return false;
+        }
+
+        var table = ctx.Tables[0].Table;
+        if (table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            return false;
+
+        int rowidResultIndex = -1;
+        int lagDiffResultIndex = -1;
+        int leadDiffResultIndex = -1;
+        string? amountColumn = null;
+
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (IsRowidProjection(expr, table))
+            {
+                if (rowidResultIndex >= 0)
+                    return false;
+                rowidResultIndex = i;
+                continue;
+            }
+
+            if (TryGetLagLeadDiffWindow(expr, table, ctx, lag: true, out var lagAmountColumn))
+            {
+                if (lagDiffResultIndex >= 0)
+                    return false;
+                amountColumn ??= lagAmountColumn;
+                if (!string.Equals(amountColumn, lagAmountColumn, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                lagDiffResultIndex = i;
+                continue;
+            }
+
+            if (TryGetLagLeadDiffWindow(expr, table, ctx, lag: false, out var leadAmountColumn))
+            {
+                if (leadDiffResultIndex >= 0)
+                    return false;
+                amountColumn ??= leadAmountColumn;
+                if (!string.Equals(amountColumn, leadAmountColumn, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                leadDiffResultIndex = i;
+                continue;
+            }
+
+            return false;
+        }
+
+        if (rowidResultIndex < 0 ||
+            lagDiffResultIndex < 0 ||
+            leadDiffResultIndex < 0 ||
+            amountColumn == null)
+        {
+            return false;
+        }
+
+        int amountCol = table.ColumnIndex(amountColumn);
+        if (amountCol < 0)
+            return false;
+        string? amountType = table.Columns[amountCol].TypeName;
+        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0)
+            return false;
+
+        int rootPage = table.RootPage > 0 ? table.RootPage : 1;
+        int currentCursor = cursorCount++;
+        b.AllocCursor(currentCursor + 1);
+        b.AddOp3(Opcode.OpenRead, currentCursor, rootPage, 0);
+
+        int haltLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, currentCursor, haltLabel);
+
+        int limitReg = -1;
+        if (sel.Limit != null)
+        {
+            limitReg = ctx.AllocTemp();
+            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
+        }
+
+        int stateReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, stateReg);
+        b.AddOp4(Opcode.LagLeadDiffRowsResult, currentCursor, resultExprs.Count, haltLabel,
+            new P4Union
+            {
+                P = new LagLeadDiffRowsSpec
+                {
+                    AmountColumn = amountCol,
+                    LimitReg = limitReg,
+                    RowidResultIndex = rowidResultIndex,
+                    LagDiffResultIndex = lagDiffResultIndex,
+                    LeadDiffResultIndex = leadDiffResultIndex,
+                    StateReg = stateReg,
+                    ResultColumnCount = resultExprs.Count
+                }
+            },
+            P4Type.LagLeadDiffRowsSpec);
+        b.ResolveLabel(haltLabel);
+        b.AddOp0(Opcode.Halt);
+
+        b.SetNumCols(resultExprs.Count);
+        for (int i = 0; i < resultExprs.Count; i++)
+        {
+            string cn = resultExprs[i].Alias ?? ExprToName(resultExprs[i].Expression) ?? $"col{i}";
+            b.SetColName(i, 0, cn);
+        }
+        return true;
+    }
+
+    private static bool TryGetLagLeadDiffWindow(
+        Expr? expr,
+        TableInfo table,
+        CompileContext ctx,
+        bool lag,
+        out string amountColumn)
+    {
+        amountColumn = "";
+        if (expr?.Kind != ExprKind.Binary ||
+            expr.Name != "-" ||
+            expr.Args is not { Count: 2 })
+        {
+            return false;
+        }
+
+        var valueExpr = lag ? expr.Args[0] : expr.Args[1];
+        var windowExpr = lag ? expr.Args[1] : expr.Args[0];
+        string fn = lag ? "LAG" : "LEAD";
+
+        if (!TryGetSameTableColumn(valueExpr, table, ctx, out amountColumn))
+            return false;
+
+        if (windowExpr.Kind != ExprKind.Function ||
+            !string.Equals(windowExpr.Name, fn, StringComparison.OrdinalIgnoreCase) ||
+            windowExpr.Over == null ||
+            windowExpr.Filter != null ||
+            windowExpr.Distinct ||
+            windowExpr.Args is not { Count: >= 1 })
+        {
+            return false;
+        }
+
+        if (!TryGetSameTableColumn(windowExpr.Args[0], table, ctx, out var windowAmountColumn) ||
+            !string.Equals(amountColumn, windowAmountColumn, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (windowExpr.Args.Count >= 2 &&
+            (windowExpr.Args[1].Kind != ExprKind.Lit_Int || windowExpr.Args[1].IntVal != 1))
+        {
+            return false;
+        }
+
+        if (windowExpr.Args.Count >= 3 &&
+            (!TryGetSameTableColumn(windowExpr.Args[2], table, ctx, out var defaultAmountColumn) ||
+             !string.Equals(amountColumn, defaultAmountColumn, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        if (windowExpr.Args.Count > 3)
+            return false;
+
+        var spec = windowExpr.Over;
+        return spec.PartitionBy is not { Count: > 0 } &&
+               spec.OrderBy is { Count: 1 } &&
+               !spec.OrderBy[0].Desc &&
+               IsRowidOrderedExpr(spec.OrderBy[0].Expr, ctx, table);
+    }
+
+    private static bool TryGetSameTableColumn(
+        Expr expr,
+        TableInfo table,
+        CompileContext ctx,
+        out string columnName)
+    {
+        columnName = "";
+        if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+            return false;
+        if (!ColumnRefMatchesTable(expr, table, ctx))
+            return false;
+        if (table.FindColumn(expr.Name) == null)
+            return false;
+        columnName = expr.Name;
+        return true;
+    }
+
     private static bool TryCompileStreamingOrderedRunningWindow(
         Select sel,
         List<ResultColumn> resultExprs,

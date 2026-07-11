@@ -34,6 +34,12 @@ public static partial class SelectCompiler
         }
 
         if (resultShape.HasWindowFunctions
+            && TryCompileStreamingLagLeadDiffWindow(sel, resultExprs, ctx, b, ref cursorCount, cursorMap))
+        {
+            return true;
+        }
+
+        if (resultShape.HasWindowFunctions
             && TryCompileStreamingRankDenseRankWindow(sel, resultExprs, schema, ctx, b, ref cursorCount, cursorMap))
         {
             return true;

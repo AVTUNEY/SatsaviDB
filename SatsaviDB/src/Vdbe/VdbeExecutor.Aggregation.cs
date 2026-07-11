@@ -174,6 +174,9 @@ public sealed partial class VdbeExecutor
 
     private void ExecuteTableAgg(TableAggSpec spec, int cursor, int resultBase)
     {
+        if (TryExecuteFusedInt64TableAgg(spec, cursor, resultBase))
+            return;
+
         var cur = _v.Cursor(cursor);
         int nFunc = spec.Functions.Length;
         var contexts = ArrayPool<SatsaviAggContext>.Shared.Rent(nFunc);
@@ -256,6 +259,167 @@ public sealed partial class VdbeExecutor
                 AggregateContextPool.Return(contexts[i]);
             ArrayPool<SatsaviAggContext>.Shared.Return(contexts, clearArray: true);
         }
+    }
+
+    private bool TryExecuteFusedInt64TableAgg(TableAggSpec spec, int cursor, int resultBase)
+    {
+        if (!CanUseFusedInt64TableAgg(spec, out int columnIndex))
+            return false;
+
+        var cur = _v.Cursor(cursor);
+        if (cur?.PBtCursor == null)
+            return false;
+
+        long rowCount = 0;
+        long nonNullCount = 0;
+        long sumLong = 0;
+        double sumDouble = 0.0;
+        bool sumOverflowed = false;
+        bool hasValue = false;
+        long min = 0;
+        long max = 0;
+
+        var rc = cur.PBtCursor.First(out int pRes);
+        while (rc == ResultCode.OK && pRes == 0 && !cur.PBtCursor.Eof())
+        {
+            cur.NullRow = false;
+            rowCount++;
+
+            bool read;
+            bool isNull;
+            long value;
+            if (cur.PBtCursor.TryGetLocalPayload(out var payload))
+            {
+                read = TryReadTwoInt64ColumnsLocalNoCache(
+                    payload,
+                    columnIndex,
+                    columnIndex,
+                    out isNull,
+                    out value,
+                    out _,
+                    out _);
+            }
+            else
+            {
+                InvalidateCursorRowCache(cur);
+                read = TryReadInt64ColumnFast(cur, columnIndex, _v.CacheCtr, out isNull, out value);
+            }
+
+            if (!read)
+                return false;
+
+            if (!isNull)
+            {
+                nonNullCount++;
+                if (!sumOverflowed)
+                {
+                    try
+                    {
+                        sumLong = checked(sumLong + value);
+                    }
+                    catch (OverflowException)
+                    {
+                        sumOverflowed = true;
+                    }
+                }
+
+                sumDouble += value;
+
+                if (!hasValue)
+                {
+                    hasValue = true;
+                    min = value;
+                    max = value;
+                }
+                else
+                {
+                    if (value < min)
+                        min = value;
+                    if (value > max)
+                        max = value;
+                }
+            }
+
+            rc = cur.PBtCursor.Next(0);
+        }
+
+        for (int i = 0; i < spec.Functions.Length; i++)
+        {
+            var fn = spec.Functions[i];
+            ref var dest = ref _v.AMem[resultBase + fn.ResultColumnIndex];
+            switch (fn.FastKind)
+            {
+                case SatsaviAggFastKind.Count:
+                    dest.SetInt64(fn.ArgCount == 0 ? rowCount : nonNullCount);
+                    break;
+                case SatsaviAggFastKind.Sum:
+                    if (!hasValue)
+                        dest.SetNull();
+                    else if (sumOverflowed)
+                        dest.SetDouble(sumDouble);
+                    else
+                        dest.SetInt64(sumLong);
+                    break;
+                case SatsaviAggFastKind.Total:
+                    dest.SetDouble(hasValue ? sumDouble : 0.0);
+                    break;
+                case SatsaviAggFastKind.Avg:
+                    if (nonNullCount == 0)
+                        dest.SetNull();
+                    else
+                        dest.SetDouble(sumDouble / nonNullCount);
+                    break;
+                case SatsaviAggFastKind.Min:
+                    if (!hasValue)
+                        dest.SetNull();
+                    else
+                        dest.SetInt64(min);
+                    break;
+                case SatsaviAggFastKind.Max:
+                    if (!hasValue)
+                        dest.SetNull();
+                    else
+                        dest.SetInt64(max);
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CanUseFusedInt64TableAgg(TableAggSpec spec, out int columnIndex)
+    {
+        columnIndex = -1;
+        if (spec.ColumnIndexes.Length != 1)
+            return false;
+
+        columnIndex = spec.ColumnIndexes[0];
+        foreach (var fn in spec.Functions)
+        {
+            switch (fn.FastKind)
+            {
+                case SatsaviAggFastKind.Count:
+                    if (fn.ArgCount == 0)
+                        continue;
+                    if (fn.ArgCount == 1 && fn.ColumnIndex == columnIndex)
+                        continue;
+                    return false;
+                case SatsaviAggFastKind.Sum:
+                case SatsaviAggFastKind.Total:
+                case SatsaviAggFastKind.Avg:
+                case SatsaviAggFastKind.Min:
+                case SatsaviAggFastKind.Max:
+                    if (fn.ArgCount == 1 && fn.ColumnIndex == columnIndex)
+                        continue;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
+        return true;
     }
 
     private void ExecuteRowidJoinSum(VdbeCursor outer, VdbeCursor inner, int resultReg, int[] spec)
