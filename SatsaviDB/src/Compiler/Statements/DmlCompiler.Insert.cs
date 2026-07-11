@@ -92,6 +92,33 @@ internal static partial class DmlCompiler
             }
         }
 
+        void EmitIdxDeletes(int baseReg, int nFullCols2, int rowidReg2)
+        {
+            for (int ii = 0; ii < insIndexes.Count; ii++)
+            {
+                var idx2 = insIndexes[ii];
+                int nKeyCols = idx2.Columns.Count;
+                int keyReg = ctx.AllocTemp(nKeyCols + 1);
+                var exprCtx = new CompileContext(ctx) { RowBaseReg = baseReg, RowTable = table, RowTableName = ins.Table };
+                for (int ki = 0; ki < nKeyCols; ki++)
+                {
+                    var colExpr = ki < idx2.ColumnExprs.Count ? idx2.ColumnExprs[ki] : null;
+                    if (colExpr != null)
+                    {
+                        ExprCompiler.Compile(colExpr, keyReg + ki, exprCtx);
+                    }
+                    else
+                    {
+                        int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
+                        if (colIdx2 < 0 || colIdx2 >= nFullCols2) colIdx2 = 0;
+                        b.AddOp2(Opcode.SCopy, baseReg + colIdx2, keyReg + ki);
+                    }
+                }
+                b.AddOp2(Opcode.SCopy, rowidReg2, keyReg + nKeyCols);
+                b.AddOp3(Opcode.IdxDelete, insIdxBase + ii, keyReg, nKeyCols);
+            }
+        }
+
 
 
         void EmitIdxConflictChecks(int baseReg, int nFullCols2, int skipLabel)
@@ -286,6 +313,8 @@ internal static partial class DmlCompiler
                     for (int ci = 0; ci < nAllCols; ci++)
                         b.AddOp3(Opcode.Column, cursor, ci, updBase + ci);
 
+                    EmitIdxDeletes(updBase, nAllCols, updRowid);
+
                     var colNameToIdx = new System.Collections.Generic.Dictionary<string, int>(
                         System.StringComparer.OrdinalIgnoreCase);
                     for (int ci = 0; ci < colList.Count; ci++)
@@ -320,6 +349,10 @@ internal static partial class DmlCompiler
                     {
                         int ifNotFoundL = b.MakeLabel();
                         b.AddOp3(Opcode.NotFound, cursor, ifNotFoundL, rowidReg);
+                        int oldBase = ctx.AllocTemp(nFullCols);
+                        for (int ci = 0; ci < nFullCols; ci++)
+                            b.AddOp3(Opcode.Column, cursor, ci, oldBase + ci);
+                        EmitIdxDeletes(oldBase, nFullCols, rowidReg);
                         b.AddOp2(Opcode.Delete, cursor, 0);
                         b.ResolveLabel(ifNotFoundL);
                     }

@@ -112,6 +112,7 @@ internal static class Program
             new("pagecache", "page_cache_hit", "", CompareSqlite: false, PageCacheHit: true),
             new("pagecache", "page_cache_miss", "", CompareSqlite: false, PageCacheMiss: true),
             new("schema", "schema_open", "", CompareSqlite: false, SchemaOpen: true),
+            new("schema", "schema_index_open", "", CompareSqlite: false, SchemaOpen: true),
             new("constraint", "unique_insert", "INSERT INTO unique_target(id, name) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("constraint", "foreign_key_insert", "INSERT INTO child_target(id, parent_id) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
         };
@@ -622,10 +623,10 @@ internal static class Program
 
         try
         {
-            CreateSchemaOpenDatabase(dbPath, options);
+            CreateSchemaOpenDatabase(dbPath, benchmark, options);
 
             for (int i = 0; i < options.WarmupIterations; i++)
-                _ = ExecuteSchemaOpen(dbPath);
+                _ = ExecuteSchemaOpen(dbPath, benchmark);
 
             GC.Collect();
             GC.WaitForPendingFinalizers();
@@ -643,7 +644,7 @@ internal static class Program
             for (int i = 0; i < options.Iterations; i++)
             {
                 var iterationSw = Stopwatch.StartNew();
-                totalRows += ExecuteSchemaOpen(dbPath);
+                totalRows += ExecuteSchemaOpen(dbPath, benchmark);
                 iterationSw.Stop();
                 iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
             }
@@ -666,27 +667,61 @@ internal static class Program
         }
     }
 
-    private static void CreateSchemaOpenDatabase(string dbPath, BenchmarkOptions options)
+    private static void CreateSchemaOpenDatabase(string dbPath, BenchmarkCase benchmark, BenchmarkOptions options)
     {
         using var conn = new SatsaviConnection(dbPath);
         conn.Open();
         if (options.JournalMode == "wal")
             Exec(conn, "PRAGMA journal_mode=WAL");
 
-        for (int i = 0; i < options.Rows; i++)
-            Exec(conn, $"CREATE TABLE schema_t_{i}(id INTEGER PRIMARY KEY, value TEXT)");
+        if (benchmark.Name == "schema_index_open")
+        {
+            int tableCount = Math.Max(1, Math.Min(options.Rows, 128));
+            int rowsPerTable = Math.Max(1, options.Rows / tableCount);
+            for (int i = 0; i < tableCount; i++)
+            {
+                Exec(conn, $"CREATE TABLE schema_idx_t_{i}(id INTEGER PRIMARY KEY, value INTEGER, name TEXT)");
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"INSERT INTO schema_idx_t_{i}(id, value, name) VALUES (?1, ?2, ?3)";
+                for (int r = 1; r <= rowsPerTable; r++)
+                {
+                    cmd.Parameters.Clear();
+                    cmd.Parameters.AddWithValue("?1", r);
+                    cmd.Parameters.AddWithValue("?2", r % 32);
+                    cmd.Parameters.AddWithValue("?3", "name-" + r);
+                    cmd.ExecuteNonQuery();
+                }
+                Exec(conn, $"CREATE INDEX idx_schema_idx_t_{i}_value ON schema_idx_t_{i}(value)");
+            }
+        }
+        else
+        {
+            for (int i = 0; i < options.Rows; i++)
+                Exec(conn, $"CREATE TABLE schema_t_{i}(id INTEGER PRIMARY KEY, value TEXT)");
+        }
     }
 
-    private static long ExecuteSchemaOpen(string dbPath)
+    private static long ExecuteSchemaOpen(string dbPath, BenchmarkCase benchmark)
     {
         using var conn = new SatsaviConnection(dbPath);
         conn.Open();
 
         long count = 0;
-        foreach (var table in conn.Schema.AllTables())
+        if (benchmark.Name == "schema_index_open")
         {
-            if (table.Name.StartsWith("schema_t_", StringComparison.Ordinal))
-                count++;
+            foreach (var index in conn.Schema.AllIndexes())
+            {
+                if (index.Name.StartsWith("idx_schema_idx_t_", StringComparison.Ordinal))
+                    count += index.Entries.Count;
+            }
+        }
+        else
+        {
+            foreach (var table in conn.Schema.AllTables())
+            {
+                if (table.Name.StartsWith("schema_t_", StringComparison.Ordinal))
+                    count++;
+            }
         }
 
         return count;

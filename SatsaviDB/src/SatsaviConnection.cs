@@ -27,7 +27,7 @@ public sealed class SatsaviConnection : IDisposable
     private int _lastExactSelectSchemaVersion = -1;
     private int _lastExactSelectStatisticsVersion = -1;
     private bool _lastExactSelectCaseSensitiveLike;
-    private Dictionary<string, List<IndexEntry>>? _indexTransactionSnapshot;
+    private List<IndexUndoEntry>? _indexTransactionUndo;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     public bool EnableQueryPlanCache { get; set; } = true;
@@ -555,7 +555,7 @@ public sealed class SatsaviConnection : IDisposable
             throw new SatsaviException("Cannot begin transaction.", rc);
 
         OnExplicitTransactionStarted();
-        CaptureIndexTransactionSnapshot();
+        _indexTransactionUndo = new List<IndexUndoEntry>();
     }
 
     internal void CommitTransactionDirect()
@@ -569,7 +569,7 @@ public sealed class SatsaviConnection : IDisposable
         {
             DeferredFkViolations = 0;
             _btree?.Rollback(0, 0);
-            RestoreIndexTransactionSnapshot();
+            RollbackIndexChanges();
             throw new SatsaviException("FOREIGN KEY constraint failed", (int)ResultCode.Constraint, ExtendedResultCode.ConstraintForeignKey);
         }
 
@@ -577,13 +577,13 @@ public sealed class SatsaviConnection : IDisposable
         if (rc == ResultCode.OK)
         {
             DeferredFkViolations = 0;
-            _indexTransactionSnapshot = null;
+            _indexTransactionUndo = null;
             return;
         }
 
         DeferredFkViolations = 0;
         _btree?.Rollback(0, 0);
-        RestoreIndexTransactionSnapshot();
+        RollbackIndexChanges();
         throw new SatsaviException("Cannot commit transaction.", rc);
     }
 
@@ -595,52 +595,92 @@ public sealed class SatsaviConnection : IDisposable
 
         DeferredFkViolations = 0;
         _btree?.Rollback(0, 0);
-        RestoreIndexTransactionSnapshot();
+        RollbackIndexChanges();
         OnExplicitTransactionEnded();
     }
 
-    private void CaptureIndexTransactionSnapshot()
+    internal void RecordIndexInsert(IndexInfo index, IndexEntry entry)
     {
-        var snapshot = new Dictionary<string, List<IndexEntry>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var index in Schema.AllIndexes())
-        {
-            var entries = new List<IndexEntry>(index.Entries.Count);
-            for (int i = 0; i < index.Entries.Count; i++)
-            {
-                var source = index.Entries[i];
-                var keys = new Mem[source.Keys.Length];
-                for (int k = 0; k < keys.Length; k++)
-                    keys[k] = Mem.CloneMem(source.Keys[k]);
-                entries.Add(new IndexEntry(keys, source.Rowid));
-            }
-            snapshot[index.Name] = entries;
-        }
-        _indexTransactionSnapshot = snapshot;
-    }
-
-    private void RestoreIndexTransactionSnapshot()
-    {
-        var snapshot = _indexTransactionSnapshot;
-        _indexTransactionSnapshot = null;
-        if (snapshot == null)
+        if (_indexTransactionUndo == null)
             return;
 
-        foreach (var index in Schema.AllIndexes())
-        {
-            if (!snapshot.TryGetValue(index.Name, out var entries))
-                continue;
+        _indexTransactionUndo.Add(IndexUndoEntry.ForInsert(index, CloneIndexEntry(entry)));
+    }
 
-            index.Entries.Clear();
-            for (int i = 0; i < entries.Count; i++)
+    internal void RecordIndexDelete(IndexInfo index, IndexEntry entry)
+    {
+        if (_indexTransactionUndo == null)
+            return;
+
+        _indexTransactionUndo.Add(IndexUndoEntry.ForDelete(index, CloneIndexEntry(entry)));
+    }
+
+    private void RollbackIndexChanges()
+    {
+        var undo = _indexTransactionUndo;
+        _indexTransactionUndo = null;
+        if (undo == null)
+            return;
+
+        for (int i = undo.Count - 1; i >= 0; i--)
+        {
+            var item = undo[i];
+            var index = item.Index;
+            var entry = item.Entry;
+            if (item.Kind == IndexUndoKind.Insert)
             {
-                var source = entries[i];
-                var keys = new Mem[source.Keys.Length];
-                for (int k = 0; k < keys.Length; k++)
-                    keys[k] = Mem.CloneMem(source.Keys[k]);
-                index.Entries.Add(new IndexEntry(keys, source.Rowid));
+                int pos = index.FindExact(entry.Keys, entry.Rowid, entry.Keys.Length);
+                if (pos >= 0)
+                    index.Entries.RemoveAt(pos);
+            }
+            else
+            {
+                int existing = index.FindExact(entry.Keys, entry.Rowid, entry.Keys.Length);
+                if (existing < 0)
+                {
+                    int pos = index.FindInsertPos(entry.Keys, entry.Rowid, entry.Keys.Length);
+                    if (pos == index.Entries.Count)
+                        index.Entries.Add(entry);
+                    else
+                        index.Entries.Insert(pos, entry);
+                }
             }
             index.InvalidateExactKeyCache();
         }
+    }
+
+    private static IndexEntry CloneIndexEntry(IndexEntry source)
+    {
+        var keys = new Mem[source.Keys.Length];
+        for (int k = 0; k < keys.Length; k++)
+            keys[k] = Mem.CloneMem(source.Keys[k]);
+        return new IndexEntry(keys, source.Rowid);
+    }
+
+    private enum IndexUndoKind
+    {
+        Insert,
+        Delete,
+    }
+
+    private readonly struct IndexUndoEntry
+    {
+        private IndexUndoEntry(IndexUndoKind kind, IndexInfo index, IndexEntry entry)
+        {
+            Kind = kind;
+            Index = index;
+            Entry = entry;
+        }
+
+        public readonly IndexUndoKind Kind;
+        public readonly IndexInfo Index;
+        public readonly IndexEntry Entry;
+
+        public static IndexUndoEntry ForInsert(IndexInfo index, IndexEntry entry)
+            => new(IndexUndoKind.Insert, index, entry);
+
+        public static IndexUndoEntry ForDelete(IndexInfo index, IndexEntry entry)
+            => new(IndexUndoKind.Delete, index, entry);
     }
 
     public SatsaviStatement Prepare(string sql)

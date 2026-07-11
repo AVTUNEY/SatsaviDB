@@ -1,4 +1,5 @@
 using Xunit;
+using SatsaviDB.Storage;
 
 namespace SatsaviDB.Tests;
 
@@ -89,6 +90,136 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         var result = DbHelper.Scalar(conn, "PRAGMA integrity_check");
         Assert.Contains("idx_items_score", result);
         Assert.Contains("entry count mismatch", result);
+    }
+
+    [Fact]
+    public void Reopen_AfterCrashBeforeJournalDelete_RollsBackIndexedTransaction()
+    {
+        var dbPath = Path.Combine(_tempDir, "index_crash_rollback.db");
+        SatsaviConnection? conn = null;
+        SatsaviConnection? reopened = null;
+
+        try
+        {
+            conn = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER, name TEXT)");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(1, 10, 'one')");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 20, 'two')");
+            DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
+
+            DbHelper.Exec(conn, "BEGIN");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(3, 30, 'three')");
+            DbHelper.Exec(conn, "UPDATE items SET score = 11 WHERE id = 1");
+            DbHelper.Exec(conn, "DELETE FROM items WHERE id = 2");
+
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterDatabasePageWrite);
+            Assert.Throws<PagerCrashInjectionException>(() => DbHelper.Exec(conn, "COMMIT"));
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+            conn = null;
+
+            reopened = DbHelper.OpenFile(dbPath);
+            Assert.Equal("2", DbHelper.Scalar(reopened, "SELECT COUNT(*) FROM items"));
+            Assert.Equal("10", DbHelper.Scalar(reopened, "SELECT score FROM items WHERE id = 1"));
+            Assert.Equal("20", DbHelper.Scalar(reopened, "SELECT score FROM items WHERE id = 2"));
+            Assert.Null(DbHelper.Scalar(reopened, "SELECT score FROM items WHERE id = 3"));
+            Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            reopened?.Dispose();
+            conn?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Reopen_AfterCrashAfterJournalDelete_PreservesIndexedTransaction()
+    {
+        var dbPath = Path.Combine(_tempDir, "index_crash_commit.db");
+        SatsaviConnection? conn = null;
+        SatsaviConnection? reopened = null;
+
+        try
+        {
+            conn = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER, name TEXT)");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(1, 10, 'one')");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 20, 'two')");
+            DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
+
+            DbHelper.Exec(conn, "BEGIN");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(3, 30, 'three')");
+            DbHelper.Exec(conn, "UPDATE items SET score = 11 WHERE id = 1");
+            DbHelper.Exec(conn, "DELETE FROM items WHERE id = 2");
+
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterJournalDelete);
+            Assert.Throws<PagerCrashInjectionException>(() => DbHelper.Exec(conn, "COMMIT"));
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+            conn = null;
+
+            reopened = DbHelper.OpenFile(dbPath);
+            Assert.Equal("2", DbHelper.Scalar(reopened, "SELECT COUNT(*) FROM items"));
+            Assert.Equal("11", DbHelper.Scalar(reopened, "SELECT score FROM items WHERE id = 1"));
+            Assert.Null(DbHelper.Scalar(reopened, "SELECT score FROM items WHERE id = 2"));
+            Assert.Equal("30", DbHelper.Scalar(reopened, "SELECT score FROM items WHERE id = 3"));
+            Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            reopened?.Dispose();
+            conn?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void RandomIndexedMutations_PreserveIndexConsistencyAcrossReopen()
+    {
+        var dbPath = Path.Combine(_tempDir, "index_random_mutations.db");
+        var model = new Dictionary<int, int>();
+        var rng = new Random(1729);
+
+        using (var conn = DbHelper.OpenFile(dbPath))
+        {
+            DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER, name TEXT)");
+            DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
+
+            for (int step = 0; step < 120; step++)
+            {
+                int id = rng.Next(1, 50);
+                int op = rng.Next(3);
+                if (op == 0 || !model.ContainsKey(id))
+                {
+                    int score = rng.Next(1, 20);
+                    DbHelper.Exec(conn, $"INSERT OR REPLACE INTO items VALUES({id}, {score}, 'name-{id}')");
+                    model[id] = score;
+                }
+                else if (op == 1)
+                {
+                    int score = rng.Next(1, 20);
+                    DbHelper.Exec(conn, $"UPDATE items SET score = {score} WHERE id = {id}");
+                    model[id] = score;
+                }
+                else
+                {
+                    DbHelper.Exec(conn, $"DELETE FROM items WHERE id = {id}");
+                    model.Remove(id);
+                }
+
+                if (step % 17 == 0)
+                    Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+            }
+
+            Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+        }
+
+        using var reopened = DbHelper.OpenFile(dbPath);
+        Assert.Equal(model.Count.ToString(), DbHelper.Scalar(reopened, "SELECT COUNT(*) FROM items"));
+        foreach (var pair in model)
+            Assert.Equal(pair.Value.ToString(), DbHelper.Scalar(reopened, $"SELECT score FROM items WHERE id = {pair.Key}"));
+        Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
     }
 
     [Fact]
