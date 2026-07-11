@@ -13,6 +13,7 @@ public sealed class PagerCrashInjectionTests
     [InlineData((int)PagerCrashPoint.AfterDatabaseSync)]
     [InlineData((int)PagerCrashPoint.AfterJournalSync)]
     [InlineData((int)PagerCrashPoint.BeforeJournalDelete)]
+    [InlineData((int)PagerCrashPoint.AfterJournalDelete)]
     public void WriteTransaction_CanBeInterruptedAtCrashPoint(int crashPointValue)
     {
         var crashPoint = (PagerCrashPoint)crashPointValue;

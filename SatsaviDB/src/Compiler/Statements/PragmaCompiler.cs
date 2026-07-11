@@ -202,9 +202,23 @@ internal static class PragmaCompiler
 
             case "journal_mode":
                 {
-                    if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
                     int r = b.AllocReg();
-                    b.AddOp4Str(Opcode.String8, 0, r, 0, "memory");
+                    int mode = -1;
+                    if (pr.Value != null)
+                    {
+                        var requested = ExprLiteralString(pr.Value)?.ToLowerInvariant();
+                        mode = requested switch
+                        {
+                            "delete" => 0,
+                            "persist" => 1,
+                            "off" => 2,
+                            "truncate" => 3,
+                            "memory" => 4,
+                            "wal" => 5,
+                            _ => -1,
+                        };
+                    }
+                    b.AddOp3(Opcode.JournalMode, 0, r, mode);
                     b.AddOp2(Opcode.ResultRow, r, 1);
                     b.AddOp0(Opcode.Halt);
                     b.SetNumCols(1);
@@ -790,4 +804,3 @@ internal static class PragmaCompiler
         => SelectCompiler.ExprLiteralInt(e);
 
 }
-

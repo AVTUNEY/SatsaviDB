@@ -41,8 +41,9 @@ internal sealed class Wal
         if (rc != ResultCode.OK) return rc;
 
         Span<byte> hdr = stackalloc byte[WalHeaderSize];
-        if (_fd!.Read(hdr, WalHeaderSize, 0) == ResultCode.OK)
-            RecoverFromExistingWal(hdr);
+        bool recovered = _fd!.Read(hdr, WalHeaderSize, 0) == ResultCode.OK && RecoverFromExistingWal(hdr);
+        if (!recovered)
+            WriteWalHeader();
 
         return ResultCode.OK;
     }
@@ -76,7 +77,7 @@ internal sealed class Wal
         }
     }
 
-    public ResultCode Write(uint pgno, ReadOnlySpan<byte> data)
+    public ResultCode Write(uint pgno, ReadOnlySpan<byte> data, uint commitDbSize)
     {
         if (_fd == null) return ResultCode.IoErr;
 
@@ -89,7 +90,7 @@ internal sealed class Wal
 
             Span<byte> hdr = stackalloc byte[FrameHeaderSize];
             BinaryPrimitives.WriteUInt32BigEndian(hdr, pgno);
-            BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], 0);
+            BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], commitDbSize);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[8..], _salt1);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[12..], _salt2);
 
@@ -99,9 +100,11 @@ internal sealed class Wal
 
             var rc = _fd.Write(hdr, FrameHeaderSize, offset);
             if (rc != ResultCode.OK) { _nFrames--; return rc; }
+            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameHeaderWrite);
 
             rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
             if (rc != ResultCode.OK) { _nFrames--; return rc; }
+            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameDataWrite);
 
             _index[pgno] = frameNo;
             _frames.Add((frameNo, pgno));
@@ -194,18 +197,21 @@ internal sealed class Wal
     private long FrameOffset(uint frameNo)
         => WalHeaderSize + ((long)(frameNo - 1)) * (_pageSize + FrameHeaderSize);
 
-    private void RecoverFromExistingWal(ReadOnlySpan<byte> hdr)
+    private bool RecoverFromExistingWal(ReadOnlySpan<byte> hdr)
     {
         uint magic = BinaryPrimitives.ReadUInt32BigEndian(hdr);
-        if (magic != WalMagicBE && magic != 0x377f0682) return;
+        if (magic != WalMagicBE && magic != 0x377f0682) return false;
 
         _salt1 = BinaryPrimitives.ReadUInt32BigEndian(hdr[16..]);
         _salt2 = BinaryPrimitives.ReadUInt32BigEndian(hdr[20..]);
         var pgsz = (int)BinaryPrimitives.ReadUInt32BigEndian(hdr[8..]);
-        if (pgsz < 512 || (pgsz & (pgsz - 1)) != 0) return;
+        if (pgsz < 512 || (pgsz & (pgsz - 1)) != 0) return false;
         _pageSize = pgsz;
 
         uint frameNo = 0;
+        uint committedFrameNo = 0;
+        var pendingIndex = new Dictionary<uint, uint>();
+        var pendingFrames = new List<(uint FrameNo, uint Pgno)>();
         Span<byte> fhdr = stackalloc byte[FrameHeaderSize];
         byte[] data = ArrayPool<byte>.Shared.Rent(_pageSize);
         try
@@ -225,10 +231,22 @@ internal sealed class Wal
                 (uint calcC1, uint calcC2) = WalChecksum(fhdr[..8], data.AsSpan(0, _pageSize), _salt1, _salt2);
                 if (calcC1 != storedC1 || calcC2 != storedC2) break;
 
-                _index[pgno] = frameNo;
-                _frames.Add((frameNo, pgno));
+                pendingIndex[pgno] = frameNo;
+                pendingFrames.Add((frameNo, pgno));
+
+                uint commitDbSize = BinaryPrimitives.ReadUInt32BigEndian(fhdr[4..]);
+                if (commitDbSize != 0)
+                {
+                    _index.Clear();
+                    foreach (var entry in pendingIndex)
+                        _index[entry.Key] = entry.Value;
+                    _frames.Clear();
+                    _frames.AddRange(pendingFrames);
+                    committedFrameNo = frameNo;
+                }
             }
-            _nFrames = frameNo - 1;
+            _nFrames = committedFrameNo;
+            return true;
         }
         finally
         {
@@ -252,6 +270,7 @@ internal sealed class Wal
         BinaryPrimitives.WriteUInt32BigEndian(hdr[24..], c1);
         BinaryPrimitives.WriteUInt32BigEndian(hdr[28..], c2);
         _fd?.Write(hdr, WalHeaderSize, 0);
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalHeaderWrite);
     }
 
     private static (uint, uint) WalChecksum(
@@ -274,4 +293,3 @@ internal sealed class Wal
         return (s1, s2);
     }
 }
-

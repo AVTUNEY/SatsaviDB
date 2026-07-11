@@ -68,6 +68,20 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
+    internal void SimulateCrashCloseForTests()
+    {
+        var cur = Bt?.Cursors;
+        while (cur != null)
+        {
+            var next = cur.Next;
+            cur.EState = CursorState.Fault;
+            cur.SkipNext = (int)ResultCode.Error;
+            cur = next;
+        }
+
+        Bt?.Pager?.SimulateCrashCloseForTests();
+    }
+
     public ResultCode SetPageSize(int pageSize, int reserve, int fix)
     {
         var bt = Bt!;
@@ -260,4 +274,3 @@ internal static class NullableExt
 }
 
 internal enum TransactionStatePublic { None = 0, Read = 1, Write = 2 }
-

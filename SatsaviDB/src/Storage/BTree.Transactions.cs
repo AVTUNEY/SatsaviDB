@@ -127,6 +127,46 @@ internal sealed partial class BTree
     {
         nLog = nCkpt = 0;
         if (Bt?.Pager == null) return ResultCode.OK;
-        return Bt.Pager.Checkpoint(mode, out nLog, out nCkpt);
+        var rc = Bt.Pager.Checkpoint(mode, out nLog, out nCkpt);
+        if (rc != ResultCode.OK) return rc;
+
+        if (Bt.Page1?.DbPage != null)
+            Bt.Pager.Unref(Bt.Page1.DbPage);
+        Bt.Page1 = null;
+        Bt.Pager.ClearCache();
+        return ResultCode.OK;
+    }
+
+    public int GetJournalMode()
+        => Bt?.Pager?.GetJournalMode() ?? (int)JournalMode.Delete;
+
+    public ResultCode SetJournalMode(int mode, out int actualMode)
+    {
+        actualMode = GetJournalMode();
+        if (Bt?.Pager == null) return ResultCode.OK;
+
+        if (mode == (int)JournalMode.Wal)
+        {
+            if (InTrans == TransactionState.None)
+            {
+                var initRc = BeginTrans(1, out _);
+                if (initRc != ResultCode.OK) return initRc;
+
+                initRc = Commit();
+                if (initRc != ResultCode.OK) return initRc;
+            }
+
+            var rc = Bt.Pager.OpenWal(out var isOpen);
+            if (rc != ResultCode.OK) return rc;
+            if (!isOpen) return ResultCode.OK;
+        }
+        else if (actualMode == (int)JournalMode.Wal)
+        {
+            var rc = Bt.Pager.CloseWal();
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        actualMode = Bt.Pager.SetJournalMode(mode);
+        return ResultCode.OK;
     }
 }

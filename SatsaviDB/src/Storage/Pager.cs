@@ -117,6 +117,16 @@ internal sealed class Pager : IDisposable
         return ResultCode.OK;
     }
 
+    internal void SimulateCrashCloseForTests()
+    {
+        _pcache.Close();
+        _jfd?.Dispose(); _jfd = null;
+        _wal?.Close(); _wal = null;
+        _fd?.Dispose(); _fd = null;
+        _pInJournal = null;
+        _state = PagerState.Error;
+    }
+
     public void Dispose() { }
 
     public ResultCode ReadFileHeader(Span<byte> dest)
@@ -177,6 +187,9 @@ internal sealed class Pager : IDisposable
         rc = ReadDatabaseHeaderState();
         if (rc != ResultCode.OK) goto fail;
 
+        rc = OpenExistingWalIfPresent();
+        if (rc != ResultCode.OK) goto fail;
+
         if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory)
         {
             rc = RecoverFromJournalIfNeeded();
@@ -225,6 +238,10 @@ internal sealed class Pager : IDisposable
                     var rc = ReadPageFromFile(pg);
                     if (rc != ResultCode.OK) return rc;
                 }
+            }
+            else if (pgno > _dbSize)
+            {
+                _dbSize = pgno;
             }
 
             pg.RefCount++;
@@ -557,6 +574,19 @@ internal sealed class Pager : IDisposable
         return ResultCode.OK;
     }
 
+    private ResultCode OpenExistingWalIfPresent()
+    {
+        if (_memDb || _readOnly || _wal != null) return ResultCode.OK;
+
+        var rc = _vfs.Access(_filename + "-wal", AccessType.Exists, out var exists);
+        if (rc != ResultCode.OK || !exists) return rc;
+
+        rc = OpenWal(out _);
+        if (rc == ResultCode.OK)
+            _journalMode = JournalMode.Wal;
+        return rc;
+    }
+
     public ResultCode CloseWal()
     {
         if (_wal == null) return ResultCode.OK;
@@ -615,7 +645,7 @@ internal sealed class Pager : IDisposable
 
     private ResultCode JournalPage(PgHdr pg)
     {
-        if (_memDb || _journalMode == JournalMode.Off) return ResultCode.OK;
+        if (_memDb || _journalMode == JournalMode.Off || _journalMode == JournalMode.Wal) return ResultCode.OK;
         if (_pInJournal != null && _pInJournal.Test(pg.Pgno)) return ResultCode.OK;
 
         if (_jfd == null)
@@ -697,10 +727,21 @@ internal sealed class Pager : IDisposable
     private ResultCode WritePagesThroughWal()
     {
         var dirty = _pcache.DirtyList();
+        PgHdr? lastToWrite = null;
+        for (var pg = dirty; pg != null; pg = pg.DirtyNext)
+        {
+            if ((pg.Flags & PageFlags.DontWrite) == 0)
+                lastToWrite = pg;
+        }
+
         for (var pg = dirty; pg != null; pg = pg.DirtyNext)
         {
             if ((pg.Flags & PageFlags.DontWrite) != 0) continue;
-            var rc = _wal!.Write(pg.Pgno, pg.Data.AsSpan(0, (int)_pageSize));
+
+            if (pg.Pgno == 1 && pg.Data.Length >= DbHeader.DbSizeOffset + 4)
+                BinaryPrimitives.WriteUInt32BigEndian(pg.Data.AsSpan(DbHeader.DbSizeOffset), _dbSize);
+            uint commitDbSize = ReferenceEquals(pg, lastToWrite) ? _dbSize : 0;
+            var rc = _wal!.Write(pg.Pgno, pg.Data.AsSpan(0, (int)_pageSize), commitDbSize);
             if (rc != ResultCode.OK) return rc;
         }
         return ResultCode.OK;
@@ -723,6 +764,7 @@ internal sealed class Pager : IDisposable
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.BeforeJournalDelete);
         if (_jfd != null) { _jfd.Dispose(); _jfd = null; }
         if (!_memDb) _vfs.Delete(_journalPath, true);
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalDelete);
         _journalOff = 0;
         _nRec = 0;
         _journalStarted = false;

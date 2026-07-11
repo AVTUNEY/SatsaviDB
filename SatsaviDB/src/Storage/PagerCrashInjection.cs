@@ -10,6 +10,10 @@ internal enum PagerCrashPoint
     AfterDatabaseSync,
     AfterJournalSync,
     BeforeJournalDelete,
+    AfterJournalDelete,
+    AfterWalHeaderWrite,
+    AfterWalFrameHeaderWrite,
+    AfterWalFrameDataWrite,
 }
 
 internal sealed class PagerCrashInjectionException : Exception

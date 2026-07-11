@@ -150,6 +150,17 @@ public sealed class SatsaviConnection : IDisposable
         _open = false;
     }
 
+    internal void SimulateCrashCloseForTests()
+    {
+        if (!_open) return;
+        InvalidateFtsCaches();
+        _btree?.SimulateCrashCloseForTests();
+        _btree = null;
+        _currentTransaction = null;
+        InExplicitTransaction = false;
+        _open = false;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

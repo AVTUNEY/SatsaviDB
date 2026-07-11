@@ -5657,7 +5657,15 @@ public sealed partial class VdbeExecutor
                 case Opcode.JournalMode:
                     {
                         var modeNames = new[] { "delete", "persist", "off", "truncate", "memory", "wal" };
-                        var mode = (op.P3 >= 0 && op.P3 < modeNames.Length) ? modeNames[op.P3] : "delete";
+                        int actualMode = _v.Btree?.GetJournalMode() ?? 0;
+                        if (op.P3 >= 0 && op.P3 < modeNames.Length && _v.Btree != null)
+                        {
+                            var rc = _v.Btree.SetJournalMode(op.P3, out actualMode);
+                            if (rc != ResultCode.OK)
+                                throw new SatsaviDB.SatsaviException($"failed to set journal mode: {rc}");
+                        }
+
+                        var mode = (actualMode >= 0 && actualMode < modeNames.Length) ? modeNames[actualMode] : "delete";
                         var b = Encoding.UTF8.GetBytes(mode);
                         aMem[op.P2].SetString(b, b.Length);
                         break;
