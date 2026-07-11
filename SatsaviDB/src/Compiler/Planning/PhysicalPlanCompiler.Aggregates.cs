@@ -812,7 +812,7 @@ internal static partial class PhysicalPlanCompiler
             return true;
 
         return index != null &&
-            TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index, table, indexCursor, b, skipRowLabel);
+            CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index, table, indexCursor, b, skipRowLabel);
     }
 
 }

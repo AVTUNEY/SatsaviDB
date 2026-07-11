@@ -50,7 +50,7 @@ internal static partial class PhysicalPlanCompiler
 
             if (select.Where != null &&
                 (!covering ||
-                 !TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
+                 !CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
             {
                 int condReg = ctx.AllocTemp();
                 ExprCompiler.Compile(select.Where, condReg, ctx);
@@ -148,7 +148,7 @@ internal static partial class PhysicalPlanCompiler
                 if (select.Where != null &&
                     accessPath.RemainingTerms.Count > 0 &&
                     (!covering ||
-                     !TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
+                     !CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
                 {
                     int condReg = ctx.AllocTemp();
                     ExprCompiler.Compile(select.Where, condReg, ctx);
@@ -215,7 +215,7 @@ internal static partial class PhysicalPlanCompiler
                 if (select.Where != null &&
                     accessPath.RemainingTerms.Count > 0 &&
                     (!covering ||
-                     !TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
+                     !CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
                 {
                     int condReg = ctx.AllocTemp();
                     ExprCompiler.Compile(select.Where, condReg, ctx);
@@ -275,7 +275,7 @@ internal static partial class PhysicalPlanCompiler
             if (select.Where != null &&
                 !skipCoveredLikePredicate &&
                 (!covering ||
-                 !TryEmitCoveredIndexResidualTerms(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
+                 !CoveredResidualEmitter.TryEmit(accessPath.RemainingTerms, index!, table, indexCursor, Builder, skipRowLabel)))
             {
                 int condReg = ctx.AllocTemp();
                 ExprCompiler.Compile(select.Where, condReg, ctx);

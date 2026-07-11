@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
-using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
@@ -20,7 +18,7 @@ internal static partial class PhysicalPlanCompiler
         {
             replacement = accessPath;
             var currentIndex = accessPath.IndexName == null ? null : schema.FindIndex(accessPath.IndexName);
-            if (currentIndex != null && CanUseCoveringIndex(select, table, currentIndex, projectedColumns))
+            if (currentIndex != null && CoveringIndexAnalyzer.CanCoverProjection(select, table, currentIndex, projectedColumns))
                 return false;
 
             foreach (var candidate in schema.IndexesForTable(table.Name))
@@ -32,15 +30,15 @@ internal static partial class PhysicalPlanCompiler
                 }
 
                 if (candidate.WhereExpr != null ||
-                    !PlanMatchesIndexPrefix(accessPath, candidate) ||
-                    !CanUseCoveringIndex(select, table, candidate, projectedColumns))
+                    !CoveringIndexAnalyzer.PlanMatchesPrefix(accessPath, candidate) ||
+                    !CoveringIndexAnalyzer.CanCoverProjection(select, table, candidate, projectedColumns))
                 {
                     continue;
                 }
 
                 if (!needsSort &&
                     select.OrderBy is { Count: > 0 } &&
-                    !ReplacementPreservesIndexOrder(select, accessPath, candidate))
+                    !CoveringIndexAnalyzer.ReplacementPreservesOrder(select, accessPath, candidate))
                 {
                     continue;
                 }
@@ -61,7 +59,7 @@ internal static partial class PhysicalPlanCompiler
         {
             replacement = accessPath;
             var currentIndex = accessPath.IndexName == null ? null : schema.FindIndex(accessPath.IndexName);
-            if (currentIndex != null && CanUseCoveringIndexForAggregate(select, table, currentIndex))
+            if (currentIndex != null && CoveringIndexAnalyzer.CanCoverAggregate(select, table, currentIndex))
                 return false;
 
             foreach (var candidate in schema.IndexesForTable(table.Name))
@@ -73,8 +71,8 @@ internal static partial class PhysicalPlanCompiler
                 }
 
                 if (candidate.WhereExpr != null ||
-                    !PlanMatchesIndexPrefix(accessPath, candidate) ||
-                    !CanUseCoveringIndexForAggregate(select, table, candidate))
+                    !CoveringIndexAnalyzer.PlanMatchesPrefix(accessPath, candidate) ||
+                    !CoveringIndexAnalyzer.CanCoverAggregate(select, table, candidate))
                 {
                     continue;
                 }
@@ -122,7 +120,7 @@ internal static partial class PhysicalPlanCompiler
         {
             index = _session.Schema.FindIndex(accessPath.IndexName!);
             bool covering = index != null &&
-                CanUseCoveringIndexForAggregate(select, table, index);
+                CoveringIndexAnalyzer.CanCoverAggregate(select, table, index);
 
             if (covering)
                 _session.OpenReadIndex(accessPath.IndexName!, indexCursor);
@@ -131,7 +129,7 @@ internal static partial class PhysicalPlanCompiler
 
             ctx = _session.CreateSingleTableContext(select, table, tableCursor);
             if (covering)
-                AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
+                CoveringIndexContextConfigurator.AddOverrides(ctx, table, index!, tableCursor, indexCursor);
 
             return covering;
         }
@@ -148,7 +146,7 @@ internal static partial class PhysicalPlanCompiler
         {
             index = _session.Schema.FindIndex(accessPath.IndexName!);
             bool covering = index != null &&
-                CanUseCoveringIndex(select, table, index, projectedColumns);
+                CoveringIndexAnalyzer.CanCoverProjection(select, table, index, projectedColumns);
 
             if (covering)
                 _session.OpenReadIndex(accessPath.IndexName!, indexCursor);
@@ -157,61 +155,10 @@ internal static partial class PhysicalPlanCompiler
 
             ctx = _session.CreateSingleTableContext(select, table, tableCursor);
             if (covering)
-                AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
+                CoveringIndexContextConfigurator.AddOverrides(ctx, table, index!, tableCursor, indexCursor);
 
             return covering;
         }
-    }
-
-    private static bool CanUseCoveringIndex(
-        Select select,
-        TableInfo table,
-        IndexInfo index,
-        IReadOnlyList<ColumnInfo> projectedColumns)
-    {
-        foreach (var column in projectedColumns)
-        {
-            if (!IsColumnCoveredByIndex(table, index, column))
-                return false;
-        }
-
-        if (!ExpressionCoveredByIndex(select.Where, table, index))
-            return false;
-
-        if (select.OrderBy != null)
-        {
-            foreach (var orderBy in select.OrderBy)
-            {
-                if (!ExpressionCoveredByIndex(orderBy.Expr, table, index))
-                    return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool CanUseCoveringIndexForAggregate(Select select, TableInfo table, IndexInfo index)
-    {
-        if (!ExpressionCoveredByIndex(select.Where, table, index))
-            return false;
-
-        foreach (var column in select.Columns)
-        {
-            var expr = column.Expression;
-            if (expr?.Kind != ExprKind.Function)
-                return false;
-
-            if (expr.Args is { Count: 1 } && expr.Args[0].Kind == ExprKind.Star)
-                continue;
-
-            if (expr.Args is not { Count: 1 } ||
-                !ExpressionCoveredByIndex(expr.Args[0], table, index))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static bool IsLikePrefixBackedIndexRange(QueryPlan accessPath)
@@ -319,23 +266,6 @@ internal static partial class PhysicalPlanCompiler
         return false;
     }
 
-    private static bool ReplacementPreservesIndexOrder(Select select, QueryPlan accessPath, IndexInfo candidate)
-    {
-        return SelectCompiler.TryUseIndexForSingleColumnOrder(
-                candidate,
-                select.OrderBy,
-                select.WithTies,
-                select.Distinct,
-                out _) ||
-            SelectCompiler.TryUseIndexForEqualityPrefixOrder(
-                candidate,
-                accessPath,
-                select.OrderBy,
-                select.WithTies,
-                select.Distinct,
-                out _);
-    }
-
     private static QueryPlan CloneAccessPathWithIndex(QueryPlan source, string indexName)
     {
         var clone = new QueryPlan
@@ -354,174 +284,6 @@ internal static partial class PhysicalPlanCompiler
         clone.UsedTerms.AddRange(source.UsedTerms);
         clone.RemainingTerms.AddRange(source.RemainingTerms);
         return clone;
-    }
-
-    private static bool PlanMatchesIndexPrefix(QueryPlan plan, IndexInfo index)
-    {
-        if (index.Columns.Count == 0)
-            return false;
-
-        for (int i = 0; i < index.Columns.Count; i++)
-            if (index.ColumnExprs.Count > i && index.ColumnExprs[i] != null)
-                return false;
-
-        int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
-        for (int i = 0; i < prefixCount; i++)
-            if (!TermMatchesIndexColumn(plan.IndexPrefixTerms![i], index.Columns[i]))
-                return false;
-
-        if (plan.Type == QueryPlan.PlanType.IndexRange)
-        {
-            var rangeTerm = plan.LowerBound ?? plan.UpperBound;
-            if (rangeTerm == null)
-                return prefixCount > 0;
-            return index.Columns.Count > prefixCount &&
-                   TermMatchesIndexColumn(rangeTerm.Value, index.Columns[prefixCount]);
-        }
-
-        if (prefixCount > 0)
-            return true;
-
-        return plan.EqualityTerm != null &&
-               TermMatchesIndexColumn(plan.EqualityTerm.Value, index.Columns[0]);
-    }
-
-    private static bool TermMatchesIndexColumn(WhereTerm term, string indexColumn)
-        => term.ExprSql == null &&
-           string.Equals(term.ColName, indexColumn, StringComparison.OrdinalIgnoreCase);
-
-    private static bool TryEmitCoveredIndexResidualTerms(
-        IReadOnlyList<WhereTerm> terms,
-        IndexInfo index,
-        TableInfo table,
-        int indexCursor,
-        VdbeBuilder b,
-        int falseLabel)
-    {
-        if (terms.Count == 0)
-            return false;
-
-        foreach (var term in terms)
-        {
-            if (term.Op is not ("=" or "==") ||
-                term.ExprSql != null ||
-                term.ValueExpr.Kind != ExprKind.Lit_String ||
-                term.ValueExpr.Collation != null)
-            {
-                return false;
-            }
-
-            var column = table.FindColumn(term.ColName);
-            if (column == null || column.Collation != null)
-                return false;
-
-            int indexColumn = FindIndexColumn(index, column.Name);
-            if (indexColumn < 0)
-                return false;
-
-            b.AddOp4(Opcode.IndexColumnStringNe, indexCursor, falseLabel, indexColumn,
-                new P4Union { Blob = Encoding.UTF8.GetBytes(term.ValueExpr.StrVal ?? "") }, P4Type.Blob);
-        }
-
-        return true;
-    }
-
-    private static bool ExpressionCoveredByIndex(Expr? expr, TableInfo table, IndexInfo index)
-    {
-        if (expr == null)
-            return true;
-
-        if (expr.Kind == ExprKind.Column)
-        {
-            if (expr.Name == null)
-                return false;
-            var column = table.FindColumn(expr.Name);
-            return column == null || IsColumnCoveredByIndex(table, index, column);
-        }
-
-        if (expr.Kind == ExprKind.Rowid)
-            return HasIntegerPrimaryKey(table);
-
-        if (expr.Kind == ExprKind.Subquery ||
-            expr.Kind == ExprKind.In_Select ||
-            expr.Kind == ExprKind.Exists)
-        {
-            return false;
-        }
-
-        if (!ExpressionCoveredByIndex(expr.LeftExpr, table, index))
-            return false;
-
-        if (!ExpressionCoveredByIndex(expr.Filter, table, index))
-            return false;
-
-        if (expr.Args != null)
-        {
-            foreach (var arg in expr.Args)
-                if (!ExpressionCoveredByIndex(arg, table, index))
-                    return false;
-        }
-
-        return true;
-    }
-
-    private static bool IsColumnCoveredByIndex(TableInfo table, IndexInfo index, ColumnInfo column)
-    {
-        if (column.DefaultExpr != null && !column.IsGenerated)
-            return false;
-        if (column.IsGenerated && !column.IsStored)
-            return false;
-        if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
-            return true;
-        return FindIndexColumn(index, column.Name) >= 0;
-    }
-
-    private static bool HasIntegerPrimaryKey(TableInfo table)
-    {
-        foreach (var column in table.Columns)
-            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
-                return true;
-        return false;
-    }
-
-    private static int FindIndexColumn(IndexInfo index, string columnName)
-    {
-        for (int i = 0; i < index.Columns.Count; i++)
-        {
-            if (index.ColumnExprs.Count > i && index.ColumnExprs[i] != null)
-                continue;
-            if (string.Equals(index.Columns[i], columnName, StringComparison.OrdinalIgnoreCase))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private static void AddCoveringIndexOverrides(
-        CompileContext ctx,
-        TableInfo table,
-        IndexInfo index,
-        int tableCursor,
-        int indexCursor)
-    {
-        ctx.ColumnReadOverrides ??= new Dictionary<(int Cursor, int Column), CompileContext.ColumnReadOverride>();
-        for (int i = 0; i < table.Columns.Count; i++)
-        {
-            var column = table.Columns[i];
-            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
-            {
-                ctx.ColumnReadOverrides[(tableCursor, i)] =
-                    new CompileContext.ColumnReadOverride(indexCursor, -1, true);
-                continue;
-            }
-
-            int indexColumn = FindIndexColumn(index, column.Name);
-            if (indexColumn >= 0)
-            {
-                ctx.ColumnReadOverrides[(tableCursor, i)] =
-                    new CompileContext.ColumnReadOverride(indexCursor, indexColumn, false);
-            }
-        }
     }
 
     private static bool CanUseReverseRowidRangeOrder(
@@ -580,7 +342,7 @@ internal static partial class PhysicalPlanCompiler
             return false;
         }
 
-        int indexColumn = FindIndexColumn(index, orderColumn.Name);
+        int indexColumn = CoveringIndexAnalyzer.FindIndexColumn(index, orderColumn.Name);
         if (indexColumn != 0)
             return false;
 
