@@ -56,6 +56,9 @@ internal sealed class Wal
         return ResultCode.OK;
     }
 
+    public ResultCode Sync(SyncFlags flags)
+        => _fd?.Sync(flags) ?? ResultCode.OK;
+
     public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)
     {
         hit = false;

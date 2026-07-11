@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using SatsaviDB;
+using SatsaviDB.IO;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Benchmarks;
@@ -12,8 +13,26 @@ internal static class Program
     private static int Main(string[] args)
     {
         var options = BenchmarkOptions.Parse(args);
-        using var conn = new SatsaviConnection(":memory:");
+        string? tempDir = null;
+        CountingVfsMetrics? vfsMetrics = options.InstrumentVfs ? new CountingVfsMetrics() : null;
+        string dataSource = ":memory:";
+        if (options.StorageMode == "file")
+        {
+            tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-bench-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            dataSource = Path.Combine(tempDir, "bench.sdb");
+        }
+
+        if (vfsMetrics != null)
+        {
+            SatsaviConnection.VirtualFileSystemFactory = path =>
+                new CountingVfs(path == ":memory:" ? MemoryVfs.Instance : new DefaultVfs(), vfsMetrics);
+        }
+
+        using var conn = new SatsaviConnection(dataSource);
         conn.Open();
+        if (options.JournalMode == "wal")
+            Exec(conn, "PRAGMA journal_mode=WAL");
 
         var benchmarks = new BenchmarkCase[]
         {
@@ -103,8 +122,8 @@ internal static class Program
             return 0;
         }
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} filter={options.ScenarioFilter ?? "all"}");
-        Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2");
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size");
 
         Seed(conn, options.Rows);
 
@@ -113,13 +132,19 @@ internal static class Program
             if (!options.ShouldRun(benchmark))
                 continue;
             for (int run = 1; run <= options.Runs; run++)
-                RunSatsaviBenchmark(conn, benchmark, options, run);
+                RunSatsaviBenchmark(conn, benchmark, options, run, vfsMetrics);
         }
 
         if (options.CompareSqlite)
         {
             using var sqlite = new SqliteConnection("Data Source=:memory:");
             sqlite.Open();
+            if (options.JournalMode == "wal" && options.StorageMode == "file")
+            {
+                using var journalCmd = sqlite.CreateCommand();
+                journalCmd.CommandText = "PRAGMA journal_mode=WAL";
+                journalCmd.ExecuteNonQuery();
+            }
             Seed(sqlite, options.Rows);
 
             foreach (var benchmark in benchmarks)
@@ -129,6 +154,13 @@ internal static class Program
                 for (int run = 1; run <= options.Runs; run++)
                     RunSqliteBenchmark(sqlite, benchmark, options, run);
             }
+        }
+
+        SatsaviConnection.VirtualFileSystemFactory = null;
+        if (tempDir != null)
+        {
+            try { Directory.Delete(tempDir, recursive: true); }
+            catch { }
         }
 
         return 0;
@@ -474,7 +506,7 @@ internal static class Program
         Exec(conn, "ANALYZE");
     }
 
-    private static void RunSatsaviBenchmark(SatsaviConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run)
+    private static void RunSatsaviBenchmark(SatsaviConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
     {
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
@@ -500,31 +532,42 @@ internal static class Program
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
+        var vfsBefore = vfsMetrics?.Snapshot() ?? default;
         long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
         int gen0Before = GC.CollectionCount(0);
         int gen1Before = GC.CollectionCount(1);
         int gen2Before = GC.CollectionCount(2);
         long totalRows = 0;
 
+        var iterationMs = new double[options.Iterations];
         var sw = Stopwatch.StartNew();
-        if (benchmark.PreparedPointLookup)
-            totalRows = ExecutePreparedRepeated(preparedCommand!, preparedParameter!, options.Iterations);
-        else if (benchmark.NonQuery && benchmark.PreparedStatement)
-            totalRows = ExecutePreparedNonQueryRepeated(preparedCommand!, benchmark, options, options.Iterations);
-        else if (benchmark.PreparedStatement)
-            totalRows = ExecutePreparedRepeated(preparedCommand!, options.Iterations);
-        else
-            for (int i = 0; i < options.Iterations; i++)
+        for (int i = 0; i < options.Iterations; i++)
+        {
+            var iterationSw = Stopwatch.StartNew();
+            if (benchmark.PreparedPointLookup)
+                totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
+            else if (benchmark.NonQuery && benchmark.PreparedStatement)
+                totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
+            else if (benchmark.PreparedStatement)
+                totalRows += ExecutePreparedOnce(preparedCommand!);
+            else
                 totalRows += Execute(conn, benchmark, i);
+            iterationSw.Stop();
+            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+        }
         sw.Stop();
 
         preparedCommand?.Dispose();
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
         double totalMs = sw.Elapsed.TotalMilliseconds;
         double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+        Array.Sort(iterationMs);
+        double p95Ms = Percentile(iterationMs, 0.95);
+        double p99Ms = Percentile(iterationMs, 0.99);
         Console.WriteLine(
-            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
+            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
     }
 
     private static void RunSqliteBenchmark(SqliteConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run)
@@ -559,16 +602,22 @@ internal static class Program
         int gen2Before = GC.CollectionCount(2);
         long totalRows = 0;
 
+        var iterationMs = new double[options.Iterations];
         var sw = Stopwatch.StartNew();
-        if (benchmark.PreparedPointLookup)
-            totalRows = ExecutePreparedRepeated(preparedCommand!, preparedParameter!, options.Iterations);
-        else if (benchmark.NonQuery && benchmark.PreparedStatement)
-            totalRows = ExecutePreparedNonQueryRepeated(preparedCommand!, benchmark, options, options.Iterations);
-        else if (benchmark.PreparedStatement)
-            totalRows = ExecutePreparedRepeated(preparedCommand!, options.Iterations);
-        else
-            for (int i = 0; i < options.Iterations; i++)
+        for (int i = 0; i < options.Iterations; i++)
+        {
+            var iterationSw = Stopwatch.StartNew();
+            if (benchmark.PreparedPointLookup)
+                totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
+            else if (benchmark.NonQuery && benchmark.PreparedStatement)
+                totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
+            else if (benchmark.PreparedStatement)
+                totalRows += ExecutePreparedOnce(preparedCommand!);
+            else
                 totalRows += Execute(conn, benchmark, i);
+            iterationSw.Stop();
+            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+        }
         sw.Stop();
 
         preparedCommand?.Dispose();
@@ -576,8 +625,21 @@ internal static class Program
         long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
         double totalMs = sw.Elapsed.TotalMilliseconds;
         double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+        Array.Sort(iterationMs);
+        double p95Ms = Percentile(iterationMs, 0.95);
+        double p99Ms = Percentile(iterationMs, 0.99);
         Console.WriteLine(
-            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before}");
+            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+    }
+
+    private static double Percentile(double[] sortedValues, double percentile)
+    {
+        if (sortedValues.Length == 0)
+            return 0;
+
+        int index = (int)Math.Ceiling(percentile * sortedValues.Length) - 1;
+        index = Math.Clamp(index, 0, sortedValues.Length - 1);
+        return sortedValues[index];
     }
 
     private static long ExecutePreparedRepeated(SatsaviCommand cmd, SatsaviParameter idParam, int iterations)
@@ -593,6 +655,13 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePreparedOnce(SatsaviCommand cmd, SatsaviParameter idParam, int iteration)
+    {
+        idParam.SetInt64(1 + (iteration % 1000));
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
     private static long ExecutePreparedRepeated(SatsaviCommand cmd, int iterations)
     {
         long rows = 0;
@@ -605,6 +674,12 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePreparedOnce(SatsaviCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
     private static long ExecutePreparedNonQueryRepeated(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options, int iterations)
     {
         long rows = 0;
@@ -615,6 +690,12 @@ internal static class Program
         }
 
         return rows;
+    }
+
+    private static long ExecutePreparedNonQueryOnce(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        BindWriteParameters(cmd, benchmark, options);
+        return cmd.ExecuteNonQuery();
     }
 
     private static long Execute(SatsaviConnection conn, BenchmarkCase benchmark, int iteration)
@@ -646,6 +727,13 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePreparedOnce(SqliteCommand cmd, SqliteParameter idParam, int iteration)
+    {
+        idParam.Value = 1 + (iteration % 1000);
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
     private static long ExecutePreparedRepeated(SqliteCommand cmd, int iterations)
     {
         long rows = 0;
@@ -658,6 +746,12 @@ internal static class Program
         return rows;
     }
 
+    private static long ExecutePreparedOnce(SqliteCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
     private static long ExecutePreparedNonQueryRepeated(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options, int iterations)
     {
         long rows = 0;
@@ -668,6 +762,12 @@ internal static class Program
         }
 
         return rows;
+    }
+
+    private static long ExecutePreparedNonQueryOnce(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        BindWriteParameters(cmd, benchmark, options);
+        return cmd.ExecuteNonQuery();
     }
 
     private static long Execute(SqliteConnection conn, BenchmarkCase benchmark, int iteration)
@@ -808,6 +908,9 @@ internal static class Program
         public bool CompareSqlite { get; private init; } = ReadBool("SATSAVI_BENCH_SQLITE");
         public bool ListOnly { get; private init; }
         public string? ScenarioFilter { get; private init; }
+        public string StorageMode { get; private init; } = "memory";
+        public string JournalMode { get; private init; } = "rollback";
+        public bool InstrumentVfs { get; private init; }
 
         public static BenchmarkOptions Parse(string[] args)
         {
@@ -818,6 +921,9 @@ internal static class Program
             bool sqlite = ReadBool("SATSAVI_BENCH_SQLITE");
             bool listOnly = false;
             string? scenario = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SCENARIO");
+            string storageMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_STORAGE") ?? "memory";
+            string journalMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_JOURNAL") ?? "rollback";
+            bool instrumentVfs = ReadBool("SATSAVI_BENCH_INSTRUMENT_VFS");
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -830,7 +936,14 @@ internal static class Program
                 else if (args[i] == "--list") listOnly = true;
                 else if (args[i] == "--sqlite") sqlite = true;
                 else if (args[i] == "--no-sqlite") sqlite = false;
+                else if (args[i] == "--storage" && i + 1 < args.Length) storageMode = args[++i];
+                else if (args[i] == "--journal" && i + 1 < args.Length) journalMode = args[++i];
+                else if (args[i] == "--instrument-vfs") instrumentVfs = true;
+                else if (args[i] == "--no-instrument-vfs") instrumentVfs = false;
             }
+
+            storageMode = string.Equals(storageMode, "file", StringComparison.OrdinalIgnoreCase) ? "file" : "memory";
+            journalMode = string.Equals(journalMode, "wal", StringComparison.OrdinalIgnoreCase) ? "wal" : "rollback";
 
             return new BenchmarkOptions
             {
@@ -841,6 +954,9 @@ internal static class Program
                 CompareSqlite = sqlite,
                 ListOnly = listOnly,
                 ScenarioFilter = string.IsNullOrWhiteSpace(scenario) ? null : scenario.Trim(),
+                StorageMode = storageMode,
+                JournalMode = journalMode,
+                InstrumentVfs = instrumentVfs,
             };
         }
 

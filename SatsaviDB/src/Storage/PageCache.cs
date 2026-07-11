@@ -106,6 +106,7 @@ internal sealed class PCache : IPagerCache
             Pgno = pgno,
             Cache = this,
             Flags = PageFlags.Clean,
+            RefCount = 1,
         };
         _pages[pgno] = pg;
         return pg;

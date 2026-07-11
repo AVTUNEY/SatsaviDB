@@ -224,7 +224,7 @@ internal sealed class Pager : IDisposable
             if (pg == null) return ResultCode.NoMem;
             pg.Pager = this;
 
-            if ((getFlags & PagerGetFlags.NoContent) == 0)
+            if ((getFlags & PagerGetFlags.NoContent) == 0 && (pg.Flags & PageFlags.Dirty) == 0)
             {
 
                 bool walHit = false;
@@ -244,7 +244,6 @@ internal sealed class Pager : IDisposable
                 _dbSize = pgno;
             }
 
-            pg.RefCount++;
             page = pg;
             return ResultCode.OK;
         }
@@ -264,7 +263,6 @@ internal sealed class Pager : IDisposable
                 if (rc != ResultCode.OK) { _pcache.Drop(pg); return rc; }
             }
 
-            pg.RefCount++;
             page = pg;
             return ResultCode.OK;
         }
@@ -344,6 +342,11 @@ internal sealed class Pager : IDisposable
                 Debug.Assert(rc == ResultCode.OK);
                 rc = WritePagesThroughWal();
                 if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
+                if (!noSync)
+                {
+                    rc = _wal.Sync(SyncType(_flags));
+                    if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
+                }
             }
             else
             {

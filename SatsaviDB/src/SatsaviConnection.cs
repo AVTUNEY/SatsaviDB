@@ -12,6 +12,7 @@ namespace SatsaviDB;
 public sealed class SatsaviConnection : IDisposable
 {
     private static readonly StringInterningPool _stringPool = new();
+    public static Func<string, IVirtualFileSystem>? VirtualFileSystemFactory { get; set; }
 
     private bool _open;
     private bool _disposed;
@@ -114,9 +115,10 @@ public sealed class SatsaviConnection : IDisposable
 
         if (string.IsNullOrEmpty(dataSource) || dataSource == ":memory:")
         {
-            VfsRegistry.Register(MemoryVfs.Instance, makeDefault: true);
+            var memoryVfs = VirtualFileSystemFactory?.Invoke(":memory:") ?? MemoryVfs.Instance;
+            VfsRegistry.Register(memoryVfs, makeDefault: true);
             var memRc = BTree.Open(
-                MemoryVfs.Instance, ":memory:", this,
+                memoryVfs, ":memory:", this,
                 out _btree,
                 flags: BTreeConstants.Memory,
                 vfsFlags: (int)(OpenFlags.Memory | OpenFlags.ReadWrite | OpenFlags.Create));
@@ -125,7 +127,7 @@ public sealed class SatsaviConnection : IDisposable
         }
         else
         {
-            var fileVfs = new DefaultVfs();
+            var fileVfs = VirtualFileSystemFactory?.Invoke(dataSource) ?? new DefaultVfs();
             VfsRegistry.Register(fileVfs, makeDefault: true);
             var rc = BTree.Open(
                 fileVfs, dataSource, this,
