@@ -33,6 +33,7 @@ internal static partial class PhysicalPlanCompiler
 
         BoundSelect bound;
         PhysicalPlanNode physical;
+        var session = new PhysicalCompileSession(b, schema);
         try
         {
             bound = new Binder(schema).BindSelect(planningSelect);
@@ -43,24 +44,24 @@ internal static partial class PhysicalPlanCompiler
             return false;
         }
 
-        if (TryMatchSimpleCountStarAggregate(planningSelect, physical, out var aggregateAccessNode) &&
+        if (AggregatePlanner.TryMatchCountStarAggregate(planningSelect, physical, out var aggregateAccessNode) &&
             TryResolveSingleTable(planningSelect, schema, aggregateAccessNode, out var aggregateTable))
         {
-            EmitSimpleCountStarAggregate(planningSelect, aggregateTable, b, schema);
+            new AggregateEmitter(session).EmitCountStarAggregate(planningSelect, aggregateTable);
             return true;
         }
 
-        if (TryMatchSimpleTableAggregate(planningSelect, physical, out var tableAggregateAccessNode) &&
+        if (AggregatePlanner.TryMatchTableAggregate(planningSelect, physical, out var tableAggregateAccessNode) &&
             TryResolveSingleTable(planningSelect, schema, tableAggregateAccessNode, out var tableAggregateTable) &&
-            TryBuildTableAggSpec(planningSelect, tableAggregateTable, out var tableAggSpec))
+            AggregatePlanner.TryBuildTableAggSpec(planningSelect, tableAggregateTable, out var tableAggSpec))
         {
-            EmitSimpleTableAggregate(planningSelect, tableAggregateTable, tableAggSpec, b);
+            new AggregateEmitter(session).EmitTableAggregate(planningSelect, tableAggregateTable, tableAggSpec);
             return true;
         }
 
-        if (TryMatchSimpleFilteredAggregate(planningSelect, physical, out var filteredAggregateAccessNode, out var filteredAggregateAccessKind) &&
+        if (AggregatePlanner.TryMatchFilteredAggregate(planningSelect, physical, out var filteredAggregateAccessNode, out var filteredAggregateAccessKind) &&
             TryResolveSingleTable(planningSelect, schema, filteredAggregateAccessNode, out var filteredAggregateTable) &&
-            CanCompileAggregateProjection(planningSelect, filteredAggregateTable))
+            AggregatePlanner.CanCompileProjection(planningSelect, filteredAggregateTable))
         {
             if (filteredAggregateAccessNode.AccessPath is { IndexName: not null } filteredAggregateAccessPath &&
                 filteredAggregateAccessKind is (AccessKind.IndexSeek or AccessKind.IndexRangeScan or
@@ -77,19 +78,21 @@ internal static partial class PhysicalPlanCompiler
                     coveringAggregateAccessPath);
             }
 
-            if (IsCountStarSelect(planningSelect) &&
-                TryEmitIndexedFilteredCountStarAggregate(
+            if (AggregatePlanner.IsCountStarSelect(planningSelect) &&
+                new AggregateEmitter(session).TryEmitIndexedFilteredCountStarAggregate(
                     planningSelect,
                     filteredAggregateTable,
                     filteredAggregateAccessNode,
-                    filteredAggregateAccessKind,
-                    b,
-                    schema))
+                    filteredAggregateAccessKind))
             {
                 return true;
             }
 
-            EmitSimpleFilteredAggregate(planningSelect, filteredAggregateTable, filteredAggregateAccessNode, filteredAggregateAccessKind, b, schema);
+            new AggregateEmitter(session).EmitFilteredAggregate(
+                planningSelect,
+                filteredAggregateTable,
+                filteredAggregateAccessNode,
+                filteredAggregateAccessKind);
             return true;
         }
 
@@ -113,7 +116,6 @@ internal static partial class PhysicalPlanCompiler
         }
 
         var accessPath = accessNode.AccessPath;
-        var session = new PhysicalCompileSession(b, schema);
         if (accessPath?.IndexName != null &&
             accessKind is (AccessKind.IndexSeek or AccessKind.IndexRangeScan or
                 AccessKind.IndexMultiPointScan or AccessKind.IndexLikePrefixRangeScan) &&
