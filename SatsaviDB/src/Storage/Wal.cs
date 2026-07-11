@@ -176,13 +176,22 @@ internal sealed class Wal
                     long dbOffset = ((long)pgno - 1) * _pageSize;
                     rc = dbFile.Write(buf, _pageSize, dbOffset);
                     if (rc != ResultCode.OK) return rc;
+                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointPageWrite);
                     nCkpt++;
                 }
+
+                var syncRc = dbFile.Sync(SyncFlags.Full);
+                if (syncRc != ResultCode.OK) return syncRc;
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointDbSync);
 
                 _index.Clear();
                 _frames.Clear();
                 _nFrames = 0;
                 WriteWalHeader();
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
+
+                syncRc = _fd!.Sync(SyncFlags.Full);
+                if (syncRc != ResultCode.OK) return syncRc;
 
                 return ResultCode.OK;
             }

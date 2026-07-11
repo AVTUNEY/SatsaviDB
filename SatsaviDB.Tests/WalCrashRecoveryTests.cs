@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO;
 using SatsaviDB;
 using SatsaviDB.Storage;
@@ -70,6 +71,37 @@ public sealed class WalCrashRecoveryTests
     }
 
     [Fact]
+    public void Reopen_AfterWalSyncCrash_KeepsCommittedWrite()
+    {
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterWalSync);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'synced')"));
+            Assert.Equal(PagerCrashPoint.AfterWalSync, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            recovered = DbHelper.OpenFile(dbPath);
+
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Equal("synced", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void Reopen_AfterFirstWalFrameDataCrash_IgnoresPartialMultiPageCommit()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
@@ -108,6 +140,153 @@ public sealed class WalCrashRecoveryTests
         {
             PagerCrashInjection.Clear();
             recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Theory]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointPageWrite)]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointDbSync)]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointHeaderWrite)]
+    public void Reopen_AfterWalCheckpointCrash_KeepsCommittedContent(int crashPointValue)
+    {
+        var crashPoint = (PagerCrashPoint)crashPointValue;
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'checkpointed')");
+
+            PagerCrashInjection.Configure(point => point == crashPoint);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Query(conn, "PRAGMA wal_checkpoint"));
+            Assert.Equal(crashPoint, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            recovered = DbHelper.OpenFile(dbPath);
+
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Equal("checkpointed", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void Reopen_AfterWalFrameChecksumCorruption_IgnoresCorruptCommit()
+    {
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        string walPath = dbPath + "-wal";
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'corrupt')");
+            conn.SimulateCrashCloseForTests();
+
+            using (var fs = new FileStream(walPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            {
+                fs.Position = 32 + 24;
+                int b = fs.ReadByte();
+                Assert.NotEqual(-1, b);
+                fs.Position = 32 + 24;
+                fs.WriteByte((byte)(b ^ 0xff));
+                fs.Flush(true);
+            }
+
+            recovered = DbHelper.OpenFile(dbPath);
+
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Null(DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void Reopen_AfterIncompleteWalTail_AppliesPriorCommittedFrames()
+    {
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        string walPath = dbPath + "-wal";
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'committed')");
+            conn.SimulateCrashCloseForTests();
+
+            using (var fs = new FileStream(walPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            {
+                fs.Position = fs.Length;
+                Span<byte> frameHeader = stackalloc byte[24];
+                BinaryPrimitives.WriteUInt32BigEndian(frameHeader, 1);
+                BinaryPrimitives.WriteUInt32BigEndian(frameHeader[4..], 1);
+                fs.Write(frameHeader);
+                fs.Flush(true);
+            }
+
+            recovered = DbHelper.OpenFile(dbPath);
+
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Equal("committed", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void Reopen_RepeatedlyWithExistingWal_IsIdempotent()
+    {
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        SatsaviConnection? firstRecovery = null;
+        SatsaviConnection? secondRecovery = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'recovered')");
+            conn.SimulateCrashCloseForTests();
+
+            firstRecovery = DbHelper.OpenFile(dbPath);
+            Assert.Equal("baseline", DbHelper.Scalar(firstRecovery, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Equal("recovered", DbHelper.Scalar(firstRecovery, "SELECT name FROM wal_crash WHERE id = 2"));
+            firstRecovery.Dispose();
+            firstRecovery = null;
+
+            secondRecovery = DbHelper.OpenFile(dbPath);
+            Assert.Equal("baseline", DbHelper.Scalar(secondRecovery, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Equal("recovered", DbHelper.Scalar(secondRecovery, "SELECT name FROM wal_crash WHERE id = 2"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            secondRecovery?.Dispose();
+            firstRecovery?.Dispose();
             try { conn.Dispose(); }
             catch { }
             DbHelper.DeleteDirectoryRecursive(tempDir);

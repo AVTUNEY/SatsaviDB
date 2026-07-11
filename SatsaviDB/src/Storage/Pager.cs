@@ -257,7 +257,7 @@ internal sealed class Pager : IDisposable
             if ((getFlags & PagerGetFlags.NoContent) != 0 && pgno > _dbSize)
                 _dbSize = pgno;
 
-            if (!_memDb && pg.RefCount == 0 && (getFlags & PagerGetFlags.NoContent) == 0)
+            if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 && (pg.Flags & PageFlags.Dirty) == 0)
             {
                 var rc = ReadPageFromFile(pg);
                 if (rc != ResultCode.OK) { _pcache.Drop(pg); return rc; }
@@ -346,6 +346,7 @@ internal sealed class Pager : IDisposable
                 {
                     rc = _wal.Sync(SyncType(_flags));
                     if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
+                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
                 }
             }
             else

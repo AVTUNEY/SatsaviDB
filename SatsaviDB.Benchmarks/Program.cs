@@ -106,6 +106,8 @@ internal static class Program
             new("write", "insert_prepared", "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "update_indexed", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "delete_indexed", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("wal", "batched_commit", "", CompareSqlite: false, WalBatchedCommit: true),
+            new("wal", "checkpoint", "", CompareSqlite: false, WalCheckpoint: true),
             new("constraint", "unique_insert", "INSERT INTO unique_target(id, name) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("constraint", "foreign_key_insert", "INSERT INTO child_target(id, parent_id) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
         };
@@ -511,7 +513,17 @@ internal static class Program
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
 
-        if (!benchmark.ParameterizedWrite)
+        if (benchmark.WalBatchedCommit || benchmark.WalCheckpoint)
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+            {
+                if (benchmark.WalBatchedCommit)
+                    ExecuteWalBatchedCommit(conn, options);
+                else
+                    ExecuteWalCheckpoint(conn, options);
+            }
+        }
+        else if (!benchmark.ParameterizedWrite)
         {
             for (int i = 0; i < options.WarmupIterations; i++)
                 Execute(conn, benchmark, i);
@@ -544,7 +556,11 @@ internal static class Program
         for (int i = 0; i < options.Iterations; i++)
         {
             var iterationSw = Stopwatch.StartNew();
-            if (benchmark.PreparedPointLookup)
+            if (benchmark.WalBatchedCommit)
+                totalRows += ExecuteWalBatchedCommit(conn, options);
+            else if (benchmark.WalCheckpoint)
+                totalRows += ExecuteWalCheckpoint(conn, options);
+            else if (benchmark.PreparedPointLookup)
                 totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
             else if (benchmark.NonQuery && benchmark.PreparedStatement)
                 totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
@@ -734,6 +750,40 @@ internal static class Program
         return ConsumeRows(reader);
     }
 
+    private static long ExecuteWalBatchedCommit(SatsaviConnection conn, BenchmarkOptions options)
+    {
+        int batchSize = Math.Min(100, Math.Max(1, options.Rows));
+        long rows = 0;
+        Exec(conn, "BEGIN");
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)";
+            cmd.Prepare();
+            for (int i = 0; i < batchSize; i++)
+            {
+                long sequence = ++s_writeSequence;
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", options.Rows + sequence);
+                cmd.Parameters.AddWithValue("?2", sequence & 31);
+                cmd.Parameters.AddWithValue("?3", sequence % 1000);
+                cmd.Parameters.AddWithValue("?4", "wal-batch-" + sequence);
+                rows += cmd.ExecuteNonQuery();
+            }
+        }
+        Exec(conn, "COMMIT");
+        return rows;
+    }
+
+    private static long ExecuteWalCheckpoint(SatsaviConnection conn, BenchmarkOptions options)
+    {
+        long rows = ExecuteWalBatchedCommit(conn, options);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA wal_checkpoint";
+        using var reader = cmd.ExecuteReader();
+        _ = ConsumeRows(reader);
+        return rows;
+    }
+
     private static long ExecutePreparedRepeated(SqliteCommand cmd, int iterations)
     {
         long rows = 0;
@@ -897,7 +947,9 @@ internal static class Program
         bool CompareSqlite = true,
         string? SetupSql = null,
         bool NonQuery = false,
-        bool ParameterizedWrite = false);
+        bool ParameterizedWrite = false,
+        bool WalBatchedCommit = false,
+        bool WalCheckpoint = false);
 
     private sealed class BenchmarkOptions
     {
