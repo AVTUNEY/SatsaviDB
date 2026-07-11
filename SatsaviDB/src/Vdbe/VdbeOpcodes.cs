@@ -300,6 +300,7 @@ public enum Opcode
     IsNullRowidResult = 373,
     IndexRowidKeyResult = 374,
     IndexRowidResult = 375,
+    IndexCoveredResult = 376,
 }
 
 public enum P4Type : sbyte

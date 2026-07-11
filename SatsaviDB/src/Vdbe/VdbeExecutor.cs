@@ -1666,6 +1666,54 @@ public sealed partial class VdbeExecutor
                         return StepResult.Row;
                     }
 
+                case Opcode.IndexCoveredResult:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        var spec = op.P4.Ai;
+                        int nResult = op.P3;
+                        if (cur?.IndexData == null ||
+                            spec == null ||
+                            nResult <= 0 ||
+                            spec.Length < nResult ||
+                            cur.NullRow ||
+                            cur.IndexReadIdx < 0 ||
+                            cur.IndexReadIdx >= cur.IndexData.Entries.Count)
+                        {
+                            pc = op.P2;
+                            continue;
+                        }
+
+                        var entry = cur.IndexData.Entries[cur.IndexReadIdx];
+                        if (_v.PResultRow == null || _v.PResultRow.Length < nResult)
+                            _v.PResultRow = MemArrayPool.Rent(nResult);
+
+                        for (int i = 0; i < nResult; i++)
+                        {
+                            int source = spec[i];
+                            if (source < 0)
+                                _v.PResultRow[i].SetInt64(entry.Rowid);
+                            else if ((uint)source < (uint)entry.Keys.Length)
+                                ShallowCopy(entry.Keys[source], ref _v.PResultRow[i]);
+                            else
+                                _v.PResultRow[i].SetNull();
+                        }
+
+                        cur.IndexReadIdx++;
+                        if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
+                        {
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            _v.CacheCtr++;
+                        }
+                        else
+                        {
+                            cur.NullRow = true;
+                        }
+
+                        _v.Pc = nextPc;
+                        return StepResult.Row;
+                    }
+
                 case Opcode.OpenRead:
                 case Opcode.OpenWrite:
                     {
