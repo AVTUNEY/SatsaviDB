@@ -1553,21 +1553,12 @@ public sealed partial class VdbeExecutor
                         {
                             bool isNull = TryReadColumnIsNullFast(cur, op.P3, cacheCtr: null, out bool columnIsNull) &&
                                           columnIsNull;
-                            long rowid = cur.PBtCursor.IntegerKey();
+                            long rowid = isNull ? cur.PBtCursor.IntegerKey() : 0;
 
                             var rc2 = cur.PBtCursor.Next(0);
                             if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
                             {
                                 cur.NullRow = false;
-                                if (cur.ARow != null ||
-                                    cur.AType != null ||
-                                    cur.AOffset != null ||
-                                    cur.CacheStatus != uint.MaxValue ||
-                                    cur.HasCachedPayloadRowid)
-                                {
-                                    InvalidateCursorRowCache(cur);
-                                    _v.CacheCtr++;
-                                }
                             }
                             else
                             {
@@ -1687,15 +1678,46 @@ public sealed partial class VdbeExecutor
                         if (_v.PResultRow == null || _v.PResultRow.Length < nResult)
                             _v.PResultRow = MemArrayPool.Rent(nResult);
 
-                        for (int i = 0; i < nResult; i++)
+                        if (nResult == 1)
                         {
-                            int source = spec[i];
+                            int source = spec[0];
                             if (source < 0)
-                                _v.PResultRow[i].SetInt64(entry.Rowid);
+                                _v.PResultRow[0].SetInt64(entry.Rowid);
                             else if ((uint)source < (uint)entry.Keys.Length)
-                                ShallowCopy(entry.Keys[source], ref _v.PResultRow[i]);
+                                ShallowCopy(entry.Keys[source], ref _v.PResultRow[0]);
                             else
-                                _v.PResultRow[i].SetNull();
+                                _v.PResultRow[0].SetNull();
+                        }
+                        else if (nResult == 2)
+                        {
+                            int source0 = spec[0];
+                            if (source0 < 0)
+                                _v.PResultRow[0].SetInt64(entry.Rowid);
+                            else if ((uint)source0 < (uint)entry.Keys.Length)
+                                ShallowCopy(entry.Keys[source0], ref _v.PResultRow[0]);
+                            else
+                                _v.PResultRow[0].SetNull();
+
+                            int source1 = spec[1];
+                            if (source1 < 0)
+                                _v.PResultRow[1].SetInt64(entry.Rowid);
+                            else if ((uint)source1 < (uint)entry.Keys.Length)
+                                ShallowCopy(entry.Keys[source1], ref _v.PResultRow[1]);
+                            else
+                                _v.PResultRow[1].SetNull();
+                        }
+                        else
+                        {
+                            for (int i = 0; i < nResult; i++)
+                            {
+                                int source = spec[i];
+                                if (source < 0)
+                                    _v.PResultRow[i].SetInt64(entry.Rowid);
+                                else if ((uint)source < (uint)entry.Keys.Length)
+                                    ShallowCopy(entry.Keys[source], ref _v.PResultRow[i]);
+                                else
+                                    _v.PResultRow[i].SetNull();
+                            }
                         }
 
                         cur.IndexReadIdx++;

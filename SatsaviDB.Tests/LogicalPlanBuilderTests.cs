@@ -960,6 +960,9 @@ public sealed class LogicalPlanBuilderTests
         Assert.Contains("LOGICAL OPTIMIZATION", details);
         Assert.Contains(details, d => d.Contains("RULE predicate pushdown", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(details, d => d.Contains("RULE projection pruning", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("LOGICAL PLAN", details);
+        Assert.Contains(details, d => d.StartsWith("LOGICAL PROJECT", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(details, d => d.StartsWith("LOGICAL FILTER", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("PHYSICAL PLAN", details);
         Assert.Contains(details, d => d.Contains("SEARCH users USING INDEX idx_users_age (age=?)", StringComparison.OrdinalIgnoreCase));
     }

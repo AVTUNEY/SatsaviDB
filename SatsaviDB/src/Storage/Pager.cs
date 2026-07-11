@@ -339,11 +339,13 @@ internal sealed class Pager : IDisposable
 
                 rc = _fd!.Sync(SyncFlags.Normal);
                 if (rc != ResultCode.OK) return rc;
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseSync);
 
                 if (!noSync)
                 {
                     rc = SyncJournal();
                     if (rc != ResultCode.OK) return rc;
+                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalSync);
                 }
             }
         }
@@ -640,6 +642,7 @@ internal sealed class Pager : IDisposable
 
         var wrc = _jfd.Write(rec, recSize, _journalOff);
         if (wrc != ResultCode.OK) return wrc;
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalRecordWrite);
 
         _journalOff += recSize;
         _nRec++;
@@ -665,6 +668,7 @@ internal sealed class Pager : IDisposable
 
         var rc = _jfd.Write(hdr, hdr.Length, _journalOff);
         if (rc != ResultCode.OK) return rc;
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalHeaderWrite);
         _journalHdr = _journalOff;
         _journalOff += JournalHeader.Size;
         _journalStarted = true;
@@ -683,6 +687,7 @@ internal sealed class Pager : IDisposable
             long offset = ((long)pg.Pgno - 1) * _pageSize;
             var rc = _fd!.Write(pg.Data.AsSpan(0, (int)_pageSize), (int)_pageSize, offset);
             if (rc != ResultCode.OK) return rc;
+            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabasePageWrite);
             _pcache.IncrementWriteCount();
         }
         if (_dbSize > _dbFileSize)
@@ -718,6 +723,7 @@ internal sealed class Pager : IDisposable
 
     private void DeleteJournal()
     {
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.BeforeJournalDelete);
         if (_jfd != null) { _jfd.Dispose(); _jfd = null; }
         if (!_memDb) _vfs.Delete(_journalPath, true);
         _journalOff = 0;

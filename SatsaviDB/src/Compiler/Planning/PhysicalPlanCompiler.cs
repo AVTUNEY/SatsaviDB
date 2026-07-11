@@ -28,6 +28,9 @@ internal static partial class PhysicalPlanCompiler
     {
         var planningSelect = ResolveOrderByOutputReferences(select);
 
+        if (TryCompileConstantRowProjection(planningSelect, b, schema))
+            return true;
+
         if (!CanCompileSimpleTableProjection(planningSelect))
             return false;
 

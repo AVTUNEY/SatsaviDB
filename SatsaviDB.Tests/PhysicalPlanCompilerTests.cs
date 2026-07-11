@@ -242,7 +242,56 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id FROM physical_index_is_null_rowid WHERE note IS NULL ORDER BY id");
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "IndexRowidResult");
+        Assert.Contains(explain, r => r[1] == "IndexCoveredResult");
+        Assert.DoesNotContain(explain, r => r[1] == "OpenRead");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "ResultRow");
+    }
+
+    [Fact]
+    public void IndexIsNullRowidProjection_WithLimitUsesFusedIndexResult()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_is_null_rowid_limit (id INTEGER PRIMARY KEY, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_is_null_rowid_limit_note ON physical_index_is_null_rowid_limit(note)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid_limit VALUES (1, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid_limit VALUES (2, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid_limit VALUES (3, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_is_null_rowid_limit VALUES (4, NULL)");
+
+        var rows = DbHelper.Column(_conn,
+            "SELECT id FROM physical_index_is_null_rowid_limit WHERE note IS NULL ORDER BY id LIMIT 2");
+
+        Assert.Equal(new[] { "2", "3" }, rows);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id FROM physical_index_is_null_rowid_limit WHERE note IS NULL ORDER BY id LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IndexCoveredResult");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+        Assert.DoesNotContain(explain, r => r[1] == "OpenRead");
+        Assert.DoesNotContain(explain, r => r[1] == "ResultRow");
+    }
+
+    [Fact]
+    public void CoveredIndexEqualityProjection_UsesGenericCoveredResult()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_covered_eq_result (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_covered_eq_result_category_amount ON physical_covered_eq_result(category, amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_covered_eq_result VALUES (1, 7, 100, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_covered_eq_result VALUES (2, 3, 200, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_covered_eq_result VALUES (3, 7, 150, 'c')");
+
+        var rows = DbHelper.Query(_conn, "SELECT category, amount FROM physical_covered_eq_result WHERE category = 7");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "7", "100" }, rows[0]);
+        Assert.Equal(new[] { "7", "150" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT category, amount FROM physical_covered_eq_result WHERE category = 7");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IndexCoveredResult");
         Assert.DoesNotContain(explain, r => r[1] == "OpenRead");
         Assert.DoesNotContain(explain, r => r[1] == "NotExists");
         Assert.DoesNotContain(explain, r => r[1] == "ResultRow");
@@ -366,7 +415,35 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, amount FROM physical_between_fast WHERE amount BETWEEN 100 AND 199");
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "IndexRowidKeyResult");
+        Assert.Contains(explain, r => r[1] == "IndexCoveredResult");
+        Assert.DoesNotContain(explain, r => r[1] == "NotExists");
+        Assert.DoesNotContain(explain, r => r[1] == "ResultRow");
+    }
+
+    [Fact]
+    public void CoveringIndexRangeRowidKeyProjection_WithLimitUsesFusedResult()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_between_fast_limit (id INTEGER PRIMARY KEY, amount INTEGER, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_between_fast_limit_amount ON physical_between_fast_limit(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast_limit VALUES (1, 50, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast_limit VALUES (2, 100, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast_limit VALUES (3, 150, 'c')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast_limit VALUES (4, 175, 'd')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_between_fast_limit VALUES (5, 250, 'e')");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT id, amount FROM physical_between_fast_limit WHERE amount BETWEEN 100 AND 199 LIMIT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "2", "100" }, rows[0]);
+        Assert.Equal(new[] { "3", "150" }, rows[1]);
+
+        var explain = DbHelper.Query(_conn,
+            "EXPLAIN SELECT id, amount FROM physical_between_fast_limit WHERE amount BETWEEN 100 AND 199 LIMIT 2");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IndexCoveredResult");
+        Assert.Contains(explain, r => r[1] == "DecrJumpZero");
         Assert.DoesNotContain(explain, r => r[1] == "NotExists");
         Assert.DoesNotContain(explain, r => r[1] == "ResultRow");
     }

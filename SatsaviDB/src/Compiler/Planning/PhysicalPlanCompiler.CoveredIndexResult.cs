@@ -16,8 +16,7 @@ internal static partial class PhysicalPlanCompiler
         bool needsSort,
         PhysicalCompileSession session)
     {
-        if (select.Limit != null ||
-            select.Offset != null ||
+        if (select.Offset != null ||
             select.Distinct ||
             accessPath.IndexName == null ||
             accessPath.RemainingTerms.Count != 0 ||
@@ -49,6 +48,7 @@ internal static partial class PhysicalPlanCompiler
 
         var ctx = session.CreateSingleTableContext(select, table, indexCursor);
         int endLabel = session.Builder.MakeLabel();
+        var limit = EmitLimitSetup(select, ctx, session.Builder, endLabel);
         int loopTop = accessPath.Type == QueryPlan.PlanType.IndexRange
             ? EmitIndexRangePosition(accessPath, indexCursor, ctx, session.Builder, endLabel)
             : EmitIndexEqualityPosition(accessPath, indexCursor, ctx, session.Builder, endLabel);
@@ -60,6 +60,7 @@ internal static partial class PhysicalPlanCompiler
             projectionSpec.Length,
             new P4Union { Ai = projectionSpec },
             P4Type.IntArray);
+        EmitLimitAfterRow(limit, new SortState(-1, -1, 0), session.Builder, endLabel);
         session.Builder.AddOp2(Opcode.Goto, 0, loopTop);
         session.Builder.ResolveLabel(endLabel);
         session.Builder.AddOp0(Opcode.Halt);

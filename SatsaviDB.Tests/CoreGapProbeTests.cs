@@ -91,6 +91,9 @@ public class CoreGapProbeTests : IDisposable
         var details = rows.Select(r => r[3]).ToArray();
 
         Assert.Contains("LOGICAL OPTIMIZATION", details);
+        Assert.Contains("LOGICAL PLAN", details);
+        Assert.Contains(details, d => d.StartsWith("LOGICAL PROJECT", StringComparison.Ordinal));
+        Assert.Contains(details, d => d.StartsWith("LOGICAL FILTER", StringComparison.Ordinal));
         Assert.Contains(details, d => d.StartsWith("PROJECT", StringComparison.Ordinal));
         Assert.Contains(details, d => d.StartsWith("SORT", StringComparison.Ordinal));
         Assert.Contains(details, d => d.StartsWith("LIMIT", StringComparison.Ordinal));
@@ -119,6 +122,7 @@ public class CoreGapProbeTests : IDisposable
         var details = rows.Select(r => r[3]).ToArray();
 
         Assert.Contains("LOGICAL OPTIMIZATION", details);
+        Assert.Contains("LOGICAL PLAN", details);
         Assert.Contains(details, d => d.Contains("RULE predicate pushdown", StringComparison.Ordinal));
         Assert.Contains(details, d => d.Contains("RULE projection pruning", StringComparison.Ordinal));
         Assert.Contains("PHYSICAL PLAN", details);

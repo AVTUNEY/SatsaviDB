@@ -10,6 +10,7 @@ public static partial class SelectCompiler
     private const ushort NotExistsExistsOnly = 0x01;
     private const ushort NotExistsPayloadCache = 0x02;
     private const ushort NotExistsPayloadCacheOnRepeat = 0x04;
+    private const string LegacyCompilerMarker = "legacy-select compiler";
 
     public static SatsaviStatement Compile(
         Statement stmt,
@@ -44,6 +45,7 @@ public static partial class SelectCompiler
 
         b.JumpHere(initAddr);
 
+        b.AddOp4Str(Opcode.Noop, 0, 0, 0, LegacyCompilerMarker);
         b.AddOp3(Opcode.Transaction, 0, 0, 0);
 
         MaterializeLegacyCtes(sel, b, schema, ctx, ref cursorCount, cursorMap);

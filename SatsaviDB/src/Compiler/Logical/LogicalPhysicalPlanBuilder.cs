@@ -42,10 +42,34 @@ public static class LogicalPhysicalPlanBuilder
             rows.Add(new ExplainPlanRow(stepId, logicalRoot, $"RULE {step.RuleName}: {changed}"));
         }
 
+        int logicalPlanRoot = ++nextId;
+        rows.Add(new ExplainPlanRow(logicalPlanRoot, 0, "LOGICAL PLAN"));
+        EmitLogicalRows(result.Optimization.OptimizedPlan.Root, logicalPlanRoot, rows, ref nextId);
+
         int physicalRoot = ++nextId;
         rows.Add(new ExplainPlanRow(physicalRoot, 0, "PHYSICAL PLAN"));
         EmitPhysicalRows(result.PhysicalPlan, physicalRoot, rows, ref nextId);
         return rows;
+    }
+
+    private static void EmitLogicalRows(
+        LogicalPlanNode node,
+        int parent,
+        List<ExplainPlanRow> rows,
+        ref int nextId)
+    {
+        int id = ++nextId;
+        rows.Add(new ExplainPlanRow(id, parent, FormatLogicalExplainDetail(node)));
+        foreach (var child in node.Children)
+            EmitLogicalRows(child, id, rows, ref nextId);
+    }
+
+    private static string FormatLogicalExplainDetail(LogicalPlanNode node)
+    {
+        if (!string.IsNullOrWhiteSpace(node.Detail))
+            return $"LOGICAL {node.Detail}";
+
+        return $"LOGICAL {node.Kind.ToString().ToUpperInvariant()}";
     }
 
     private static PhysicalPlanNode BuildNode(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
