@@ -530,6 +530,60 @@ public sealed partial class VdbeExecutor
         }
     }
 
+    private static bool TryReadColumnIsNullFast(VdbeCursor cur, int column, uint? cacheCtr, out bool isNull)
+    {
+        isNull = false;
+        if (cur.PBtCursor == null || cur.NullRow || column < 0)
+            return false;
+
+        if (cacheCtr.HasValue &&
+            cur.CacheStatus == cacheCtr.Value &&
+            cur.AType != null &&
+            cur.AOffset != null)
+        {
+            isNull = column >= cur.NField || cur.AType[column] == 0;
+            return true;
+        }
+
+        const int StackSize = 128;
+        Span<byte> header = stackalloc byte[StackSize];
+        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+            return false;
+        if (payloadSize == 0)
+        {
+            isNull = true;
+            return true;
+        }
+
+        int pos = BTree.ReadVarInt(header, 0, out uint hdrSize);
+        if (hdrSize > copied)
+            return false;
+
+        if (cacheCtr.HasValue)
+        {
+            if (!TryCacheRecordHeader(cur, header, (int)hdrSize, pos, cacheCtr.Value))
+                return false;
+
+            isNull = cur.AType == null || column >= cur.NField || cur.AType[column] == 0;
+            return true;
+        }
+
+        int headerEnd = (int)hdrSize;
+        for (int field = 0; pos < headerEnd; field++)
+        {
+            int nb = BTree.ReadVarInt(header, pos, out uint serialType);
+            pos += nb;
+            if (field == column)
+            {
+                isNull = serialType == 0;
+                return true;
+            }
+        }
+
+        isNull = true;
+        return true;
+    }
+
     private static bool TryReadTwoColumnsFast(
         VdbeCursor cur,
         int firstColumn,

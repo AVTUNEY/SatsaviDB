@@ -278,6 +278,53 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexedOrRowidProjection_UsesBothIndexesAndDeduplicates()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_or (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_or_category ON physical_index_or(category)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_or_amount ON physical_index_or(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_or VALUES (1, 3, 100)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_or VALUES (2, 7, 777)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_or VALUES (3, 3, 777)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_or VALUES (4, 9, 900)");
+
+        var rows = DbHelper.Column(_conn, "SELECT id FROM physical_index_or WHERE category = 3 OR amount = 777");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Contains("1", rows);
+        Assert.Contains("2", rows);
+        Assert.Contains("3", rows);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id FROM physical_index_or WHERE category = 3 OR amount = 777");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Equal(2, explain.Count(r => r[1] == "OpenIndex"));
+        Assert.Contains(explain, r => r[1] == "IntSetTest");
+        Assert.DoesNotContain(explain, r => r[1] == "Rewind");
+    }
+
+    [Fact]
+    public void IsNullRowidProjection_UsesFusedScan()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_is_null_scan (id INTEGER PRIMARY KEY, note TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_is_null_scan VALUES (1, 'a')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_is_null_scan VALUES (2, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_is_null_scan VALUES (3, 'b')");
+        DbHelper.Exec(_conn, "INSERT INTO physical_is_null_scan VALUES (4, NULL)");
+
+        var rows = DbHelper.Column(_conn, "SELECT id FROM physical_is_null_scan WHERE note IS NULL ORDER BY id");
+
+        Assert.Equal(new[] { "2", "4" }, rows);
+
+        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id FROM physical_is_null_scan WHERE note IS NULL ORDER BY id");
+
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "IsNullRowidResult");
+        Assert.DoesNotContain(explain, r => r[1] == "Column");
+        Assert.DoesNotContain(explain, r => r[1] == "IfNot");
+    }
+
+    [Fact]
     public void CoveredIndexMultiPointResidual_AvoidsTableLookup()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_index_in_cover_residual (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");

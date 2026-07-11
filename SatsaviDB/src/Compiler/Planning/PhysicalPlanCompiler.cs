@@ -137,6 +137,20 @@ internal static partial class PhysicalPlanCompiler
             schema.FindIndex(accessPath.IndexName) is { } reverseSeekIndex &&
             CanUseReverseIndexEqualityPrefixOrder(executionSelect, reverseSeekIndex, accessPath);
 
+        if (accessKind == AccessKind.TableScan &&
+            !needsSort &&
+            TryEmitIsNullRowidScanProjection(executionSelect, table, projectedColumns, session))
+        {
+            return true;
+        }
+
+        if (accessKind == AccessKind.TableScan &&
+            !needsSort &&
+            TryEmitIndexedOrRowidProjection(executionSelect, table, projectedColumns, session))
+        {
+            return true;
+        }
+
         switch (accessKind)
         {
             case AccessKind.TableScan:
