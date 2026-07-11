@@ -239,30 +239,17 @@ internal static partial class PhysicalPlanCompiler
         VdbeBuilder b,
         DatabaseSchema schema)
     {
-        var ctx = new CompileContext
-        {
-            Builder = b,
-            Schema = schema
-        };
-        ctx.Tables.Add((select.From[0].Alias ?? select.From[0].TableName, table, cursor));
-        return ctx;
+        return new PhysicalCompileSession(b, schema).CreateSingleTableContext(select, table, cursor);
     }
 
     private static void OpenReadTable(TableInfo table, int cursor, VdbeBuilder b)
     {
-        int rootPage = table.RootPage > 0 ? table.RootPage : 1;
-        b.AllocCursor(cursor + 1);
-        bool isAttached = !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
-        if (isAttached)
-            b.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{table.Schema}.{table.Name}");
-        else
-            b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+        new PhysicalCompileSession(b).OpenReadTable(table, cursor);
     }
 
     private static void OpenReadIndex(string indexName, int cursor, VdbeBuilder b)
     {
-        b.AllocCursor(cursor + 1);
-        b.AddOp4Str(Opcode.OpenIndex, cursor, 0, 0, indexName);
+        new PhysicalCompileSession(b).OpenReadIndex(indexName, cursor);
     }
 
     private static void OpenReadTableAndIndex(
@@ -272,8 +259,7 @@ internal static partial class PhysicalPlanCompiler
         int indexCursor,
         VdbeBuilder b)
     {
-        OpenReadTable(table, tableCursor, b);
-        OpenReadIndex(indexName, indexCursor, b);
+        new PhysicalCompileSession(b).OpenReadTableAndIndex(table, indexName, tableCursor, indexCursor);
     }
 
     private static void EmitProjectedColumns(

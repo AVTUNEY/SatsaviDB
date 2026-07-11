@@ -113,6 +113,7 @@ internal static partial class PhysicalPlanCompiler
         }
 
         var accessPath = accessNode.AccessPath;
+        var session = new PhysicalCompileSession(b, schema);
         if (accessPath?.IndexName != null &&
             accessKind is (AccessKind.IndexSeek or AccessKind.IndexRangeScan or
                 AccessKind.IndexMultiPointScan or AccessKind.IndexLikePrefixRangeScan) &&
@@ -146,44 +147,44 @@ internal static partial class PhysicalPlanCompiler
         switch (accessKind)
         {
             case AccessKind.TableScan:
-                EmitSimpleTableProjection(executionSelect, table, projectedColumns, needsSort, b, schema);
+                new TableAccessEmitter(session).EmitTableProjection(executionSelect, table, projectedColumns, needsSort);
                 return true;
             case AccessKind.RowidSeek:
                 if (accessPath?.EqualityTerm == null)
                     return false;
-                EmitSimpleRowidSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
+                new TableAccessEmitter(session).EmitRowidSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.RowidRangeScan:
                 if (accessPath == null)
                     return false;
-                EmitSimpleRowidRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
+                new TableAccessEmitter(session).EmitRowidRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexScan:
                 if (accessPath?.IndexName == null)
                     return false;
-                EmitSimpleIndexScanProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
+                new IndexAccessEmitter(session).EmitIndexScanProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexSeek:
                 if (accessPath == null)
                     return false;
-                EmitSimpleIndexSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort, canUseReverseIndexEqualityPrefixOrder, b, schema);
+                new IndexAccessEmitter(session).EmitIndexSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort, canUseReverseIndexEqualityPrefixOrder);
                 return true;
             case AccessKind.IndexRangeScan:
                 if (accessPath == null)
                     return false;
-                EmitSimpleIndexRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
+                new IndexAccessEmitter(session).EmitIndexRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexMultiPointScan:
                 if (accessPath == null)
                     return false;
                 if (needsSort && CanStreamIndexMultiPointInOrder(executionSelect, table, accessPath, schema))
                     return false;
-                EmitSimpleIndexMultiPointProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
+                new IndexAccessEmitter(session).EmitIndexMultiPointProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexLikePrefixRangeScan:
                 if (accessPath == null)
                     return false;
-                EmitSimpleIndexLikePrefixRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort, b, schema);
+                new IndexAccessEmitter(session).EmitIndexLikePrefixRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             default:
                 return false;

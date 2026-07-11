@@ -6,131 +6,137 @@ namespace SatsaviDB.Compiler;
 
 internal static partial class PhysicalPlanCompiler
 {
-    private static void EmitSimpleTableProjection(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        bool needsSort,
-        VdbeBuilder b,
-        DatabaseSchema schema)
+    private sealed class TableAccessEmitter
     {
-        EmitProgramHeader(b);
+        private readonly PhysicalCompileSession _session;
 
-        const int cursor = 0;
-        OpenReadTable(table, cursor, b);
-
-        int endLabel = b.MakeLabel();
-        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
-        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
-        var limit = EmitLimitSetup(select, ctx, b, endLabel);
-        b.AddOp2(Opcode.Rewind, cursor, endLabel);
-        int loopTop = b.Vdbe.NOp;
-        int skipRowLabel = b.MakeLabel();
-
-        if (select.Where != null)
+        public TableAccessEmitter(PhysicalCompileSession session)
         {
-            int condReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Where, condReg, ctx);
-            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+            _session = session;
         }
 
-        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
-        EmitLimitAfterRow(limit, sort, b, endLabel);
-        b.ResolveLabel(skipRowLabel);
-        b.AddOp2(Opcode.Next, cursor, loopTop);
-        b.ResolveLabel(endLabel);
-        EmitSortDrain(sort, projectedColumns.Count, limit, b);
-        b.AddOp0(Opcode.Halt);
+        private VdbeBuilder Builder => _session.Builder;
 
-        SetColumnNames(select, projectedColumns, b);
-    }
-
-    private static void EmitSimpleRowidSeekProjection(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        QueryPlan accessPath,
-        bool needsSort,
-        VdbeBuilder b,
-        DatabaseSchema schema)
-    {
-        EmitProgramHeader(b);
-
-        const int cursor = 0;
-        OpenReadTable(table, cursor, b);
-
-        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
-        int rowidReg = ctx.AllocTemp();
-        ExprCompiler.Compile(accessPath.EqualityTerm!.Value.ValueExpr, rowidReg, ctx);
-
-        int endLabel = b.MakeLabel();
-        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
-        var limit = EmitLimitSetup(select, ctx, b, endLabel);
-        b.AddOp3(Opcode.NotExists, cursor, endLabel, rowidReg);
-
-        int skipRowLabel = b.MakeLabel();
-        if (select.Where != null && accessPath.RemainingTerms.Count > 0)
+        public void EmitTableProjection(
+            Select select,
+            TableInfo table,
+            IReadOnlyList<ColumnInfo> projectedColumns,
+            bool needsSort)
         {
-            int condReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Where, condReg, ctx);
-            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+            EmitProgramHeader(Builder);
+
+            const int cursor = 0;
+            _session.OpenReadTable(table, cursor);
+
+            int endLabel = Builder.MakeLabel();
+            var ctx = _session.CreateSingleTableContext(select, table, cursor);
+            var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, Builder);
+            var limit = EmitLimitSetup(select, ctx, Builder, endLabel);
+            Builder.AddOp2(Opcode.Rewind, cursor, endLabel);
+            int loopTop = Builder.Vdbe.NOp;
+            int skipRowLabel = Builder.MakeLabel();
+
+            if (select.Where != null)
+            {
+                int condReg = ctx.AllocTemp();
+                ExprCompiler.Compile(select.Where, condReg, ctx);
+                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+            }
+
+            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, cursor, sort, Builder, ctx, skipRowLabel);
+            EmitLimitAfterRow(limit, sort, Builder, endLabel);
+            Builder.ResolveLabel(skipRowLabel);
+            Builder.AddOp2(Opcode.Next, cursor, loopTop);
+            Builder.ResolveLabel(endLabel);
+            EmitSortDrain(sort, projectedColumns.Count, limit, Builder);
+            Builder.AddOp0(Opcode.Halt);
+
+            SetColumnNames(select, projectedColumns, Builder);
         }
 
-        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
-        EmitLimitAfterRow(limit, sort, b, endLabel);
-        b.ResolveLabel(skipRowLabel);
-        b.ResolveLabel(endLabel);
-        EmitSortDrain(sort, projectedColumns.Count, limit, b);
-        b.AddOp0(Opcode.Halt);
-
-        SetColumnNames(select, projectedColumns, b);
-    }
-
-    private static void EmitSimpleRowidRangeProjection(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        QueryPlan accessPath,
-        bool needsSort,
-        VdbeBuilder b,
-        DatabaseSchema schema)
-    {
-        EmitProgramHeader(b);
-
-        const int cursor = 0;
-        OpenReadTable(table, cursor, b);
-
-        var ctx = CreateSingleTableContext(select, table, cursor, b, schema);
-        bool reverseRangeScan = needsSort && CanUseReverseRowidRangeOrder(select, table, accessPath);
-        if (reverseRangeScan)
-            needsSort = false;
-
-        int endLabel = b.MakeLabel();
-        var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, b);
-        var limit = EmitLimitSetup(select, ctx, b, endLabel);
-
-        int loopTop = EmitRowidRangePosition(accessPath, cursor, ctx, b, endLabel, reverseRangeScan);
-
-        int skipRowLabel = b.MakeLabel();
-        if (select.Where != null)
+        public void EmitRowidSeekProjection(
+            Select select,
+            TableInfo table,
+            IReadOnlyList<ColumnInfo> projectedColumns,
+            QueryPlan accessPath,
+            bool needsSort)
         {
-            int condReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Where, condReg, ctx);
-            b.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+            EmitProgramHeader(Builder);
+
+            const int cursor = 0;
+            _session.OpenReadTable(table, cursor);
+
+            var ctx = _session.CreateSingleTableContext(select, table, cursor);
+            int rowidReg = ctx.AllocTemp();
+            ExprCompiler.Compile(accessPath.EqualityTerm!.Value.ValueExpr, rowidReg, ctx);
+
+            int endLabel = Builder.MakeLabel();
+            var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, Builder);
+            var limit = EmitLimitSetup(select, ctx, Builder, endLabel);
+            Builder.AddOp3(Opcode.NotExists, cursor, endLabel, rowidReg);
+
+            int skipRowLabel = Builder.MakeLabel();
+            if (select.Where != null && accessPath.RemainingTerms.Count > 0)
+            {
+                int condReg = ctx.AllocTemp();
+                ExprCompiler.Compile(select.Where, condReg, ctx);
+                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+            }
+
+            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, cursor, sort, Builder, ctx, skipRowLabel);
+            EmitLimitAfterRow(limit, sort, Builder, endLabel);
+            Builder.ResolveLabel(skipRowLabel);
+            Builder.ResolveLabel(endLabel);
+            EmitSortDrain(sort, projectedColumns.Count, limit, Builder);
+            Builder.AddOp0(Opcode.Halt);
+
+            SetColumnNames(select, projectedColumns, Builder);
         }
 
-        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(select, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
-        EmitLimitAfterRow(limit, sort, b, endLabel);
-        b.ResolveLabel(skipRowLabel);
-        b.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, cursor, loopTop);
-        b.ResolveLabel(endLabel);
-        EmitSortDrain(sort, projectedColumns.Count, limit, b);
-        b.AddOp0(Opcode.Halt);
+        public void EmitRowidRangeProjection(
+            Select select,
+            TableInfo table,
+            IReadOnlyList<ColumnInfo> projectedColumns,
+            QueryPlan accessPath,
+            bool needsSort)
+        {
+            EmitProgramHeader(Builder);
 
-        SetColumnNames(select, projectedColumns, b);
+            const int cursor = 0;
+            _session.OpenReadTable(table, cursor);
+
+            var ctx = _session.CreateSingleTableContext(select, table, cursor);
+            bool reverseRangeScan = needsSort && CanUseReverseRowidRangeOrder(select, table, accessPath);
+            if (reverseRangeScan)
+                needsSort = false;
+
+            int endLabel = Builder.MakeLabel();
+            var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, Builder);
+            var limit = EmitLimitSetup(select, ctx, Builder, endLabel);
+
+            int loopTop = EmitRowidRangePosition(accessPath, cursor, ctx, Builder, endLabel, reverseRangeScan);
+
+            int skipRowLabel = Builder.MakeLabel();
+            if (select.Where != null)
+            {
+                int condReg = ctx.AllocTemp();
+                ExprCompiler.Compile(select.Where, condReg, ctx);
+                Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
+            }
+
+            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, cursor, sort, Builder, ctx, skipRowLabel);
+            EmitLimitAfterRow(limit, sort, Builder, endLabel);
+            Builder.ResolveLabel(skipRowLabel);
+            Builder.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, cursor, loopTop);
+            Builder.ResolveLabel(endLabel);
+            EmitSortDrain(sort, projectedColumns.Count, limit, Builder);
+            Builder.AddOp0(Opcode.Halt);
+
+            SetColumnNames(select, projectedColumns, Builder);
+        }
     }
 
     private static int EmitRowidRangePosition(
