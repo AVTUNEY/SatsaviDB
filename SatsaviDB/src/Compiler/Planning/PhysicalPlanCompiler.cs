@@ -66,14 +66,14 @@ internal static partial class PhysicalPlanCompiler
             if (filteredAggregateAccessNode.AccessPath is { IndexName: not null } filteredAggregateAccessPath &&
                 filteredAggregateAccessKind is (AccessKind.IndexSeek or AccessKind.IndexRangeScan or
                     AccessKind.IndexMultiPointScan or AccessKind.IndexLikePrefixRangeScan) &&
-                TryFindCoveringAggregateReplacementAccessPath(
+                CoveringIndexPlanner.TryFindAggregateReplacementAccessPath(
                     planningSelect,
                     filteredAggregateTable,
                     filteredAggregateAccessPath,
                     schema,
                     out var coveringAggregateAccessPath))
             {
-                filteredAggregateAccessNode = CloneAccessNodeWithAccessPath(
+                filteredAggregateAccessNode = CoveringIndexPlanner.CloneAccessNodeWithAccessPath(
                     filteredAggregateAccessNode,
                     coveringAggregateAccessPath);
             }
@@ -119,7 +119,7 @@ internal static partial class PhysicalPlanCompiler
         if (accessPath?.IndexName != null &&
             accessKind is (AccessKind.IndexSeek or AccessKind.IndexRangeScan or
                 AccessKind.IndexMultiPointScan or AccessKind.IndexLikePrefixRangeScan) &&
-            TryFindCoveringReplacementAccessPath(
+            CoveringIndexPlanner.TryFindProjectionReplacementAccessPath(
                 executionSelect,
                 table,
                 projectedColumns,

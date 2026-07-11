@@ -556,8 +556,8 @@ internal static partial class PhysicalPlanCompiler
 
             const int tableCursor = 0;
             const int indexCursor = 1;
-            bool covering = OpenIndexForFilteredAggregate(
-                select, table, accessPath, Builder, _session.Schema, tableCursor, indexCursor, out var ctx, out var index);
+            bool covering = new CoveringIndexOpener(_session).OpenForFilteredAggregate(
+                select, table, accessPath, tableCursor, indexCursor, out var ctx, out var index);
 
             int resultBase = Builder.AllocReg(select.Columns.Count);
             int endLabel = Builder.MakeLabel();
@@ -575,8 +575,8 @@ internal static partial class PhysicalPlanCompiler
 
             const int tableCursor = 0;
             const int indexCursor = 1;
-            bool covering = OpenIndexForFilteredAggregate(
-                select, table, accessPath, Builder, _session.Schema, tableCursor, indexCursor, out var ctx, out var index);
+            bool covering = new CoveringIndexOpener(_session).OpenForFilteredAggregate(
+                select, table, accessPath, tableCursor, indexCursor, out var ctx, out var index);
 
             int resultBase = Builder.AllocReg(select.Columns.Count);
             int endLabel = Builder.MakeLabel();
@@ -594,8 +594,8 @@ internal static partial class PhysicalPlanCompiler
 
             const int tableCursor = 0;
             const int indexCursor = 1;
-            bool covering = OpenIndexForFilteredAggregate(
-                select, table, accessPath, Builder, _session.Schema, tableCursor, indexCursor, out var ctx, out var index);
+            bool covering = new CoveringIndexOpener(_session).OpenForFilteredAggregate(
+                select, table, accessPath, tableCursor, indexCursor, out var ctx, out var index);
 
             int resultBase = Builder.AllocReg(select.Columns.Count);
             int keyReg = ctx.AllocTemp();
@@ -622,8 +622,8 @@ internal static partial class PhysicalPlanCompiler
 
             const int tableCursor = 0;
             const int indexCursor = 1;
-            bool covering = OpenIndexForFilteredAggregate(
-                select, table, accessPath, Builder, _session.Schema, tableCursor, indexCursor, out var ctx, out var index);
+            bool covering = new CoveringIndexOpener(_session).OpenForFilteredAggregate(
+                select, table, accessPath, tableCursor, indexCursor, out var ctx, out var index);
 
             int resultBase = Builder.AllocReg(select.Columns.Count);
             int lowerReg = ctx.AllocTemp();
@@ -656,8 +656,8 @@ internal static partial class PhysicalPlanCompiler
 
             const int tableCursor = 0;
             const int indexCursor = 1;
-            bool covering = OpenIndexForFilteredAggregate(
-                select, table, accessPath, Builder, _session.Schema, tableCursor, indexCursor, out var ctx, out var index);
+            bool covering = new CoveringIndexOpener(_session).OpenForFilteredAggregate(
+                select, table, accessPath, tableCursor, indexCursor, out var ctx, out var index);
 
             int resultBase = Builder.AllocReg(select.Columns.Count);
             int endLabel = Builder.MakeLabel();

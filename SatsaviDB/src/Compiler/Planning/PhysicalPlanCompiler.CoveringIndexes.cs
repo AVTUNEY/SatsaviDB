@@ -7,6 +7,162 @@ namespace SatsaviDB.Compiler;
 
 internal static partial class PhysicalPlanCompiler
 {
+    private static class CoveringIndexPlanner
+    {
+        public static bool TryFindProjectionReplacementAccessPath(
+            Select select,
+            TableInfo table,
+            IReadOnlyList<ColumnInfo> projectedColumns,
+            QueryPlan accessPath,
+            bool needsSort,
+            DatabaseSchema schema,
+            out QueryPlan replacement)
+        {
+            replacement = accessPath;
+            var currentIndex = accessPath.IndexName == null ? null : schema.FindIndex(accessPath.IndexName);
+            if (currentIndex != null && CanUseCoveringIndex(select, table, currentIndex, projectedColumns))
+                return false;
+
+            foreach (var candidate in schema.IndexesForTable(table.Name))
+            {
+                if (accessPath.IndexName != null &&
+                    string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (candidate.WhereExpr != null ||
+                    !PlanMatchesIndexPrefix(accessPath, candidate) ||
+                    !CanUseCoveringIndex(select, table, candidate, projectedColumns))
+                {
+                    continue;
+                }
+
+                if (!needsSort &&
+                    select.OrderBy is { Count: > 0 } &&
+                    !ReplacementPreservesIndexOrder(select, accessPath, candidate))
+                {
+                    continue;
+                }
+
+                replacement = CloneAccessPathWithIndex(accessPath, candidate.Name);
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool TryFindAggregateReplacementAccessPath(
+            Select select,
+            TableInfo table,
+            QueryPlan accessPath,
+            DatabaseSchema schema,
+            out QueryPlan replacement)
+        {
+            replacement = accessPath;
+            var currentIndex = accessPath.IndexName == null ? null : schema.FindIndex(accessPath.IndexName);
+            if (currentIndex != null && CanUseCoveringIndexForAggregate(select, table, currentIndex))
+                return false;
+
+            foreach (var candidate in schema.IndexesForTable(table.Name))
+            {
+                if (accessPath.IndexName != null &&
+                    string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (candidate.WhereExpr != null ||
+                    !PlanMatchesIndexPrefix(accessPath, candidate) ||
+                    !CanUseCoveringIndexForAggregate(select, table, candidate))
+                {
+                    continue;
+                }
+
+                replacement = CloneAccessPathWithIndex(accessPath, candidate.Name);
+                return true;
+            }
+
+            return false;
+        }
+
+        public static PhysicalPlanNode CloneAccessNodeWithAccessPath(
+            PhysicalPlanNode source,
+            QueryPlan accessPath)
+        {
+            return new PhysicalPlanNode(source.Kind, source.Detail)
+            {
+                AccessPath = accessPath,
+                Table = source.Table,
+                Predicate = source.Predicate,
+                AggregateStrategy = source.AggregateStrategy,
+                EstimatedRows = source.EstimatedRows,
+                EstimatedCost = source.EstimatedCost
+            };
+        }
+    }
+
+    private sealed class CoveringIndexOpener
+    {
+        private readonly PhysicalCompileSession _session;
+
+        public CoveringIndexOpener(PhysicalCompileSession session)
+        {
+            _session = session;
+        }
+
+        public bool OpenForFilteredAggregate(
+            Select select,
+            TableInfo table,
+            QueryPlan accessPath,
+            int tableCursor,
+            int indexCursor,
+            out CompileContext ctx,
+            out IndexInfo? index)
+        {
+            index = _session.Schema.FindIndex(accessPath.IndexName!);
+            bool covering = index != null &&
+                CanUseCoveringIndexForAggregate(select, table, index);
+
+            if (covering)
+                _session.OpenReadIndex(accessPath.IndexName!, indexCursor);
+            else
+                _session.OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor);
+
+            ctx = _session.CreateSingleTableContext(select, table, tableCursor);
+            if (covering)
+                AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
+
+            return covering;
+        }
+
+        public bool OpenForProjection(
+            Select select,
+            TableInfo table,
+            IReadOnlyList<ColumnInfo> projectedColumns,
+            QueryPlan accessPath,
+            int tableCursor,
+            int indexCursor,
+            out CompileContext ctx,
+            out IndexInfo? index)
+        {
+            index = _session.Schema.FindIndex(accessPath.IndexName!);
+            bool covering = index != null &&
+                CanUseCoveringIndex(select, table, index, projectedColumns);
+
+            if (covering)
+                _session.OpenReadIndex(accessPath.IndexName!, indexCursor);
+            else
+                _session.OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor);
+
+            ctx = _session.CreateSingleTableContext(select, table, tableCursor);
+            if (covering)
+                AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
+
+            return covering;
+        }
+    }
+
     private static bool CanUseCoveringIndex(
         Select select,
         TableInfo table,
@@ -56,153 +212,6 @@ internal static partial class PhysicalPlanCompiler
         }
 
         return true;
-    }
-
-    private static bool OpenIndexForFilteredAggregate(
-        Select select,
-        TableInfo table,
-        QueryPlan accessPath,
-        VdbeBuilder b,
-        DatabaseSchema schema,
-        int tableCursor,
-        int indexCursor,
-        out CompileContext ctx,
-        out IndexInfo? index)
-    {
-        index = schema.FindIndex(accessPath.IndexName!);
-        bool covering = index != null &&
-            CanUseCoveringIndexForAggregate(select, table, index);
-
-        if (covering)
-            OpenReadIndex(accessPath.IndexName!, indexCursor, b);
-        else
-            OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
-
-        ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
-        if (covering)
-            AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
-
-        return covering;
-    }
-
-    private static bool OpenIndexForProjection(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        QueryPlan accessPath,
-        VdbeBuilder b,
-        DatabaseSchema schema,
-        int tableCursor,
-        int indexCursor,
-        out CompileContext ctx,
-        out IndexInfo? index)
-    {
-        index = schema.FindIndex(accessPath.IndexName!);
-        bool covering = index != null &&
-            CanUseCoveringIndex(select, table, index, projectedColumns);
-
-        if (covering)
-            OpenReadIndex(accessPath.IndexName!, indexCursor, b);
-        else
-            OpenReadTableAndIndex(table, accessPath.IndexName!, tableCursor, indexCursor, b);
-
-        ctx = CreateSingleTableContext(select, table, tableCursor, b, schema);
-        if (covering)
-            AddCoveringIndexOverrides(ctx, table, index!, tableCursor, indexCursor);
-
-        return covering;
-    }
-
-    private static bool TryFindCoveringReplacementAccessPath(
-        Select select,
-        TableInfo table,
-        IReadOnlyList<ColumnInfo> projectedColumns,
-        QueryPlan accessPath,
-        bool needsSort,
-        DatabaseSchema schema,
-        out QueryPlan replacement)
-    {
-        replacement = accessPath;
-        var currentIndex = accessPath.IndexName == null ? null : schema.FindIndex(accessPath.IndexName);
-        if (currentIndex != null && CanUseCoveringIndex(select, table, currentIndex, projectedColumns))
-            return false;
-
-        foreach (var candidate in schema.IndexesForTable(table.Name))
-        {
-            if (accessPath.IndexName != null &&
-                string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (candidate.WhereExpr != null ||
-                !PlanMatchesIndexPrefix(accessPath, candidate) ||
-                !CanUseCoveringIndex(select, table, candidate, projectedColumns))
-            {
-                continue;
-            }
-
-            if (!needsSort &&
-                select.OrderBy is { Count: > 0 } &&
-                !ReplacementPreservesIndexOrder(select, accessPath, candidate))
-            {
-                continue;
-            }
-
-            replacement = CloneAccessPathWithIndex(accessPath, candidate.Name);
-            return true;
-        }
-
-        return false;
-    }
-
-    private static bool TryFindCoveringAggregateReplacementAccessPath(
-        Select select,
-        TableInfo table,
-        QueryPlan accessPath,
-        DatabaseSchema schema,
-        out QueryPlan replacement)
-    {
-        replacement = accessPath;
-        var currentIndex = accessPath.IndexName == null ? null : schema.FindIndex(accessPath.IndexName);
-        if (currentIndex != null && CanUseCoveringIndexForAggregate(select, table, currentIndex))
-            return false;
-
-        foreach (var candidate in schema.IndexesForTable(table.Name))
-        {
-            if (accessPath.IndexName != null &&
-                string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (candidate.WhereExpr != null ||
-                !PlanMatchesIndexPrefix(accessPath, candidate) ||
-                !CanUseCoveringIndexForAggregate(select, table, candidate))
-            {
-                continue;
-            }
-
-            replacement = CloneAccessPathWithIndex(accessPath, candidate.Name);
-            return true;
-        }
-
-        return false;
-    }
-
-    private static PhysicalPlanNode CloneAccessNodeWithAccessPath(
-        PhysicalPlanNode source,
-        QueryPlan accessPath)
-    {
-        return new PhysicalPlanNode(source.Kind, source.Detail)
-        {
-            AccessPath = accessPath,
-            Table = source.Table,
-            Predicate = source.Predicate,
-            AggregateStrategy = source.AggregateStrategy,
-            EstimatedRows = source.EstimatedRows,
-            EstimatedCost = source.EstimatedCost
-        };
     }
 
     private static bool IsLikePrefixBackedIndexRange(QueryPlan accessPath)
