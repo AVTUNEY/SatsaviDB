@@ -3221,7 +3221,7 @@ public sealed partial class VdbeExecutor
                             cur.IndexData.Entries.Insert(pos, entry);
                         if (_v.Db is SatsaviConnection idxInsertConn)
                             idxInsertConn.RecordIndexInsert(cur.IndexData, entry);
-                        cur.IndexData.InvalidateExactKeyCache();
+                        cur.IndexData.InvalidateExactKeyCache(suppressRebuild: true);
                         break;
                     }
 
@@ -3239,7 +3239,7 @@ public sealed partial class VdbeExecutor
                             cur.IndexData.Entries.RemoveAt(pos);
                             if (_v.Db is SatsaviConnection idxDeleteConn)
                                 idxDeleteConn.RecordIndexDelete(cur.IndexData, removed);
-                            cur.IndexData.InvalidateExactKeyCache();
+                            cur.IndexData.InvalidateExactKeyCache(suppressRebuild: true);
                         }
 
                         break;

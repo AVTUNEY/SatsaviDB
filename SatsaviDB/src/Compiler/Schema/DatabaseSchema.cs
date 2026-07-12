@@ -86,7 +86,10 @@ public class DatabaseSchema
     public void RefreshStatistics()
     {
         foreach (var idx in _indexes.Values)
+        {
+            idx.AllowExactKeyCacheRebuild();
             RefreshIndexStatistics(idx);
+        }
         StatisticsVersion++;
     }
 

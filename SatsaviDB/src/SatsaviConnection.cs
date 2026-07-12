@@ -631,7 +631,7 @@ public sealed class SatsaviConnection : IDisposable
         if (_indexTransactionUndo == null)
             return;
 
-        _indexTransactionUndo.Add(IndexUndoEntry.ForInsert(index, CloneIndexEntry(entry)));
+        _indexTransactionUndo.Add(IndexUndoEntry.ForInsert(index, entry));
     }
 
     internal void RecordIndexDelete(IndexInfo index, IndexEntry entry)
@@ -639,7 +639,7 @@ public sealed class SatsaviConnection : IDisposable
         if (_indexTransactionUndo == null)
             return;
 
-        _indexTransactionUndo.Add(IndexUndoEntry.ForDelete(index, CloneIndexEntry(entry)));
+        _indexTransactionUndo.Add(IndexUndoEntry.ForDelete(index, entry));
     }
 
     private void RollbackIndexChanges()
@@ -672,16 +672,8 @@ public sealed class SatsaviConnection : IDisposable
                         index.Entries.Insert(pos, entry);
                 }
             }
-            index.InvalidateExactKeyCache();
+            index.InvalidateExactKeyCache(suppressRebuild: true);
         }
-    }
-
-    private static IndexEntry CloneIndexEntry(IndexEntry source)
-    {
-        var keys = new Mem[source.Keys.Length];
-        for (int k = 0; k < keys.Length; k++)
-            keys[k] = Mem.CloneMem(source.Keys[k]);
-        return new IndexEntry(keys, source.Rowid);
     }
 
     private enum IndexUndoKind
