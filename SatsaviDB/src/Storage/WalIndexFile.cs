@@ -74,8 +74,12 @@ internal sealed class WalIndexFile : IDisposable
         {
             long offset = ReaderBaseOffset + index * ReaderSlotSize;
             int read = RandomAccess.Read(_stream.SafeFileHandle, slot, offset);
-            if (read == ReaderSlotSize && BinaryPrimitives.ReadInt32LittleEndian(slot) != 0)
-                continue;
+            if (read == ReaderSlotSize)
+            {
+                int ownerPid = BinaryPrimitives.ReadInt32LittleEndian(slot);
+                if (ownerPid != 0 && IsProcessAlive(ownerPid))
+                    continue;
+            }
 
             slot.Clear();
             BinaryPrimitives.WriteInt32LittleEndian(slot, Environment.ProcessId);
@@ -194,6 +198,18 @@ internal sealed class WalIndexFile : IDisposable
         uint hash = 2166136261;
         foreach (byte value in bytes) hash = (hash ^ value) * 16777619;
         return hash;
+    }
+
+    private static bool IsProcessAlive(int processId)
+    {
+        if (processId == Environment.ProcessId) return true;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(processId);
+            return !process.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);

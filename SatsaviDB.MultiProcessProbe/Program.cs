@@ -44,12 +44,12 @@ try
                 return 0;
             }
 
-        case "wal-checkpoint-expect-busy":
+        case "wal-checkpoint-preserve-reader":
             using (var connection = DbHelperOpen(dbPath))
             {
                 connection.ExecuteNonQuery("PRAGMA journal_mode=WAL");
                 var busy = Convert.ToInt32(connection.ExecuteScalar("PRAGMA wal_checkpoint"));
-                return busy == 1 ? 0 : 3;
+                return busy == 0 && new FileInfo(dbPath + "-wal").Length > 32 ? 0 : 3;
             }
 
         case "wal-write-loop" when args.Length >= 3:

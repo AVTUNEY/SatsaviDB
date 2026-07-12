@@ -301,11 +301,18 @@ internal sealed class Wal
                     pages.Add((entry.Key, entry.Value));
                 pages.Sort(static (a, b) => a.Pgno.CompareTo(b.Pgno));
 
-                uint checkpointDbSize = _dbSize;
+                uint checkpointDbSize = 0;
+                Span<byte> commitHeader = stackalloc byte[FrameHeaderSize];
+                foreach (var frame in _frames)
+                {
+                    if (frame.FrameNo > safeFrame) break;
+                    if (_fd!.Read(commitHeader, FrameHeaderSize, FrameOffset(frame.FrameNo)) != ResultCode.OK)
+                        return ResultCode.IoErr;
+                    uint committedSize = BinaryPrimitives.ReadUInt32BigEndian(commitHeader[4..]);
+                    if (committedSize != 0) checkpointDbSize = committedSize;
+                }
                 foreach (var (pgno, frameNo) in pages)
                 {
-                    if (pgno > checkpointDbSize)
-                        checkpointDbSize = pgno;
                     long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
                     var rc = _fd!.Read(buf, _pageSize, walOffset);
                     if (rc != ResultCode.OK) return rc;

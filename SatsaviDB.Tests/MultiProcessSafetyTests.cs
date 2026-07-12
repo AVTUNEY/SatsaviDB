@@ -120,7 +120,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
         using var reader = command.ExecuteReader();
         Assert.True(reader.Read());
 
-        Assert.Equal(0, RunProbe("wal-checkpoint-expect-busy", _dbPath));
+        Assert.Equal(0, RunProbe("wal-checkpoint-preserve-reader", _dbPath));
 
         reader.Dispose();
         var checkpoint = DbHelper.Query(owner, "PRAGMA wal_checkpoint");

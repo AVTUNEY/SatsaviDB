@@ -7,6 +7,52 @@ namespace SatsaviDB.Tests;
 public sealed class WalPrototypeTests
 {
     [Fact]
+    public void Checkpoint_PreservesWalGenerationWhileReaderSnapshotIsActive()
+    {
+        var (readerConnection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+        try
+        {
+            DbHelper.Exec(readerConnection, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(readerConnection, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(readerConnection, "CREATE TABLE checkpoint_rows(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(readerConnection, "INSERT INTO checkpoint_rows VALUES (1, 'before')");
+
+            using var command = readerConnection.CreateCommand(
+                "SELECT id, value FROM checkpoint_rows ORDER BY id");
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+
+            using (var writer = DbHelper.OpenFile(dbPath))
+            {
+                writer.BusyTimeout = 1000;
+                DbHelper.Exec(writer, "BEGIN IMMEDIATE");
+                DbHelper.Exec(writer, "INSERT INTO checkpoint_rows VALUES (2, 'after')");
+                DbHelper.Exec(writer, "COMMIT");
+            }
+
+            long walSizeBefore = new FileInfo(dbPath + "-wal").Length;
+            using (var checkpointer = DbHelper.OpenFile(dbPath))
+            {
+                checkpointer.BusyTimeout = 1000;
+                DbHelper.Query(checkpointer, "PRAGMA wal_checkpoint");
+            }
+            Assert.Equal(walSizeBefore, new FileInfo(dbPath + "-wal").Length);
+            Assert.False(reader.Read());
+
+            reader.Dispose();
+            using (var checkpointer = DbHelper.OpenFile(dbPath))
+                DbHelper.Query(checkpointer, "PRAGMA wal_checkpoint");
+            Assert.Equal(32, new FileInfo(dbPath + "-wal").Length);
+        }
+        finally
+        {
+            readerConnection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void ActiveReader_KeepsStableWalSnapshotAcrossExternalCommit()
     {
         var (readerConnection, tempDir) = DbHelper.OpenFileInTempDirectory();

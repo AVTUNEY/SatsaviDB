@@ -969,9 +969,9 @@ public sealed class SatsaviConnection : IDisposable
             lease.Dispose();
             throw;
         }
-        // Autocommit writers retain the role until they yield it by reading or
-        // closing. Separate connections that need deterministic writer handoff
-        // use explicit write transactions, whose commit/rollback releases it.
+        // Page-image WAL records cannot yet merge independently rebased
+        // autocommit writers. Retain ownership until a read/close, while
+        // explicit transactions release deterministically at commit/rollback.
         _writerOwnership = lease;
         return NoopDisposable.Instance;
     }

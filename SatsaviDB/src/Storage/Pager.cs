@@ -637,7 +637,7 @@ internal sealed class Pager : IDisposable
         nLog = nCkpt = 0;
         if (_wal == null) return ResultCode.OK;
         Interlocked.Increment(ref _checkpointAttempts);
-        var rc = ObtainLock(LockType.Exclusive);
+        var rc = ObtainLock(LockType.Reserved);
         if (rc != ResultCode.OK)
         {
             if (rc == ResultCode.Busy) Interlocked.Increment(ref _checkpointBusy);
