@@ -6,10 +6,14 @@ internal readonly record struct WalIndexState(
     uint Salt1,
     uint Salt2,
     uint CommittedFrame,
-    uint DatabasePages)
+    uint DatabasePages,
+    uint FirstMappedFrame,
+    uint MappedFrameCount)
 {
-    public static WalIndexState Empty => new(0, 0, 0, 0, 0, 0);
+    public static WalIndexState Empty => new(0, 0, 0, 0, 0, 0, 0, 0);
 }
+
+internal readonly record struct WalFrameMapEntry(uint FrameNo, uint PageNo);
 
 internal readonly record struct WalReaderSnapshot(
     uint Generation,

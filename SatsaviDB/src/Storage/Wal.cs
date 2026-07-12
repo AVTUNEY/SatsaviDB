@@ -24,6 +24,7 @@ internal sealed class Wal
     private uint _dbSize;
     private uint _salt1, _salt2;
     private uint _generation;
+    private ulong _snapshotSequence;
     private bool _readLock;
 
     private readonly Dictionary<uint, uint> _index = new();
@@ -76,6 +77,10 @@ internal sealed class Wal
             _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize);
         }
 
+        var openedState = _sharedIndex.ReadState();
+        _snapshotSequence = openedState.Sequence;
+        _generation = openedState.Generation;
+
         return ResultCode.OK;
     }
 
@@ -92,8 +97,15 @@ internal sealed class Wal
     public ResultCode Sync(SyncFlags flags)
         => _fd?.Sync(flags) ?? ResultCode.OK;
 
-    public void PublishCommit()
-        => _sharedIndex?.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize);
+    public ResultCode PublishCommit()
+    {
+        if (_sharedIndex == null) return ResultCode.OK;
+        if (!_sharedIndex.TryPublish(_snapshotSequence, _generation, _salt1, _salt2,
+            _nFrames, _dbSize, out var published))
+            return ResultCode.Busy;
+        _snapshotSequence = published.Sequence;
+        return ResultCode.OK;
+    }
 
     public IDisposable? RegisterReaderSnapshot(int timeoutMilliseconds)
         => _sharedIndex?.RegisterReader(
@@ -134,6 +146,8 @@ internal sealed class Wal
             if (published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
                 published.CommittedFrame < _nFrames)
                 TrimSnapshotTo(published.CommittedFrame);
+            _snapshotSequence = published.Sequence;
+            _generation = published.Generation;
             return ResultCode.OK;
         }
         finally
@@ -363,7 +377,12 @@ internal sealed class Wal
                 _dbSize = 0;
                 WriteWalHeader();
                 _generation++;
-                _sharedIndex?.Publish(_generation, _salt1, _salt2, 0, 0);
+                if (_sharedIndex != null)
+                {
+                    var published = _sharedIndex.Publish(
+                        _generation, _salt1, _salt2, 0, 0);
+                    _snapshotSequence = published.Sequence;
+                }
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
 
                 var truncateRc = _fd!.Truncate(WalHeaderSize);
@@ -385,6 +404,7 @@ internal sealed class Wal
             checkpointWriter?.Dispose();
         }
     }
+
 
     private long FrameOffset(uint frameNo)
         => WalHeaderSize + ((long)(frameNo - 1)) * (_pageSize + FrameHeaderSize);

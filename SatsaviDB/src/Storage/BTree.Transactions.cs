@@ -85,6 +85,7 @@ internal sealed partial class BTree
         if (!forceCacheReload && bt.Pager.WalSnapshotVersion == priorWalVersion)
             return ResultCode.OK;
 
+        TripAllCursors((int)ResultCode.Abort, writeOnly: false);
         bt.Page1?.DbPage?.Let(bt.Pager.Unref);
         bt.Page1 = null;
         bt.Pager.ClearCache();

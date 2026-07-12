@@ -364,7 +364,12 @@ internal sealed class Pager : IDisposable
                     rc = _wal.Sync(SyncType(_flags));
                     if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
                     PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
-                    _wal.PublishCommit();
+                    rc = _wal.PublishCommit();
+                    if (rc != ResultCode.OK)
+                    {
+                        _wal.SavePointUndo(walData);
+                        return rc;
+                    }
                 }
             }
             else

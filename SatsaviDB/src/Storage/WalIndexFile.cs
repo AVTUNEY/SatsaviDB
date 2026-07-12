@@ -6,7 +6,7 @@ namespace SatsaviDB.Storage;
 internal sealed class WalIndexFile : IDisposable
 {
     private const ulong Magic = 0x53415453484D3031; // SATSHM01
-    private const uint Version = 1;
+    private const uint Version = 2;
     private const int HeaderSize = 64;
     private const int HeaderCopies = 2;
     private const long CoordinationLockOffset = HeaderSize * HeaderCopies;
@@ -14,6 +14,9 @@ internal sealed class WalIndexFile : IDisposable
     private const long ReaderBaseOffset = 4096;
     private const int ReaderSlotSize = 32;
     internal const int ReaderSlotCount = 64;
+    private const int FrameMapCapacity = 8192;
+    private const int FrameMapEntrySize = 8;
+    private const long FrameMapBaseOffset = ReaderBaseOffset + ReaderSlotCount * ReaderSlotSize;
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProcessLocks =
         new(StringComparer.OrdinalIgnoreCase);
@@ -27,7 +30,7 @@ internal sealed class WalIndexFile : IDisposable
         _path = Path.GetFullPath(databasePath) + "-shm";
         _stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
             FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess);
-        long required = ReaderBaseOffset + ReaderSlotCount * ReaderSlotSize;
+        long required = FrameMapBaseOffset + FrameMapCapacity * FrameMapEntrySize;
         if (_stream.Length < required)
             _stream.SetLength(required);
     }
@@ -45,19 +48,108 @@ internal sealed class WalIndexFile : IDisposable
     }
 
     public WalIndexState Publish(uint generation, uint salt1, uint salt2,
-        uint committedFrame, uint databasePages)
+        uint committedFrame, uint databasePages,
+        IReadOnlyList<(uint FrameNo, uint Pgno)>? frames = null)
     {
         ThrowIfDisposed();
         using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
         var prior = ReadState();
+        return PublishLocked(prior, generation, salt1, salt2, committedFrame,
+            databasePages, frames);
+    }
+
+    public bool TryPublish(ulong expectedSequence, uint generation, uint salt1,
+        uint salt2, uint committedFrame, uint databasePages,
+        out WalIndexState published)
+    {
+        ThrowIfDisposed();
+        using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
+        var prior = ReadState();
+        if (prior.Sequence != expectedSequence)
+        {
+            published = prior;
+            return false;
+        }
+        published = PublishLocked(prior, generation, salt1, salt2,
+            committedFrame, databasePages, frames: null);
+        return true;
+    }
+
+    private WalIndexState PublishLocked(WalIndexState prior, uint generation,
+        uint salt1, uint salt2, uint committedFrame, uint databasePages,
+        IReadOnlyList<(uint FrameNo, uint Pgno)>? frames)
+    {
+        uint firstMappedFrame = 0;
+        uint mappedFrameCount = 0;
+        if (committedFrame > 0 && frames != null)
+        {
+            firstMappedFrame = committedFrame >= FrameMapCapacity
+                ? committedFrame - FrameMapCapacity + 1
+                : 1;
+            mappedFrameCount = committedFrame - firstMappedFrame + 1;
+            Span<byte> entry = stackalloc byte[FrameMapEntrySize];
+            int source = frames.Count - 1;
+            for (uint frameNo = committedFrame; frameNo >= firstMappedFrame; frameNo--)
+            {
+                while (source >= 0 && frames[source].FrameNo > frameNo) source--;
+                if (source < 0 || frames[source].FrameNo != frameNo)
+                {
+                    firstMappedFrame = 0;
+                    mappedFrameCount = 0;
+                    break;
+                }
+                BinaryPrimitives.WriteUInt32LittleEndian(entry, frameNo);
+                BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], frames[source].Pgno);
+                long mapOffset = FrameMapBaseOffset +
+                    (frameNo % FrameMapCapacity) * FrameMapEntrySize;
+                RandomAccess.Write(_stream.SafeFileHandle, entry, mapOffset);
+                if (frameNo == firstMappedFrame) break;
+                source--;
+            }
+        }
         var next = new WalIndexState(prior.Sequence + 1, generation, salt1, salt2,
-            committedFrame, databasePages);
+            committedFrame, databasePages, firstMappedFrame, mappedFrameCount);
         long offset = (next.Sequence & 1) == 0 ? 0 : HeaderSize;
         Span<byte> header = stackalloc byte[HeaderSize];
         EncodeHeader(header, next);
         RandomAccess.Write(_stream.SafeFileHandle, header, offset);
         _stream.Flush(flushToDisk: true);
         return next;
+    }
+
+    public bool TryReadFrameMap(WalIndexState snapshot, uint afterFrame,
+        List<WalFrameMapEntry> destination)
+    {
+        ThrowIfDisposed();
+        destination.Clear();
+        if (snapshot.CommittedFrame <= afterFrame) return true;
+        uint first = afterFrame + 1;
+        if (snapshot.FirstMappedFrame == 0 || first < snapshot.FirstMappedFrame ||
+            snapshot.MappedFrameCount == 0)
+            return false;
+
+        Span<byte> entry = stackalloc byte[FrameMapEntrySize];
+        for (uint frameNo = first; frameNo <= snapshot.CommittedFrame; frameNo++)
+        {
+            long offset = FrameMapBaseOffset +
+                (frameNo % FrameMapCapacity) * FrameMapEntrySize;
+            if (RandomAccess.Read(_stream.SafeFileHandle, entry, offset) != FrameMapEntrySize ||
+                BinaryPrimitives.ReadUInt32LittleEndian(entry) != frameNo)
+            {
+                destination.Clear();
+                return false;
+            }
+            destination.Add(new WalFrameMapEntry(
+                frameNo, BinaryPrimitives.ReadUInt32LittleEndian(entry[4..])));
+        }
+
+        var confirmed = ReadState();
+        if (confirmed.Sequence != snapshot.Sequence)
+        {
+            destination.Clear();
+            return false;
+        }
+        return true;
     }
 
     public IDisposable AcquireWriter(int timeoutMilliseconds, CancellationToken cancellationToken)
@@ -175,7 +267,9 @@ internal sealed class WalIndexFile : IDisposable
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[28..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[32..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[36..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(buffer[40..]));
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[40..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[44..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[48..]));
         return true;
     }
 
@@ -190,6 +284,8 @@ internal sealed class WalIndexFile : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(buffer[32..], state.Salt2);
         BinaryPrimitives.WriteUInt32LittleEndian(buffer[36..], state.CommittedFrame);
         BinaryPrimitives.WriteUInt32LittleEndian(buffer[40..], state.DatabasePages);
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer[44..], state.FirstMappedFrame);
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer[48..], state.MappedFrameCount);
         BinaryPrimitives.WriteUInt32LittleEndian(buffer[56..], Checksum(buffer[..56]));
     }
 
