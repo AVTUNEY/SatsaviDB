@@ -30,8 +30,18 @@ public sealed class SatsaviConnection : IDisposable
     private List<IndexUndoEntry>? _indexTransactionUndo;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
+    private int _busyTimeout;
     public bool EnableQueryPlanCache { get; set; } = true;
     public QueryPlanCache QueryPlanCache => _queryPlanCache;
+    public int BusyTimeout
+    {
+        get => _busyTimeout;
+        set
+        {
+            _busyTimeout = Math.Max(0, value);
+            _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
+        }
+    }
 
     public DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
@@ -77,7 +87,7 @@ public sealed class SatsaviConnection : IDisposable
             cs = cs["DataSource=".Length..].Trim();
         if (cs.Length >= 2 && cs[0] == '"' && cs[^1] == '"')
             cs = cs[1..^1];
-        return cs;
+        return string.IsNullOrWhiteSpace(cs) ? "database.satsavi" : cs;
     }
 
     public bool IsOpen => _open && !_disposed;
@@ -114,7 +124,7 @@ public sealed class SatsaviConnection : IDisposable
 
         string dataSource = ParseDataSource();
 
-        if (string.IsNullOrEmpty(dataSource) || dataSource == ":memory:")
+        if (dataSource == ":memory:")
         {
             var memoryVfs = VirtualFileSystemFactory?.Invoke(":memory:") ?? MemoryVfs.Instance;
             VfsRegistry.Register(memoryVfs, makeDefault: true);
@@ -140,6 +150,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         _open = true;
+        _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
         LoadSchema();
     }
 
@@ -579,7 +590,7 @@ public sealed class SatsaviConnection : IDisposable
 
         var rc = _btree?.BeginTrans(wrflag, out _ ) ?? ResultCode.OK;
         if (rc != ResultCode.OK)
-            throw new SatsaviException("Cannot begin transaction.", rc);
+            throw new SatsaviException($"Cannot begin transaction: {rc}.", rc);
 
         OnExplicitTransactionStarted();
         _indexTransactionUndo = new List<IndexUndoEntry>();

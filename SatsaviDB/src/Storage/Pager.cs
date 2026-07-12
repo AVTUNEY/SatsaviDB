@@ -51,6 +51,7 @@ internal sealed class Pager : IDisposable
     private Bitvec? _pInJournal;
 
     private Func<int, bool>? _xBusy;
+    private int _busyTimeoutMs;
 
     private Wal? _wal;
 
@@ -630,6 +631,7 @@ internal sealed class Pager : IDisposable
     }
 
     public void SetBusyHandler(Func<int, bool>? xBusy) => _xBusy = xBusy;
+    public void SetBusyTimeout(int milliseconds) => _busyTimeoutMs = Math.Max(0, milliseconds);
 
     private byte[]? _tmpSpace;
     private byte[]? _journalRecBuf;
@@ -957,10 +959,31 @@ internal sealed class Pager : IDisposable
         if (_memDb || _fd == null) return ResultCode.OK;
         if (_eLock >= type) return ResultCode.OK;
 
-        var rc = _fd.Lock(type);
-        if (rc != ResultCode.OK) return rc;
-        _eLock = type;
-        return ResultCode.OK;
+        var started = _busyTimeoutMs > 0 ? Stopwatch.StartNew() : null;
+        int attempt = 0;
+        while (true)
+        {
+            var rc = _fd.Lock(type);
+            if (rc == ResultCode.OK)
+            {
+                _eLock = type;
+                return ResultCode.OK;
+            }
+            if (rc != ResultCode.Busy) return rc;
+
+            attempt++;
+            if (_xBusy != null)
+            {
+                if (!_xBusy(attempt)) return rc;
+            }
+            else
+            {
+                if (started == null || started.ElapsedMilliseconds >= _busyTimeoutMs)
+                    return rc;
+                int remaining = _busyTimeoutMs - (int)started.ElapsedMilliseconds;
+                Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
+            }
+        }
     }
 
     private void UnlockDb(LockType type)

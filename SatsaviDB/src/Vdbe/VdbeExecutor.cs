@@ -5113,6 +5113,7 @@ public sealed partial class VdbeExecutor
                             {
                                 case "auto_vacuum": siConn.AutoVacuum = siVal; break;
                                 case "wal_autocheckpoint": siConn.WalAutoCheckpoint = siVal; break;
+                                case "busy_timeout": siConn.BusyTimeout = siVal; break;
                             }
                         }
 
@@ -5128,6 +5129,7 @@ public sealed partial class VdbeExecutor
                             {
                                 "auto_vacuum" => giConn.AutoVacuum,
                                 "wal_autocheckpoint" => giConn.WalAutoCheckpoint,
+                                "busy_timeout" => giConn.BusyTimeout,
                                 _ => 0,
                             };
                             aMem[op.P2].SetInt64(giVal);

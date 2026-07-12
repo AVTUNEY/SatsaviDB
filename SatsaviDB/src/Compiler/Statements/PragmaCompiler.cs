@@ -347,12 +347,20 @@ internal static class PragmaCompiler
 
             case "busy_timeout":
                 {
-                    if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
-                    b.SetNumCols(1); b.SetColName(0, 0, "timeout");
                     int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, 0, r);
-                    b.AddOp2(Opcode.ResultRow, r, 1);
-                    b.AddOp0(Opcode.Halt);
+                    if (pr.Value != null)
+                    {
+                        int timeout = pr.Value.Kind == ExprKind.Lit_Int ? (int)Math.Max(0, pr.Value.IntVal) : 0;
+                        b.AddOp4Str(Opcode.SetDbInt, timeout, r, 0, "busy_timeout");
+                        b.AddOp0(Opcode.Halt); b.SetNumCols(0);
+                    }
+                    else
+                    {
+                        b.SetNumCols(1); b.SetColName(0, 0, "timeout");
+                        b.AddOp4Str(Opcode.GetDbInt, 0, r, 0, "busy_timeout");
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.AddOp0(Opcode.Halt);
+                    }
                     return;
                 }
 

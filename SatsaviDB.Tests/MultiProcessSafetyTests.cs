@@ -28,13 +28,13 @@ public sealed class MultiProcessSafetyTests : IDisposable
     }
 
     [Fact]
-    public void SecondProcess_CannotOpenDatabaseWhileCurrentProcessOwnsIt()
+    public void SecondProcess_CanOpenDatabaseWhileCurrentProcessHasConnection()
     {
         using var owner = DbHelper.OpenFile(_dbPath);
 
         var exitCode = RunProbe("open", _dbPath);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(0, exitCode);
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
     }
 
     [Fact]
-    public void CurrentProcess_CannotOpenDatabaseWhileSecondProcessOwnsIt()
+    public void CurrentProcess_CanOpenDatabaseWhileSecondProcessHasConnection()
     {
         var readyPath = Path.Combine(_tempDir, "ready.txt");
         var stopPath = Path.Combine(_tempDir, "stop.txt");
@@ -60,7 +60,31 @@ public sealed class MultiProcessSafetyTests : IDisposable
         {
             WaitForFile(readyPath);
 
-            Assert.Throws<SatsaviException>(() => DbHelper.OpenFile(_dbPath));
+            using var concurrent = DbHelper.OpenFile(_dbPath);
+            Assert.Equal("one", DbHelper.Scalar(concurrent, "SELECT value FROM items WHERE id = 1"));
+        }
+        finally
+        {
+            File.WriteAllText(stopPath, "stop");
+            if (!child.WaitForExit(5000))
+                child.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
+    public void SecondProcessWriter_BlocksCurrentProcessWriter_ButAllowsReader()
+    {
+        var readyPath = Path.Combine(_tempDir, "writer-ready.txt");
+        var stopPath = Path.Combine(_tempDir, "writer-stop.txt");
+        using var child = StartProbe("hold-write", _dbPath, readyPath, stopPath);
+
+        try
+        {
+            WaitForFile(readyPath);
+            using var concurrent = DbHelper.OpenFile(_dbPath);
+
+            Assert.Equal("one", DbHelper.Scalar(concurrent, "SELECT value FROM items WHERE id = 1"));
+            Assert.Throws<SatsaviException>(() => DbHelper.Exec(concurrent, "BEGIN IMMEDIATE"));
         }
         finally
         {

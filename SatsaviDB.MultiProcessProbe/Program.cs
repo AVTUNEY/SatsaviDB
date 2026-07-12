@@ -25,6 +25,17 @@ try
                 return 0;
             }
 
+        case "hold-write" when args.Length >= 4:
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                connection.ExecuteNonQuery("BEGIN IMMEDIATE");
+                File.WriteAllText(args[2], "ready");
+                while (!File.Exists(args[3]))
+                    Thread.Sleep(25);
+                connection.ExecuteNonQuery("ROLLBACK");
+                return 0;
+            }
+
         default:
             return 64;
     }
