@@ -6,6 +6,9 @@ param(
     [string]$Scenario = "all",
     [string]$Configuration = "Release",
     [string]$OutputDir = "perf-results",
+    [string]$Storage = "memory",
+    [string]$Journal = "rollback",
+    [switch]$InstrumentVfs,
     [switch]$NoBuild,
     [string]$InputCsv = ""
 )
@@ -51,11 +54,20 @@ $headers = @(
     "rows",
     "total_ms",
     "avg_ms",
+    "p95_ms",
+    "p99_ms",
     "rows_per_sec",
     "allocated_bytes",
     "gen0",
     "gen1",
-    "gen2"
+    "gen2",
+    "vfs_read_calls",
+    "vfs_write_calls",
+    "vfs_sync_calls",
+    "vfs_full_sync_calls",
+    "vfs_bytes_read",
+    "vfs_bytes_written",
+    "vfs_max_file_size"
 )
 
 if ($InputCsv -ne "") {
@@ -78,8 +90,13 @@ else {
         "--warmup", $Warmup.ToString([System.Globalization.CultureInfo]::InvariantCulture),
         "--runs", $Runs.ToString([System.Globalization.CultureInfo]::InvariantCulture),
         "--scenario", $Scenario,
+        "--storage", $Storage,
+        "--journal", $Journal,
         "--sqlite"
     )
+    if ($InstrumentVfs) {
+        $args += "--instrument-vfs"
+    }
 
     $output = & dotnet @args
     $output | Set-Content -Path $rawLogPath
@@ -103,6 +120,10 @@ $summary = foreach ($group in ($rowsData | Group-Object scenario)) {
 
     $satsaviAvgMs = ($satsavi | ForEach-Object { Convert-ToNumber $_.avg_ms } | Measure-Object -Average).Average
     $sqliteAvgMs = ($sqlite | ForEach-Object { Convert-ToNumber $_.avg_ms } | Measure-Object -Average).Average
+    $satsaviP95Ms = ($satsavi | ForEach-Object { Convert-ToNumber $_.p95_ms } | Measure-Object -Average).Average
+    $sqliteP95Ms = ($sqlite | ForEach-Object { Convert-ToNumber $_.p95_ms } | Measure-Object -Average).Average
+    $satsaviP99Ms = ($satsavi | ForEach-Object { Convert-ToNumber $_.p99_ms } | Measure-Object -Average).Average
+    $sqliteP99Ms = ($sqlite | ForEach-Object { Convert-ToNumber $_.p99_ms } | Measure-Object -Average).Average
     $satsaviAlloc = ($satsavi | ForEach-Object { Convert-ToNumber $_.allocated_bytes } | Measure-Object -Average).Average
     $sqliteAlloc = ($sqlite | ForEach-Object { Convert-ToNumber $_.allocated_bytes } | Measure-Object -Average).Average
     $satsaviRows = ($satsavi | ForEach-Object { Convert-ToNumber $_.rows } | Measure-Object -Average).Average
@@ -113,6 +134,10 @@ $summary = foreach ($group in ($rowsData | Group-Object scenario)) {
         rows = [math]::Round($satsaviRows, 0)
         satsavi_ms = $satsaviAvgMs
         sqlite_ms = $sqliteAvgMs
+        satsavi_p95_ms = $satsaviP95Ms
+        sqlite_p95_ms = $sqliteP95Ms
+        satsavi_p99_ms = $satsaviP99Ms
+        sqlite_p99_ms = $sqliteP99Ms
         speed_ratio = if ($sqliteAvgMs -eq 0) { 0 } else { $satsaviAvgMs / $sqliteAvgMs }
         satsavi_alloc = $satsaviAlloc
         sqlite_alloc = $sqliteAlloc
@@ -139,10 +164,10 @@ function Add-ScenarioTable($builder, $title, $items, $limit) {
         return
     }
 
-    [void]$builder.AppendLine("| Scenario | Category | Satsavi ms | SQLite ms | Speed ratio | Satsavi alloc | SQLite alloc | Alloc ratio |")
-    [void]$builder.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|")
+    [void]$builder.AppendLine("| Scenario | Category | Satsavi ms | SQLite ms | Satsavi p95 | SQLite p95 | Satsavi p99 | SQLite p99 | Speed ratio | Satsavi alloc | SQLite alloc | Alloc ratio |")
+    [void]$builder.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     foreach ($item in ($items | Select-Object -First $limit)) {
-        [void]$builder.AppendLine("| ``$($item.scenario)`` | $($item.category) | $(Format-Ms $item.satsavi_ms) | $(Format-Ms $item.sqlite_ms) | $(Format-Ratio $item.speed_ratio)x | $(Format-Bytes $item.satsavi_alloc) | $(Format-Bytes $item.sqlite_alloc) | $(Format-Ratio $item.alloc_ratio)x |")
+        [void]$builder.AppendLine("| ``$($item.scenario)`` | $($item.category) | $(Format-Ms $item.satsavi_ms) | $(Format-Ms $item.sqlite_ms) | $(Format-Ms $item.satsavi_p95_ms) | $(Format-Ms $item.sqlite_p95_ms) | $(Format-Ms $item.satsavi_p99_ms) | $(Format-Ms $item.sqlite_p99_ms) | $(Format-Ratio $item.speed_ratio)x | $(Format-Bytes $item.satsavi_alloc) | $(Format-Bytes $item.sqlite_alloc) | $(Format-Ratio $item.alloc_ratio)x |")
     }
 }
 
@@ -155,6 +180,9 @@ $report = [System.Text.StringBuilder]::new()
 [void]$report.AppendLine("- Warmup: $Warmup")
 [void]$report.AppendLine("- Runs: $Runs")
 [void]$report.AppendLine("- Scenario filter: $Scenario")
+[void]$report.AppendLine("- Storage: $Storage")
+[void]$report.AppendLine("- Journal: $Journal")
+[void]$report.AppendLine("- Instrument VFS: $InstrumentVfs")
 if ($rawLogPath -ne "") {
     [void]$report.AppendLine("- Raw log: ``$rawLogPath``")
 }

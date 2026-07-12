@@ -66,6 +66,8 @@ public class DatabaseSchema
     public IndexInfo? FindIndex(string name)
         => _indexes.TryGetValue(name, out var idx) ? idx : null;
 
+    public IEnumerable<IndexInfo> AllIndexes() => _indexes.Values;
+
     public void DropIndex(string name)
     {
         if (_indexes.TryGetValue(name, out var idx))
@@ -84,7 +86,10 @@ public class DatabaseSchema
     public void RefreshStatistics()
     {
         foreach (var idx in _indexes.Values)
+        {
+            idx.AllowExactKeyCacheRebuild();
             RefreshIndexStatistics(idx);
+        }
         StatisticsVersion++;
     }
 

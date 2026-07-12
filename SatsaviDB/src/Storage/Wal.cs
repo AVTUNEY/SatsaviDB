@@ -20,6 +20,7 @@ internal sealed class Wal
     private string _walPath = "";
     private int _pageSize;
     private uint _nFrames;
+    private uint _dbSize;
     private uint _salt1, _salt2;
     private bool _readLock;
 
@@ -55,6 +56,11 @@ internal sealed class Wal
         _fd = null;
         return ResultCode.OK;
     }
+
+    public ResultCode Sync(SyncFlags flags)
+        => _fd?.Sync(flags) ?? ResultCode.OK;
+
+    public uint DbSize => _dbSize;
 
     public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)
     {
@@ -108,6 +114,8 @@ internal sealed class Wal
 
             _index[pgno] = frameNo;
             _frames.Add((frameNo, pgno));
+            if (commitDbSize != 0)
+                _dbSize = commitDbSize;
             return ResultCode.OK;
         }
         finally
@@ -144,6 +152,17 @@ internal sealed class Wal
                 }
             }
             _nFrames = walData;
+            _dbSize = 0;
+            Span<byte> hdr = stackalloc byte[FrameHeaderSize];
+            foreach (var frame in _frames)
+            {
+                long offset = FrameOffset(frame.FrameNo);
+                if (_fd!.Read(hdr, FrameHeaderSize, offset) != ResultCode.OK)
+                    continue;
+                uint commitDbSize = BinaryPrimitives.ReadUInt32BigEndian(hdr[4..]);
+                if (commitDbSize != 0)
+                    _dbSize = commitDbSize;
+            }
         }
         finally
         {
@@ -164,8 +183,16 @@ internal sealed class Wal
             byte[] buf = ArrayPool<byte>.Shared.Rent(_pageSize);
             try
             {
-                foreach (var (frameNo, pgno) in _frames)
+                var pages = new List<(uint Pgno, uint FrameNo)>(_index.Count);
+                foreach (var entry in _index)
+                    pages.Add((entry.Key, entry.Value));
+                pages.Sort(static (a, b) => a.Pgno.CompareTo(b.Pgno));
+
+                uint checkpointDbSize = _dbSize;
+                foreach (var (pgno, frameNo) in pages)
                 {
+                    if (pgno > checkpointDbSize)
+                        checkpointDbSize = pgno;
                     long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
                     var rc = _fd!.Read(buf, _pageSize, walOffset);
                     if (rc != ResultCode.OK) return rc;
@@ -173,13 +200,33 @@ internal sealed class Wal
                     long dbOffset = ((long)pgno - 1) * _pageSize;
                     rc = dbFile.Write(buf, _pageSize, dbOffset);
                     if (rc != ResultCode.OK) return rc;
+                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointPageWrite);
                     nCkpt++;
                 }
+
+                if (checkpointDbSize > 0)
+                {
+                    var rc = dbFile.Read(buf, _pageSize, 0);
+                    if (rc != ResultCode.OK) return rc;
+                    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(DbHeader.DbSizeOffset), checkpointDbSize);
+                    rc = dbFile.Write(buf, _pageSize, 0);
+                    if (rc != ResultCode.OK) return rc;
+                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointPageWrite);
+                }
+
+                var syncRc = dbFile.Sync(SyncFlags.Full);
+                if (syncRc != ResultCode.OK) return syncRc;
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointDbSync);
 
                 _index.Clear();
                 _frames.Clear();
                 _nFrames = 0;
+                _dbSize = 0;
                 WriteWalHeader();
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
+
+                syncRc = _fd!.Sync(SyncFlags.Full);
+                if (syncRc != ResultCode.OK) return syncRc;
 
                 return ResultCode.OK;
             }
@@ -210,6 +257,7 @@ internal sealed class Wal
 
         uint frameNo = 0;
         uint committedFrameNo = 0;
+        uint committedDbSize = 0;
         var pendingIndex = new Dictionary<uint, uint>();
         var pendingFrames = new List<(uint FrameNo, uint Pgno)>();
         Span<byte> fhdr = stackalloc byte[FrameHeaderSize];
@@ -232,8 +280,8 @@ internal sealed class Wal
                 if (calcC1 != storedC1 || calcC2 != storedC2) break;
 
                 pendingIndex[pgno] = frameNo;
-                pendingFrames.Add((frameNo, pgno));
 
+                pendingFrames.Add((frameNo, pgno));
                 uint commitDbSize = BinaryPrimitives.ReadUInt32BigEndian(fhdr[4..]);
                 if (commitDbSize != 0)
                 {
@@ -243,9 +291,11 @@ internal sealed class Wal
                     _frames.Clear();
                     _frames.AddRange(pendingFrames);
                     committedFrameNo = frameNo;
+                    committedDbSize = commitDbSize;
                 }
             }
             _nFrames = committedFrameNo;
+            _dbSize = committedDbSize;
             return true;
         }
         finally

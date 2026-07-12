@@ -405,24 +405,35 @@ public static class VdbeMem
         switch (serialType)
         {
             case 0: m.Flags = MemFlags.Null; return 0;
-            case 1: m.SetInt64((sbyte)buf[0]); return 1;
-            case 2: m.SetInt64(BinaryPrimitives.ReadInt16BigEndian(buf)); return 2;
+            case 1:
+                if (buf.Length < 1) { m.SetNull(); return 0; }
+                m.SetInt64((sbyte)buf[0]); return 1;
+            case 2:
+                if (buf.Length < 2) { m.SetNull(); return 0; }
+                m.SetInt64(BinaryPrimitives.ReadInt16BigEndian(buf)); return 2;
             case 3:
                 {
+                    if (buf.Length < 3) { m.SetNull(); return 0; }
                     long v = ((sbyte)buf[0] << 16) | (buf[1] << 8) | buf[2];
                     m.SetInt64(v); return 3;
                 }
-            case 4: m.SetInt64(BinaryPrimitives.ReadInt32BigEndian(buf)); return 4;
+            case 4:
+                if (buf.Length < 4) { m.SetNull(); return 0; }
+                m.SetInt64(BinaryPrimitives.ReadInt32BigEndian(buf)); return 4;
             case 5:
                 {
+                    if (buf.Length < 6) { m.SetNull(); return 0; }
                     long v = ((long)(sbyte)buf[0] << 40) | ((long)buf[1] << 32)
                            | ((long)buf[2] << 24) | ((long)buf[3] << 16)
                            | ((long)buf[4] << 8) | buf[5];
                     m.SetInt64(v); return 6;
                 }
-            case 6: m.SetInt64(BinaryPrimitives.ReadInt64BigEndian(buf)); return 8;
+            case 6:
+                if (buf.Length < 8) { m.SetNull(); return 0; }
+                m.SetInt64(BinaryPrimitives.ReadInt64BigEndian(buf)); return 8;
             case 7:
                 {
+                    if (buf.Length < 8) { m.SetNull(); return 0; }
                     long bits = BinaryPrimitives.ReadInt64BigEndian(buf);
                     m.SetDouble(BitConverter.Int64BitsToDouble(bits));
                     return 8;
@@ -432,10 +443,16 @@ public static class VdbeMem
         }
 
         int len = SerialTypeLen(serialType);
+        if (len > buf.Length)
+        {
+            m.SetNull();
+            return 0;
+        }
+
         if (len > 0)
         {
             if ((serialType & 1) != 0)
-                m.SetStringSpan(buf[..len]);
+                SetDecodedText(ref m, buf[..len]);
             else
                 m.SetBlobSpan(buf[..len]);
         }

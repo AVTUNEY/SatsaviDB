@@ -454,10 +454,35 @@ internal static class DdlCompiler
 
     private static void CompileDropIndex(DropIndexStmt di, VdbeBuilder b, DatabaseSchema schema)
     {
-
-        schema.DropIndex(di.Index);
-
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
+
+        bool indexExists = schema.FindIndex(di.Index) != null;
+        if (!di.IfExists || indexExists)
+            schema.DropIndex(di.Index);
+
+        if (indexExists || !di.IfExists)
+        {
+            int nameReg = b.AllocReg(3);
+            b.AllocCursor(1);
+            b.AddOp4Str(Opcode.OpenWrite, 0, 1, 0, "satsavi_master");
+            int endLbl = b.MakeLabel();
+            b.AddOp2(Opcode.Rewind, 0, endLbl);
+            int loopTop = b.Vdbe.NOp;
+            b.AddOp4Str(Opcode.String8, 0, nameReg, 0, di.Index);
+            b.AddOp3(Opcode.Column, 0, 1, nameReg + 1);
+            int neAddr = b.AddOp3(Opcode.Ne, nameReg, 0, nameReg + 1);
+            b.AddOp4Str(Opcode.String8, 0, nameReg + 2, 0, "index");
+            b.AddOp3(Opcode.Column, 0, 0, nameReg + 1);
+            int neType = b.AddOp3(Opcode.Ne, nameReg + 2, 0, nameReg + 1);
+            b.AddOp1(Opcode.Delete, 0);
+            b.AddOp2(Opcode.Goto, 0, endLbl);
+            b.JumpHere(neType);
+            b.JumpHere(neAddr);
+            b.AddOp2(Opcode.Next, 0, loopTop);
+            b.ResolveLabel(endLbl);
+            b.AddOp1(Opcode.Close, 0);
+        }
+
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }

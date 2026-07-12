@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../SatsaviDB/SatsaviDB.csproj" />
+    <ProjectReference Include="../SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

@@ -87,4 +87,86 @@ public sealed class PagerCrashRecoveryTests
             DbHelper.DeleteDirectoryRecursive(tempDir);
         }
     }
+
+    [Fact]
+    public void Reopen_AfterTinyCacheCrashDuringDirtyPageFlush_RollsBackTransaction()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "PRAGMA cache_size = 1");
+            DbHelper.Exec(conn, "CREATE TABLE tiny_crash(id INTEGER PRIMARY KEY, name TEXT)");
+            DbHelper.Exec(conn, "INSERT INTO tiny_crash VALUES (1, 'baseline')");
+
+            DbHelper.Exec(conn, "BEGIN");
+            for (int i = 2; i <= 140; i++)
+                DbHelper.Exec(conn, $"INSERT INTO tiny_crash VALUES ({i}, 'pending-{i}')");
+
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterDatabasePageWrite);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Exec(conn, "COMMIT"));
+            Assert.Equal(PagerCrashPoint.AfterDatabasePageWrite, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            recovered = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(recovered, "PRAGMA cache_size = 1");
+
+            Assert.Equal("1", DbHelper.Scalar(recovered, "SELECT count(*) FROM tiny_crash"));
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM tiny_crash WHERE id = 1"));
+            Assert.Null(DbHelper.Scalar(recovered, "SELECT name FROM tiny_crash WHERE id = 140"));
+            Assert.False(File.Exists(dbPath + "-journal"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void Reopen_AfterCrashDuringSplitHeavyCommit_RollsBackTransaction()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "PRAGMA cache_size = 4");
+            DbHelper.Exec(conn, "CREATE TABLE split_crash(id INTEGER PRIMARY KEY, payload TEXT)");
+            DbHelper.Exec(conn, "INSERT INTO split_crash VALUES (1, 'baseline')");
+
+            DbHelper.Exec(conn, "BEGIN");
+            for (int i = 2; i <= 900; i++)
+                DbHelper.Exec(conn, $"INSERT INTO split_crash VALUES ({i}, 'payload-{i}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')");
+
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterDatabasePageWrite);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Exec(conn, "COMMIT"));
+            Assert.Equal(PagerCrashPoint.AfterDatabasePageWrite, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            recovered = DbHelper.OpenFile(dbPath);
+            Assert.Equal("1", DbHelper.Scalar(recovered, "SELECT count(*) FROM split_crash"));
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT payload FROM split_crash WHERE id = 1"));
+            Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+            Assert.False(File.Exists(dbPath + "-journal"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
 }

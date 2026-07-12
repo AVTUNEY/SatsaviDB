@@ -570,7 +570,17 @@ public sealed partial class VdbeExecutor
                     if (op.P1 == 0)
                     {
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
-                        if (!_v.NoAutoCommit && !inExplicit) _v.Btree?.Commit();
+                        if (!_v.NoAutoCommit && !inExplicit)
+                        {
+                            var commitRc = _v.Btree?.Commit() ?? ResultCode.OK;
+                            if (commitRc != ResultCode.OK)
+                            {
+                                _v.Btree?.Rollback((int)commitRc, 0);
+                                _v.Rc = (int)commitRc;
+                                _v.ZErrMsg = $"commit failed: {commitRc}";
+                                return StepResult.Error;
+                            }
+                        }
                         return StepResult.Done;
                     }
 
@@ -3209,7 +3219,9 @@ public sealed partial class VdbeExecutor
                             cur.IndexData.Entries.Add(entry);
                         else
                             cur.IndexData.Entries.Insert(pos, entry);
-                        cur.IndexData.InvalidateExactKeyCache();
+                        if (_v.Db is SatsaviConnection idxInsertConn)
+                            idxInsertConn.RecordIndexInsert(cur.IndexData, entry);
+                        cur.IndexData.InvalidateExactKeyCache(suppressRebuild: true);
                         break;
                     }
 
@@ -3223,8 +3235,11 @@ public sealed partial class VdbeExecutor
                         int pos = cur.IndexData.FindExact(keys, rowid, nCols);
                         if (pos >= 0)
                         {
+                            var removed = cur.IndexData.Entries[pos];
                             cur.IndexData.Entries.RemoveAt(pos);
-                            cur.IndexData.InvalidateExactKeyCache();
+                            if (_v.Db is SatsaviConnection idxDeleteConn)
+                                idxDeleteConn.RecordIndexDelete(cur.IndexData, removed);
+                            cur.IndexData.InvalidateExactKeyCache(suppressRebuild: true);
                         }
 
                         break;
@@ -5716,6 +5731,8 @@ public sealed partial class VdbeExecutor
                                     catch { /* skip tables that fail to query */ }
                                 }
                             }
+                            ickConn.AppendIndexIntegrityErrors(ickSb);
+                            ickConn.AppendBTreeIntegrityErrors(ickSb);
                             if (ickSb.Length > 0) ickResult = ickSb.ToString();
                         }
                         var ickBytes = Encoding.UTF8.GetBytes(ickResult);

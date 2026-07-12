@@ -23,6 +23,7 @@ public class IndexInfo
     private int _exactIntKeyGridSecondCount;
     private int _exactIntKeyColumns;
     private int _exactIntKeyEntryCount;
+    private bool _suppressExactIntKeyCache;
 
     public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
     {
@@ -166,7 +167,7 @@ public class IndexInfo
         return false;
     }
 
-    public void InvalidateExactKeyCache()
+    public void InvalidateExactKeyCache(bool suppressRebuild = false)
     {
         _exactIntKeyPositions = null;
         _exactIntKeyRangeGrid = null;
@@ -176,6 +177,12 @@ public class IndexInfo
         _exactIntKeyGridSecondCount = 0;
         _exactIntKeyColumns = 0;
         _exactIntKeyEntryCount = -1;
+        _suppressExactIntKeyCache = suppressRebuild;
+    }
+
+    public void AllowExactKeyCacheRebuild()
+    {
+        _suppressExactIntKeyCache = false;
     }
 
     public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch)
@@ -357,6 +364,9 @@ public class IndexInfo
 
     private void EnsureExactIntKeyPositions(int nSearch)
     {
+        if (_suppressExactIntKeyCache)
+            return;
+
         if ((_exactIntKeyPositions != null || _exactIntKeyRangeGrid != null) &&
             _exactIntKeyColumns == nSearch &&
             _exactIntKeyEntryCount == Entries.Count)

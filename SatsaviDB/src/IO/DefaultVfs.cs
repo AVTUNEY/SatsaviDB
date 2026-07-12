@@ -43,7 +43,18 @@ public sealed class DefaultVfs : IVirtualFileSystem
                 options |= FileOptions.WriteThrough;
 
             var stream = new FileStream(path, mode, access, share, 4096, options);
-            file = new DefaultFile(path, stream, flags);
+            IDisposable? processOwnership = null;
+            if ((flags & OpenFlags.MainDb) != 0)
+            {
+                processOwnership = ProcessFileOwnership.TryAcquire(path);
+                if (processOwnership == null)
+                {
+                    stream.Dispose();
+                    return ResultCode.Busy;
+                }
+            }
+
+            file = new DefaultFile(path, stream, flags, processOwnership);
             return ResultCode.OK;
         }
         catch (UnauthorizedAccessException) { return ResultCode.Perm; }
@@ -139,14 +150,16 @@ internal sealed class DefaultFile : IVirtualFile
     private readonly string _path;
     private readonly FileStream _stream;
     private readonly OpenFlags _flags;
+    private readonly IDisposable? _processOwnership;
     private LockType _lockLevel = LockType.None;
     private bool _disposed;
 
-    internal DefaultFile(string path, FileStream stream, OpenFlags flags)
+    internal DefaultFile(string path, FileStream stream, OpenFlags flags, IDisposable? processOwnership = null)
     {
         _path = path;
         _stream = stream;
         _flags = flags;
+        _processOwnership = processOwnership;
     }
 
     private long _lastPosAfterIo = -1;
@@ -266,6 +279,94 @@ internal sealed class DefaultFile : IVirtualFile
         _disposed = true;
         FileLockTable.Release(_path, _lockLevel, LockType.None);
         _stream.Dispose();
+        _processOwnership?.Dispose();
+    }
+}
+
+internal static class ProcessFileOwnership
+{
+    private sealed class Entry
+    {
+        public required FileStream LockFile;
+        public required string LockPath;
+        public int RefCount;
+    }
+
+    private sealed class Lease : IDisposable
+    {
+        private readonly string _path;
+        private bool _disposed;
+
+        public Lease(string path) => _path = path;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Release(_path);
+        }
+    }
+
+    private static readonly object Sync = new();
+    private static readonly Dictionary<string, Entry> Entries = new(StringComparer.OrdinalIgnoreCase);
+
+    public static IDisposable? TryAcquire(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        lock (Sync)
+        {
+            if (Entries.TryGetValue(fullPath, out var existing))
+            {
+                existing.RefCount++;
+                return new Lease(fullPath);
+            }
+
+            var lockPath = LockPath(fullPath);
+            FileStream lockFile;
+            try
+            {
+                lockFile = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            Entries.Add(fullPath, new Entry { LockFile = lockFile, LockPath = lockPath, RefCount = 1 });
+            return new Lease(fullPath);
+        }
+    }
+
+    private static void Release(string fullPath)
+    {
+        lock (Sync)
+        {
+            if (!Entries.TryGetValue(fullPath, out var entry))
+                return;
+
+            entry.RefCount--;
+            if (entry.RefCount > 0)
+                return;
+
+            Entries.Remove(fullPath);
+            entry.LockFile.Dispose();
+            try { File.Delete(entry.LockPath); }
+            catch { }
+        }
+    }
+
+    private static string LockPath(string fullPath)
+    {
+        var normalized = OperatingSystem.IsWindows()
+            ? fullPath.ToUpperInvariant()
+            : fullPath;
+        var bytes = System.Text.Encoding.UTF8.GetBytes(normalized);
+        var hash = System.Security.Cryptography.SHA256.HashData(bytes);
+        return Path.Combine(Path.GetTempPath(), "SatsaviDB-" + Convert.ToHexString(hash) + ".lock");
     }
 }
 

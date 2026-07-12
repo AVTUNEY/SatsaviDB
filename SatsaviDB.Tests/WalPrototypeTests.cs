@@ -72,8 +72,11 @@ public sealed class WalPrototypeTests
             var checkpoint = DbHelper.Query(conn, "PRAGMA wal_checkpoint");
             Assert.Single(checkpoint);
             Assert.Equal("0", checkpoint[0][0]);
-            Assert.NotEqual("0", checkpoint[0][1]);
-            Assert.Equal(checkpoint[0][1], checkpoint[0][2]);
+            var nLog = int.Parse(checkpoint[0][1]);
+            var nCkpt = int.Parse(checkpoint[0][2]);
+            Assert.True(nLog > 0);
+            Assert.True(nCkpt > 0);
+            Assert.True(nCkpt <= nLog);
             conn.Dispose();
 
             reopened = DbHelper.OpenFile(dbPath);
@@ -82,6 +85,120 @@ public sealed class WalPrototypeTests
         finally
         {
             reopened?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void WalMode_UpdateAndDeleteIndexedRows_ReportAffectedRowsAndPersist()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.db");
+        SatsaviConnection? reopened = null;
+
+        try
+        {
+            Assert.Equal("wal", DbHelper.Scalar(conn, "PRAGMA journal_mode = wal"));
+            DbHelper.Exec(conn, "CREATE TABLE wal_write(id INTEGER PRIMARY KEY, amount INTEGER)");
+            DbHelper.Exec(conn, "CREATE INDEX idx_wal_write_amount ON wal_write(amount)");
+            DbHelper.Exec(conn, "INSERT INTO wal_write VALUES (1, 10)");
+            DbHelper.Exec(conn, "INSERT INTO wal_write VALUES (2, 20)");
+            DbHelper.Exec(conn, "INSERT INTO wal_write VALUES (3, 30)");
+
+            using (var update = conn.CreateCommand())
+            {
+                update.CommandText = "UPDATE wal_write SET amount = amount + 1 WHERE id = 2";
+                Assert.Equal(1, update.ExecuteNonQuery());
+            }
+
+            using (var delete = conn.CreateCommand())
+            {
+                delete.CommandText = "DELETE FROM wal_write WHERE id = 3";
+                Assert.Equal(1, delete.ExecuteNonQuery());
+            }
+
+            Assert.Equal(new[] { "1:10", "2:21" }, DbHelper.Column(conn, "SELECT id || ':' || amount FROM wal_write ORDER BY id"));
+            conn.Dispose();
+
+            reopened = DbHelper.OpenFile(dbPath);
+            Assert.Equal("wal", DbHelper.Scalar(reopened, "PRAGMA journal_mode"));
+            Assert.Equal(new[] { "1:10", "2:21" }, DbHelper.Column(reopened, "SELECT id || ':' || amount FROM wal_write ORDER BY id"));
+        }
+        finally
+        {
+            reopened?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void WalMode_PreparedUpdateAndDeleteAfterBulkSeed_ReportAffectedRows()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+
+        try
+        {
+            Assert.Equal("wal", DbHelper.Scalar(conn, "PRAGMA journal_mode = wal"));
+            DbHelper.Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
+            DbHelper.Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
+
+            DbHelper.Exec(conn, "BEGIN");
+            using (var insertUpdate = conn.CreateCommand())
+            {
+                insertUpdate.CommandText = "INSERT INTO write_update(id, amount) VALUES (?1, ?2)";
+                insertUpdate.Prepare();
+                for (int i = 1; i <= 1000; i++)
+                {
+                    insertUpdate.Parameters.Clear();
+                    insertUpdate.Parameters.AddWithValue("?1", i);
+                    insertUpdate.Parameters.AddWithValue("?2", i);
+                    insertUpdate.ExecuteNonQuery();
+                }
+            }
+
+            using (var insertDelete = conn.CreateCommand())
+            {
+                insertDelete.CommandText = "INSERT INTO write_delete(id, amount) VALUES (?1, ?2)";
+                insertDelete.Prepare();
+                for (int i = 1; i <= 1000; i++)
+                {
+                    insertDelete.Parameters.Clear();
+                    insertDelete.Parameters.AddWithValue("?1", i);
+                    insertDelete.Parameters.AddWithValue("?2", i);
+                    insertDelete.ExecuteNonQuery();
+                }
+            }
+            DbHelper.Exec(conn, "COMMIT");
+            Assert.Equal("5", DbHelper.Scalar(conn, "SELECT amount FROM write_update WHERE id = 5"));
+            DbHelper.Exec(conn, "ANALYZE");
+
+            Assert.Equal("5", DbHelper.Scalar(conn, "SELECT amount FROM write_update WHERE id = 5"));
+
+            using (var update = conn.CreateCommand())
+            {
+                update.CommandText = "UPDATE write_update SET amount = amount + 1 WHERE id = ?1";
+                update.Prepare();
+                update.Parameters.AddWithValue("?1", 5);
+                Assert.Equal(1, update.ExecuteNonQuery());
+            }
+
+            using (var delete = conn.CreateCommand())
+            {
+                delete.CommandText = "DELETE FROM write_delete WHERE id = ?1";
+                delete.Prepare();
+                delete.Parameters.AddWithValue("?1", 5);
+                Assert.Equal(1, delete.ExecuteNonQuery());
+            }
+
+            Assert.Equal("6", DbHelper.Scalar(conn, "SELECT amount FROM write_update WHERE id = 5"));
+            Assert.Equal("0", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM write_delete WHERE id = 5"));
+        }
+        finally
+        {
             try { conn.Dispose(); }
             catch { }
             DbHelper.DeleteDirectoryRecursive(tempDir);

@@ -357,6 +357,9 @@ internal static partial class DmlCompiler
             var updQPlan = (!hasFrom && upd.Where != null)
                 ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table!, schema)
                 : new QueryPlan();
+            bool canUseRowidFastUpdate =
+                updQPlan.Type == QueryPlan.PlanType.RowidEquality &&
+                CanUseRowidUpdateFastPath(upd, table!, schema, allIndexes);
 
             if (updQPlan.Type == QueryPlan.PlanType.RowidEquality)
             {
@@ -372,7 +375,10 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condRegU, exitLU);
                 }
                 if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
-                EmitUpdateBody();
+                if (canUseRowidFastUpdate)
+                    EmitRowidFastUpdateBody(upd, b, ctx, table!, cursor, rowidReg, newRowBase, nUpdCols, recReg);
+                else
+                    EmitUpdateBody();
                 b.ResolveLabel(exitLU);
             }
             else if (updQPlan.Type == QueryPlan.PlanType.RowidRange)
@@ -538,6 +544,70 @@ internal static partial class DmlCompiler
         b.SetNumCols(upd.Returning != null ? upd.Returning.Count : 0);
     }
 
+    private static void EmitRowidFastUpdateBody(UpdateStmt upd, VdbeBuilder b, CompileContext ctx, TableInfo table,
+        int cursor, int rowidReg, int newRowBase, int nUpdCols, int recReg)
+    {
+        b.AddOp2(Opcode.Rowid, cursor, rowidReg);
+        var setRegs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < upd.Sets.Count; i++)
+        {
+            int setReg = ctx.AllocTemp();
+            ExprCompiler.Compile(upd.Sets[i].Val, setReg, ctx);
+            setRegs[upd.Sets[i].Col] = setReg;
+        }
+
+        for (int ci = 0; ci < nUpdCols; ci++)
+        {
+            var colName = table.Columns[ci].Name;
+            if (setRegs.TryGetValue(colName, out int setReg))
+                b.AddOp2(Opcode.SCopy, setReg, newRowBase + ci);
+            else if (ci == table.PkColumnIndex)
+                b.AddOp2(Opcode.SCopy, rowidReg, newRowBase + ci);
+            else
+                b.AddOp3(Opcode.Column, cursor, ci, newRowBase + ci);
+        }
+
+        b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
+        b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
+    }
+
     private static void EmitForeignKeyUpdateCheck(string tableName, int oldRowidReg, int newRowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
         => SelectCompiler.EmitForeignKeyUpdateCheck(tableName, oldRowidReg, newRowidReg, ctx, b, schema);
+
+    private static bool CanUseRowidUpdateFastPath(UpdateStmt upd, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> allIndexes)
+    {
+        if (upd.Returning is { Count: > 0 } ||
+            upd.OrderBy is { Count: > 0 } ||
+            upd.Limit != null ||
+            upd.From is { Count: > 0 } ||
+            upd.Ctes is { Count: > 0 } ||
+            table.IsView ||
+            table.IsStrict ||
+            table.CheckExprs.Count > 0 ||
+            table.ForeignKeys.Count > 0 ||
+            allIndexes.Count > 0)
+            return false;
+
+        for (int i = 0; i < table.Columns.Count; i++)
+            if (table.Columns[i].NotNull)
+                return false;
+
+        if (schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.Before).Any() ||
+            schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.After).Any() ||
+            schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf).Any())
+            return false;
+
+        for (int i = 0; i < upd.Sets.Count; i++)
+        {
+            var col = upd.Sets[i].Col;
+            int colIndex = table.ColumnIndex(col);
+            if (colIndex < 0 || colIndex == table.PkColumnIndex ||
+                string.Equals(col, "rowid", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(col, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(col, "oid", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return true;
+    }
 }

@@ -435,9 +435,16 @@ internal static class BtCursorExt
     {
         var bt = cur.Bt!;
         uint usable = bt.UsableSize;
+        uint remainingChainPages = bt.NPage;
 
         while (ovflPgno != 0 && amt > 0)
         {
+            if (remainingChainPages-- == 0)
+                return ResultCode.Corrupt;
+
+            if (ovflPgno == 0 || ovflPgno > bt.NPage)
+                return ResultCode.Corrupt;
+
             var rc = bt.Pager!.Get(ovflPgno, out var dbPage);
             if (rc != ResultCode.OK) return rc;
 
@@ -461,7 +468,7 @@ internal static class BtCursorExt
             bt.Pager.Unref(dbPage!);
             ovflPgno = nextPgno;
         }
-        return ResultCode.OK;
+        return amt == 0 ? ResultCode.OK : ResultCode.Corrupt;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -533,10 +540,16 @@ internal static class BtCursorExt
             page.NCell--;
             int hdrOff = page.HdrOffset;
             BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdrOff + 3), page.NCell);
+            CompactPage(page);
         }
 
         byte[]? rentedCell = null;
-        var cellSpan = BuildCellInto(cur, payload, out int cellLen, out rentedCell);
+        var cellSpan = BuildCellInto(cur, payload, out int cellLen, out rentedCell, out var buildRc);
+        if (buildRc != ResultCode.OK)
+        {
+            if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
+            return buildRc;
+        }
 
         var rcInsert = InsertCellSpan(cur, page, cur.Ix, cellSpan, cellLen, seekResult);
         if (rcInsert != ResultCode.Full)
@@ -574,6 +587,7 @@ internal static class BtCursorExt
 
         int hdr = page.HdrOffset;
         BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdr + 3), page.NCell);
+        CompactPage(page);
 
         if (page.NCell == 0 || cur.Ix >= page.NCell)
             cur.EState = CursorState.Invalid;
@@ -715,24 +729,129 @@ internal static class BtCursorExt
         data[hdr + 7] += (byte)Math.Min((int)ci.NSize, 255);
     }
 
+    private static void CompactPage(MemPage page)
+    {
+        var data = page.Data!;
+        int hdr = page.HdrOffset;
+        uint usable = page.Bt?.UsableSize ?? (uint)data.Length;
+        int count = page.NCell;
+        int ptrAreaEnd = page.CellOffset + count * 2;
+
+        if (count == 0)
+        {
+            ushort emptyStart = (ushort)(usable == 65536 ? 0 : usable);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), emptyStart);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 1), 0);
+            data[hdr + 7] = 0;
+            return;
+        }
+
+        int[]? rentedOffsets = null;
+        int[]? rentedSizes = null;
+        byte[]? scratch = null;
+        Span<int> offsets = count <= 128
+            ? stackalloc int[count]
+            : (rentedOffsets = ArrayPool<int>.Shared.Rent(count)).AsSpan(0, count);
+        Span<int> sizes = count <= 128
+            ? stackalloc int[count]
+            : (rentedSizes = ArrayPool<int>.Shared.Rent(count)).AsSpan(0, count);
+        int totalCellBytes = 0;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int cellOff = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2));
+                var ci = BTree.ParseCellStatic(page, cellOff);
+                if (ci.NSize < 0 || cellOff < 0 || cellOff + ci.NSize > usable)
+                    return;
+                offsets[i] = cellOff;
+                sizes[i] = ci.NSize;
+                totalCellBytes += ci.NSize;
+            }
+
+            int contentStart = (int)usable - totalCellBytes;
+            if (contentStart < ptrAreaEnd)
+                return;
+
+            scratch = ArrayPool<byte>.Shared.Rent(totalCellBytes);
+            int scratchPos = 0;
+            for (int i = 0; i < count; i++)
+            {
+                data.AsSpan(offsets[i], sizes[i]).CopyTo(scratch.AsSpan(scratchPos, sizes[i]));
+                offsets[i] = scratchPos;
+                scratchPos += sizes[i];
+            }
+
+            int cur = (int)usable;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                int size = sizes[i];
+                cur -= size;
+                scratch.AsSpan(offsets[i], size).CopyTo(data.AsSpan(cur, size));
+                BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2), (ushort)cur);
+            }
+
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), (ushort)contentStart);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 1), 0);
+            data[hdr + 7] = 0;
+            int clearFrom = ptrAreaEnd;
+            if (clearFrom < contentStart)
+                data.AsSpan(clearFrom, contentStart - clearFrom).Clear();
+        }
+        finally
+        {
+            if (scratch != null) ArrayPool<byte>.Shared.Return(scratch);
+            if (rentedOffsets != null) ArrayPool<int>.Shared.Return(rentedOffsets);
+            if (rentedSizes != null) ArrayPool<int>.Shared.Return(rentedSizes);
+        }
+    }
+
     private static byte[] BuildCell(BtCursor cur, in BtreePayload p, out int cellLen)
     {
         byte[]? rented = null;
-        var span = BuildCellInto(cur, p, out cellLen, out rented);
+        var span = BuildCellInto(cur, p, out cellLen, out rented, out var rc);
+        if (rc != ResultCode.OK)
+        {
+            if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+            cellLen = 0;
+            return Array.Empty<byte>();
+        }
         var result = GC.AllocateUninitializedArray<byte>(cellLen);
         span.Slice(0, cellLen).CopyTo(result);
         if (rented != null) ArrayPool<byte>.Shared.Return(rented);
         return result;
     }
 
-    private static Span<byte> BuildCellInto(BtCursor cur, in BtreePayload p, out int cellLen, out byte[]? rented)
+    private static Span<byte> BuildCellInto(BtCursor cur, in BtreePayload p, out int cellLen, out byte[]? rented, out ResultCode rc)
     {
         var page = cur.PPage!;
 
         int dataLen = p.NData;
         int zeroLen = p.NZero;
         int keyLen = p.PKey?.Length ?? 0;
-        int maxSize = (page.Leaf ? 0 : 4) + 9 + 9 + dataLen + zeroLen + keyLen + 16;
+        int payloadLen = page.IntKey
+            ? (page.Leaf && p.PData != null ? dataLen + zeroLen : 0)
+            : keyLen;
+        int localPayloadLen = ComputeLocalPayloadLength(page, payloadLen);
+        bool hasOverflow = payloadLen > localPayloadLen;
+        uint firstOverflowPage = 0;
+
+        rc = ResultCode.OK;
+        cellLen = 0;
+        rented = null;
+
+        if (hasOverflow)
+        {
+            ReadOnlySpan<byte> payloadSource = page.IntKey
+                ? (p.PData == null ? ReadOnlySpan<byte>.Empty : p.PData.AsSpan(0, dataLen))
+                : (p.PKey == null ? ReadOnlySpan<byte>.Empty : p.PKey.AsSpan(0, keyLen));
+
+            rc = WriteOverflowPayload(cur, payloadSource, payloadLen, page.IntKey ? zeroLen : 0, localPayloadLen, out firstOverflowPage);
+            if (rc != ResultCode.OK)
+                return Span<byte>.Empty;
+        }
+
+        int maxSize = (page.Leaf ? 0 : 4) + 9 + 9 + localPayloadLen + (hasOverflow ? 4 : 0) + 16;
 
         rented = ArrayPool<byte>.Shared.Rent(maxSize);
         if (object.ReferenceEquals(rented, p.PData) || object.ReferenceEquals(rented, p.PKey))
@@ -754,9 +873,12 @@ internal static class BtCursorExt
             {
                 pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)(p.NData + p.NZero));
                 pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)p.NKey);
-                p.PData.AsSpan(0, p.NData).CopyTo(buf.Slice(pos));
-                pos += p.NData;
-                if (p.NZero > 0) { buf.Slice(pos, p.NZero).Clear(); pos += p.NZero; }
+                pos += CopyPayloadSlice(p.PData.AsSpan(0, p.NData), p.NZero, 0, localPayloadLen, buf.Slice(pos));
+                if (hasOverflow)
+                {
+                    BinaryPrimitives.WriteUInt32BigEndian(buf.Slice(pos, 4), firstOverflowPage);
+                    pos += 4;
+                }
             }
             else
             {
@@ -769,12 +891,118 @@ internal static class BtCursorExt
             pos += BTree.WriteVarIntStatic(buf.Slice(pos), (ulong)totalPayload);
             if (p.PKey != null)
             {
-                p.PKey.AsSpan().CopyTo(buf.Slice(pos));
-                pos += keyLen;
+                p.PKey.AsSpan(0, localPayloadLen).CopyTo(buf.Slice(pos));
+                pos += localPayloadLen;
+                if (hasOverflow)
+                {
+                    BinaryPrimitives.WriteUInt32BigEndian(buf.Slice(pos, 4), firstOverflowPage);
+                    pos += 4;
+                }
             }
         }
 
         cellLen = pos;
         return buf;
+    }
+
+    private static int ComputeLocalPayloadLength(MemPage page, int payloadLen)
+    {
+        if (payloadLen <= 0)
+            return 0;
+
+        uint usable = page.Bt != null
+            ? page.Bt.UsableSize
+            : page.Data != null
+                ? (uint)page.Data.Length
+                : DbHeader.DefaultPageSize;
+        uint maxLocal;
+        if (page.MaxLocal != 0)
+            maxLocal = page.MaxLocal;
+        else if (page.IntKey && page.Leaf)
+            maxLocal = page.Bt != null ? page.Bt.MaxLeaf : usable - 35;
+        else
+            maxLocal = page.Bt != null ? page.Bt.MaxLocal : (usable - 12) * 64 / 255 - 23;
+
+        uint minLocal;
+        if (page.MinLocal != 0)
+            minLocal = page.MinLocal;
+        else if (page.IntKey && page.Leaf)
+            minLocal = page.Bt != null ? page.Bt.MinLeaf : (usable - 12) * 32 / 255 - 23;
+        else
+            minLocal = page.Bt != null ? page.Bt.MinLocal : (usable - 12) * 32 / 255 - 23;
+
+        uint payload = (uint)payloadLen;
+        if (payload <= maxLocal)
+            return payloadLen;
+
+        uint minV = minLocal + ((payload - minLocal) % (usable - 4));
+        return (int)(minV <= maxLocal ? minV : minLocal);
+    }
+
+    private static ResultCode WriteOverflowPayload(BtCursor cur, ReadOnlySpan<byte> payload,
+        int payloadLen, int zeroLen, int offset, out uint firstPage)
+    {
+        firstPage = 0;
+        var owner = cur.Pbtree!;
+        var bt = cur.Bt!;
+        int usablePayload = (int)bt.UsableSize - 4;
+        int remaining = payloadLen - offset;
+        MemPage? previous = null;
+
+        while (remaining > 0)
+        {
+            var rc = owner.AllocatePage(out var page, out uint pgno);
+            if (rc != ResultCode.OK)
+            {
+                owner.ReleasePage(previous);
+                return rc;
+            }
+
+            if (firstPage == 0)
+                firstPage = pgno;
+
+            if (previous != null)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(previous.Data!.AsSpan(0, 4), pgno);
+                owner.ReleasePage(previous);
+            }
+
+            var data = page!.Data!;
+            data.AsSpan().Clear();
+            int take = Math.Min(remaining, usablePayload);
+            CopyPayloadSlice(payload, zeroLen, offset, take, data.AsSpan(4));
+            offset += take;
+            remaining -= take;
+            previous = page;
+        }
+
+        if (previous != null)
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(previous.Data!.AsSpan(0, 4), 0);
+            owner.ReleasePage(previous);
+        }
+
+        return ResultCode.OK;
+    }
+
+    private static int CopyPayloadSlice(ReadOnlySpan<byte> payload, int zeroLen, int offset, int count, Span<byte> dest)
+    {
+        int copied = 0;
+        int dataAvailable = Math.Max(0, payload.Length - offset);
+        if (dataAvailable > 0)
+        {
+            int takeData = Math.Min(count, dataAvailable);
+            payload.Slice(offset, takeData).CopyTo(dest);
+            copied += takeData;
+        }
+
+        int zeroCount = count - copied;
+        if (zeroCount > 0)
+        {
+            dest.Slice(copied, zeroCount).Clear();
+            copied += zeroCount;
+        }
+
+        return copied;
     }
 }
