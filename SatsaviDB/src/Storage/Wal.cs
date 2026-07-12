@@ -238,6 +238,7 @@ internal sealed class Wal
                 }
             }
             _nFrames = walData;
+            _fd?.Truncate(FrameOffset(walData + 1));
             _dbSize = 0;
             Span<byte> hdr = stackalloc byte[FrameHeaderSize];
             foreach (var frame in _frames)
@@ -277,10 +278,22 @@ internal sealed class Wal
 
     public int Callback() => (int)_nFrames;
 
-    public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt)
+    public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt,
+        bool ownsWriterRole = false)
     {
         nLog = (int)_nFrames;
         nCkpt = 0;
+
+        IDisposable? checkpointWriter = null;
+        try
+        {
+            if (!ownsWriterRole)
+                checkpointWriter = _sharedIndex?.AcquireWriter(0, default);
+        }
+        catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+        {
+            return ResultCode.Busy;
+        }
 
         _indexLock.EnterWriteLock();
         try
@@ -369,6 +382,7 @@ internal sealed class Wal
         finally
         {
             _indexLock.ExitWriteLock();
+            checkpointWriter?.Dispose();
         }
     }
 

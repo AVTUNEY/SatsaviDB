@@ -632,7 +632,8 @@ internal sealed class Pager : IDisposable
         return rc;
     }
 
-    public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt)
+    public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt,
+        bool ownsWalWriter = false)
     {
         nLog = nCkpt = 0;
         if (_wal == null) return ResultCode.OK;
@@ -648,7 +649,7 @@ internal sealed class Pager : IDisposable
             rc = _wal.RefreshSnapshot();
             if (rc != ResultCode.OK) return rc;
             var walDbSize = _wal.DbSize;
-            rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt);
+            rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt, ownsWalWriter);
             if (rc == ResultCode.OK) Interlocked.Increment(ref _checkpointCompletions);
             if (rc == ResultCode.OK && walDbSize > _dbSize)
                 _dbSize = walDbSize;

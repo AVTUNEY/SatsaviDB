@@ -38,6 +38,14 @@ public class DatabaseSchema
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
     public bool HasTriggers => _triggers.Count != 0;
 
+    internal void MarkStorageRebased()
+    {
+        foreach (var table in _tables.Values)
+            table.InvalidateColumnCache();
+        SchemaVersion++;
+        StatisticsVersion++;
+    }
+
     public void AddTableWithSchema(TableInfo t, string schemaName)
     {
         t.Schema = schemaName;

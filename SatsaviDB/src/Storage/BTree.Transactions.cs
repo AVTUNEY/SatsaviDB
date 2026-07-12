@@ -155,7 +155,8 @@ internal sealed partial class BTree
     {
         nLog = nCkpt = 0;
         if (Bt?.Pager == null) return ResultCode.OK;
-        var rc = Bt.Pager.Checkpoint(mode, out nLog, out nCkpt);
+        bool ownsWalWriter = Db is SatsaviConnection { OwnsWriterRole: true };
+        var rc = Bt.Pager.Checkpoint(mode, out nLog, out nCkpt, ownsWalWriter);
         if (rc != ResultCode.OK) return rc;
 
         if (Bt.Page1?.DbPage != null)

@@ -21,6 +21,7 @@ public sealed class SatsaviConnection : IDisposable
     private CountingVfsMetrics? _storageIoMetrics;
     private IVirtualFileSystem? _openedVfs;
     private IDisposable? _writerOwnership;
+    private int _transientWriterLeases;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
@@ -269,7 +270,7 @@ public sealed class SatsaviConnection : IDisposable
         try
         {
             var indexRows = new List<(string Name, string Sql)>();
-            using var cmd = new SatsaviCommand { Connection = this };
+            using var cmd = new SatsaviCommand { Connection = this, BypassOperationLease = true };
             cmd.CommandText = "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master";
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -945,6 +946,7 @@ public sealed class SatsaviConnection : IDisposable
     }
 
     internal void ExitOperation() => Volatile.Write(ref _activeOperation, 0);
+    internal bool OwnsWriterRole => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
 
     internal void YieldWriterOwnership()
     {
@@ -953,12 +955,14 @@ public sealed class SatsaviConnection : IDisposable
         ReleaseWriterOwnership();
     }
 
-    internal IDisposable EnterWriterGate()
+    internal IDisposable EnterWriterGate(bool retainForConnection = false)
     {
         if (_openedDataSource is not { } path || path == ":memory:")
             return NoopDisposable.Instance;
         if (_writerOwnership != null)
-            return NoopDisposable.Instance;
+            return !InExplicitTransaction && !retainForConnection
+                ? new ReleaseWriterOnDispose(this)
+                : NoopDisposable.Instance;
         var lease = AcquireWriterGate(path);
         try
         {
@@ -969,11 +973,12 @@ public sealed class SatsaviConnection : IDisposable
             lease.Dispose();
             throw;
         }
-        // Page-image WAL records cannot yet merge independently rebased
-        // autocommit writers. Retain ownership until a read/close, while
-        // explicit transactions release deterministically at commit/rollback.
-        _writerOwnership = lease;
-        return NoopDisposable.Instance;
+        if (InExplicitTransaction || retainForConnection)
+        {
+            _writerOwnership = lease;
+            return NoopDisposable.Instance;
+        }
+        return new TransientWriterLease(this, lease);
     }
 
     private void RetainWriterGate()
@@ -995,22 +1000,29 @@ public sealed class SatsaviConnection : IDisposable
 
     private void ReloadStorageForWriter(string path)
     {
-        if (_openedVfs == null)
+        if (_openedVfs == null || _btree == null)
             throw new SatsaviException("database storage is not open", ResultCode.Misuse);
 
-        _btree?.Close();
-        var rc = BTree.Open(
-            _openedVfs, path, this, out _btree,
-            flags: 0,
-            vfsFlags: (int)(OpenFlags.ReadWrite | OpenFlags.Create));
-        if (rc != ResultCode.OK || _btree == null)
-            throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
-
-        _btree.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
-        rc = _btree.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
+        // The shared writer lease guarantees that the published WAL head cannot
+        // advance while this connection rebases. Refresh the WAL index and drop
+        // cached page images; BTree will reload page 1 and NPage lazily from the
+        // new snapshot. File handles and pager configuration remain intact.
+        var rc = _btree.RefreshReadSnapshot(forceCacheReload: true);
         if (rc != ResultCode.OK)
             throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
         _observedWalVersion = _btree.WalSnapshotVersion;
+        _nextRowidCache.Clear();
+        _queryPlanCache.Clear();
+        ClearLastExactSelectCache();
+        InvalidateFtsCaches();
+        Schema.MarkStorageRebased();
+        foreach (var index in Schema.AllIndexes().ToArray())
+        {
+            index.Entries.Clear();
+            index.InvalidateExactKeyCache();
+            if (CanRebuildSimpleIndex(index))
+                RebuildSimpleIndexEntries(index);
+        }
     }
 
     private IDisposable AcquireWriterGate(string path)
@@ -1068,6 +1080,37 @@ public sealed class SatsaviConnection : IDisposable
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             lease.Dispose();
             index.Dispose();
+        }
+    }
+
+    private sealed class ReleaseWriterOnDispose(SatsaviConnection connection) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                connection.ReleaseWriterOwnership();
+        }
+    }
+
+    private sealed class TransientWriterLease : IDisposable
+    {
+        private readonly SatsaviConnection _connection;
+        private IDisposable? _lease;
+
+        public TransientWriterLease(SatsaviConnection connection, IDisposable lease)
+        {
+            _connection = connection;
+            _lease = lease;
+            Interlocked.Increment(ref connection._transientWriterLeases);
+        }
+
+        public void Dispose()
+        {
+            var lease = Interlocked.Exchange(ref _lease, null);
+            if (lease == null) return;
+            try { lease.Dispose(); }
+            finally { Interlocked.Decrement(ref _connection._transientWriterLeases); }
         }
     }
 
@@ -1279,6 +1322,7 @@ public sealed class SatsaviConnection : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
         if (InExplicitTransaction)
             throw new InvalidOperationException("Cannot back up while this connection has an active transaction.");
+        YieldWriterOwnership();
 
         string fullPath = Path.GetFullPath(destinationPath);
         string directory = Path.GetDirectoryName(fullPath)!;

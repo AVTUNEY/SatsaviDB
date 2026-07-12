@@ -453,6 +453,90 @@ public sealed class ProductionStorageTests
         }
     }
 
+    [Fact]
+    public void AlternatingAutocommitWriters_AlwaysBuildOnPublishedHead()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Alternating_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "alternating.satsavi");
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(setup, "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER)");
+            }
+
+            using var first = OpenStressConnection(path);
+            using var second = OpenStressConnection(path);
+            for (int id = 1; id <= 40; id++)
+            {
+                var writer = (id & 1) == 0 ? second : first;
+                DbHelper.Exec(writer, $"INSERT INTO commits VALUES ({id}, {id & 1})");
+                using var verifier = DbHelper.OpenFile(path);
+                Assert.Equal(id.ToString(), DbHelper.Scalar(verifier, "SELECT COUNT(*) FROM commits"));
+            }
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public async Task ParallelAutocommitWriters_PreserveEveryAcknowledgedCommit()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_ParallelAuto_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "parallel.satsavi");
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(setup, "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+            }
+
+            const int writerCount = 4;
+            const int writesPerWriter = 100;
+            var tasks = Enumerable.Range(0, writerCount).Select(writerId => Task.Run(() =>
+            {
+                using var writer = OpenStressConnection(path);
+                for (int sequence = 0; sequence < writesPerWriter; sequence++)
+                {
+                    int retries = 0;
+                    while (true)
+                    {
+                        try
+                        {
+                            int id = writerId * 1000 + sequence;
+                            DbHelper.Exec(writer, $"INSERT INTO commits VALUES ({id}, {writerId}, {sequence})");
+                            break;
+                        }
+                        catch (SatsaviException ex) when (
+                            ex.SatsaviErrorCode == (int)ResultCode.Busy && retries++ < 100)
+                        {
+                            Thread.Sleep(2);
+                        }
+                    }
+                }
+            }));
+            await Task.WhenAll(tasks);
+
+            using var verified = new SatsaviConnection(path) { VerifyIntegrityOnOpen = true };
+            verified.Open();
+            Assert.Equal((writerCount * writesPerWriter).ToString(),
+                DbHelper.Scalar(verified, "SELECT COUNT(*) FROM commits"));
+            Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     private static void AssertProgress(List<SatsaviBackupProgress> values)
     {
         Assert.NotEmpty(values);

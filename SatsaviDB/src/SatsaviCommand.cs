@@ -70,7 +70,7 @@ public sealed class SatsaviCommand : IDisposable
     {
         ThrowIfDisposed();
         EnsureConnection();
-        Connection!.YieldWriterOwnership();
+        if (!BypassOperationLease) Connection!.YieldWriterOwnership();
         if (!BypassOperationLease) Connection!.EnterOperation();
         try
         {
@@ -100,7 +100,12 @@ public sealed class SatsaviCommand : IDisposable
         try
         {
         if (!BypassOperationLease && RequiresWriterOwnership())
-            writerGate = Connection!.EnterWriterGate();
+            writerGate = Connection!.EnterWriterGate(retainForConnection: !_isDmlStatement);
+        if (_compiled != null)
+        {
+            _compiled.InternalVdbe.Btree = Connection!.Btree;
+            _compiled.InternalVdbe.Db = Connection;
+        }
         if (TryExecuteTclDirectNonQuery(out int tclChanges))
             return tclChanges;
         if (TryExecutePragmaDirectNonQuery(out int pragmaChanges))

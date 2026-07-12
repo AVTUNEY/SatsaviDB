@@ -164,6 +164,74 @@ public sealed class MultiProcessSafetyTests : IDisposable
         Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
     }
 
+    [Fact]
+    public void SeededProcesses_WritersReadersAndCheckpointsPreserveEveryCommit()
+    {
+        const int writerCount = 4;
+        const int writesPerWriter = 75;
+        const int seed = 73021;
+        using (var setup = DbHelper.OpenFile(_dbPath))
+        {
+            DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+        }
+
+        string ready = Path.Combine(_tempDir, "campaign-reader.ready");
+        string stop = Path.Combine(_tempDir, "campaign-reader.stop");
+        using var reader = StartProbe(
+            "wal-read-checkpoint-loop", _dbPath, ready, stop, seed.ToString());
+        WaitForFile(ready);
+
+        var writers = new Process[writerCount];
+        try
+        {
+            for (int writer = 0; writer < writerCount; writer++)
+            {
+                int start = 10_000 + writer * 1_000;
+                writers[writer] = StartProbe("wal-insert-range", _dbPath,
+                    start.ToString(), writesPerWriter.ToString(), (seed + writer).ToString());
+            }
+            foreach (var writer in writers)
+            {
+                Assert.True(writer.WaitForExit(30_000));
+                Assert.Equal(0, writer.ExitCode);
+            }
+        }
+        finally
+        {
+            File.WriteAllText(stop, "stop");
+            if (!reader.WaitForExit(5_000)) reader.Kill(entireProcessTree: true);
+            foreach (var writer in writers) writer?.Dispose();
+        }
+
+        using var verified = new SatsaviConnection(_dbPath) { VerifyIntegrityOnOpen = true };
+        verified.Open();
+        Assert.Equal((1 + writerCount * writesPerWriter).ToString(),
+            DbHelper.Scalar(verified, "SELECT COUNT(*) FROM items"));
+        Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public void SeededHardKillCampaign_AlwaysReopensWithIntegrity()
+    {
+        var random = new Random(912_443);
+        for (int iteration = 0; iteration < 8; iteration++)
+        {
+            string ready = Path.Combine(_tempDir, $"seeded-kill-{iteration}.ready");
+            using var child = StartProbe("wal-write-loop", _dbPath, ready);
+            WaitForFile(ready);
+            Thread.Sleep(random.Next(1, 80));
+            child.Kill(entireProcessTree: true);
+            Assert.True(child.WaitForExit(5_000));
+
+            using var recovered = new SatsaviConnection(_dbPath) { VerifyIntegrityOnOpen = true };
+            recovered.Open();
+            Assert.Equal("one", DbHelper.Scalar(recovered,
+                "SELECT value FROM items WHERE id = 1"));
+            Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+        }
+    }
+
     private static int RunProbe(params string[] args)
     {
         using var process = StartProbe(args);

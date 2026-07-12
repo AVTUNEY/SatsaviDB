@@ -75,6 +75,43 @@ public sealed class WalIndexFileTests
         }
     }
 
+    [Fact]
+    public void CorruptSharedHeaders_AreReconstructedFromCommittedWal()
+    {
+        string directory = CreateDirectory();
+        string database = Path.Combine(directory, "recover-index.satsavi");
+        try
+        {
+            using (var connection = DbHelper.OpenFile(database))
+            {
+                DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(connection, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(connection, "CREATE TABLE recovered(id INTEGER PRIMARY KEY, value TEXT)");
+                DbHelper.Exec(connection, "INSERT INTO recovered VALUES (1, 'from-wal')");
+            }
+
+            using (var shared = new FileStream(database + "-shm", FileMode.Open,
+                       FileAccess.Write, FileShare.ReadWrite))
+            {
+                shared.Position = 0;
+                shared.Write(new byte[128]);
+                shared.Flush(true);
+            }
+
+            using var reopened = new SatsaviConnection(database) { VerifyIntegrityOnOpen = true };
+            reopened.Open();
+            Assert.Equal("from-wal", DbHelper.Scalar(reopened,
+                "SELECT value FROM recovered WHERE id = 1"));
+            Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+            using var index = new WalIndexFile(database);
+            Assert.True(index.ReadState().Sequence > 0);
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
     private static string CreateDirectory()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_WalIndex_{Guid.NewGuid():N}");
