@@ -651,6 +651,7 @@ public sealed partial class VdbeExecutor
                                     if (!string.IsNullOrEmpty(whenSql))
                                     {
                                         using var whenCmd = trigConn.CreateCommand();
+                                        whenCmd.BypassOperationLease = true;
                                         whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
                                         var whenResult = whenCmd.ExecuteScalar();
                                         shouldFire = whenResult switch
@@ -668,6 +669,7 @@ public sealed partial class VdbeExecutor
                                         if (shouldFire && !string.IsNullOrEmpty(sql))
                                         {
                                             using var trigCmd = trigConn.CreateCommand();
+                                            trigCmd.BypassOperationLease = true;
                                             trigCmd.CommandText = sql;
                                             trigCmd.ExecuteNonQuery();
                                         }
@@ -686,6 +688,7 @@ public sealed partial class VdbeExecutor
                                 if (!string.IsNullOrEmpty(whenSql))
                                 {
                                     using var whenCmd = trigConn.CreateCommand();
+                                    whenCmd.BypassOperationLease = true;
                                     whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
                                     var whenResult = whenCmd.ExecuteScalar();
                                     shouldFire = whenResult switch
@@ -701,6 +704,7 @@ public sealed partial class VdbeExecutor
                                 if (shouldFire && !string.IsNullOrEmpty(sql))
                                 {
                                     using var trigCmd = trigConn.CreateCommand();
+                                    trigCmd.BypassOperationLease = true;
                                     trigCmd.CommandText = sql;
                                     trigCmd.ExecuteNonQuery();
                                 }
@@ -5775,6 +5779,7 @@ public sealed partial class VdbeExecutor
                         if (!string.IsNullOrEmpty(sql) && _v.Db is SatsaviConnection seConn)
                         {
                             using var cmd = seConn.CreateCommand();
+                            cmd.BypassOperationLease = true;
                             cmd.CommandText = sql;
                             try
                             {

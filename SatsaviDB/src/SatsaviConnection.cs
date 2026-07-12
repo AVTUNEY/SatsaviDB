@@ -17,6 +17,7 @@ public sealed class SatsaviConnection : IDisposable
     private bool _open;
     private bool _disposed;
     private string? _openedDataSource;
+    private int _activeOperation;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
@@ -420,7 +421,12 @@ public sealed class SatsaviConnection : IDisposable
         sql.Append(" FROM ").Append(QuoteIdentifier(idx.TableName));
 
         var entries = new List<IndexEntry>();
-        using var cmd = new SatsaviCommand { Connection = this, CommandText = sql.ToString() };
+        using var cmd = new SatsaviCommand
+        {
+            Connection = this,
+            CommandText = sql.ToString(),
+            BypassOperationLease = true
+        };
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -881,6 +887,15 @@ public sealed class SatsaviConnection : IDisposable
         _btree.Checkpoint(0, out _, out _);
     }
 
+    internal void EnterOperation()
+    {
+        if (Interlocked.CompareExchange(ref _activeOperation, 1, 0) != 0)
+            throw new InvalidOperationException(
+                "Concurrent operations on one SatsaviConnection are not supported. Use a separate connection per concurrent operation.");
+    }
+
+    internal void ExitOperation() => Volatile.Write(ref _activeOperation, 0);
+
     private SatsaviStatement RentCachedStatement(Vdbe.Vdbe cachedVdbe)
     {
         cachedVdbe.Btree     = _btree;
@@ -1092,6 +1107,75 @@ public sealed class SatsaviConnection : IDisposable
         var rc = _btree?.BackupTo(fullPath) ?? ResultCode.Misuse;
         if (rc != ResultCode.OK)
             throw new SatsaviException($"Cannot back up database to '{fullPath}'.", rc);
+    }
+
+    public static void RestoreDatabase(string backupPath, string destinationPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+
+        string source = Path.GetFullPath(backupPath);
+        string destination = Path.GetFullPath(destinationPath);
+        if (!File.Exists(source))
+            throw new FileNotFoundException("Backup database was not found.", source);
+        if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Backup and destination paths must be different.", nameof(destinationPath));
+        if (File.Exists(destination))
+            throw new IOException("Restore destination already exists. Restore into a new path and switch databases explicitly.");
+
+        string? directory = Path.GetDirectoryName(destination);
+        if (string.IsNullOrEmpty(directory))
+            throw new ArgumentException("Restore destination must have a parent directory.", nameof(destinationPath));
+        Directory.CreateDirectory(directory);
+
+        string staged = Path.Combine(directory,
+            $".{Path.GetFileName(destination)}.restore-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.Copy(source, staged, overwrite: false);
+            using (var durable = new FileStream(staged, FileMode.Open, FileAccess.ReadWrite,
+                       FileShare.Read, 4096, FileOptions.WriteThrough))
+                durable.Flush(flushToDisk: true);
+
+            ValidateRestoreHeader(staged);
+
+            using (var validation = new SatsaviConnection(staged) { VerifyIntegrityOnOpen = true })
+                validation.Open();
+
+            File.Move(staged, destination);
+        }
+        catch
+        {
+            DeleteRestoreArtifacts(staged);
+            throw;
+        }
+        finally
+        {
+            DeleteRestoreArtifacts(staged);
+        }
+    }
+
+    private static void ValidateRestoreHeader(string path)
+    {
+        Span<byte> header = stackalloc byte[Storage.DbHeader.HeaderSize];
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Read(header) != header.Length ||
+            !header[..Storage.DbHeader.MagicString.Length].SequenceEqual(
+                System.Text.Encoding.ASCII.GetBytes(Storage.DbHeader.MagicString)))
+            throw new SatsaviException("Backup is not a valid SatsaviDB database.", ResultCode.NotADb);
+    }
+
+    private static void DeleteRestoreArtifacts(string path)
+    {
+        foreach (var candidate in new[]
+        {
+            path, path + "-journal", path + "-wal", path + ".lock",
+            path + ".lock.writer", path + ".lock.pending"
+        })
+        {
+            try { if (File.Exists(candidate)) File.Delete(candidate); }
+            catch { }
+        }
     }
 
     private void EnsureOpen()

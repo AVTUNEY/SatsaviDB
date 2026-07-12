@@ -14,6 +14,7 @@ public sealed class SatsaviCommand : IDisposable
     private bool _disposed;
     private bool _isDdlStatement;
     private bool _isDmlStatement;
+    internal bool BypassOperationLease { get; set; }
 
     public SatsaviCommand() { }
 
@@ -68,22 +69,34 @@ public sealed class SatsaviCommand : IDisposable
     public SatsaviDataReader ExecuteReader()
     {
         ThrowIfDisposed();
-        EnsureCompiled();
-        BindParameters(_compiled!);
-        if (_cachedReader == null)
+        EnsureConnection();
+        if (!BypassOperationLease) Connection!.EnterOperation();
+        try
         {
-            _cachedReader = new SatsaviDataReader(_compiled!);
+            EnsureCompiled();
+            BindParameters(_compiled!);
+            if (_cachedReader == null)
+                _cachedReader = new SatsaviDataReader(_compiled!,
+                    BypassOperationLease ? static () => { } : Connection.ExitOperation);
+            else
+                _cachedReader.Rebind(_compiled!,
+                    BypassOperationLease ? static () => { } : Connection.ExitOperation);
+            return _cachedReader;
         }
-        else
+        catch
         {
-            _cachedReader.Rebind(_compiled!);
+            if (!BypassOperationLease) Connection.ExitOperation();
+            throw;
         }
-        return _cachedReader;
     }
 
     public int ExecuteNonQuery()
     {
         ThrowIfDisposed();
+        EnsureConnection();
+        if (!BypassOperationLease) Connection!.EnterOperation();
+        try
+        {
         if (TryExecuteTclDirectNonQuery(out int tclChanges))
             return tclChanges;
         if (TryExecutePragmaDirectNonQuery(out int pragmaChanges))
@@ -107,6 +120,11 @@ public sealed class SatsaviCommand : IDisposable
         InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
 
         return (int)changes;
+        }
+        finally
+        {
+            if (!BypassOperationLease) Connection.ExitOperation();
+        }
     }
 
     private bool TryExecutePragmaDirectNonQuery(out int totalChanges)
@@ -332,13 +350,22 @@ public sealed class SatsaviCommand : IDisposable
     public object? ExecuteScalar()
     {
         ThrowIfDisposed();
-        EnsureCompiled();
-        BindParameters(_compiled!);
-        object? value = null;
-        if (_compiled!.Step() == StepResult.Row)
-            value = _compiled.ColumnValue(0);
-        _compiled.Reset();
-        return value;
+        EnsureConnection();
+        if (!BypassOperationLease) Connection!.EnterOperation();
+        try
+        {
+            EnsureCompiled();
+            BindParameters(_compiled!);
+            object? value = null;
+            if (_compiled!.Step() == StepResult.Row)
+                value = _compiled.ColumnValue(0);
+            _compiled.Reset();
+            return value;
+        }
+        finally
+        {
+            if (!BypassOperationLease) Connection.ExitOperation();
+        }
     }
 
     private void BindParameters(SatsaviStatement stmt)
@@ -432,6 +459,7 @@ public sealed class SatsaviCommand : IDisposable
         _commandText = string.Empty;
         _isDdlStatement = false;
         _isDmlStatement = false;
+        BypassOperationLease = false;
         Connection = null;
         Transaction = null;
         Parameters.Clear();
