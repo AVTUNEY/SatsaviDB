@@ -1,0 +1,144 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using SatsaviDB;
+using Xunit;
+
+namespace SatsaviDB.Tests;
+
+public sealed class MultiProcessSafetyTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly string _dbPath;
+
+    public MultiProcessSafetyTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_MultiProcess_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        _dbPath = Path.Combine(_tempDir, "test.db");
+
+        using var conn = DbHelper.OpenFile(_dbPath);
+        DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT)");
+        DbHelper.Exec(conn, "INSERT INTO items VALUES (1, 'one')");
+    }
+
+    public void Dispose()
+    {
+        DbHelper.DeleteDirectoryRecursive(_tempDir);
+    }
+
+    [Fact]
+    public void SecondProcess_CannotOpenDatabaseWhileCurrentProcessOwnsIt()
+    {
+        using var owner = DbHelper.OpenFile(_dbPath);
+
+        var exitCode = RunProbe("open", _dbPath);
+
+        Assert.Equal(2, exitCode);
+    }
+
+    [Fact]
+    public void SecondProcess_CanOpenDatabaseAfterCurrentProcessReleasesIt()
+    {
+        using (DbHelper.OpenFile(_dbPath))
+        {
+        }
+
+        var exitCode = RunProbe("open", _dbPath);
+
+        Assert.Equal(0, exitCode);
+    }
+
+    [Fact]
+    public void CurrentProcess_CannotOpenDatabaseWhileSecondProcessOwnsIt()
+    {
+        var readyPath = Path.Combine(_tempDir, "ready.txt");
+        var stopPath = Path.Combine(_tempDir, "stop.txt");
+        using var child = StartProbe("hold", _dbPath, readyPath, stopPath);
+
+        try
+        {
+            WaitForFile(readyPath);
+
+            Assert.Throws<SatsaviException>(() => DbHelper.OpenFile(_dbPath));
+        }
+        finally
+        {
+            File.WriteAllText(stopPath, "stop");
+            if (!child.WaitForExit(5000))
+                child.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
+    public void CurrentProcess_CanOpenDatabaseAfterOwningProcessTerminates()
+    {
+        var readyPath = Path.Combine(_tempDir, "ready-terminated.txt");
+        var stopPath = Path.Combine(_tempDir, "stop-terminated.txt");
+        using var child = StartProbe("hold", _dbPath, readyPath, stopPath);
+
+        WaitForFile(readyPath);
+        child.Kill(entireProcessTree: true);
+        Assert.True(child.WaitForExit(5000));
+
+        using var reopened = DbHelper.OpenFile(_dbPath);
+
+        Assert.Equal("one", DbHelper.Scalar(reopened, "SELECT value FROM items WHERE id = 1"));
+    }
+
+    private static int RunProbe(params string[] args)
+    {
+        using var process = StartProbe(args);
+        Assert.True(process.WaitForExit(10000));
+        return process.ExitCode;
+    }
+
+    private static Process StartProbe(params string[] args)
+    {
+        var probePath = ProbePath();
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            UseShellExecute = false,
+        };
+        startInfo.ArgumentList.Add(probePath);
+        foreach (var arg in args)
+            startInfo.ArgumentList.Add(arg);
+
+        var process = Process.Start(startInfo);
+        Assert.NotNull(process);
+        return process;
+    }
+
+    private static string ProbePath()
+    {
+        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name ?? "Debug";
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "..",
+            "..",
+            "..",
+            "..",
+            "SatsaviDB.MultiProcessProbe",
+            "bin",
+            configuration,
+            "net10.0",
+            "SatsaviDB.MultiProcessProbe.dll"));
+
+        Assert.True(File.Exists(path), $"Probe executable not found: {path}");
+        return path;
+    }
+
+    private static void WaitForFile(string path)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(path))
+                return;
+            Thread.Sleep(25);
+        }
+
+        throw new TimeoutException($"Timed out waiting for {path}");
+    }
+}

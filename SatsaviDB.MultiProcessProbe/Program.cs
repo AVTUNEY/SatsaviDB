@@ -1,0 +1,42 @@
+using SatsaviDB;
+
+if (args.Length < 2)
+    return 64;
+
+var mode = args[0];
+var dbPath = args[1];
+
+try
+{
+    switch (mode)
+    {
+        case "open":
+            using (DbHelperOpen(dbPath))
+            {
+                return 0;
+            }
+
+        case "hold" when args.Length >= 4:
+            using (DbHelperOpen(dbPath))
+            {
+                File.WriteAllText(args[2], "ready");
+                while (!File.Exists(args[3]))
+                    Thread.Sleep(25);
+                return 0;
+            }
+
+        default:
+            return 64;
+    }
+}
+catch (Exception ex) when (ex is SatsaviException or IOException or UnauthorizedAccessException)
+{
+    return 2;
+}
+
+static SatsaviConnection DbHelperOpen(string dbPath)
+{
+    var conn = new SatsaviConnection(dbPath);
+    conn.Open();
+    return conn;
+}

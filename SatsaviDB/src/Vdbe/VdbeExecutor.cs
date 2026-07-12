@@ -5732,6 +5732,7 @@ public sealed partial class VdbeExecutor
                                 }
                             }
                             ickConn.AppendIndexIntegrityErrors(ickSb);
+                            ickConn.AppendBTreeIntegrityErrors(ickSb);
                             if (ickSb.Length > 0) ickResult = ickSb.ToString();
                         }
                         var ickBytes = Encoding.UTF8.GetBytes(ickResult);

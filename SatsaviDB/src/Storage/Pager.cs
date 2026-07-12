@@ -190,7 +190,7 @@ internal sealed class Pager : IDisposable
         rc = OpenExistingWalIfPresent();
         if (rc != ResultCode.OK) goto fail;
 
-        if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory)
+        if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory && _journalMode != JournalMode.Wal)
         {
             rc = RecoverFromJournalIfNeeded();
             if (rc != ResultCode.OK) goto fail;
@@ -669,7 +669,7 @@ internal sealed class Pager : IDisposable
 
         if (_jfd == null)
         {
-            var jflags = OpenFlags.ReadWrite | OpenFlags.Create | OpenFlags.Exclusive;
+            var jflags = OpenFlags.ReadWrite | OpenFlags.Create | OpenFlags.Exclusive | OpenFlags.MainJournal;
             var rc = _vfs.Open(_journalPath, jflags, out _jfd, out _);
             if (rc != ResultCode.OK) return rc;
 

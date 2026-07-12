@@ -337,6 +337,33 @@ public sealed class SatsaviConnection : IDisposable
         }
     }
 
+    internal void AppendBTreeIntegrityErrors(System.Text.StringBuilder sb)
+    {
+        if (_btree == null)
+            return;
+
+        var roots = new List<uint> { 1 };
+        foreach (var table in Schema.AllTables())
+        {
+            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+                continue;
+
+            var root = (uint)table.RootPage;
+            if (!roots.Contains(root))
+                roots.Add(root);
+        }
+
+        var rc = _btree.IntegrityCheck(roots.ToArray(), maxErr: 100, out var nErr, out var msg);
+        if (rc != ResultCode.OK)
+        {
+            AppendIntegrityError(sb, $"B-tree integrity check failed: {rc}");
+            return;
+        }
+
+        if (nErr > 0 && !string.IsNullOrEmpty(msg))
+            AppendIntegrityError(sb, msg);
+    }
+
     private List<IndexEntry>? BuildSimpleIndexEntries(IndexInfo idx)
     {
         var table = Schema.FindTable(idx.TableName);

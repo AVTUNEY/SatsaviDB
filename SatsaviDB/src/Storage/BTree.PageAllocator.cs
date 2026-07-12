@@ -58,6 +58,12 @@ internal sealed partial class BTree
                 bt.Pager!.PageCount(out int n);
                 bt.NPage = (uint)n;
             }
+            else
+            {
+                bt.Pager!.PageCount(out int n);
+                if ((uint)n > bt.NPage)
+                    bt.NPage = (uint)n;
+            }
 
             ComputeLocalLimits(bt);
         }
@@ -144,7 +150,7 @@ internal sealed partial class BTree
         bt.MinLeaf = (ushort)((usable - 12) * 32 / 255 - 23);
     }
 
-    private ResultCode AllocatePage(out MemPage? page, out uint pgno)
+    internal ResultCode AllocatePage(out MemPage? page, out uint pgno)
     {
         page = null;
         pgno = 0;

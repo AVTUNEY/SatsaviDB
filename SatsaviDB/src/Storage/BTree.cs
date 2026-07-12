@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -25,8 +26,8 @@ internal sealed partial class BTree
         bool noJrn = (flags & BTreeConstants.OmitJournal) != 0;
 
         var pagerFlags = memDb ? OpenFlags.Memory :
-                         (vfsFlags & (int)OpenFlags.ReadOnly) != 0 ? OpenFlags.ReadOnly :
-                         OpenFlags.ReadWrite | OpenFlags.Create;
+                         (vfsFlags & (int)OpenFlags.ReadOnly) != 0 ? OpenFlags.ReadOnly | OpenFlags.MainDb :
+                         OpenFlags.ReadWrite | OpenFlags.Create | OpenFlags.MainDb;
 
         var rc = Pager.Open(vfs, filename, 0, pagerFlags, null, out var pager);
         if (rc != ResultCode.OK) return rc;
@@ -253,7 +254,20 @@ internal sealed partial class BTree
 
     public ResultCode IntegrityCheck(uint[] roots, int maxErr, out int nErr, out string? msg)
     {
-        nErr = 0; msg = null;
+        nErr = 0;
+        msg = null;
+
+        if (Bt?.Pager == null)
+            return ResultCode.Error;
+
+        var lockRc = LockBtree();
+        if (lockRc != ResultCode.OK)
+            return lockRc;
+
+        var checker = new IntegrityChecker(this, Math.Max(1, maxErr));
+        checker.CheckRoots(roots);
+        nErr = checker.ErrorCount;
+        msg = checker.Message;
         return ResultCode.OK;
     }
 
@@ -262,6 +276,232 @@ internal sealed partial class BTree
     public uint LastPage() => Bt?.NPage ?? 0;
 
     public ulong SeekCount;
+
+    private sealed class IntegrityChecker
+    {
+        private readonly BTree _tree;
+        private readonly int _maxErrors;
+        private readonly System.Text.StringBuilder _errors = new();
+        private readonly HashSet<uint> _visitedPages = new();
+
+        public IntegrityChecker(BTree tree, int maxErrors)
+        {
+            _tree = tree;
+            _maxErrors = maxErrors;
+        }
+
+        public int ErrorCount { get; private set; }
+        public string? Message => ErrorCount == 0 ? null : _errors.ToString();
+
+        public void CheckRoots(uint[] roots)
+        {
+            if (roots.Length == 0)
+            {
+                AddError("No btree roots supplied");
+                return;
+            }
+
+            foreach (var root in roots)
+            {
+                if (ErrorCount >= _maxErrors)
+                    break;
+
+                if (root == 0 || root > (_tree.Bt?.NPage ?? 0))
+                {
+                    AddError($"Root page {root} is outside database page range");
+                    continue;
+                }
+
+                CheckBtreePage(root, depth: 0);
+            }
+        }
+
+        private void CheckBtreePage(uint pgno, int depth)
+        {
+            if (ErrorCount >= _maxErrors)
+                return;
+
+            var bt = _tree.Bt!;
+            if (pgno == 0 || pgno > bt.NPage)
+            {
+                AddError($"Page {pgno} is outside database page range");
+                return;
+            }
+
+            if (depth >= BTreeConstants.MaxDepth)
+            {
+                AddError($"Btree rooted through page {pgno} exceeds maximum depth");
+                return;
+            }
+
+            if (!_visitedPages.Add(pgno))
+            {
+                AddError($"Page {pgno} is referenced more than once");
+                return;
+            }
+
+            var rc = _tree.GetPage(pgno, out var page);
+            if (rc != ResultCode.OK || page?.Data == null)
+            {
+                AddError($"Unable to read btree page {pgno}: {rc}");
+                return;
+            }
+
+            try
+            {
+                CheckPageLayout(page, depth);
+            }
+            catch (Exception ex) when (ex is ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException)
+            {
+                AddError($"Page {pgno} has invalid cell layout");
+            }
+            finally
+            {
+                _tree.ReleasePage(page);
+            }
+        }
+
+        private void CheckPageLayout(MemPage page, int depth)
+        {
+            var data = page.Data!;
+            int hdr = page.HdrOffset;
+            uint usable = page.Bt?.UsableSize ?? (uint)data.Length;
+            int headerSize = page.Leaf ? 8 : 12;
+
+            if (usable == 0 || usable > data.Length)
+            {
+                AddError($"Page {page.Pgno} has invalid usable size {usable}");
+                return;
+            }
+
+            if (hdr < 0 || hdr + headerSize > usable)
+            {
+                AddError($"Page {page.Pgno} header is outside page bounds");
+                return;
+            }
+
+            if (!page.Leaf)
+            {
+                uint rightChild = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(hdr + 8, 4));
+                if (rightChild == 0 || rightChild > page.Bt!.NPage)
+                    AddError($"Interior page {page.Pgno} has invalid right child {rightChild}");
+            }
+
+            int ptrAreaStart = page.CellOffset;
+            int ptrAreaEnd = ptrAreaStart + page.NCell * 2;
+            if (ptrAreaStart < hdr + headerSize || ptrAreaEnd > usable)
+            {
+                AddError($"Page {page.Pgno} cell pointer array is outside page bounds");
+                return;
+            }
+
+            ushort contentStartRaw = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 5, 2));
+            int contentStart = contentStartRaw == 0 ? (int)usable : contentStartRaw;
+            if (contentStart < ptrAreaEnd || contentStart > usable)
+            {
+                AddError($"Page {page.Pgno} content area starts outside valid range");
+                return;
+            }
+
+            long previousKey = long.MinValue;
+            for (int i = 0; i < page.NCell; i++)
+            {
+                int ptr = ptrAreaStart + i * 2;
+                int cellOffset = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(ptr, 2));
+                if (cellOffset < contentStart || cellOffset >= usable)
+                {
+                    AddError($"Page {page.Pgno} cell {i} points outside content area");
+                    continue;
+                }
+
+                if (!page.Leaf)
+                {
+                    if (cellOffset + 4 > usable)
+                    {
+                        AddError($"Interior page {page.Pgno} cell {i} child pointer is truncated");
+                        continue;
+                    }
+
+                    uint child = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(cellOffset, 4));
+                    if (child == 0 || child > page.Bt!.NPage)
+                        AddError($"Interior page {page.Pgno} cell {i} has invalid child {child}");
+                    else
+                        CheckBtreePage(child, depth + 1);
+                }
+
+                var ci = ParseCellStatic(page, cellOffset);
+                if (ci.NSize == 0 || cellOffset + ci.NSize > usable)
+                {
+                    AddError($"Page {page.Pgno} cell {i} extends outside page bounds");
+                    continue;
+                }
+
+                if (page.IntKey && ci.NKey <= previousKey)
+                    AddError($"Page {page.Pgno} integer keys are not strictly increasing at cell {i}");
+                previousKey = ci.NKey;
+
+                if (ci.NPayload > ci.NLocal)
+                    CheckOverflowChain(page, cellOffset, ci);
+            }
+
+            if (!page.Leaf)
+            {
+                uint rightChild = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(hdr + 8, 4));
+                if (rightChild != 0 && rightChild <= page.Bt!.NPage)
+                    CheckBtreePage(rightChild, depth + 1);
+            }
+        }
+
+        private void CheckOverflowChain(MemPage ownerPage, int cellOffset, CellInfo ci)
+        {
+            int ovflOffset = cellOffset + ci.PayloadOffset + ci.NLocal;
+            uint usable = ownerPage.Bt?.UsableSize ?? (uint)ownerPage.Data!.Length;
+            if (ovflOffset < 0 || ovflOffset + 4 > usable)
+            {
+                AddError($"Page {ownerPage.Pgno} overflow pointer is outside page bounds");
+                return;
+            }
+
+            uint next = BinaryPrimitives.ReadUInt32BigEndian(ownerPage.Data!.AsSpan(ovflOffset, 4));
+            uint remainingChainPages = ownerPage.Bt!.NPage;
+            while (next != 0)
+            {
+                if (remainingChainPages-- == 0)
+                {
+                    AddError($"Overflow chain from page {ownerPage.Pgno} contains a cycle");
+                    return;
+                }
+
+                if (next > ownerPage.Bt.NPage)
+                {
+                    AddError($"Overflow chain from page {ownerPage.Pgno} references invalid page {next}");
+                    return;
+                }
+
+                var rc = _tree.Bt!.Pager!.Get(next, out var dbPage);
+                if (rc != ResultCode.OK || dbPage == null)
+                {
+                    AddError($"Unable to read overflow page {next}: {rc}");
+                    return;
+                }
+
+                var data = Pager.GetData(dbPage);
+                next = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(0, 4));
+                _tree.Bt.Pager.Unref(dbPage);
+            }
+        }
+
+        private void AddError(string message)
+        {
+            if (ErrorCount >= _maxErrors)
+                return;
+
+            if (_errors.Length > 0)
+                _errors.Append('\n');
+            _errors.Append(message);
+            ErrorCount++;
+        }
+    }
 
 }
 
