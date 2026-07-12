@@ -82,18 +82,20 @@ public sealed class SelectPipelineTests : IDisposable
     }
 
     [Fact]
-    public void UnsupportedPhysicalSelect_UsesLegacyCompilerMarker()
+    public void ConstantDerivedTableWithSourceLimit_UsesPhysicalCompiler()
     {
+        _conn.DisableLegacySelectFallback = true;
+
         var rows = DbHelper.Query(_conn, "SELECT value FROM (SELECT 42 AS value LIMIT 1) AS s");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "42" }, rows[0]);
-        Assert.Equal("constant SELECT shape was not accepted by physical-plan codegen", _conn.LastLegacySelectFallbackReason);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
 
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT value FROM (SELECT 42 AS value LIMIT 1) AS s");
 
-        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "legacy-select compiler");
-        Assert.DoesNotContain(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
+        Assert.DoesNotContain(explain, r => r[1] == "Noop" && r[5] == "legacy-select compiler");
     }
 
     [Fact]
@@ -310,26 +312,105 @@ public sealed class SelectPipelineTests : IDisposable
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_ThrowsOnLegacyOnlySelect()
+    public void DisableLegacySelectFallback_AllowsGroupKeyHavingAggregate()
     {
+        DbHelper.Exec(_conn, "CREATE TABLE pipeline_group_having_key (dept TEXT, salary INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO pipeline_group_having_key VALUES ('HR', 100), ('Eng', 200), ('HR', 50), ('Eng', 25), ('Mkt', 90)");
         _conn.DisableLegacySelectFallback = true;
 
-        var ex = Assert.Throws<SatsaviException>(() =>
-            DbHelper.Query(_conn, "SELECT 1 UNION ALL SELECT 2"));
+        var rows = DbHelper.Query(_conn,
+            "SELECT SUM(salary) FROM pipeline_group_having_key GROUP BY dept HAVING dept = 'Eng'");
 
-        Assert.Contains("Legacy SELECT fallback disabled", ex.Message);
-        Assert.Equal("compound SELECT requires CompoundSelectCompiler", _conn.LastLegacySelectFallbackReason);
+        Assert.Single(rows);
+        Assert.Equal(new[] { "225" }, rows[0]);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_ThrowsOnCompoundSelect()
+    public void DisableLegacySelectFallback_AllowsCaseBucketCountAggregate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE pipeline_case_bucket (id INTEGER PRIMARY KEY, salary INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_pipeline_case_bucket_salary ON pipeline_case_bucket(salary)");
+        DbHelper.Exec(_conn, "INSERT INTO pipeline_case_bucket VALUES (1, 100), (2, 110), (3, 150), (4, 170), (5, 220)");
+        _conn.DisableLegacySelectFallback = true;
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT CASE WHEN salary < 120 THEN 'low' WHEN salary < 180 THEN 'mid' ELSE 'high' END, COUNT(*) " +
+            "FROM pipeline_case_bucket GROUP BY 1 ORDER BY 1");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "high", "1" }, rows[0]);
+        Assert.Equal(new[] { "low", "2" }, rows[1]);
+        Assert.Equal(new[] { "mid", "2" }, rows[2]);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
+    }
+
+    [Fact]
+    public void DisableLegacySelectFallback_AllowsValuesTableSource()
     {
         _conn.DisableLegacySelectFallback = true;
 
-        var ex = Assert.Throws<SatsaviException>(() =>
-            DbHelper.Query(_conn, "SELECT 1 UNION ALL SELECT 2"));
+        var rows = DbHelper.Query(_conn,
+            "SELECT a + b FROM (VALUES (1, 2), (3, 4)) AS t(a, b) WHERE a = 1");
 
-        Assert.Contains("compound SELECT requires CompoundSelectCompiler", ex.Message);
-        Assert.Equal("compound SELECT requires CompoundSelectCompiler", _conn.LastLegacySelectFallbackReason);
+        Assert.Single(rows);
+        Assert.Equal(new[] { "3" }, rows[0]);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
+    }
+
+    [Fact]
+    public void DisableLegacySelectFallback_AllowsTableValuedFunctionSource()
+    {
+        _conn.DisableLegacySelectFallback = true;
+
+        var jsonRows = DbHelper.Query(_conn,
+            "SELECT value FROM json_each('[10,20,30]') WHERE key = 1");
+        var seriesRows = DbHelper.Query(_conn,
+            "SELECT value FROM generate_series(1, 3) ORDER BY value DESC LIMIT 1");
+
+        Assert.Single(jsonRows);
+        Assert.Equal(new[] { "20" }, jsonRows[0]);
+        Assert.Single(seriesRows);
+        Assert.Equal(new[] { "3" }, seriesRows[0]);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
+    }
+
+    [Fact]
+    public void DisableLegacySelectFallback_AllowsTableValuedFunctionCountStar()
+    {
+        _conn.DisableLegacySelectFallback = true;
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT COUNT(*) FROM json_tree('{\"a\":[1,2],\"b\":3}')");
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "4" }, rows[0]);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
+    }
+
+    [Fact]
+    public void DisableLegacySelectFallback_AllowsCompoundUnionAll()
+    {
+        _conn.DisableLegacySelectFallback = true;
+
+        var rows = DbHelper.Query(_conn, "SELECT 1 UNION ALL SELECT 2");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1" }, rows[0]);
+        Assert.Equal(new[] { "2" }, rows[1]);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
+    }
+
+    [Fact]
+    public void DisableLegacySelectFallback_AllowsCompoundDistinctUnion()
+    {
+        _conn.DisableLegacySelectFallback = true;
+
+        var rows = DbHelper.Query(_conn, "SELECT 1 UNION SELECT 1 UNION SELECT 2 ORDER BY 1");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "1" }, rows[0]);
+        Assert.Equal(new[] { "2" }, rows[1]);
+        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 }

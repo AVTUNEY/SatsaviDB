@@ -20,7 +20,6 @@ internal static class SelectPipeline
 
         if (select.Prior != null)
         {
-            RecordFallback(options, "compound SELECT requires CompoundSelectCompiler");
             CompoundSelectCompiler.Compile(select, builder, schema);
             return;
         }

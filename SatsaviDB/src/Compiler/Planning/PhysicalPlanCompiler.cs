@@ -44,8 +44,23 @@ internal static partial class PhysicalPlanCompiler
         if (TryCompileConstantDerivedTableProjection(planningSelect, b, schema))
             return true;
 
+        if (TryCompileValuesSourceProjection(planningSelect, b, schema))
+            return true;
+
+        if (TryCompileTableValuedFunctionCountStar(planningSelect, b, schema))
+            return true;
+
+        if (TryCompileTableValuedFunctionProjection(planningSelect, b, schema))
+            return true;
+
+        if (TryCompileSubquerySourceProjection(planningSelect, b, schema))
+            return true;
+
         planningSelect = SelectNormalizer.NormalizeForCompilation(select, schema, caseSensitiveLike);
         planningSelect = ResolveOrderByOutputReferences(planningSelect);
+
+        if (TryCompileThreeBucketCaseCount(planningSelect, b, schema))
+            return true;
 
         if (!CanCompileSimpleTableProjection(planningSelect))
         {

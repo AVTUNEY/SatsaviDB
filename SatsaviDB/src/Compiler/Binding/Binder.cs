@@ -222,6 +222,7 @@ public sealed class Binder
             ExprKind.Binary or ExprKind.Between => BindCallLikeExpression(BoundExpressionKind.Binary, expr, scope),
             ExprKind.In_List => BindCallLikeExpression(BoundExpressionKind.Binary, expr, scope),
             ExprKind.Function or ExprKind.Like or ExprKind.Glob or ExprKind.Regexp => BindCallLikeExpression(BoundExpressionKind.Function, expr, scope),
+            ExprKind.Case => BindCallLikeExpression(BoundExpressionKind.Function, expr, scope),
             _ => throw new SatsaviException($"binder failure: unsupported expression kind '{expr.Kind}'"),
         };
 
@@ -300,6 +301,9 @@ public sealed class Binder
             foreach (var arg in expr.Args)
                 bound.Args.Add(BindExpression(arg, scope));
         }
+
+        if (expr.LeftExpr != null)
+            bound.Args.Add(BindExpression(expr.LeftExpr, scope));
 
         if (expr.Filter != null)
             bound.Args.Add(BindExpression(expr.Filter, scope));

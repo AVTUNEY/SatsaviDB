@@ -28,11 +28,82 @@ public static class QueryOptimizer
 
         optimized = OptimizeInSubqueries(optimized, schema, caseSensitiveLike);
 
+        optimized = PushGroupKeyHavingToWhere(optimized);
+
         optimized = NormalizeGroupByWithoutAggregates(optimized);
 
         optimized = ReorderPredicates(optimized);
 
         return optimized;
+    }
+
+    private static Select PushGroupKeyHavingToWhere(Select select)
+    {
+        if (select.GroupBy == null || select.GroupBy.Count == 0 || select.Having == null)
+            return select;
+        if (select.From == null || select.From.Count != 1)
+            return select;
+        var from = select.From[0];
+        if (from.TableName == null ||
+            from.SubSelect != null ||
+            from.ValuesList != null ||
+            from.FuncName != null ||
+            from.Join != JoinType.None ||
+            from.JoinOn != null ||
+            from.JoinUsing != null)
+        {
+            return select;
+        }
+        if (SqlCompilerUtilities.ContainsAggCall(select.Having) || ContainsWindowCall(select.Having))
+            return select;
+        if (!IsSafeGroupKeyHavingPredicate(select.Having, select.GroupBy))
+            return select;
+
+        select.Where = select.Where == null
+            ? CloneExpr(select.Having)
+            : And(select.Where, CloneExpr(select.Having));
+        select.Having = null;
+        return select;
+    }
+
+    private static bool IsSafeGroupKeyHavingPredicate(Expr expr, List<Expr> groupBy)
+    {
+        switch (expr.Kind)
+        {
+            case ExprKind.Lit_Int:
+            case ExprKind.Lit_Float:
+            case ExprKind.Lit_String:
+            case ExprKind.Lit_Blob:
+            case ExprKind.Lit_Null:
+            case ExprKind.Variable:
+                return true;
+            case ExprKind.Column:
+            case ExprKind.Rowid:
+                return groupBy.Any(groupExpr => IsSameGroupKeyExpression(expr, groupExpr));
+            case ExprKind.Unary:
+            case ExprKind.Binary:
+            case ExprKind.IsNull:
+            case ExprKind.IsNotNull:
+            case ExprKind.Between:
+            case ExprKind.In_List:
+                return expr.Args != null && expr.Args.All(arg => IsSafeGroupKeyHavingPredicate(arg, groupBy));
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsSameGroupKeyExpression(Expr expr, Expr groupExpr)
+    {
+        if (expr.Kind == ExprKind.Column && groupExpr.Kind == ExprKind.Column)
+        {
+            if (!string.Equals(expr.Name, groupExpr.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return string.IsNullOrEmpty(expr.TableName) ||
+                string.IsNullOrEmpty(groupExpr.TableName) ||
+                string.Equals(expr.TableName, groupExpr.TableName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return string.Equals(ExprKey(expr), ExprKey(groupExpr), StringComparison.OrdinalIgnoreCase);
     }
 
     private static Select NormalizeGroupByWithoutAggregates(Select select)
