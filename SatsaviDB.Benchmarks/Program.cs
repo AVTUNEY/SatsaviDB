@@ -172,7 +172,10 @@ internal static class Program
 
         if (options.CompareSqlite)
         {
-            using var sqlite = new SqliteConnection("Data Source=:memory:");
+            string sqliteDataSource = options.StorageMode == "file"
+                ? $"Data Source={Path.Combine(tempDir!, "sqlite-bench.db")};Pooling=False"
+                : "Data Source=:memory:";
+            using var sqlite = new SqliteConnection(sqliteDataSource);
             sqlite.Open();
             if (options.JournalMode == "wal" && options.StorageMode == "file")
             {
