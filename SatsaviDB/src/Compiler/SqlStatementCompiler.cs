@@ -10,8 +10,7 @@ public static class SqlStatementCompiler
         Statement stmt,
         DatabaseSchema schema,
         StringInterningPool? pool = null,
-        bool caseSensitiveLike = false,
-        SelectPipelineOptions? selectOptions = null)
+        bool caseSensitiveLike = false)
     {
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);
@@ -19,7 +18,7 @@ public static class SqlStatementCompiler
         switch (stmt)
         {
             case Select sel:
-                SelectPipeline.Compile(sel, b, schema, pool, caseSensitiveLike, selectOptions);
+                PhysicalPlanCompiler.Compile(sel, b, schema, pool, caseSensitiveLike);
                 break;
             case InsertStmt ins:
                 DmlCompiler.Compile(ins, b, schema);
@@ -61,7 +60,7 @@ public static class SqlStatementCompiler
                 PragmaCompiler.Compile(pr, b, schema);
                 break;
             case ExplainStmt ex:
-                return SelectCompiler.CompileExplain(ex, schema, pool, caseSensitiveLike, selectOptions);
+                return PhysicalSelectCompiler.CompileExplain(ex, schema, pool, caseSensitiveLike);
             case AlterTableStmt alt:
                 DdlCompiler.Compile(alt, b, schema);
                 break;

@@ -19,6 +19,25 @@ internal static partial class PhysicalPlanCompiler
         IndexLikePrefixRangeScan,
     }
 
+    public static void Compile(
+        Select select,
+        VdbeBuilder builder,
+        DatabaseSchema schema,
+        StringInterningPool? pool,
+        bool caseSensitiveLike)
+    {
+        if (TryCompile(select, builder, schema, pool, caseSensitiveLike, out _))
+            return;
+
+        if (select.Prior != null)
+        {
+            CompoundSelectCompiler.Compile(select, builder, schema);
+            return;
+        }
+
+        PhysicalSelectCompiler.EmitSelect(select, builder, schema, pool, caseSensitiveLike);
+    }
+
     public static bool TryCompile(
         Select select,
         VdbeBuilder b,
@@ -64,7 +83,7 @@ internal static partial class PhysicalPlanCompiler
 
         if (!CanCompileSimpleTableProjection(planningSelect))
         {
-            rejectionReason = DescribeUnsupportedSimpleProjectionShape(planningSelect);
+            rejectionReason ??= DescribeUnsupportedSimpleProjectionShape(planningSelect);
             return false;
         }
 
@@ -189,7 +208,7 @@ internal static partial class PhysicalPlanCompiler
             executionSelect.Distinct &&
             HasCoveringDistinctOrderIndex(table, projectedColumns, schema))
         {
-            rejectionReason = "ordered DISTINCT can stream from covering index via legacy path";
+            rejectionReason = "ordered DISTINCT requires the specialized covering-index emitter";
             return false;
         }
 
@@ -286,7 +305,7 @@ internal static partial class PhysicalPlanCompiler
                 }
                 if (needsSort && CanStreamIndexMultiPointInOrder(executionSelect, table, accessPath, schema))
                 {
-                    rejectionReason = "ordered IN index stream still requires legacy ordered multi-point codegen";
+                    rejectionReason = "ordered IN index stream requires the specialized multi-point emitter";
                     return false;
                 }
                 new IndexAccessEmitter(session).EmitIndexMultiPointProjection(executionSelect, table, projectedColumns, accessPath, needsSort);

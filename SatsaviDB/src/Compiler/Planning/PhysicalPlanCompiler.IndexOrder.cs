@@ -72,7 +72,7 @@ internal static partial class PhysicalPlanCompiler
         IndexInfo index,
         QueryPlan accessPath)
     {
-        return SelectCompiler.TryUseIndexForEqualityPrefixOrder(
+        return PhysicalSelectCompiler.TryUseIndexForEqualityPrefixOrder(
                 index,
                 accessPath,
                 select.OrderBy,
@@ -90,7 +90,7 @@ internal static partial class PhysicalPlanCompiler
     {
         return accessPath.IndexName != null &&
             schema.FindIndex(accessPath.IndexName) is { } index &&
-            SelectCompiler.TryOrderLiteralInValuesForIndexOrder(
+            PhysicalSelectCompiler.TryOrderLiteralInValuesForIndexOrder(
                 index,
                 table,
                 select.OrderBy,

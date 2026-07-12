@@ -182,8 +182,7 @@ public sealed class SatsaviCommand : IDisposable
             using var stmt = SqlStatementCompiler.Compile(
                 ast,
                 Connection!.Schema,
-                caseSensitiveLike: Connection.CaseSensitiveLike,
-                selectOptions: Connection.CreateSelectPipelineOptions());
+                caseSensitiveLike: Connection.CaseSensitiveLike);
             stmt.InternalVdbe.ZSql = _commandText;
             stmt.InternalVdbe.Btree = Connection.Btree;
             stmt.InternalVdbe.Db = Connection;

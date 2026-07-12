@@ -572,7 +572,7 @@ internal static partial class DmlCompiler
     }
 
     private static void EmitForeignKeyUpdateCheck(string tableName, int oldRowidReg, int newRowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-        => SelectCompiler.EmitForeignKeyUpdateCheck(tableName, oldRowidReg, newRowidReg, ctx, b, schema);
+        => PhysicalSelectCompiler.EmitForeignKeyUpdateCheck(tableName, oldRowidReg, newRowidReg, ctx, b, schema);
 
     private static bool CanUseRowidUpdateFastPath(UpdateStmt upd, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> allIndexes)
     {

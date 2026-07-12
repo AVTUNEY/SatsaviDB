@@ -504,11 +504,11 @@ internal static partial class DmlCompiler
     }
 
     private static void EmitForeignKeyInsertCheck(TableInfo? table, int baseReg, int nextCursor, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-        => SelectCompiler.EmitForeignKeyInsertCheck(table, baseReg, nextCursor, ctx, b, schema);
+        => PhysicalSelectCompiler.EmitForeignKeyInsertCheck(table, baseReg, nextCursor, ctx, b, schema);
 
     private static bool IsIntegerPrimaryKey(ColumnInfo col)
-        => SelectCompiler.IsIntegerPrimaryKey(col);
+        => PhysicalSelectCompiler.IsIntegerPrimaryKey(col);
 
     private static List<ResultColumn> ExpandResultColumns(List<ResultColumn> cols, CompileContext ctx)
-        => SelectCompiler.ExpandResultColumns(cols, ctx);
+        => PhysicalSelectCompiler.ExpandResultColumns(cols, ctx);
 }

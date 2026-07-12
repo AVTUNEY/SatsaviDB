@@ -658,19 +658,18 @@ internal static class DdlCompiler
     }
 
     private static bool ExprReferencesColumn(Expr? e, string colName)
-        => SelectCompiler.ExprReferencesColumn(e, colName);
+        => PhysicalSelectCompiler.ExprReferencesColumn(e, colName);
 
     private static string ReconstructCreateTableSql(CreateTableStmt ct)
-        => SelectCompiler.ReconstructCreateTableSql(ct);
+        => PhysicalSelectCompiler.ReconstructCreateTableSql(ct);
 
     private static string ReplaceTableNameInSql(string sql, string oldName, string newName)
-        => SelectCompiler.ReplaceTableNameInSql(sql, oldName, newName);
+        => PhysicalSelectCompiler.ReplaceTableNameInSql(sql, oldName, newName);
 
     private static string ReconstructCreateIndexSql(CreateIndexStmt ci)
-        => SelectCompiler.ReconstructCreateIndexSql(ci);
+        => PhysicalSelectCompiler.ReconstructCreateIndexSql(ci);
 
     private static List<ResultColumn> ExpandResultColumns(List<ResultColumn> cols, CompileContext ctx)
-        => SelectCompiler.ExpandResultColumns(cols, ctx);
+        => PhysicalSelectCompiler.ExpandResultColumns(cols, ctx);
 
 }
-

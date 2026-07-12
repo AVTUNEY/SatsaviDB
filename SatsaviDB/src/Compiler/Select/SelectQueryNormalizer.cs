@@ -8,7 +8,7 @@ internal static class SelectNormalizer
         bool caseSensitiveLike)
     {
         select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
-        LegacyJoinReorderRules.Apply(select, schema);
+        PhysicalJoinReorderRules.Apply(select, schema);
         return select;
     }
 }

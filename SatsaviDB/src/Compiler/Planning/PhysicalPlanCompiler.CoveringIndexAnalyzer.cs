@@ -90,13 +90,13 @@ internal static partial class PhysicalPlanCompiler
 
         public static bool ReplacementPreservesOrder(Select select, QueryPlan accessPath, IndexInfo candidate)
         {
-            return SelectCompiler.TryUseIndexForSingleColumnOrder(
+            return PhysicalSelectCompiler.TryUseIndexForSingleColumnOrder(
                     candidate,
                     select.OrderBy,
                     select.WithTies,
                     select.Distinct,
                     out _) ||
-                SelectCompiler.TryUseIndexForEqualityPrefixOrder(
+                PhysicalSelectCompiler.TryUseIndexForEqualityPrefixOrder(
                     candidate,
                     accessPath,
                     select.OrderBy,

@@ -1107,6 +1107,6 @@ internal static class CompoundSelectCompiler
     }
 
     private static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)
-        => SelectCompiler.ResolveCompoundOrderByCol(obExpr, cols);
+        => PhysicalSelectCompiler.ResolveCompoundOrderByCol(obExpr, cols);
 
 }

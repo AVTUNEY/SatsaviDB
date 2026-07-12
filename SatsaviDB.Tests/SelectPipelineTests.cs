@@ -61,7 +61,6 @@ public sealed class SelectPipelineTests : IDisposable
 
         Assert.Single(rows);
         Assert.Equal(new[] { "42" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
 
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT value FROM (SELECT 42 AS value) AS s");
 
@@ -72,25 +71,21 @@ public sealed class SelectPipelineTests : IDisposable
     [Fact]
     public void ConstantDerivedTableStarSelect_UsesPhysicalCompilerWithLegacyDisabled()
     {
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT s.* FROM (SELECT 42 AS value, 'ok' AS label) AS s");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "42", "ok" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
     public void ConstantDerivedTableWithSourceLimit_UsesPhysicalCompiler()
     {
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT value FROM (SELECT 42 AS value LIMIT 1) AS s");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "42" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
 
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT value FROM (SELECT 42 AS value LIMIT 1) AS s");
 
@@ -99,25 +94,22 @@ public sealed class SelectPipelineTests : IDisposable
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsPhysicalSelect()
+    public void UnifiedCompiler_AllowsPhysicalSelect()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_no_legacy (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_no_legacy VALUES (1, 'Alice')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT name FROM pipeline_no_legacy WHERE id = 1");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "Alice" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsParameterizedRowidSelect()
+    public void UnifiedCompiler_AllowsParameterizedRowidSelect()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_parameterized (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_parameterized VALUES (1, 'Alice'), (2, 'Bob')");
-        _conn.DisableLegacySelectFallback = true;
 
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = "SELECT name FROM pipeline_parameterized WHERE id = ?1";
@@ -126,133 +118,115 @@ public sealed class SelectPipelineTests : IDisposable
         var result = cmd.ExecuteScalar();
 
         Assert.Equal("Bob", result);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsRowidAliasSelect()
+    public void UnifiedCompiler_AllowsRowidAliasSelect()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_rowid_alias (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_rowid_alias VALUES (1, 'Alice'), (2, 'Bob')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT rowid, name FROM pipeline_rowid_alias WHERE rowid = 2");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "2", "Bob" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsHiddenRowidSelect()
+    public void UnifiedCompiler_AllowsHiddenRowidSelect()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_hidden_rowid (name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_hidden_rowid VALUES ('Alice'), ('Bob')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT rowid, name FROM pipeline_hidden_rowid ORDER BY rowid");
 
         Assert.Equal(2, rows.Count);
         Assert.Equal(new[] { "1", "Alice" }, rows[0]);
         Assert.Equal(new[] { "2", "Bob" }, rows[1]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsTriggerPseudoColumnSelect()
+    public void UnifiedCompiler_AllowsTriggerPseudoColumnSelect()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_trigger_row (id INTEGER, name TEXT)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER pipeline_trigger_row_ai AFTER INSERT ON pipeline_trigger_row
             BEGIN SELECT NEW.id, NEW.name; END");
-        _conn.DisableLegacySelectFallback = true;
 
         DbHelper.Exec(_conn, "INSERT INTO pipeline_trigger_row VALUES (1, 'Alice')");
 
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsTriggerPseudoColumnWhereRaise()
+    public void UnifiedCompiler_AllowsTriggerPseudoColumnWhereRaise()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_trigger_guard (id INTEGER, val INTEGER)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER pipeline_trigger_guard_bi BEFORE INSERT ON pipeline_trigger_guard
             BEGIN SELECT RAISE(ABORT, 'negative') WHERE NEW.val < 0; END");
-        _conn.DisableLegacySelectFallback = true;
 
         DbHelper.Exec(_conn, "INSERT INTO pipeline_trigger_guard VALUES (1, 10)");
         var ex = Assert.Throws<SatsaviException>(() =>
             DbHelper.Exec(_conn, "INSERT INTO pipeline_trigger_guard VALUES (2, -1)"));
 
         Assert.Contains("negative", ex.Message);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsSimpleViewProjection()
+    public void UnifiedCompiler_AllowsSimpleViewProjection()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_view_users (id INTEGER, name TEXT, age INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_view_users VALUES (1, 'Alice', 30), (2, 'Bob', 15), (3, 'Carol', 40)");
         DbHelper.Exec(_conn, "CREATE VIEW pipeline_adults AS SELECT name, age FROM pipeline_view_users WHERE age >= 18");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT name FROM pipeline_adults ORDER BY name");
 
         Assert.Equal(2, rows.Count);
         Assert.Equal(new[] { "Alice" }, rows[0]);
         Assert.Equal(new[] { "Carol" }, rows[1]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsSimpleViewCount()
+    public void UnifiedCompiler_AllowsSimpleViewCount()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_view_count_users (id INTEGER, dept INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_view_count_users VALUES (1, 1), (2, 1), (3, 2)");
         DbHelper.Exec(_conn, "CREATE VIEW pipeline_dept_one AS SELECT * FROM pipeline_view_count_users WHERE dept = 1");
-        _conn.DisableLegacySelectFallback = true;
 
         var count = DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM pipeline_dept_one");
 
         Assert.Equal("2", count);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsSimpleDistinctProjection()
+    public void UnifiedCompiler_AllowsSimpleDistinctProjection()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_distinct_users (name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_distinct_users VALUES ('Alice'), ('Bob'), ('Alice')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT DISTINCT name FROM pipeline_distinct_users");
 
         Assert.Equal(2, rows.Count);
         Assert.Contains(rows, r => r[0] == "Alice");
         Assert.Contains(rows, r => r[0] == "Bob");
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsSimpleDistinctProjectionWithFilter()
+    public void UnifiedCompiler_AllowsSimpleDistinctProjectionWithFilter()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_distinct_filtered (dept INTEGER, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_distinct_filtered VALUES (1, 'Alice'), (1, 'Alice'), (2, 'Alice'), (1, 'Bob')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT DISTINCT name FROM pipeline_distinct_filtered WHERE dept = 1");
 
         Assert.Equal(2, rows.Count);
         Assert.Contains(rows, r => r[0] == "Alice");
         Assert.Contains(rows, r => r[0] == "Bob");
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsOrderedDistinctProjection()
+    public void UnifiedCompiler_AllowsOrderedDistinctProjection()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_distinct_ordered (name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_distinct_ordered VALUES ('Bob'), ('Alice'), ('Bob'), ('Carol')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT DISTINCT name FROM pipeline_distinct_ordered ORDER BY name");
 
@@ -260,30 +234,26 @@ public sealed class SelectPipelineTests : IDisposable
         Assert.Equal(new[] { "Alice" }, rows[0]);
         Assert.Equal(new[] { "Bob" }, rows[1]);
         Assert.Equal(new[] { "Carol" }, rows[2]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsOrderedDistinctProjectionWithLimit()
+    public void UnifiedCompiler_AllowsOrderedDistinctProjectionWithLimit()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_distinct_ordered_limit (name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_distinct_ordered_limit VALUES ('Bob'), ('Alice'), ('Bob'), ('Carol')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT DISTINCT name FROM pipeline_distinct_ordered_limit ORDER BY name LIMIT 2");
 
         Assert.Equal(2, rows.Count);
         Assert.Equal(new[] { "Alice" }, rows[0]);
         Assert.Equal(new[] { "Bob" }, rows[1]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsGroupByWithoutAggregatesAsDistinct()
+    public void UnifiedCompiler_AllowsGroupByWithoutAggregatesAsDistinct()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_group_distinct (dept TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_group_distinct VALUES ('HR'), ('Eng'), ('HR'), ('Mkt')");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT dept FROM pipeline_group_distinct GROUP BY dept ORDER BY dept");
 
@@ -291,15 +261,13 @@ public sealed class SelectPipelineTests : IDisposable
         Assert.Equal(new[] { "Eng" }, rows[0]);
         Assert.Equal(new[] { "HR" }, rows[1]);
         Assert.Equal(new[] { "Mkt" }, rows[2]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsGroupedAggregateWithOrderBy()
+    public void UnifiedCompiler_AllowsGroupedAggregateWithOrderBy()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_group_agg (dept TEXT, salary INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_group_agg VALUES ('HR', 100), ('Eng', 200), ('HR', 50), ('Eng', 25), ('Mkt', 90)");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn,
             "SELECT dept, COUNT(*), SUM(salary) FROM pipeline_group_agg GROUP BY dept ORDER BY dept");
@@ -308,31 +276,27 @@ public sealed class SelectPipelineTests : IDisposable
         Assert.Equal(new[] { "Eng", "2", "225" }, rows[0]);
         Assert.Equal(new[] { "HR", "2", "150" }, rows[1]);
         Assert.Equal(new[] { "Mkt", "1", "90" }, rows[2]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsGroupKeyHavingAggregate()
+    public void UnifiedCompiler_AllowsGroupKeyHavingAggregate()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_group_having_key (dept TEXT, salary INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_group_having_key VALUES ('HR', 100), ('Eng', 200), ('HR', 50), ('Eng', 25), ('Mkt', 90)");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn,
             "SELECT SUM(salary) FROM pipeline_group_having_key GROUP BY dept HAVING dept = 'Eng'");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "225" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsCaseBucketCountAggregate()
+    public void UnifiedCompiler_AllowsCaseBucketCountAggregate()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pipeline_case_bucket (id INTEGER PRIMARY KEY, salary INTEGER)");
         DbHelper.Exec(_conn, "CREATE INDEX idx_pipeline_case_bucket_salary ON pipeline_case_bucket(salary)");
         DbHelper.Exec(_conn, "INSERT INTO pipeline_case_bucket VALUES (1, 100), (2, 110), (3, 150), (4, 170), (5, 220)");
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn,
             "SELECT CASE WHEN salary < 120 THEN 'low' WHEN salary < 180 THEN 'mid' ELSE 'high' END, COUNT(*) " +
@@ -342,26 +306,40 @@ public sealed class SelectPipelineTests : IDisposable
         Assert.Equal(new[] { "high", "1" }, rows[0]);
         Assert.Equal(new[] { "low", "2" }, rows[1]);
         Assert.Equal(new[] { "mid", "2" }, rows[2]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsValuesTableSource()
+    public void UnifiedCompiler_AllowsSimpleInnerJoin()
     {
-        _conn.DisableLegacySelectFallback = true;
+        DbHelper.Exec(_conn, "CREATE TABLE pipeline_join_dept (id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE pipeline_join_emp (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO pipeline_join_dept VALUES (1, 'Engineering'), (2, 'Sales')");
+        DbHelper.Exec(_conn, "INSERT INTO pipeline_join_emp VALUES (1, 'Alice', 1), (2, 'Bob', 1), (3, 'Carol', 2)");
+
+        var rows = DbHelper.Column(_conn, """
+            SELECT e.name
+            FROM pipeline_join_emp e
+            JOIN pipeline_join_dept d ON e.dept_id = d.id
+            ORDER BY e.id
+        """);
+
+        Assert.Equal(["Alice", "Bob", "Carol"], rows);
+    }
+
+    [Fact]
+    public void UnifiedCompiler_AllowsValuesTableSource()
+    {
 
         var rows = DbHelper.Query(_conn,
             "SELECT a + b FROM (VALUES (1, 2), (3, 4)) AS t(a, b) WHERE a = 1");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "3" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsTableValuedFunctionSource()
+    public void UnifiedCompiler_AllowsTableValuedFunctionSource()
     {
-        _conn.DisableLegacySelectFallback = true;
 
         var jsonRows = DbHelper.Query(_conn,
             "SELECT value FROM json_each('[10,20,30]') WHERE key = 1");
@@ -372,45 +350,38 @@ public sealed class SelectPipelineTests : IDisposable
         Assert.Equal(new[] { "20" }, jsonRows[0]);
         Assert.Single(seriesRows);
         Assert.Equal(new[] { "3" }, seriesRows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsTableValuedFunctionCountStar()
+    public void UnifiedCompiler_AllowsTableValuedFunctionCountStar()
     {
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn,
             "SELECT COUNT(*) FROM json_tree('{\"a\":[1,2],\"b\":3}')");
 
         Assert.Single(rows);
         Assert.Equal(new[] { "4" }, rows[0]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsCompoundUnionAll()
+    public void UnifiedCompiler_AllowsCompoundUnionAll()
     {
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT 1 UNION ALL SELECT 2");
 
         Assert.Equal(2, rows.Count);
         Assert.Equal(new[] { "1" }, rows[0]);
         Assert.Equal(new[] { "2" }, rows[1]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 
     [Fact]
-    public void DisableLegacySelectFallback_AllowsCompoundDistinctUnion()
+    public void UnifiedCompiler_AllowsCompoundDistinctUnion()
     {
-        _conn.DisableLegacySelectFallback = true;
 
         var rows = DbHelper.Query(_conn, "SELECT 1 UNION SELECT 1 UNION SELECT 2 ORDER BY 1");
 
         Assert.Equal(2, rows.Count);
         Assert.Equal(new[] { "1" }, rows[0]);
         Assert.Equal(new[] { "2" }, rows[1]);
-        Assert.Null(_conn.LastLegacySelectFallbackReason);
     }
 }

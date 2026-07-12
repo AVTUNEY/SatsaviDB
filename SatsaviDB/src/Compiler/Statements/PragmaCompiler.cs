@@ -798,9 +798,9 @@ internal static class PragmaCompiler
     }
 
     private static string? ExprLiteralString(Expr e)
-        => SelectCompiler.ExprLiteralString(e);
+        => PhysicalSelectCompiler.ExprLiteralString(e);
 
     private static long? ExprLiteralInt(Expr e)
-        => SelectCompiler.ExprLiteralInt(e);
+        => PhysicalSelectCompiler.ExprLiteralInt(e);
 
 }
