@@ -7,6 +7,46 @@ namespace SatsaviDB.Tests;
 public sealed class WalPrototypeTests
 {
     [Fact]
+    public void ActiveReader_KeepsStableWalSnapshotAcrossExternalCommit()
+    {
+        var (readerConnection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+
+        try
+        {
+            DbHelper.Exec(readerConnection, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(readerConnection, "CREATE TABLE snapshot_rows(id INTEGER PRIMARY KEY, value TEXT)");
+            for (int i = 1; i <= 600; i++)
+                DbHelper.Exec(readerConnection, $"INSERT INTO snapshot_rows VALUES ({i}, 'before-{i:D4}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')");
+
+            using var command = readerConnection.CreateCommand(
+                "SELECT id, value FROM snapshot_rows ORDER BY id");
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+            Assert.Equal(1, reader.GetInt32(0));
+
+            using (var writer = DbHelper.OpenFile(dbPath))
+            {
+                DbHelper.Exec(writer, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(writer, "UPDATE snapshot_rows SET value = 'after-0600' WHERE id = 600");
+            }
+
+            string? lastValue = null;
+            while (reader.Read())
+                lastValue = reader.GetString(1);
+
+            Assert.Equal("before-0600-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", lastValue);
+            Assert.Equal("after-0600", DbHelper.Scalar(readerConnection,
+                "SELECT value FROM snapshot_rows WHERE id = 600"));
+        }
+        finally
+        {
+            readerConnection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void PragmaJournalModeWal_EnablesWal()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();

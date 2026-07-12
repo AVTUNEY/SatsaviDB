@@ -110,6 +110,24 @@ public sealed class MultiProcessSafetyTests : IDisposable
     }
 
     [Fact]
+    public void WalCheckpoint_FromSecondProcess_RespectsActiveReader()
+    {
+        using var owner = DbHelper.OpenFile(_dbPath);
+        DbHelper.Exec(owner, "PRAGMA journal_mode=WAL");
+        DbHelper.Exec(owner, "INSERT INTO items VALUES (3, 'three')");
+
+        using var command = owner.CreateCommand("SELECT id, value FROM items ORDER BY id");
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+
+        Assert.Equal(0, RunProbe("wal-checkpoint-expect-busy", _dbPath));
+
+        reader.Dispose();
+        var checkpoint = DbHelper.Query(owner, "PRAGMA wal_checkpoint");
+        Assert.Equal("0", checkpoint[0][0]);
+    }
+
+    [Fact]
     public void CurrentProcess_CanOpenDatabaseAfterOwningProcessTerminates()
     {
         var readyPath = Path.Combine(_tempDir, "ready-terminated.txt");

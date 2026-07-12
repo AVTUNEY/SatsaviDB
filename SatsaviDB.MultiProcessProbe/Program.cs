@@ -44,6 +44,14 @@ try
                 return 0;
             }
 
+        case "wal-checkpoint-expect-busy":
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                connection.ExecuteNonQuery("PRAGMA journal_mode=WAL");
+                var busy = Convert.ToInt32(connection.ExecuteScalar("PRAGMA wal_checkpoint"));
+                return busy == 1 ? 0 : 3;
+            }
+
         default:
             return 64;
     }

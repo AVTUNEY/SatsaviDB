@@ -54,7 +54,6 @@ internal sealed class Pager : IDisposable
     private int _busyTimeoutMs;
 
     private Wal? _wal;
-    private int _walObservedFrames;
 
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
@@ -222,17 +221,6 @@ internal sealed class Pager : IDisposable
 
         if (_wal != null)
         {
-            var refreshRc = _wal.RefreshSnapshot();
-            if (refreshRc != ResultCode.OK) return refreshRc;
-            var currentFrames = _wal.Callback();
-            if (currentFrames != _walObservedFrames)
-            {
-                _pcache.Clear();
-                _walObservedFrames = currentFrames;
-                if (_wal.DbSize > _dbSize)
-                    _dbSize = _wal.DbSize;
-            }
-
             var pg = _pcache.Fetch(pgno, create: true);
             if (pg == null) return ResultCode.NoMem;
             pg.Pager = this;
@@ -387,7 +375,15 @@ internal sealed class Pager : IDisposable
 
     public ResultCode CommitPhaseTwo()
     {
-        if (_state < PagerState.Writer_Locked) return ResultCode.OK;
+        if (_state < PagerState.Writer_Locked)
+        {
+            if (_state == PagerState.Reader && !_memDb)
+            {
+                UnlockDb(LockType.None);
+                _state = PagerState.Open;
+            }
+            return ResultCode.OK;
+        }
 
         _pcache.CleanAll();
         _pcache.ClearWritable();
@@ -406,7 +402,7 @@ internal sealed class Pager : IDisposable
 
         UnlockDb(LockType.None);
         _savepoints.Clear();
-        _state = PagerState.Reader;
+        _state = _memDb ? PagerState.Reader : PagerState.Open;
         return ResultCode.OK;
     }
 
@@ -422,7 +418,9 @@ internal sealed class Pager : IDisposable
         if (deleteRc != ResultCode.OK) return deleteRc;
         UnlockDb(LockType.None);
         _savepoints.Clear();
-        _state = _state == PagerState.Error ? PagerState.Error : PagerState.Reader;
+        _state = _state == PagerState.Error
+            ? PagerState.Error
+            : (_memDb ? PagerState.Reader : PagerState.Open);
         return rc;
     }
 
@@ -591,7 +589,6 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) { _wal = null; return rc; }
             if (_wal.DbSize > _dbSize)
                 _dbSize = _wal.DbSize;
-            _walObservedFrames = _wal.Callback();
         }
         isOpen = true;
         return ResultCode.OK;
@@ -847,6 +844,13 @@ internal sealed class Pager : IDisposable
         bool hasJournal = false;
         var rc = _vfs.Access(_journalPath, AccessType.Exists, out hasJournal);
         if (rc != ResultCode.OK || !hasJournal) return ResultCode.OK;
+
+        if (_fd != null)
+        {
+            rc = _fd.CheckReservedLock(out var writerActive);
+            if (rc != ResultCode.OK) return rc;
+            if (writerActive) return ResultCode.OK;
+        }
 
         if (_jfd != null)
         {

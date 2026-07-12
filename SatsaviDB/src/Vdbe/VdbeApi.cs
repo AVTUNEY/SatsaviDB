@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using SatsaviDB.Storage;
 using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
@@ -36,6 +37,7 @@ public sealed class SatsaviStatement : IDisposable
 
     public void Reset()
     {
+        EndReadTransactionIfNeeded();
         _v.Pc = 0;
         _v.Rc = 0;
         _v.NChange = 0;
@@ -92,6 +94,7 @@ public sealed class SatsaviStatement : IDisposable
 
     private void ReleaseResources()
     {
+        EndReadTransactionIfNeeded();
         _exec.CleanupForReuse();
 
         for (int i = 0; i < _v.AMem.Length; i++)
@@ -121,6 +124,15 @@ public sealed class SatsaviStatement : IDisposable
         _v.ReturnCursorArrayToPool();
         _v.EVdbeState = VdbeState.Halt;
         _v.ReturnObjectToPool();
+    }
+
+    private void EndReadTransactionIfNeeded()
+    {
+        if (_v.Btree?.TxnState() != (int)TransactionStatePublic.Read)
+            return;
+        if (_v.Db is SatsaviConnection { InExplicitTransaction: true })
+            return;
+        _v.Btree.Commit();
     }
 
     public void BindNull(int index)
