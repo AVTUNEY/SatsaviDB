@@ -406,28 +406,32 @@ public sealed class ProductionStorageTests
                 }
             })).ToArray();
 
-            var writers = Enumerable.Range(0, 1).Select(writerId => Task.Run(() =>
+            const int writerCount = 4;
+            const int writesPerWriter = 200;
+            var writers = Enumerable.Range(0, writerCount).Select(writerId => Task.Run(() =>
             {
                 using var writer = OpenStressConnection(path);
-                for (int sequence = 0; sequence < 400; sequence++)
+                int beginRetries = 0;
+                while (true)
                 {
-                    int id = writerId * 1000 + sequence + 1;
-                    int retries = 0;
-                    while (true)
+                    try
                     {
-                        try
-                        {
-                            DbHelper.Exec(writer,
-                                $"INSERT INTO stress_rows VALUES ({id}, {writerId}, {sequence})");
-                            break;
-                        }
-                        catch (SatsaviException ex) when (
-                            ex.SatsaviErrorCode == (int)ResultCode.Busy && retries++ < 20)
-                        {
-                            Thread.Yield();
-                        }
+                        DbHelper.Exec(writer, "BEGIN IMMEDIATE");
+                        break;
+                    }
+                    catch (SatsaviException ex) when (
+                        ex.SatsaviErrorCode == (int)ResultCode.Busy && beginRetries++ < 100)
+                    {
+                        Thread.Sleep(5);
                     }
                 }
+                for (int sequence = 0; sequence < writesPerWriter; sequence++)
+                {
+                    int id = writerId * 1000 + sequence + 1;
+                    DbHelper.Exec(writer,
+                        $"INSERT INTO stress_rows VALUES ({id}, {writerId}, {sequence})");
+                }
+                DbHelper.Exec(writer, "COMMIT");
             })).ToArray();
 
             await Task.WhenAll(writers);
@@ -437,8 +441,9 @@ public sealed class ProductionStorageTests
             using var verified = new SatsaviConnection(path) { VerifyIntegrityOnOpen = true };
             verified.Open();
             DbHelper.Query(verified, "PRAGMA wal_checkpoint");
-            Assert.Equal("400", DbHelper.Scalar(verified, "SELECT COUNT(*) FROM stress_rows"));
-            Assert.Equal("400", DbHelper.Scalar(verified,
+            Assert.Equal((writerCount * writesPerWriter).ToString(),
+                DbHelper.Scalar(verified, "SELECT COUNT(*) FROM stress_rows"));
+            Assert.Equal((writerCount * writesPerWriter).ToString(), DbHelper.Scalar(verified,
                 "SELECT COUNT(DISTINCT id) FROM stress_rows"));
             Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
         }

@@ -19,7 +19,8 @@ public sealed class SatsaviConnection : IDisposable
     private string? _openedDataSource;
     private int _activeOperation;
     private CountingVfsMetrics? _storageIoMetrics;
-    private FileStream? _writerOwnership;
+    private IVirtualFileSystem? _openedVfs;
+    private IDisposable? _writerOwnership;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
@@ -135,6 +136,7 @@ public sealed class SatsaviConnection : IDisposable
         if (dataSource == ":memory:")
         {
             var memoryVfs = VirtualFileSystemFactory?.Invoke(":memory:") ?? MemoryVfs.Instance;
+            _openedVfs = memoryVfs;
             VfsRegistry.Register(memoryVfs, makeDefault: true);
             var memRc = BTree.Open(
                 memoryVfs, ":memory:", this,
@@ -158,6 +160,7 @@ public sealed class SatsaviConnection : IDisposable
                 fileVfs = configuredVfs;
             }
             VfsRegistry.Register(fileVfs, makeDefault: true);
+            _openedVfs = fileVfs;
             var rc = BTree.Open(
                 fileVfs, dataSource, this,
                 out _btree,
@@ -205,6 +208,7 @@ public sealed class SatsaviConnection : IDisposable
         _currentTransaction?.Rollback();
         _btree?.Close();
         _btree = null;
+        _openedVfs = null;
         _writerOwnership?.Dispose();
         _writerOwnership = null;
         _open = false;
@@ -656,7 +660,7 @@ public sealed class SatsaviConnection : IDisposable
         };
 
         if (wrflag != 0)
-            EnterWriterGate();
+            RetainWriterGate();
 
         var rc = _btree?.BeginTrans(wrflag, out _ ) ?? ResultCode.OK;
         if (rc != ResultCode.OK)
@@ -672,28 +676,35 @@ public sealed class SatsaviConnection : IDisposable
         if (!InExplicitTransaction && _currentTransaction?.IsActive != true)
             throw new InvalidOperationException("No transaction is active.");
 
-        OnExplicitTransactionEnded();
-        if (DeferredFkViolations > 0)
+        try
         {
+            if (DeferredFkViolations > 0)
+            {
+                DeferredFkViolations = 0;
+                _btree?.Rollback(0, 0);
+                RollbackIndexChanges();
+                throw new SatsaviException("FOREIGN KEY constraint failed", (int)ResultCode.Constraint, ExtendedResultCode.ConstraintForeignKey);
+            }
+
+            var rc = _btree?.Commit() ?? ResultCode.OK;
+            if (rc == ResultCode.OK)
+            {
+                AutoCheckpointWalIfNeeded();
+                DeferredFkViolations = 0;
+                _indexTransactionUndo = null;
+                return;
+            }
+
             DeferredFkViolations = 0;
             _btree?.Rollback(0, 0);
             RollbackIndexChanges();
-            throw new SatsaviException("FOREIGN KEY constraint failed", (int)ResultCode.Constraint, ExtendedResultCode.ConstraintForeignKey);
+            throw new SatsaviException("Cannot commit transaction.", rc);
         }
-
-        var rc = _btree?.Commit() ?? ResultCode.OK;
-        if (rc == ResultCode.OK)
+        finally
         {
-            AutoCheckpointWalIfNeeded();
-            DeferredFkViolations = 0;
-            _indexTransactionUndo = null;
-            return;
+            OnExplicitTransactionEnded();
+            ReleaseWriterOwnership();
         }
-
-        DeferredFkViolations = 0;
-        _btree?.Rollback(0, 0);
-        RollbackIndexChanges();
-        throw new SatsaviException("Cannot commit transaction.", rc);
     }
 
     internal void RollbackTransactionDirect()
@@ -702,10 +713,17 @@ public sealed class SatsaviConnection : IDisposable
         if (!InExplicitTransaction && _currentTransaction?.IsActive != true)
             throw new InvalidOperationException("No transaction is active.");
 
-        DeferredFkViolations = 0;
-        _btree?.Rollback(0, 0);
-        RollbackIndexChanges();
-        OnExplicitTransactionEnded();
+        try
+        {
+            DeferredFkViolations = 0;
+            _btree?.Rollback(0, 0);
+            RollbackIndexChanges();
+        }
+        finally
+        {
+            OnExplicitTransactionEnded();
+            ReleaseWriterOwnership();
+        }
     }
 
     internal void RecordIndexInsert(IndexInfo index, IndexEntry entry)
@@ -932,8 +950,7 @@ public sealed class SatsaviConnection : IDisposable
     {
         if (InExplicitTransaction)
             return;
-        _writerOwnership?.Dispose();
-        _writerOwnership = null;
+        ReleaseWriterOwnership();
     }
 
     internal IDisposable EnterWriterGate()
@@ -942,24 +959,86 @@ public sealed class SatsaviConnection : IDisposable
             return NoopDisposable.Instance;
         if (_writerOwnership != null)
             return NoopDisposable.Instance;
-        string ownershipPath = Path.GetFullPath(path) + ".writer-owner";
+        var lease = AcquireWriterGate(path);
+        try
+        {
+            ReloadStorageForWriter(path);
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+        // Autocommit writers retain the role until they yield it by reading or
+        // closing. Separate connections that need deterministic writer handoff
+        // use explicit write transactions, whose commit/rollback releases it.
+        _writerOwnership = lease;
+        return NoopDisposable.Instance;
+    }
+
+    private void RetainWriterGate()
+    {
+        if (_writerOwnership != null || _openedDataSource is not { } path || path == ":memory:")
+            return;
+        var lease = AcquireWriterGate(path);
+        try
+        {
+            ReloadStorageForWriter(path);
+            _writerOwnership = lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    private void ReloadStorageForWriter(string path)
+    {
+        if (_openedVfs == null)
+            throw new SatsaviException("database storage is not open", ResultCode.Misuse);
+
+        _btree?.Close();
+        var rc = BTree.Open(
+            _openedVfs, path, this, out _btree,
+            flags: 0,
+            vfsFlags: (int)(OpenFlags.ReadWrite | OpenFlags.Create));
+        if (rc != ResultCode.OK || _btree == null)
+            throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
+
+        _btree.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
+        rc = _btree.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
+        if (rc != ResultCode.OK)
+            throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
+        _observedWalVersion = _btree.WalSnapshotVersion;
+    }
+
+    private IDisposable AcquireWriterGate(string path)
+    {
         var wait = _busyTimeout > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
         while (true)
         {
             try
             {
-                _writerOwnership = new FileStream(
-                    ownershipPath,
-                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1,
-                    FileOptions.WriteThrough);
-                return NoopDisposable.Instance;
+                var index = new WalIndexFile(path);
+                try
+                {
+                    var lease = index.AcquireWriter(0, default);
+                    return new WalWriterLease(index, lease);
+                }
+                catch
+                {
+                    index.Dispose();
+                    throw;
+                }
             }
-            catch (IOException) when (wait != null && wait.ElapsedMilliseconds < _busyTimeout)
+            catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
+                wait != null && wait.ElapsedMilliseconds < _busyTimeout)
             {
                 int remaining = _busyTimeout - (int)wait.ElapsedMilliseconds;
                 Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
             }
-            catch (IOException)
+            catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
             {
                 _btree?.Bt?.Pager?.RecordExternalLockContention(wait?.ElapsedMilliseconds ?? 0);
                 throw new SatsaviException(
@@ -969,10 +1048,27 @@ public sealed class SatsaviConnection : IDisposable
         }
     }
 
+    private void ReleaseWriterOwnership()
+    {
+        _writerOwnership?.Dispose();
+        _writerOwnership = null;
+    }
+
     private sealed class NoopDisposable : IDisposable
     {
         public static readonly NoopDisposable Instance = new();
         public void Dispose() { }
+    }
+
+    private sealed class WalWriterLease(WalIndexFile index, IDisposable lease) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            lease.Dispose();
+            index.Dispose();
+        }
     }
 
     private SatsaviStatement RentCachedStatement(Vdbe.Vdbe cachedVdbe)

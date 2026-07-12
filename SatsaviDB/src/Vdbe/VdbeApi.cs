@@ -291,6 +291,8 @@ public sealed class SatsaviStatement : IDisposable
     public Vdbe Vdbe => _v;
     public string? Sql => _v.ZSql;
     public string? ErrMsg => _v.ZErrMsg;
+    public int ErrorCode => _v.Rc & 0xFF;
+    public int ExtendedErrorCode => _v.Rc;
     public int LastInsertRowid => (int)_v.NChange;
     public long Changes => _v.NChange;
     public bool ReadOnly => _v.ReadOnly;

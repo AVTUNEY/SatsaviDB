@@ -117,9 +117,12 @@ public sealed class SatsaviCommand : IDisposable
         } while (result == StepResult.Row);
         long changes = _compiled.Changes;
         string? errMsg = _compiled.ErrMsg;
+        int errorCode = _compiled.ErrorCode;
+        int extendedErrorCode = _compiled.ExtendedErrorCode;
         _compiled.Reset();
         if (result == StepResult.Error)
-            throw new SatsaviException(errMsg ?? "Error executing statement.");
+            throw new SatsaviException(
+                errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
         InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
 

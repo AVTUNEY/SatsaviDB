@@ -1,0 +1,16 @@
+namespace SatsaviDB.Storage;
+
+internal readonly record struct WalIndexState(
+    ulong Sequence,
+    uint Generation,
+    uint Salt1,
+    uint Salt2,
+    uint CommittedFrame,
+    uint DatabasePages)
+{
+    public static WalIndexState Empty => new(0, 0, 0, 0, 0, 0);
+}
+
+internal readonly record struct WalReaderSnapshot(
+    uint Generation,
+    uint MaximumFrame);

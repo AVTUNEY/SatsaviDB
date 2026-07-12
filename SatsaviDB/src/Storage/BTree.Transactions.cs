@@ -41,10 +41,7 @@ internal sealed partial class BTree
             rc = bt.Pager!.Begin(exclusive: wrflag > 1);
             if (rc != ResultCode.OK) return rc;
 
-            // The snapshot taken before waiting for the writer lock may now be
-            // stale. Refresh again while holding Reserved so no competing writer
-            // can commit between snapshot selection and the first page change.
-            rc = RefreshReadSnapshot();
+            rc = RefreshReadSnapshot(forceCacheReload: true);
             if (rc != ResultCode.OK)
             {
                 bt.Pager.Rollback();
@@ -79,13 +76,13 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-    public ResultCode RefreshReadSnapshot()
+    public ResultCode RefreshReadSnapshot(bool forceCacheReload = false)
     {
         var bt = Bt!;
         long priorWalVersion = bt.Pager!.WalSnapshotVersion;
         var rc = bt.Pager.RefreshWalSnapshot();
         if (rc != ResultCode.OK) return rc;
-        if (bt.Pager.WalSnapshotVersion == priorWalVersion)
+        if (!forceCacheReload && bt.Pager.WalSnapshotVersion == priorWalVersion)
             return ResultCode.OK;
 
         bt.Page1?.DbPage?.Let(bt.Pager.Unref);

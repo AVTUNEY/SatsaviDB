@@ -17,11 +17,13 @@ internal sealed class Wal
 
     private IVirtualFileSystem? _vfs;
     private IVirtualFile? _fd;
+    private WalIndexFile? _sharedIndex;
     private string _walPath = "";
     private int _pageSize;
     private uint _nFrames;
     private uint _dbSize;
     private uint _salt1, _salt2;
+    private uint _generation;
     private bool _readLock;
 
     private readonly Dictionary<uint, uint> _index = new();
@@ -36,6 +38,10 @@ internal sealed class Wal
         _vfs = vfs;
         _walPath = walPath;
         _pageSize = pageSize;
+        string databasePath = walPath.EndsWith("-wal", StringComparison.Ordinal)
+            ? walPath[..^4]
+            : walPath;
+        _sharedIndex = new WalIndexFile(databasePath);
 
         var flags = OpenFlags.ReadWrite | OpenFlags.Create;
         var rc = vfs.Open(walPath, flags, out _fd, out _);
@@ -46,12 +52,38 @@ internal sealed class Wal
         if (!recovered)
             WriteWalHeader();
 
+        var published = _sharedIndex.ReadState();
+        _generation = published.Generation;
+        if (published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
+            published.CommittedFrame <= _nFrames)
+        {
+            if (published.CommittedFrame < _nFrames)
+            {
+                try
+                {
+                    using var recoveryWriter = _sharedIndex.AcquireWriter(0, default);
+                    _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize);
+                }
+                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+                {
+                    SavePointUndo(published.CommittedFrame);
+                }
+            }
+        }
+        else
+        {
+            _generation++;
+            _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize);
+        }
+
         return ResultCode.OK;
     }
 
     public ResultCode Close()
     {
         _indexLock.Dispose();
+        _sharedIndex?.Dispose();
+        _sharedIndex = null;
         _fd?.Dispose();
         _fd = null;
         return ResultCode.OK;
@@ -59,6 +91,22 @@ internal sealed class Wal
 
     public ResultCode Sync(SyncFlags flags)
         => _fd?.Sync(flags) ?? ResultCode.OK;
+
+    public void PublishCommit()
+        => _sharedIndex?.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize);
+
+    public IDisposable? RegisterReaderSnapshot(int timeoutMilliseconds)
+        => _sharedIndex?.RegisterReader(
+            new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);
+
+    public uint OldestReaderFrame()
+        => _sharedIndex?.OldestReaderFrame(_generation, _nFrames) ?? _nFrames;
+
+    public bool TryGetOldestReaderFrame(out uint frame)
+    {
+        if (_sharedIndex == null) { frame = 0; return false; }
+        return _sharedIndex.TryGetOldestReaderFrame(_generation, out frame);
+    }
 
     public uint DbSize => _dbSize;
     public long SnapshotVersion
@@ -81,7 +129,12 @@ internal sealed class Wal
             Span<byte> header = stackalloc byte[WalHeaderSize];
             if (_fd.Read(header, WalHeaderSize, 0) != ResultCode.OK)
                 return ResultCode.OK;
-            return RecoverFromExistingWal(header) ? ResultCode.OK : ResultCode.Corrupt;
+            if (!RecoverFromExistingWal(header)) return ResultCode.Corrupt;
+            var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+            if (published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
+                published.CommittedFrame < _nFrames)
+                TrimSnapshotTo(published.CommittedFrame);
+            return ResultCode.OK;
         }
         finally
         {
@@ -203,6 +256,25 @@ internal sealed class Wal
         }
     }
 
+    private void TrimSnapshotTo(uint frame)
+    {
+        while (_frames.Count > 0 && _frames[^1].FrameNo > frame)
+            _frames.RemoveAt(_frames.Count - 1);
+        _index.Clear();
+        _dbSize = 0;
+        Span<byte> hdr = stackalloc byte[FrameHeaderSize];
+        foreach (var item in _frames)
+        {
+            _index[item.Pgno] = item.FrameNo;
+            if (_fd!.Read(hdr, FrameHeaderSize, FrameOffset(item.FrameNo)) == ResultCode.OK)
+            {
+                uint commitDbSize = BinaryPrimitives.ReadUInt32BigEndian(hdr[4..]);
+                if (commitDbSize != 0) _dbSize = commitDbSize;
+            }
+        }
+        _nFrames = frame;
+    }
+
     public int Callback() => (int)_nFrames;
 
     public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt)
@@ -213,11 +285,19 @@ internal sealed class Wal
         _indexLock.EnterWriteLock();
         try
         {
+            bool hasReaders = TryGetOldestReaderFrame(out uint oldestReaderFrame);
+            uint safeFrame = hasReaders ? Math.Min(oldestReaderFrame, _nFrames) : _nFrames;
             byte[] buf = ArrayPool<byte>.Shared.Rent(_pageSize);
             try
             {
-                var pages = new List<(uint Pgno, uint FrameNo)>(_index.Count);
-                foreach (var entry in _index)
+                var safePageFrames = new Dictionary<uint, uint>();
+                foreach (var frame in _frames)
+                {
+                    if (frame.FrameNo > safeFrame) break;
+                    safePageFrames[frame.Pgno] = frame.FrameNo;
+                }
+                var pages = new List<(uint Pgno, uint FrameNo)>(safePageFrames.Count);
+                foreach (var entry in safePageFrames)
                     pages.Add((entry.Key, entry.Value));
                 pages.Sort(static (a, b) => a.Pgno.CompareTo(b.Pgno));
 
@@ -251,11 +331,19 @@ internal sealed class Wal
                 if (syncRc != ResultCode.OK) return syncRc;
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointDbSync);
 
+                // Readers continue resolving their snapshot through the current
+                // WAL generation. Copying safe frames is allowed; resetting or
+                // recycling frame numbers is not.
+                if (hasReaders)
+                    return ResultCode.OK;
+
                 _index.Clear();
                 _frames.Clear();
                 _nFrames = 0;
                 _dbSize = 0;
                 WriteWalHeader();
+                _generation++;
+                _sharedIndex?.Publish(_generation, _salt1, _salt2, 0, 0);
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
 
                 var truncateRc = _fd!.Truncate(WalHeaderSize);

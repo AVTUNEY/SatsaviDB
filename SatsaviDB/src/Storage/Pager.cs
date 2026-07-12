@@ -55,6 +55,7 @@ internal sealed class Pager : IDisposable
     private int _busyTimeoutMs;
 
     private Wal? _wal;
+    private IDisposable? _walReaderSnapshot;
     private long _checkpointAttempts;
     private long _checkpointCompletions;
     private long _checkpointBusy;
@@ -119,6 +120,8 @@ internal sealed class Pager : IDisposable
 
         _pcache.Close();
         _jfd?.Dispose(); _jfd = null;
+        _walReaderSnapshot?.Dispose(); _walReaderSnapshot = null;
+        _wal?.Close(); _wal = null;
         _fd?.Dispose(); _fd = null;
         _pInJournal = null;
         Dispose();
@@ -197,6 +200,12 @@ internal sealed class Pager : IDisposable
 
         rc = OpenExistingWalIfPresent();
         if (rc != ResultCode.OK) goto fail;
+
+        if (_wal != null && _walReaderSnapshot == null)
+        {
+            try { _walReaderSnapshot = _wal.RegisterReaderSnapshot(_busyTimeoutMs); }
+            catch (SatsaviException ex) { rc = (ResultCode)ex.SatsaviErrorCode; goto fail; }
+        }
 
         if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory && _journalMode != JournalMode.Wal)
         {
@@ -355,6 +364,7 @@ internal sealed class Pager : IDisposable
                     rc = _wal.Sync(SyncType(_flags));
                     if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
                     PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+                    _wal.PublishCommit();
                 }
             }
             else
@@ -1127,6 +1137,11 @@ internal sealed class Pager : IDisposable
     private void UnlockDb(LockType type)
     {
         if (_memDb || _fd == null) return;
+        if (type == LockType.None)
+        {
+            _walReaderSnapshot?.Dispose();
+            _walReaderSnapshot = null;
+        }
         if (type < _eLock)
         {
             _fd.Unlock(type);
