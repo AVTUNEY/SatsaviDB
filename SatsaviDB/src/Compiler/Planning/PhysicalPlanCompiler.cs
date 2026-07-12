@@ -59,7 +59,7 @@ internal static partial class PhysicalPlanCompiler
         planningSelect = SelectNormalizer.NormalizeForCompilation(select, schema, caseSensitiveLike);
         planningSelect = ResolveOrderByOutputReferences(planningSelect);
 
-        if (TryCompileThreeBucketCaseCount(planningSelect, b, schema))
+        if (TryCompileCaseBucketCount(planningSelect, b, schema))
             return true;
 
         if (!CanCompileSimpleTableProjection(planningSelect))

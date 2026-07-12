@@ -21,7 +21,7 @@ internal static partial class PhysicalPlanCompiler
         public string ElseLabel = "";
     }
 
-    private static bool TryCompileThreeBucketCaseCount(
+    private static bool TryCompileCaseBucketCount(
         Select select,
         VdbeBuilder b,
         DatabaseSchema schema)
