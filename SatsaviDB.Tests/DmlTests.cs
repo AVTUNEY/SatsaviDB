@@ -386,6 +386,60 @@ public sealed class DmlEdgeCaseTests : IDisposable
     }
 
     [Fact]
+    public void UpdatePrimaryKeyEqualityFastPath_PreservesRowAndAffectedCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE fast_update (id INTEGER PRIMARY KEY, amount INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO fast_update VALUES (1,10,'a'),(2,20,'b')");
+
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE fast_update SET amount = amount + 5 WHERE id = 1";
+        Assert.Equal(1, cmd.ExecuteNonQuery());
+
+        Assert.Equal("15", DbHelper.Scalar(_conn, "SELECT amount FROM fast_update WHERE id = 1"));
+        Assert.Equal("a", DbHelper.Scalar(_conn, "SELECT name FROM fast_update WHERE id = 1"));
+        Assert.Equal("2", DbHelper.Scalar(_conn, "SELECT count(*) FROM fast_update"));
+    }
+
+    [Fact]
+    public void DeletePrimaryKeyEqualityFastPath_PreservesAffectedCount()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE fast_delete (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO fast_delete VALUES (1,10),(2,20)");
+
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM fast_delete WHERE id = 1";
+        Assert.Equal(1, cmd.ExecuteNonQuery());
+
+        Assert.Equal(["2"], DbHelper.Column(_conn, "SELECT id FROM fast_delete ORDER BY id"));
+    }
+
+    [Fact]
+    public void DeletePrimaryKeyEquality_WithTriggerKeepsGeneralPath()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE trigger_delete (id INTEGER PRIMARY KEY, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE trigger_log (old_amount INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO trigger_delete VALUES (1,10)");
+        DbHelper.Exec(_conn, "CREATE TRIGGER trg_delete BEFORE DELETE ON trigger_delete BEGIN INSERT INTO trigger_log VALUES (OLD.amount); END");
+
+        DbHelper.Exec(_conn, "DELETE FROM trigger_delete WHERE id = 1");
+
+        Assert.Equal("10", DbHelper.Scalar(_conn, "SELECT old_amount FROM trigger_log"));
+    }
+
+    [Fact]
+    public void UpdatePrimaryKeyEquality_WithSecondaryIndexKeepsIndexConsistent()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE indexed_update (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_indexed_update_category ON indexed_update(category)");
+        DbHelper.Exec(_conn, "INSERT INTO indexed_update VALUES (1,7,10)");
+
+        DbHelper.Exec(_conn, "UPDATE indexed_update SET amount = amount + 1 WHERE id = 1");
+
+        Assert.Equal("11", DbHelper.Scalar(_conn, "SELECT amount FROM indexed_update WHERE category = 7"));
+        Assert.Equal("ok", DbHelper.Scalar(_conn, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
     public void DeletePrimaryKeyRange_SeeksAndMaterializesRowidsBeforeDelete()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pkdel (id INTEGER PRIMARY KEY, val TEXT)");

@@ -746,37 +746,64 @@ internal static class BtCursorExt
             return;
         }
 
-        var cells = new byte[count][];
+        int[]? rentedOffsets = null;
+        int[]? rentedSizes = null;
+        byte[]? scratch = null;
+        Span<int> offsets = count <= 128
+            ? stackalloc int[count]
+            : (rentedOffsets = ArrayPool<int>.Shared.Rent(count)).AsSpan(0, count);
+        Span<int> sizes = count <= 128
+            ? stackalloc int[count]
+            : (rentedSizes = ArrayPool<int>.Shared.Rent(count)).AsSpan(0, count);
         int totalCellBytes = 0;
-        for (int i = 0; i < count; i++)
+        try
         {
-            int cellOff = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2));
-            var ci = BTree.ParseCellStatic(page, cellOff);
-            var cell = GC.AllocateUninitializedArray<byte>(ci.NSize);
-            data.AsSpan(cellOff, ci.NSize).CopyTo(cell);
-            cells[i] = cell;
-            totalCellBytes += ci.NSize;
+            for (int i = 0; i < count; i++)
+            {
+                int cellOff = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2));
+                var ci = BTree.ParseCellStatic(page, cellOff);
+                if (ci.NSize < 0 || cellOff < 0 || cellOff + ci.NSize > usable)
+                    return;
+                offsets[i] = cellOff;
+                sizes[i] = ci.NSize;
+                totalCellBytes += ci.NSize;
+            }
+
+            int contentStart = (int)usable - totalCellBytes;
+            if (contentStart < ptrAreaEnd)
+                return;
+
+            scratch = ArrayPool<byte>.Shared.Rent(totalCellBytes);
+            int scratchPos = 0;
+            for (int i = 0; i < count; i++)
+            {
+                data.AsSpan(offsets[i], sizes[i]).CopyTo(scratch.AsSpan(scratchPos, sizes[i]));
+                offsets[i] = scratchPos;
+                scratchPos += sizes[i];
+            }
+
+            int cur = (int)usable;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                int size = sizes[i];
+                cur -= size;
+                scratch.AsSpan(offsets[i], size).CopyTo(data.AsSpan(cur, size));
+                BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2), (ushort)cur);
+            }
+
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), (ushort)contentStart);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 1), 0);
+            data[hdr + 7] = 0;
+            int clearFrom = ptrAreaEnd;
+            if (clearFrom < contentStart)
+                data.AsSpan(clearFrom, contentStart - clearFrom).Clear();
         }
-
-        int contentStart = (int)usable - totalCellBytes;
-        if (contentStart < ptrAreaEnd)
-            return;
-
-        int cur = (int)usable;
-        for (int i = count - 1; i >= 0; i--)
+        finally
         {
-            var cell = cells[i];
-            cur -= cell.Length;
-            cell.AsSpan().CopyTo(data.AsSpan(cur));
-            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2), (ushort)cur);
+            if (scratch != null) ArrayPool<byte>.Shared.Return(scratch);
+            if (rentedOffsets != null) ArrayPool<int>.Shared.Return(rentedOffsets);
+            if (rentedSizes != null) ArrayPool<int>.Shared.Return(rentedSizes);
         }
-
-        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), (ushort)contentStart);
-        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 1), 0);
-        data[hdr + 7] = 0;
-        int clearFrom = ptrAreaEnd;
-        if (clearFrom < contentStart)
-            data.AsSpan(clearFrom, contentStart - clearFrom).Clear();
     }
 
     private static byte[] BuildCell(BtCursor cur, in BtreePayload p, out int cellLen)

@@ -81,6 +81,7 @@ internal static partial class DmlCompiler
         const int delIdxBase = 100;
         for (int ii = 0; ii < delIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, delIdxBase + ii, 0, 0, delIndexes[ii].Name);
+        bool canUseRowidFastDelete = CanUseRowidDeleteFastPath(del, ti, schema, delIndexes);
 
         bool delNeedsSort = del.OrderBy != null && del.OrderBy.Count > 0;
         int delLimitReg = -1;
@@ -222,7 +223,10 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condRegD, exitLD);
                 }
                 if (delLimitReg >= 0) { b.AddOp3(Opcode.Ge, delLimitCountReg, exitLD, delLimitReg); b.AddOp2(Opcode.AddImm, delLimitCountReg, 1); }
-                EmitDeleteRow(cursor);
+                if (canUseRowidFastDelete)
+                    b.AddOp1(Opcode.Delete, cursor);
+                else
+                    EmitDeleteRow(cursor);
                 b.ResolveLabel(exitLD);
             }
             else if (delQPlan.Type == QueryPlan.PlanType.RowidRange)
@@ -454,4 +458,23 @@ internal static partial class DmlCompiler
 
     private static void EmitForeignKeyDeleteCheck(string tableName, int rowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
         => SelectCompiler.EmitForeignKeyDeleteCheck(tableName, rowidReg, ctx, b, schema);
+
+    private static bool CanUseRowidDeleteFastPath(DeleteStmt del, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> indexes)
+    {
+        if (del.Returning is { Count: > 0 } ||
+            del.OrderBy is { Count: > 0 } ||
+            del.Limit != null ||
+            del.Ctes is { Count: > 0 } ||
+            table.IsView ||
+            table.ForeignKeys.Count > 0 ||
+            indexes.Count > 0)
+            return false;
+
+        if (schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.Before).Any() ||
+            schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.After).Any() ||
+            schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf).Any())
+            return false;
+
+        return true;
+    }
 }

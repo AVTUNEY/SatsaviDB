@@ -122,6 +122,10 @@ internal static class Program
             new("write", "insert_prepared", "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "update_indexed", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "delete_indexed", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "update_rowid_pk", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "delete_rowid_pk", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "update_secondary_indexed", "UPDATE write_secondary_update SET amount = amount + 1 WHERE category = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "delete_secondary_indexed", "DELETE FROM write_secondary_delete WHERE category = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("transaction", "deferred_begin_commit", "", CompareSqlite: false, TransactionLifecycle: true),
             new("transaction", "deferred_begin_rollback", "", CompareSqlite: false, TransactionLifecycle: true),
             new("transaction", "immediate_begin_commit", "", CompareSqlite: false, TransactionLifecycle: true),
@@ -209,6 +213,8 @@ internal static class Program
         Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
         Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
         Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_update(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_delete(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
         Exec(conn, "CREATE TABLE unique_target(id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
         Exec(conn, "CREATE TABLE parent_target(id INTEGER PRIMARY KEY)");
         Exec(conn, "CREATE TABLE child_target(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent_target(id))");
@@ -220,6 +226,8 @@ internal static class Program
         Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
         Exec(conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
         Exec(conn, "CREATE INDEX idx_nullable_category ON nullable_data(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_update_category ON write_secondary_update(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_delete_category ON write_secondary_delete(category)");
 
         Exec(conn, "BEGIN");
         using (var cmd = conn.CreateCommand())
@@ -368,6 +376,34 @@ internal static class Program
             {
                 cmd.Parameters.Clear();
                 cmd.Parameters.AddWithValue("?1", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_update(id, category, amount) VALUES (?1, ?2, ?3)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_delete(id, category, amount) VALUES (?1, ?2, ?3)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
                 cmd.ExecuteNonQuery();
             }
         }
@@ -413,6 +449,8 @@ internal static class Program
         Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
         Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
         Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_update(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_delete(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
         Exec(conn, "CREATE TABLE unique_target(id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
         Exec(conn, "CREATE TABLE parent_target(id INTEGER PRIMARY KEY)");
         Exec(conn, "CREATE TABLE child_target(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent_target(id))");
@@ -423,6 +461,8 @@ internal static class Program
         Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
         Exec(conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
         Exec(conn, "CREATE INDEX idx_nullable_category ON nullable_data(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_update_category ON write_secondary_update(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_delete_category ON write_secondary_delete(category)");
 
         Exec(conn, "BEGIN");
         using (var cmd = conn.CreateCommand())
@@ -561,6 +601,32 @@ internal static class Program
             {
                 cmd.Parameters.Clear();
                 cmd.Parameters.AddWithValue("?1", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_update(id, category, amount) VALUES (?1, ?2, ?3)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_delete(id, category, amount) VALUES (?1, ?2, ?3)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
                 cmd.ExecuteNonQuery();
             }
         }
@@ -1274,7 +1340,13 @@ internal static class Program
                 break;
             case "update_indexed":
             case "delete_indexed":
+            case "update_rowid_pk":
+            case "delete_rowid_pk":
                 add("?1", existingId);
+                break;
+            case "update_secondary_indexed":
+            case "delete_secondary_indexed":
+                add("?1", (int)(sequence % 257));
                 break;
             case "unique_insert":
                 add("?1", rowId);
