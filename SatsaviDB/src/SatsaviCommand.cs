@@ -179,7 +179,11 @@ public sealed class SatsaviCommand : IDisposable
         bool invalidateResultCaches = false;
         foreach (var ast in statements)
         {
-            using var stmt = SqlStatementCompiler.Compile(ast, Connection!.Schema, caseSensitiveLike: Connection.CaseSensitiveLike);
+            using var stmt = SqlStatementCompiler.Compile(
+                ast,
+                Connection!.Schema,
+                caseSensitiveLike: Connection.CaseSensitiveLike,
+                selectOptions: Connection.CreateSelectPipelineOptions());
             stmt.InternalVdbe.ZSql = _commandText;
             stmt.InternalVdbe.Btree = Connection.Btree;
             stmt.InternalVdbe.Db = Connection;

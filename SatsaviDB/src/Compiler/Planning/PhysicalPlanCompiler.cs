@@ -25,14 +25,33 @@ internal static partial class PhysicalPlanCompiler
         DatabaseSchema schema,
         StringInterningPool? pool,
         bool caseSensitiveLike)
+        => TryCompile(select, b, schema, pool, caseSensitiveLike, out _);
+
+    public static bool TryCompile(
+        Select select,
+        VdbeBuilder b,
+        DatabaseSchema schema,
+        StringInterningPool? pool,
+        bool caseSensitiveLike,
+        out string? rejectionReason)
     {
+        rejectionReason = null;
         var planningSelect = ResolveOrderByOutputReferences(select);
 
         if (TryCompileConstantRowProjection(planningSelect, b, schema))
             return true;
 
+        if (TryCompileConstantDerivedTableProjection(planningSelect, b, schema))
+            return true;
+
+        planningSelect = SelectNormalizer.NormalizeForCompilation(select, schema, caseSensitiveLike);
+        planningSelect = ResolveOrderByOutputReferences(planningSelect);
+
         if (!CanCompileSimpleTableProjection(planningSelect))
+        {
+            rejectionReason = DescribeUnsupportedSimpleProjectionShape(planningSelect);
             return false;
+        }
 
         BoundSelect bound;
         PhysicalPlanNode physical;
@@ -42,9 +61,26 @@ internal static partial class PhysicalPlanCompiler
             bound = new Binder(schema).BindSelect(planningSelect);
             physical = LogicalPhysicalPlanBuilder.Build(bound, schema, caseSensitiveLike);
         }
-        catch (SatsaviException)
+        catch (SatsaviException ex)
         {
+            rejectionReason = $"logical/physical planning failed: {ex.Message}";
             return false;
+        }
+
+        if (AggregatePlanner.TryMatchGroupedAggregate(planningSelect, physical, out var groupedAggregateAccessNode) &&
+            TryResolveSingleTable(planningSelect, schema, groupedAggregateAccessNode, out var groupedAggregateTable) &&
+            AggregatePlanner.TryBuildGroupAggSpec(
+                planningSelect,
+                groupedAggregateTable,
+                out var groupAggSpec,
+                out var groupOrderByResultColumns))
+        {
+            new AggregateEmitter(session).EmitGroupedAggregate(
+                planningSelect,
+                groupedAggregateTable,
+                groupAggSpec,
+                groupOrderByResultColumns);
+            return true;
         }
 
         if (AggregatePlanner.TryMatchCountStarAggregate(planningSelect, physical, out var aggregateAccessNode) &&
@@ -100,22 +136,46 @@ internal static partial class PhysicalPlanCompiler
         }
 
         if (!TryMatchSimpleProjectionAccess(physical, out var accessNode, out var accessKind, out var needsSort))
+        {
+            rejectionReason = $"physical root shape {physical.Kind} is not a simple projection access path";
             return false;
+        }
 
         if (!TryResolveSingleTable(planningSelect, schema, accessNode, out var table))
+        {
+            rejectionReason = "physical access path does not resolve to one base table";
             return false;
+        }
         var from = planningSelect.From[0];
 
         if (!TryBuildProjectionColumns(planningSelect, from, table, out var executionSelect, out var projectedColumns))
+        {
+            rejectionReason = HasWindowFunction(planningSelect)
+                ? "window SELECT is not supported by physical-plan codegen"
+                : HasAggregateFunction(planningSelect)
+                    ? "aggregate SELECT shape is not supported by physical-plan codegen"
+                    : "projection list cannot be mapped to physical single-table columns";
             return false;
+        }
 
         if (executionSelect.OrderBy is { Count: > 0 })
         {
             foreach (var item in executionSelect.OrderBy)
             {
                 if (!CanCompileSingleTableExpression(item.Expr, from, table))
+                {
+                    rejectionReason = "ORDER BY expression is not supported by physical single-table codegen";
                     return false;
+                }
             }
+        }
+
+        if (needsSort &&
+            executionSelect.Distinct &&
+            HasCoveringDistinctOrderIndex(table, projectedColumns, schema))
+        {
+            rejectionReason = "ordered DISTINCT can stream from covering index via legacy path";
+            return false;
         }
 
         var accessPath = accessNode.AccessPath;
@@ -161,48 +221,218 @@ internal static partial class PhysicalPlanCompiler
                 return true;
             case AccessKind.RowidSeek:
                 if (accessPath?.EqualityTerm == null)
+                {
+                    rejectionReason = "rowid seek access path is missing equality term";
                     return false;
+                }
                 new TableAccessEmitter(session).EmitRowidSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.RowidRangeScan:
                 if (accessPath == null)
+                {
+                    rejectionReason = "rowid range access path is missing range metadata";
                     return false;
+                }
                 new TableAccessEmitter(session).EmitRowidRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexScan:
                 if (accessPath?.IndexName == null)
+                {
+                    rejectionReason = "index scan access path is missing index name";
                     return false;
+                }
                 new IndexAccessEmitter(session).EmitIndexScanProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexSeek:
                 if (accessPath == null)
+                {
+                    rejectionReason = "index seek access path is missing metadata";
                     return false;
+                }
                 if (TryEmitCoveredIndexProjection(executionSelect, table, projectedColumns, accessPath, needsSort, session))
                     return true;
                 new IndexAccessEmitter(session).EmitIndexSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort, canUseReverseIndexEqualityPrefixOrder);
                 return true;
             case AccessKind.IndexRangeScan:
                 if (accessPath == null)
+                {
+                    rejectionReason = "index range access path is missing metadata";
                     return false;
+                }
                 if (TryEmitCoveredIndexProjection(executionSelect, table, projectedColumns, accessPath, needsSort, session))
                     return true;
                 new IndexAccessEmitter(session).EmitIndexRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexMultiPointScan:
                 if (accessPath == null)
+                {
+                    rejectionReason = "index IN access path is missing metadata";
                     return false;
+                }
                 if (needsSort && CanStreamIndexMultiPointInOrder(executionSelect, table, accessPath, schema))
+                {
+                    rejectionReason = "ordered IN index stream still requires legacy ordered multi-point codegen";
                     return false;
+                }
                 new IndexAccessEmitter(session).EmitIndexMultiPointProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             case AccessKind.IndexLikePrefixRangeScan:
                 if (accessPath == null)
+                {
+                    rejectionReason = "LIKE prefix access path is missing metadata";
                     return false;
+                }
                 new IndexAccessEmitter(session).EmitIndexLikePrefixRangeProjection(executionSelect, table, projectedColumns, accessPath, needsSort);
                 return true;
             default:
+                rejectionReason = $"unsupported physical access kind {accessKind}";
                 return false;
         }
+    }
+
+    private static string DescribeUnsupportedSimpleProjectionShape(Select select)
+    {
+        if (select.Prior != null || select.CompoundOp != CompoundOp.None)
+            return "compound SELECT requires CompoundSelectCompiler";
+        if (select.Ctes is { Count: > 0 })
+            return "CTE SELECT is not supported by physical-plan codegen";
+        if (select.Distinct)
+            return "DISTINCT SELECT is not supported by physical-plan codegen";
+        if (select.GroupBy is { Count: > 0 } || select.Having != null)
+            return "GROUP BY/HAVING SELECT is not supported by physical-plan codegen";
+        if (select.WindowDefs is { Count: > 0 } || HasWindowFunction(select))
+            return "window SELECT is not supported by physical-plan codegen";
+        if (select.From.Count == 0)
+            return "constant SELECT shape was not accepted by physical-plan codegen";
+        if (select.From.Count != 1)
+            return "multi-source SELECT is not supported by physical-plan codegen";
+        if (select.Columns.Count == 0)
+            return "SELECT without result columns is not supported by physical-plan codegen";
+        if (!CanCompileSimpleLimit(select))
+            return "LIMIT/OFFSET expression is not supported by physical-plan codegen";
+
+        var from = select.From[0];
+        if (from.SubSelect != null)
+            return "subquery table source is not supported by physical-plan codegen";
+        if (from.ValuesList != null)
+            return "VALUES table source is not supported by physical-plan codegen";
+        if (from.FuncName != null)
+            return "table-valued function source is not supported by physical-plan codegen";
+        if (from.Join != JoinType.None || from.JoinOn != null || from.JoinUsing != null)
+            return "JOIN source is not supported by physical-plan codegen";
+        if (from.TableName == null)
+            return "anonymous table source is not supported by physical-plan codegen";
+
+        foreach (var column in select.Columns)
+        {
+            if (column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star)
+                continue;
+            if (column.Expression == null)
+                return "computed result column is missing an expression";
+            if (HasWindowFunction(column.Expression))
+                return "window SELECT is not supported by physical-plan codegen";
+            if (column.Expression.Kind == ExprKind.Function &&
+                SqlCompilerUtilities.AggNames.Contains(column.Expression.Name ?? ""))
+            {
+                return "aggregate SELECT shape is not supported by physical-plan codegen";
+            }
+        }
+
+        return "simple SELECT shape is not supported by physical-plan codegen";
+    }
+
+    private static bool HasWindowFunction(Select select)
+    {
+        foreach (var column in select.Columns)
+        {
+            if (HasWindowFunction(column.Expression))
+                return true;
+        }
+
+        if (select.Where != null && HasWindowFunction(select.Where))
+            return true;
+
+        if (select.Having != null && HasWindowFunction(select.Having))
+            return true;
+
+        if (select.OrderBy != null)
+        {
+            foreach (var order in select.OrderBy)
+            {
+                if (HasWindowFunction(order.Expr))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasWindowFunction(Expr? expression)
+    {
+        if (expression == null)
+            return false;
+        if (expression.Over != null)
+            return true;
+        if (expression.LeftExpr != null && HasWindowFunction(expression.LeftExpr))
+            return true;
+        if (expression.Filter != null && HasWindowFunction(expression.Filter))
+            return true;
+        if (expression.Args != null)
+        {
+            foreach (var arg in expression.Args)
+            {
+                if (HasWindowFunction(arg))
+                    return true;
+            }
+        }
+        return expression.SubSelect != null && HasWindowFunction(expression.SubSelect);
+    }
+
+    private static bool HasAggregateFunction(Select select)
+    {
+        foreach (var column in select.Columns)
+        {
+            if (HasAggregateFunction(column.Expression))
+                return true;
+        }
+
+        if (select.Having != null && HasAggregateFunction(select.Having))
+            return true;
+
+        if (select.OrderBy != null)
+        {
+            foreach (var order in select.OrderBy)
+            {
+                if (HasAggregateFunction(order.Expr))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasAggregateFunction(Expr? expression)
+    {
+        if (expression == null)
+            return false;
+        if (expression.Kind == ExprKind.Function &&
+            SqlCompilerUtilities.AggNames.Contains(expression.Name ?? ""))
+        {
+            return true;
+        }
+        if (expression.LeftExpr != null && HasAggregateFunction(expression.LeftExpr))
+            return true;
+        if (expression.Filter != null && HasAggregateFunction(expression.Filter))
+            return true;
+        if (expression.Args != null)
+        {
+            foreach (var arg in expression.Args)
+            {
+                if (HasAggregateFunction(arg))
+                    return true;
+            }
+        }
+        return expression.SubSelect != null && HasAggregateFunction(expression.SubSelect);
     }
 
 }

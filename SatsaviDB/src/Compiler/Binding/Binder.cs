@@ -197,6 +197,13 @@ public sealed class Binder
                 Source = expr,
                 LiteralValue = null,
             },
+            ExprKind.Variable => new BoundExpression
+            {
+                Kind = BoundExpressionKind.Literal,
+                SourceKind = expr.Kind,
+                Source = expr,
+                Name = expr.VarName ?? $"?{expr.VarNumber}",
+            },
             ExprKind.Column => BindColumnExpression(expr, scope),
             ExprKind.Rowid => BindColumnExpression(new Expr
             {

@@ -12,6 +12,8 @@ public static class QueryOptimizer
 
         optimized = InlineSingleUseCtes(optimized, caseSensitiveLike);
 
+        optimized = ExpandViewReferences(optimized, schema);
+
         optimized = FlattenSimpleDerivedTables(optimized, caseSensitiveLike);
 
         optimized = PushPredicatesIntoDerivedSubqueries(optimized, caseSensitiveLike);
@@ -26,9 +28,85 @@ public static class QueryOptimizer
 
         optimized = OptimizeInSubqueries(optimized, schema, caseSensitiveLike);
 
+        optimized = NormalizeGroupByWithoutAggregates(optimized);
+
         optimized = ReorderPredicates(optimized);
 
         return optimized;
+    }
+
+    private static Select NormalizeGroupByWithoutAggregates(Select select)
+    {
+        if (select.GroupBy == null || select.GroupBy.Count == 0)
+            return select;
+        if (select.Having != null)
+            return select;
+        if (select.Columns == null || select.Columns.Count == 0)
+            return select;
+        if (select.Prior != null || select.CompoundOp != CompoundOp.None)
+            return select;
+        if (select.WindowDefs != null && select.WindowDefs.Count > 0)
+            return select;
+        if (select.GroupBy.Any(SqlCompilerUtilities.ContainsAggCall))
+            return select;
+        if (select.OrderBy != null && select.OrderBy.Any(o => SqlCompilerUtilities.ContainsAggCall(o.Expr)))
+            return select;
+
+        var groupedExprs = new HashSet<string>(
+            select.GroupBy.Select(ExprKey),
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var column in select.Columns)
+        {
+            if (column.IsStar || column.TableStar != null || column.Expression == null)
+                return select;
+            if (SqlCompilerUtilities.ContainsAggCall(column.Expression))
+                return select;
+            if (ContainsWindowCall(column.Expression))
+                return select;
+            if (!groupedExprs.Contains(ExprKey(column.Expression)))
+                return select;
+        }
+
+        select.Distinct = true;
+        select.GroupBy = null;
+        return select;
+    }
+
+    private static string ExprKey(Expr expr) => StatementSerializer.ExprToSql(expr);
+
+    private static Select ExpandViewReferences(Select select, DatabaseSchema? schema)
+    {
+        if (schema == null || select.From == null || select.From.Count == 0)
+            return select;
+
+        for (int i = 0; i < select.From.Count; i++)
+        {
+            var from = select.From[i];
+            if (from.TableName == null ||
+                from.SubSelect != null ||
+                from.ValuesList != null ||
+                from.FuncName != null)
+            {
+                continue;
+            }
+
+            var table = schema.FindTable(from.TableName, from.SchemaName ?? "main");
+            if (table is not { IsView: true } || string.IsNullOrEmpty(table.ViewSql))
+                continue;
+
+            var viewSelect = new Parser(table.ViewSql).ParseSelect();
+            select.From[i] = new FromItem
+            {
+                Alias = from.Alias ?? from.TableName,
+                SubSelect = viewSelect,
+                Join = from.Join,
+                JoinOn = from.JoinOn,
+                JoinUsing = from.JoinUsing == null ? null : new List<string>(from.JoinUsing),
+            };
+        }
+
+        return select;
     }
 
     private static Select FlattenAggregateDerivedJoins(Select select, bool caseSensitiveLike)

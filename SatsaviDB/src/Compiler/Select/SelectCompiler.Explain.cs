@@ -11,7 +11,8 @@ public static partial class SelectCompiler
         ExplainStmt ex,
         DatabaseSchema schema,
         StringInterningPool? pool,
-        bool caseSensitiveLike)
+        bool caseSensitiveLike,
+        SelectPipelineOptions? selectOptions = null)
     {
         if (ex.QueryPlan && ex.Inner is Select select)
         {
@@ -22,7 +23,7 @@ public static partial class SelectCompiler
             return new SatsaviDB.Vdbe.SatsaviStatement(vdbePlan);
         }
 
-        var innerStmt = SqlStatementCompiler.Compile(ex.Inner, schema, pool, caseSensitiveLike);
+        var innerStmt = SqlStatementCompiler.Compile(ex.Inner, schema, pool, caseSensitiveLike, selectOptions);
         var innerVdbe = innerStmt.InternalVdbe;
 
         var vdbe = new VdbeType { ZSql = ex.QueryPlan ? "EXPLAIN QUERY PLAN" : "EXPLAIN" };

@@ -32,6 +32,14 @@ internal static partial class PhysicalPlanCompiler
             child = child.Children[0];
         }
 
+        if (child.Kind == PhysicalPlanKind.Distinct)
+        {
+            if (child.Children.Count != 1)
+                return false;
+
+            child = child.Children[0];
+        }
+
         if (child.Kind == PhysicalPlanKind.Filter)
         {
             if (child.Children.Count != 1)

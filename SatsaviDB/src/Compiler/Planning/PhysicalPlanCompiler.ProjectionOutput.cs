@@ -16,7 +16,7 @@ internal static partial class PhysicalPlanCompiler
     {
         if (!sort.HasSort)
         {
-            EmitProjectedColumns(select, projectedColumns, cursor, b, ctx);
+            EmitProjectedColumns(select, projectedColumns, cursor, b, ctx, skipRowLabel);
             return;
         }
 
@@ -44,11 +44,22 @@ internal static partial class PhysicalPlanCompiler
         IReadOnlyList<ColumnInfo> projectedColumns,
         int cursor,
         VdbeBuilder b,
-        CompileContext? ctx = null)
+        CompileContext? ctx = null,
+        int skipRowLabel = -1)
     {
         int resultBase = b.AllocReg(projectedColumns.Count);
         for (int i = 0; i < projectedColumns.Count; i++)
             EmitProjectedColumnValue(select, projectedColumns, i, cursor, resultBase + i, b, ctx);
+
+        if (select.Distinct)
+        {
+            int distinctSetReg = b.AllocReg(1);
+            int distinctKeyReg = b.AllocReg(1);
+            b.AddOp3(Opcode.MakeRecord, resultBase, projectedColumns.Count, distinctKeyReg);
+            b.AddOp3(Opcode.EphHas, distinctSetReg, skipRowLabel, distinctKeyReg);
+            b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+        }
+
         b.AddOp2(Opcode.ResultRow, resultBase, projectedColumns.Count);
     }
 
@@ -62,7 +73,11 @@ internal static partial class PhysicalPlanCompiler
         CompileContext? ctx)
     {
         var column = projectedColumns[projectionIndex];
-        if (NeedsExpressionProjection(column) && ctx != null)
+        if (BindingScope.IsHiddenRowidColumn(column))
+        {
+            b.AddOp2(Opcode.Rowid, cursor, targetReg);
+        }
+        else if (NeedsExpressionProjection(column) && ctx != null)
         {
             ExprCompiler.Compile(select.Columns[projectionIndex].Expression!, targetReg, ctx);
         }

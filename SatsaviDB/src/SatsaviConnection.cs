@@ -30,8 +30,27 @@ public sealed class SatsaviConnection : IDisposable
     private List<IndexUndoEntry>? _indexTransactionUndo;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
+    private bool _disableLegacySelectFallback = IsLegacySelectFallbackDisabledByEnvironment();
     public bool EnableQueryPlanCache { get; set; } = true;
     public QueryPlanCache QueryPlanCache => _queryPlanCache;
+    public string? LastLegacySelectFallbackReason { get; private set; }
+
+    public bool DisableLegacySelectFallback
+    {
+        get => _disableLegacySelectFallback;
+        set
+        {
+            if (_disableLegacySelectFallback == value) return;
+            _disableLegacySelectFallback = value;
+            ClearQueryPlanCache();
+        }
+    }
+
+    private static bool IsLegacySelectFallbackDisabledByEnvironment()
+        => string.Equals(
+            Environment.GetEnvironmentVariable("SATSAVI_DISABLE_LEGACY_SELECT"),
+            "1",
+            StringComparison.OrdinalIgnoreCase);
 
     public DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
@@ -766,7 +785,7 @@ public sealed class SatsaviConnection : IDisposable
                 }
 
                 ast.OriginalSql = sql;
-                stmt = SqlStatementCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
+                stmt = SqlStatementCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike, CreateSelectPipelineOptions());
                 stmt.Vdbe.ZSql   = normalized;
                 stmt.Vdbe.Btree  = _btree;
                 stmt.Vdbe.Db     = this;
@@ -796,7 +815,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast2.OriginalSql = sql;
-        var stmt2 = SqlStatementCompiler.Compile(ast2, Schema, _stringPool, CaseSensitiveLike);
+        var stmt2 = SqlStatementCompiler.Compile(ast2, Schema, _stringPool, CaseSensitiveLike, CreateSelectPipelineOptions());
         stmt2.Vdbe.ZSql  = sql;
         stmt2.Vdbe.Btree = _btree;
         stmt2.Vdbe.Db    = this;
@@ -978,7 +997,7 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         ast.OriginalSql = sql;
-        var stmt = SqlStatementCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike);
+        var stmt = SqlStatementCompiler.Compile(ast, Schema, _stringPool, CaseSensitiveLike, CreateSelectPipelineOptions());
         stmt.Vdbe.ZSql = sql;
         stmt.Vdbe.Btree = _btree;
         stmt.Vdbe.Db = this;
@@ -990,6 +1009,16 @@ public sealed class SatsaviConnection : IDisposable
     {
         using var cmd = CreateCommand(sql);
         return cmd.ExecuteNonQuery();
+    }
+
+    internal SelectPipelineOptions CreateSelectPipelineOptions()
+    {
+        LastLegacySelectFallbackReason = null;
+        return new SelectPipelineOptions
+        {
+            DisableLegacySelectFallback = _disableLegacySelectFallback,
+            OnLegacySelectFallback = reason => LastLegacySelectFallbackReason = reason,
+        };
     }
 
     public object? ExecuteScalar(string sql)

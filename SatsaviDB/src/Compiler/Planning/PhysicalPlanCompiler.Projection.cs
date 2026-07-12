@@ -10,8 +10,6 @@ internal static partial class PhysicalPlanCompiler
         if (select.Prior != null ||
             select.CompoundOp != CompoundOp.None ||
             select.Ctes is { Count: > 0 } ||
-            select.Distinct ||
-            select.GroupBy is { Count: > 0 } ||
             select.Having != null ||
             select.WindowDefs is { Count: > 0 })
         {
@@ -22,6 +20,12 @@ internal static partial class PhysicalPlanCompiler
             return false;
         if (!CanCompileSimpleLimit(select))
             return false;
+        if (select.Distinct &&
+            select.OrderBy is { Count: > 0 } &&
+            !DistinctOrderByMatchesProjection(select))
+        {
+            return false;
+        }
 
         var from = select.From[0];
         if (from.TableName == null ||
@@ -44,6 +48,70 @@ internal static partial class PhysicalPlanCompiler
         }
 
         return true;
+    }
+
+    private static bool DistinctOrderByMatchesProjection(Select select)
+    {
+        if (select.OrderBy == null || select.OrderBy.Count == 0)
+            return true;
+
+        foreach (var item in select.OrderBy)
+        {
+            bool matched = false;
+            string orderSql = StatementSerializer.ExprToSql(item.Expr);
+            foreach (var column in select.Columns)
+            {
+                if (column.Expression == null)
+                    continue;
+
+                if (string.Equals(orderSql, StatementSerializer.ExprToSql(column.Expression), StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = true;
+                    break;
+                }
+            }
+
+            if (!matched)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasCoveringDistinctOrderIndex(
+        TableInfo table,
+        IReadOnlyList<ColumnInfo> projectedColumns,
+        DatabaseSchema schema)
+    {
+        if (projectedColumns.Count == 0)
+            return false;
+
+        foreach (var column in projectedColumns)
+        {
+            if (column.Index < 0 || BindingScope.IsHiddenRowidColumn(column))
+                return false;
+        }
+
+        foreach (var index in schema.IndexesForTable(table.Name))
+        {
+            if (index.ColumnIndexes.Count < projectedColumns.Count)
+                continue;
+
+            bool matches = true;
+            for (int i = 0; i < projectedColumns.Count; i++)
+            {
+                if (index.ColumnIndexes[i] != projectedColumns[i].Index)
+                {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if (matches)
+                return true;
+        }
+
+        return false;
     }
 
     private static Select ResolveOrderByOutputReferences(Select select)
@@ -127,14 +195,30 @@ internal static partial class PhysicalPlanCompiler
             return false;
         }
 
+        if (expression.Kind == ExprKind.Rowid)
+        {
+            if (expression.TableName != null &&
+                !string.Equals(expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
         if (expression.Kind == ExprKind.Column)
         {
-            if (expression.Name == null || table.FindColumn(expression.Name) == null)
+            if (expression.Name == null)
                 return false;
 
             if (expression.TableName != null &&
                 !string.Equals(expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (table.FindColumn(expression.Name) == null &&
+                !IsRowidAlias(expression.Name, table))
             {
                 return false;
             }
@@ -195,6 +279,13 @@ internal static partial class PhysicalPlanCompiler
                 continue;
             }
 
+            if (column.Expression?.Kind == ExprKind.Rowid)
+            {
+                expandedColumns.Add(column);
+                projectedColumns.Add(BindingScope.CreateHiddenRowidColumn());
+                continue;
+            }
+
             if (column.Expression?.Kind != ExprKind.Column || column.Expression.Name == null)
             {
                 if (column.Expression == null ||
@@ -221,6 +312,8 @@ internal static partial class PhysicalPlanCompiler
             }
 
             var tableColumn = table.FindColumn(column.Expression.Name);
+            if (tableColumn == null && IsRowidAlias(column.Expression.Name, table))
+                tableColumn = BindingScope.CreateHiddenRowidColumn();
             if (tableColumn == null)
             {
                 return false;
@@ -234,6 +327,12 @@ internal static partial class PhysicalPlanCompiler
             executionSelect = CopySelectWithColumns(select, expandedColumns);
         return true;
     }
+
+    private static bool IsRowidAlias(string name, TableInfo table)
+        => !table.WithoutRowid &&
+           (string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase));
 
     private static Select CopySelectWithColumns(Select select, List<ResultColumn> columns)
         => new()
