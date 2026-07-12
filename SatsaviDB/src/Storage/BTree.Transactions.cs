@@ -11,7 +11,7 @@ namespace SatsaviDB.Storage;
 
 internal sealed partial class BTree
 {
-    public int WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
+    public long WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
     public int WalFrameCount => Bt?.Pager?.WalCallback() ?? 0;
 
     public ResultCode BeginTrans(int wrflag, out int pSchemaVersion)
@@ -40,6 +40,16 @@ internal sealed partial class BTree
         {
             rc = bt.Pager!.Begin(exclusive: wrflag > 1);
             if (rc != ResultCode.OK) return rc;
+
+            // The snapshot taken before waiting for the writer lock may now be
+            // stale. Refresh again while holding Reserved so no competing writer
+            // can commit between snapshot selection and the first page change.
+            rc = RefreshReadSnapshot();
+            if (rc != ResultCode.OK)
+            {
+                bt.Pager.Rollback();
+                return rc;
+            }
             bt.InTransaction = TransactionState.Write;
         }
         else if (bt.InTransaction == TransactionState.None)
@@ -72,7 +82,7 @@ internal sealed partial class BTree
     public ResultCode RefreshReadSnapshot()
     {
         var bt = Bt!;
-        int priorWalVersion = bt.Pager!.WalSnapshotVersion;
+        long priorWalVersion = bt.Pager!.WalSnapshotVersion;
         var rc = bt.Pager.RefreshWalSnapshot();
         if (rc != ResultCode.OK) return rc;
         if (bt.Pager.WalSnapshotVersion == priorWalVersion)
@@ -158,8 +168,11 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-    public ResultCode BackupTo(string destinationPath)
-        => Bt?.Pager?.BackupTo(destinationPath) ?? ResultCode.Misuse;
+    public ResultCode BackupTo(
+        string destinationPath,
+        IProgress<SatsaviBackupProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+        => Bt?.Pager?.BackupTo(destinationPath, progress, cancellationToken) ?? ResultCode.Misuse;
 
     public int GetJournalMode()
         => Bt?.Pager?.GetJournalMode() ?? (int)JournalMode.Delete;

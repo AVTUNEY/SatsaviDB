@@ -61,6 +61,16 @@ internal sealed class Wal
         => _fd?.Sync(flags) ?? ResultCode.OK;
 
     public uint DbSize => _dbSize;
+    public long SnapshotVersion
+        => unchecked(((long)(_salt1 ^ ((_salt2 << 13) | (_salt2 >> 19))) << 32) | _nFrames);
+    public long FileSize
+    {
+        get
+        {
+            if (_fd?.FileSize(out long size) == ResultCode.OK) return size;
+            return 0;
+        }
+    }
 
     public ResultCode RefreshSnapshot()
     {

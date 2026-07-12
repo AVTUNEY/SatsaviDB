@@ -52,6 +52,21 @@ try
                 return busy == 1 ? 0 : 3;
             }
 
+        case "wal-write-loop" when args.Length >= 3:
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                connection.ExecuteNonQuery("PRAGMA journal_mode=WAL");
+                connection.ExecuteNonQuery("PRAGMA wal_autocheckpoint=0");
+                File.WriteAllText(args[2], "ready");
+                long sequence = 0;
+                while (true)
+                {
+                    int id = 2 + (int)(sequence % 32);
+                    connection.ExecuteNonQuery(
+                        $"INSERT OR REPLACE INTO items VALUES ({id}, 'commit-{sequence++}')");
+                }
+            }
+
         default:
             return 64;
     }

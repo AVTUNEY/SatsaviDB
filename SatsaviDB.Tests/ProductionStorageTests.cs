@@ -268,4 +268,220 @@ public sealed class ProductionStorageTests
             DbHelper.DeleteDirectoryRecursive(tempDir);
         }
     }
+
+    [Fact]
+    public void LargeBackup_ReportsMonotonicProgressAndRestoresAllRows()
+    {
+        var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string backupPath = Path.Combine(tempDir, "large-backup.satsavi");
+        string restoredPath = Path.Combine(tempDir, "large-restored.satsavi");
+        try
+        {
+            DbHelper.Exec(connection, "CREATE TABLE large_backup(id INTEGER PRIMARY KEY, payload TEXT)");
+            string payload = new('x', 8192);
+            using (var tx = connection.BeginTransaction())
+            {
+                for (int i = 1; i <= 300; i++)
+                    DbHelper.Exec(connection, $"INSERT INTO large_backup VALUES ({i}, '{payload}')");
+                tx.Commit();
+            }
+
+            var backupProgress = new List<SatsaviBackupProgress>();
+            connection.BackupDatabase(backupPath,
+                new InlineProgress<SatsaviBackupProgress>(backupProgress.Add));
+            AssertProgress(backupProgress);
+
+            var restoreProgress = new List<SatsaviBackupProgress>();
+            SatsaviConnection.RestoreDatabase(backupPath, restoredPath,
+                new InlineProgress<SatsaviBackupProgress>(restoreProgress.Add));
+            AssertProgress(restoreProgress);
+
+            using var restored = DbHelper.OpenFile(restoredPath);
+            Assert.Equal("300", DbHelper.Scalar(restored, "SELECT COUNT(*) FROM large_backup"));
+        }
+        finally
+        {
+            connection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void CancelledBackup_DoesNotReplaceExistingBackupOrLeaveStageFile()
+    {
+        var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string backupPath = Path.Combine(tempDir, "protected-backup.satsavi");
+        try
+        {
+            DbHelper.Exec(connection, "CREATE TABLE cancellation(id INTEGER PRIMARY KEY, payload TEXT)");
+            string payload = new('y', 8192);
+            using (var tx = connection.BeginTransaction())
+            {
+                for (int i = 1; i <= 100; i++)
+                    DbHelper.Exec(connection, $"INSERT INTO cancellation VALUES ({i}, '{payload}')");
+                tx.Commit();
+            }
+            File.WriteAllText(backupPath, "existing-backup");
+
+            using var cancellation = new CancellationTokenSource();
+            var progress = new InlineProgress<SatsaviBackupProgress>(p =>
+            {
+                if (p.BytesCopied > 0) cancellation.Cancel();
+            });
+            Assert.Throws<OperationCanceledException>(() =>
+                connection.BackupDatabase(backupPath, progress, cancellation.Token));
+
+            Assert.Equal("existing-backup", File.ReadAllText(backupPath));
+            Assert.Empty(Directory.GetFiles(tempDir, "*.backup-*.tmp"));
+        }
+        finally
+        {
+            connection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void StorageMetrics_ReportWalCheckpointIoAndLockContention()
+    {
+        var (owner, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string path = Path.Combine(tempDir, "test.satsavi");
+        try
+        {
+            DbHelper.Exec(owner, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(owner, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(owner, "CREATE TABLE metrics(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(owner, "INSERT INTO metrics VALUES (1, 'one')");
+
+            var beforeCheckpoint = owner.GetStorageMetrics();
+            Assert.True(beforeCheckpoint.WalFrames > 0);
+            Assert.True(beforeCheckpoint.WalBytes > 32);
+            Assert.True(beforeCheckpoint.WriteCalls > 0);
+            Assert.True(beforeCheckpoint.BytesWritten > 0);
+
+            DbHelper.Query(owner, "PRAGMA wal_checkpoint");
+            var afterCheckpoint = owner.GetStorageMetrics();
+            Assert.Equal(0, afterCheckpoint.WalFrames);
+            Assert.Equal(32, afterCheckpoint.WalBytes);
+            Assert.True(afterCheckpoint.CheckpointAttempts > beforeCheckpoint.CheckpointAttempts);
+            Assert.True(afterCheckpoint.CheckpointCompletions > beforeCheckpoint.CheckpointCompletions);
+
+            using var contender = DbHelper.OpenFile(path);
+            contender.BusyTimeout = 20;
+            DbHelper.Exec(owner, "BEGIN IMMEDIATE");
+            Assert.Throws<SatsaviException>(() => DbHelper.Exec(contender, "BEGIN IMMEDIATE"));
+            DbHelper.Exec(owner, "ROLLBACK");
+            Assert.True(contender.GetStorageMetrics().LockContentions > 0);
+        }
+        finally
+        {
+            owner.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public async Task SustainedWalStress_MultipleConnectionsPreserveAllCommits()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Stress_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "stress.satsavi");
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=64");
+                DbHelper.Exec(setup, "CREATE TABLE stress_rows(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+            }
+
+            using var stopReaders = new CancellationTokenSource();
+            var readers = Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
+            {
+                using var reader = OpenStressConnection(path);
+                while (!stopReaders.IsCancellationRequested)
+                {
+                    try { DbHelper.Scalar(reader, "SELECT COUNT(*) FROM stress_rows"); }
+                    catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy) { }
+                }
+            })).ToArray();
+
+            var writers = Enumerable.Range(0, 1).Select(writerId => Task.Run(() =>
+            {
+                using var writer = OpenStressConnection(path);
+                for (int sequence = 0; sequence < 400; sequence++)
+                {
+                    int id = writerId * 1000 + sequence + 1;
+                    int retries = 0;
+                    while (true)
+                    {
+                        try
+                        {
+                            DbHelper.Exec(writer,
+                                $"INSERT INTO stress_rows VALUES ({id}, {writerId}, {sequence})");
+                            break;
+                        }
+                        catch (SatsaviException ex) when (
+                            ex.SatsaviErrorCode == (int)ResultCode.Busy && retries++ < 20)
+                        {
+                            Thread.Yield();
+                        }
+                    }
+                }
+            })).ToArray();
+
+            await Task.WhenAll(writers);
+            stopReaders.Cancel();
+            await Task.WhenAll(readers);
+
+            using var verified = new SatsaviConnection(path) { VerifyIntegrityOnOpen = true };
+            verified.Open();
+            DbHelper.Query(verified, "PRAGMA wal_checkpoint");
+            Assert.Equal("400", DbHelper.Scalar(verified, "SELECT COUNT(*) FROM stress_rows"));
+            Assert.Equal("400", DbHelper.Scalar(verified,
+                "SELECT COUNT(DISTINCT id) FROM stress_rows"));
+            Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    private static void AssertProgress(List<SatsaviBackupProgress> values)
+    {
+        Assert.NotEmpty(values);
+        Assert.Equal(0, values[0].BytesCopied);
+        Assert.Equal(values[^1].TotalBytes, values[^1].BytesCopied);
+        for (int i = 1; i < values.Count; i++)
+        {
+            Assert.Equal(values[0].TotalBytes, values[i].TotalBytes);
+            Assert.True(values[i].BytesCopied >= values[i - 1].BytesCopied);
+        }
+    }
+
+    private static SatsaviConnection OpenStressConnection(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            var connection = new SatsaviConnection(path) { BusyTimeout = 1000 };
+            connection.WalAutoCheckpoint = 0;
+            try
+            {
+                connection.Open();
+                return connection;
+            }
+            catch (SatsaviException ex) when (
+                attempt < 20 && ex.SatsaviErrorCode is (int)ResultCode.Busy or (int)ResultCode.CantOpen)
+            {
+                connection.Dispose();
+                Thread.Sleep(5);
+            }
+        }
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
 }

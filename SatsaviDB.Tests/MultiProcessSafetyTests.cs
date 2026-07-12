@@ -143,6 +143,27 @@ public sealed class MultiProcessSafetyTests : IDisposable
         Assert.Equal("one", DbHelper.Scalar(reopened, "SELECT value FROM items WHERE id = 1"));
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(15)]
+    [InlineData(35)]
+    [InlineData(75)]
+    public void HardKill_DuringWalCommitLoop_RecoversIntegrity(int runMilliseconds)
+    {
+        var readyPath = Path.Combine(_tempDir, $"wal-kill-{runMilliseconds}.ready");
+        using var child = StartProbe("wal-write-loop", _dbPath, readyPath);
+        WaitForFile(readyPath);
+        Thread.Sleep(runMilliseconds);
+        child.Kill(entireProcessTree: true);
+        Assert.True(child.WaitForExit(5000));
+
+        using var recovered = new SatsaviConnection(_dbPath) { VerifyIntegrityOnOpen = true };
+        recovered.Open();
+        Assert.Equal("one", DbHelper.Scalar(recovered,
+            "SELECT value FROM items WHERE id = 1"));
+        Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+    }
+
     private static int RunProbe(params string[] args)
     {
         using var process = StartProbe(args);

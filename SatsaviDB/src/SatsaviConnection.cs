@@ -18,12 +18,14 @@ public sealed class SatsaviConnection : IDisposable
     private bool _disposed;
     private string? _openedDataSource;
     private int _activeOperation;
+    private CountingVfsMetrics? _storageIoMetrics;
+    private FileStream? _writerOwnership;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
-    private int _observedWalVersion;
+    private long _observedWalVersion;
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;
@@ -144,7 +146,17 @@ public sealed class SatsaviConnection : IDisposable
         }
         else
         {
-            var fileVfs = VirtualFileSystemFactory?.Invoke(dataSource) ?? new DefaultVfs();
+            var configuredVfs = VirtualFileSystemFactory?.Invoke(dataSource);
+            IVirtualFileSystem fileVfs;
+            if (configuredVfs == null)
+            {
+                _storageIoMetrics = new CountingVfsMetrics();
+                fileVfs = new CountingVfs(new DefaultVfs(), _storageIoMetrics);
+            }
+            else
+            {
+                fileVfs = configuredVfs;
+            }
             VfsRegistry.Register(fileVfs, makeDefault: true);
             var rc = BTree.Open(
                 fileVfs, dataSource, this,
@@ -163,6 +175,19 @@ public sealed class SatsaviConnection : IDisposable
             Close();
             throw new SatsaviException($"Cannot validate database '{dataSource}'.", headerRc);
         }
+        int openedPageCount = 0;
+        _btree?.Bt?.Pager?.PageCount(out openedPageCount);
+        if (openedPageCount == 0 && _btree != null)
+        {
+            var initializeRc = _btree.BeginTrans(1, out _);
+            if (initializeRc == ResultCode.OK)
+                initializeRc = _btree.Commit();
+            if (initializeRc != ResultCode.OK)
+            {
+                Close();
+                throw new SatsaviException($"Cannot initialize database '{dataSource}'.", initializeRc);
+            }
+        }
         LoadSchema();
         if (VerifyIntegrityOnOpen &&
             !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
@@ -180,6 +205,8 @@ public sealed class SatsaviConnection : IDisposable
         _currentTransaction?.Rollback();
         _btree?.Close();
         _btree = null;
+        _writerOwnership?.Dispose();
+        _writerOwnership = null;
         _open = false;
     }
 
@@ -189,6 +216,8 @@ public sealed class SatsaviConnection : IDisposable
         InvalidateFtsCaches();
         _btree?.SimulateCrashCloseForTests();
         _btree = null;
+        _writerOwnership?.Dispose();
+        _writerOwnership = null;
         _currentTransaction = null;
         InExplicitTransaction = false;
         _open = false;
@@ -202,7 +231,7 @@ public sealed class SatsaviConnection : IDisposable
         _disposed = true;
         if (DeleteFilesOnDispose && _openedDataSource is { } path && path != ":memory:")
         {
-            foreach (var suffix in new[] { "", "-journal", "-wal", ".lock", ".lock.writer", ".lock.pending" })
+            foreach (var suffix in new[] { "", "-journal", "-wal", ".lock", ".lock.writer", ".lock.pending", ".writer-owner" })
             {
                 try { File.Delete(path + suffix); }
                 catch { }
@@ -626,6 +655,9 @@ public sealed class SatsaviConnection : IDisposable
             _ => 0,
         };
 
+        if (wrflag != 0)
+            EnterWriterGate();
+
         var rc = _btree?.BeginTrans(wrflag, out _ ) ?? ResultCode.OK;
         if (rc != ResultCode.OK)
             throw new SatsaviException($"Cannot begin transaction: {rc}.", rc);
@@ -896,6 +928,53 @@ public sealed class SatsaviConnection : IDisposable
 
     internal void ExitOperation() => Volatile.Write(ref _activeOperation, 0);
 
+    internal void YieldWriterOwnership()
+    {
+        if (InExplicitTransaction)
+            return;
+        _writerOwnership?.Dispose();
+        _writerOwnership = null;
+    }
+
+    internal IDisposable EnterWriterGate()
+    {
+        if (_openedDataSource is not { } path || path == ":memory:")
+            return NoopDisposable.Instance;
+        if (_writerOwnership != null)
+            return NoopDisposable.Instance;
+        string ownershipPath = Path.GetFullPath(path) + ".writer-owner";
+        var wait = _busyTimeout > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
+        while (true)
+        {
+            try
+            {
+                _writerOwnership = new FileStream(
+                    ownershipPath,
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1,
+                    FileOptions.WriteThrough);
+                return NoopDisposable.Instance;
+            }
+            catch (IOException) when (wait != null && wait.ElapsedMilliseconds < _busyTimeout)
+            {
+                int remaining = _busyTimeout - (int)wait.ElapsedMilliseconds;
+                Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
+            }
+            catch (IOException)
+            {
+                _btree?.Bt?.Pager?.RecordExternalLockContention(wait?.ElapsedMilliseconds ?? 0);
+                throw new SatsaviException(
+                    "another connection owns this database's writer role; use one long-lived writer connection",
+                    ResultCode.Busy);
+            }
+        }
+    }
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        public static readonly NoopDisposable Instance = new();
+        public void Dispose() { }
+    }
+
     private SatsaviStatement RentCachedStatement(Vdbe.Vdbe cachedVdbe)
     {
         cachedVdbe.Btree     = _btree;
@@ -1095,7 +1174,10 @@ public sealed class SatsaviConnection : IDisposable
         return results;
     }
 
-    public void BackupDatabase(string destinationPath)
+    public void BackupDatabase(
+        string destinationPath,
+        IProgress<SatsaviBackupProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         EnsureOpen();
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
@@ -1103,13 +1185,46 @@ public sealed class SatsaviConnection : IDisposable
             throw new InvalidOperationException("Cannot back up while this connection has an active transaction.");
 
         string fullPath = Path.GetFullPath(destinationPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        var rc = _btree?.BackupTo(fullPath) ?? ResultCode.Misuse;
-        if (rc != ResultCode.OK)
-            throw new SatsaviException($"Cannot back up database to '{fullPath}'.", rc);
+        string directory = Path.GetDirectoryName(fullPath)!;
+        Directory.CreateDirectory(directory);
+        string staged = Path.Combine(directory,
+            $".{Path.GetFileName(fullPath)}.backup-{Guid.NewGuid():N}.tmp");
+        EnterOperation();
+        try
+        {
+            var rc = _btree?.BackupTo(staged, progress, cancellationToken) ?? ResultCode.Misuse;
+            if (rc != ResultCode.OK)
+                throw new SatsaviException($"Cannot back up database to '{fullPath}'.", rc);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(staged, fullPath, overwrite: true);
+        }
+        finally
+        {
+            ExitOperation();
+            DeleteRestoreArtifacts(staged);
+        }
     }
 
-    public static void RestoreDatabase(string backupPath, string destinationPath)
+    public SatsaviStorageMetrics GetStorageMetrics()
+    {
+        EnsureOpen();
+        var pager = _btree?.Bt?.Pager;
+        var storage = pager?.OperationalMetrics() ?? default;
+        var io = _storageIoMetrics?.Snapshot() ?? default;
+        return new SatsaviStorageMetrics(
+            storage.WalFrames, storage.WalBytes,
+            storage.CheckpointAttempts, storage.CheckpointCompletions,
+            storage.CheckpointBusy, storage.Recoveries,
+            storage.LockContentions, storage.LockWaitMilliseconds,
+            io.ReadCalls, io.WriteCalls, io.SyncCalls,
+            io.BytesRead, io.BytesWritten);
+    }
+
+    public static void RestoreDatabase(
+        string backupPath,
+        string destinationPath,
+        IProgress<SatsaviBackupProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(backupPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
@@ -1132,7 +1247,7 @@ public sealed class SatsaviConnection : IDisposable
             $".{Path.GetFileName(destination)}.restore-{Guid.NewGuid():N}.tmp");
         try
         {
-            File.Copy(source, staged, overwrite: false);
+            CopyFileWithProgress(source, staged, progress, cancellationToken);
             using (var durable = new FileStream(staged, FileMode.Open, FileAccess.ReadWrite,
                        FileShare.Read, 4096, FileOptions.WriteThrough))
                 durable.Flush(flushToDisk: true);
@@ -1155,6 +1270,39 @@ public sealed class SatsaviConnection : IDisposable
         }
     }
 
+    private static void CopyFileWithProgress(
+        string source,
+        string destination,
+        IProgress<SatsaviBackupProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read,
+            128 * 1024, FileOptions.SequentialScan);
+        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            128 * 1024, FileOptions.WriteThrough);
+        long total = input.Length;
+        long copied = 0;
+        progress?.Report(new SatsaviBackupProgress(0, total));
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int read = input.Read(buffer, 0, buffer.Length);
+                if (read == 0) break;
+                output.Write(buffer, 0, read);
+                copied += read;
+                progress?.Report(new SatsaviBackupProgress(copied, total));
+            }
+            output.Flush(flushToDisk: true);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
     private static void ValidateRestoreHeader(string path)
     {
         Span<byte> header = stackalloc byte[Storage.DbHeader.HeaderSize];
@@ -1170,7 +1318,7 @@ public sealed class SatsaviConnection : IDisposable
         foreach (var candidate in new[]
         {
             path, path + "-journal", path + "-wal", path + ".lock",
-            path + ".lock.writer", path + ".lock.pending"
+            path + ".lock.writer", path + ".lock.pending", path + ".writer-owner"
         })
         {
             try { if (File.Exists(candidate)) File.Delete(candidate); }

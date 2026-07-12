@@ -70,6 +70,7 @@ public sealed class SatsaviCommand : IDisposable
     {
         ThrowIfDisposed();
         EnsureConnection();
+        Connection!.YieldWriterOwnership();
         if (!BypassOperationLease) Connection!.EnterOperation();
         try
         {
@@ -95,8 +96,11 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         EnsureConnection();
         if (!BypassOperationLease) Connection!.EnterOperation();
+        IDisposable? writerGate = null;
         try
         {
+        if (!BypassOperationLease && RequiresWriterOwnership())
+            writerGate = Connection!.EnterWriterGate();
         if (TryExecuteTclDirectNonQuery(out int tclChanges))
             return tclChanges;
         if (TryExecutePragmaDirectNonQuery(out int pragmaChanges))
@@ -123,6 +127,7 @@ public sealed class SatsaviCommand : IDisposable
         }
         finally
         {
+            writerGate?.Dispose();
             if (!BypassOperationLease) Connection.ExitOperation();
         }
     }
@@ -317,6 +322,15 @@ public sealed class SatsaviCommand : IDisposable
         return trimmed.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool RequiresWriterOwnership()
+    {
+        if (_isDmlStatement) return true;
+        var trimmed = _commandText.AsSpan().TrimStart();
+        return trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DROP", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase);
     }
 
     private void InvalidateCachesAfterExecution(bool planAffecting, bool dataAffecting)

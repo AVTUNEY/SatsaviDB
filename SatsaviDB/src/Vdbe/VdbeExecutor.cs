@@ -3254,7 +3254,14 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.Transaction:
                     {
-                        _v.Btree?.BeginTrans(op.P2, out _);
+                        var transactionRc = _v.Btree?.BeginTrans(op.P2, out _) ?? ResultCode.OK;
+                        if (transactionRc != ResultCode.OK)
+                        {
+                            _v.Rc = (int)transactionRc;
+                            _v.ZErrMsg = $"cannot begin transaction: {transactionRc}";
+                            _v.EVdbeState = VdbeState.Halt;
+                            return StepResult.Error;
+                        }
                         break;
                     }
 
