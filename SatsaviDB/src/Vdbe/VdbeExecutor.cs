@@ -572,6 +572,7 @@ public sealed partial class VdbeExecutor
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
                         if (!_v.NoAutoCommit && !inExplicit)
                         {
+                            bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;
                             var commitRc = _v.Btree?.Commit() ?? ResultCode.OK;
                             if (commitRc != ResultCode.OK)
                             {
@@ -580,6 +581,8 @@ public sealed partial class VdbeExecutor
                                 _v.ZErrMsg = $"commit failed: {commitRc}";
                                 return StepResult.Error;
                             }
+                            if (wasWrite && _v.Db is global::SatsaviDB.SatsaviConnection committedConnection)
+                                committedConnection.AutoCheckpointWalIfNeeded();
                         }
                         return StepResult.Done;
                     }

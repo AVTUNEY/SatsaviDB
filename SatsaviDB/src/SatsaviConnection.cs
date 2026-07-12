@@ -68,6 +68,7 @@ public sealed class SatsaviConnection : IDisposable
     public string LockingMode { get; internal set; } = "normal";
     public string Encoding { get; internal set; } = "UTF-8";
     public int WalAutoCheckpoint { get; internal set; } = 1000;
+    public bool VerifyIntegrityOnOpen { get; set; }
 
     public string? LastFtsQuery { get; internal set; }
     public long? LastFtsRowid { get; internal set; }
@@ -155,7 +156,20 @@ public sealed class SatsaviConnection : IDisposable
 
         _open = true;
         _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
+        var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
+        if (headerRc != ResultCode.OK)
+        {
+            Close();
+            throw new SatsaviException($"Cannot validate database '{dataSource}'.", headerRc);
+        }
         LoadSchema();
+        if (VerifyIntegrityOnOpen &&
+            !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            Close();
+            throw new SatsaviException("Database integrity check failed while opening.", ResultCode.Corrupt);
+        }
     }
 
     private void Close()
@@ -632,6 +646,7 @@ public sealed class SatsaviConnection : IDisposable
         var rc = _btree?.Commit() ?? ResultCode.OK;
         if (rc == ResultCode.OK)
         {
+            AutoCheckpointWalIfNeeded();
             DeferredFkViolations = 0;
             _indexTransactionUndo = null;
             return;
@@ -855,6 +870,17 @@ public sealed class SatsaviConnection : IDisposable
         return ResultCode.OK;
     }
 
+    internal void AutoCheckpointWalIfNeeded()
+    {
+        if (_btree == null || WalAutoCheckpoint <= 0 ||
+            _btree.WalFrameCount < WalAutoCheckpoint)
+            return;
+
+        // Checkpoint failure must not turn an already durable commit into an error.
+        // Busy is expected while another connection owns a read snapshot.
+        _btree.Checkpoint(0, out _, out _);
+    }
+
     private SatsaviStatement RentCachedStatement(Vdbe.Vdbe cachedVdbe)
     {
         cachedVdbe.Btree     = _btree;
@@ -1052,6 +1078,20 @@ public sealed class SatsaviConnection : IDisposable
         foreach (var row in rdr.Rows())
             results.Add(row);
         return results;
+    }
+
+    public void BackupDatabase(string destinationPath)
+    {
+        EnsureOpen();
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+        if (InExplicitTransaction)
+            throw new InvalidOperationException("Cannot back up while this connection has an active transaction.");
+
+        string fullPath = Path.GetFullPath(destinationPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        var rc = _btree?.BackupTo(fullPath) ?? ResultCode.Misuse;
+        if (rc != ResultCode.OK)
+            throw new SatsaviException($"Cannot back up database to '{fullPath}'.", rc);
     }
 
     private void EnsureOpen()

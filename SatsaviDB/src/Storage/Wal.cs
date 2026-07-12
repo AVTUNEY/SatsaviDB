@@ -248,7 +248,10 @@ internal sealed class Wal
                 WriteWalHeader();
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
 
-                syncRc = _fd!.Sync(SyncFlags.Full);
+                var truncateRc = _fd!.Truncate(WalHeaderSize);
+                if (truncateRc != ResultCode.OK) return truncateRc;
+
+                syncRc = _fd.Sync(SyncFlags.Full);
                 if (syncRc != ResultCode.OK) return syncRc;
 
                 return ResultCode.OK;

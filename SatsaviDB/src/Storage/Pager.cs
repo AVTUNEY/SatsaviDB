@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -643,6 +644,63 @@ internal sealed class Pager : IDisposable
         }
     }
 
+    public ResultCode BackupTo(string destinationPath)
+    {
+        if (_memDb || _fd == null) return ResultCode.Misuse;
+        if (string.Equals(Path.GetFullPath(destinationPath), Path.GetFullPath(_filename),
+            StringComparison.OrdinalIgnoreCase))
+            return ResultCode.Misuse;
+
+        var rc = ObtainLock(LockType.Exclusive);
+        if (rc != ResultCode.OK) return rc;
+        IVirtualFile? destination = null;
+        try
+        {
+            if (_wal != null)
+            {
+                rc = _wal.RefreshSnapshot();
+                if (rc != ResultCode.OK) return rc;
+                rc = _wal.Checkpoint(_fd, 0, out _, out _);
+                if (rc != ResultCode.OK) return rc;
+            }
+
+            rc = _fd.Sync(SyncFlags.Full);
+            if (rc != ResultCode.OK) return rc;
+            rc = _vfs.Open(destinationPath,
+                OpenFlags.ReadWrite | OpenFlags.Create,
+                out destination, out _);
+            if (rc != ResultCode.OK || destination == null) return rc;
+            rc = destination.Truncate(0);
+            if (rc != ResultCode.OK) return rc;
+            rc = _fd.FileSize(out long size);
+            if (rc != ResultCode.OK) return rc;
+
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+            try
+            {
+                for (long offset = 0; offset < size; offset += buffer.Length)
+                {
+                    int count = (int)Math.Min(buffer.Length, size - offset);
+                    rc = _fd.Read(buffer, count, offset);
+                    if (rc != ResultCode.OK) return rc;
+                    rc = destination.Write(buffer, count, offset);
+                    if (rc != ResultCode.OK) return rc;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+            return destination.Sync(SyncFlags.Full);
+        }
+        finally
+        {
+            destination?.Dispose();
+            UnlockDb(LockType.None);
+            _state = PagerState.Open;
+        }
+    }
+
     public ResultCode RefreshWalSnapshot()
     {
         if (_wal == null) return ResultCode.OK;
@@ -1062,6 +1120,16 @@ internal sealed class Pager : IDisposable
 
         if (IsMagicValid(hdr.Slice(0, DbHeader.MagicLength)))
         {
+            byte writeVersion = hdr[DbHeader.WriteVersionOffset];
+            byte readVersion = hdr[DbHeader.ReadVersionOffset];
+            if (writeVersion is not (1 or 2) || readVersion is not (1 or 2))
+                return ResultCode.NotADb;
+
+            uint schemaFormat = BinaryPrimitives.ReadUInt32BigEndian(
+                hdr[DbHeader.SchemaFormatOffset..]);
+            if (schemaFormat is < 1 or > FileFormatVersion.Current)
+                return ResultCode.Corrupt;
+
             ushort pgsz = BinaryPrimitives.ReadUInt16BigEndian(hdr[DbHeader.PageSizeOffset..]);
             uint dbPageSize = pgsz == 1 ? DbHeader.MaxPageSize : pgsz;
 

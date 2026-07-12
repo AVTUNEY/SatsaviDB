@@ -79,9 +79,10 @@ public sealed class StorageRecoveryTests
             WriteSinglePageJournal(journalPath, originalPage, pageNo: 1, dbSize: (uint)(new FileInfo(dbPath).Length / pageSize), pageSize);
             CorruptJournal(journalPath, corruption, pageSize);
 
-            using var recovered = DbHelper.OpenFile(dbPath);
             Assert.Throws<global::SatsaviDB.SatsaviException>(() =>
-                DbHelper.Scalar(recovered, "SELECT name FROM corrupt_journal WHERE id = 1"));
+            {
+                using var recovered = DbHelper.OpenFile(dbPath);
+            });
             Assert.True(File.Exists(journalPath));
         }
         finally

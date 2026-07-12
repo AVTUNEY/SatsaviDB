@@ -132,6 +132,62 @@ public sealed class WalPrototypeTests
     }
 
     [Fact]
+    public void WalAutoCheckpoint_BoundsWalAtConfiguredFrameThreshold()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+
+        try
+        {
+            DbHelper.Exec(conn, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(conn, "PRAGMA wal_autocheckpoint=1");
+            DbHelper.Exec(conn, "CREATE TABLE auto_checkpoint(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(conn, "INSERT INTO auto_checkpoint VALUES (1, 'persisted')");
+
+            Assert.Equal(32, new FileInfo(dbPath + "-wal").Length);
+            Assert.Equal("persisted", DbHelper.Scalar(conn,
+                "SELECT value FROM auto_checkpoint WHERE id = 1"));
+        }
+        finally
+        {
+            conn.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void WalAutoCheckpoint_DefersForReader_ThenRetriesOnNextCommit()
+    {
+        var (writer, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+
+        try
+        {
+            DbHelper.Exec(writer, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(writer, "PRAGMA wal_autocheckpoint=1");
+            DbHelper.Exec(writer, "CREATE TABLE auto_busy(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(writer, "INSERT INTO auto_busy VALUES (1, 'one')");
+
+            using var readerConnection = DbHelper.OpenFile(dbPath);
+            using var command = readerConnection.CreateCommand("SELECT * FROM auto_busy");
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+
+            DbHelper.Exec(writer, "INSERT INTO auto_busy VALUES (2, 'two')");
+            Assert.True(new FileInfo(dbPath + "-wal").Length > 32);
+
+            reader.Dispose();
+            DbHelper.Exec(writer, "INSERT INTO auto_busy VALUES (3, 'three')");
+            Assert.Equal(32, new FileInfo(dbPath + "-wal").Length);
+        }
+        finally
+        {
+            writer.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void WalMode_UpdateAndDeleteIndexedRows_ReportAffectedRowsAndPersist()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();

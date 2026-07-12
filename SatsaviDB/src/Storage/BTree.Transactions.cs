@@ -12,6 +12,7 @@ namespace SatsaviDB.Storage;
 internal sealed partial class BTree
 {
     public int WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
+    public int WalFrameCount => Bt?.Pager?.WalCallback() ?? 0;
 
     public ResultCode BeginTrans(int wrflag, out int pSchemaVersion)
     {
@@ -156,6 +157,9 @@ internal sealed partial class BTree
         Bt.Pager.ClearCache();
         return ResultCode.OK;
     }
+
+    public ResultCode BackupTo(string destinationPath)
+        => Bt?.Pager?.BackupTo(destinationPath) ?? ResultCode.Misuse;
 
     public int GetJournalMode()
         => Bt?.Pager?.GetJournalMode() ?? (int)JournalMode.Delete;
