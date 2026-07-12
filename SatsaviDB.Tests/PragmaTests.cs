@@ -16,7 +16,7 @@ public class PragmaTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -50,7 +50,7 @@ public sealed class PragmaExtrasTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -188,7 +188,7 @@ public sealed class PragmaHeaderTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -268,7 +268,7 @@ public class CaseSensitiveLikePragmaTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -322,7 +322,7 @@ public class VacuumTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -368,7 +368,7 @@ public class WithoutRowidTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -428,7 +428,7 @@ public class StatefulPragmaTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -515,4 +515,3 @@ public class StatefulPragmaTests : IDisposable
         Assert.Equal(1L, Convert.ToInt64(after));
     }
 }
-

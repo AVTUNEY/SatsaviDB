@@ -62,6 +62,23 @@ internal sealed class Wal
 
     public uint DbSize => _dbSize;
 
+    public ResultCode RefreshSnapshot()
+    {
+        if (_fd == null) return ResultCode.IoErr;
+        _indexLock.EnterWriteLock();
+        try
+        {
+            Span<byte> header = stackalloc byte[WalHeaderSize];
+            if (_fd.Read(header, WalHeaderSize, 0) != ResultCode.OK)
+                return ResultCode.OK;
+            return RecoverFromExistingWal(header) ? ResultCode.OK : ResultCode.Corrupt;
+        }
+        finally
+        {
+            _indexLock.ExitWriteLock();
+        }
+    }
+
     public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)
     {
         hit = false;
@@ -126,6 +143,12 @@ internal sealed class Wal
 
     public ResultCode SavePoint(out uint walData)
     {
+        var refreshRc = RefreshSnapshot();
+        if (refreshRc != ResultCode.OK)
+        {
+            walData = 0;
+            return refreshRc;
+        }
         walData = _nFrames;
         _savedNFrames = _nFrames;
         return ResultCode.OK;
@@ -264,6 +287,8 @@ internal sealed class Wal
         byte[] data = ArrayPool<byte>.Shared.Rent(_pageSize);
         try
         {
+            _index.Clear();
+            _frames.Clear();
             while (true)
             {
                 frameNo++;

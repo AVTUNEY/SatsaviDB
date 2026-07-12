@@ -11,10 +11,15 @@ namespace SatsaviDB.Storage;
 
 internal sealed partial class BTree
 {
+    public int WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
+
     public ResultCode BeginTrans(int wrflag, out int pSchemaVersion)
     {
         pSchemaVersion = 0;
         var bt = Bt!;
+
+        var walRefreshRc = RefreshReadSnapshot();
+        if (walRefreshRc != ResultCode.OK) return walRefreshRc;
 
         if (InTrans == TransactionState.Write ||
             (InTrans == TransactionState.Read && wrflag == 0))
@@ -60,6 +65,21 @@ internal sealed partial class BTree
             pSchemaVersion = (int)BinaryPrimitives.ReadUInt32BigEndian(
                 bt.Page1.Data.AsSpan(DbHeader.SchemaCookieOffset));
 
+        return ResultCode.OK;
+    }
+
+    public ResultCode RefreshReadSnapshot()
+    {
+        var bt = Bt!;
+        int priorWalVersion = bt.Pager!.WalSnapshotVersion;
+        var rc = bt.Pager.RefreshWalSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        if (bt.Pager.WalSnapshotVersion == priorWalVersion)
+            return ResultCode.OK;
+
+        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        bt.Page1 = null;
+        bt.Pager.ClearCache();
         return ResultCode.OK;
     }
 

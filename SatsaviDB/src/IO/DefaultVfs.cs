@@ -156,16 +156,11 @@ internal sealed class DefaultFile : IVirtualFile
         _crossProcessLock = crossProcessLock;
     }
 
-    private long _lastPosAfterIo = -1;
-
     public ResultCode Read(Span<byte> buf, int count, long offset)
     {
         try
         {
-            if (_lastPosAfterIo != offset)
-                _stream.Seek(offset, SeekOrigin.Begin);
-            int read = _stream.Read(buf.Slice(0, count));
-            _lastPosAfterIo = offset + read;
+            int read = RandomAccess.Read(_stream.SafeFileHandle, buf.Slice(0, count), offset);
             if (read < count)
             {
                 buf.Slice(read, count - read).Clear();
@@ -173,20 +168,17 @@ internal sealed class DefaultFile : IVirtualFile
             }
             return ResultCode.OK;
         }
-        catch (IOException) { _lastPosAfterIo = -1; return ResultCode.IoErr; }
+        catch (IOException) { return ResultCode.IoErr; }
     }
 
     public ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset)
     {
         try
         {
-            if (_lastPosAfterIo != offset)
-                _stream.Seek(offset, SeekOrigin.Begin);
-            _stream.Write(buf.Slice(0, count));
-            _lastPosAfterIo = offset + count;
+            RandomAccess.Write(_stream.SafeFileHandle, buf.Slice(0, count), offset);
             return ResultCode.OK;
         }
-        catch (IOException) { _lastPosAfterIo = -1; return ResultCode.Full; }
+        catch (IOException) { return ResultCode.Full; }
     }
 
     public ResultCode Truncate(long size)

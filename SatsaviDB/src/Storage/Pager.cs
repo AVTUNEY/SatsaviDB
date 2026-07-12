@@ -54,6 +54,7 @@ internal sealed class Pager : IDisposable
     private int _busyTimeoutMs;
 
     private Wal? _wal;
+    private int _walObservedFrames;
 
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
@@ -221,6 +222,17 @@ internal sealed class Pager : IDisposable
 
         if (_wal != null)
         {
+            var refreshRc = _wal.RefreshSnapshot();
+            if (refreshRc != ResultCode.OK) return refreshRc;
+            var currentFrames = _wal.Callback();
+            if (currentFrames != _walObservedFrames)
+            {
+                _pcache.Clear();
+                _walObservedFrames = currentFrames;
+                if (_wal.DbSize > _dbSize)
+                    _dbSize = _wal.DbSize;
+            }
+
             var pg = _pcache.Fetch(pgno, create: true);
             if (pg == null) return ResultCode.NoMem;
             pg.Pager = this;
@@ -579,6 +591,7 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) { _wal = null; return rc; }
             if (_wal.DbSize > _dbSize)
                 _dbSize = _wal.DbSize;
+            _walObservedFrames = _wal.Callback();
         }
         isOpen = true;
         return ResultCode.OK;
@@ -609,18 +622,40 @@ internal sealed class Pager : IDisposable
     {
         nLog = nCkpt = 0;
         if (_wal == null) return ResultCode.OK;
-        var walDbSize = _wal.DbSize;
-        var rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt);
-        if (rc == ResultCode.OK && walDbSize > _dbSize)
-            _dbSize = walDbSize;
-        if (rc == ResultCode.OK && _fd!.FileSize(out var fileSize) == ResultCode.OK)
+        var rc = ObtainLock(LockType.Exclusive);
+        if (rc != ResultCode.OK) return rc;
+        try
         {
-            uint filePages = (uint)((fileSize + _pageSize - 1) / _pageSize);
-            if (filePages > _dbSize)
-                _dbSize = filePages;
+            rc = _wal.RefreshSnapshot();
+            if (rc != ResultCode.OK) return rc;
+            var walDbSize = _wal.DbSize;
+            rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt);
+            if (rc == ResultCode.OK && walDbSize > _dbSize)
+                _dbSize = walDbSize;
+            if (rc == ResultCode.OK && _fd!.FileSize(out var fileSize) == ResultCode.OK)
+            {
+                uint filePages = (uint)((fileSize + _pageSize - 1) / _pageSize);
+                if (filePages > _dbSize)
+                    _dbSize = filePages;
+            }
+            return rc;
         }
-        return rc;
+        finally
+        {
+            UnlockDb(LockType.Shared);
+        }
     }
+
+    public ResultCode RefreshWalSnapshot()
+    {
+        if (_wal == null) return ResultCode.OK;
+        var rc = _wal.RefreshSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        if (_wal.DbSize > _dbSize)
+            _dbSize = _wal.DbSize;
+        return ResultCode.OK;
+    }
+    public int WalSnapshotVersion => _wal?.Callback() ?? 0;
 
     public int WalCallback() => _wal?.Callback() ?? 0;
 

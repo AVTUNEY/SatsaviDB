@@ -15,7 +15,7 @@ public sealed class ExplicitTransactionTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        _dbPath = Path.Combine(_tempDir, "test.db");
+        _dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(_dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT, v TEXT)");
     }

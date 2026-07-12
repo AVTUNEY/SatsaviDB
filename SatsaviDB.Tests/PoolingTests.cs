@@ -19,7 +19,7 @@ public class PoolingTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+        _db = OpenFile(Path.Combine(_tempDir, "test.satsavi"));
     }
 
     public void Dispose()
@@ -102,4 +102,3 @@ public class PoolingTests : IDisposable
         Assert.Null(ctx2.UserData);
     }
 }
-

@@ -16,7 +16,7 @@ public class DdlTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -57,7 +57,7 @@ public sealed class ViewTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER, name TEXT, salary REAL, dept_id INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Alice',90000,1),(2,'Bob',70000,1),(3,'Carol',80000,2),(4,'Dave',60000,2)");
@@ -253,7 +253,7 @@ public sealed class StrictTableTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -334,7 +334,7 @@ public sealed class AlterDropColumnTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -421,4 +421,3 @@ public sealed class AlterDropColumnTests : IDisposable
         Assert.Equal("30", DbHelper.Scalar(_conn, "SELECT c FROM t"));
     }
 }
-

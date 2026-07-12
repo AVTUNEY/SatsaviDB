@@ -11,7 +11,7 @@ public class NocaseCollationTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE nc (id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE)");
         DbHelper.Exec(_conn, "INSERT INTO nc VALUES (1, 'Hello')");
@@ -42,7 +42,7 @@ public class GeneratedColumnTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE gen (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER GENERATED ALWAYS AS (x * 2) STORED)");
         DbHelper.Exec(_conn, "INSERT INTO gen(id, x) VALUES (1, 5)");
@@ -72,7 +72,7 @@ public class CheckConstraintTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE chk (id INTEGER PRIMARY KEY, age INTEGER CHECK(age >= 0))");
         DbHelper.Exec(_conn, "INSERT INTO chk VALUES (1, 25)");
@@ -105,7 +105,7 @@ public class ForeignKeyTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE parent (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE child  (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))");
@@ -140,7 +140,7 @@ public class IndexTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE idx (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO idx VALUES (1, 'Alice', 90)");
@@ -209,7 +209,7 @@ public class UniqueConstraintTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT UNIQUE)");
         DbHelper.Exec(_conn, "INSERT INTO u VALUES (1, 'a@b.com')");
@@ -267,7 +267,7 @@ public class NotNullConstraintTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE nn (id INTEGER PRIMARY KEY, name TEXT NOT NULL, val INTEGER)");
     }
@@ -316,7 +316,7 @@ public class IntersectExceptTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -387,7 +387,7 @@ public class DeferredForeignKeyTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -441,4 +441,3 @@ public class DeferredForeignKeyTests : IDisposable
         Assert.Contains("FOREIGN KEY", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 }
-

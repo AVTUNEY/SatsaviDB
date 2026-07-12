@@ -12,7 +12,7 @@ public sealed class StorageRecoveryTests
     public void Open_ReplaysHotRollbackJournal()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         string journalPath = dbPath + "-journal";
 
         try
@@ -59,7 +59,7 @@ public sealed class StorageRecoveryTests
     public void Open_WithCorruptRollbackJournal_FailsClosed(string corruption)
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         string journalPath = dbPath + "-journal";
 
         try

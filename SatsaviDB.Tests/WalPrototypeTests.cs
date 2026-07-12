@@ -10,7 +10,7 @@ public sealed class WalPrototypeTests
     public void PragmaJournalModeWal_EnablesWal()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
 
         try
         {
@@ -30,7 +30,7 @@ public sealed class WalPrototypeTests
     public void Reopen_WithWalFile_ReadsUncheckpointedContent()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? reopened = null;
 
         try
@@ -60,7 +60,7 @@ public sealed class WalPrototypeTests
     public void WalCheckpoint_CopiesFramesToDatabase()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? reopened = null;
 
         try
@@ -95,7 +95,7 @@ public sealed class WalPrototypeTests
     public void WalMode_UpdateAndDeleteIndexedRows_ReportAffectedRowsAndPersist()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? reopened = null;
 
         try

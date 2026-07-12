@@ -93,7 +93,7 @@ public sealed class AdvancedQueryTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER, dept TEXT, salary INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Eng',100)");
@@ -227,7 +227,7 @@ public sealed class ValuesTableTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _db = DbHelper.OpenFile(dbPath);
     }
 
@@ -273,7 +273,7 @@ public sealed class UpdateDeleteLimitTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT, v INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,1),(2,2),(3,3),(4,4),(5,5)");
@@ -322,7 +322,7 @@ public sealed class UpdateFromTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE orders(id INT, pid INT, total INT)");
         DbHelper.Exec(_conn, "INSERT INTO orders VALUES(1,1,0),(2,2,0)");
@@ -347,4 +347,3 @@ public sealed class UpdateFromTests : IDisposable
         Assert.Equal("200", DbHelper.Scalar(_conn, "SELECT total FROM orders WHERE id=2"));
     }
 }
-

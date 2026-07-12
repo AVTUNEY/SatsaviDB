@@ -13,7 +13,7 @@ public sealed class VdbeHotPathTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_VdbeHotPath_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
-        _conn = DbHelper.OpenFile(Path.Combine(_tempDir, "test.db"));
+        _conn = DbHelper.OpenFile(Path.Combine(_tempDir, "test.satsavi"));
         DbHelper.Exec(_conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, category INTEGER, name TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO items VALUES (1, 10, 'one')");
         DbHelper.Exec(_conn, "INSERT INTO items VALUES (2, 20, 'two')");

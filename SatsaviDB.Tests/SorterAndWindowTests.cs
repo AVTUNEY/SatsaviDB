@@ -11,7 +11,7 @@ public sealed class SorterCompareTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER, grp INTEGER, val INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,1,10)");
@@ -364,7 +364,7 @@ public sealed class AggInverseTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,10)");

@@ -9,7 +9,7 @@ namespace SatsaviDB.Tests;
 
 public sealed class SqliteDifferentialTests : IDisposable
 {
-    private readonly SatsaviConnection _satsavi = DbHelper.OpenMemory();
+    private readonly SatsaviConnection _satsavi = DbHelper.OpenTemporaryFile();
     private readonly SqliteConnection _sqlite = new("Data Source=:memory:");
 
     public SqliteDifferentialTests()

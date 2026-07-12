@@ -36,6 +36,14 @@ try
                 return 0;
             }
 
+        case "wal-insert":
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                connection.ExecuteNonQuery("PRAGMA journal_mode=WAL");
+                connection.ExecuteNonQuery("INSERT INTO items VALUES (2, 'two')");
+                return 0;
+            }
+
         default:
             return 64;
     }

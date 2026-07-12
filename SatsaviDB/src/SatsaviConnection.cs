@@ -16,10 +16,13 @@ public sealed class SatsaviConnection : IDisposable
 
     private bool _open;
     private bool _disposed;
+    private string? _openedDataSource;
+    internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
+    private int _observedWalVersion;
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;
@@ -123,6 +126,7 @@ public sealed class SatsaviConnection : IDisposable
         if (_open) return;
 
         string dataSource = ParseDataSource();
+        _openedDataSource = dataSource;
 
         if (dataSource == ":memory:")
         {
@@ -181,6 +185,20 @@ public sealed class SatsaviConnection : IDisposable
         Close();
         _queryPlanCache.Dispose();
         _disposed = true;
+        if (DeleteFilesOnDispose && _openedDataSource is { } path && path != ":memory:")
+        {
+            foreach (var suffix in new[] { "", "-journal", "-wal", ".lock", ".lock.writer", ".lock.pending" })
+            {
+                try { File.Delete(path + suffix); }
+                catch { }
+            }
+            try
+            {
+                var directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory)) Directory.Delete(directory);
+            }
+            catch { }
+        }
     }
 
     private void LoadSchema()
@@ -818,6 +836,23 @@ public sealed class SatsaviConnection : IDisposable
     {
         _queryPlanCache.Clear();
         ClearLastExactSelectCache();
+    }
+
+    internal ResultCode RefreshReadSnapshot(out bool changed)
+    {
+        changed = false;
+        if (_btree == null) return ResultCode.OK;
+        var rc = _btree.RefreshReadSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        var version = _btree.WalSnapshotVersion;
+        changed = version != _observedWalVersion;
+        _observedWalVersion = version;
+        if (changed)
+        {
+            ClearQueryPlanCache();
+            QueryResultCache.Invalidate();
+        }
+        return ResultCode.OK;
     }
 
     private SatsaviStatement RentCachedStatement(Vdbe.Vdbe cachedVdbe)

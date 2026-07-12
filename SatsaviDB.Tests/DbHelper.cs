@@ -12,9 +12,14 @@ namespace SatsaviDB.Tests;
 
 internal static class DbHelper
 {
-    public static SatsaviConnection OpenMemory()
+    public static SatsaviConnection OpenTemporaryFile()
     {
-        var conn = new SatsaviConnection(":memory:");
+        var directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var conn = new SatsaviConnection(Path.Combine(directory, "test.satsavi"))
+        {
+            DeleteFilesOnDispose = true,
+        };
         conn.Open();
         return conn;
     }
@@ -34,7 +39,7 @@ internal static class DbHelper
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         var conn = OpenFile(dbPath);
         return (conn, tempDir);
     }
@@ -170,4 +175,3 @@ internal static class DbHelper
         return text;
     }
 }
-

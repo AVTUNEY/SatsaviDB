@@ -16,7 +16,7 @@ public sealed class TransactionIsolationAndLockingTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Isolation_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
-        _dbPath = Path.Combine(_tempDir, "test.db");
+        _dbPath = Path.Combine(_tempDir, "test.satsavi");
 
         using var conn = Open();
         DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT)");

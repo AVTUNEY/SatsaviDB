@@ -17,7 +17,7 @@ public class StatementPoolTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         StatementPool.Clear();
     }

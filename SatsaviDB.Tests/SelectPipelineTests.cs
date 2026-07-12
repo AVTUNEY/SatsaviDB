@@ -6,7 +6,7 @@ namespace SatsaviDB.Tests;
 
 public sealed class SelectPipelineTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly SatsaviConnection _conn = DbHelper.OpenTemporaryFile();
 
     public void Dispose() => _conn.Dispose();
 

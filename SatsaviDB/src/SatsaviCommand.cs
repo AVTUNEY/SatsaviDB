@@ -440,6 +440,11 @@ public sealed class SatsaviCommand : IDisposable
     private void EnsureCompiled()
     {
         EnsureConnection();
+        var snapshotRc = Connection!.RefreshReadSnapshot(out var snapshotChanged);
+        if (snapshotRc != ResultCode.OK)
+            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}");
+        if (snapshotChanged)
+            ReleaseCompiled();
         if (_compiled == null)
             Prepare();
     }

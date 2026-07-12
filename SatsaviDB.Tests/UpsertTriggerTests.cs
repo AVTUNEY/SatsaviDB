@@ -16,7 +16,7 @@ public class UpsertReturningTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'original')");
@@ -88,7 +88,7 @@ public sealed class ExcludedUpsertTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT PRIMARY KEY, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,10)");
@@ -133,7 +133,7 @@ public class TriggerTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE target (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE audit_log (msg TEXT)");
@@ -176,7 +176,7 @@ public sealed class RaiseFunctionTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE items(id INT PRIMARY KEY, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO items VALUES(1,10)");
@@ -214,7 +214,7 @@ public sealed class TriggerWhenClauseTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE items (id INTEGER PRIMARY KEY, val INTEGER)");
         DbHelper.Exec(_conn, "CREATE TABLE log (msg TEXT)");
@@ -263,7 +263,7 @@ public sealed class TriggerUpdateOfTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'x', 'y')");
@@ -304,7 +304,7 @@ public sealed class TriggerNewOldTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1, 'orig')");
@@ -350,7 +350,7 @@ public sealed class InsteadOfTriggerTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE real_t (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO real_t VALUES (1, 'a'), (2, 'b')");
@@ -404,7 +404,7 @@ public class TriggerAndForeignKeyBasicTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var conn = DbHelper.OpenFile(dbPath))
         {
             try
@@ -445,7 +445,7 @@ public class TriggerAndForeignKeyBasicTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var conn = DbHelper.OpenFile(dbPath))
         {
             try
@@ -482,7 +482,7 @@ public class TriggerAndForeignKeyBasicTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var conn = DbHelper.OpenFile(dbPath))
         {
             try
@@ -527,7 +527,7 @@ public sealed class TriggerWhenRaiseTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
         DbHelper.Exec(_conn, @"CREATE TRIGGER trg_guard BEFORE INSERT ON t FOR EACH ROW
@@ -556,4 +556,3 @@ public sealed class TriggerWhenRaiseTests : IDisposable
         Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT val FROM t WHERE id=1"));
     }
 }
-

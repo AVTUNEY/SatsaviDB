@@ -15,7 +15,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_MultiProcess_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
-        _dbPath = Path.Combine(_tempDir, "test.db");
+        _dbPath = Path.Combine(_tempDir, "test.satsavi");
 
         using var conn = DbHelper.OpenFile(_dbPath);
         DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT)");
@@ -92,6 +92,21 @@ public sealed class MultiProcessSafetyTests : IDisposable
             if (!child.WaitForExit(5000))
                 child.Kill(entireProcessTree: true);
         }
+    }
+
+    [Fact]
+    public void WalCommit_FromSecondProcess_BecomesVisibleToExistingConnection()
+    {
+        using var existing = DbHelper.OpenFile(_dbPath);
+        DbHelper.Exec(existing, "PRAGMA journal_mode=WAL");
+
+        var exitCode = RunProbe("wal-insert", _dbPath);
+
+        Assert.Equal(0, exitCode);
+        Assert.True(new FileInfo(_dbPath + "-wal").Length > 32);
+        Assert.Equal("two", DbHelper.Scalar(existing, "SELECT value FROM items WHERE id = 2"));
+        using (var reopened = DbHelper.OpenFile(_dbPath))
+            Assert.Equal("two", DbHelper.Scalar(reopened, "SELECT value FROM items WHERE id = 2"));
     }
 
     [Fact]

@@ -14,7 +14,7 @@ public sealed class RollbackJournalDurabilityTests
         SatsaviConnection.VirtualFileSystemFactory = _ => new CountingVfs(new DefaultVfs(), metrics);
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? conn = null;
 
         try
@@ -45,7 +45,7 @@ public sealed class RollbackJournalDurabilityTests
         SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? conn = null;
 
         try
