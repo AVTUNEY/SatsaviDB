@@ -513,6 +513,41 @@ public sealed class ChainedCteTests : IDisposable
     }
 
     [Fact]
+    public void RecursiveCte_FeedsSecondCte_PreservesNamedColumn()
+    {
+        const string sql = @"
+            WITH RECURSIVE numbers(n) AS (
+                SELECT 1
+                UNION ALL
+                SELECT n + 1 FROM numbers WHERE n < 5
+            ),
+            squares AS (
+                SELECT n, n * n AS square FROM numbers
+            )
+            SELECT square FROM squares ORDER BY n";
+
+        var squares = DbHelper.ColumnTimeout(_conn, sql);
+        Assert.Equal(["1", "4", "9", "16", "25"], squares);
+    }
+
+    [Fact]
+    public void RecursiveCte_FeedsAggregateCte_PreservesNamedColumn()
+    {
+        const string sql = @"
+            WITH RECURSIVE numbers(n) AS (
+                SELECT 1
+                UNION ALL
+                SELECT n + 1 FROM numbers WHERE n < 5
+            ),
+            total AS (
+                SELECT SUM(n * n) AS value FROM numbers
+            )
+            SELECT value FROM total";
+
+        Assert.Equal("55", DbHelper.ScalarTimeout(_conn, sql));
+    }
+
+    [Fact]
     public void Cte_WithWindowFunc_InChain()
     {
 

@@ -210,13 +210,12 @@ internal static partial class PhysicalSelectCompiler
             string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
             if (processedCtes.Count > 0)
             {
-                string prevPrefix = "WITH " + string.Join(", ", processedCtes.Select(pc =>
-                    $"{pc.Name} AS ({StatementSerializer.SelectToSql(pc.Body)})")) + " ";
+                string prevPrefix = "WITH " + string.Join(", ", processedCtes.Select(StatementSerializer.CteToSql)) + " ";
                 cteBodySql = prevPrefix + cteBodySql;
             }
             b.AddOp4Str(Opcode.SubQueryEval, cteCur, 0, 0, cteBodySql);
             ctx.CteDefs[cte.Name] = (cteCur, cteTi);
-            prefixParts.Add($"{cte.Name} AS ({StatementSerializer.SelectToSql(cte.Body)})");
+            prefixParts.Add(StatementSerializer.CteToSql(cte));
             processedCtes.Add(cte);
         }
         if (prefixParts.Count > 0)
