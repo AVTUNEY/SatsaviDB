@@ -11,6 +11,8 @@ namespace SatsaviDB.Storage;
 
 internal sealed partial class BTree
 {
+    private bool _statementSnapshotReady;
+
     public long WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
     internal ulong WalSnapshotSequence => Bt?.Pager?.WalSnapshotSequence ?? 0;
     internal ulong WalPublishedSequence => Bt?.Pager?.WalPublishedSequence ?? 0;
@@ -20,9 +22,15 @@ internal sealed partial class BTree
     {
         pSchemaVersion = 0;
         var bt = Bt!;
-
-        var walRefreshRc = RefreshReadSnapshot();
-        if (walRefreshRc != ResultCode.OK) return walRefreshRc;
+        if (_statementSnapshotReady)
+        {
+            _statementSnapshotReady = false;
+        }
+        else
+        {
+            var walRefreshRc = RefreshReadSnapshot();
+            if (walRefreshRc != ResultCode.OK) return walRefreshRc;
+        }
 
         if (InTrans == TransactionState.Write ||
             (InTrans == TransactionState.Read && wrflag == 0))
@@ -84,14 +92,38 @@ internal sealed partial class BTree
         long priorWalVersion = bt.Pager!.WalSnapshotVersion;
         var rc = bt.Pager.RefreshWalSnapshot();
         if (rc != ResultCode.OK) return rc;
-        if (!forceCacheReload && bt.Pager.WalSnapshotVersion == priorWalVersion)
-            return ResultCode.OK;
+        if (bt.Pager.WalSnapshotVersion == priorWalVersion)
+        {
+            if (!forceCacheReload) return ResultCode.OK;
+        }
+        else
+        {
+            TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+            if (bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
+            {
+                if (pageOneChanged)
+                {
+                    bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+                    bt.Page1 = null;
+                }
+                return ResultCode.OK;
+            }
+        }
 
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
         bt.Page1?.DbPage?.Let(bt.Pager.Unref);
         bt.Page1 = null;
         bt.Pager.ClearCache();
         return ResultCode.OK;
+    }
+
+    public ResultCode AcquireStatementSnapshot()
+    {
+        _statementSnapshotReady = false;
+        var rc = RefreshReadSnapshot();
+        if (rc == ResultCode.OK)
+            _statementSnapshotReady = true;
+        return rc;
     }
 
     public ResultCode CommitPhaseOne(string? superJournal)

@@ -31,6 +31,9 @@ internal sealed class Wal
     private readonly ReaderWriterLockSlim _indexLock = new();
 
     private readonly List<(uint FrameNo, uint Pgno)> _frames = new();
+    private readonly List<WalFrameMapEntry> _frameMapChanges = new();
+    private readonly List<uint> _changedPages = new();
+    private bool _lastRefreshWasIncremental;
 
     private uint _savedNFrames;
 
@@ -63,7 +66,7 @@ internal sealed class Wal
                 try
                 {
                     using var recoveryWriter = _sharedIndex.AcquireWriter(0, default);
-                    _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize);
+                    _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize, _frames);
                 }
                 catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
                 {
@@ -74,7 +77,7 @@ internal sealed class Wal
         else
         {
             _generation++;
-            _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize);
+            _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize, _frames);
         }
 
         var openedState = _sharedIndex.ReadState();
@@ -101,13 +104,13 @@ internal sealed class Wal
     {
         if (_sharedIndex == null) return ResultCode.OK;
         if (!_sharedIndex.TryPublish(_snapshotSequence, _generation, _salt1, _salt2,
-            _nFrames, _dbSize, out var published))
+            _nFrames, _dbSize, out var published, _frames))
             return ResultCode.Busy;
         _snapshotSequence = published.Sequence;
         return ResultCode.OK;
     }
 
-    public IDisposable? RegisterReaderSnapshot(int timeoutMilliseconds)
+    public WalReaderRegistration? RegisterReaderSnapshot(int timeoutMilliseconds)
         => _sharedIndex?.RegisterReader(
             new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);
 
@@ -145,9 +148,30 @@ internal sealed class Wal
         _indexLock.EnterWriteLock();
         try
         {
+            _changedPages.Clear();
+            _lastRefreshWasIncremental = false;
             published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
             if (published.Sequence == _snapshotSequence)
                 return ResultCode.OK;
+
+            if (published.Generation == _generation &&
+                published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
+                published.CommittedFrame >= _nFrames && _sharedIndex != null &&
+                _sharedIndex.TryReadFrameMap(published, _nFrames, _frameMapChanges))
+            {
+                foreach (var change in _frameMapChanges)
+                {
+                    _frames.Add((change.FrameNo, change.PageNo));
+                    _index[change.PageNo] = change.FrameNo;
+                    _changedPages.Add(change.PageNo);
+                }
+                _nFrames = published.CommittedFrame;
+                _dbSize = published.DatabasePages;
+                _snapshotSequence = published.Sequence;
+                _generation = published.Generation;
+                _lastRefreshWasIncremental = true;
+                return ResultCode.OK;
+            }
 
             Span<byte> header = stackalloc byte[WalHeaderSize];
             if (_fd.Read(header, WalHeaderSize, 0) != ResultCode.OK)
@@ -164,6 +188,12 @@ internal sealed class Wal
         {
             _indexLock.ExitWriteLock();
         }
+    }
+
+    internal bool TryGetIncrementalChangedPages(out IReadOnlyList<uint> pages)
+    {
+        pages = _changedPages;
+        return _lastRefreshWasIncremental;
     }
 
     public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)

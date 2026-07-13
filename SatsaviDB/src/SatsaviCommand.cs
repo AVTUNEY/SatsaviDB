@@ -14,6 +14,8 @@ public sealed class SatsaviCommand : IDisposable
     private bool _disposed;
     private bool _isDdlStatement;
     private bool _isDmlStatement;
+    private Action? _exitOperationCallback;
+    private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
     public SatsaviCommand() { }
@@ -76,12 +78,15 @@ public sealed class SatsaviCommand : IDisposable
         {
             EnsureCompiled();
             BindParameters(_compiled!);
+            var releaseOperation = BypassOperationLease
+                ? NoopReleaseOperation
+                : (_exitOperationCallback ??= Connection.ExitOperation);
             if (_cachedReader == null)
                 _cachedReader = new SatsaviDataReader(_compiled!,
-                    BypassOperationLease ? static () => { } : Connection.ExitOperation);
+                    releaseOperation);
             else
                 _cachedReader.Rebind(_compiled!,
-                    BypassOperationLease ? static () => { } : Connection.ExitOperation);
+                    releaseOperation);
             return _cachedReader;
         }
         catch
@@ -486,6 +491,7 @@ public sealed class SatsaviCommand : IDisposable
         _isDdlStatement = false;
         _isDmlStatement = false;
         BypassOperationLease = false;
+        _exitOperationCallback = null;
         Connection = null;
         Transaction = null;
         Parameters.Clear();

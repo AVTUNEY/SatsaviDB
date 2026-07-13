@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Storage;
 
-internal sealed class WalIndexFile : IDisposable
+internal sealed unsafe class WalIndexFile : IDisposable
 {
     private const ulong Magic = 0x53415453484D3031; // SATSHM01
     private const uint Version = 2;
@@ -23,6 +25,9 @@ internal sealed class WalIndexFile : IDisposable
 
     private readonly string _path;
     private readonly FileStream _stream;
+    private readonly MemoryMappedFile _mapping;
+    private readonly MemoryMappedViewAccessor _view;
+    private byte* _mappedBase;
     private bool _disposed;
 
     public WalIndexFile(string databasePath)
@@ -33,6 +38,12 @@ internal sealed class WalIndexFile : IDisposable
         long required = FrameMapBaseOffset + FrameMapCapacity * FrameMapEntrySize;
         if (_stream.Length < required)
             _stream.SetLength(required);
+        _mapping = MemoryMappedFile.CreateFromFile(_stream, null, required,
+            MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
+        _view = _mapping.CreateViewAccessor(0, required, MemoryMappedFileAccess.ReadWrite);
+        byte* pointer = null;
+        _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+        _mappedBase = pointer + _view.PointerOffset;
     }
 
     public WalIndexState ReadState()
@@ -60,7 +71,8 @@ internal sealed class WalIndexFile : IDisposable
 
     public bool TryPublish(ulong expectedSequence, uint generation, uint salt1,
         uint salt2, uint committedFrame, uint databasePages,
-        out WalIndexState published)
+        out WalIndexState published,
+        IReadOnlyList<(uint FrameNo, uint Pgno)>? frames = null)
     {
         ThrowIfDisposed();
         using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
@@ -71,7 +83,7 @@ internal sealed class WalIndexFile : IDisposable
             return false;
         }
         published = PublishLocked(prior, generation, salt1, salt2,
-            committedFrame, databasePages, frames: null);
+            committedFrame, databasePages, frames);
         return true;
     }
 
@@ -83,13 +95,24 @@ internal sealed class WalIndexFile : IDisposable
         uint mappedFrameCount = 0;
         if (committedFrame > 0 && frames != null)
         {
-            firstMappedFrame = committedFrame >= FrameMapCapacity
+            uint retainedFirst = committedFrame >= FrameMapCapacity
                 ? committedFrame - FrameMapCapacity + 1
                 : 1;
+            bool extendsPrior = prior.Generation == generation &&
+                prior.Salt1 == salt1 && prior.Salt2 == salt2 &&
+                committedFrame >= prior.CommittedFrame &&
+                (prior.CommittedFrame == 0 ||
+                 (prior.FirstMappedFrame != 0 && prior.MappedFrameCount != 0));
+            firstMappedFrame = extendsPrior && prior.CommittedFrame != 0
+                ? Math.Max(retainedFirst, prior.FirstMappedFrame)
+                : retainedFirst;
             mappedFrameCount = committedFrame - firstMappedFrame + 1;
+            uint writeFirst = extendsPrior
+                ? Math.Max(firstMappedFrame, prior.CommittedFrame + 1)
+                : firstMappedFrame;
             Span<byte> entry = stackalloc byte[FrameMapEntrySize];
             int source = frames.Count - 1;
-            for (uint frameNo = committedFrame; frameNo >= firstMappedFrame; frameNo--)
+            for (uint frameNo = committedFrame; frameNo >= writeFirst; frameNo--)
             {
                 while (source >= 0 && frames[source].FrameNo > frameNo) source--;
                 if (source < 0 || frames[source].FrameNo != frameNo)
@@ -103,7 +126,7 @@ internal sealed class WalIndexFile : IDisposable
                 long mapOffset = FrameMapBaseOffset +
                     (frameNo % FrameMapCapacity) * FrameMapEntrySize;
                 RandomAccess.Write(_stream.SafeFileHandle, entry, mapOffset);
-                if (frameNo == firstMappedFrame) break;
+                if (frameNo == writeFirst) break;
                 source--;
             }
         }
@@ -155,33 +178,30 @@ internal sealed class WalIndexFile : IDisposable
     public IDisposable AcquireWriter(int timeoutMilliseconds, CancellationToken cancellationToken)
         => AcquireByteLock(WriterLockOffset, timeoutMilliseconds, cancellationToken);
 
-    public IDisposable RegisterReader(WalReaderSnapshot snapshot, int timeoutMilliseconds,
+    public WalReaderRegistration RegisterReader(WalReaderSnapshot snapshot, int timeoutMilliseconds,
         CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
-        using var coordination = AcquireByteLock(
-            CoordinationLockOffset, timeoutMilliseconds, cancellationToken);
-        Span<byte> slot = stackalloc byte[ReaderSlotSize];
+        int ownerPid = Environment.ProcessId;
         for (int index = 0; index < ReaderSlotCount; index++)
         {
             long offset = ReaderBaseOffset + index * ReaderSlotSize;
-            int read = RandomAccess.Read(_stream.SafeFileHandle, slot, offset);
-            if (read == ReaderSlotSize)
-            {
-                int ownerPid = BinaryPrimitives.ReadInt32LittleEndian(slot);
-                if (ownerPid != 0 && IsProcessAlive(ownerPid))
-                    continue;
-            }
+            ref int owner = ref Unsafe.AsRef<int>(_mappedBase + offset);
+            int observedOwner = Volatile.Read(ref owner);
+            if (observedOwner != 0 && IsProcessAlive(observedOwner))
+                continue;
+            if (Interlocked.CompareExchange(ref owner, ownerPid, observedOwner) != observedOwner)
+                continue;
 
-            slot.Clear();
-            BinaryPrimitives.WriteInt32LittleEndian(slot, Environment.ProcessId);
+            Span<byte> slot = new(_mappedBase + offset, ReaderSlotSize);
+            slot[4..].Clear();
             BinaryPrimitives.WriteUInt32LittleEndian(slot[4..], snapshot.Generation);
             BinaryPrimitives.WriteUInt32LittleEndian(slot[8..], snapshot.MaximumFrame);
             ulong token = unchecked((ulong)Random.Shared.NextInt64(long.MaxValue)) + 1;
             BinaryPrimitives.WriteUInt64LittleEndian(slot[16..], token);
-            BinaryPrimitives.WriteUInt32LittleEndian(slot[24..], Checksum(slot[..24]));
-            RandomAccess.Write(_stream.SafeFileHandle, slot, offset);
-            return new ReaderLease(this, index, token);
+            uint checksum = Checksum(slot[..24]);
+            Volatile.Write(ref Unsafe.AsRef<uint>(_mappedBase + offset + 24), checksum);
+            return new WalReaderRegistration(this, index, token);
         }
         throw new SatsaviException("no shared WAL reader slots are available", ResultCode.Busy);
     }
@@ -200,9 +220,17 @@ internal sealed class WalIndexFile : IDisposable
             long offset = ReaderBaseOffset + index * ReaderSlotSize;
             if (RandomAccess.Read(_stream.SafeFileHandle, slot, offset) != ReaderSlotSize)
                 continue;
-            if (BinaryPrimitives.ReadInt32LittleEndian(slot) == 0 ||
-                BinaryPrimitives.ReadUInt32LittleEndian(slot[24..]) != Checksum(slot[..24]) ||
-                BinaryPrimitives.ReadUInt32LittleEndian(slot[4..]) != generation)
+            if (BinaryPrimitives.ReadInt32LittleEndian(slot) == 0)
+                continue;
+            if (BinaryPrimitives.ReadUInt32LittleEndian(slot[24..]) != Checksum(slot[..24]))
+            {
+                // A reader is between claiming and publishing its slot (or is
+                // releasing it). Conservatively prevent WAL reset this pass.
+                oldest = 0;
+                found = true;
+                continue;
+            }
+            if (BinaryPrimitives.ReadUInt32LittleEndian(slot[4..]) != generation)
                 continue;
             oldest = Math.Min(oldest, BinaryPrimitives.ReadUInt32LittleEndian(slot[8..]));
             found = true;
@@ -211,16 +239,15 @@ internal sealed class WalIndexFile : IDisposable
         return found;
     }
 
-    private void ReleaseReader(int index, ulong token)
+    internal void ReleaseReader(int index, ulong token)
     {
-        using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
         long offset = ReaderBaseOffset + index * ReaderSlotSize;
-        Span<byte> slot = stackalloc byte[ReaderSlotSize];
-        if (RandomAccess.Read(_stream.SafeFileHandle, slot, offset) != ReaderSlotSize ||
+        Span<byte> slot = new(_mappedBase + offset, ReaderSlotSize);
+        if (Volatile.Read(ref Unsafe.AsRef<int>(_mappedBase + offset)) == 0 ||
             BinaryPrimitives.ReadUInt64LittleEndian(slot[16..]) != token)
             return;
-        slot.Clear();
-        RandomAccess.Write(_stream.SafeFileHandle, slot, offset);
+        slot[4..].Clear();
+        Volatile.Write(ref Unsafe.AsRef<int>(_mappedBase + offset), 0);
     }
 
     private IDisposable AcquireByteLock(long offset, int timeoutMilliseconds,
@@ -256,8 +283,8 @@ internal sealed class WalIndexFile : IDisposable
     private bool ReadHeader(long offset, Span<byte> buffer, out WalIndexState state)
     {
         state = default;
-        if (RandomAccess.Read(_stream.SafeFileHandle, buffer, offset) != HeaderSize ||
-            BinaryPrimitives.ReadUInt64LittleEndian(buffer) != Magic ||
+        new ReadOnlySpan<byte>(_mappedBase + offset, HeaderSize).CopyTo(buffer);
+        if (BinaryPrimitives.ReadUInt64LittleEndian(buffer) != Magic ||
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[8..]) != Version ||
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[56..]) != Checksum(buffer[..56]))
             return false;
@@ -314,6 +341,13 @@ internal sealed class WalIndexFile : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_mappedBase != null)
+        {
+            _view.SafeMemoryMappedViewHandle.ReleasePointer();
+            _mappedBase = null;
+        }
+        _view.Dispose();
+        _mapping.Dispose();
         _stream.Dispose();
     }
 
@@ -328,13 +362,26 @@ internal sealed class WalIndexFile : IDisposable
         }
     }
 
-    private sealed class ReaderLease(WalIndexFile owner, int index, ulong token) : IDisposable
+}
+
+internal struct WalReaderRegistration : IDisposable
+{
+    private WalIndexFile? _owner;
+    private readonly int _index;
+    private readonly ulong _token;
+
+    internal WalReaderRegistration(WalIndexFile owner, int index, ulong token)
     {
-        private int _disposed;
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
-                owner.ReleaseReader(index, token);
-        }
+        _owner = owner;
+        _index = index;
+        _token = token;
+    }
+
+    public void Dispose()
+    {
+        var owner = _owner;
+        if (owner == null) return;
+        _owner = null;
+        owner.ReleaseReader(_index, _token);
     }
 }

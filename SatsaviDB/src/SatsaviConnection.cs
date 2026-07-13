@@ -934,7 +934,7 @@ public sealed class SatsaviConnection : IDisposable
     {
         changed = false;
         if (_btree == null) return ResultCode.OK;
-        var rc = _btree.RefreshReadSnapshot();
+        var rc = _btree.AcquireStatementSnapshot();
         if (rc != ResultCode.OK) return rc;
         var version = _btree.WalSnapshotVersion;
         changed = version != _observedWalVersion;

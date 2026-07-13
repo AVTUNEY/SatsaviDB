@@ -55,7 +55,7 @@ internal sealed class Pager : IDisposable
     private int _busyTimeoutMs;
 
     private Wal? _wal;
-    private IDisposable? _walReaderSnapshot;
+    private WalReaderRegistration? _walReaderSnapshot;
     private long _checkpointAttempts;
     private long _checkpointCompletions;
     private long _checkpointBusy;
@@ -753,6 +753,37 @@ internal sealed class Pager : IDisposable
         if (_wal.DbSize > _dbSize)
             _dbSize = _wal.DbSize;
         return ResultCode.OK;
+    }
+
+    public bool TryInvalidateIncrementalWalPages(out bool pageOneChanged)
+    {
+        pageOneChanged = false;
+        if (_wal == null || !_wal.TryGetIncrementalChangedPages(out var pages))
+            return false;
+
+        foreach (uint pgno in pages)
+        {
+            if (pgno == 1) continue;
+            var page = _pcache.Fetch(pgno, create: false);
+            if (page == null) continue;
+            bool pinned = page.RefCount > 1;
+            _pcache.Release(page);
+            if (pinned) return false;
+        }
+
+        foreach (uint pgno in pages)
+        {
+            if (pgno == 1)
+            {
+                pageOneChanged = true;
+                continue;
+            }
+            var page = _pcache.Fetch(pgno, create: false);
+            if (page == null) continue;
+            _pcache.Release(page);
+            _pcache.Drop(page);
+        }
+        return true;
     }
     public long WalSnapshotVersion => _wal?.SnapshotVersion ?? 0;
     internal ulong WalSnapshotSequence => _wal?.SnapshotSequence ?? 0;

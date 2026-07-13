@@ -64,6 +64,41 @@ public sealed class WalFrameMapTests
     }
 
     [Fact]
+    public void IncrementalCommitPublication_PreservesEarlierFrameMappings()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"satsavi-wal-map-delta-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string database = Path.Combine(dir, "map.satsavi");
+        try
+        {
+            using var index = new WalIndexFile(database);
+            var frames = new List<(uint FrameNo, uint Pgno)>
+            {
+                (1, 10), (2, 20),
+            };
+            var first = index.Publish(3, 100, 200, 2, 8, frames);
+            frames.Add((3, 30));
+            frames.Add((4, 20));
+
+            Assert.True(index.TryPublish(first.Sequence, 3, 100, 200, 4, 9,
+                out var second, frames));
+
+            var changes = new List<WalFrameMapEntry>();
+            Assert.True(index.TryReadFrameMap(second, 1, changes));
+            Assert.Equal(new[]
+            {
+                new WalFrameMapEntry(2, 20),
+                new WalFrameMapEntry(3, 30),
+                new WalFrameMapEntry(4, 20),
+            }, changes);
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(dir);
+        }
+    }
+
+    [Fact]
     public void CommitFence_RejectsStalePublicationSequence()
     {
         string dir = Path.Combine(Path.GetTempPath(), $"satsavi-wal-fence-{Guid.NewGuid():N}");
