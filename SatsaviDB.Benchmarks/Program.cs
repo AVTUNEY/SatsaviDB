@@ -91,6 +91,7 @@ internal static class Program
             new("cte", "recursive_cte", "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<1000) SELECT MAX(n) FROM cnt"),
             new("cte", "recursive_cte_aggregate", "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1000) SELECT SUM(n*n) FROM numbers"),
             new("cte", "recursive_cte_chain", "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1000), squares AS (SELECT n, n*n AS square FROM numbers) SELECT SUM(square) FROM squares"),
+            new("cte", "recursive_cte_chain_rows", "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1000), squares AS (SELECT n, n*n AS square FROM numbers) SELECT n, square FROM squares"),
             new("window", "window", "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM bench LIMIT 1000"),
             new("window", "window_partition", "SELECT category, amount, ROW_NUMBER() OVER (PARTITION BY category ORDER BY amount) FROM bench LIMIT 1000"),
             new("window", "rank_dense_rank", "SELECT id, RANK() OVER (ORDER BY amount DESC), DENSE_RANK() OVER (ORDER BY amount DESC) FROM bench LIMIT 1000"),
