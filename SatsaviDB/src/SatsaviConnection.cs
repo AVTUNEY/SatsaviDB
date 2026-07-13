@@ -1159,12 +1159,11 @@ public sealed class SatsaviConnection : IDisposable
             return wal.SynchronizeAndPromoteOwn(flags);
 
         uint requiredFrame = wal.StagedCommitFrame;
-        int collectionWindowMilliseconds = environment.HasWaitingWriters ? 2 : 0;
         ReleaseWriterForGroupCommit();
         var rc = environment.CoordinateGroupCommit(
             () => environment.FreezeWriters(_busyTimeout),
             () => wal.SynchronizeAndPromoteLatest(flags, requiredFrame),
-            collectionWindowMilliseconds);
+            collectionWindowMilliseconds: 0);
         return rc == ResultCode.OK
             ? wal.ObservePromotedBatch(requiredFrame)
             : rc;

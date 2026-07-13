@@ -131,6 +131,7 @@ internal static class Program
             new("transaction", "deferred_begin_rollback", "", CompareSqlite: false, TransactionLifecycle: true),
             new("transaction", "immediate_begin_commit", "", CompareSqlite: false, TransactionLifecycle: true),
             new("wal", "batched_commit", "", CompareSqlite: false, WalBatchedCommit: true),
+            new("concurrency", "concurrent_autocommit", "", ConcurrentWrite: true),
             new("wal", "checkpoint", "", CompareSqlite: false, WalCheckpoint: true),
             new("recovery", "wal_open_with_pending_frames", "", CompareSqlite: false, WalRecoveryOpen: true),
             new("large-record", "large_text_read", "SELECT id, payload FROM large_records", CompareSqlite: false),
@@ -168,7 +169,12 @@ internal static class Program
             if (!options.ShouldRun(benchmark))
                 continue;
             for (int run = 1; run <= options.Runs; run++)
-                RunSatsaviBenchmark(conn, benchmark, options, run, vfsMetrics);
+            {
+                if (benchmark.ConcurrentWrite)
+                    RunSatsaviConcurrentWriteBenchmark(dataSource, benchmark, options, run, vfsMetrics);
+                else
+                    RunSatsaviBenchmark(conn, benchmark, options, run, vfsMetrics);
+            }
         }
 
         if (options.CompareSqlite)
@@ -192,7 +198,12 @@ internal static class Program
                 if (!benchmark.CompareSqlite || !options.ShouldRun(benchmark))
                     continue;
                 for (int run = 1; run <= options.Runs; run++)
-                    RunSqliteBenchmark(sqlite, benchmark, options, run);
+                {
+                    if (benchmark.ConcurrentWrite)
+                        RunSqliteConcurrentWriteBenchmark(sqliteDataSource, benchmark, options, run);
+                    else
+                        RunSqliteBenchmark(sqlite, benchmark, options, run);
+                }
             }
         }
 
@@ -216,6 +227,7 @@ internal static class Program
         Exec(conn, "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)");
         Exec(conn, "CREATE VIRTUAL TABLE points_idx USING rtree(id, minX, maxX, minY, maxY)");
         Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+        Exec(conn, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
         Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
         Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
         Exec(conn, "CREATE TABLE write_secondary_update(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
@@ -452,6 +464,7 @@ internal static class Program
         Exec(conn, "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)");
         Exec(conn, "CREATE VIRTUAL TABLE points_idx USING rtree(id, minX, maxX, minY, maxY)");
         Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+        Exec(conn, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
         Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
         Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
         Exec(conn, "CREATE TABLE write_secondary_update(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
@@ -782,6 +795,107 @@ internal static class Program
             $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
     }
 
+    private static void RunSatsaviConcurrentWriteBenchmark(string dataSource,
+        BenchmarkCase benchmark, BenchmarkOptions options, int run,
+        CountingVfsMetrics? vfsMetrics)
+    {
+        const int writerCount = 4;
+        string concurrentDataSource = Path.Combine(
+            Path.GetDirectoryName(dataSource)!, $"satsavi-concurrent-{run}.satsavi");
+        using (var setup = new SatsaviConnection(concurrentDataSource))
+        {
+            setup.Open();
+            Exec(setup, "PRAGMA journal_mode=WAL");
+            Exec(setup, $"PRAGMA synchronous={options.SynchronousMode}");
+            Exec(setup, "PRAGMA wal_autocheckpoint=0");
+            Exec(setup, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+        }
+        CreateSatsaviConcurrentWorkers(concurrentDataSource, options, writerCount,
+            out var connections, out var commands);
+        try
+        {
+        if (options.WarmupIterations > 0)
+            ExecuteSatsaviConcurrentWrites(commands, options.WarmupIterations, null);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var vfsBefore = vfsMetrics?.Snapshot() ?? default;
+        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
+        int gen2Before = GC.CollectionCount(2);
+        var latencies = new double[writerCount * options.Iterations];
+
+        var sw = Stopwatch.StartNew();
+        long totalRows = ExecuteSatsaviConcurrentWrites(commands,
+            options.Iterations, latencies);
+        sw.Stop();
+
+        long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
+        Array.Sort(latencies);
+        double totalMs = sw.Elapsed.TotalMilliseconds;
+        Console.WriteLine(
+            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+        }
+        finally
+        {
+            foreach (var command in commands) command.Dispose();
+            foreach (var connection in connections) connection.Dispose();
+        }
+    }
+
+    private static void CreateSatsaviConcurrentWorkers(string dataSource,
+        BenchmarkOptions options, int writerCount, out SatsaviConnection[] connections,
+        out SatsaviCommand[] commands)
+    {
+        connections = new SatsaviConnection[writerCount];
+        commands = new SatsaviCommand[writerCount];
+        for (int writerId = 0; writerId < writerCount; writerId++)
+        {
+            var connection = connections[writerId] = new SatsaviConnection(dataSource)
+                { BusyTimeout = 10_000 };
+            connection.Open();
+            Exec(connection, "PRAGMA journal_mode=WAL");
+            Exec(connection, $"PRAGMA synchronous={options.SynchronousMode}");
+            var command = commands[writerId] = connection.CreateCommand();
+            command.CommandText = "INSERT INTO concurrent_target(id, writer, sequence) VALUES (?1, ?2, ?3)";
+            command.Parameters.AddWithValue("?1", 0L);
+            command.Parameters.AddWithValue("?2", writerId);
+            command.Parameters.AddWithValue("?3", 0);
+            command.Prepare();
+        }
+    }
+
+    private static long ExecuteSatsaviConcurrentWrites(SatsaviCommand[] commands,
+        int writesPerWriter, double[]? latencies)
+    {
+        using var start = new ManualResetEventSlim();
+        var tasks = Enumerable.Range(0, commands.Length).Select(writerId => Task.Run(() =>
+            {
+                var command = commands[writerId];
+                start.Wait();
+                long changes = 0;
+                for (int sequence = 0; sequence < writesPerWriter; sequence++)
+                {
+                    long id = 10_000_000 + Interlocked.Increment(ref s_writeSequence);
+                    command.Parameters[0].Value = id;
+                    command.Parameters[1].Value = writerId;
+                    command.Parameters[2].Value = sequence;
+                    long started = Stopwatch.GetTimestamp();
+                    changes += command.ExecuteNonQuery();
+                    if (latencies != null)
+                        latencies[writerId * writesPerWriter + sequence] =
+                            Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                }
+                return changes;
+            })).ToArray();
+        start.Set();
+        Task.WaitAll(tasks);
+        return tasks.Sum(static task => task.Result);
+    }
+
     private static void RunSatsaviSchemaOpenBenchmark(BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-schema-bench-" + Guid.NewGuid().ToString("N"));
@@ -1045,6 +1159,111 @@ internal static class Program
         double p99Ms = Percentile(iterationMs, 0.99);
         Console.WriteLine(
             $"sqlite,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+    }
+
+    private static void RunSqliteConcurrentWriteBenchmark(string connectionString,
+        BenchmarkCase benchmark, BenchmarkOptions options, int run)
+    {
+        const int writerCount = 4;
+        var original = new SqliteConnectionStringBuilder(connectionString);
+        string concurrentPath = Path.Combine(Path.GetDirectoryName(original.DataSource)!,
+            $"sqlite-concurrent-{run}.db");
+        var concurrentBuilder = new SqliteConnectionStringBuilder(connectionString)
+        {
+            DataSource = concurrentPath,
+            Pooling = false,
+        };
+        string concurrentConnectionString = concurrentBuilder.ToString();
+        using (var setup = new SqliteConnection(concurrentConnectionString))
+        {
+            setup.Open();
+            Exec(setup, "PRAGMA journal_mode=WAL");
+            Exec(setup, $"PRAGMA synchronous={options.SynchronousMode}");
+            Exec(setup, "PRAGMA wal_autocheckpoint=0");
+            Exec(setup, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+        }
+        CreateSqliteConcurrentWorkers(concurrentConnectionString, options, writerCount,
+            out var connections, out var commands);
+        try
+        {
+        if (options.WarmupIterations > 0)
+            ExecuteSqliteConcurrentWrites(commands, options.WarmupIterations, null);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
+        int gen2Before = GC.CollectionCount(2);
+        var latencies = new double[writerCount * options.Iterations];
+
+        var sw = Stopwatch.StartNew();
+        long totalRows = ExecuteSqliteConcurrentWrites(commands,
+            options.Iterations, latencies);
+        sw.Stop();
+
+        long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        Array.Sort(latencies);
+        double totalMs = sw.Elapsed.TotalMilliseconds;
+        Console.WriteLine(
+            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+        }
+        finally
+        {
+            foreach (var command in commands) command.Dispose();
+            foreach (var connection in connections) connection.Dispose();
+        }
+    }
+
+    private static void CreateSqliteConcurrentWorkers(string connectionString,
+        BenchmarkOptions options, int writerCount, out SqliteConnection[] connections,
+        out SqliteCommand[] commands)
+    {
+        connections = new SqliteConnection[writerCount];
+        commands = new SqliteCommand[writerCount];
+        for (int writerId = 0; writerId < writerCount; writerId++)
+        {
+            var connection = connections[writerId] = new SqliteConnection(connectionString);
+            connection.Open();
+            Exec(connection, "PRAGMA busy_timeout=10000");
+            Exec(connection, "PRAGMA journal_mode=WAL");
+            Exec(connection, $"PRAGMA synchronous={options.SynchronousMode}");
+            var command = commands[writerId] = connection.CreateCommand();
+            command.CommandText = "INSERT INTO concurrent_target(id, writer, sequence) VALUES (?1, ?2, ?3)";
+            command.Parameters.AddWithValue("?1", 0L);
+            command.Parameters.AddWithValue("?2", writerId);
+            command.Parameters.AddWithValue("?3", 0);
+            command.Prepare();
+        }
+    }
+
+    private static long ExecuteSqliteConcurrentWrites(SqliteCommand[] commands,
+        int writesPerWriter, double[]? latencies)
+    {
+        using var start = new ManualResetEventSlim();
+        var tasks = Enumerable.Range(0, commands.Length).Select(writerId => Task.Run(() =>
+            {
+                var command = commands[writerId];
+                start.Wait();
+                long changes = 0;
+                for (int sequence = 0; sequence < writesPerWriter; sequence++)
+                {
+                    long id = 20_000_000 + Interlocked.Increment(ref s_writeSequence);
+                    command.Parameters[0].Value = id;
+                    command.Parameters[1].Value = writerId;
+                    command.Parameters[2].Value = sequence;
+                    long started = Stopwatch.GetTimestamp();
+                    changes += command.ExecuteNonQuery();
+                    if (latencies != null)
+                        latencies[writerId * writesPerWriter + sequence] =
+                            Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                }
+                return changes;
+            })).ToArray();
+        start.Set();
+        Task.WaitAll(tasks);
+        return tasks.Sum(static task => task.Result);
     }
 
     private static double Percentile(double[] sortedValues, double percentile)
@@ -1465,7 +1684,8 @@ internal static class Program
         bool StepOnly = false,
         bool ParserPrepare = false,
         bool RecordDecodeSmall = false,
-        bool RecordDecodeLarge = false);
+        bool RecordDecodeLarge = false,
+        bool ConcurrentWrite = false);
 
     private sealed class BenchmarkOptions
     {
@@ -1541,7 +1761,7 @@ internal static class Program
 
         public bool ShouldRun(BenchmarkCase benchmark)
         {
-            if ((benchmark.WalBatchedCommit || benchmark.WalCheckpoint || benchmark.WalRecoveryOpen)
+            if ((benchmark.WalBatchedCommit || benchmark.WalCheckpoint || benchmark.WalRecoveryOpen || benchmark.ConcurrentWrite)
                 && !(StorageMode == "file" && JournalMode == "wal"))
             {
                 return false;

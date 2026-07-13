@@ -6,6 +6,62 @@ namespace SatsaviDB.Tests;
 public sealed class GroupCommitCoordinatorTests
 {
     [Fact]
+    public async Task FileBackedConcurrentCommitsUseFewerDurabilityBarriersThanCommits()
+    {
+        string directory = Path.Combine(Path.GetTempPath(),
+            $"SatsaviDB_GroupCommitIntegration_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "batch.satsavi");
+        const int writerCount = 4;
+        var connections = new SatsaviConnection[writerCount];
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA synchronous=FULL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(setup,
+                    "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER)");
+            }
+
+            var syncBefore = new long[writerCount];
+            for (int writer = 0; writer < writerCount; writer++)
+            {
+                connections[writer] = new SatsaviConnection(path) { BusyTimeout = 5_000 };
+                connections[writer].Open();
+                connections[writer].Synchronous = 2;
+                syncBefore[writer] = connections[writer].GetStorageMetrics().SyncCalls;
+            }
+
+            using var ready = new CountdownEvent(writerCount);
+            using var start = new ManualResetEventSlim();
+            var tasks = Enumerable.Range(0, writerCount).Select(writer => Task.Run(() =>
+            {
+                ready.Signal();
+                start.Wait();
+                DbHelper.Exec(connections[writer],
+                    $"INSERT INTO commits VALUES ({writer + 1}, {writer})");
+            })).ToArray();
+            Assert.True(ready.Wait(TimeSpan.FromSeconds(5)));
+            start.Set();
+            await Task.WhenAll(tasks);
+
+            long syncs = connections.Select((connection, writer) =>
+                connection.GetStorageMetrics().SyncCalls - syncBefore[writer]).Sum();
+            Assert.InRange(syncs, 1, writerCount - 1);
+            using var verifier = DbHelper.OpenFile(path);
+            Assert.Equal(writerCount.ToString(),
+                DbHelper.Scalar(verifier, "SELECT COUNT(*) FROM commits"));
+        }
+        finally
+        {
+            foreach (var connection in connections) connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
     public async Task ConcurrentParticipantsShareOneFreezeAndDurabilityBarrier()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_GroupCommit_{Guid.NewGuid():N}");

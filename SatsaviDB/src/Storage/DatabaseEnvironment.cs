@@ -82,10 +82,20 @@ internal sealed class DatabaseEnvironment
 
     internal IDisposable FreezeWriters(int timeoutMilliseconds)
     {
+        var writerTurn = _writerQueue.Acquire(timeoutMilliseconds);
         WalIndexFile index;
         lock (_gate)
             index = _writerIndex ??= new WalIndexFile(Path);
-        return index.AcquireWriter(timeoutMilliseconds, default);
+        try
+        {
+            return new FrozenWriterLease(
+                index.AcquireWriter(timeoutMilliseconds, default), writerTurn);
+        }
+        catch
+        {
+            writerTurn.Dispose();
+            throw;
+        }
     }
 
     internal ResultCode CoordinateGroupCommit(
@@ -94,8 +104,6 @@ internal sealed class DatabaseEnvironment
         int collectionWindowMilliseconds = 2)
         => _groupCommit.Commit(freezeWriters, synchronizeAndPromote,
             collectionWindowMilliseconds);
-
-    internal bool HasWaitingWriters => _writerQueue.HasWaitingWriters;
 
     internal EnvironmentMetrics Metrics()
     {
@@ -276,14 +284,6 @@ internal sealed class DatabaseEnvironment
                     _waitMilliseconds);
         }
 
-        internal bool HasWaitingWriters
-        {
-            get
-            {
-                lock (_gate) return _waitingWriters != 0;
-            }
-        }
-
         private void Abandon(long ticket)
         {
             _abandoned.Add(ticket);
@@ -349,12 +349,6 @@ internal sealed class DatabaseEnvironment
                 if (collectionWindowMilliseconds > 0)
                     Thread.Sleep(collectionWindowMilliseconds);
 
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_collecting, batch))
-                        _collecting = null;
-                }
-
                 ResultCode result;
                 Exception? fatal = null;
                 try
@@ -363,14 +357,29 @@ internal sealed class DatabaseEnvironment
                     // every writer already ahead of the leader has staged its
                     // frames and released the physical WAL writer role.
                     using var freeze = freezeWriters();
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_collecting, batch))
+                            _collecting = null;
+                    }
                     result = synchronizeAndPromote();
                 }
                 catch (SatsaviException ex)
                 {
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_collecting, batch))
+                            _collecting = null;
+                    }
                     result = (ResultCode)ex.SatsaviErrorCode;
                 }
                 catch (Exception ex)
                 {
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_collecting, batch))
+                            _collecting = null;
+                    }
                     result = ResultCode.IoErr;
                     fatal = ex;
                 }
@@ -402,6 +411,18 @@ internal sealed class DatabaseEnvironment
             internal int Participants;
             internal bool Completed;
             internal ResultCode Result;
+        }
+    }
+
+    private sealed class FrozenWriterLease(IDisposable walWriter,
+        IDisposable writerTurn) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { walWriter.Dispose(); }
+            finally { writerTurn.Dispose(); }
         }
     }
 
