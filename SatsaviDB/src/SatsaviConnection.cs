@@ -22,6 +22,7 @@ public sealed class SatsaviConnection : IDisposable
     private IVirtualFileSystem? _openedVfs;
     private IDisposable? _writerOwnership;
     private int _transientWriterLeases;
+    private bool _sharedWriterRegistered;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
@@ -172,6 +173,11 @@ public sealed class SatsaviConnection : IDisposable
         }
 
         _open = true;
+        if (dataSource != ":memory:")
+        {
+            SharedWriterStorageRegistry.Register(dataSource);
+            _sharedWriterRegistered = true;
+        }
         _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
         var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
         if (headerRc != ResultCode.OK)
@@ -207,25 +213,39 @@ public sealed class SatsaviConnection : IDisposable
         if (!_open) return;
         InvalidateFtsCaches();
         _currentTransaction?.Rollback();
+        _writerOwnership?.Dispose();
+        _writerOwnership = null;
         _btree?.Close();
         _btree = null;
         _openedVfs = null;
-        _writerOwnership?.Dispose();
-        _writerOwnership = null;
         _open = false;
+        if (_sharedWriterRegistered && _openedDataSource is { } registeredPath)
+        {
+            _sharedWriterRegistered = false;
+            SharedWriterStorageRegistry.Release(registeredPath);
+        }
     }
 
     internal void SimulateCrashCloseForTests()
     {
         if (!_open) return;
         InvalidateFtsCaches();
-        _btree?.SimulateCrashCloseForTests();
-        _btree = null;
+        if (_openedDataSource is { } crashPath && crashPath != ":memory:")
+            SharedWriterStorageRegistry.SimulateCrashClose(crashPath);
         _writerOwnership?.Dispose();
         _writerOwnership = null;
+        // Disposing the attachment restores the connection-local BtShared.
+        // Crash-close it as well so no live handle masks journal recovery.
+        _btree?.SimulateCrashCloseForTests();
+        _btree = null;
         _currentTransaction = null;
         InExplicitTransaction = false;
         _open = false;
+        if (_sharedWriterRegistered && _openedDataSource is { } registeredPath)
+        {
+            _sharedWriterRegistered = false;
+            SharedWriterStorageRegistry.Release(registeredPath);
+        }
     }
 
     public void Dispose()
@@ -955,7 +975,9 @@ public sealed class SatsaviConnection : IDisposable
         ReleaseWriterOwnership();
     }
 
-    internal IDisposable EnterWriterGate(bool retainForConnection = false)
+    internal IDisposable EnterWriterGate(
+        bool retainForConnection = false,
+        bool attachSharedStorage = true)
     {
         if (_openedDataSource is not { } path || path == ":memory:")
             return NoopDisposable.Instance;
@@ -964,21 +986,31 @@ public sealed class SatsaviConnection : IDisposable
                 ? new ReleaseWriterOnDispose(this)
                 : NoopDisposable.Instance;
         var lease = AcquireWriterGate(path);
+        SharedWriterStorageRegistry.Attachment? storage = null;
+        SharedWriterStorageRegistry.Attachment? sharedStorage = null;
         try
         {
-            ReloadStorageForWriter(path);
+            if (attachSharedStorage && _openedVfs != null && _btree != null)
+            {
+                sharedStorage = storage = SharedWriterStorageRegistry.Attach(path, _openedVfs, _btree);
+            }
+            ReloadStorageForWriter(path,
+                refreshStorage: storage == null,
+                rebaseLogicalState: sharedStorage?.RequiresLogicalRebase ?? true);
         }
         catch
         {
+            storage?.Dispose();
             lease.Dispose();
             throw;
         }
+        var combinedLease = new CombinedWriterLease(storage, lease);
         if (InExplicitTransaction || retainForConnection)
         {
-            _writerOwnership = lease;
+            _writerOwnership = combinedLease;
             return NoopDisposable.Instance;
         }
-        return new TransientWriterLease(this, lease);
+        return new TransientWriterLease(this, combinedLease);
     }
 
     private void RetainWriterGate()
@@ -986,19 +1018,31 @@ public sealed class SatsaviConnection : IDisposable
         if (_writerOwnership != null || _openedDataSource is not { } path || path == ":memory:")
             return;
         var lease = AcquireWriterGate(path);
+        SharedWriterStorageRegistry.Attachment? storage = null;
+        SharedWriterStorageRegistry.Attachment? sharedStorage = null;
         try
         {
-            ReloadStorageForWriter(path);
-            _writerOwnership = lease;
+            if (_openedVfs != null && _btree != null)
+            {
+                sharedStorage = storage = SharedWriterStorageRegistry.Attach(path, _openedVfs, _btree);
+            }
+            ReloadStorageForWriter(path,
+                refreshStorage: storage == null,
+                rebaseLogicalState: sharedStorage?.RequiresLogicalRebase ?? true);
+            _writerOwnership = new CombinedWriterLease(storage, lease);
         }
         catch
         {
+            storage?.Dispose();
             lease.Dispose();
             throw;
         }
     }
 
-    private void ReloadStorageForWriter(string path)
+    private void ReloadStorageForWriter(
+        string path,
+        bool refreshStorage = true,
+        bool rebaseLogicalState = true)
     {
         if (_openedVfs == null || _btree == null)
             throw new SatsaviException("database storage is not open", ResultCode.Misuse);
@@ -1007,10 +1051,15 @@ public sealed class SatsaviConnection : IDisposable
         // advance while this connection rebases. Refresh the WAL index and drop
         // cached page images; BTree will reload page 1 and NPage lazily from the
         // new snapshot. File handles and pager configuration remain intact.
-        var rc = _btree.RefreshReadSnapshot(forceCacheReload: true);
-        if (rc != ResultCode.OK)
-            throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
+        if (refreshStorage)
+        {
+            var rc = _btree.RefreshReadSnapshot(forceCacheReload: true);
+            if (rc != ResultCode.OK)
+                throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
+        }
         _observedWalVersion = _btree.WalSnapshotVersion;
+        if (!rebaseLogicalState)
+            return;
         _nextRowidCache.Clear();
         _queryPlanCache.Clear();
         ClearLastExactSelectCache();
@@ -1082,6 +1131,18 @@ public sealed class SatsaviConnection : IDisposable
             index.Dispose();
         }
     }
+
+    private sealed class CombinedWriterLease(IDisposable? storage, IDisposable writer) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { storage?.Dispose(); }
+            finally { writer.Dispose(); }
+        }
+    }
+
 
     private sealed class ReleaseWriterOnDispose(SatsaviConnection connection) : IDisposable
     {
@@ -1348,6 +1409,10 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviStorageMetrics GetStorageMetrics()
     {
         EnsureOpen();
+        // Writes may have been performed by the per-file shared writer pager.
+        // Refresh the connection pager so WAL frame/byte counters describe the
+        // currently published head rather than its last read operation.
+        _btree?.RefreshReadSnapshot();
         var pager = _btree?.Bt?.Pager;
         var storage = pager?.OperationalMetrics() ?? default;
         var io = _storageIoMetrics?.Snapshot() ?? default;

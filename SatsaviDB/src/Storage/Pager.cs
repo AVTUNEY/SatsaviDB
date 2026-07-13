@@ -745,6 +745,8 @@ internal sealed class Pager : IDisposable
         return ResultCode.OK;
     }
     public long WalSnapshotVersion => _wal?.SnapshotVersion ?? 0;
+    internal ulong WalSnapshotSequence => _wal?.SnapshotSequence ?? 0;
+    internal ulong WalPublishedSequence => _wal?.PublishedSequence ?? 0;
 
     public int WalCallback() => _wal?.Callback() ?? 0;
 

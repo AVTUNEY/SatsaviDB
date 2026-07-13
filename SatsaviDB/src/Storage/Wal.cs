@@ -67,7 +67,7 @@ internal sealed class Wal
                 }
                 catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
                 {
-                    SavePointUndo(published.CommittedFrame);
+                    TrimSnapshotTo(published.CommittedFrame);
                 }
             }
         }
@@ -121,6 +121,8 @@ internal sealed class Wal
     }
 
     public uint DbSize => _dbSize;
+    internal ulong SnapshotSequence => _snapshotSequence;
+    internal ulong PublishedSequence => _sharedIndex?.ReadState().Sequence ?? 0;
     public long SnapshotVersion
         => unchecked(((long)(_salt1 ^ ((_salt2 << 13) | (_salt2 >> 19))) << 32) | _nFrames);
     public long FileSize

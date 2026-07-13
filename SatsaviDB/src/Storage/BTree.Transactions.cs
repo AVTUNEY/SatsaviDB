@@ -12,6 +12,8 @@ namespace SatsaviDB.Storage;
 internal sealed partial class BTree
 {
     public long WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
+    internal ulong WalSnapshotSequence => Bt?.Pager?.WalSnapshotSequence ?? 0;
+    internal ulong WalPublishedSequence => Bt?.Pager?.WalPublishedSequence ?? 0;
     public int WalFrameCount => Bt?.Pager?.WalCallback() ?? 0;
 
     public ResultCode BeginTrans(int wrflag, out int pSchemaVersion)

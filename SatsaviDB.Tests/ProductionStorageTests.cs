@@ -512,7 +512,8 @@ public sealed class ProductionStorageTests
                         try
                         {
                             int id = writerId * 1000 + sequence;
-                            DbHelper.Exec(writer, $"INSERT INTO commits VALUES ({id}, {writerId}, {sequence})");
+                            DbHelper.Exec(writer,
+                                $"INSERT INTO commits VALUES ({id}, {writerId}, {sequence})");
                             break;
                         }
                         catch (SatsaviException ex) when (
@@ -527,13 +528,204 @@ public sealed class ProductionStorageTests
 
             using var verified = new SatsaviConnection(path) { VerifyIntegrityOnOpen = true };
             verified.Open();
-            Assert.Equal((writerCount * writesPerWriter).ToString(),
-                DbHelper.Scalar(verified, "SELECT COUNT(*) FROM commits"));
+            var actualIds = DbHelper.Query(verified, "SELECT id FROM commits ORDER BY id")
+                .Select(static row => int.Parse(row[0]))
+                .ToHashSet();
+            var missingIds = Enumerable.Range(0, writerCount)
+                .SelectMany(writer => Enumerable.Range(0, writesPerWriter)
+                    .Select(sequence => writer * 1000 + sequence))
+                .Where(id => !actualIds.Contains(id))
+                .ToArray();
+            Assert.True(actualIds.Count == writerCount * writesPerWriter,
+                $"actual={actualIds.Count}; missing={string.Join(',', missingIds)}");
             Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
         }
         finally
         {
             DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void InterleavedPrimaryKeys_PreserveEveryInsertedRowAcrossSplits()
+    {
+        var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        try
+        {
+            using (connection)
+            {
+                DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(connection, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(connection,
+                    "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+                for (int sequence = 0; sequence < 100; sequence++)
+                for (int writer = 0; writer < 4; writer++)
+                {
+                    int id = writer * 1000 + sequence;
+                    DbHelper.Exec(connection,
+                        $"INSERT INTO commits VALUES ({id}, {writer}, {sequence})");
+                }
+            }
+
+            using var verified = DbHelper.OpenFile(Path.Combine(tempDir, "test.satsavi"));
+            Assert.Equal("400", DbHelper.Scalar(verified, "SELECT COUNT(*) FROM commits"));
+            Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void RoundRobinConnections_PreserveEveryAcknowledgedCommit()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_RoundRobin_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "round-robin.satsavi");
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(setup,
+                    "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+            }
+            var writers = Enumerable.Range(0, 4).Select(_ => OpenStressConnection(path)).ToArray();
+            try
+            {
+                for (int sequence = 0; sequence < 100; sequence++)
+                for (int writer = 0; writer < writers.Length; writer++)
+                {
+                    int id = writer * 1000 + sequence;
+                    DbHelper.Exec(writers[writer],
+                        $"INSERT INTO commits VALUES ({id}, {writer}, {sequence})");
+                }
+            }
+            finally
+            {
+                foreach (var writer in writers) writer.Dispose();
+            }
+            using var verified = DbHelper.OpenFile(path);
+            Assert.Equal("400", DbHelper.Scalar(verified, "SELECT COUNT(*) FROM commits"));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Theory]
+    [InlineData(17)]
+    [InlineData(73)]
+    [InlineData(211)]
+    [InlineData(997)]
+    public void SeededWriterSchedules_PreserveEveryAcknowledgedCommit(int seed)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_SeededSchedule_{seed}_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "seeded.satsavi");
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(setup,
+                    "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+            }
+
+            var writers = Enumerable.Range(0, 4).Select(_ => OpenStressConnection(path)).ToArray();
+            var next = new int[writers.Length];
+            var random = new Random(seed);
+            try
+            {
+                for (int inserted = 0; inserted < 400; inserted++)
+                {
+                    var active = new int[4];
+                    int activeCount = 0;
+                    for (int writer = 0; writer < writers.Length; writer++)
+                        if (next[writer] < 100) active[activeCount++] = writer;
+                    int selected = active[random.Next(activeCount)];
+                    int sequence = next[selected]++;
+                    int id = selected * 1000 + sequence;
+                    DbHelper.Exec(writers[selected],
+                        $"INSERT INTO commits VALUES ({id}, {selected}, {sequence})");
+                }
+            }
+            finally
+            {
+                foreach (var writer in writers) writer.Dispose();
+            }
+
+            using var verified = DbHelper.OpenFile(path);
+            var ids = DbHelper.Query(verified, "SELECT id FROM commits ORDER BY id")
+                .Select(static row => int.Parse(row[0])).ToHashSet();
+            var missing = Enumerable.Range(0, 4)
+                .SelectMany(writer => Enumerable.Range(0, 100)
+                    .Select(sequence => writer * 1000 + sequence))
+                .Where(id => !ids.Contains(id)).ToArray();
+            Assert.True(ids.Count == 400,
+                $"seed={seed}; actual={ids.Count}; missing={string.Join(',', missing)}");
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void CapturedWriterSchedule_PreservesEarlyRows()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_CapturedSchedule_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "captured.satsavi");
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(setup,
+                    "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+            }
+            var writers = Enumerable.Range(0, 4).Select(_ => OpenStressConnection(path)).ToArray();
+            try
+            {
+                RunRange(writers[0], 0, 0, 17);
+                RunRange(writers[3], 3, 0, 48);
+                RunRange(writers[0], 0, 17, 100);
+                RunRange(writers[1], 1, 0, 78);
+                RunRange(writers[2], 2, 0, 13);
+                RunRange(writers[1], 1, 78, 100);
+                RunRange(writers[3], 3, 48, 100);
+                RunRange(writers[2], 2, 13, 100);
+            }
+            finally
+            {
+                foreach (var writer in writers) writer.Dispose();
+            }
+            using var verified = DbHelper.OpenFile(path);
+            Assert.Equal("400", DbHelper.Scalar(verified, "SELECT COUNT(*) FROM commits"));
+            Assert.Equal("1", DbHelper.Scalar(verified, "SELECT COUNT(*) FROM commits WHERE id = 1"));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+
+        static void RunRange(SatsaviConnection connection, int writer, int start, int end)
+            => Task.Run(() => InsertRange(connection, writer, start, end)).GetAwaiter().GetResult();
+
+        static void InsertRange(SatsaviConnection connection, int writer, int start, int end)
+        {
+            for (int sequence = start; sequence < end; sequence++)
+            {
+                int id = writer * 1000 + sequence;
+                DbHelper.Exec(connection,
+                    $"INSERT INTO commits VALUES ({id}, {writer}, {sequence})");
+            }
         }
     }
 

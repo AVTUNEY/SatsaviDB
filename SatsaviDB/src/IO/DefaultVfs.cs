@@ -278,6 +278,7 @@ internal sealed class DefaultFile : IVirtualFile
 
 internal sealed class CrossProcessFileLock : IDisposable
 {
+    private static int _nextSharedSlot;
     private const long ReservedByte = 0;
     private const long PendingByte = 1;
     private const long SharedStart = 2;
@@ -377,7 +378,12 @@ internal sealed class CrossProcessFileLock : IDisposable
             TryUnlock(PendingByte, 1);
         }
 
-        int start = Math.Abs(HashCode.Combine(Environment.ProcessId, Environment.CurrentManagedThreadId)) % SharedSlots;
+        // Handles opened by the same thread must not all contend for the same
+        // byte. FileStream.Lock treats overlapping ranges from separate handles
+        // as conflicting on some platforms, even when both are shared readers.
+        // Give each handle a different starting point and probe all slots so a
+        // hash collision cannot reject a valid reader while capacity remains.
+        int start = (Interlocked.Increment(ref _nextSharedSlot) & int.MaxValue) % SharedSlots;
         for (int i = 0; i < SharedSlots; i++)
         {
             int slot = (start + i) % SharedSlots;

@@ -99,8 +99,12 @@ public sealed class SatsaviCommand : IDisposable
         IDisposable? writerGate = null;
         try
         {
+        bool connectionLocalPragma = CommandText.TrimStart().StartsWith(
+            "PRAGMA", StringComparison.OrdinalIgnoreCase);
         if (!BypassOperationLease && RequiresWriterOwnership())
-            writerGate = Connection!.EnterWriterGate(retainForConnection: !_isDmlStatement);
+            writerGate = Connection!.EnterWriterGate(
+                retainForConnection: !_isDmlStatement && !connectionLocalPragma,
+                attachSharedStorage: !connectionLocalPragma);
         if (_compiled != null)
         {
             _compiled.InternalVdbe.Btree = Connection!.Btree;
