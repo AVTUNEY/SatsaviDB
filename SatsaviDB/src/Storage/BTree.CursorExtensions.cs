@@ -652,6 +652,19 @@ internal static class BtCursorExt
             bool newHasOverflow = newPayloadLength > ComputeLocalPayloadLength(page, newPayloadLength);
             if (!currentHasOverflow && !newHasOverflow)
             {
+                if (page.IntKey && page.Leaf && payload.PData != null &&
+                    currentInfo.NPayload == (uint)newPayloadLength)
+                {
+                    var destination = page.Data!.AsSpan(
+                        currentOffset + currentInfo.PayloadOffset,
+                        newPayloadLength);
+                    payload.PData.AsSpan(0, payload.NData).CopyTo(destination);
+                    if (payload.NZero > 0)
+                        destination.Slice(payload.NData, payload.NZero).Clear();
+                    cur.HasCachedCellInfo = false;
+                    return ResultCode.OK;
+                }
+
                 byte[]? overwriteBuffer = null;
                 var overwriteCell = BuildCellInto(cur, payload, out int overwriteLength,
                     out overwriteBuffer, out var overwriteRc);
@@ -681,6 +694,10 @@ internal static class BtCursorExt
                 cur.EState = CursorState.Invalid;
                 return ResultCode.Corrupt;
             }
+
+            var freeRc = FreeCellOverflow(cur, page, cur.Ix);
+            if (freeRc != ResultCode.OK)
+                return freeRc;
 
             DropCell(page, cur.Ix);
             page.NCell--;
@@ -727,6 +744,9 @@ internal static class BtCursorExt
             cur.EState = CursorState.Invalid;
             return ResultCode.Corrupt;
         }
+
+        rc = FreeCellOverflow(cur, page, cur.Ix);
+        if (rc != ResultCode.OK) return rc;
 
         DropCell(page, cur.Ix);
         page.NCell--;
@@ -873,6 +893,38 @@ internal static class BtCursorExt
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(ptr + nAfter), 0);
 
         data[hdr + 7] += (byte)Math.Min((int)ci.NSize, 255);
+    }
+
+    private static ResultCode FreeCellOverflow(BtCursor cur, MemPage page, int idx)
+    {
+        int cellOffset = BTree.GetCellOffsetStatic(page, idx);
+        var cellInfo = BTree.ParseCellStatic(page, cellOffset);
+        if (cellInfo.NPayload <= cellInfo.NLocal)
+            return ResultCode.OK;
+
+        int overflowOffset = cellOffset + cellInfo.PayloadOffset + cellInfo.NLocal;
+        uint overflowPage = BinaryPrimitives.ReadUInt32BigEndian(
+            page.Data!.AsSpan(overflowOffset, 4));
+        var owner = cur.Pbtree!;
+        var bt = cur.Bt!;
+        uint remainingPages = bt.NPage;
+
+        while (overflowPage != 0)
+        {
+            if (remainingPages-- == 0 || overflowPage <= 1 || overflowPage > bt.NPage)
+                return ResultCode.Corrupt;
+
+            var rc = bt.Pager!.Get(overflowPage, out var overflowDbPage);
+            if (rc != ResultCode.OK) return rc;
+            uint next = BinaryPrimitives.ReadUInt32BigEndian(
+                Pager.GetData(overflowDbPage!).AsSpan(0, 4));
+            bt.Pager.Unref(overflowDbPage!);
+
+            rc = owner.FreePage(overflowPage);
+            if (rc != ResultCode.OK) return rc;
+            overflowPage = next;
+        }
+        return ResultCode.OK;
     }
 
     private static void CompactPage(MemPage page)

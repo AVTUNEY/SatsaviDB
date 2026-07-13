@@ -7,6 +7,44 @@ namespace SatsaviDB.Tests;
 public sealed class FreeSpaceReclamationTests
 {
     [Fact]
+    public void SequentialInserts_KeepCompletedLeafPagesDense()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+
+        try
+        {
+            DbHelper.Exec(conn,
+                "CREATE TABLE dense_rows(id INTEGER PRIMARY KEY, payload TEXT)");
+            DbHelper.Exec(conn, "BEGIN");
+            using (var command = conn.CreateCommand())
+            {
+                command.CommandText =
+                    "INSERT INTO dense_rows(id, payload) VALUES (?1, ?2)";
+                command.Prepare();
+                for (int i = 1; i <= 5_000; i++)
+                {
+                    command.Parameters.Clear();
+                    command.Parameters.AddWithValue("?1", i);
+                    command.Parameters.AddWithValue("?2",
+                        "payload-0000000000000000000000000000000000000000");
+                    command.ExecuteNonQuery();
+                }
+            }
+            DbHelper.Exec(conn, "COMMIT");
+
+            Assert.InRange(PageCount(conn), 1, 80);
+            Assert.Equal("5000", DbHelper.Scalar(conn,
+                "SELECT count(*) FROM dense_rows"));
+            Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            conn.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void RepeatedLargeUpdates_ReusesCellSpaceWithoutGrowingPageCount()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
@@ -71,6 +109,75 @@ public sealed class FreeSpaceReclamationTests
             DbHelper.Exec(conn, "DELETE FROM free_probe WHERE id > 5");
 
             Assert.Equal("0", DbHelper.Scalar(conn, "PRAGMA freelist_count"));
+        }
+        finally
+        {
+            conn.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void DeletedOverflowPages_ArePersistedAndReusedAfterReopen()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string path = Path.Combine(tempDir, "test.satsavi");
+
+        try
+        {
+            DbHelper.Exec(conn,
+                "CREATE TABLE overflow_reuse(id INTEGER PRIMARY KEY, payload TEXT)");
+            InsertPayload(conn, "overflow_reuse", 1, MakePayload(24_000, 'a'));
+            int allocatedPages = PageCount(conn);
+
+            DbHelper.Exec(conn, "DELETE FROM overflow_reuse WHERE id = 1");
+            int freedPages = int.Parse(
+                DbHelper.Scalar(conn, "PRAGMA freelist_count")!);
+            Assert.True(freedPages >= 5);
+            conn.Dispose();
+
+            using var reopened = new SatsaviConnection(path);
+            reopened.Open();
+            Assert.Equal(freedPages, int.Parse(
+                DbHelper.Scalar(reopened, "PRAGMA freelist_count")!));
+            InsertPayload(reopened, "overflow_reuse", 2,
+                MakePayload(24_000, 'b'));
+
+            Assert.Equal(allocatedPages, PageCount(reopened));
+            Assert.Equal("24000", DbHelper.Scalar(reopened,
+                "SELECT length(payload) FROM overflow_reuse WHERE id = 2"));
+            Assert.Equal("ok", DbHelper.Scalar(reopened,
+                "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            conn.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void RollbackDelete_RestoresOverflowChainAndFreelist()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+
+        try
+        {
+            DbHelper.Exec(conn,
+                "CREATE TABLE overflow_rollback(id INTEGER PRIMARY KEY, payload TEXT)");
+            InsertPayload(conn, "overflow_rollback", 1,
+                MakePayload(16_000, 'r'));
+
+            DbHelper.Exec(conn, "BEGIN");
+            DbHelper.Exec(conn, "DELETE FROM overflow_rollback WHERE id = 1");
+            Assert.True(int.Parse(DbHelper.Scalar(conn,
+                "PRAGMA freelist_count")!) > 0);
+            DbHelper.Exec(conn, "ROLLBACK");
+
+            Assert.Equal("0", DbHelper.Scalar(conn, "PRAGMA freelist_count"));
+            Assert.Equal("16000", DbHelper.Scalar(conn,
+                "SELECT length(payload) FROM overflow_rollback WHERE id = 1"));
+            Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
         }
         finally
         {

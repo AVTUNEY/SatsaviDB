@@ -165,6 +165,11 @@ internal static class PersistentIndexStore
         if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount ||
             keyCount > index.Columns.Count)
             return ResultCode.Misuse;
+
+        if (cursor.TryGetLocalPayload(out ReadOnlySpan<byte> localPayload))
+            return Decode(localPayload, index, registers, keyBase, keyCount,
+                out comparison);
+
         uint size = cursor.PayloadSize();
         if (size == 0) return ResultCode.Corrupt;
         if (size > int.MaxValue) return ResultCode.TooBig;
@@ -174,6 +179,18 @@ internal static class PersistentIndexStore
         {
             var rc = cursor.Payload(0, size, payload);
             if (rc != ResultCode.OK) return rc;
+            return Decode(payload.AsSpan(0, (int)size), index, registers,
+                keyBase, keyCount, out comparison);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+        }
+
+        static ResultCode Decode(ReadOnlySpan<byte> record, IndexInfo index,
+            Mem[] registers, int keyBase, int keyCount, out int comparison)
+        {
+            comparison = 0;
             int expected = index.Columns.Count + 1;
             uint[]? rentedTypes = null;
             Span<uint> types = expected <= 32
@@ -181,7 +198,6 @@ internal static class PersistentIndexStore
                 : (rentedTypes = ArrayPool<uint>.Shared.Rent(expected));
             try
             {
-                var record = payload.AsSpan(0, (int)size);
                 if (!TryParseRecordHeader(record, types, out int count, out int dataOffset) ||
                     count != expected)
                     return ResultCode.Corrupt;
@@ -202,10 +218,6 @@ internal static class PersistentIndexStore
                 if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
             }
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(payload);
-        }
     }
 
     internal static ResultCode ReadCurrentRowid(
@@ -215,6 +227,10 @@ internal static class PersistentIndexStore
     {
         rowid = 0;
         if (keyCount < 0) return ResultCode.Misuse;
+
+        if (cursor.TryGetLocalPayload(out ReadOnlySpan<byte> localPayload))
+            return Decode(localPayload, keyCount, out rowid);
+
         uint size = cursor.PayloadSize();
         if (size == 0) return ResultCode.Corrupt;
         if (size > int.MaxValue) return ResultCode.TooBig;
@@ -224,6 +240,17 @@ internal static class PersistentIndexStore
         {
             var rc = cursor.Payload(0, size, payload);
             if (rc != ResultCode.OK) return rc;
+            return Decode(payload.AsSpan(0, (int)size), keyCount, out rowid);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+        }
+
+        static ResultCode Decode(ReadOnlySpan<byte> record, int keyCount,
+            out long rowid)
+        {
+            rowid = 0;
             int expected = keyCount + 1;
             uint[]? rentedTypes = null;
             Span<uint> types = expected <= 32
@@ -231,7 +258,6 @@ internal static class PersistentIndexStore
                 : (rentedTypes = ArrayPool<uint>.Shared.Rent(expected));
             try
             {
-                var record = payload.AsSpan(0, (int)size);
                 if (!TryParseRecordHeader(record, types, out int count, out int dataOffset) ||
                     count != expected)
                     return ResultCode.Corrupt;
@@ -253,10 +279,6 @@ internal static class PersistentIndexStore
                 if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
             }
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(payload);
-        }
     }
 
     internal static ResultCode CompareCurrentPrefixAndReadRowid(
@@ -273,6 +295,11 @@ internal static class PersistentIndexStore
         if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount ||
             keyCount > index.Columns.Count)
             return ResultCode.Misuse;
+
+        if (cursor.TryGetLocalPayload(out ReadOnlySpan<byte> localPayload))
+            return Decode(localPayload, index, registers, keyBase, keyCount,
+                out comparison, out rowid);
+
         uint size = cursor.PayloadSize();
         if (size == 0) return ResultCode.Corrupt;
         if (size > int.MaxValue) return ResultCode.TooBig;
@@ -282,6 +309,20 @@ internal static class PersistentIndexStore
         {
             var rc = cursor.Payload(0, size, payload);
             if (rc != ResultCode.OK) return rc;
+            return Decode(payload.AsSpan(0, (int)size), index, registers,
+                keyBase, keyCount, out comparison, out rowid);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+        }
+
+        static ResultCode Decode(ReadOnlySpan<byte> record, IndexInfo index,
+            Mem[] registers, int keyBase, int keyCount, out int comparison,
+            out long rowid)
+        {
+            comparison = 0;
+            rowid = 0;
             int expected = index.Columns.Count + 1;
             uint[]? rentedTypes = null;
             Span<uint> types = expected <= 32
@@ -289,7 +330,6 @@ internal static class PersistentIndexStore
                 : (rentedTypes = ArrayPool<uint>.Shared.Rent(expected));
             try
             {
-                var record = payload.AsSpan(0, (int)size);
                 if (!TryParseRecordHeader(record, types, out int count, out int dataOffset) ||
                     count != expected)
                     return ResultCode.Corrupt;
@@ -328,10 +368,6 @@ internal static class PersistentIndexStore
             {
                 if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
             }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(payload);
         }
     }
 

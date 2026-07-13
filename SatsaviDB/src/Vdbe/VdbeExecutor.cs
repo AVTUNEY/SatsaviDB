@@ -5675,7 +5675,11 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.Pagecount:
                     {
-                        long pgcnt = _v.Btree != null ? (long)_v.Btree.LastPage() : 0L;
+                        long pgcnt = _v.Btree == null
+                            ? 0L
+                            : op.P1 == 1
+                                ? _v.Btree.FreelistCount()
+                                : _v.Btree.LastPage();
                         aMem[op.P2].SetInt64(pgcnt);
                         break;
                     }

@@ -156,6 +156,58 @@ internal sealed partial class BTree
         pgno = 0;
         var bt = Bt!;
 
+        if (bt.Page1?.Data != null)
+        {
+            var header = bt.Page1.Data;
+            uint freeHead = BinaryPrimitives.ReadUInt32BigEndian(
+                header.AsSpan(DbHeader.FreelistHeadOffset));
+            uint freeCount = BinaryPrimitives.ReadUInt32BigEndian(
+                header.AsSpan(DbHeader.FreelistCountOffset));
+            if (freeCount > 0)
+            {
+                if (freeHead <= 1 || freeHead > bt.NPage)
+                    return ResultCode.Corrupt;
+
+                var reuseRc = bt.Pager!.Get(freeHead, out var reusedDbPage);
+                if (reuseRc != ResultCode.OK) return reuseRc;
+                uint nextFree = BinaryPrimitives.ReadUInt32BigEndian(
+                    Pager.GetData(reusedDbPage!).AsSpan(0, 4));
+                if (freeCount > 1 && (nextFree <= 1 || nextFree > bt.NPage))
+                {
+                    bt.Pager.Unref(reusedDbPage!);
+                    return ResultCode.Corrupt;
+                }
+
+                reuseRc = bt.Pager.Write(bt.Page1.DbPage!);
+                if (reuseRc == ResultCode.OK)
+                    reuseRc = bt.Pager.Write(reusedDbPage!);
+                if (reuseRc != ResultCode.OK)
+                {
+                    bt.Pager.Unref(reusedDbPage!);
+                    return reuseRc;
+                }
+
+                BinaryPrimitives.WriteUInt32BigEndian(
+                    header.AsSpan(DbHeader.FreelistHeadOffset),
+                    freeCount == 1 ? 0 : nextFree);
+                BinaryPrimitives.WriteUInt32BigEndian(
+                    header.AsSpan(DbHeader.FreelistCountOffset), freeCount - 1);
+                reusedDbPage!.BtPageHelper = null;
+                Pager.GetData(reusedDbPage).AsSpan(0, (int)bt.UsableSize).Clear();
+
+                pgno = freeHead;
+                page = new MemPage
+                {
+                    Bt = bt,
+                    Data = Pager.GetData(reusedDbPage),
+                    DbPage = reusedDbPage,
+                    Pgno = pgno,
+                    HdrOffset = 0,
+                };
+                return ResultCode.OK;
+            }
+        }
+
         bt.NPage++;
         pgno = bt.NPage;
 
@@ -175,6 +227,50 @@ internal sealed partial class BTree
         };
         return ResultCode.OK;
     }
+
+    internal ResultCode FreePage(uint pgno)
+    {
+        var bt = Bt!;
+        if (pgno <= 1 || pgno > bt.NPage || bt.Page1?.Data == null)
+            return ResultCode.Corrupt;
+
+        var rc = bt.Pager!.Get(pgno, out var dbPage);
+        if (rc != ResultCode.OK) return rc;
+        try
+        {
+            rc = bt.Pager.Write(bt.Page1.DbPage!);
+            if (rc != ResultCode.OK) return rc;
+            rc = bt.Pager.Write(dbPage!);
+            if (rc != ResultCode.OK) return rc;
+
+            var header = bt.Page1.Data;
+            uint oldHead = BinaryPrimitives.ReadUInt32BigEndian(
+                header.AsSpan(DbHeader.FreelistHeadOffset));
+            uint oldCount = BinaryPrimitives.ReadUInt32BigEndian(
+                header.AsSpan(DbHeader.FreelistCountOffset));
+            if (oldCount == uint.MaxValue) return ResultCode.Full;
+
+            var data = Pager.GetData(dbPage!);
+            data.AsSpan(0, (int)bt.UsableSize).Clear();
+            BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(0, 4), oldHead);
+            dbPage!.BtPageHelper = null;
+            BinaryPrimitives.WriteUInt32BigEndian(
+                header.AsSpan(DbHeader.FreelistHeadOffset), pgno);
+            BinaryPrimitives.WriteUInt32BigEndian(
+                header.AsSpan(DbHeader.FreelistCountOffset), oldCount + 1);
+            return ResultCode.OK;
+        }
+        finally
+        {
+            bt.Pager.Unref(dbPage!);
+        }
+    }
+
+    internal uint FreelistCount()
+        => Bt?.Page1?.Data is { } data
+            ? BinaryPrimitives.ReadUInt32BigEndian(
+                data.AsSpan(DbHeader.FreelistCountOffset))
+            : 0;
 
     private static void InitPage(MemPage page, byte flags)
     {
