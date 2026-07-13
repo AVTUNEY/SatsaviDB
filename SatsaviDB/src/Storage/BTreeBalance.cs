@@ -431,6 +431,62 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
+    internal ResultCode TryCollapseRoot(MemPage root)
+    {
+        if (root.Leaf || root.NCell != 0)
+            return ResultCode.OK;
+
+        uint childPgno = BinaryPrimitives.ReadUInt32BigEndian(
+            root.Data!.AsSpan(root.HdrOffset + 8, 4));
+        if (childPgno <= 1 || childPgno > Bt!.NPage)
+            return ResultCode.Corrupt;
+
+        var rc = GetPage(childPgno, out var child);
+        if (rc != ResultCode.OK) return rc;
+        try
+        {
+            int headerSize = child!.Leaf ? 8 : 12;
+            int pointerEnd = root.HdrOffset + headerSize + child.NCell * 2;
+            int totalCellBytes = 0;
+            var cells = new List<BalanceCell>(child.NCell);
+            for (int i = 0; i < child.NCell; i++)
+            {
+                int offset = GetCellOffsetStatic(child, i);
+                var info = ParseCell(child, offset);
+                totalCellBytes += info.NSize;
+                var bytes = GC.AllocateUninitializedArray<byte>(info.NSize);
+                child.Data!.AsSpan(offset, info.NSize).CopyTo(bytes);
+                cells.Add(new BalanceCell(bytes, null));
+            }
+
+            if ((int)Bt.UsableSize - totalCellBytes < pointerEnd)
+                return ResultCode.OK;
+
+            uint rightChild = child.Leaf
+                ? 0
+                : BinaryPrimitives.ReadUInt32BigEndian(
+                    child.Data!.AsSpan(child.HdrOffset + 8, 4));
+
+            rc = Bt.Pager!.Write(root.DbPage!);
+            if (rc != ResultCode.OK) return rc;
+            InitPage(root, (byte)child.Flags);
+            rc = WriteCellsToPage(root, cells);
+            if (rc != ResultCode.OK) return rc;
+            if (!root.Leaf)
+                BinaryPrimitives.WriteUInt32BigEndian(
+                    root.Data!.AsSpan(root.HdrOffset + 8, 4), rightChild);
+
+            return FreePage(childPgno);
+        }
+        finally
+        {
+            ReleasePage(child);
+        }
+    }
+
+    internal void ConvertToEmptyLeaf(MemPage page, PageTypeFlags leafFlags)
+        => InitPage(page, (byte)(leafFlags | PageTypeFlags.Leaf));
+
     private static int ChooseLeafSplit(List<BalanceCell> cells, ushort insertedAt,
         ushort previousCellCount)
     {

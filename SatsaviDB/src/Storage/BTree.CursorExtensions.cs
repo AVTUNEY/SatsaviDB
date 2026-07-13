@@ -755,12 +755,113 @@ internal static class BtCursorExt
         BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdr + 3), page.NCell);
         CompactPage(page);
 
+        if (page.NCell == 0 && page.Leaf && cur.IPage > 0)
+        {
+            rc = ReclaimEmptyLeaf(cur);
+            if (rc != ResultCode.OK) return rc;
+            return ResultCode.OK;
+        }
+
         if (page.NCell == 0 || cur.Ix >= page.NCell)
             cur.EState = CursorState.Invalid;
         else
             cur.EState = CursorState.Valid;
 
         return ResultCode.OK;
+    }
+
+    private static ResultCode ReclaimEmptyLeaf(BtCursor cur)
+    {
+        var owner = cur.Pbtree!;
+        var emptyLeaf = cur.PPage!;
+        var parent = cur.ApPage[cur.IPage - 1]!;
+        int childIndex = FindChildIndex(parent, emptyLeaf.Pgno);
+        if (childIndex < 0)
+            return ResultCode.Corrupt;
+
+        var rc = cur.Bt!.Pager!.Write(parent.DbPage!);
+        if (rc != ResultCode.OK) return rc;
+
+        if (parent.NCell == 0)
+        {
+            if (GetRightChild(parent) != emptyLeaf.Pgno)
+                return ResultCode.Corrupt;
+
+            owner.ConvertToEmptyLeaf(parent, emptyLeaf.Flags);
+            rc = owner.FreePage(emptyLeaf.Pgno);
+            if (rc != ResultCode.OK) return rc;
+
+            owner.ReleasePage(emptyLeaf);
+            cur.IPage--;
+            cur.PPage = parent;
+            cur.ApPage[cur.IPage] = null;
+            cur.Ix = 0;
+            cur.EState = CursorState.Invalid;
+            return cur.IPage > 0 ? ReclaimEmptyLeaf(cur) : ResultCode.OK;
+        }
+
+        int separatorIndex;
+        if (childIndex == 0)
+        {
+            separatorIndex = 0;
+        }
+        else if (childIndex < parent.NCell)
+        {
+            // Cell i stores child i and the separator for child i+1. When a
+            // middle child disappears, retain the following separator but
+            // transfer the preceding child pointer into its cell before the
+            // preceding separator is removed.
+            separatorIndex = childIndex - 1;
+            int precedingOffset = BTree.GetCellOffsetStatic(parent, separatorIndex);
+            uint precedingChild = BinaryPrimitives.ReadUInt32BigEndian(
+                parent.Data!.AsSpan(precedingOffset, 4));
+            int followingOffset = BTree.GetCellOffsetStatic(parent, childIndex);
+            BinaryPrimitives.WriteUInt32BigEndian(
+                parent.Data.AsSpan(followingOffset, 4), precedingChild);
+        }
+        else
+        {
+            if (parent.NCell == 0)
+                return ResultCode.Corrupt;
+            separatorIndex = parent.NCell - 1;
+            int separatorOffset = BTree.GetCellOffsetStatic(parent, separatorIndex);
+            uint newRightChild = BinaryPrimitives.ReadUInt32BigEndian(
+                parent.Data!.AsSpan(separatorOffset, 4));
+            BinaryPrimitives.WriteUInt32BigEndian(
+                parent.Data.AsSpan(parent.HdrOffset + 8, 4), newRightChild);
+        }
+
+        rc = FreeCellOverflow(cur, parent, separatorIndex);
+        if (rc != ResultCode.OK) return rc;
+        DropCell(parent, separatorIndex);
+        parent.NCell--;
+        BinaryPrimitives.WriteUInt16BigEndian(
+            parent.Data!.AsSpan(parent.HdrOffset + 3, 2), parent.NCell);
+        CompactPage(parent);
+
+        rc = owner.FreePage(emptyLeaf.Pgno);
+        if (rc != ResultCode.OK) return rc;
+
+        if (cur.IPage == 1 && parent.NCell == 0)
+        {
+            rc = owner.TryCollapseRoot(parent);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        rc = owner.MoveToRootPub(cur);
+        if (rc != ResultCode.OK && rc != ResultCode.Empty) return rc;
+        cur.EState = CursorState.Invalid;
+        return ResultCode.OK;
+    }
+
+    private static int FindChildIndex(MemPage parent, uint childPgno)
+    {
+        for (int i = 0; i < parent.NCell; i++)
+        {
+            if (GetChildPgno(parent, i) == childPgno)
+                return i;
+        }
+        return GetRightChild(parent) == childPgno ? parent.NCell : -1;
     }
 
     public static void Close(this BtCursor cur)

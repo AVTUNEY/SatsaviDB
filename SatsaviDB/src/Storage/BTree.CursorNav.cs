@@ -72,7 +72,13 @@ internal sealed partial class BTree
         cur.Ix = 0;
         cur.IPage = 0;
         cur.CurIntKey = page!.IntKey;
-        cur.EState = page.NCell > 0 ? CursorState.Valid : CursorState.Invalid;
+        // An interior root with no separator cells still owns its right child.
+        // This shape can exist transiently when deletion removes one of the two
+        // children of a root and the remaining child is too large to collapse
+        // into page 1.
+        cur.EState = page.NCell > 0 || !page.Leaf
+            ? CursorState.Valid
+            : CursorState.Invalid;
         return cur.EState == CursorState.Invalid ? ResultCode.Empty : ResultCode.OK;
     }
 

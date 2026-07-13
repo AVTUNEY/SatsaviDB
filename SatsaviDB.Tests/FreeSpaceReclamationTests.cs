@@ -96,7 +96,7 @@ public sealed class FreeSpaceReclamationTests
     }
 
     [Fact]
-    public void FreelistCount_CurrentlyReportsZeroUntilPageFreelistExists()
+    public void DeletingSmallRows_ReclaimsNowEmptyLeafPages()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
 
@@ -108,7 +108,8 @@ public sealed class FreeSpaceReclamationTests
 
             DbHelper.Exec(conn, "DELETE FROM free_probe WHERE id > 5");
 
-            Assert.Equal("0", DbHelper.Scalar(conn, "PRAGMA freelist_count"));
+            Assert.True(int.Parse(DbHelper.Scalar(conn,
+                "PRAGMA freelist_count")!) > 0);
         }
         finally
         {
@@ -186,6 +187,80 @@ public sealed class FreeSpaceReclamationTests
         }
     }
 
+    [Fact]
+    public void DeleteAllSmallRows_ReclaimsLeafPagesAndReusesThemAfterReopen()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string path = Path.Combine(tempDir, "test.satsavi");
+
+        try
+        {
+            DbHelper.Exec(conn,
+                "CREATE TABLE leaf_reuse(id INTEGER PRIMARY KEY, payload TEXT)");
+            DbHelper.Exec(conn,
+                "CREATE INDEX leaf_reuse_payload ON leaf_reuse(payload)");
+            InsertMany(conn, "leaf_reuse", 4_000, 120);
+            int allocatedPages = PageCount(conn);
+
+            DbHelper.Exec(conn, "DELETE FROM leaf_reuse");
+            int freedPages = int.Parse(
+                DbHelper.Scalar(conn, "PRAGMA freelist_count")!);
+            Assert.True(freedPages > 20);
+            Assert.Equal("0", DbHelper.Scalar(conn,
+                "SELECT count(*) FROM leaf_reuse"));
+            Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+            conn.Dispose();
+
+            using var reopened = new SatsaviConnection(path);
+            reopened.Open();
+            Assert.Equal(freedPages, int.Parse(
+                DbHelper.Scalar(reopened, "PRAGMA freelist_count")!));
+            InsertMany(reopened, "leaf_reuse", 4_000, 120);
+
+            Assert.InRange(PageCount(reopened), 1, allocatedPages);
+            Assert.Equal("4000", DbHelper.Scalar(reopened,
+                "SELECT count(*) FROM leaf_reuse"));
+            Assert.Equal("4000", DbHelper.Scalar(reopened,
+                $"SELECT count(*) FROM leaf_reuse WHERE payload = '{MakePayload(120, 'x')}'"));
+            Assert.Equal("ok", DbHelper.Scalar(reopened,
+                "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            conn.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void RollbackDeleteAllSmallRows_RestoresTreeAndFreelist()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+
+        try
+        {
+            DbHelper.Exec(conn,
+                "CREATE TABLE leaf_rollback(id INTEGER PRIMARY KEY, payload TEXT)");
+            InsertMany(conn, "leaf_rollback", 2_000, 100);
+
+            DbHelper.Exec(conn, "BEGIN");
+            DbHelper.Exec(conn, "DELETE FROM leaf_rollback");
+            Assert.True(int.Parse(DbHelper.Scalar(conn,
+                "PRAGMA freelist_count")!) > 0);
+            DbHelper.Exec(conn, "ROLLBACK");
+
+            Assert.Equal("0", DbHelper.Scalar(conn, "PRAGMA freelist_count"));
+            Assert.Equal("2000", DbHelper.Scalar(conn,
+                "SELECT count(*) FROM leaf_rollback"));
+            Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            conn.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     private static void InsertPayload(SatsaviConnection conn, string table, int id, string payload)
     {
         using var cmd = conn.CreateCommand();
@@ -202,6 +277,24 @@ public sealed class FreeSpaceReclamationTests
         cmd.Parameters.AddWithValue("?1", id);
         cmd.Parameters.AddWithValue("?2", payload);
         cmd.ExecuteNonQuery();
+    }
+
+    private static void InsertMany(
+        SatsaviConnection conn, string table, int count, int payloadLength)
+    {
+        DbHelper.Exec(conn, "BEGIN");
+        using var command = conn.CreateCommand();
+        command.CommandText = $"INSERT INTO {table} VALUES (?1, ?2)";
+        command.Prepare();
+        string payload = MakePayload(payloadLength, 'x');
+        for (int i = 1; i <= count; i++)
+        {
+            command.Parameters.Clear();
+            command.Parameters.AddWithValue("?1", i);
+            command.Parameters.AddWithValue("?2", payload);
+            command.ExecuteNonQuery();
+        }
+        DbHelper.Exec(conn, "COMMIT");
     }
 
     private static int PageCount(SatsaviConnection conn)
