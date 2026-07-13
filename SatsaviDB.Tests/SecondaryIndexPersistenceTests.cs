@@ -29,7 +29,11 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
             DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER, name TEXT)");
             DbHelper.Exec(conn, "INSERT INTO items VALUES(1, 10, 'one')");
             DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
-            Assert.NotNull(conn.Schema.FindIndex("idx_items_score"));
+            var created = conn.Schema.FindIndex("idx_items_score");
+            Assert.NotNull(created);
+            Assert.True(created!.RootPage > 0);
+            Assert.True(long.Parse(DbHelper.Scalar(conn,
+                "SELECT rootpage FROM satsavi_master WHERE name = 'idx_items_score'")!) > 0);
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
@@ -259,7 +263,7 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
     }
 
     [Fact]
-    public void Reopen_AfterExpressionIndex_DoesNotLoadEmptyIndex()
+    public void Reopen_AfterExpressionIndex_LoadsDurableEntries()
     {
         var dbPath = Path.Combine(_tempDir, "expression_index_reopen.db");
 
@@ -272,8 +276,113 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
-        Assert.Null(reopened.Schema.FindIndex("idx_lower_name"));
+        var index = reopened.Schema.FindIndex("idx_lower_name");
+        Assert.NotNull(index);
+        Assert.True(index!.RootPage > 0);
+        Assert.Equal(2, index.Entries.Count);
         Assert.Equal("1", DbHelper.Scalar(reopened, "SELECT COUNT(*) FROM contacts WHERE lower(name) = 'alice'"));
+    }
+
+    [Fact]
+    public void Reopen_AfterPartialIndex_LoadsOnlyDurableMatchingEntries()
+    {
+        var dbPath = Path.Combine(_tempDir, "partial_index_reopen.db");
+
+        using (var conn = DbHelper.OpenFile(dbPath))
+        {
+            DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER, active INTEGER)");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(1, 10, 1)");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 20, 0)");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(3, 30, 1)");
+            DbHelper.Exec(conn, "CREATE INDEX idx_active_score ON items(score) WHERE active = 1");
+        }
+
+        using var reopened = DbHelper.OpenFile(dbPath);
+        var index = reopened.Schema.FindIndex("idx_active_score");
+        Assert.NotNull(index);
+        Assert.True(index!.RootPage > 0);
+        Assert.Equal(2, index.Entries.Count);
+        Assert.Equal("2", DbHelper.Scalar(reopened,
+            "SELECT COUNT(*) FROM items WHERE active = 1 AND score >= 10"));
+        Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public void Reopen_AfterPersistentIndexRootSplits_LoadsEveryEntry()
+    {
+        var dbPath = Path.Combine(_tempDir, "split_index_reopen.db");
+
+        using (var conn = DbHelper.OpenFile(dbPath))
+        {
+            DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER)");
+            DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
+            using var tx = conn.BeginTransaction();
+            for (int i = 1; i <= 600; i++)
+                DbHelper.Exec(conn, $"INSERT INTO items VALUES({i}, {i % 37})");
+            tx.Commit();
+            Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+        }
+
+        using var reopened = DbHelper.OpenFile(dbPath);
+        var index = reopened.Schema.FindIndex("idx_items_score");
+        Assert.NotNull(index);
+        Assert.Equal(600, index!.Entries.Count);
+        Assert.Equal("17", DbHelper.Scalar(reopened,
+            "SELECT COUNT(*) FROM items WHERE score = 5"));
+        Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public void Reopen_PersistentIndexOverflowRecord_PreservesLargeKey()
+    {
+        var dbPath = Path.Combine(_tempDir, "overflow_index_reopen.db");
+        string largeKey = new('x', 20_000);
+
+        using (var conn = DbHelper.OpenFile(dbPath))
+        {
+            DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT)");
+            using var insert = conn.CreateCommand();
+            insert.CommandText = "INSERT INTO items VALUES(1, ?1)";
+            insert.Parameters.AddWithValue("?1", largeKey);
+            insert.ExecuteNonQuery();
+            DbHelper.Exec(conn, "CREATE INDEX idx_items_value ON items(value)");
+        }
+
+        using var reopened = DbHelper.OpenFile(dbPath);
+        var index = reopened.Schema.FindIndex("idx_items_value");
+        Assert.NotNull(index);
+        Assert.Single(index!.Entries);
+        Assert.Equal(20_000, index.Entries[0].Keys[0].N);
+        Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public void RollbackToSavepoint_ReloadsPersistentIndexCache()
+    {
+        var dbPath = Path.Combine(_tempDir, "savepoint_index_rollback.db");
+
+        using (var conn = DbHelper.OpenFile(dbPath))
+        {
+            DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER)");
+            DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
+            DbHelper.Exec(conn, "BEGIN");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(1, 10)");
+            DbHelper.Exec(conn, "SAVEPOINT changed_index");
+            DbHelper.Exec(conn, "UPDATE items SET score = 11 WHERE id = 1");
+            DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 20)");
+            DbHelper.Exec(conn, "ROLLBACK TO SAVEPOINT changed_index");
+
+            var index = conn.Schema.FindIndex("idx_items_score");
+            Assert.NotNull(index);
+            Assert.Single(index!.Entries);
+            Assert.Equal("1", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE score = 10"));
+            Assert.Equal("0", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE score IN (11, 20)"));
+            DbHelper.Exec(conn, "COMMIT");
+        }
+
+        using var reopened = DbHelper.OpenFile(dbPath);
+        Assert.Equal("1", DbHelper.Scalar(reopened, "SELECT COUNT(*) FROM items WHERE score = 10"));
+        Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
     }
 
     [Fact]

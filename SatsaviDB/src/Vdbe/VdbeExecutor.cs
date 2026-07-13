@@ -1897,6 +1897,27 @@ public sealed partial class VdbeExecutor
                         {
                             var idxInfo = sconn2.Schema.FindIndex(op.P4.Z ?? "");
                             cur.IndexData = idxInfo;
+                            if (idxInfo?.RootPage > 0 && _v.Btree != null)
+                            {
+                                cur.PgnoRoot = (uint)idxInfo.RootPage;
+                                cur.IsTable = false;
+                                bool writeCursor = _v.Btree.TxnState() ==
+                                    (int)TransactionStatePublic.Write;
+                                var openRc = _v.Btree.OpenCursor(
+                                    out BtCursor? persistentCursor,
+                                    cur.PgnoRoot,
+                                    writeCursor,
+                                    keyInfo: null,
+                                    _v.CursorPool);
+                                if (openRc != ResultCode.OK || persistentCursor == null)
+                                {
+                                    _v.ZErrMsg = $"cannot open persistent index '{idxInfo.Name}': {openRc}";
+                                    _v.Rc = (int)openRc;
+                                    _v.EVdbeState = VdbeState.Halt;
+                                    return StepResult.Error;
+                                }
+                                cur.PBtCursor = persistentCursor;
+                            }
                         }
 
                         cur.IndexReadIdx = 0;
@@ -2302,7 +2323,8 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
-                        if (TryReadColumnFast(cur, op.P2, ref aMem[op.P3], _v.CacheCtr))
+                        if (cur.IndexData == null &&
+                            TryReadColumnFast(cur, op.P2, ref aMem[op.P3], _v.CacheCtr))
                             break;
 
                         goto case Opcode.Column;
@@ -2316,6 +2338,7 @@ public sealed partial class VdbeExecutor
                             aOp[nextPc].P1 == op.P3 &&
                             aOp[nextPc].P2 == 1 &&
                             cur != null &&
+                            cur.IndexData == null &&
                             !cur.NullRow)
                         {
                             if (_v.PResultRow == null || _v.PResultRow.Length < 1)
@@ -2423,18 +2446,23 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
+                        // Persistent secondary-index storage is currently keyed
+                        // by table rowid, while query execution remains ordered
+                        // by IndexInfo.Entries. Do not interpret the durability
+                        // cursor as the logical index scan cursor.
+                        if (cur.IndexData != null && !cur.NullRow)
+                        {
+                            var entry = cur.IndexData.Entries[cur.IndexReadIdx];
+                            int idxCol = op.P2;
+                            if (idxCol < entry.Keys.Length)
+                                Copy(entry.Keys[idxCol], ref aMem[op.P3]);
+                            else
+                                aMem[op.P3].SetNull();
+                            break;
+                        }
+
                         if (cur.PBtCursor == null)
                         {
-                            if (cur.IndexData != null && !cur.NullRow)
-                            {
-                                var entry = cur.IndexData.Entries[cur.IndexReadIdx];
-                                int idxCol = op.P2;
-                                if (idxCol < entry.Keys.Length)
-                                    Copy(entry.Keys[idxCol], ref aMem[op.P3]);
-                                else
-                                    aMem[op.P3].SetNull();
-                                break;
-                            }
                             aMem[op.P3].SetNull();
                             break;
                         }
@@ -3221,6 +3249,17 @@ public sealed partial class VdbeExecutor
                         }
 
                         int pos = cur.IndexData.FindInsertPos(keys, rowid, nCols);
+                        if (cur.PBtCursor != null)
+                        {
+                            var persistRc = PersistentIndexStore.Upsert(cur.PBtCursor, keys, rowid);
+                            if (persistRc != ResultCode.OK)
+                            {
+                                _v.ZErrMsg = $"persistent index insert failed: {persistRc}";
+                                _v.Rc = (int)persistRc;
+                                _v.EVdbeState = VdbeState.Halt;
+                                return StepResult.Error;
+                            }
+                        }
                         var entry = new IndexEntry(keys, rowid);
                         if (pos == cur.IndexData.Entries.Count)
                             cur.IndexData.Entries.Add(entry);
@@ -3243,6 +3282,17 @@ public sealed partial class VdbeExecutor
                         if (pos >= 0)
                         {
                             var removed = cur.IndexData.Entries[pos];
+                            if (cur.PBtCursor != null)
+                            {
+                                var persistRc = PersistentIndexStore.Delete(cur.PBtCursor, rowid);
+                                if (persistRc != ResultCode.OK)
+                                {
+                                    _v.ZErrMsg = $"persistent index delete failed: {persistRc}";
+                                    _v.Rc = (int)persistRc;
+                                    _v.EVdbeState = VdbeState.Halt;
+                                    return StepResult.Error;
+                                }
+                            }
                             cur.IndexData.Entries.RemoveAt(pos);
                             if (_v.Db is SatsaviConnection idxDeleteConn)
                                 idxDeleteConn.RecordIndexDelete(cur.IndexData, removed);
@@ -3474,7 +3524,20 @@ public sealed partial class VdbeExecutor
                         {
                             case 0: _v.Btree.BeginSavepoint(spName); break;
                             case 1: _v.Btree.ReleaseSavepoint(spName); break;
-                            case 2: _v.Btree.RollbackSavepoint(spName); break;
+                            case 2:
+                                {
+                                    var rollbackRc = _v.Btree.RollbackSavepoint(spName);
+                                    if (rollbackRc != ResultCode.OK)
+                                    {
+                                        _v.ZErrMsg = $"cannot roll back savepoint: {rollbackRc}";
+                                        _v.Rc = (int)rollbackRc;
+                                        _v.EVdbeState = VdbeState.Halt;
+                                        return StepResult.Error;
+                                    }
+                                    if (_v.Db is SatsaviConnection rollbackConnection)
+                                        rollbackConnection.ReloadIndexesAfterStorageRollback();
+                                    break;
+                                }
                         }
 
                         break;
@@ -3567,9 +3630,17 @@ public sealed partial class VdbeExecutor
 
                             if (tblTag != null && _v.Db is global::SatsaviDB.SatsaviConnection sconn2)
                             {
-                                var tbl = sconn2.Schema.FindTable(tblTag) ??
-                                          sconn2.Schema.FindTable(op.P4.Z ?? tblTag);
-                                if (tbl != null) tbl.RootPage = (int)rootPage;
+                                if (op.P3 == 1)
+                                {
+                                    var index = sconn2.Schema.FindIndex(tblTag);
+                                    if (index != null) index.RootPage = (int)rootPage;
+                                }
+                                else
+                                {
+                                    var tbl = sconn2.Schema.FindTable(tblTag) ??
+                                              sconn2.Schema.FindTable(op.P4.Z ?? tblTag);
+                                    if (tbl != null) tbl.RootPage = (int)rootPage;
+                                }
                             }
                         }
 

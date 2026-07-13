@@ -386,6 +386,9 @@ internal static class DdlCompiler
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
+        int indexRootReg = b.AllocReg(1);
+        b.AddOp4Str(Opcode.CreateBtree, 1, indexRootReg, 1, ci.Index);
+
         int tblCsr = 0;
         int idxCsr = 1;
         b.AllocCursor(2);
@@ -439,7 +442,7 @@ internal static class DdlCompiler
             b.AddOp4Str(Opcode.String8, 0, mBaseReg, 0, "index");
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 1, 0, ci.Index);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 2, 0, ci.Table);
-            b.AddOp2(Opcode.Integer, 0, mBaseReg + 3);
+            b.AddOp2(Opcode.IntCopy, indexRootReg, mBaseReg + 3);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 4, 0, idxSql);
             b.AddOp4Str(Opcode.OpenWrite, 2, 1, 0, "satsavi_master");
             b.AddOp3(Opcode.NewRowid, 2, mRowidReg, 0);
@@ -456,7 +459,9 @@ internal static class DdlCompiler
     {
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
-        bool indexExists = schema.FindIndex(di.Index) != null;
+        var existingIndex = schema.FindIndex(di.Index);
+        bool indexExists = existingIndex != null;
+        int indexRootPage = existingIndex?.RootPage ?? 0;
         if (!di.IfExists || indexExists)
             schema.DropIndex(di.Index);
 
@@ -481,6 +486,11 @@ internal static class DdlCompiler
             b.AddOp2(Opcode.Next, 0, loopTop);
             b.ResolveLabel(endLbl);
             b.AddOp1(Opcode.Close, 0);
+            if (indexRootPage > 0)
+            {
+                int movedRootReg = b.AllocReg(1);
+                b.AddOp2(Opcode.Destroy, indexRootPage, movedRootReg);
+            }
         }
 
         b.AddOp0(Opcode.Halt);

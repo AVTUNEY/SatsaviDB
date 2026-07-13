@@ -7,6 +7,7 @@ public class IndexInfo
     public string Name = "";
     public string TableName = "";
     public int TableRootPage;
+    public int RootPage;
     public bool Unique;
     public List<string> Columns = new();
     public List<int> ColumnIndexes = new();

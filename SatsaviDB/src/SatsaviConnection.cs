@@ -289,7 +289,7 @@ public sealed class SatsaviConnection : IDisposable
 
         try
         {
-            var indexRows = new List<(string Name, string Sql)>();
+            var indexRows = new List<(string Name, string Sql, int RootPage)>();
             using var cmd = new SatsaviCommand { Connection = this, BypassOperationLease = true };
             cmd.CommandText = "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master";
             using var reader = cmd.ExecuteReader();
@@ -316,21 +316,36 @@ public sealed class SatsaviConnection : IDisposable
                 }
                 else if (string.Equals(type, "index", StringComparison.OrdinalIgnoreCase))
                 {
-                    indexRows.Add((name, sql));
+                    if (rootPage < 0 || rootPage > int.MaxValue)
+                        throw new SatsaviException($"Malformed schema row for index '{name}': invalid root page {rootPage}.", ResultCode.Corrupt);
+                    indexRows.Add((name, sql, (int)rootPage));
                 }
             }
 
             for (int i = 0; i < indexRows.Count; i++)
             {
-                var idx = ParseCreateIndex(indexRows[i].Sql, indexRows[i].Name);
+                var idx = ParseCreateIndex(indexRows[i].Sql, indexRows[i].Name, indexRows[i].RootPage);
                 if (idx == null)
                     throw new SatsaviException($"Malformed schema row for index '{indexRows[i].Name}'.", ResultCode.Corrupt);
                 if (Schema.FindIndex(idx.Name) != null)
                     throw new SatsaviException($"Malformed schema: duplicate index '{idx.Name}'.", ResultCode.Corrupt);
-                if (!CanRebuildSimpleIndex(idx))
-                    continue;
                 Schema.AddIndex(idx);
-                RebuildSimpleIndexEntries(idx);
+                if (idx.RootPage > 0)
+                {
+                    var loadRc = PersistentIndexStore.Load(_btree!, idx);
+                    if (loadRc != ResultCode.OK)
+                        throw new SatsaviException($"Cannot load persistent index '{idx.Name}'.", loadRc);
+                }
+                else if (CanRebuildSimpleIndex(idx))
+                {
+                    RebuildSimpleIndexEntries(idx);
+                }
+                else
+                {
+                    // Legacy rootpage=0 expression/partial indexes were never
+                    // persisted and remain unavailable after reopen.
+                    Schema.DropIndex(idx.Name);
+                }
             }
         }
         catch (SatsaviException)
@@ -345,7 +360,7 @@ public sealed class SatsaviConnection : IDisposable
         }
     }
 
-    private IndexInfo? ParseCreateIndex(string sql, string name)
+    private IndexInfo? ParseCreateIndex(string sql, string name, int rootPage)
     {
         try
         {
@@ -361,6 +376,7 @@ public sealed class SatsaviConnection : IDisposable
                 Name = ci.Index.Length > 0 ? ci.Index : name,
                 TableName = ci.Table,
                 TableRootPage = table.RootPage,
+                RootPage = rootPage,
                 Unique = ci.Unique,
                 WhereExpr = ci.Where,
             };
@@ -449,6 +465,12 @@ public sealed class SatsaviConnection : IDisposable
             var root = (uint)table.RootPage;
             if (!roots.Contains(root))
                 roots.Add(root);
+        }
+        foreach (var index in Schema.AllIndexes())
+        {
+            if (index.RootPage <= 0) continue;
+            var root = (uint)index.RootPage;
+            if (!roots.Contains(root)) roots.Add(root);
         }
 
         var rc = _btree.IntegrityCheck(roots.ToArray(), maxErr: 100, out var nErr, out var msg);
@@ -1028,8 +1050,34 @@ public sealed class SatsaviConnection : IDisposable
         {
             index.Entries.Clear();
             index.InvalidateExactKeyCache();
-            if (CanRebuildSimpleIndex(index))
+            if (index.RootPage > 0)
+            {
+                var loadRc = PersistentIndexStore.Load(_btree!, index);
+                if (loadRc != ResultCode.OK)
+                    throw new SatsaviException($"Cannot rebase persistent index '{index.Name}'.", loadRc);
+            }
+            else if (CanRebuildSimpleIndex(index))
                 RebuildSimpleIndexEntries(index);
+        }
+    }
+
+    internal void ReloadIndexesAfterStorageRollback()
+    {
+        if (_btree == null) return;
+        foreach (var index in Schema.AllIndexes().ToArray())
+        {
+            index.Entries.Clear();
+            index.InvalidateExactKeyCache();
+            if (index.RootPage > 0)
+            {
+                var loadRc = PersistentIndexStore.Load(_btree, index);
+                if (loadRc != ResultCode.OK)
+                    throw new SatsaviException($"Cannot reload persistent index '{index.Name}' after rollback.", loadRc);
+            }
+            else if (CanRebuildSimpleIndex(index))
+            {
+                RebuildSimpleIndexEntries(index);
+            }
         }
     }
 
