@@ -74,6 +74,16 @@ public sealed class SatsaviConnection : IDisposable
     public string LockingMode { get; internal set; } = "normal";
     public string Encoding { get; internal set; } = "UTF-8";
     public int WalAutoCheckpoint { get; internal set; } = 1000;
+    public int Synchronous
+    {
+        get => _synchronous;
+        internal set
+        {
+            _synchronous = Math.Clamp(value, 0, 3);
+            _btree?.SetSynchronous(_synchronous);
+        }
+    }
+    private int _synchronous = 2;
     public bool VerifyIntegrityOnOpen { get; set; }
 
     public string? LastFtsQuery { get; internal set; }
@@ -1047,6 +1057,11 @@ public sealed class SatsaviConnection : IDisposable
         if (_openedVfs == null || _btree == null)
             throw new SatsaviException("database storage is not open", ResultCode.Misuse);
 
+        // The physical writer BTree may be the process-shared owner rather than
+        // this connection's read BTree, so apply the connection-local policy on
+        // every attachment.
+        _btree.SetSynchronous(_synchronous);
+
         // The shared writer lease guarantees that the published WAL head cannot
         // advance while this connection rebases. Refresh the WAL index and drop
         // cached page images; BTree will reload page 1 and NPage lazily from the
@@ -1076,36 +1091,46 @@ public sealed class SatsaviConnection : IDisposable
 
     private IDisposable AcquireWriterGate(string path)
     {
+        IDisposable? writerTurn = null;
         var wait = _busyTimeout > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
-        while (true)
+        try
         {
             try
             {
-                var index = new WalIndexFile(path);
-                try
-                {
-                    var lease = index.AcquireWriter(0, default);
-                    return new WalWriterLease(index, lease);
-                }
-                catch
-                {
-                    index.Dispose();
-                    throw;
-                }
-            }
-            catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
-                wait != null && wait.ElapsedMilliseconds < _busyTimeout)
-            {
-                int remaining = _busyTimeout - (int)wait.ElapsedMilliseconds;
-                Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
+                writerTurn = SharedWriterStorageRegistry.AcquireWriterTurn(path, _busyTimeout);
             }
             catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
             {
                 _btree?.Bt?.Pager?.RecordExternalLockContention(wait?.ElapsedMilliseconds ?? 0);
-                throw new SatsaviException(
-                    "another connection owns this database's writer role; use one long-lived writer connection",
-                    ResultCode.Busy);
+                throw;
             }
+            while (true)
+            {
+                try
+                {
+                    var lease = SharedWriterStorageRegistry.AcquireCrossProcessWriter(path);
+                    var result = new WalWriterLease(lease, writerTurn!);
+                    writerTurn = null;
+                    return result;
+                }
+                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
+                    wait != null && wait.ElapsedMilliseconds < _busyTimeout)
+                {
+                    int remaining = _busyTimeout - (int)wait.ElapsedMilliseconds;
+                    Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
+                }
+                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+                {
+                    _btree?.Bt?.Pager?.RecordExternalLockContention(wait?.ElapsedMilliseconds ?? 0);
+                    throw new SatsaviException(
+                        "another process owns this database's writer role",
+                        ResultCode.Busy);
+                }
+            }
+        }
+        finally
+        {
+            writerTurn?.Dispose();
         }
     }
 
@@ -1121,14 +1146,20 @@ public sealed class SatsaviConnection : IDisposable
         public void Dispose() { }
     }
 
-    private sealed class WalWriterLease(WalIndexFile index, IDisposable lease) : IDisposable
+    private sealed class WalWriterLease(IDisposable lease, IDisposable writerTurn) : IDisposable
     {
         private int _disposed;
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            lease.Dispose();
-            index.Dispose();
+            try
+            {
+                lease.Dispose();
+            }
+            finally
+            {
+                writerTurn.Dispose();
+            }
         }
     }
 

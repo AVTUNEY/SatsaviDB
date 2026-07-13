@@ -38,6 +38,7 @@ internal static class Program
         conn.Open();
         if (options.JournalMode == "wal")
             Exec(conn, "PRAGMA journal_mode=WAL");
+        Exec(conn, $"PRAGMA synchronous={options.SynchronousMode}");
 
         var benchmarks = new BenchmarkCase[]
         {
@@ -155,7 +156,7 @@ internal static class Program
             return 0;
         }
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} cache_size={options.CacheSize?.ToString() ?? "default"} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
         Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size");
 
         Seed(conn, options.Rows);
@@ -183,6 +184,7 @@ internal static class Program
                 journalCmd.CommandText = "PRAGMA journal_mode=WAL";
                 journalCmd.ExecuteNonQuery();
             }
+            Exec(sqlite, $"PRAGMA synchronous={options.SynchronousMode}");
             Seed(sqlite, options.Rows);
 
             foreach (var benchmark in benchmarks)
@@ -1476,6 +1478,7 @@ internal static class Program
         public string? ScenarioFilter { get; private init; }
         public string StorageMode { get; private init; } = "memory";
         public string JournalMode { get; private init; } = "rollback";
+        public string SynchronousMode { get; private init; } = "FULL";
         public int? CacheSize { get; private init; }
         public bool InstrumentVfs { get; private init; }
 
@@ -1490,6 +1493,7 @@ internal static class Program
             string? scenario = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SCENARIO");
             string storageMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_STORAGE") ?? "memory";
             string journalMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_JOURNAL") ?? "rollback";
+            string synchronousMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SYNCHRONOUS") ?? "FULL";
             int? cacheSize = ReadNullableInt("SATSAVI_BENCH_CACHE_SIZE");
             bool instrumentVfs = ReadBool("SATSAVI_BENCH_INSTRUMENT_VFS");
 
@@ -1506,6 +1510,7 @@ internal static class Program
                 else if (args[i] == "--no-sqlite") sqlite = false;
                 else if (args[i] == "--storage" && i + 1 < args.Length) storageMode = args[++i];
                 else if (args[i] == "--journal" && i + 1 < args.Length) journalMode = args[++i];
+                else if (args[i] == "--synchronous" && i + 1 < args.Length) synchronousMode = args[++i];
                 else if (args[i] == "--cache-size" && i + 1 < args.Length && int.TryParse(args[++i], out var cs)) cacheSize = cs;
                 else if (args[i] == "--instrument-vfs") instrumentVfs = true;
                 else if (args[i] == "--no-instrument-vfs") instrumentVfs = false;
@@ -1513,6 +1518,9 @@ internal static class Program
 
             storageMode = string.Equals(storageMode, "file", StringComparison.OrdinalIgnoreCase) ? "file" : "memory";
             journalMode = string.Equals(journalMode, "wal", StringComparison.OrdinalIgnoreCase) ? "wal" : "rollback";
+            synchronousMode = synchronousMode.Trim().ToUpperInvariant();
+            if (synchronousMode is not ("OFF" or "NORMAL" or "FULL" or "EXTRA"))
+                synchronousMode = "FULL";
 
             return new BenchmarkOptions
             {
@@ -1525,6 +1533,7 @@ internal static class Program
                 ScenarioFilter = string.IsNullOrWhiteSpace(scenario) ? null : scenario.Trim(),
                 StorageMode = storageMode,
                 JournalMode = journalMode,
+                SynchronousMode = synchronousMode,
                 CacheSize = cacheSize.HasValue ? Math.Max(1, cacheSize.Value) : null,
                 InstrumentVfs = instrumentVfs,
             };

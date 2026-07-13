@@ -82,7 +82,7 @@ public sealed class CountingVfs : IVirtualFileSystem
         public ResultCode Sync(SyncFlags flags)
         {
             Interlocked.Increment(ref _metrics.SyncCalls);
-            if ((flags & SyncFlags.Full) != 0)
+            if (((SyncFlags)((int)flags & 0x0f)) == SyncFlags.Full)
                 Interlocked.Increment(ref _metrics.FullSyncCalls);
             return _inner.Sync(flags);
         }

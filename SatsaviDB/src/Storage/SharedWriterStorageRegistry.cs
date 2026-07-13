@@ -8,6 +8,8 @@ internal static class SharedWriterStorageRegistry
     internal sealed class Entry
     {
         internal readonly object Gate = new();
+        internal readonly WriterAdmissionQueue WriterQueue = new();
+        internal WalIndexFile? WriterIndex;
         internal BTree? Owner;
         internal BTree? LastWriter;
         internal int References;
@@ -18,6 +20,21 @@ internal static class SharedWriterStorageRegistry
     private static readonly object RegistryGate = new();
 
     private static string Normalize(string path) => Path.GetFullPath(path);
+
+    internal static IDisposable AcquireWriterTurn(string path, int timeoutMilliseconds)
+    {
+        var entry = Entries.GetOrAdd(Normalize(path), static _ => new Entry());
+        return entry.WriterQueue.Acquire(timeoutMilliseconds);
+    }
+
+    internal static IDisposable AcquireCrossProcessWriter(string path)
+    {
+        var entry = Entries.GetOrAdd(Normalize(path), static _ => new Entry());
+        WalIndexFile index;
+        lock (entry.Gate)
+            index = entry.WriterIndex ??= new WalIndexFile(path);
+        return index.AcquireWriter(0, default);
+    }
 
     internal static void Register(string path)
     {
@@ -32,6 +49,7 @@ internal static class SharedWriterStorageRegistry
     {
         string key = Normalize(path);
         BTree? close = null;
+        WalIndexFile? closeIndex = null;
         lock (RegistryGate)
         {
             if (!Entries.TryGetValue(key, out var entry)) return;
@@ -43,10 +61,13 @@ internal static class SharedWriterStorageRegistry
                 {
                     close = entry.Owner;
                     entry.Owner = null;
+                    closeIndex = entry.WriterIndex;
+                    entry.WriterIndex = null;
                 }
             }
         }
         close?.Close();
+        closeIndex?.Dispose();
     }
 
     internal static void SimulateCrashClose(string path)
@@ -122,6 +143,85 @@ internal static class SharedWriterStorageRegistry
                 tree.Bt = original;
                 if (original != null)
                     tree.RefreshReadSnapshot(forceCacheReload: true);
+            }
+        }
+    }
+
+    internal sealed class WriterAdmissionQueue
+    {
+        private readonly object _gate = new();
+        private readonly HashSet<long> _abandoned = new();
+        private long _nextTicket;
+        private long _servingTicket;
+
+        internal IDisposable Acquire(int timeoutMilliseconds)
+        {
+            lock (_gate)
+            {
+                long ticket = _nextTicket++;
+                if (ticket == _servingTicket)
+                    return new WriterTurn(this, ticket);
+
+                var timer = timeoutMilliseconds > 0
+                    ? System.Diagnostics.Stopwatch.StartNew()
+                    : null;
+                while (ticket != _servingTicket)
+                {
+                    int waitMilliseconds;
+                    if (timeoutMilliseconds < 0)
+                    {
+                        waitMilliseconds = Timeout.Infinite;
+                    }
+                    else
+                    {
+                        int elapsed = timer == null ? 0 : (int)timer.ElapsedMilliseconds;
+                        waitMilliseconds = timeoutMilliseconds - elapsed;
+                        if (waitMilliseconds <= 0)
+                        {
+                            Abandon(ticket);
+                            throw new SatsaviException(
+                                "another connection owns this database's writer role",
+                                ResultCode.Busy);
+                        }
+                    }
+
+                    Monitor.Wait(_gate, waitMilliseconds);
+                }
+                return new WriterTurn(this, ticket);
+            }
+        }
+
+        private void Abandon(long ticket)
+        {
+            _abandoned.Add(ticket);
+            AdvancePastAbandoned();
+            Monitor.PulseAll(_gate);
+        }
+
+        private void Release(long ticket)
+        {
+            lock (_gate)
+            {
+                if (ticket != _servingTicket) return;
+                _servingTicket++;
+                AdvancePastAbandoned();
+                Monitor.PulseAll(_gate);
+            }
+        }
+
+        private void AdvancePastAbandoned()
+        {
+            while (_abandoned.Remove(_servingTicket))
+                _servingTicket++;
+        }
+
+        private sealed class WriterTurn(WriterAdmissionQueue owner, long ticket) : IDisposable
+        {
+            private int _disposed;
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                    owner.Release(ticket);
             }
         }
     }

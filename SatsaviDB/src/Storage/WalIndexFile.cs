@@ -136,7 +136,11 @@ internal sealed unsafe class WalIndexFile : IDisposable
         Span<byte> header = stackalloc byte[HeaderSize];
         EncodeHeader(header, next);
         RandomAccess.Write(_stream.SafeFileHandle, header, offset);
-        _stream.Flush(flushToDisk: true);
+        // The shared index is coordination/cache state, not the durable source
+        // of truth. FULL commits synchronize the WAL before publication and a
+        // missing or torn index is rebuilt from that WAL during recovery. An
+        // fsync here serialized every commit (including NORMAL/OFF) and doubled
+        // the durability barrier without improving recoverability.
         return next;
     }
 

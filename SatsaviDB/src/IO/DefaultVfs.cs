@@ -191,7 +191,8 @@ internal sealed class DefaultFile : IVirtualFile
     {
         try
         {
-            _stream.Flush(flushToDisk: (flags & SyncFlags.Full) != 0);
+            var syncType = (SyncFlags)((int)flags & 0x0f);
+            _stream.Flush(flushToDisk: syncType == SyncFlags.Full);
             return ResultCode.OK;
         }
         catch (IOException) { return ResultCode.IoErr; }

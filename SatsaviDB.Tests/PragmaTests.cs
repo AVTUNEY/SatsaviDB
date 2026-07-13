@@ -90,8 +90,13 @@ public sealed class PragmaExtrasTests : IDisposable
     public void Pragma_Synchronous_Set()
     {
         DbHelper.Exec(_conn, "PRAGMA synchronous = NORMAL");
-        var r = DbHelper.Scalar(_conn, "PRAGMA synchronous");
-        Assert.NotNull(r);
+        Assert.Equal("1", DbHelper.Scalar(_conn, "PRAGMA synchronous"));
+        DbHelper.Exec(_conn, "PRAGMA synchronous = FULL");
+        Assert.Equal("2", DbHelper.Scalar(_conn, "PRAGMA synchronous"));
+        DbHelper.Exec(_conn, "PRAGMA synchronous = OFF");
+        Assert.Equal("0", DbHelper.Scalar(_conn, "PRAGMA synchronous"));
+        DbHelper.Exec(_conn, "PRAGMA synchronous = 3");
+        Assert.Equal("3", DbHelper.Scalar(_conn, "PRAGMA synchronous"));
     }
 
     [Fact]

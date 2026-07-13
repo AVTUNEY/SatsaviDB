@@ -371,9 +371,12 @@ internal sealed class Pager : IDisposable
                 if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
                 if (!noSync)
                 {
-                    rc = _wal.Sync(SyncType(_flags));
-                    if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
-                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+                    if ((_flags & PagerFlags.SynchronousMask) >= PagerFlags.SynchronousFull)
+                    {
+                        rc = _wal.Sync(SyncType(_flags));
+                        if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
+                        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+                    }
                     rc = _wal.PublishCommit();
                     if (rc != ResultCode.OK)
                     {
@@ -385,7 +388,9 @@ internal sealed class Pager : IDisposable
             else
             {
                 var rc = ResultCode.OK;
-                if (!noSync)
+                bool syncEnabled = !noSync &&
+                    (_flags & PagerFlags.SynchronousMask) != PagerFlags.SynchronousOff;
+                if (syncEnabled)
                 {
                     rc = SyncJournal();
                     if (rc != ResultCode.OK) return rc;
@@ -395,9 +400,12 @@ internal sealed class Pager : IDisposable
                 rc = WriteDirtyPages();
                 if (rc != ResultCode.OK) return rc;
 
-                rc = _fd!.Sync(SyncType(_flags));
-                if (rc != ResultCode.OK) return rc;
-                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseSync);
+                if (syncEnabled)
+                {
+                    rc = _fd!.Sync(SyncType(_flags));
+                    if (rc != ResultCode.OK) return rc;
+                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseSync);
+                }
             }
         }
 
@@ -554,6 +562,17 @@ internal sealed class Pager : IDisposable
     }
 
     public void SetCacheSize(int n) => _pcache.SetCacheSize(n);
+    public void SetSynchronous(int level)
+    {
+        var mode = level switch
+        {
+            <= 0 => PagerFlags.SynchronousOff,
+            1 => PagerFlags.SynchronousNormal,
+            2 => PagerFlags.SynchronousFull,
+            _ => PagerFlags.SynchronousExtra,
+        };
+        _flags = (_flags & ~PagerFlags.SynchronousMask) | mode;
+    }
     public int SetSpillSize(int n) { _pcache.SetSpillSize(n); return (int)_pageSize; }
     public void SetMmapLimit(long limit) { }
     public void Shrink() => _pcache.Shrink();
