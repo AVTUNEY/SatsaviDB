@@ -76,6 +76,73 @@ public sealed class WalIndexFileTests
     }
 
     [Fact]
+    public void StagedHead_RemainsInvisibleUntilAtomicPromotion()
+    {
+        string directory = CreateDirectory();
+        string database = Path.Combine(directory, "staged.satsavi");
+        try
+        {
+            using var index = new WalIndexFile(database);
+            var initial = index.Publish(4, 21, 22, 1, 3,
+                new[] { (FrameNo: 1u, Pgno: 1u) });
+            var frames = new[]
+            {
+                (FrameNo: 1u, Pgno: 1u),
+                (FrameNo: 2u, Pgno: 7u),
+            };
+
+            Assert.True(index.TryStage(initial.Sequence, 4, 21, 22, 2, 4,
+                out var staged, frames));
+
+            var stillPublished = index.ReadState();
+            Assert.Equal(initial.Sequence, stillPublished.Sequence);
+            Assert.Equal((uint)1, stillPublished.CommittedFrame);
+            Assert.Equal((uint)2, index.ReadStagedState().CommittedFrame);
+
+            Assert.True(index.TryPromoteStaged(initial.Sequence, staged.Sequence,
+                out var promoted, frames));
+            Assert.Equal((uint)2, promoted.CommittedFrame);
+            Assert.Equal((uint)4, promoted.DatabasePages);
+            Assert.True(index.ReadStagedState().IsEmpty);
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
+    public void StagedPromotion_RejectsAChangedPublishedBaseline()
+    {
+        string directory = CreateDirectory();
+        string database = Path.Combine(directory, "staged-cas.satsavi");
+        try
+        {
+            using var index = new WalIndexFile(database);
+            var initial = index.Publish(2, 31, 32, 1, 2,
+                new[] { (FrameNo: 1u, Pgno: 1u) });
+            var frames = new[]
+            {
+                (FrameNo: 1u, Pgno: 1u),
+                (FrameNo: 2u, Pgno: 2u),
+            };
+            Assert.True(index.TryStage(initial.Sequence, 2, 31, 32, 2, 2,
+                out var staged, frames));
+            var competing = index.Publish(2, 31, 32, 1, 3,
+                new[] { (FrameNo: 1u, Pgno: 1u) });
+
+            Assert.False(index.TryPromoteStaged(initial.Sequence, staged.Sequence,
+                out var observed, frames));
+            Assert.Equal(competing.Sequence, observed.Sequence);
+            Assert.Equal((uint)1, index.ReadState().CommittedFrame);
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
     public void CorruptSharedHeaders_AreReconstructedFromCommittedWal()
     {
         string directory = CreateDirectory();

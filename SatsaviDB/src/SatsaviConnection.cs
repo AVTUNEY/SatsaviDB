@@ -74,6 +74,7 @@ public sealed class SatsaviConnection : IDisposable
     public string LockingMode { get; internal set; } = "normal";
     public string Encoding { get; internal set; } = "UTF-8";
     public int WalAutoCheckpoint { get; internal set; } = 1000;
+    public bool BackgroundWalCheckpoint { get; set; }
     public int Synchronous
     {
         get => _synchronous;
@@ -924,6 +925,12 @@ public sealed class SatsaviConnection : IDisposable
             _btree.WalFrameCount < WalAutoCheckpoint)
             return;
 
+        if (BackgroundWalCheckpoint && _databaseEnvironment != null)
+        {
+            _databaseEnvironment.ScheduleBackgroundCheckpoint(_busyTimeout);
+            return;
+        }
+
         // Checkpoint failure must not turn an already durable commit into an error.
         // Busy is expected while another connection owns a read snapshot.
         _btree.Checkpoint(0, out _, out _);
@@ -1454,6 +1461,11 @@ public sealed class SatsaviConnection : IDisposable
             PeakWaitingWriters = environment.PeakWaitingWriters,
             WriterAdmissions = environment.WriterAdmissions,
             WriterQueueWaitMilliseconds = environment.WriterQueueWaitMilliseconds,
+            BackgroundCheckpointRequests = environment.BackgroundCheckpointRequests,
+            BackgroundCheckpointRuns = environment.BackgroundCheckpointRuns,
+            BackgroundCheckpointCompletions = environment.BackgroundCheckpointCompletions,
+            BackgroundCheckpointBusy = environment.BackgroundCheckpointBusy,
+            BackgroundCheckpointFailures = environment.BackgroundCheckpointFailures,
         };
     }
 

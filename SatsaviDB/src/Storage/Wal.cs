@@ -36,6 +36,7 @@ internal sealed class Wal
     private bool _lastRefreshWasIncremental;
 
     private uint _savedNFrames;
+    private ulong _stagedSequence;
 
     public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize)
     {
@@ -66,7 +67,11 @@ internal sealed class Wal
                 try
                 {
                     using var recoveryWriter = _sharedIndex.AcquireWriter(0, default);
-                    _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize, _frames);
+                    if (_sharedIndex.TryPublish(published.Sequence, _generation, _salt1, _salt2,
+                        _nFrames, _dbSize, out var recoveredState, _frames))
+                    {
+                        published = recoveredState;
+                    }
                 }
                 catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
                 {
@@ -77,14 +82,20 @@ internal sealed class Wal
         else
         {
             _generation++;
-            _sharedIndex.Publish(_generation, _salt1, _salt2, _nFrames, _dbSize, _frames);
+            if (_sharedIndex.TryPublish(published.Sequence, _generation, _salt1, _salt2,
+                _nFrames, _dbSize, out var initializedState, _frames))
+            {
+                published = initializedState;
+            }
         }
 
-        var openedState = _sharedIndex.ReadState();
-        _snapshotSequence = openedState.Sequence;
-        _generation = openedState.Generation;
-
-        return ResultCode.OK;
+        // The local frame map represents exactly 'published'. A concurrent
+        // writer may advance the shared head after that point; refresh from
+        // this known baseline instead of adopting a newer sequence before its
+        // frame-map changes have been loaded.
+        _snapshotSequence = published.Sequence;
+        _generation = published.Generation;
+        return RefreshSnapshot();
     }
 
     public ResultCode Close()
@@ -108,6 +119,34 @@ internal sealed class Wal
             return ResultCode.Busy;
         _snapshotSequence = published.Sequence;
         return ResultCode.OK;
+    }
+
+    public ResultCode StageCommit()
+    {
+        if (_sharedIndex == null) return ResultCode.OK;
+        if (!_sharedIndex.TryStage(_snapshotSequence, _generation, _salt1, _salt2,
+            _nFrames, _dbSize, out var staged, _frames))
+            return ResultCode.Busy;
+        _stagedSequence = staged.Sequence;
+        return ResultCode.OK;
+    }
+
+    public ResultCode PromoteStagedCommit()
+    {
+        if (_sharedIndex == null || _stagedSequence == 0) return ResultCode.OK;
+        if (!_sharedIndex.TryPromoteStaged(_snapshotSequence, _stagedSequence,
+            out var published, _frames))
+            return ResultCode.Busy;
+        _snapshotSequence = published.Sequence;
+        _stagedSequence = 0;
+        return ResultCode.OK;
+    }
+
+    public void AbandonStagedCommit()
+    {
+        if (_stagedSequence == 0) return;
+        _sharedIndex?.ClearStaged(_stagedSequence);
+        _stagedSequence = 0;
     }
 
     public WalReaderRegistration? RegisterReaderSnapshot(int timeoutMilliseconds)

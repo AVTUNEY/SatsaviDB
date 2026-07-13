@@ -202,6 +202,114 @@ public sealed class WalPrototypeTests
     }
 
     [Fact]
+    public void BackgroundWalCheckpoint_CoalescesCommitsAndTruncatesWal()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+
+        try
+        {
+            DbHelper.Exec(conn, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(conn, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(conn, "CREATE TABLE background_checkpoint(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Query(conn, "PRAGMA wal_checkpoint");
+
+            conn.BusyTimeout = 1000;
+            conn.BackgroundWalCheckpoint = true;
+            DbHelper.Exec(conn, "PRAGMA wal_autocheckpoint=1");
+            for (int id = 1; id <= 24; id++)
+                DbHelper.Exec(conn, $"INSERT INTO background_checkpoint VALUES ({id}, 'value-{id}')");
+
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                try
+                {
+                    return new FileInfo(dbPath + "-wal").Length == 32 &&
+                        conn.GetStorageMetrics().BackgroundCheckpointCompletions > 0;
+                }
+                catch (IOException)
+                {
+                    return false;
+                }
+            }, TimeSpan.FromSeconds(5)));
+
+            var metrics = conn.GetStorageMetrics();
+            Assert.True(metrics.BackgroundCheckpointRequests > 1);
+            Assert.True(metrics.BackgroundCheckpointRuns > 0);
+            Assert.True(metrics.BackgroundCheckpointCompletions > 0);
+            Assert.True(metrics.BackgroundCheckpointRuns < metrics.BackgroundCheckpointRequests);
+            Assert.Equal("24", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM background_checkpoint"));
+        }
+        finally
+        {
+            conn.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public async Task BackgroundWalCheckpoint_MultipleWritersShareSchedulerAndPreserveCommits()
+    {
+        var (owner, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+
+        try
+        {
+            DbHelper.Exec(owner, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(owner, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(owner, "CREATE TABLE background_writers(id INTEGER PRIMARY KEY, writer INTEGER)");
+            DbHelper.Query(owner, "PRAGMA wal_checkpoint");
+
+            var connections = Enumerable.Range(0, 4).Select(_ =>
+            {
+                var writer = new SatsaviConnection(dbPath)
+                {
+                    BusyTimeout = 2000,
+                    BackgroundWalCheckpoint = true,
+                };
+                writer.Open();
+                writer.WalAutoCheckpoint = 4;
+                return writer;
+            }).ToArray();
+            try
+            {
+                var writers = connections.Select((writer, writerId) => Task.Run(() =>
+                {
+                    for (int sequence = 0; sequence < 20; sequence++)
+                    {
+                        int id = writerId * 1000 + sequence;
+                        DbHelper.Exec(writer,
+                            $"INSERT INTO background_writers VALUES ({id}, {writerId})");
+                    }
+                })).ToArray();
+
+                await Task.WhenAll(writers);
+            }
+            finally
+            {
+                foreach (var connection in connections)
+                    connection.Dispose();
+            }
+            Assert.True(SpinWait.SpinUntil(() =>
+                new FileInfo(dbPath + "-wal").Length == 32 &&
+                owner.GetStorageMetrics().BackgroundCheckpointCompletions > 0,
+                TimeSpan.FromSeconds(5)));
+
+            Assert.Equal("80", DbHelper.Scalar(owner, "SELECT COUNT(*) FROM background_writers"));
+            Assert.Equal("80", DbHelper.Scalar(owner, "SELECT COUNT(DISTINCT id) FROM background_writers"));
+            var metrics = owner.GetStorageMetrics();
+            Assert.True(metrics.BackgroundCheckpointRequests > 0);
+            Assert.True(metrics.BackgroundCheckpointRuns < metrics.BackgroundCheckpointRequests);
+            Assert.Equal("ok", DbHelper.Scalar(owner, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            owner.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void WalAutoCheckpoint_DefersForReader_ThenRetriesOnNextCommit()
     {
         var (writer, tempDir) = DbHelper.OpenFileInTempDirectory();

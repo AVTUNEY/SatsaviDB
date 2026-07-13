@@ -615,6 +615,76 @@ public sealed class ProductionStorageTests
     }
 
     [Fact]
+    public async Task RepeatedParallelAutocommitWriters_NeverOverwritePublishedHead()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_RepeatedParallel_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            const int rounds = 6;
+            const int writerCount = 4;
+            const int writesPerWriter = 50;
+            for (int round = 0; round < rounds; round++)
+            {
+                string path = Path.Combine(tempDir, $"round-{round}.satsavi");
+                using (var setup = DbHelper.OpenFile(path))
+                {
+                    DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                    DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                    DbHelper.Exec(setup,
+                        "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+                }
+
+                var tasks = Enumerable.Range(0, writerCount).Select(writerId => Task.Run(() =>
+                {
+                    using var writer = OpenStressConnection(path);
+                    for (int sequence = 0; sequence < writesPerWriter; sequence++)
+                    {
+                        int id = writerId * 1000 + sequence;
+                        int retries = 0;
+                        while (true)
+                        {
+                            try
+                            {
+                                DbHelper.Exec(writer,
+                                    $"INSERT INTO commits VALUES ({id}, {writerId}, {sequence})");
+                                break;
+                            }
+                            catch (SatsaviException ex) when (
+                                ex.SatsaviErrorCode == (int)ResultCode.Busy && retries++ < 100)
+                            {
+                                Thread.Sleep(2);
+                            }
+                        }
+                    }
+                })).ToArray();
+                await Task.WhenAll(tasks);
+
+                using var verified = new SatsaviConnection(path) { VerifyIntegrityOnOpen = true };
+                verified.Open();
+                string expected = (writerCount * writesPerWriter).ToString();
+                var actualIds = DbHelper.Query(verified, "SELECT id FROM commits ORDER BY id")
+                    .Select(static row => int.Parse(row[0]))
+                    .ToHashSet();
+                var missingIds = Enumerable.Range(0, writerCount)
+                    .SelectMany(writer => Enumerable.Range(0, writesPerWriter)
+                        .Select(sequence => writer * 1000 + sequence))
+                    .Where(id => !actualIds.Contains(id))
+                    .ToArray();
+                Assert.True(actualIds.Count == writerCount * writesPerWriter,
+                    $"round={round}; actual={actualIds.Count}; missing={string.Join(',', missingIds)}; " +
+                    $"walFrames={verified.GetStorageMetrics().WalFrames}");
+                Assert.Equal(expected, DbHelper.Scalar(verified, "SELECT COUNT(DISTINCT id) FROM commits"));
+                Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
+            }
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void InterleavedPrimaryKeys_PreserveEveryInsertedRowAcrossSplits()
     {
         var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();

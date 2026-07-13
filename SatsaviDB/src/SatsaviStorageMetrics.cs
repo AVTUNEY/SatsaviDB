@@ -20,4 +20,9 @@ public readonly record struct SatsaviStorageMetrics(
     public int PeakWaitingWriters { get; init; }
     public long WriterAdmissions { get; init; }
     public long WriterQueueWaitMilliseconds { get; init; }
+    public long BackgroundCheckpointRequests { get; init; }
+    public long BackgroundCheckpointRuns { get; init; }
+    public long BackgroundCheckpointCompletions { get; init; }
+    public long BackgroundCheckpointBusy { get; init; }
+    public long BackgroundCheckpointFailures { get; init; }
 }

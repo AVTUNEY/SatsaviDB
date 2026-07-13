@@ -387,7 +387,7 @@ internal static class DdlCompiler
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
         int indexRootReg = b.AllocReg(1);
-        b.AddOp4Str(Opcode.CreateBtree, 1, indexRootReg, 1, ci.Index);
+        b.AddOp4Str(Opcode.CreateBtree, 0, indexRootReg, 1, ci.Index);
 
         int tblCsr = 0;
         int idxCsr = 1;

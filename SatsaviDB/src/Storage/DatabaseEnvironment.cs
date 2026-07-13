@@ -14,6 +14,12 @@ internal sealed class DatabaseEnvironment
     private WalIndexFile? _writerIndex;
     private BTree? _lastWriter;
     private int _references;
+    private long _backgroundCheckpointRequests;
+    private long _backgroundCheckpointRuns;
+    private long _backgroundCheckpointCompletions;
+    private long _backgroundCheckpointBusy;
+    private long _backgroundCheckpointFailures;
+    private int _backgroundCheckpointWorker;
 
     private DatabaseEnvironment(string path) => Path = path;
 
@@ -73,7 +79,71 @@ internal sealed class DatabaseEnvironment
             queue.WaitingWriters,
             queue.PeakWaitingWriters,
             queue.Admissions,
-            queue.WaitMilliseconds);
+            queue.WaitMilliseconds,
+            Volatile.Read(ref _backgroundCheckpointRequests),
+            Volatile.Read(ref _backgroundCheckpointRuns),
+            Volatile.Read(ref _backgroundCheckpointCompletions),
+            Volatile.Read(ref _backgroundCheckpointBusy),
+            Volatile.Read(ref _backgroundCheckpointFailures));
+    }
+
+    internal void ScheduleBackgroundCheckpoint(int busyTimeoutMilliseconds)
+    {
+        Interlocked.Increment(ref _backgroundCheckpointRequests);
+        if (Interlocked.CompareExchange(ref _backgroundCheckpointWorker, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() => RunBackgroundCheckpointWorker(Math.Max(0, busyTimeoutMilliseconds)));
+    }
+
+    private async Task RunBackgroundCheckpointWorker(int busyTimeoutMilliseconds)
+    {
+        long observedRequests = 0;
+        try
+        {
+            while (true)
+            {
+                // A short window coalesces commit bursts without delaying the
+                // committing thread or holding the database writer role.
+                await Task.Delay(5).ConfigureAwait(false);
+                observedRequests = Volatile.Read(ref _backgroundCheckpointRequests);
+                Interlocked.Increment(ref _backgroundCheckpointRuns);
+                try
+                {
+                    using var connection = new global::SatsaviDB.SatsaviConnection(Path)
+                    {
+                        BusyTimeout = busyTimeoutMilliseconds,
+                        BackgroundWalCheckpoint = false,
+                    };
+                    connection.WalAutoCheckpoint = 0;
+                    connection.Open();
+                    connection.ExecuteQuery("PRAGMA wal_checkpoint");
+                    Interlocked.Increment(ref _backgroundCheckpointCompletions);
+                }
+                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+                {
+                    Interlocked.Increment(ref _backgroundCheckpointBusy);
+                }
+                catch
+                {
+                    Interlocked.Increment(ref _backgroundCheckpointFailures);
+                    // Checkpoint work is best-effort and must never turn an
+                    // already committed transaction into an application error.
+                }
+
+                if (observedRequests == Volatile.Read(ref _backgroundCheckpointRequests))
+                    break;
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _backgroundCheckpointWorker, 0);
+            if (observedRequests != Volatile.Read(ref _backgroundCheckpointRequests) &&
+                Interlocked.CompareExchange(ref _backgroundCheckpointWorker, 1, 0) == 0)
+            {
+                _ = Task.Run(() => RunBackgroundCheckpointWorker(busyTimeoutMilliseconds));
+            }
+        }
     }
 
     internal void SimulateCrashClose()
@@ -216,7 +286,12 @@ internal sealed class DatabaseEnvironment
         int WaitingWriters,
         int PeakWaitingWriters,
         long WriterAdmissions,
-        long WriterQueueWaitMilliseconds);
+        long WriterQueueWaitMilliseconds,
+        long BackgroundCheckpointRequests,
+        long BackgroundCheckpointRuns,
+        long BackgroundCheckpointCompletions,
+        long BackgroundCheckpointBusy,
+        long BackgroundCheckpointFailures);
 
     private readonly record struct WriterQueueMetrics(
         int WaitingWriters,

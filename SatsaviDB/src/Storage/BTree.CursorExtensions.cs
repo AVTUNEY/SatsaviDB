@@ -275,6 +275,113 @@ internal static class BtCursorExt
         }
     }
 
+    public static ResultCode BlobMoveto(this BtCursor cur, ReadOnlySpan<byte> key, out int pRes)
+    {
+        pRes = 0;
+        if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
+        if (cur.CurIntKey) return ResultCode.Mismatch;
+
+        var owner = cur.Pbtree!;
+        var rc = owner.MoveToRootPub(cur);
+        if (rc == ResultCode.Empty)
+        {
+            pRes = -1;
+            return ResultCode.OK;
+        }
+        if (rc != ResultCode.OK) return rc;
+
+        while (true)
+        {
+            var page = cur.PPage!;
+            int lo = 0;
+            int hi = page.NCell - 1;
+            int mid = 0;
+            int cmp = -1;
+
+            while (lo <= hi)
+            {
+                mid = (lo + hi) >> 1;
+                cur.Ix = (ushort)mid;
+                cur.EState = CursorState.Valid;
+                cur.HasCachedCellInfo = false;
+                rc = CompareCurrentBlobKey(cur, key, out cmp);
+                if (rc != ResultCode.OK) return rc;
+                if (cmp == 0) break;
+                if (cmp < 0)
+                    lo = mid + 1;
+                else
+                    hi = mid - 1;
+            }
+
+            if (page.Leaf)
+            {
+                cur.Ix = (ushort)(cmp == 0 ? mid : lo);
+                cur.EState = cur.Ix < page.NCell ? CursorState.Valid : CursorState.Invalid;
+                cur.HasCachedCellInfo = false;
+                pRes = cmp;
+                return ResultCode.OK;
+            }
+
+            int childIdx = cmp == 0 ? mid + 1 : lo;
+            uint childPgno = childIdx >= page.NCell
+                ? GetRightChild(page)
+                : GetChildPgno(page, childIdx);
+            cur.Ix = (ushort)(cmp == 0 ? mid : lo);
+            rc = owner.MoveToChildPub(cur, childPgno);
+            if (rc != ResultCode.OK) return rc;
+        }
+    }
+
+    public static ResultCode BlobSeekLowerBound(this BtCursor cur, ReadOnlySpan<byte> key, bool strictGreater, out bool found)
+    {
+        found = false;
+        var rc = cur.BlobMoveto(key, out int pRes);
+        if (rc != ResultCode.OK) return rc;
+
+        if (cur.Eof() && cur.PPage?.Leaf == true && cur.PPage.NCell > 0 && cur.Ix >= cur.PPage.NCell)
+        {
+            cur.Ix = (ushort)(cur.PPage.NCell - 1);
+            cur.EState = CursorState.Valid;
+            rc = cur.Next(0);
+            if (rc != ResultCode.OK) return rc;
+        }
+        if (cur.Eof()) return ResultCode.OK;
+
+        if (strictGreater && pRes == 0)
+        {
+            rc = cur.Next(0);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        found = !cur.Eof();
+        return ResultCode.OK;
+    }
+
+    private static ResultCode CompareCurrentBlobKey(BtCursor cur, ReadOnlySpan<byte> key, out int comparison)
+    {
+        comparison = 0;
+        uint size = cur.PayloadSize();
+        if (size > int.MaxValue) return ResultCode.TooBig;
+
+        byte[]? rented = null;
+        Span<byte> current = size <= 256
+            ? stackalloc byte[(int)size]
+            : (rented = ArrayPool<byte>.Shared.Rent((int)size)).AsSpan(0, (int)size);
+        try
+        {
+            var rc = cur.Payload(0, size, current);
+            if (rc != ResultCode.OK) return rc;
+            comparison = cur.PKeyInfo?.Comparer != null
+                ? cur.PKeyInfo.Comparer(current, key)
+                : current.SequenceCompareTo(key);
+            return ResultCode.OK;
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
     public static ResultCode TableSeekLowerBound(this BtCursor cur, long intKey, bool strictGreater, out bool found)
     {
         found = false;
@@ -523,6 +630,13 @@ internal static class BtCursorExt
             if (rc2 != ResultCode.OK) return rc2;
             seekResult = sr;
         }
+        else if (seekResult == 0 && payload.PKey != null)
+        {
+            owner.SeekCount++;
+            var rc2 = cur.BlobMoveto(payload.PKey, out int sr);
+            if (rc2 != ResultCode.OK) return rc2;
+            seekResult = sr;
+        }
 
         var page = cur.PPage!;
         var rc = pager.Write(page.DbPage!);
@@ -561,7 +675,7 @@ internal static class BtCursorExt
         byte[] cellOwned = GC.AllocateUninitializedArray<byte>(cellLen);
         cellSpan.Slice(0, cellLen).CopyTo(cellOwned);
         if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
-        return owner.BalanceAndInsertPub(cur, cellOwned, cellLen, cur.Ix);
+        return owner.BalanceAndInsertPub(cur, cellOwned, cellLen, cur.Ix, payload.PKey);
     }
 
     public static ResultCode Delete(this BtCursor cur, int flags)
@@ -806,7 +920,7 @@ internal static class BtCursorExt
         }
     }
 
-    private static byte[] BuildCell(BtCursor cur, in BtreePayload p, out int cellLen)
+    internal static byte[] BuildCell(BtCursor cur, in BtreePayload p, out int cellLen)
     {
         byte[]? rented = null;
         var span = BuildCellInto(cur, p, out cellLen, out rented, out var rc);
@@ -820,6 +934,23 @@ internal static class BtCursorExt
         span.Slice(0, cellLen).CopyTo(result);
         if (rented != null) ArrayPool<byte>.Shared.Return(rented);
         return result;
+    }
+
+    internal static ResultCode BuildCellOwned(BtCursor cur, in BtreePayload payload, out byte[] cell)
+    {
+        cell = Array.Empty<byte>();
+        byte[]? rented = null;
+        var span = BuildCellInto(cur, payload, out int cellLen, out rented, out var rc);
+        if (rc != ResultCode.OK)
+        {
+            if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+            return rc;
+        }
+
+        cell = GC.AllocateUninitializedArray<byte>(cellLen);
+        span.Slice(0, cellLen).CopyTo(cell);
+        if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+        return ResultCode.OK;
     }
 
     private static Span<byte> BuildCellInto(BtCursor cur, in BtreePayload p, out int cellLen, out byte[]? rented, out ResultCode rc)

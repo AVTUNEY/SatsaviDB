@@ -19,6 +19,9 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private const int FrameMapCapacity = 8192;
     private const int FrameMapEntrySize = 8;
     private const long FrameMapBaseOffset = ReaderBaseOffset + ReaderSlotCount * ReaderSlotSize;
+    private const ulong StagedMagic = 0x5341545354473031; // SATSTG01
+    private const long StagedHeaderBaseOffset =
+        FrameMapBaseOffset + FrameMapCapacity * FrameMapEntrySize;
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProcessLocks =
         new(StringComparer.OrdinalIgnoreCase);
@@ -35,7 +38,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         _path = Path.GetFullPath(databasePath) + "-shm";
         _stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
             FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess);
-        long required = FrameMapBaseOffset + FrameMapCapacity * FrameMapEntrySize;
+        long required = StagedHeaderBaseOffset + HeaderCopies * HeaderSize;
         if (_stream.Length < required)
             _stream.SetLength(required);
         _mapping = MemoryMappedFile.CreateFromFile(_stream, null, required,
@@ -56,6 +59,71 @@ internal sealed unsafe class WalIndexFile : IDisposable
         if (!firstValid) return secondValid ? b : WalIndexState.Empty;
         if (!secondValid) return a;
         return a.Sequence >= b.Sequence ? a : b;
+    }
+
+    public WalStagedState ReadStagedState()
+    {
+        ThrowIfDisposed();
+        Span<byte> first = stackalloc byte[HeaderSize];
+        Span<byte> second = stackalloc byte[HeaderSize];
+        bool firstValid = ReadStagedHeader(StagedHeaderBaseOffset, first, out var a);
+        bool secondValid = ReadStagedHeader(StagedHeaderBaseOffset + HeaderSize, second, out var b);
+        if (!firstValid) return secondValid ? b : WalStagedState.Empty;
+        if (!secondValid) return a;
+        return a.Sequence >= b.Sequence ? a : b;
+    }
+
+    public bool TryStage(ulong expectedPublishedSequence, uint generation, uint salt1,
+        uint salt2, uint committedFrame, uint databasePages,
+        out WalStagedState staged,
+        IReadOnlyList<(uint FrameNo, uint Pgno)> frames)
+    {
+        ThrowIfDisposed();
+        using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
+        var published = ReadState();
+        if (published.Sequence != expectedPublishedSequence)
+        {
+            staged = WalStagedState.Empty;
+            return false;
+        }
+
+        var prior = ReadStagedState();
+        ulong nextSequence = prior.Sequence + 1;
+        uint firstMappedFrame = WriteCompleteFrameMap(committedFrame, frames);
+        staged = new WalStagedState(nextSequence, expectedPublishedSequence,
+            generation, salt1, salt2, committedFrame, databasePages, firstMappedFrame);
+        WriteStagedHeader(staged);
+        return true;
+    }
+
+    public bool TryPromoteStaged(ulong expectedPublishedSequence, ulong stagedSequence,
+        out WalIndexState published,
+        IReadOnlyList<(uint FrameNo, uint Pgno)> frames)
+    {
+        ThrowIfDisposed();
+        using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
+        var prior = ReadState();
+        var staged = ReadStagedState();
+        if (prior.Sequence != expectedPublishedSequence ||
+            staged.Sequence != stagedSequence ||
+            staged.BasePublishedSequence != expectedPublishedSequence)
+        {
+            published = prior;
+            return false;
+        }
+
+        published = PublishLocked(prior, staged.Generation, staged.Salt1, staged.Salt2,
+            staged.CommittedFrame, staged.DatabasePages, frames);
+        ClearStagedHeaders();
+        return true;
+    }
+
+    public void ClearStaged(ulong stagedSequence)
+    {
+        ThrowIfDisposed();
+        using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
+        if (ReadStagedState().Sequence == stagedSequence)
+            ClearStagedHeaders();
     }
 
     public WalIndexState Publish(uint generation, uint salt1, uint salt2,
@@ -142,6 +210,31 @@ internal sealed unsafe class WalIndexFile : IDisposable
         // fsync here serialized every commit (including NORMAL/OFF) and doubled
         // the durability barrier without improving recoverability.
         return next;
+    }
+
+    private uint WriteCompleteFrameMap(uint committedFrame,
+        IReadOnlyList<(uint FrameNo, uint Pgno)> frames)
+    {
+        if (committedFrame == 0 || frames.Count == 0) return 0;
+        uint firstMappedFrame = committedFrame >= FrameMapCapacity
+            ? committedFrame - FrameMapCapacity + 1
+            : 1;
+        Span<byte> entry = stackalloc byte[FrameMapEntrySize];
+        int source = frames.Count - 1;
+        for (uint frameNo = committedFrame; frameNo >= firstMappedFrame; frameNo--)
+        {
+            while (source >= 0 && frames[source].FrameNo > frameNo) source--;
+            if (source < 0 || frames[source].FrameNo != frameNo)
+                return 0;
+            BinaryPrimitives.WriteUInt32LittleEndian(entry, frameNo);
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], frames[source].Pgno);
+            long mapOffset = FrameMapBaseOffset +
+                (frameNo % FrameMapCapacity) * FrameMapEntrySize;
+            RandomAccess.Write(_stream.SafeFileHandle, entry, mapOffset);
+            if (frameNo == firstMappedFrame) break;
+            source--;
+        }
+        return firstMappedFrame;
     }
 
     public bool TryReadFrameMap(WalIndexState snapshot, uint afterFrame,
@@ -302,6 +395,53 @@ internal sealed unsafe class WalIndexFile : IDisposable
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[44..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[48..]));
         return true;
+    }
+
+    private bool ReadStagedHeader(long offset, Span<byte> buffer, out WalStagedState state)
+    {
+        state = default;
+        new ReadOnlySpan<byte>(_mappedBase + offset, HeaderSize).CopyTo(buffer);
+        if (BinaryPrimitives.ReadUInt64LittleEndian(buffer) != StagedMagic ||
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[8..]) != Version ||
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[60..]) != Checksum(buffer[..60]))
+            return false;
+        state = new WalStagedState(
+            BinaryPrimitives.ReadUInt64LittleEndian(buffer[16..]),
+            BinaryPrimitives.ReadUInt64LittleEndian(buffer[24..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[32..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[36..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[40..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[44..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[48..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[52..]));
+        return true;
+    }
+
+    private void WriteStagedHeader(WalStagedState state)
+    {
+        long offset = StagedHeaderBaseOffset +
+            ((state.Sequence & 1) == 0 ? 0 : HeaderSize);
+        Span<byte> header = stackalloc byte[HeaderSize];
+        header.Clear();
+        BinaryPrimitives.WriteUInt64LittleEndian(header, StagedMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[8..], Version);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[16..], state.Sequence);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[24..], state.BasePublishedSequence);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[32..], state.Generation);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[36..], state.Salt1);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[40..], state.Salt2);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[44..], state.CommittedFrame);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[48..], state.DatabasePages);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[52..], state.FirstMappedFrame);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[60..], Checksum(header[..60]));
+        RandomAccess.Write(_stream.SafeFileHandle, header, offset);
+    }
+
+    private void ClearStagedHeaders()
+    {
+        Span<byte> cleared = stackalloc byte[HeaderSize * HeaderCopies];
+        cleared.Clear();
+        RandomAccess.Write(_stream.SafeFileHandle, cleared, StagedHeaderBaseOffset);
     }
 
     private static void EncodeHeader(Span<byte> buffer, WalIndexState state)

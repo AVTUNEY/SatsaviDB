@@ -228,6 +228,43 @@ public sealed partial class VdbeExecutor
         cur.ARow = null;
         cur.CacheStatus = uint.MaxValue;
         cur.HasCachedPayloadRowid = false;
+        cur.HasPersistentIndexEntry = false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool UsesNativePersistentIndex(VdbeCursor? cur)
+        => cur != null && PersistentIndexStore.CanUseNativeCursor(cur.PBtCursor, cur.IndexData);
+
+    private static bool TryGetPersistentIndexEntry(VdbeCursor cur, out IndexEntry entry)
+    {
+        entry = default;
+        if (cur.HasPersistentIndexEntry)
+        {
+            entry = cur.PersistentIndexEntry;
+            return true;
+        }
+        if (cur.PBtCursor == null || cur.IndexData == null || cur.NullRow ||
+            PersistentIndexStore.ReadCurrent(cur.PBtCursor, cur.IndexData, out entry) != ResultCode.OK)
+            return false;
+        cur.PersistentIndexEntry = entry;
+        cur.HasPersistentIndexEntry = true;
+        return true;
+    }
+
+    private bool AdvancePersistentIndex(VdbeCursor cur)
+    {
+        if (cur.PBtCursor == null || cur.NullRow) return false;
+        var rc = cur.PBtCursor.Next(0);
+        if (rc != ResultCode.OK || cur.PBtCursor.Eof())
+        {
+            cur.NullRow = true;
+            cur.HasPersistentIndexEntry = false;
+            return false;
+        }
+        cur.NullRow = false;
+        InvalidateCursorRowCache(cur);
+        _v.CacheCtr++;
+        return true;
     }
 
     private bool TryReturnSimpleRowidSeekResult(
@@ -293,20 +330,30 @@ public sealed partial class VdbeExecutor
 
         var indexCur = _v.Cursor(firstIndexColumn.P1);
         var tableCur = _v.Cursor(tableCursor);
-        if (indexCur?.IndexData == null ||
-            tableCur == null ||
-            indexCur.NullRow ||
-            tableCur.NullRow ||
-            (uint)indexCur.IndexReadIdx >= (uint)indexCur.IndexData.Entries.Count)
+        if (indexCur?.IndexData == null || tableCur == null ||
+            indexCur.NullRow || tableCur.NullRow)
         {
             return false;
+        }
+
+        Mem[] keys;
+        if (UsesNativePersistentIndex(indexCur))
+        {
+            if (!TryGetPersistentIndexEntry(indexCur, out var persistentEntry))
+                return false;
+            keys = persistentEntry.Keys;
+        }
+        else
+        {
+            if ((uint)indexCur.IndexReadIdx >= (uint)indexCur.IndexData.Entries.Count)
+                return false;
+            keys = indexCur.IndexData.Entries[indexCur.IndexReadIdx].Keys;
         }
 
         if (_v.PResultRow == null || _v.PResultRow.Length < 3)
             _v.PResultRow = MemArrayPool.Rent(3);
 
         var row = _v.PResultRow;
-        var keys = indexCur.IndexData.Entries[indexCur.IndexReadIdx].Keys;
         if ((uint)firstIndexColumn.P2 < (uint)keys.Length)
             ShallowCopy(keys[firstIndexColumn.P2], ref row[0]);
         else
@@ -1602,6 +1649,22 @@ public sealed partial class VdbeExecutor
                 case Opcode.IndexRowidKeyResult:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var nativeEntry) ||
+                                (uint)op.P3 >= (uint)nativeEntry.Keys.Length)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            if (_v.PResultRow == null || _v.PResultRow.Length < 2)
+                                _v.PResultRow = MemArrayPool.Rent(2);
+                            _v.PResultRow[0].SetInt64(nativeEntry.Rowid);
+                            ShallowCopy(nativeEntry.Keys[op.P3], ref _v.PResultRow[1]);
+                            AdvancePersistentIndex(cur);
+                            _v.Pc = nextPc;
+                            return StepResult.Row;
+                        }
                         if (cur?.IndexData == null ||
                             cur.NullRow ||
                             cur.IndexReadIdx < 0 ||
@@ -1644,6 +1707,20 @@ public sealed partial class VdbeExecutor
                 case Opcode.IndexRowidResult:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var nativeEntry))
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            if (_v.PResultRow == null || _v.PResultRow.Length < 1)
+                                _v.PResultRow = MemArrayPool.Rent(1);
+                            _v.PResultRow[0].SetInt64(nativeEntry.Rowid);
+                            AdvancePersistentIndex(cur);
+                            _v.Pc = nextPc;
+                            return StepResult.Row;
+                        }
                         if (cur?.IndexData == null ||
                             cur.NullRow ||
                             cur.IndexReadIdx < 0 ||
@@ -1679,6 +1756,37 @@ public sealed partial class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         var spec = op.P4.Ai;
                         int nResult = op.P3;
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            if (spec == null || nResult <= 0 || spec.Length < nResult ||
+                                cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var nativeEntry))
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            if (_v.PResultRow == null || _v.PResultRow.Length < nResult)
+                                _v.PResultRow = MemArrayPool.Rent(nResult);
+                            for (int i = 0; i < nResult; i++)
+                            {
+                                int source = spec[i];
+                                if (source < 0) _v.PResultRow[i].SetInt64(nativeEntry.Rowid);
+                                else if ((uint)source < (uint)nativeEntry.Keys.Length)
+                                    ShallowCopy(nativeEntry.Keys[source], ref _v.PResultRow[i]);
+                                else _v.PResultRow[i].SetNull();
+                            }
+                            if (op.P5 != 0)
+                            {
+                                var previousRc = cur.PBtCursor!.Previous(0);
+                                InvalidateCursorRowCache(cur);
+                                cur.NullRow = previousRc != ResultCode.OK || cur.PBtCursor.Eof();
+                            }
+                            else
+                            {
+                                AdvancePersistentIndex(cur);
+                            }
+                            _v.Pc = nextPc;
+                            return StepResult.Row;
+                        }
                         if (cur?.IndexData == null ||
                             spec == null ||
                             nResult <= 0 ||
@@ -1737,8 +1845,8 @@ public sealed partial class VdbeExecutor
                             }
                         }
 
-                        cur.IndexReadIdx++;
-                        if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
+                        cur.IndexReadIdx += op.P5 != 0 ? -1 : 1;
+                        if (cur.IndexReadIdx >= 0 && cur.IndexReadIdx < cur.IndexData.Entries.Count)
                         {
                             cur.NullRow = false;
                             InvalidateCursorRowCache(cur);
@@ -1907,7 +2015,7 @@ public sealed partial class VdbeExecutor
                                     out BtCursor? persistentCursor,
                                     cur.PgnoRoot,
                                     writeCursor,
-                                    keyInfo: null,
+                                    keyInfo: PersistentIndexStore.CreateKeyInfo(idxInfo),
                                     _v.CursorPool);
                                 if (openRc != ResultCode.OK || persistentCursor == null)
                                 {
@@ -2017,6 +2125,20 @@ public sealed partial class VdbeExecutor
 
                             s.ReadIdx = 0;
                             cur.NullRow = false;
+                            break;
+                        }
+
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            var nativeRc = cur.PBtCursor!.First(out int nativeRes);
+                            if (nativeRc != ResultCode.OK || nativeRes != 0)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
                             break;
                         }
 
@@ -2134,6 +2256,22 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            if (cur!.NullRow) break;
+                            var nativeRc = cur.PBtCursor!.Next(0);
+                            if (nativeRc == ResultCode.OK && !cur.PBtCursor.Eof())
+                            {
+                                cur.NullRow = false;
+                                InvalidateCursorRowCache(cur);
+                                _v.CacheCtr++;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = true;
+                            break;
+                        }
+
                         if (cur?.IndexData != null)
                         {
                             cur.IndexReadIdx++;
@@ -2186,6 +2324,22 @@ public sealed partial class VdbeExecutor
                     {
                         var cur = _v.Cursor(op.P1);
 
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            if (cur!.NullRow) break;
+                            var nativeRc = cur.PBtCursor!.Previous(0);
+                            if (nativeRc == ResultCode.OK && !cur.PBtCursor.Eof())
+                            {
+                                cur.NullRow = false;
+                                InvalidateCursorRowCache(cur);
+                                _v.CacheCtr++;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = true;
+                            break;
+                        }
+
                         if (cur?.IndexData != null)
                         {
                             if (cur.NullRow) break;
@@ -2224,6 +2378,20 @@ public sealed partial class VdbeExecutor
                         {
                             pc = op.P2;
                             continue;
+                        }
+
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            var nativeRc = cur.PBtCursor!.Last(out int nativeRes);
+                            if (nativeRc != ResultCode.OK || nativeRes != 0)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            break;
                         }
 
                         if (cur!.IndexData != null)
@@ -2446,10 +2614,16 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
-                        // Persistent secondary-index storage is currently keyed
-                        // by table rowid, while query execution remains ordered
-                        // by IndexInfo.Entries. Do not interpret the durability
-                        // cursor as the logical index scan cursor.
+                        if (UsesNativePersistentIndex(cur) && !cur.NullRow)
+                        {
+                            if (TryGetPersistentIndexEntry(cur, out var persistentEntry) &&
+                                (uint)op.P2 < (uint)persistentEntry.Keys.Length)
+                                Copy(persistentEntry.Keys[op.P2], ref aMem[op.P3]);
+                            else
+                                aMem[op.P3].SetNull();
+                            break;
+                        }
+
                         if (cur.IndexData != null && !cur.NullRow)
                         {
                             var entry = cur.IndexData.Entries[cur.IndexReadIdx];
@@ -2871,6 +3045,20 @@ public sealed partial class VdbeExecutor
                     {
                         var cur = _v.Cursor(op.P1);
                         int nCols = op.P4.I;
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
+                                aMem, op.P3, nCols, strictGreater: false, out bool nativeFound);
+                            if (nativeRc != ResultCode.OK || !nativeFound)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            break;
+                        }
                         if (cur?.IndexData != null)
                         {
                             if (nCols == 1 &&
@@ -2936,6 +3124,20 @@ public sealed partial class VdbeExecutor
                     {
                         var cur = _v.Cursor(op.P1);
                         int nCols = op.P4.I;
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
+                                aMem, op.P3, nCols, strictGreater: true, out bool nativeFound);
+                            if (nativeRc != ResultCode.OK || !nativeFound)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            break;
+                        }
                         if (cur?.IndexData != null)
                         {
                             cur.IndexReadEnd = -1;
@@ -2972,6 +3174,17 @@ public sealed partial class VdbeExecutor
                 case Opcode.IdxGT:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            int nativeCols = op.P4.I;
+                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
+                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) > 0)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            break;
+                        }
                         if (cur?.IndexData == null || cur.NullRow)
                         {
                             pc = op.P2;
@@ -3011,6 +3224,17 @@ public sealed partial class VdbeExecutor
                 case Opcode.IdxGE:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            int nativeCols = op.P4.I;
+                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
+                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) >= 0)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            break;
+                        }
                         if (cur?.IndexData == null || cur.NullRow)
                         {
                             pc = op.P2;
@@ -3039,6 +3263,17 @@ public sealed partial class VdbeExecutor
                 case Opcode.IdxLT:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            int nativeCols = op.P4.I;
+                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
+                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) < 0)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            break;
+                        }
                         if (cur?.IndexData == null || cur.NullRow)
                         {
                             pc = op.P2;
@@ -3067,6 +3302,17 @@ public sealed partial class VdbeExecutor
                 case Opcode.IdxLE:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            int nativeCols = op.P4.I;
+                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
+                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) <= 0)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            break;
+                        }
                         if (cur?.IndexData == null || cur.NullRow)
                         {
                             pc = op.P2;
@@ -3095,6 +3341,38 @@ public sealed partial class VdbeExecutor
                 case Opcode.IndexColumnStringNe:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var nativeEntry) ||
+                                (uint)op.P3 >= (uint)nativeEntry.Keys.Length)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            ref readonly var nativeLhs = ref nativeEntry.Keys[op.P3];
+                            bool nativeEqual;
+                            if (op.P4.Blob != null)
+                            {
+                                var rhsBytes = op.P4.Blob;
+                                nativeEqual = (nativeLhs.Flags & MemFlags.Str) != 0 &&
+                                              nativeLhs.N == rhsBytes.Length && nativeLhs.Z != null &&
+                                              nativeLhs.Z.AsSpan(0, nativeLhs.N).SequenceEqual(rhsBytes);
+                            }
+                            else
+                            {
+                                ref readonly var rhs = ref aMem[op.P4.I];
+                                nativeEqual = (nativeLhs.Flags & MemFlags.Str) != 0 &&
+                                              (rhs.Flags & MemFlags.Str) != 0 &&
+                                              nativeLhs.N == rhs.N && nativeLhs.Z != null && rhs.Z != null &&
+                                              nativeLhs.Z.AsSpan(0, nativeLhs.N).SequenceEqual(rhs.Z.AsSpan(0, rhs.N));
+                            }
+                            if (!nativeEqual)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            break;
+                        }
                         if (cur?.IndexData == null || cur.NullRow ||
                             cur.IndexReadIdx < 0 ||
                             cur.IndexReadIdx >= cur.IndexData.Entries.Count)
@@ -3144,6 +3422,41 @@ public sealed partial class VdbeExecutor
                     {
                         var cur = _v.Cursor(op.P1);
                         ref var dest = ref aMem[op.P2];
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            if (cur!.NullRow)
+                            {
+                                dest.SetInt64(0);
+                                break;
+                            }
+                            var nativeSpec = op.P4.Ai;
+                            int stopReg = -1;
+                            int stopCols = 0;
+                            int stopMode = 0;
+                            if (nativeSpec is { Length: >= 3 })
+                            {
+                                stopReg = nativeSpec[0];
+                                stopCols = nativeSpec[1];
+                                stopMode = nativeSpec[2];
+                            }
+                            long nativeCount = 0;
+                            while (!cur.PBtCursor!.Eof())
+                            {
+                                if (!TryGetPersistentIndexEntry(cur, out var nativeEntry)) break;
+                                if (stopReg >= 0 && stopCols > 0)
+                                {
+                                    int comparison = PersistentIndexStore.ComparePrefix(
+                                        cur.IndexData!, nativeEntry.Keys, aMem, stopReg, stopCols);
+                                    if ((stopMode == 2 && comparison >= 0) ||
+                                        (stopMode != 2 && comparison > 0))
+                                        break;
+                                }
+                                nativeCount++;
+                                if (!AdvancePersistentIndex(cur)) break;
+                            }
+                            dest.SetInt64(nativeCount);
+                            break;
+                        }
                         if (cur?.IndexData == null || cur.NullRow ||
                             cur.IndexReadIdx < 0 ||
                             cur.IndexReadIdx >= cur.IndexData.Entries.Count)
@@ -3178,6 +3491,26 @@ public sealed partial class VdbeExecutor
                 case Opcode.IdxRowid:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            IndexEntry nativeEntry = default;
+                            bool hasEntry = !cur!.NullRow && TryGetPersistentIndexEntry(cur, out nativeEntry);
+                            if (nextPc < nOp &&
+                                aOp[nextPc].Opcode == Opcode.ResultRow &&
+                                aOp[nextPc].P1 == op.P2 &&
+                                aOp[nextPc].P2 == 1)
+                            {
+                                if (_v.PResultRow == null || _v.PResultRow.Length < 1)
+                                    _v.PResultRow = MemArrayPool.Rent(1);
+                                if (hasEntry) _v.PResultRow[0].SetInt64(nativeEntry.Rowid);
+                                else _v.PResultRow[0].SetNull();
+                                _v.Pc = nextPc + 1;
+                                return StepResult.Row;
+                            }
+                            if (hasEntry) aMem[op.P2].SetInt64(nativeEntry.Rowid);
+                            else aMem[op.P2].SetNull();
+                            break;
+                        }
                         if (nextPc < nOp &&
                             aOp[nextPc].Opcode == Opcode.ResultRow &&
                             aOp[nextPc].P1 == op.P2 &&
@@ -3284,7 +3617,7 @@ public sealed partial class VdbeExecutor
                             var removed = cur.IndexData.Entries[pos];
                             if (cur.PBtCursor != null)
                             {
-                                var persistRc = PersistentIndexStore.Delete(cur.PBtCursor, rowid);
+                                var persistRc = PersistentIndexStore.Delete(cur.PBtCursor, keys, rowid);
                                 if (persistRc != ResultCode.OK)
                                 {
                                     _v.ZErrMsg = $"persistent index delete failed: {persistRc}";
@@ -3347,6 +3680,35 @@ public sealed partial class VdbeExecutor
                 case Opcode.SeekLE:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            int nativeCols = op.P4.I;
+                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
+                                aMem, op.P3, nativeCols, strictGreater: true, out bool foundHigher);
+                            bool nativeFound = false;
+                            if (nativeRc == ResultCode.OK)
+                            {
+                                if (foundHigher)
+                                {
+                                    nativeRc = cur.PBtCursor!.Previous(0);
+                                    nativeFound = nativeRc == ResultCode.OK && !cur.PBtCursor.Eof();
+                                }
+                                else
+                                {
+                                    nativeRc = cur.PBtCursor!.Last(out int nativeRes);
+                                    nativeFound = nativeRc == ResultCode.OK && nativeRes == 0;
+                                }
+                            }
+                            if (!nativeFound)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            break;
+                        }
                         if (cur?.IndexData == null)
                         {
                             if (cur?.PBtCursor == null) break;
@@ -3399,6 +3761,35 @@ public sealed partial class VdbeExecutor
                 case Opcode.SeekLT:
                     {
                         var cur = _v.Cursor(op.P1);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            int nativeCols = op.P4.I;
+                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
+                                aMem, op.P3, nativeCols, strictGreater: false, out bool foundGreaterOrEqual);
+                            bool nativeFound = false;
+                            if (nativeRc == ResultCode.OK)
+                            {
+                                if (foundGreaterOrEqual)
+                                {
+                                    nativeRc = cur.PBtCursor!.Previous(0);
+                                    nativeFound = nativeRc == ResultCode.OK && !cur.PBtCursor.Eof();
+                                }
+                                else
+                                {
+                                    nativeRc = cur.PBtCursor!.Last(out int nativeRes);
+                                    nativeFound = nativeRc == ResultCode.OK && nativeRes == 0;
+                                }
+                            }
+                            if (!nativeFound)
+                            {
+                                cur.NullRow = true;
+                                pc = op.P2;
+                                continue;
+                            }
+                            cur.NullRow = false;
+                            InvalidateCursorRowCache(cur);
+                            break;
+                        }
                         if (cur?.IndexData == null)
                         {
                             if (cur?.PBtCursor == null) break;

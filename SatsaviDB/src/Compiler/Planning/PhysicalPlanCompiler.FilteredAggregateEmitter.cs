@@ -75,7 +75,14 @@ internal static partial class PhysicalPlanCompiler
                 accessNode.AccessPath is not { } accessPath ||
                 accessPath.IndexName == null ||
                 accessPath.RemainingTerms.Count != 0 ||
-                _session.Schema.FindIndex(accessPath.IndexName) == null)
+                _session.Schema.FindIndex(accessPath.IndexName) is not { } countIndex)
+            {
+                return false;
+            }
+
+            int rangeColumn = accessPath.IndexPrefixTerms?.Count ?? 0;
+            if (accessPath.Type == QueryPlan.PlanType.IndexRange &&
+                rangeColumn < countIndex.Descending.Count && countIndex.Descending[rangeColumn])
             {
                 return false;
             }
@@ -308,7 +315,7 @@ internal static partial class PhysicalPlanCompiler
             int resultBase = Builder.AllocReg(select.Columns.Count);
             int endLabel = Builder.MakeLabel();
 
-            int loopTop = EmitIndexRangePosition(accessPath, indexCursor, ctx, Builder, endLabel);
+            int loopTop = EmitIndexRangePosition(accessPath, index, indexCursor, ctx, Builder, endLabel);
 
             EmitIndexRow(select, table, accessPath, index, tableCursor, indexCursor, resultBase, ctx, covering);
             Builder.AddOp2(Opcode.Next, indexCursor, loopTop);

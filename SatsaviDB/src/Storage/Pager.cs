@@ -373,13 +373,25 @@ internal sealed class Pager : IDisposable
                 {
                     if ((_flags & PagerFlags.SynchronousMask) >= PagerFlags.SynchronousFull)
                     {
-                        rc = _wal.Sync(SyncType(_flags));
+                        rc = _wal.StageCommit();
                         if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
+                        rc = _wal.Sync(SyncType(_flags));
+                        if (rc != ResultCode.OK)
+                        {
+                            _wal.AbandonStagedCommit();
+                            _wal.SavePointUndo(walData);
+                            return rc;
+                        }
                         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+                        rc = _wal.PromoteStagedCommit();
                     }
-                    rc = _wal.PublishCommit();
+                    else
+                    {
+                        rc = _wal.PublishCommit();
+                    }
                     if (rc != ResultCode.OK)
                     {
+                        _wal.AbandonStagedCommit();
                         _wal.SavePointUndo(walData);
                         return rc;
                     }

@@ -4,6 +4,40 @@ namespace SatsaviDB.Compiler;
 
 internal static partial class PhysicalPlanCompiler
 {
+    private static bool TryGetRequestedIndexDirection(
+        Select select,
+        IndexInfo index,
+        int equalityPrefixColumns,
+        out bool reverseScan)
+    {
+        reverseScan = false;
+        if (select.OrderBy is not { Count: > 0 } || select.WithTies)
+            return false;
+
+        bool? reverse = null;
+        for (int i = 0; i < select.OrderBy.Count; i++)
+        {
+            int indexColumn = equalityPrefixColumns + i;
+            var order = select.OrderBy[i];
+            if (indexColumn >= index.Columns.Count ||
+                order.Expr.Kind != ExprKind.Column ||
+                string.IsNullOrEmpty(order.Expr.Name) ||
+                !string.Equals(index.Columns[indexColumn], order.Expr.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            bool indexDescending = indexColumn < index.Descending.Count && index.Descending[indexColumn];
+            bool columnReverse = indexDescending != order.Desc;
+            if (reverse.HasValue && reverse.Value != columnReverse)
+                return false;
+            reverse = columnReverse;
+        }
+
+        reverseScan = reverse == true;
+        return true;
+    }
+
     private static bool CanUseReverseRowidRangeOrder(
         Select select,
         TableInfo table,

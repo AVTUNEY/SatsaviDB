@@ -194,7 +194,8 @@ public sealed class MultiProcessSafetyTests : IDisposable
             foreach (var writer in writers)
             {
                 Assert.True(writer.WaitForExit(30_000));
-                Assert.Equal(0, writer.ExitCode);
+                Assert.True(writer.ExitCode == 0,
+                    $"Writer probe exited with code {writer.ExitCode}: {writer.StandardError.ReadToEnd()}");
             }
         }
         finally
@@ -246,6 +247,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
         {
             FileName = "dotnet",
             UseShellExecute = false,
+            RedirectStandardError = true,
         };
         startInfo.ArgumentList.Add(probePath);
         foreach (var arg in args)
