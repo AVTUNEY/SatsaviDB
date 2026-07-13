@@ -137,14 +137,22 @@ internal sealed class Wal
     public ResultCode RefreshSnapshot()
     {
         if (_fd == null) return ResultCode.IoErr;
+
+        var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+        if (published.Sequence == _snapshotSequence)
+            return ResultCode.OK;
+
         _indexLock.EnterWriteLock();
         try
         {
+            published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+            if (published.Sequence == _snapshotSequence)
+                return ResultCode.OK;
+
             Span<byte> header = stackalloc byte[WalHeaderSize];
             if (_fd.Read(header, WalHeaderSize, 0) != ResultCode.OK)
                 return ResultCode.OK;
             if (!RecoverFromExistingWal(header)) return ResultCode.Corrupt;
-            var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
             if (published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
                 published.CommittedFrame < _nFrames)
                 TrimSnapshotTo(published.CommittedFrame);

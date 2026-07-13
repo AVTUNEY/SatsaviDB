@@ -241,9 +241,9 @@ internal sealed class Pager : IDisposable
             if (pg == null) return ResultCode.NoMem;
             pg.Pager = this;
 
-            if ((getFlags & PagerGetFlags.NoContent) == 0 && (pg.Flags & PageFlags.Dirty) == 0)
+            if ((getFlags & PagerGetFlags.NoContent) == 0 &&
+                (pg.Flags & (PageFlags.Dirty | PageFlags.Loaded)) == 0)
             {
-
                 bool walHit = false;
                 if (_wal != null)
                 {
@@ -255,11 +255,15 @@ internal sealed class Pager : IDisposable
                     var rc = ReadPageFromFile(pg);
                     if (rc != ResultCode.OK) return rc;
                 }
+                pg.Flags |= PageFlags.Loaded;
             }
-            else if (pgno > _dbSize)
+            else if ((getFlags & PagerGetFlags.NoContent) != 0)
             {
-                _dbSize = pgno;
+                pg.Flags |= PageFlags.Loaded;
             }
+
+            if (pgno > _dbSize)
+                _dbSize = pgno;
 
             page = pg;
             return ResultCode.OK;
@@ -274,7 +278,13 @@ internal sealed class Pager : IDisposable
             if ((getFlags & PagerGetFlags.NoContent) != 0 && pgno > _dbSize)
                 _dbSize = pgno;
 
-            if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 && (pg.Flags & PageFlags.Dirty) == 0)
+            // Rollback-journal connections do not yet publish a cross-process
+            // data generation. Re-read clean pages after reacquiring the
+            // database lock so another connection's commit becomes visible.
+            // WAL mode uses the publication sequence and may safely retain its
+            // loaded pages in the branch above.
+            if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 &&
+                (pg.Flags & PageFlags.Dirty) == 0)
             {
                 var rc = ReadPageFromFile(pg);
                 if (rc != ResultCode.OK) { _pcache.Drop(pg); return rc; }
@@ -1079,6 +1089,7 @@ internal sealed class Pager : IDisposable
             if (pg == null) return ResultCode.NoMem;
 
             pageData.CopyTo(pg.Data);
+            pg.Flags |= PageFlags.Loaded;
             _pcache.MakeClean(pg);
 
             if (_fd != null)
