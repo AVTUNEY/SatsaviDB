@@ -244,7 +244,7 @@ internal static partial class DmlCompiler
                 b.AddOp2(Opcode.SCopy, rowidReg, oldKeyReg + nKeyCols);
                 b.AddOp3(Opcode.IdxDelete, updIdxBase + ii, oldKeyReg, nKeyCols);
             }
-            b.AddOp3(Opcode.Insert, cursor, recReg2, rowidReg);
+            EmitPositionedUpdateInsert(b, cursor, recReg2, rowidReg);
             for (int ii = 0; ii < updIndexes.Count; ii++)
             {
                 var idx2 = updIndexes[ii];
@@ -322,7 +322,7 @@ internal static partial class DmlCompiler
                 TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
                     updatedCols: updatedColNames);
-                b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
+                EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                 {
                     var idx2 = updIndexes[ii];
@@ -568,7 +568,17 @@ internal static partial class DmlCompiler
         }
 
         b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
-        b.AddOp3(Opcode.Insert, cursor, recReg, rowidReg);
+        EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
+    }
+
+    private static void EmitPositionedUpdateInsert(
+        VdbeBuilder b,
+        int cursor,
+        int recordReg,
+        int rowidReg)
+    {
+        int insertAddr = b.AddOp3(Opcode.Insert, cursor, recordReg, rowidReg);
+        b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertUseCurrentPosition;
     }
 
     private static void EmitForeignKeyUpdateCheck(string tableName, int oldRowidReg, int newRowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)

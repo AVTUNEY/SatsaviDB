@@ -1,5 +1,10 @@
 namespace SatsaviDB.Vdbe;
 
+internal static class VdbeOpFlags
+{
+    internal const ushort InsertUseCurrentPosition = 0x01;
+}
+
 public enum Opcode
 {
     Noop = 0,

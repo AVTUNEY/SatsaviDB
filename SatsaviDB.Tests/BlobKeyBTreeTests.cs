@@ -43,6 +43,48 @@ public sealed class BlobKeyBTreeTests
     }
 
     [Fact]
+    public void TypedPersistentIndex_DeleteWithWrongKey_DoesNotDeleteMatchingRowid()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_TypedBlobWrongKey_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "typed-index-wrong-key.satsavi");
+        try
+        {
+            var index = new IndexInfo { Name = "idx", TableName = "items" };
+            index.Columns.Add("score");
+            index.Descending.Add(false);
+            Assert.Equal(ResultCode.OK, BTree.Open(new DefaultVfs(), path, null, out var tree,
+                flags: 0, vfsFlags: (int)(OpenFlags.ReadWrite | OpenFlags.Create)));
+            Assert.Equal(ResultCode.OK, tree!.BeginTrans(1, out _));
+            Assert.Equal(ResultCode.OK, tree.CreateTable(out uint rootPage, flags: 0));
+            Assert.Equal(ResultCode.OK, tree.OpenCursor(out var cursor, rootPage, true,
+                PersistentIndexStore.CreateKeyInfo(index)));
+
+            var storedKey = new Mem[1];
+            storedKey[0].SetInt64(10);
+            var wrongKey = new Mem[1];
+            wrongKey[0].SetInt64(11);
+            Assert.Equal(ResultCode.OK, PersistentIndexStore.Upsert(cursor!, storedKey, 1));
+
+            Assert.Equal(ResultCode.NotFound,
+                PersistentIndexStore.Delete(cursor!, wrongKey, 1));
+            Assert.Equal(ResultCode.OK, cursor!.First(out int empty));
+            Assert.Equal(0, empty);
+            Assert.Equal(ResultCode.OK, PersistentIndexStore.ReadCurrent(cursor, index, out var entry));
+            Assert.Equal(1, entry.Rowid);
+            Assert.Equal(10, entry.Keys[0].I);
+
+            cursor.Close();
+            Assert.Equal(ResultCode.OK, tree.Commit());
+            tree.Close();
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
     public void BlobKeyTree_RandomSplitSeekAndReopen_PreservesByteOrder()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_BlobTree_{Guid.NewGuid():N}");

@@ -623,14 +623,15 @@ internal static class BtCursorExt
         var bt = cur.Bt!;
         var pager = bt.Pager!;
 
-        if (seekResult == 0 && cur.CurIntKey)
+        bool useCurrentPosition = (flags & (int)BtreeInsertFlags.UseCurrentPosition) != 0;
+        if (!useCurrentPosition && seekResult == 0 && cur.CurIntKey)
         {
             owner.SeekCount++;
             var rc2 = cur.TableMoveto(payload.NKey, 1, out int sr);
             if (rc2 != ResultCode.OK) return rc2;
             seekResult = sr;
         }
-        else if (seekResult == 0 && payload.PKey != null)
+        else if (!useCurrentPosition && seekResult == 0 && payload.PKey != null)
         {
             owner.SeekCount++;
             var rc2 = cur.BlobMoveto(payload.PKey, out int sr);
