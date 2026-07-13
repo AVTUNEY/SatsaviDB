@@ -12,16 +12,20 @@ namespace SatsaviDB.Storage;
 internal sealed partial class BTree
 {
     private bool _statementSnapshotReady;
+    private bool _writerCacheSafeForBegin;
 
     public long WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
     internal ulong WalSnapshotSequence => Bt?.Pager?.WalSnapshotSequence ?? 0;
     internal ulong WalPublishedSequence => Bt?.Pager?.WalPublishedSequence ?? 0;
     public int WalFrameCount => Bt?.Pager?.WalCallback() ?? 0;
+    internal long CacheClearCount => Bt?.Pager?.CacheClearCount ?? 0;
 
     public ResultCode BeginTrans(int wrflag, out int pSchemaVersion)
     {
         pSchemaVersion = 0;
         var bt = Bt!;
+        bool reuseWriterCache = wrflag != 0 && _writerCacheSafeForBegin;
+        _writerCacheSafeForBegin = false;
         if (_statementSnapshotReady)
         {
             _statementSnapshotReady = false;
@@ -51,7 +55,9 @@ internal sealed partial class BTree
             rc = bt.Pager!.Begin(exclusive: wrflag > 1);
             if (rc != ResultCode.OK) return rc;
 
-            rc = RefreshReadSnapshot(forceCacheReload: true);
+            rc = reuseWriterCache
+                ? ResultCode.OK
+                : RefreshReadSnapshot(forceCacheReload: true);
             if (rc != ResultCode.OK)
             {
                 bt.Pager.Rollback();
@@ -129,8 +135,13 @@ internal sealed partial class BTree
         var rc = RefreshReadSnapshot();
         if (rc != ResultCode.OK) return rc;
         var bt = Bt!;
+        long priorVersion = bt.Pager!.WalSnapshotVersion;
+        ulong priorSequence = bt.Pager.WalSnapshotSequence;
         rc = bt.Pager!.RefreshWalWriterSnapshot();
         if (rc != ResultCode.OK) return rc;
+        if (bt.Pager.WalSnapshotVersion == priorVersion &&
+            bt.Pager.WalSnapshotSequence == priorSequence)
+            return ResultCode.OK;
         bt.Pager.PageCount(out int pageCount);
         bt.NPage = (uint)Math.Max(0, pageCount);
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
@@ -150,6 +161,9 @@ internal sealed partial class BTree
         bt.Pager.ClearCache();
         return ResultCode.OK;
     }
+
+    internal void PrepareWriterBegin(bool cacheSafe)
+        => _writerCacheSafeForBegin = cacheSafe;
 
     public ResultCode AcquireStatementSnapshot()
     {

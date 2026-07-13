@@ -262,6 +262,8 @@ internal sealed class DatabaseEnvironment
             bool requiresLogicalRebase = externalWalAdvance ||
                 !ReferenceEquals(_lastWriter, connectionTree);
             _lastWriter = connectionTree;
+            connectionTree.PrepareWriterBegin(
+                cacheSafe: !requiresLogicalRebase && _references == 1);
             return requiresLogicalRebase;
         }
     }
@@ -373,22 +375,16 @@ internal sealed class DatabaseEnvironment
         private long _barrierTicks;
         private long _collectionTicks;
         private int _lastBatchSize;
-        private long _lastSubmissionTicks;
-        private long _averageArrivalTicks;
 
-        internal int RecommendedCollectionDelayMicroseconds(int waitingWriters)
+        internal int RecommendedCollectionDelayMicroseconds(int _)
         {
-            if (waitingWriters >= 8) return 2_000;
-            if (waitingWriters >= 4) return 1_000;
-            if (waitingWriters > 0)
-            {
-                long arrivalTicks = Volatile.Read(ref _averageArrivalTicks);
-                long oneMillisecond = System.Diagnostics.Stopwatch.Frequency / 1000;
-                return arrivalTicks > 0 && arrivalTicks < oneMillisecond ? 500 : 250;
-            }
-
-            // A historical burst must not tax a sequential writer once the
-            // admission queue has drained; there is nobody available to join.
+            // The batch leader releases its writer turn before entering the
+            // durability barrier. FreezeWriters then takes a new fair-queue
+            // ticket behind every writer already waiting, so those writers
+            // stage and join the collecting batch before the barrier starts.
+            // An additional spin window duplicated that queue wait and added
+            // 0.25-2 ms to every batch. Explicit non-adaptive delays remain
+            // available through GroupCommitDelayMilliseconds.
             return 0;
         }
 
@@ -412,15 +408,6 @@ internal sealed class DatabaseEnvironment
             Interlocked.Increment(ref _submissions);
             lock (_gate)
             {
-                long now = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (_lastSubmissionTicks != 0)
-                {
-                    long interval = now - _lastSubmissionTicks;
-                    _averageArrivalTicks = _averageArrivalTicks == 0
-                        ? interval
-                        : ((_averageArrivalTicks * 7) + interval) / 8;
-                }
-                _lastSubmissionTicks = now;
                 if (_collecting == null)
                 {
                     batch = _collecting = new Batch

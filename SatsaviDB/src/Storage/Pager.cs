@@ -63,6 +63,7 @@ internal sealed class Pager : IDisposable
     private long _recoveries;
     private long _lockContentions;
     private long _lockWaitMilliseconds;
+    private long _cacheClears;
 
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
@@ -656,7 +657,13 @@ internal sealed class Pager : IDisposable
         if (reset) { _pcache.ResetStats(); }
     }
 
-    public void ClearCache() => _pcache.Clear();
+    public void ClearCache()
+    {
+        Interlocked.Increment(ref _cacheClears);
+        _pcache.Clear();
+    }
+
+    internal long CacheClearCount => Interlocked.Read(ref _cacheClears);
 
     public bool WalSupported() => !_memDb;
 

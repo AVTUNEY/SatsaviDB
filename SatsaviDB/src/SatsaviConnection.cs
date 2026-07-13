@@ -986,6 +986,7 @@ public sealed class SatsaviConnection : IDisposable
 
     internal void ExitOperation() => Volatile.Write(ref _activeOperation, 0);
     internal bool OwnsWriterRole => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
+    internal long StorageCacheClearCount => _btree?.CacheClearCount ?? 0;
 
     internal void YieldWriterOwnership()
     {
@@ -1080,6 +1081,7 @@ public sealed class SatsaviConnection : IDisposable
         // new snapshot. File handles and pager configuration remain intact.
         if (refreshStorage)
         {
+            _btree.PrepareWriterBegin(cacheSafe: false);
             var rc = _btree.RefreshReadSnapshot(forceCacheReload: true);
             if (rc != ResultCode.OK)
                 throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);

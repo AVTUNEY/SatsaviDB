@@ -562,6 +562,45 @@ public sealed class ProductionStorageTests
     }
 
     [Fact]
+    public void ConsecutiveSameWriter_ReusesCache_ButWriterHandoffReloads()
+    {
+        var (first, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string path = Path.Combine(tempDir, "test.satsavi");
+        try
+        {
+            DbHelper.Exec(first, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(first, "CREATE TABLE cache_handoff(id INTEGER PRIMARY KEY, value TEXT)");
+
+            using var firstInsert = first.CreateCommand();
+            firstInsert.CommandText = "INSERT INTO cache_handoff VALUES (?1, 'first')";
+            firstInsert.Parameters.AddWithValue("?1", 1);
+            firstInsert.Prepare();
+            firstInsert.ExecuteNonQuery();
+            long afterFirstWrite = first.StorageCacheClearCount;
+            firstInsert.Parameters[0].Value = 2;
+            firstInsert.ExecuteNonQuery();
+            Assert.Equal(afterFirstWrite, first.StorageCacheClearCount);
+
+            using var second = DbHelper.OpenFile(path);
+            DbHelper.Exec(second, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(second,
+                "INSERT INTO cache_handoff VALUES (3, 'second')");
+
+            long beforeHandoffBack = first.StorageCacheClearCount;
+            firstInsert.Parameters[0].Value = 4;
+            firstInsert.ExecuteNonQuery();
+            Assert.True(first.StorageCacheClearCount > beforeHandoffBack);
+            Assert.Equal("4", DbHelper.Scalar(first,
+                "SELECT COUNT(*) FROM cache_handoff"));
+        }
+        finally
+        {
+            first.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void SelectiveWriterRebase_AlternatingWritersPreserveRowsAndSecondaryIndex()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Rebase_{Guid.NewGuid():N}");

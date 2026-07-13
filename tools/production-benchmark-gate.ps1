@@ -44,12 +44,20 @@ $throughputLimits = @{
     concurrent_autocommit_w32 = 250.0
 }
 $allocationLimits = @{
-    concurrent_autocommit_w1 = 1400.0
-    concurrent_autocommit_w2 = 1400.0
-    concurrent_autocommit_w4 = 1400.0
-    concurrent_autocommit_w8 = 1400.0
+    concurrent_autocommit_w1 = 650.0
+    concurrent_autocommit_w2 = 1300.0
+    concurrent_autocommit_w4 = 1300.0
+    concurrent_autocommit_w8 = 1350.0
     concurrent_autocommit_w16 = 1750.0
     concurrent_autocommit_w32 = 2300.0
+}
+$readCallLimits = @{
+    concurrent_autocommit_w1 = 2.5
+    concurrent_autocommit_w2 = 3.25
+    concurrent_autocommit_w4 = 3.25
+    concurrent_autocommit_w8 = 3.25
+    concurrent_autocommit_w16 = 4.25
+    concurrent_autocommit_w32 = 8.0
 }
 $failures = @()
 foreach ($row in $rowsData) {
@@ -77,6 +85,13 @@ foreach ($row in $rowsData) {
         $allocationLimit = $allocationLimits[$row.scenario]
         if ($allocatedPerCommit -gt $allocationLimit) {
             $failures += "$($row.scenario) allocated $([Math]::Round($allocatedPerCommit)) bytes/commit; limit is $allocationLimit"
+        }
+        $reads = [long]::Parse($row.vfs_read_calls,
+            [Globalization.CultureInfo]::InvariantCulture)
+        $readsPerCommit = if ($commits -gt 0) { $reads / $commits } else { 0 }
+        $readCallLimit = $readCallLimits[$row.scenario]
+        if ($readsPerCommit -gt $readCallLimit) {
+            $failures += "$($row.scenario) used $([Math]::Round($readsPerCommit, 2)) reads/commit; limit is $readCallLimit"
         }
         if ($syncs -le 0 -or $fullSyncs -ne $syncs) {
             $failures += "$($row.scenario) did not use FULL durability for every sync: syncs=$syncs full=$fullSyncs"
