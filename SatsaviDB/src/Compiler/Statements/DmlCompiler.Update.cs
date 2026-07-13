@@ -284,9 +284,20 @@ internal static partial class DmlCompiler
             if (table != null)
                 for (int ci = 0; ci < table.Columns.Count; ci++)
                     updColToIdx[table.Columns[ci].Name] = ci;
+            int patchColumnIndex = CanUseSingleColumnRecordPatch(upd, table!, schema, updIndexes)
+                ? table!.ColumnIndex(upd.Sets[0].Col)
+                : -1;
 
             void EmitUpdateBody()
             {
+                if (patchColumnIndex >= 0)
+                {
+                    b.AddOp2(Opcode.Rowid, cursor, rowidReg);
+                    ExprCompiler.Compile(upd.Sets[0].Val, baseReg, ctx);
+                    b.AddOp4Int(Opcode.PatchRecord, cursor, baseReg, recReg, patchColumnIndex);
+                    EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
+                    return;
+                }
                 for (int ci = 0; ci < nUpdCols; ci++)
                     b.AddOp3(Opcode.Column, cursor, ci, oldRowBase + ci);
                 b.AddOp2(Opcode.Rowid, cursor, rowidReg);
@@ -654,5 +665,39 @@ internal static partial class DmlCompiler
         }
 
         return true;
+    }
+
+    private static bool CanUseSingleColumnRecordPatch(
+        UpdateStmt upd,
+        TableInfo table,
+        DatabaseSchema schema,
+        IReadOnlyList<IndexInfo> affectedIndexes)
+    {
+        if (upd.Sets.Count != 1 ||
+            upd.Returning is { Count: > 0 } ||
+            upd.OrderBy is { Count: > 0 } ||
+            upd.Limit != null ||
+            upd.From is { Count: > 0 } ||
+            upd.Ctes is { Count: > 0 } ||
+            table.IsView || table.WithoutRowid || table.IsStrict ||
+            table.CheckExprs.Count > 0 || table.ForeignKeys.Count > 0 ||
+            affectedIndexes.Count > 0 ||
+            table.Columns.Any(column => column.IsGenerated))
+            return false;
+
+        int columnIndex = table.ColumnIndex(upd.Sets[0].Col);
+        if (columnIndex < 0 || columnIndex == table.PkColumnIndex ||
+            table.Columns[columnIndex].NotNull)
+            return false;
+
+        string column = upd.Sets[0].Col;
+        if (string.Equals(column, "rowid", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(column, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(column, "oid", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return !schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.Before).Any() &&
+               !schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.After).Any() &&
+               !schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf).Any();
     }
 }

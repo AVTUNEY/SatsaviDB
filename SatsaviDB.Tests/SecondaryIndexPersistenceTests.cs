@@ -92,6 +92,7 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         var streamedOpcodes = DbHelper.Column(conn,
             "EXPLAIN UPDATE items SET value = value + 1 WHERE category = 7", col: 1);
         Assert.DoesNotContain("RowidListAdd", streamedOpcodes);
+        Assert.Contains("PatchRecord", streamedOpcodes);
         var stagedOpcodes = DbHelper.Column(conn,
             "EXPLAIN UPDATE items SET category = 8 WHERE category = 7", col: 1);
         Assert.Contains("RowidListAdd", stagedOpcodes);
@@ -99,6 +100,14 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         for (int id = 1; id <= 1000; id++)
             DbHelper.Exec(conn, $"INSERT INTO items VALUES({id}, {id % 10}, {id})");
         DbHelper.Exec(conn, "COMMIT");
+
+        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(conn, "UPDATE items SET value = value + 1 WHERE category = 7");
+        Assert.Equal("128", DbHelper.Scalar(conn,
+            "SELECT value FROM items WHERE id = 127"));
+        DbHelper.Exec(conn, "ROLLBACK");
+        Assert.Equal("127", DbHelper.Scalar(conn,
+            "SELECT value FROM items WHERE id = 127"));
 
         DbHelper.Exec(conn, "BEGIN");
         DbHelper.Exec(conn, """
