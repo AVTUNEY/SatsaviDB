@@ -150,6 +150,19 @@ internal sealed class Wal
     }
 
     internal uint StagedCommitFrame => _nFrames;
+    internal bool HasLiveForeignProcess => _sharedIndex?.HasLiveForeignProcess() == true;
+
+    internal ResultCode SynchronizeAndPromoteOwn(SyncFlags flags)
+    {
+        var rc = Sync(flags);
+        if (rc != ResultCode.OK)
+        {
+            AbandonStagedCommit();
+            return rc;
+        }
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+        return PromoteStagedCommit();
+    }
 
     internal ResultCode RefreshStagedWriterSnapshot()
     {

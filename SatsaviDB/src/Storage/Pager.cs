@@ -338,8 +338,16 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
         }
 
-        var lrc = ObtainLock(LockType.Reserved);
-        if (lrc != ResultCode.OK) return lrc;
+        // Rollback-journal writers reserve the database file itself. WAL
+        // writers are serialized by the shared WAL writer lease instead; a
+        // RESERVED database-file lock would remain held until phase two and
+        // prevent another writer from staging into the same commit batch.
+        var lrc = ResultCode.OK;
+        if (_wal == null)
+        {
+            lrc = ObtainLock(LockType.Reserved);
+            if (lrc != ResultCode.OK) return lrc;
+        }
 
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
@@ -349,7 +357,7 @@ internal sealed class Pager : IDisposable
         else
             _pInJournal.ResetTo(_dbSize);
 
-        if (exclusive)
+        if (exclusive && _wal == null)
         {
             lrc = ObtainLock(LockType.Exclusive);
             if (lrc != ResultCode.OK) return lrc;

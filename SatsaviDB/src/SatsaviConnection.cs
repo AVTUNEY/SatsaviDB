@@ -188,6 +188,7 @@ public sealed class SatsaviConnection : IDisposable
         if (dataSource != ":memory:")
         {
             _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
+            _btree?.ConfigureWalGroupCommit(CommitWalGroup);
         }
         _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
         var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
@@ -1150,11 +1151,20 @@ public sealed class SatsaviConnection : IDisposable
     {
         var environment = _databaseEnvironment;
         if (environment == null) return ResultCode.Misuse;
+        // Group coordination is process-local. When another process has a
+        // live WAL snapshot, retain the cross-process writer lease through
+        // durability and publish this commit directly. This prevents foreign
+        // writers from starving a process-local batch leader.
+        if (wal.HasLiveForeignProcess)
+            return wal.SynchronizeAndPromoteOwn(flags);
+
         uint requiredFrame = wal.StagedCommitFrame;
+        int collectionWindowMilliseconds = environment.HasWaitingWriters ? 2 : 0;
         ReleaseWriterForGroupCommit();
         var rc = environment.CoordinateGroupCommit(
             () => environment.FreezeWriters(_busyTimeout),
-            () => wal.SynchronizeAndPromoteLatest(flags, requiredFrame));
+            () => wal.SynchronizeAndPromoteLatest(flags, requiredFrame),
+            collectionWindowMilliseconds);
         return rc == ResultCode.OK
             ? wal.ObservePromotedBatch(requiredFrame)
             : rc;

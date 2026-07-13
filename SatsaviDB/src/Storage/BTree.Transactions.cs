@@ -237,6 +237,12 @@ internal sealed partial class BTree
         actualMode = GetJournalMode();
         if (Bt?.Pager == null) return ResultCode.OK;
 
+        // Setting the current mode is observational. In particular, every
+        // process opening an existing WAL database reports WAL already; do
+        // not start a redundant write transaction merely to confirm it.
+        if (mode == actualMode)
+            return ResultCode.OK;
+
         if (mode == (int)JournalMode.Wal)
         {
             if (InTrans == TransactionState.None)

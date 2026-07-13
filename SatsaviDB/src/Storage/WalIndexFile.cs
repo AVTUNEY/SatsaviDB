@@ -11,8 +11,13 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private const uint Version = 2;
     private const int HeaderSize = 64;
     private const int HeaderCopies = 2;
+    private const uint StagedVersion = 3;
+    private const int StagedHeaderSize = 72;
     private const long CoordinationLockOffset = HeaderSize * HeaderCopies;
     private const long WriterLockOffset = CoordinationLockOffset + 1;
+    private const long ProcessBaseOffset = 256;
+    private const int ProcessSlotSize = 8;
+    private const int ProcessSlotCount = 64;
     private const long ReaderBaseOffset = 4096;
     private const int ReaderSlotSize = 32;
     internal const int ReaderSlotCount = 64;
@@ -38,7 +43,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         _path = Path.GetFullPath(databasePath) + "-shm";
         _stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
             FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess);
-        long required = StagedHeaderBaseOffset + HeaderCopies * HeaderSize;
+        long required = StagedHeaderBaseOffset + HeaderCopies * StagedHeaderSize;
         if (_stream.Length < required)
             _stream.SetLength(required);
         _mapping = MemoryMappedFile.CreateFromFile(_stream, null, required,
@@ -64,10 +69,10 @@ internal sealed unsafe class WalIndexFile : IDisposable
     public WalStagedState ReadStagedState()
     {
         ThrowIfDisposed();
-        Span<byte> first = stackalloc byte[HeaderSize];
-        Span<byte> second = stackalloc byte[HeaderSize];
+        Span<byte> first = stackalloc byte[StagedHeaderSize];
+        Span<byte> second = stackalloc byte[StagedHeaderSize];
         bool firstValid = ReadStagedHeader(StagedHeaderBaseOffset, first, out var a);
-        bool secondValid = ReadStagedHeader(StagedHeaderBaseOffset + HeaderSize, second, out var b);
+        bool secondValid = ReadStagedHeader(StagedHeaderBaseOffset + StagedHeaderSize, second, out var b);
         if (!firstValid) return secondValid ? b : WalStagedState.Empty;
         if (!secondValid) return a;
         return a.Sequence >= b.Sequence ? a : b;
@@ -88,7 +93,19 @@ internal sealed unsafe class WalIndexFile : IDisposable
         }
 
         var prior = ReadStagedState();
+        uint ownerProcessId = unchecked((uint)Environment.ProcessId);
+        if (!prior.IsEmpty && prior.OwnerProcessId != ownerProcessId)
+        {
+            if (IsProcessAlive(unchecked((int)prior.OwnerProcessId)))
+            {
+                staged = prior;
+                return false;
+            }
+            ClearStagedHeaders();
+            prior = WalStagedState.Empty;
+        }
         bool extendsBatch = !prior.IsEmpty &&
+            prior.OwnerProcessId == ownerProcessId &&
             prior.BasePublishedSequence == expectedPublishedSequence &&
             prior.Generation == generation && prior.Salt1 == salt1 && prior.Salt2 == salt2 &&
             committedFrame >= prior.CommittedFrame;
@@ -96,7 +113,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         uint firstMappedFrame = WriteCompleteFrameMap(committedFrame, frames);
         staged = new WalStagedState(nextSequence, expectedPublishedSequence,
             generation, salt1, salt2, committedFrame, databasePages, firstMappedFrame,
-            extendsBatch ? prior.CommitCount + 1 : 1);
+            ownerProcessId, extendsBatch ? prior.CommitCount + 1 : 1);
         WriteStagedHeader(staged);
         return true;
     }
@@ -341,6 +358,27 @@ internal sealed unsafe class WalIndexFile : IDisposable
     public IDisposable AcquireWriter(int timeoutMilliseconds, CancellationToken cancellationToken)
         => AcquireByteLock(WriterLockOffset, timeoutMilliseconds, cancellationToken);
 
+    public WalProcessRegistration RegisterProcess()
+    {
+        ThrowIfDisposed();
+        int ownerPid = Environment.ProcessId;
+        for (int index = 0; index < ProcessSlotCount; index++)
+        {
+            long offset = ProcessBaseOffset + index * ProcessSlotSize;
+            ref int owner = ref Unsafe.AsRef<int>(_mappedBase + offset);
+            int observedOwner = Volatile.Read(ref owner);
+            if (observedOwner != 0 && IsProcessAlive(observedOwner))
+                continue;
+            if (Interlocked.CompareExchange(ref owner, ownerPid, observedOwner) != observedOwner)
+                continue;
+
+            uint token = unchecked((uint)Random.Shared.Next(1, int.MaxValue));
+            Volatile.Write(ref Unsafe.AsRef<uint>(_mappedBase + offset + 4), token);
+            return new WalProcessRegistration(this, index, token);
+        }
+        throw new SatsaviException("no shared WAL process slots are available", ResultCode.Busy);
+    }
+
     public WalReaderRegistration RegisterReader(WalReaderSnapshot snapshot, int timeoutMilliseconds,
         CancellationToken cancellationToken)
     {
@@ -371,6 +409,29 @@ internal sealed unsafe class WalIndexFile : IDisposable
 
     public uint OldestReaderFrame(uint generation, uint fallback)
         => TryGetOldestReaderFrame(generation, out uint oldest) ? oldest : fallback;
+
+    public bool HasLiveForeignProcess()
+    {
+        ThrowIfDisposed();
+        int currentProcess = Environment.ProcessId;
+        for (int index = 0; index < ProcessSlotCount; index++)
+        {
+            long offset = ProcessBaseOffset + index * ProcessSlotSize;
+            int owner = Volatile.Read(ref Unsafe.AsRef<int>(_mappedBase + offset));
+            if (owner != 0 && owner != currentProcess && IsProcessAlive(owner))
+                return true;
+        }
+        return false;
+    }
+
+    internal void ReleaseProcess(int index, uint token)
+    {
+        long offset = ProcessBaseOffset + index * ProcessSlotSize;
+        if (Volatile.Read(ref Unsafe.AsRef<uint>(_mappedBase + offset + 4)) != token)
+            return;
+        Volatile.Write(ref Unsafe.AsRef<uint>(_mappedBase + offset + 4), 0);
+        Volatile.Write(ref Unsafe.AsRef<int>(_mappedBase + offset), 0);
+    }
 
     public bool TryGetOldestReaderFrame(uint generation, out uint oldest)
     {
@@ -466,10 +527,10 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private bool ReadStagedHeader(long offset, Span<byte> buffer, out WalStagedState state)
     {
         state = default;
-        new ReadOnlySpan<byte>(_mappedBase + offset, HeaderSize).CopyTo(buffer);
+        new ReadOnlySpan<byte>(_mappedBase + offset, StagedHeaderSize).CopyTo(buffer);
         if (BinaryPrimitives.ReadUInt64LittleEndian(buffer) != StagedMagic ||
-            BinaryPrimitives.ReadUInt32LittleEndian(buffer[8..]) != Version ||
-            BinaryPrimitives.ReadUInt32LittleEndian(buffer[60..]) != Checksum(buffer[..60]))
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[8..]) != StagedVersion ||
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[68..]) != Checksum(buffer[..68]))
             return false;
         state = new WalStagedState(
             BinaryPrimitives.ReadUInt64LittleEndian(buffer[16..]),
@@ -480,18 +541,19 @@ internal sealed unsafe class WalIndexFile : IDisposable
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[44..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[48..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[52..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(buffer[56..]));
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[56..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[60..]));
         return true;
     }
 
     private void WriteStagedHeader(WalStagedState state)
     {
         long offset = StagedHeaderBaseOffset +
-            ((state.Sequence & 1) == 0 ? 0 : HeaderSize);
-        Span<byte> header = stackalloc byte[HeaderSize];
+            ((state.Sequence & 1) == 0 ? 0 : StagedHeaderSize);
+        Span<byte> header = stackalloc byte[StagedHeaderSize];
         header.Clear();
         BinaryPrimitives.WriteUInt64LittleEndian(header, StagedMagic);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[8..], Version);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[8..], StagedVersion);
         BinaryPrimitives.WriteUInt64LittleEndian(header[16..], state.Sequence);
         BinaryPrimitives.WriteUInt64LittleEndian(header[24..], state.BasePublishedSequence);
         BinaryPrimitives.WriteUInt32LittleEndian(header[32..], state.Generation);
@@ -500,14 +562,15 @@ internal sealed unsafe class WalIndexFile : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(header[44..], state.CommittedFrame);
         BinaryPrimitives.WriteUInt32LittleEndian(header[48..], state.DatabasePages);
         BinaryPrimitives.WriteUInt32LittleEndian(header[52..], state.FirstMappedFrame);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[56..], state.CommitCount);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[60..], Checksum(header[..60]));
+        BinaryPrimitives.WriteUInt32LittleEndian(header[56..], state.OwnerProcessId);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[60..], state.CommitCount);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[68..], Checksum(header[..68]));
         RandomAccess.Write(_stream.SafeFileHandle, header, offset);
     }
 
     private void ClearStagedHeaders()
     {
-        Span<byte> cleared = stackalloc byte[HeaderSize * HeaderCopies];
+        Span<byte> cleared = stackalloc byte[StagedHeaderSize * HeaderCopies];
         cleared.Clear();
         RandomAccess.Write(_stream.SafeFileHandle, cleared, StagedHeaderBaseOffset);
     }
@@ -595,5 +658,25 @@ internal struct WalReaderRegistration : IDisposable
         if (owner == null) return;
         _owner = null;
         owner.ReleaseReader(_index, _token);
+    }
+}
+
+internal struct WalProcessRegistration : IDisposable
+{
+    private WalIndexFile? _owner;
+    private readonly int _index;
+    private readonly uint _token;
+
+    internal WalProcessRegistration(WalIndexFile owner, int index, uint token)
+    {
+        _owner = owner;
+        _index = index;
+        _token = token;
+    }
+
+    public void Dispose()
+    {
+        var owner = Interlocked.Exchange(ref _owner, null);
+        owner?.ReleaseProcess(_index, _token);
     }
 }

@@ -24,9 +24,10 @@ internal readonly record struct WalStagedState(
     uint CommittedFrame,
     uint DatabasePages,
     uint FirstMappedFrame,
+    uint OwnerProcessId,
     uint CommitCount)
 {
-    public static WalStagedState Empty => new(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    public static WalStagedState Empty => new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     public bool IsEmpty => Sequence == 0;
 }
 

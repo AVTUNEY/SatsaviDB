@@ -13,6 +13,7 @@ internal sealed class DatabaseEnvironment
     private readonly WriterAdmissionQueue _writerQueue = new();
     private readonly GroupCommitCoordinator _groupCommit = new();
     private WalIndexFile? _writerIndex;
+    private WalProcessRegistration _processRegistration;
     private BTree? _lastWriter;
     private int _references;
     private long _backgroundCheckpointRequests;
@@ -34,7 +35,14 @@ internal sealed class DatabaseEnvironment
             var environment = Environments.GetOrAdd(key,
                 static normalized => new DatabaseEnvironment(normalized));
             lock (environment._gate)
+            {
+                if (environment._references == 0)
+                {
+                    environment._writerIndex ??= new WalIndexFile(environment.Path);
+                    environment._processRegistration = environment._writerIndex.RegisterProcess();
+                }
                 environment._references++;
+            }
             return environment;
         }
     }
@@ -54,6 +62,8 @@ internal sealed class DatabaseEnvironment
                 closeIndex = _writerIndex;
                 _writerIndex = null;
                 _lastWriter = null;
+                _processRegistration.Dispose();
+                _processRegistration = default;
             }
         }
         closeIndex?.Dispose();
@@ -72,20 +82,10 @@ internal sealed class DatabaseEnvironment
 
     internal IDisposable FreezeWriters(int timeoutMilliseconds)
     {
-        var turn = AcquireWriterTurn(timeoutMilliseconds);
-        try
-        {
-            WalIndexFile index;
-            lock (_gate)
-                index = _writerIndex ??= new WalIndexFile(Path);
-            var crossProcess = index.AcquireWriter(timeoutMilliseconds, default);
-            return new CombinedLease(crossProcess, turn);
-        }
-        catch
-        {
-            turn.Dispose();
-            throw;
-        }
+        WalIndexFile index;
+        lock (_gate)
+            index = _writerIndex ??= new WalIndexFile(Path);
+        return index.AcquireWriter(timeoutMilliseconds, default);
     }
 
     internal ResultCode CoordinateGroupCommit(
@@ -94,6 +94,8 @@ internal sealed class DatabaseEnvironment
         int collectionWindowMilliseconds = 2)
         => _groupCommit.Commit(freezeWriters, synchronizeAndPromote,
             collectionWindowMilliseconds);
+
+    internal bool HasWaitingWriters => _writerQueue.HasWaitingWriters;
 
     internal EnvironmentMetrics Metrics()
     {
@@ -184,12 +186,14 @@ internal sealed class DatabaseEnvironment
     {
         lock (_gate)
         {
-            // Writer admission is already held here. Refresh the connection's
-            // own stable pager to the published head instead of temporarily
-            // replacing its BtShared with a process-global writer B-tree.
+            // Writer admission is already held here. A writer must build on
+            // the newest staged commit, not only the published reader head.
+            // Otherwise the next writer cannot append while a FULL-sync group
+            // is collecting and the group leader deadlocks behind that writer.
+            // Readers continue to acquire published snapshots only.
             bool externalWalAdvance = connectionTree.WalSnapshotSequence != 0 &&
                 connectionTree.WalPublishedSequence != connectionTree.WalSnapshotSequence;
-            var refreshRc = connectionTree.RefreshReadSnapshot(forceCacheReload: true);
+            var refreshRc = connectionTree.RefreshWriterSnapshot();
             if (refreshRc != ResultCode.OK)
                 throw new SatsaviException("cannot refresh writer storage", refreshRc);
 
@@ -270,6 +274,14 @@ internal sealed class DatabaseEnvironment
                     _peakWaitingWriters,
                     _admissions,
                     _waitMilliseconds);
+        }
+
+        internal bool HasWaitingWriters
+        {
+            get
+            {
+                lock (_gate) return _waitingWriters != 0;
+            }
         }
 
         private void Abandon(long ticket)
@@ -393,16 +405,6 @@ internal sealed class DatabaseEnvironment
         }
     }
 
-    private sealed class CombinedLease(IDisposable first, IDisposable second) : IDisposable
-    {
-        private int _disposed;
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try { first.Dispose(); }
-            finally { second.Dispose(); }
-        }
-    }
 
     internal readonly record struct EnvironmentMetrics(
         int ActiveConnections,
