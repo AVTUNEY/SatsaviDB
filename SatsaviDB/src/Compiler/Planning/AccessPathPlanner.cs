@@ -325,6 +325,8 @@ internal static class AccessPathPlanner
         out long rowCount)
     {
         rowCount = 0;
+        if (!index.StorageCurrent)
+            return false;
         if (index.Entries.Count == 0)
             return true;
 

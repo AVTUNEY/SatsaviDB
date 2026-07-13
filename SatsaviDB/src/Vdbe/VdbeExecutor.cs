@@ -2004,6 +2004,8 @@ public sealed partial class VdbeExecutor
                         if (_v.Db is global::SatsaviDB.SatsaviConnection sconn2)
                         {
                             var idxInfo = sconn2.Schema.FindIndex(op.P4.Z ?? "");
+                            if (idxInfo != null)
+                                sconn2.EnsurePersistentIndexCurrent(idxInfo);
                             cur.IndexData = idxInfo;
                             if (idxInfo?.RootPage > 0 && _v.Btree != null)
                             {
@@ -5214,7 +5216,7 @@ public sealed partial class VdbeExecutor
                     {
                         if (_v.Db is SatsaviConnection analyzeConn)
                         {
-                            analyzeConn.Schema.RefreshStatistics();
+                            analyzeConn.RefreshIndexStatistics();
                             analyzeConn.RefreshTableStatistics();
                             GlobalConfig.Instance.QueryPlanCache.Clear();
                             analyzeConn.ClearQueryPlanCache();

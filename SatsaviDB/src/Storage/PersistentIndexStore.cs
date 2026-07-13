@@ -102,8 +102,13 @@ internal static class PersistentIndexStore
         try
         {
             rc = cursor.First(out int empty);
-            if (rc != ResultCode.OK || empty != 0)
+            if (rc != ResultCode.OK)
                 return rc;
+            if (empty != 0)
+            {
+                index.MarkStorageCurrent();
+                return ResultCode.OK;
+            }
 
             while (!cursor.Eof())
             {
@@ -141,6 +146,7 @@ internal static class PersistentIndexStore
         }
 
         index.InvalidateExactKeyCache();
+        index.MarkStorageCurrent();
         return ResultCode.OK;
     }
 

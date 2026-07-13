@@ -4,6 +4,9 @@ on:
   push:
     branches: [ main ]
   pull_request:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
 
 jobs:
   durability:
@@ -32,3 +35,18 @@ jobs:
       - run: dotnet restore SatsaviDB.slnx
       - shell: pwsh
         run: ./tools/production-benchmark-gate.ps1
+
+  storage-soak:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - run: dotnet build SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-restore
+      - name: Sustained shared-WAL, hard-kill, disk-full, permission, and recovery campaign
+        shell: pwsh
+        run: ./tools/storage-soak.ps1 -DurationMinutes 60 -NoBuild

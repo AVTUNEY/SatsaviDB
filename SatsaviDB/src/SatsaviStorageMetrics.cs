@@ -25,4 +25,9 @@ public readonly record struct SatsaviStorageMetrics(
     public long BackgroundCheckpointCompletions { get; init; }
     public long BackgroundCheckpointBusy { get; init; }
     public long BackgroundCheckpointFailures { get; init; }
+    public long GroupCommitSubmissions { get; init; }
+    public long GroupCommitBatches { get; init; }
+    public long GroupCommitDirectCommits { get; init; }
+    public int GroupCommitMaxBatchSize { get; init; }
+    public long GroupCommitBarrierMilliseconds { get; init; }
 }

@@ -76,6 +76,8 @@ public sealed class SatsaviConnection : IDisposable
     public string Encoding { get; internal set; } = "UTF-8";
     public int WalAutoCheckpoint { get; internal set; } = 1000;
     public bool BackgroundWalCheckpoint { get; set; }
+    public int GroupCommitDelayMilliseconds { get; set; }
+    public int GroupCommitMaxBatchSize { get; set; } = 64;
     public int Synchronous
     {
         get => _synchronous;
@@ -425,6 +427,7 @@ public sealed class SatsaviConnection : IDisposable
     {
         foreach (var idx in Schema.AllIndexes())
         {
+            EnsurePersistentIndexCurrent(idx);
             if (!CanRebuildSimpleIndex(idx))
                 continue;
 
@@ -1061,17 +1064,32 @@ public sealed class SatsaviConnection : IDisposable
         Schema.MarkStorageRebased();
         foreach (var index in Schema.AllIndexes().ToArray())
         {
-            index.Entries.Clear();
-            index.InvalidateExactKeyCache();
             if (index.RootPage > 0)
             {
-                var loadRc = PersistentIndexStore.Load(_btree!, index);
-                if (loadRc != ResultCode.OK)
-                    throw new SatsaviException($"Cannot rebase persistent index '{index.Name}'.", loadRc);
+                // The persistent B-tree is authoritative. Rebuild the managed
+                // mirror only when a statement actually opens this index.
+                index.MarkStorageStale();
             }
             else if (CanRebuildSimpleIndex(index))
                 RebuildSimpleIndexEntries(index);
         }
+    }
+
+    internal void EnsurePersistentIndexCurrent(IndexInfo index)
+    {
+        if (index.RootPage <= 0 || index.StorageCurrent)
+            return;
+        var loadRc = PersistentIndexStore.Load(_btree!, index);
+        if (loadRc != ResultCode.OK)
+            throw new SatsaviException(
+                $"Cannot materialize persistent index '{index.Name}'.", loadRc);
+    }
+
+    internal void RefreshIndexStatistics()
+    {
+        foreach (var index in Schema.AllIndexes())
+            EnsurePersistentIndexCurrent(index);
+        Schema.RefreshStatistics();
     }
 
     internal void ReloadIndexesAfterStorageRollback()
@@ -1156,14 +1174,19 @@ public sealed class SatsaviConnection : IDisposable
         // durability and publish this commit directly. This prevents foreign
         // writers from starving a process-local batch leader.
         if (wal.HasLiveForeignProcess)
-            return wal.SynchronizeAndPromoteOwn(flags);
+        {
+            var result = wal.SynchronizeAndPromoteOwn(flags);
+            environment.RecordDirectWalCommit();
+            return result;
+        }
 
         uint requiredFrame = wal.StagedCommitFrame;
         ReleaseWriterForGroupCommit();
         var rc = environment.CoordinateGroupCommit(
             () => environment.FreezeWriters(_busyTimeout),
             () => wal.SynchronizeAndPromoteLatest(flags, requiredFrame),
-            collectionWindowMilliseconds: 0);
+            collectionWindowMilliseconds: Math.Clamp(GroupCommitDelayMilliseconds, 0, 100),
+            maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096));
         return rc == ResultCode.OK
             ? wal.ObservePromotedBatch(requiredFrame)
             : rc;
@@ -1508,6 +1531,11 @@ public sealed class SatsaviConnection : IDisposable
             BackgroundCheckpointCompletions = environment.BackgroundCheckpointCompletions,
             BackgroundCheckpointBusy = environment.BackgroundCheckpointBusy,
             BackgroundCheckpointFailures = environment.BackgroundCheckpointFailures,
+            GroupCommitSubmissions = environment.GroupCommitSubmissions,
+            GroupCommitBatches = environment.GroupCommitBatches,
+            GroupCommitDirectCommits = environment.GroupCommitDirectCommits,
+            GroupCommitMaxBatchSize = environment.GroupCommitMaxBatchSize,
+            GroupCommitBarrierMilliseconds = environment.GroupCommitBarrierMilliseconds,
         };
     }
 

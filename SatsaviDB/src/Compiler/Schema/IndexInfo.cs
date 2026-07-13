@@ -16,6 +16,7 @@ public class IndexInfo
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
     public IndexStatistics? Statistics;
+    internal bool StorageCurrent { get; private set; } = true;
     private Dictionary<ExactIntKey, ExactIntKeyRange>? _exactIntKeyPositions;
     private ExactIntKeyRange[]? _exactIntKeyRangeGrid;
     private long _exactIntKeyGridFirstMin;
@@ -25,6 +26,15 @@ public class IndexInfo
     private int _exactIntKeyColumns;
     private int _exactIntKeyEntryCount;
     private bool _suppressExactIntKeyCache;
+
+    internal void MarkStorageStale()
+    {
+        StorageCurrent = false;
+        Entries.Clear();
+        InvalidateExactKeyCache();
+    }
+
+    internal void MarkStorageCurrent() => StorageCurrent = true;
 
     public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
     {

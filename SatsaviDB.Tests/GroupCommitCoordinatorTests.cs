@@ -50,6 +50,12 @@ public sealed class GroupCommitCoordinatorTests
             long syncs = connections.Select((connection, writer) =>
                 connection.GetStorageMetrics().SyncCalls - syncBefore[writer]).Sum();
             Assert.InRange(syncs, 1, writerCount - 1);
+            var metrics = connections[0].GetStorageMetrics();
+            Assert.Equal(writerCount, metrics.GroupCommitSubmissions);
+            Assert.InRange(metrics.GroupCommitBatches, 1, writerCount - 1);
+            Assert.Equal(0, metrics.GroupCommitDirectCommits);
+            Assert.InRange(metrics.GroupCommitMaxBatchSize, 2, writerCount);
+            Assert.True(metrics.GroupCommitBarrierMilliseconds >= 0);
             using var verifier = DbHelper.OpenFile(path);
             Assert.Equal(writerCount.ToString(),
                 DbHelper.Scalar(verifier, "SELECT COUNT(*) FROM commits"));
@@ -57,6 +63,46 @@ public sealed class GroupCommitCoordinatorTests
         finally
         {
             foreach (var connection in connections) connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
+    public async Task ConfiguredMaximumStartsAdditionalBatches()
+    {
+        string directory = Path.Combine(Path.GetTempPath(),
+            $"SatsaviDB_GroupCommitLimit_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "batch.satsavi");
+        File.WriteAllBytes(path, Array.Empty<byte>());
+        var environment = DatabaseEnvironment.Acquire(path);
+        try
+        {
+            using var ready = new CountdownEvent(6);
+            using var start = new ManualResetEventSlim();
+            var tasks = Enumerable.Range(0, 6).Select(_ => Task.Run(() =>
+            {
+                ready.Signal();
+                start.Wait();
+                return environment.CoordinateGroupCommit(
+                    () => NoopDisposable.Instance,
+                    () => ResultCode.OK,
+                    collectionWindowMilliseconds: 25,
+                    maxBatchSize: 2);
+            })).ToArray();
+            Assert.True(ready.Wait(TimeSpan.FromSeconds(5)));
+            start.Set();
+            var results = await Task.WhenAll(tasks);
+
+            Assert.All(results, result => Assert.Equal(ResultCode.OK, result));
+            var metrics = environment.Metrics();
+            Assert.Equal(6, metrics.GroupCommitSubmissions);
+            Assert.Equal(3, metrics.GroupCommitBatches);
+            Assert.Equal(2, metrics.GroupCommitMaxBatchSize);
+        }
+        finally
+        {
+            environment.Release();
             DbHelper.DeleteDirectoryRecursive(directory);
         }
     }

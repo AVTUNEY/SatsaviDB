@@ -15,7 +15,8 @@ if (-not $NoBuild) {
 $output = & dotnet run --project "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
     -c $Configuration --no-build -- `
     --rows $Rows --iterations $Iterations --warmup 1 --runs 2 `
-    --scenario "indexed_point,batched_commit,checkpoint" `
+    --scenario "indexed_point,batched_commit,checkpoint,concurrent_autocommit" `
+    --writers "1,2,4,8,16" `
     --storage file --journal wal --no-sqlite --instrument-vfs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -27,6 +28,11 @@ $limits = @{
     indexed_point = 50.0
     batched_commit = 2000.0
     checkpoint = 2000.0
+    concurrent_autocommit_w1 = 2000.0
+    concurrent_autocommit_w2 = 2000.0
+    concurrent_autocommit_w4 = 2000.0
+    concurrent_autocommit_w8 = 2000.0
+    concurrent_autocommit_w16 = 2000.0
 }
 $failures = @()
 foreach ($row in $rowsData) {
@@ -37,6 +43,18 @@ foreach ($row in $rowsData) {
     $maxFile = [long]::Parse($row.vfs_max_file_size, [Globalization.CultureInfo]::InvariantCulture)
     if ($maxFile -gt 67108864) {
         $failures += "$($row.scenario) observed file size $maxFile bytes exceeds 64 MiB"
+    }
+    if ($row.scenario -match '^concurrent_autocommit_w(\d+)$') {
+        $writers = [int]$Matches[1]
+        $throughput = [double]::Parse($row.rows_per_sec, [Globalization.CultureInfo]::InvariantCulture)
+        if ($throughput -lt 25.0) {
+            $failures += "$($row.scenario) throughput $throughput commits/s is below 25 commits/s"
+        }
+        $syncs = [long]::Parse($row.vfs_sync_calls, [Globalization.CultureInfo]::InvariantCulture)
+        $commits = [long]::Parse($row.rows, [Globalization.CultureInfo]::InvariantCulture)
+        if ($writers -gt 1 -and $syncs -ge $commits) {
+            $failures += "$($row.scenario) used $syncs syncs for $commits commits; group commit did not batch"
+        }
     }
 }
 

@@ -157,7 +157,7 @@ internal static class Program
             return 0;
         }
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} writers={string.Join(',', options.ConcurrentWriterCounts)} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
         Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size");
 
         Seed(conn, options.Rows);
@@ -171,7 +171,11 @@ internal static class Program
             for (int run = 1; run <= options.Runs; run++)
             {
                 if (benchmark.ConcurrentWrite)
-                    RunSatsaviConcurrentWriteBenchmark(dataSource, benchmark, options, run, vfsMetrics);
+                {
+                    foreach (int writerCount in options.ConcurrentWriterCounts)
+                        RunSatsaviConcurrentWriteBenchmark(dataSource, benchmark, options,
+                            run, writerCount, vfsMetrics);
+                }
                 else
                     RunSatsaviBenchmark(conn, benchmark, options, run, vfsMetrics);
             }
@@ -200,7 +204,11 @@ internal static class Program
                 for (int run = 1; run <= options.Runs; run++)
                 {
                     if (benchmark.ConcurrentWrite)
-                        RunSqliteConcurrentWriteBenchmark(sqliteDataSource, benchmark, options, run);
+                    {
+                        foreach (int writerCount in options.ConcurrentWriterCounts)
+                            RunSqliteConcurrentWriteBenchmark(sqliteDataSource, benchmark,
+                                options, run, writerCount);
+                    }
                     else
                         RunSqliteBenchmark(sqlite, benchmark, options, run);
                 }
@@ -796,12 +804,12 @@ internal static class Program
     }
 
     private static void RunSatsaviConcurrentWriteBenchmark(string dataSource,
-        BenchmarkCase benchmark, BenchmarkOptions options, int run,
+        BenchmarkCase benchmark, BenchmarkOptions options, int run, int writerCount,
         CountingVfsMetrics? vfsMetrics)
     {
-        const int writerCount = 4;
         string concurrentDataSource = Path.Combine(
-            Path.GetDirectoryName(dataSource)!, $"satsavi-concurrent-{run}.satsavi");
+            Path.GetDirectoryName(dataSource)!,
+            $"satsavi-concurrent-{writerCount}-{run}.satsavi");
         using (var setup = new SatsaviConnection(concurrentDataSource))
         {
             setup.Open();
@@ -837,7 +845,7 @@ internal static class Program
         Array.Sort(latencies);
         double totalMs = sw.Elapsed.TotalMilliseconds;
         Console.WriteLine(
-            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+            $"satsavi,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
         }
         finally
         {
@@ -1162,12 +1170,11 @@ internal static class Program
     }
 
     private static void RunSqliteConcurrentWriteBenchmark(string connectionString,
-        BenchmarkCase benchmark, BenchmarkOptions options, int run)
+        BenchmarkCase benchmark, BenchmarkOptions options, int run, int writerCount)
     {
-        const int writerCount = 4;
         var original = new SqliteConnectionStringBuilder(connectionString);
         string concurrentPath = Path.Combine(Path.GetDirectoryName(original.DataSource)!,
-            $"sqlite-concurrent-{run}.db");
+            $"sqlite-concurrent-{writerCount}-{run}.db");
         var concurrentBuilder = new SqliteConnectionStringBuilder(connectionString)
         {
             DataSource = concurrentPath,
@@ -1207,7 +1214,7 @@ internal static class Program
         Array.Sort(latencies);
         double totalMs = sw.Elapsed.TotalMilliseconds;
         Console.WriteLine(
-            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+            $"sqlite,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
         }
         finally
         {
@@ -1701,6 +1708,7 @@ internal static class Program
         public string SynchronousMode { get; private init; } = "FULL";
         public int? CacheSize { get; private init; }
         public bool InstrumentVfs { get; private init; }
+        public int[] ConcurrentWriterCounts { get; private init; } = [4];
 
         public static BenchmarkOptions Parse(string[] args)
         {
@@ -1716,6 +1724,8 @@ internal static class Program
             string synchronousMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SYNCHRONOUS") ?? "FULL";
             int? cacheSize = ReadNullableInt("SATSAVI_BENCH_CACHE_SIZE");
             bool instrumentVfs = ReadBool("SATSAVI_BENCH_INSTRUMENT_VFS");
+            int[] writerCounts = ReadWriterCounts(
+                Environment.GetEnvironmentVariable("SATSAVI_BENCH_WRITERS"));
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -1734,6 +1744,8 @@ internal static class Program
                 else if (args[i] == "--cache-size" && i + 1 < args.Length && int.TryParse(args[++i], out var cs)) cacheSize = cs;
                 else if (args[i] == "--instrument-vfs") instrumentVfs = true;
                 else if (args[i] == "--no-instrument-vfs") instrumentVfs = false;
+                else if (args[i] == "--writers" && i + 1 < args.Length)
+                    writerCounts = ReadWriterCounts(args[++i]);
             }
 
             storageMode = string.Equals(storageMode, "file", StringComparison.OrdinalIgnoreCase) ? "file" : "memory";
@@ -1756,7 +1768,22 @@ internal static class Program
                 SynchronousMode = synchronousMode,
                 CacheSize = cacheSize.HasValue ? Math.Max(1, cacheSize.Value) : null,
                 InstrumentVfs = instrumentVfs,
+                ConcurrentWriterCounts = writerCounts,
             };
+        }
+
+        private static int[] ReadWriterCounts(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return [4];
+            var counts = value.Split(',', StringSplitOptions.RemoveEmptyEntries |
+                    StringSplitOptions.TrimEntries)
+                .Select(static item => int.TryParse(item, out int count)
+                    ? Math.Clamp(count, 1, 256)
+                    : 0)
+                .Where(static count => count > 0)
+                .Distinct()
+                .ToArray();
+            return counts.Length == 0 ? [4] : counts;
         }
 
         public bool ShouldRun(BenchmarkCase benchmark)

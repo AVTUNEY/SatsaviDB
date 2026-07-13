@@ -539,4 +539,33 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         Assert.Equal(2, index!.Entries.Count);
         Assert.Equal("1", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE score = 20"));
     }
+
+    [Fact]
+    public void WalAdvance_MaterializesOnlyTheIndexOpenedByTheNextStatement()
+    {
+        var dbPath = Path.Combine(_tempDir, "lazy_index_rebase.satsavi");
+        using var reader = DbHelper.OpenFile(dbPath);
+        DbHelper.Exec(reader, "PRAGMA journal_mode=WAL");
+        DbHelper.Exec(reader, "CREATE TABLE items(id INTEGER PRIMARY KEY, score INTEGER, code INTEGER)");
+        DbHelper.Exec(reader, "INSERT INTO items VALUES(1, 10, 100)");
+        DbHelper.Exec(reader, "CREATE INDEX idx_items_score ON items(score)");
+        DbHelper.Exec(reader, "CREATE INDEX idx_items_code ON items(code)");
+
+        using (var writer = DbHelper.OpenFile(dbPath))
+        {
+            DbHelper.Exec(writer, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(writer, "INSERT INTO items VALUES(2, 20, 200)");
+        }
+
+        Assert.Equal("2", DbHelper.Scalar(reader, "SELECT id FROM items WHERE id = 2"));
+        var score = reader.Schema.FindIndex("idx_items_score")!;
+        var code = reader.Schema.FindIndex("idx_items_code")!;
+        Assert.False(score.StorageCurrent);
+        Assert.False(code.StorageCurrent);
+
+        Assert.Equal("1", DbHelper.Scalar(reader,
+            "SELECT COUNT(*) FROM items WHERE score = 20"));
+        Assert.True(score.StorageCurrent);
+        Assert.False(code.StorageCurrent);
+    }
 }

@@ -33,6 +33,10 @@ public sealed class SqliteDifferentialTests : IDisposable
     [InlineData("SELECT name FROM diff_users WHERE age > 20 ORDER BY name LIMIT 2")]
     [InlineData("SELECT age, COUNT(*), SUM(id) FROM diff_users GROUP BY age ORDER BY age")]
     [InlineData("SELECT u.id, d.label FROM diff_users u JOIN diff_depts d ON d.id = u.dept_id ORDER BY u.id")]
+    [InlineData("SELECT u.id, d.label FROM diff_users u JOIN diff_depts d ON d.id = u.dept_id AND (u.age % 2) = (d.id % 2) ORDER BY u.id")]
+    [InlineData("WITH adults AS (SELECT id, dept_id FROM diff_users WHERE age >= 30) SELECT dept_id, COUNT(*) FROM adults GROUP BY dept_id ORDER BY dept_id")]
+    [InlineData("SELECT id, json_extract(json_object('age', age), '$.age') FROM diff_users WHERE id <= 4 ORDER BY id")]
+    [InlineData("SELECT age, id FROM diff_users WHERE age BETWEEN 20 AND 40 ORDER BY age, id LIMIT 10")]
     public void DeterministicQueries_MatchSqlite(string sql)
     {
         var satsaviRows = DbHelper.Query(_satsavi, sql);
