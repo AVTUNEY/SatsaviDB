@@ -123,6 +123,22 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
+    public ResultCode RefreshWriterSnapshot()
+    {
+        var rc = RefreshReadSnapshot(forceCacheReload: true);
+        if (rc != ResultCode.OK) return rc;
+        var bt = Bt!;
+        rc = bt.Pager!.RefreshWalWriterSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        bt.Pager.PageCount(out int pageCount);
+        bt.NPage = (uint)Math.Max(0, pageCount);
+        TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        bt.Page1 = null;
+        bt.Pager.ClearCache();
+        return ResultCode.OK;
+    }
+
     public ResultCode AcquireStatementSnapshot()
     {
         _statementSnapshotReady = false;

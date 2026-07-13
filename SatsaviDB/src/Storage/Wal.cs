@@ -149,6 +149,82 @@ internal sealed class Wal
         _stagedSequence = 0;
     }
 
+    internal uint StagedCommitFrame => _nFrames;
+
+    internal ResultCode RefreshStagedWriterSnapshot()
+    {
+        var rc = RefreshSnapshot();
+        if (rc != ResultCode.OK || _sharedIndex == null) return rc;
+        var staged = _sharedIndex.ReadStagedState();
+        if (staged.IsEmpty || staged.BasePublishedSequence != _snapshotSequence)
+            return ResultCode.OK;
+        if (staged.Generation != _generation || staged.Salt1 != _salt1 ||
+            staged.Salt2 != _salt2 || staged.CommittedFrame < _nFrames ||
+            !_sharedIndex.TryReadStagedFrameMap(staged, _nFrames, _frameMapChanges))
+            return ResultCode.Busy;
+
+        _indexLock.EnterWriteLock();
+        try
+        {
+            _changedPages.Clear();
+            foreach (var change in _frameMapChanges)
+            {
+                _frames.Add((change.FrameNo, change.PageNo));
+                _index[change.PageNo] = change.FrameNo;
+                _changedPages.Add(change.PageNo);
+            }
+            _nFrames = staged.CommittedFrame;
+            _dbSize = staged.DatabasePages;
+            _lastRefreshWasIncremental = true;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _indexLock.ExitWriteLock();
+        }
+    }
+
+    internal ResultCode SynchronizeAndPromoteLatest(SyncFlags flags, uint requiredFrame)
+    {
+        var rc = Sync(flags);
+        if (rc != ResultCode.OK)
+        {
+            DiscardStagedBatch();
+            return rc;
+        }
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+        if (_sharedIndex == null) return ResultCode.OK;
+        if (_sharedIndex.TryPromoteLatestStaged(out var promoted))
+            return promoted.CommittedFrame >= requiredFrame ? ResultCode.OK : ResultCode.Busy;
+        var published = _sharedIndex.ReadState();
+        return published.Generation == _generation && published.Salt1 == _salt1 &&
+            published.Salt2 == _salt2 && published.CommittedFrame >= requiredFrame
+            ? ResultCode.OK
+            : ResultCode.Busy;
+    }
+
+    internal ResultCode ObservePromotedBatch(uint requiredFrame)
+    {
+        var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+        if (published.Generation != _generation || published.Salt1 != _salt1 ||
+            published.Salt2 != _salt2 || published.CommittedFrame < requiredFrame)
+            return ResultCode.Busy;
+        _stagedSequence = 0;
+        return RefreshSnapshot();
+    }
+
+    private void DiscardStagedBatch()
+    {
+        if (_sharedIndex == null) return;
+        var staged = _sharedIndex.ReadStagedState();
+        if (!staged.IsEmpty) _sharedIndex.ClearStaged(staged.Sequence);
+        var published = _sharedIndex.ReadState();
+        TrimSnapshotTo(published.CommittedFrame);
+        _fd?.Truncate(FrameOffset(published.CommittedFrame + 1));
+        _snapshotSequence = published.Sequence;
+        _stagedSequence = 0;
+    }
+
     public WalReaderRegistration? RegisterReaderSnapshot(int timeoutMilliseconds)
         => _sharedIndex?.RegisterReader(
             new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);

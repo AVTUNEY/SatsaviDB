@@ -7,6 +7,32 @@ namespace SatsaviDB.Tests;
 public sealed class WalPrototypeTests
 {
     [Fact]
+    public void FullCommit_PromotesAndClearsStagedWalHead()
+    {
+        var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+        try
+        {
+            DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(connection, "PRAGMA synchronous=FULL");
+            DbHelper.Exec(connection, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(connection, "CREATE TABLE staged_commit(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(connection, "INSERT INTO staged_commit VALUES (1, 'durable')");
+
+            using var index = new Storage.WalIndexFile(dbPath);
+            Assert.True(index.ReadStagedState().IsEmpty);
+            Assert.True(index.ReadState().CommittedFrame > 0);
+            Assert.Equal("durable", DbHelper.Scalar(connection,
+                "SELECT value FROM staged_commit WHERE id = 1"));
+        }
+        finally
+        {
+            connection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void Checkpoint_PreservesWalGenerationWhileReaderSnapshotIsActive()
     {
         var (readerConnection, tempDir) = DbHelper.OpenFileInTempDirectory();

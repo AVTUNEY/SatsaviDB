@@ -22,6 +22,7 @@ public sealed class SatsaviConnection : IDisposable
     private IVirtualFileSystem? _openedVfs;
     private DatabaseEnvironment? _databaseEnvironment;
     private IDisposable? _writerOwnership;
+    private TransientWriterLease? _activeTransientWriterLease;
     private int _transientWriterLeases;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
@@ -185,7 +186,9 @@ public sealed class SatsaviConnection : IDisposable
 
         _open = true;
         if (dataSource != ":memory:")
+        {
             _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
+        }
         _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
         var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
         if (headerRc != ResultCode.OK)
@@ -988,7 +991,9 @@ public sealed class SatsaviConnection : IDisposable
             _writerOwnership = combinedLease;
             return NoopDisposable.Instance;
         }
-        return new TransientWriterLease(this, combinedLease);
+        var transient = new TransientWriterLease(this, combinedLease);
+        _activeTransientWriterLease = transient;
+        return transient;
     }
 
     private void RetainWriterGate()
@@ -1141,6 +1146,30 @@ public sealed class SatsaviConnection : IDisposable
         _writerOwnership = null;
     }
 
+    private ResultCode CommitWalGroup(Wal wal, IO.SyncFlags flags)
+    {
+        var environment = _databaseEnvironment;
+        if (environment == null) return ResultCode.Misuse;
+        uint requiredFrame = wal.StagedCommitFrame;
+        ReleaseWriterForGroupCommit();
+        var rc = environment.CoordinateGroupCommit(
+            () => environment.FreezeWriters(_busyTimeout),
+            () => wal.SynchronizeAndPromoteLatest(flags, requiredFrame));
+        return rc == ResultCode.OK
+            ? wal.ObservePromotedBatch(requiredFrame)
+            : rc;
+    }
+
+    private void ReleaseWriterForGroupCommit()
+    {
+        var transient = Interlocked.Exchange(ref _activeTransientWriterLease, null);
+        transient?.Dispose();
+        ReleaseWriterOwnership();
+    }
+
+    private void TransientWriterDisposed(TransientWriterLease lease)
+        => Interlocked.CompareExchange(ref _activeTransientWriterLease, null, lease);
+
     private sealed class NoopDisposable : IDisposable
     {
         public static readonly NoopDisposable Instance = new();
@@ -1203,7 +1232,11 @@ public sealed class SatsaviConnection : IDisposable
             var lease = Interlocked.Exchange(ref _lease, null);
             if (lease == null) return;
             try { lease.Dispose(); }
-            finally { Interlocked.Decrement(ref _connection._transientWriterLeases); }
+            finally
+            {
+                Interlocked.Decrement(ref _connection._transientWriterLeases);
+                _connection.TransientWriterDisposed(this);
+            }
         }
     }
 

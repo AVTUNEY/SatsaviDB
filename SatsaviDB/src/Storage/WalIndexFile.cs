@@ -88,10 +88,15 @@ internal sealed unsafe class WalIndexFile : IDisposable
         }
 
         var prior = ReadStagedState();
+        bool extendsBatch = !prior.IsEmpty &&
+            prior.BasePublishedSequence == expectedPublishedSequence &&
+            prior.Generation == generation && prior.Salt1 == salt1 && prior.Salt2 == salt2 &&
+            committedFrame >= prior.CommittedFrame;
         ulong nextSequence = prior.Sequence + 1;
         uint firstMappedFrame = WriteCompleteFrameMap(committedFrame, frames);
         staged = new WalStagedState(nextSequence, expectedPublishedSequence,
-            generation, salt1, salt2, committedFrame, databasePages, firstMappedFrame);
+            generation, salt1, salt2, committedFrame, databasePages, firstMappedFrame,
+            extendsBatch ? prior.CommitCount + 1 : 1);
         WriteStagedHeader(staged);
         return true;
     }
@@ -114,6 +119,32 @@ internal sealed unsafe class WalIndexFile : IDisposable
 
         published = PublishLocked(prior, staged.Generation, staged.Salt1, staged.Salt2,
             staged.CommittedFrame, staged.DatabasePages, frames);
+        ClearStagedHeaders();
+        return true;
+    }
+
+    public bool TryPromoteLatestStaged(out WalIndexState published)
+    {
+        ThrowIfDisposed();
+        using var coordination = AcquireByteLock(CoordinationLockOffset, Timeout.Infinite, default);
+        var prior = ReadState();
+        var staged = ReadStagedState();
+        if (staged.IsEmpty || staged.BasePublishedSequence != prior.Sequence)
+        {
+            published = prior;
+            return false;
+        }
+
+        uint mappedCount = staged.FirstMappedFrame == 0
+            ? 0
+            : staged.CommittedFrame - staged.FirstMappedFrame + 1;
+        published = new WalIndexState(prior.Sequence + 1, staged.Generation,
+            staged.Salt1, staged.Salt2, staged.CommittedFrame, staged.DatabasePages,
+            staged.FirstMappedFrame, mappedCount);
+        long offset = (published.Sequence & 1) == 0 ? 0 : HeaderSize;
+        Span<byte> header = stackalloc byte[HeaderSize];
+        EncodeHeader(header, published);
+        RandomAccess.Write(_stream.SafeFileHandle, header, offset);
         ClearStagedHeaders();
         return true;
     }
@@ -272,6 +303,41 @@ internal sealed unsafe class WalIndexFile : IDisposable
         return true;
     }
 
+    public bool TryReadStagedFrameMap(WalStagedState snapshot, uint afterFrame,
+        List<WalFrameMapEntry> destination)
+    {
+        ThrowIfDisposed();
+        destination.Clear();
+        if (snapshot.CommittedFrame <= afterFrame) return true;
+        uint first = afterFrame + 1;
+        if (snapshot.FirstMappedFrame == 0 || first < snapshot.FirstMappedFrame)
+            return false;
+
+        Span<byte> entry = stackalloc byte[FrameMapEntrySize];
+        for (uint frameNo = first; frameNo <= snapshot.CommittedFrame; frameNo++)
+        {
+            long offset = FrameMapBaseOffset +
+                (frameNo % FrameMapCapacity) * FrameMapEntrySize;
+            if (RandomAccess.Read(_stream.SafeFileHandle, entry, offset) != FrameMapEntrySize ||
+                BinaryPrimitives.ReadUInt32LittleEndian(entry) != frameNo)
+            {
+                destination.Clear();
+                return false;
+            }
+            destination.Add(new WalFrameMapEntry(
+                frameNo, BinaryPrimitives.ReadUInt32LittleEndian(entry[4..])));
+        }
+
+        var confirmed = ReadStagedState();
+        if (confirmed.Sequence != snapshot.Sequence ||
+            confirmed.BasePublishedSequence != snapshot.BasePublishedSequence)
+        {
+            destination.Clear();
+            return false;
+        }
+        return true;
+    }
+
     public IDisposable AcquireWriter(int timeoutMilliseconds, CancellationToken cancellationToken)
         => AcquireByteLock(WriterLockOffset, timeoutMilliseconds, cancellationToken);
 
@@ -413,7 +479,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[40..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[44..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[48..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(buffer[52..]));
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[52..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(buffer[56..]));
         return true;
     }
 
@@ -433,6 +500,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(header[44..], state.CommittedFrame);
         BinaryPrimitives.WriteUInt32LittleEndian(header[48..], state.DatabasePages);
         BinaryPrimitives.WriteUInt32LittleEndian(header[52..], state.FirstMappedFrame);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[56..], state.CommitCount);
         BinaryPrimitives.WriteUInt32LittleEndian(header[60..], Checksum(header[..60]));
         RandomAccess.Write(_stream.SafeFileHandle, header, offset);
     }

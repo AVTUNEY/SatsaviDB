@@ -55,6 +55,7 @@ internal sealed class Pager : IDisposable
     private int _busyTimeoutMs;
 
     private Wal? _wal;
+    private Func<Wal, SyncFlags, ResultCode>? _walGroupCommit;
     private WalReaderRegistration? _walReaderSnapshot;
     private long _checkpointAttempts;
     private long _checkpointCompletions;
@@ -375,7 +376,15 @@ internal sealed class Pager : IDisposable
                     {
                         rc = _wal.StageCommit();
                         if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
-                        rc = _wal.Sync(SyncType(_flags));
+                        var syncFlags = SyncType(_flags);
+                        if (_walGroupCommit != null)
+                        {
+                            rc = _walGroupCommit(_wal, syncFlags);
+                            if (rc != ResultCode.OK) return rc;
+                        }
+                        else
+                        {
+                        rc = _wal.Sync(syncFlags);
                         if (rc != ResultCode.OK)
                         {
                             _wal.AbandonStagedCommit();
@@ -384,6 +393,7 @@ internal sealed class Pager : IDisposable
                         }
                         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
                         rc = _wal.PromoteStagedCommit();
+                        }
                     }
                     else
                     {
@@ -585,6 +595,8 @@ internal sealed class Pager : IDisposable
         };
         _flags = (_flags & ~PagerFlags.SynchronousMask) | mode;
     }
+    internal void ConfigureWalGroupCommit(Func<Wal, SyncFlags, ResultCode>? coordinator)
+        => _walGroupCommit = coordinator;
     public int SetSpillSize(int n) { _pcache.SetSpillSize(n); return (int)_pageSize; }
     public void SetMmapLimit(long limit) { }
     public void Shrink() => _pcache.Shrink();
@@ -783,6 +795,15 @@ internal sealed class Pager : IDisposable
         if (rc != ResultCode.OK) return rc;
         if (_wal.DbSize > _dbSize)
             _dbSize = _wal.DbSize;
+        return ResultCode.OK;
+    }
+
+    public ResultCode RefreshWalWriterSnapshot()
+    {
+        if (_wal == null) return ResultCode.OK;
+        var rc = _wal.RefreshStagedWriterSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        if (_wal.DbSize > _dbSize) _dbSize = _wal.DbSize;
         return ResultCode.OK;
     }
 

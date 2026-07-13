@@ -23,9 +23,10 @@ internal readonly record struct WalStagedState(
     uint Salt2,
     uint CommittedFrame,
     uint DatabasePages,
-    uint FirstMappedFrame)
+    uint FirstMappedFrame,
+    uint CommitCount)
 {
-    public static WalStagedState Empty => new(0, 0, 0, 0, 0, 0, 0, 0);
+    public static WalStagedState Empty => new(0, 0, 0, 0, 0, 0, 0, 0, 0);
     public bool IsEmpty => Sequence == 0;
 }
 

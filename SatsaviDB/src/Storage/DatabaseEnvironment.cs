@@ -11,6 +11,7 @@ internal sealed class DatabaseEnvironment
 
     private readonly object _gate = new();
     private readonly WriterAdmissionQueue _writerQueue = new();
+    private readonly GroupCommitCoordinator _groupCommit = new();
     private WalIndexFile? _writerIndex;
     private BTree? _lastWriter;
     private int _references;
@@ -68,6 +69,31 @@ internal sealed class DatabaseEnvironment
             index = _writerIndex ??= new WalIndexFile(Path);
         return index.AcquireWriter(0, default);
     }
+
+    internal IDisposable FreezeWriters(int timeoutMilliseconds)
+    {
+        var turn = AcquireWriterTurn(timeoutMilliseconds);
+        try
+        {
+            WalIndexFile index;
+            lock (_gate)
+                index = _writerIndex ??= new WalIndexFile(Path);
+            var crossProcess = index.AcquireWriter(timeoutMilliseconds, default);
+            return new CombinedLease(crossProcess, turn);
+        }
+        catch
+        {
+            turn.Dispose();
+            throw;
+        }
+    }
+
+    internal ResultCode CoordinateGroupCommit(
+        Func<IDisposable> freezeWriters,
+        Func<ResultCode> synchronizeAndPromote,
+        int collectionWindowMilliseconds = 2)
+        => _groupCommit.Commit(freezeWriters, synchronizeAndPromote,
+            collectionWindowMilliseconds);
 
     internal EnvironmentMetrics Metrics()
     {
@@ -278,6 +304,103 @@ internal sealed class DatabaseEnvironment
                 if (Interlocked.Exchange(ref _disposed, 1) == 0)
                     owner.Release(ticket);
             }
+        }
+    }
+
+    private sealed class GroupCommitCoordinator
+    {
+        private readonly object _gate = new();
+        private Batch? _collecting;
+
+        internal ResultCode Commit(Func<IDisposable> freezeWriters,
+            Func<ResultCode> synchronizeAndPromote, int collectionWindowMilliseconds)
+        {
+            Batch batch;
+            bool leader;
+            lock (_gate)
+            {
+                if (_collecting == null)
+                {
+                    batch = _collecting = new Batch();
+                    leader = true;
+                }
+                else
+                {
+                    batch = _collecting;
+                    leader = false;
+                }
+                batch.Participants++;
+            }
+
+            if (leader)
+            {
+                if (collectionWindowMilliseconds > 0)
+                    Thread.Sleep(collectionWindowMilliseconds);
+
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_collecting, batch))
+                        _collecting = null;
+                }
+
+                ResultCode result;
+                Exception? fatal = null;
+                try
+                {
+                    // Re-entering writer admission closes the batch only after
+                    // every writer already ahead of the leader has staged its
+                    // frames and released the physical WAL writer role.
+                    using var freeze = freezeWriters();
+                    result = synchronizeAndPromote();
+                }
+                catch (SatsaviException ex)
+                {
+                    result = (ResultCode)ex.SatsaviErrorCode;
+                }
+                catch (Exception ex)
+                {
+                    result = ResultCode.IoErr;
+                    fatal = ex;
+                }
+
+                lock (batch.Gate)
+                {
+                    batch.Result = result;
+                    batch.Completed = true;
+                    Monitor.PulseAll(batch.Gate);
+                }
+                if (fatal != null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(fatal).Throw();
+            }
+            else
+            {
+                lock (batch.Gate)
+                {
+                    while (!batch.Completed)
+                        Monitor.Wait(batch.Gate);
+                }
+            }
+
+            return batch.Result;
+        }
+
+        private sealed class Batch
+        {
+            internal readonly object Gate = new();
+            internal int Participants;
+            internal bool Completed;
+            internal ResultCode Result;
+        }
+    }
+
+    private sealed class CombinedLease(IDisposable first, IDisposable second) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { first.Dispose(); }
+            finally { second.Dispose(); }
         }
     }
 

@@ -143,6 +143,56 @@ public sealed class WalIndexFileTests
     }
 
     [Fact]
+    public void StagedBatch_AppendsCommitsInOrderAndPromotesOnlyLatestHead()
+    {
+        string directory = CreateDirectory();
+        string database = Path.Combine(directory, "staged-batch.satsavi");
+        try
+        {
+            using var index = new WalIndexFile(database);
+            var initialFrames = new[] { (FrameNo: 1u, Pgno: 1u) };
+            var initial = index.Publish(6, 41, 42, 1, 3, initialFrames);
+            var firstCommitFrames = new[]
+            {
+                (FrameNo: 1u, Pgno: 1u),
+                (FrameNo: 2u, Pgno: 7u),
+            };
+            var secondCommitFrames = new[]
+            {
+                (FrameNo: 1u, Pgno: 1u),
+                (FrameNo: 2u, Pgno: 7u),
+                (FrameNo: 3u, Pgno: 9u),
+            };
+
+            Assert.True(index.TryStage(initial.Sequence, 6, 41, 42, 2, 4,
+                out var first, firstCommitFrames));
+            Assert.True(index.TryStage(initial.Sequence, 6, 41, 42, 3, 5,
+                out var second, secondCommitFrames));
+
+            Assert.True(second.Sequence > first.Sequence);
+            Assert.Equal(initial.Sequence, second.BasePublishedSequence);
+            Assert.Equal((uint)2, second.CommitCount);
+            Assert.Equal(initial.Sequence, index.ReadState().Sequence);
+            var stagedChanges = new List<WalFrameMapEntry>();
+            Assert.True(index.TryReadStagedFrameMap(second, 1, stagedChanges));
+            Assert.Equal(new[] { 2u, 3u }, stagedChanges.Select(change => change.FrameNo));
+            Assert.Equal(new[] { 7u, 9u }, stagedChanges.Select(change => change.PageNo));
+            Assert.False(index.TryPromoteStaged(initial.Sequence, first.Sequence,
+                out _, firstCommitFrames));
+
+            Assert.True(index.TryPromoteStaged(initial.Sequence, second.Sequence,
+                out var promoted, secondCommitFrames));
+            Assert.Equal((uint)3, promoted.CommittedFrame);
+            Assert.Equal((uint)5, promoted.DatabasePages);
+            Assert.True(index.ReadStagedState().IsEmpty);
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
     public void CorruptSharedHeaders_AreReconstructedFromCommittedWal()
     {
         string directory = CreateDirectory();
