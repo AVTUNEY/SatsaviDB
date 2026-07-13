@@ -62,7 +62,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
         try
         {
             if (File.Exists(path)) File.Delete(path);
-
+            if (syncDir && !DirectoryMetadataSync.Flush(
+                Path.GetDirectoryName(Path.GetFullPath(path))!))
+                return ResultCode.IoErr;
             return ResultCode.OK;
         }
         catch (IOException) { return ResultCode.IoErr; }
@@ -137,6 +139,28 @@ public sealed class DefaultVfs : IVirtualFileSystem
         }
         catch { return false; }
     }
+}
+
+internal static class DirectoryMetadataSync
+{
+    internal static bool Flush(string directory)
+    {
+        if (OperatingSystem.IsWindows())
+            return true;
+        int descriptor = Open(directory, 0);
+        if (descriptor < 0) return false;
+        try { return Fsync(descriptor) == 0; }
+        finally { Close(descriptor); }
+    }
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int Open(string path, int flags);
+
+    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static extern int Fsync(int descriptor);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int Close(int descriptor);
 }
 
 internal sealed class DefaultFile : IVirtualFile

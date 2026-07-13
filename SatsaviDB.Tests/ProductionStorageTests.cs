@@ -970,6 +970,119 @@ public sealed class ProductionStorageTests
         }
     }
 
+    [Fact]
+    public void CheckpointModes_ExposeProgressAndControlWalRecycling()
+    {
+        var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string path = Path.Combine(tempDir, "test.satsavi");
+        try
+        {
+            DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(connection, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(connection,
+                "CREATE TABLE checkpoint_modes(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(connection,
+                "INSERT INTO checkpoint_modes VALUES (1, 'one')");
+
+            var progress = new List<SatsaviCheckpointProgress>();
+            var full = connection.Checkpoint(SatsaviCheckpointMode.Full,
+                new InlineProgress<SatsaviCheckpointProgress>(progress.Add));
+            Assert.False(full.Busy);
+            Assert.True(full.WalFrames > 0);
+            Assert.True(connection.GetStorageMetrics().WalFrames > 0);
+            Assert.Equal(2, progress.Count);
+            Assert.True(progress[^1].Completed);
+
+            long retainedSize = new FileInfo(path + "-wal").Length;
+            var restart = connection.Checkpoint(SatsaviCheckpointMode.Restart);
+            Assert.False(restart.Busy);
+            Assert.Equal(0, connection.GetStorageMetrics().WalFrames);
+            Assert.Equal(retainedSize, new FileInfo(path + "-wal").Length);
+
+            DbHelper.Exec(connection,
+                "INSERT INTO checkpoint_modes VALUES (2, 'two')");
+            var truncate = connection.Checkpoint(SatsaviCheckpointMode.Truncate);
+            Assert.False(truncate.Busy);
+            Assert.Equal(0, connection.GetStorageMetrics().WalFrames);
+            Assert.Equal(32, new FileInfo(path + "-wal").Length);
+        }
+        finally
+        {
+            connection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void WalBackpressure_BlocksAtHardLimitThenRecoversAfterReaderCloses()
+    {
+        var (writer, tempDir) = DbHelper.OpenFileInTempDirectory();
+        try
+        {
+            DbHelper.Exec(writer, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(writer, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(writer,
+                "CREATE TABLE bounded_wal(id INTEGER PRIMARY KEY, value TEXT)");
+            writer.Checkpoint(SatsaviCheckpointMode.Truncate);
+            DbHelper.Exec(writer, "INSERT INTO bounded_wal VALUES (1, 'one')");
+
+            using var readerConnection = DbHelper.OpenFile(
+                Path.Combine(tempDir, "test.satsavi"));
+            using var command = readerConnection.CreateCommand(
+                "SELECT * FROM bounded_wal ORDER BY id");
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+
+            var events = new List<SatsaviDiagnosticEvent>();
+            writer.DiagnosticListener = events.Add;
+            writer.WalMaxFrames = 1;
+            writer.BusyTimeout = 0;
+            Assert.Throws<SatsaviException>(() => DbHelper.Exec(writer,
+                "INSERT INTO bounded_wal VALUES (2, 'blocked')"));
+            Assert.Contains(events, item =>
+                item.Kind == SatsaviDiagnosticKind.WalBackpressureTimeout);
+            Assert.Equal("wal-backpressure", writer.GetHealthSnapshot().Status);
+
+            reader.Dispose();
+            writer.BusyTimeout = 1_000;
+            DbHelper.Exec(writer,
+                "INSERT INTO bounded_wal VALUES (2, 'committed')");
+            Assert.True(writer.GetStorageMetrics().WalBackpressureEvents >= 2);
+            Assert.Equal("committed", DbHelper.Scalar(writer,
+                "SELECT value FROM bounded_wal WHERE id = 2"));
+        }
+        finally
+        {
+            writer.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void NormalDurability_IsExplicitAndAvoidsPerCommitFullSync()
+    {
+        var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        try
+        {
+            DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(connection, "CREATE TABLE normal_mode(id INTEGER PRIMARY KEY)");
+            connection.Checkpoint(SatsaviCheckpointMode.Truncate);
+            long syncs = connection.GetStorageMetrics().FullSyncCalls;
+
+            connection.DurabilityMode = SatsaviDurabilityMode.Normal;
+            DbHelper.Exec(connection, "INSERT INTO normal_mode VALUES (1)");
+
+            Assert.Equal(SatsaviDurabilityMode.Normal, connection.DurabilityMode);
+            Assert.Equal(syncs, connection.GetStorageMetrics().FullSyncCalls);
+            Assert.Equal("NORMAL", connection.GetHealthSnapshot().DurabilityMode);
+        }
+        finally
+        {
+            connection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     private static void AssertProgress(List<SatsaviBackupProgress> values)
     {
         Assert.NotEmpty(values);

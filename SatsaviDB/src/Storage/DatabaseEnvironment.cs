@@ -21,6 +21,9 @@ internal sealed class DatabaseEnvironment
     private long _backgroundCheckpointCompletions;
     private long _backgroundCheckpointBusy;
     private long _backgroundCheckpointFailures;
+    private long _walBackpressureEvents;
+    private long _walBackpressureWaitMilliseconds;
+    private long _walBackpressureTimeouts;
     private int _backgroundCheckpointWorker;
 
     private DatabaseEnvironment(string path) => Path = path;
@@ -69,31 +72,43 @@ internal sealed class DatabaseEnvironment
         closeIndex?.Dispose();
     }
 
-    internal IDisposable AcquireWriterTurn(int timeoutMilliseconds)
+    internal long AcquireWriterTurn(int timeoutMilliseconds)
         => _writerQueue.Acquire(timeoutMilliseconds);
 
-    internal IDisposable AcquireCrossProcessWriter()
+    internal void ReleaseWriterTurn(long ticket)
+        => _writerQueue.Release(ticket);
+
+    internal void AcquireCrossProcessWriter(int timeoutMilliseconds = 0)
     {
         WalIndexFile index;
         lock (_gate)
             index = _writerIndex ??= new WalIndexFile(Path);
-        return index.AcquireWriter(0, default);
+        index.AcquirePersistentWriterLock(timeoutMilliseconds, default);
+    }
+
+    internal void ReleaseCrossProcessWriter()
+    {
+        WalIndexFile index;
+        lock (_gate)
+            index = _writerIndex ??
+                throw new SatsaviException("database environment is closed", ResultCode.Misuse);
+        index.ReleasePersistentWriterLock();
     }
 
     internal IDisposable FreezeWriters(int timeoutMilliseconds)
     {
-        var writerTurn = _writerQueue.Acquire(timeoutMilliseconds);
+        long writerTicket = _writerQueue.Acquire(timeoutMilliseconds);
         WalIndexFile index;
         lock (_gate)
             index = _writerIndex ??= new WalIndexFile(Path);
         try
         {
-            return new FrozenWriterLease(
-                index.AcquireWriter(timeoutMilliseconds, default), writerTurn);
+            index.AcquirePersistentWriterLock(timeoutMilliseconds, default);
+            return new FrozenWriterLease(this, writerTicket);
         }
         catch
         {
-            writerTurn.Dispose();
+            _writerQueue.Release(writerTicket);
             throw;
         }
     }
@@ -148,7 +163,18 @@ internal sealed class DatabaseEnvironment
             groupCommit.DirectCommits,
             groupCommit.MaxBatchSize,
             groupCommit.BarrierMilliseconds,
-            groupCommit.CollectionWaitMilliseconds);
+            groupCommit.CollectionWaitMilliseconds,
+            Volatile.Read(ref _walBackpressureEvents),
+            Volatile.Read(ref _walBackpressureWaitMilliseconds),
+            Volatile.Read(ref _walBackpressureTimeouts));
+    }
+
+    internal void RecordWalBackpressure(long waitMilliseconds, bool timedOut)
+    {
+        Interlocked.Increment(ref _walBackpressureEvents);
+        Interlocked.Add(ref _walBackpressureWaitMilliseconds,
+            Math.Max(0, waitMilliseconds));
+        if (timedOut) Interlocked.Increment(ref _walBackpressureTimeouts);
     }
 
     internal void ScheduleBackgroundCheckpoint(int busyTimeoutMilliseconds)
@@ -218,7 +244,7 @@ internal sealed class DatabaseEnvironment
         }
     }
 
-    internal Attachment Attach(BTree connectionTree)
+    internal bool Attach(BTree connectionTree)
     {
         lock (_gate)
         {
@@ -236,14 +262,8 @@ internal sealed class DatabaseEnvironment
             bool requiresLogicalRebase = externalWalAdvance ||
                 !ReferenceEquals(_lastWriter, connectionTree);
             _lastWriter = connectionTree;
-            return new Attachment(requiresLogicalRebase);
+            return requiresLogicalRebase;
         }
-    }
-
-    internal sealed class Attachment(bool requiresLogicalRebase) : IDisposable
-    {
-        internal bool RequiresLogicalRebase { get; } = requiresLogicalRebase;
-        public void Dispose() { }
     }
 
     private sealed class WriterAdmissionQueue
@@ -257,7 +277,7 @@ internal sealed class DatabaseEnvironment
         private long _admissions;
         private long _waitMilliseconds;
 
-        internal IDisposable Acquire(int timeoutMilliseconds)
+        internal long Acquire(int timeoutMilliseconds)
         {
             lock (_gate)
             {
@@ -265,10 +285,10 @@ internal sealed class DatabaseEnvironment
                 if (ticket == _servingTicket)
                 {
                     _admissions++;
-                    return new WriterTurn(this, ticket);
+                    return ticket;
                 }
 
-                var timer = System.Diagnostics.Stopwatch.StartNew();
+                long waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 _waitingWriters++;
                 _peakWaitingWriters = Math.Max(_peakWaitingWriters, _waitingWriters);
                 while (ticket != _servingTicket)
@@ -280,12 +300,12 @@ internal sealed class DatabaseEnvironment
                     }
                     else
                     {
-                        int elapsed = (int)timer.ElapsedMilliseconds;
+                        int elapsed = (int)ElapsedMilliseconds(waitStarted);
                         waitMilliseconds = timeoutMilliseconds - elapsed;
                         if (waitMilliseconds <= 0)
                         {
                             _waitingWriters--;
-                            _waitMilliseconds += timer.ElapsedMilliseconds;
+                            _waitMilliseconds += ElapsedMilliseconds(waitStarted);
                             Abandon(ticket);
                             throw new SatsaviException(
                                 "another connection owns this database's writer role",
@@ -297,10 +317,14 @@ internal sealed class DatabaseEnvironment
                 }
                 _waitingWriters--;
                 _admissions++;
-                _waitMilliseconds += timer.ElapsedMilliseconds;
-                return new WriterTurn(this, ticket);
+                _waitMilliseconds += ElapsedMilliseconds(waitStarted);
+                return ticket;
             }
         }
+
+        private static long ElapsedMilliseconds(long startedTimestamp)
+            => (long)System.Diagnostics.Stopwatch
+                .GetElapsedTime(startedTimestamp).TotalMilliseconds;
 
         internal WriterQueueMetrics Metrics()
         {
@@ -319,7 +343,7 @@ internal sealed class DatabaseEnvironment
             Monitor.PulseAll(_gate);
         }
 
-        private void Release(long ticket)
+        internal void Release(long ticket)
         {
             lock (_gate)
             {
@@ -336,15 +360,6 @@ internal sealed class DatabaseEnvironment
                 _servingTicket++;
         }
 
-        private sealed class WriterTurn(WriterAdmissionQueue owner, long ticket) : IDisposable
-        {
-            private int _disposed;
-            public void Dispose()
-            {
-                if (Interlocked.Exchange(ref _disposed, 1) == 0)
-                    owner.Release(ticket);
-            }
-        }
     }
 
     private sealed class GroupCommitCoordinator
@@ -569,15 +584,15 @@ internal sealed class DatabaseEnvironment
             long CollectionWaitMilliseconds);
     }
 
-    private sealed class FrozenWriterLease(IDisposable walWriter,
-        IDisposable writerTurn) : IDisposable
+    private sealed class FrozenWriterLease(DatabaseEnvironment environment,
+        long writerTicket) : IDisposable
     {
         private int _disposed;
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try { walWriter.Dispose(); }
-            finally { writerTurn.Dispose(); }
+            try { environment.ReleaseCrossProcessWriter(); }
+            finally { environment.ReleaseWriterTurn(writerTicket); }
         }
     }
 
@@ -598,7 +613,10 @@ internal sealed class DatabaseEnvironment
         long GroupCommitDirectCommits,
         int GroupCommitMaxBatchSize,
         long GroupCommitBarrierMilliseconds,
-        long GroupCommitCollectionWaitMilliseconds);
+        long GroupCommitCollectionWaitMilliseconds,
+        long WalBackpressureEvents,
+        long WalBackpressureWaitMilliseconds,
+        long WalBackpressureTimeouts);
 
     private readonly record struct WriterQueueMetrics(
         int WaitingWriters,

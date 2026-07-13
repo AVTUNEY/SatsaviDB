@@ -14,7 +14,7 @@ if (-not $NoBuild) {
 
 $deadline = [DateTime]::UtcNow.AddMinutes($DurationMinutes)
 $iteration = 0
-$filter = "FullyQualifiedName~SeededProcesses_WritersReadersAndCheckpointsPreserveEveryCommit|FullyQualifiedName~SeededHardKillCampaign_AlwaysReopensWithIntegrity|FullyQualifiedName~SustainedWalStress_MultipleConnectionsPreserveAllCommits|FullyQualifiedName~SeededWriterSchedules_PreserveEveryAcknowledgedCommit|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIndexFileTests"
+$filter = "FullyQualifiedName~SeededProcesses_WritersReadersAndCheckpointsPreserveEveryCommit|FullyQualifiedName~SeededHardKillCampaign_AlwaysReopensWithIntegrity|FullyQualifiedName~SustainedWalStress_MultipleConnectionsPreserveAllCommits|FullyQualifiedName~SeededWriterSchedules_PreserveEveryAcknowledgedCommit|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIndexFileTests|FullyQualifiedName~WalBackpressure|FullyQualifiedName~CheckpointModes"
 
 while ([DateTime]::UtcNow -lt $deadline) {
     $iteration++

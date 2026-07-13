@@ -34,6 +34,8 @@ public static class SatsaviLimits
 
     public const int DefaultWalAutoCheckpoint = 1_000;
 
+    public const int DefaultWalMaxFrames = 8_192;
+
     public const int MinPageSize = 512;
 
     public const int MaxLikePatternLength = 50_000;
@@ -49,4 +51,3 @@ public static class SatsaviLimits
     public const int DefaultLookasideSize = 1_200;
     public const int DefaultLookasideSlots = 40;
 }
-

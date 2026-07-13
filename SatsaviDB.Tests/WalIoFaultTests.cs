@@ -14,6 +14,8 @@ public sealed class WalIoFaultTests
     [InlineData(FailureMode.DiskFull)]
     [InlineData(FailureMode.Sync)]
     [InlineData(FailureMode.Permission)]
+    [InlineData(FailureMode.PartialWrite)]
+    [InlineData(FailureMode.DeleteBeforeSync)]
     public void FailedWalCommit_IsNotAcknowledgedOrRecovered(FailureMode mode)
     {
         string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_WalIo_{Guid.NewGuid():N}");
@@ -30,6 +32,7 @@ public sealed class WalIoFaultTests
             DbHelper.Exec(connection, "PRAGMA wal_autocheckpoint=0");
             DbHelper.Exec(connection, "CREATE TABLE durable(id INTEGER PRIMARY KEY, value TEXT)");
             DbHelper.Exec(connection, "INSERT INTO durable VALUES (1, 'baseline')");
+            DbHelper.Query(connection, "PRAGMA wal_checkpoint(TRUNCATE)");
 
             vfs.Mode = mode;
             Assert.Throws<SatsaviException>(() =>
@@ -57,17 +60,27 @@ public sealed class WalIoFaultTests
         }
     }
 
-    public enum FailureMode { None, DiskFull, Sync, Permission }
+    public enum FailureMode
+    {
+        None,
+        DiskFull,
+        Sync,
+        Permission,
+        PartialWrite,
+        DeleteBeforeSync,
+    }
 
     private sealed class WalFailureVfs(IVirtualFileSystem inner) : IVirtualFileSystem
     {
         public FailureMode Mode { get; set; }
+        public string? WalPath { get; private set; }
         public string Name => "wal-failure-" + inner.Name;
         public int MaxPathLength => inner.MaxPathLength;
         public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
         {
             var rc = inner.Open(path, flags, out var opened, out flagsOut);
             bool wal = path?.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) == true;
+            if (wal) WalPath = path;
             file = opened == null ? null : new WalFailureFile(opened, wal, this);
             return rc;
         }
@@ -89,11 +102,40 @@ public sealed class WalIoFaultTests
         {
             if (wal && owner.Mode == FailureMode.DiskFull) return ResultCode.Full;
             if (wal && owner.Mode == FailureMode.Permission) return ResultCode.Perm;
+            if (wal && owner.Mode == FailureMode.PartialWrite)
+            {
+                int partial = Math.Max(1, count / 2);
+                var rc = inner.Write(buf, partial, offset);
+                return rc == ResultCode.OK ? ResultCode.IoErr : rc;
+            }
             return inner.Write(buf, count, offset);
         }
         public ResultCode Truncate(long size) => inner.Truncate(size);
         public ResultCode Sync(SyncFlags flags)
-            => wal && owner.Mode == FailureMode.Sync ? ResultCode.IoErr : inner.Sync(flags);
+        {
+            if (wal && owner.Mode == FailureMode.Sync) return ResultCode.IoErr;
+            if (wal && owner.Mode == FailureMode.DeleteBeforeSync)
+            {
+                if (owner.WalPath != null)
+                {
+                    try
+                    {
+                        File.Delete(owner.WalPath);
+                    }
+                    catch (IOException)
+                    {
+                        // Windows may reject deleting an open WAL. IOERR below still
+                        // exercises the same failed durability boundary.
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // Treat platform permission behavior as the injected fault.
+                    }
+                }
+                return ResultCode.IoErr;
+            }
+            return inner.Sync(flags);
+        }
         public ResultCode FileSize(out long size) => inner.FileSize(out size);
         public ResultCode Lock(LockType lockType) => inner.Lock(lockType);
         public ResultCode Unlock(LockType lockType) => inner.Unlock(lockType);

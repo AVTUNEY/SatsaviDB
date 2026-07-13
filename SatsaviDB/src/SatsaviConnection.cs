@@ -76,7 +76,9 @@ public sealed class SatsaviConnection : IDisposable
     public string LockingMode { get; internal set; } = "normal";
     public string Encoding { get; internal set; } = "UTF-8";
     public int WalAutoCheckpoint { get; internal set; } = 1000;
+    public int WalMaxFrames { get; set; } = SatsaviLimits.DefaultWalMaxFrames;
     public bool BackgroundWalCheckpoint { get; set; }
+    public Action<SatsaviDiagnosticEvent>? DiagnosticListener { get; set; }
     public int GroupCommitDelayMilliseconds { get; set; } = -1;
     public int GroupCommitMaxBatchSize { get; set; } = 64;
     public int Synchronous
@@ -89,6 +91,16 @@ public sealed class SatsaviConnection : IDisposable
         }
     }
     private int _synchronous = 2;
+    /// <summary>
+    /// FULL is the production default. In WAL mode NORMAL publishes commits
+    /// without an fsync per transaction, improving latency while allowing the
+    /// newest commits to be lost after an operating-system or power failure.
+    /// </summary>
+    public SatsaviDurabilityMode DurabilityMode
+    {
+        get => (SatsaviDurabilityMode)Synchronous;
+        set => Synchronous = (int)value;
+    }
     public bool VerifyIntegrityOnOpen { get; set; }
 
     public string? LastFtsQuery { get; internal set; }
@@ -993,31 +1005,31 @@ public sealed class SatsaviConnection : IDisposable
                 ? new ReleaseWriterOnDispose(this)
                 : NoopDisposable.Instance;
         var lease = AcquireWriterGate(path);
-        DatabaseEnvironment.Attachment? storage = null;
-        DatabaseEnvironment.Attachment? sharedStorage = null;
+        bool attachedSharedStorage = false;
         try
         {
-            if (attachSharedStorage && _openedVfs != null && _btree != null)
+            bool requiresLogicalRebase = true;
+            if (attachSharedStorage && _openedVfs != null && _btree != null &&
+                _databaseEnvironment is { } environment)
             {
-                sharedStorage = storage = _databaseEnvironment?.Attach(_btree);
+                requiresLogicalRebase = environment.Attach(_btree);
+                attachedSharedStorage = true;
             }
             ReloadStorageForWriter(path,
-                refreshStorage: storage == null,
-                rebaseLogicalState: sharedStorage?.RequiresLogicalRebase ?? true);
+                refreshStorage: !attachedSharedStorage,
+                rebaseLogicalState: requiresLogicalRebase);
         }
         catch
         {
-            storage?.Dispose();
             lease.Dispose();
             throw;
         }
-        var combinedLease = new CombinedWriterLease(storage, lease);
         if (InExplicitTransaction || retainForConnection)
         {
-            _writerOwnership = combinedLease;
+            _writerOwnership = lease;
             return NoopDisposable.Instance;
         }
-        var transient = new TransientWriterLease(this, combinedLease);
+        var transient = new TransientWriterLease(this, lease);
         _activeTransientWriterLease = transient;
         return transient;
     }
@@ -1027,22 +1039,23 @@ public sealed class SatsaviConnection : IDisposable
         if (_writerOwnership != null || _openedDataSource is not { } path || path == ":memory:")
             return;
         var lease = AcquireWriterGate(path);
-        DatabaseEnvironment.Attachment? storage = null;
-        DatabaseEnvironment.Attachment? sharedStorage = null;
         try
         {
-            if (_openedVfs != null && _btree != null)
+            bool attachedSharedStorage = false;
+            bool requiresLogicalRebase = true;
+            if (_openedVfs != null && _btree != null &&
+                _databaseEnvironment is { } environment)
             {
-                sharedStorage = storage = _databaseEnvironment?.Attach(_btree);
+                requiresLogicalRebase = environment.Attach(_btree);
+                attachedSharedStorage = true;
             }
             ReloadStorageForWriter(path,
-                refreshStorage: storage == null,
-                rebaseLogicalState: sharedStorage?.RequiresLogicalRebase ?? true);
-            _writerOwnership = new CombinedWriterLease(storage, lease);
+                refreshStorage: !attachedSharedStorage,
+                rebaseLogicalState: requiresLogicalRebase);
+            _writerOwnership = lease;
         }
         catch
         {
-            storage?.Dispose();
             lease.Dispose();
             throw;
         }
@@ -1131,39 +1144,53 @@ public sealed class SatsaviConnection : IDisposable
 
     private IDisposable AcquireWriterGate(string path)
     {
-        IDisposable? writerTurn = null;
-        var wait = _busyTimeout > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
+        var environment = _databaseEnvironment ??
+            throw new SatsaviException("database environment is not open", ResultCode.Misuse);
+        long writerTicket = -1;
+        long waitStarted = _busyTimeout > 0
+            ? System.Diagnostics.Stopwatch.GetTimestamp()
+            : 0;
         try
         {
             try
             {
-                writerTurn = (_databaseEnvironment ??
-                    throw new SatsaviException("database environment is not open", ResultCode.Misuse))
-                    .AcquireWriterTurn(_busyTimeout);
+                writerTicket = environment.AcquireWriterTurn(_busyTimeout);
             }
             catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
             {
-                _btree?.Bt?.Pager?.RecordExternalLockContention(wait?.ElapsedMilliseconds ?? 0);
+                _btree?.Bt?.Pager?.RecordExternalLockContention(
+                    ElapsedMilliseconds(waitStarted));
                 throw;
             }
             while (true)
             {
                 try
                 {
-                    var lease = _databaseEnvironment!.AcquireCrossProcessWriter();
-                    var result = new WalWriterLease(lease, writerTurn!);
-                    writerTurn = null;
-                    return result;
+                    environment.AcquireCrossProcessWriter();
+                    try
+                    {
+                        ApplyWalBackpressure(waitStarted);
+                        var result = new WalWriterLease(
+                            environment, writerTicket);
+                        writerTicket = -1;
+                        return result;
+                    }
+                    catch
+                    {
+                        environment.ReleaseCrossProcessWriter();
+                        throw;
+                    }
                 }
                 catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
-                    wait != null && wait.ElapsedMilliseconds < _busyTimeout)
+                    waitStarted != 0 && ElapsedMilliseconds(waitStarted) < _busyTimeout)
                 {
-                    int remaining = _busyTimeout - (int)wait.ElapsedMilliseconds;
+                    int remaining = _busyTimeout - (int)ElapsedMilliseconds(waitStarted);
                     Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
                 }
                 catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
                 {
-                    _btree?.Bt?.Pager?.RecordExternalLockContention(wait?.ElapsedMilliseconds ?? 0);
+                    _btree?.Bt?.Pager?.RecordExternalLockContention(
+                        ElapsedMilliseconds(waitStarted));
                     throw new SatsaviException(
                         "another process owns this database's writer role",
                         ResultCode.Busy);
@@ -1172,9 +1199,55 @@ public sealed class SatsaviConnection : IDisposable
         }
         finally
         {
-            writerTurn?.Dispose();
+            if (writerTicket >= 0)
+                environment.ReleaseWriterTurn(writerTicket);
         }
     }
+
+    private void ApplyWalBackpressure(long writerWaitStarted)
+    {
+        int hardLimit = WalMaxFrames;
+        if (hardLimit <= 0 || _btree == null || _btree.WalFrameCount < hardLimit)
+            return;
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        ReportDiagnostic(SatsaviDiagnosticKind.WalBackpressureStarted,
+            $"WAL reached the hard limit of {hardLimit} frames.");
+        while (_btree.WalFrameCount >= hardLimit)
+        {
+            var rc = _btree.CheckpointWithOwnedWriter(
+                (int)SatsaviCheckpointMode.Truncate, out _, out _);
+            if (rc == ResultCode.OK && _btree.WalFrameCount < hardLimit)
+            {
+                _databaseEnvironment?.RecordWalBackpressure(
+                    started.ElapsedMilliseconds, timedOut: false);
+                ReportDiagnostic(SatsaviDiagnosticKind.WalBackpressureReleased,
+                    "WAL backpressure checkpoint completed.");
+                return;
+            }
+
+            long totalWait = ElapsedMilliseconds(writerWaitStarted) +
+                started.ElapsedMilliseconds;
+            if (_busyTimeout <= 0 || totalWait >= _busyTimeout)
+            {
+                _databaseEnvironment?.RecordWalBackpressure(
+                    started.ElapsedMilliseconds, timedOut: true);
+                ReportDiagnostic(SatsaviDiagnosticKind.WalBackpressureTimeout,
+                    "WAL hard limit remains blocked by an active snapshot.");
+                throw new SatsaviException(
+                    "WAL hard limit reached while checkpoint is blocked by an active reader",
+                    ResultCode.Busy);
+            }
+            Thread.Sleep(Math.Min(5, Math.Max(1,
+                _busyTimeout - (int)totalWait)));
+        }
+    }
+
+    private static long ElapsedMilliseconds(long startedTimestamp)
+        => startedTimestamp == 0
+            ? 0
+            : (long)System.Diagnostics.Stopwatch
+                .GetElapsedTime(startedTimestamp).TotalMilliseconds;
 
     private void ReleaseWriterOwnership()
     {
@@ -1236,7 +1309,8 @@ public sealed class SatsaviConnection : IDisposable
         public void Dispose() { }
     }
 
-    private sealed class WalWriterLease(IDisposable lease, IDisposable writerTurn) : IDisposable
+    private sealed class WalWriterLease(DatabaseEnvironment environment,
+        long writerTicket) : IDisposable
     {
         private int _disposed;
         public void Dispose()
@@ -1244,23 +1318,12 @@ public sealed class SatsaviConnection : IDisposable
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             try
             {
-                lease.Dispose();
+                environment.ReleaseCrossProcessWriter();
             }
             finally
             {
-                writerTurn.Dispose();
+                environment.ReleaseWriterTurn(writerTicket);
             }
-        }
-    }
-
-    private sealed class CombinedWriterLease(IDisposable? storage, IDisposable writer) : IDisposable
-    {
-        private int _disposed;
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try { storage?.Dispose(); }
-            finally { writer.Dispose(); }
         }
     }
 
@@ -1571,7 +1634,95 @@ public sealed class SatsaviConnection : IDisposable
             WalStageMicroseconds = storage.WalStageMicroseconds,
             WalPublishMicroseconds = storage.WalPublishMicroseconds,
             SnapshotRefreshMicroseconds = storage.SnapshotRefreshMicroseconds,
+            WalBackpressureEvents = environment.WalBackpressureEvents,
+            WalBackpressureWaitMilliseconds = environment.WalBackpressureWaitMilliseconds,
+            WalBackpressureTimeouts = environment.WalBackpressureTimeouts,
         };
+    }
+
+    public SatsaviCheckpointResult Checkpoint(
+        SatsaviCheckpointMode mode = SatsaviCheckpointMode.Passive,
+        IProgress<SatsaviCheckpointProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureOpen();
+        EnterOperation();
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int initialFrames = _btree?.WalFrameCount ?? 0;
+            progress?.Report(new SatsaviCheckpointProgress(
+                mode, initialFrames, 0, Completed: false));
+            ReportDiagnostic(SatsaviDiagnosticKind.CheckpointStarted,
+                $"{mode} checkpoint started.");
+            int logFrames = 0;
+            int checkpointedPages = 0;
+            var rc = _btree is null
+                ? ResultCode.OK
+                : _btree.Checkpoint((int)mode, out logFrames,
+                    out checkpointedPages);
+            cancellationToken.ThrowIfCancellationRequested();
+            bool busy = rc == ResultCode.Busy;
+            progress?.Report(new SatsaviCheckpointProgress(
+                mode, logFrames, checkpointedPages, Completed: !busy));
+            ReportDiagnostic(busy
+                    ? SatsaviDiagnosticKind.CheckpointBusy
+                    : SatsaviDiagnosticKind.CheckpointCompleted,
+                busy ? $"{mode} checkpoint is blocked."
+                    : $"{mode} checkpoint completed.");
+            if (rc != ResultCode.OK && rc != ResultCode.Busy)
+                throw new SatsaviException($"{mode} checkpoint failed", rc);
+            return new SatsaviCheckpointResult(
+                busy, logFrames, checkpointedPages, mode);
+        }
+        finally
+        {
+            ExitOperation();
+        }
+    }
+
+    public SatsaviDatabaseHealth GetHealthSnapshot()
+    {
+        var metrics = GetStorageMetrics();
+        bool hardLimitReached = WalMaxFrames > 0 &&
+            metrics.WalFrames >= WalMaxFrames;
+        bool healthy = !hardLimitReached &&
+            metrics.BackgroundCheckpointFailures == 0;
+        string status = hardLimitReached
+            ? "wal-backpressure"
+            : metrics.BackgroundCheckpointFailures > 0
+                ? "checkpoint-failures"
+                : metrics.CheckpointBusy > 0 && metrics.WalFrames >= WalAutoCheckpoint
+                    ? "checkpoint-delayed"
+                    : "ok";
+        return new SatsaviDatabaseHealth(
+            healthy, status, metrics.WalFrames, metrics.WalBytes,
+            WalAutoCheckpoint, WalMaxFrames, metrics.WaitingWriters,
+            metrics.CheckpointBusy, metrics.Recoveries,
+            metrics.FullSyncCalls,
+            Synchronous switch
+            {
+                <= 0 => "OFF",
+                1 => "NORMAL",
+                2 => "FULL",
+                _ => "EXTRA",
+            });
+    }
+
+    private void ReportDiagnostic(SatsaviDiagnosticKind kind, string message)
+    {
+        var listener = DiagnosticListener;
+        if (listener == null) return;
+        try
+        {
+            var operational = _btree?.Bt?.Pager?.OperationalMetrics() ?? default;
+            listener(new SatsaviDiagnosticEvent(kind, DateTimeOffset.UtcNow,
+                message, operational.WalFrames, operational.WalBytes));
+        }
+        catch
+        {
+            // Observability hooks must never alter database behavior.
+        }
     }
 
     public static void RestoreDatabase(

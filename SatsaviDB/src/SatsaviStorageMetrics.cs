@@ -37,6 +37,9 @@ public readonly record struct SatsaviStorageMetrics(
     public long WalStageMicroseconds { get; init; }
     public long WalPublishMicroseconds { get; init; }
     public long SnapshotRefreshMicroseconds { get; init; }
+    public long WalBackpressureEvents { get; init; }
+    public long WalBackpressureWaitMilliseconds { get; init; }
+    public long WalBackpressureTimeouts { get; init; }
     public double GroupCommitAverageBatchSize
         => GroupCommitBatches == 0
             ? 0

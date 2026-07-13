@@ -35,12 +35,16 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private readonly FileStream _stream;
     private readonly MemoryMappedFile _mapping;
     private readonly MemoryMappedViewAccessor _view;
+    private readonly PersistentByteLock _coordinationLock;
+    private readonly PersistentByteLock _writerLock;
     private byte* _mappedBase;
     private bool _disposed;
 
     public WalIndexFile(string databasePath)
     {
         _path = Path.GetFullPath(databasePath) + "-shm";
+        _coordinationLock = new PersistentByteLock(_path + ".coord-lock");
+        _writerLock = new PersistentByteLock(_path + ".writer-lock");
         _stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
             FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess);
         long required = StagedHeaderBaseOffset + HeaderCopies * StagedHeaderSize;
@@ -171,10 +175,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         published = new WalIndexState(prior.Sequence + 1, staged.Generation,
             staged.Salt1, staged.Salt2, staged.CommittedFrame, staged.DatabasePages,
             firstMappedFrame, mappedCount);
-        long offset = (published.Sequence & 1) == 0 ? 0 : HeaderSize;
-        Span<byte> header = stackalloc byte[HeaderSize];
-        EncodeHeader(header, published);
-        RandomAccess.Write(_stream.SafeFileHandle, header, offset);
+        WritePublishedHeader(published);
         ClearStagedHeaders();
         return true;
     }
@@ -239,10 +240,9 @@ internal sealed unsafe class WalIndexFile : IDisposable
             uint writeFirst = extendsPrior
                 ? Math.Max(firstMappedFrame, prior.CommittedFrame + 1)
                 : firstMappedFrame;
-            Span<byte> entry = stackalloc byte[FrameMapEntrySize];
-            int source = frames.Count - 1;
-            for (uint frameNo = committedFrame; frameNo >= writeFirst; frameNo--)
-            {
+                int source = frames.Count - 1;
+                for (uint frameNo = committedFrame; frameNo >= writeFirst; frameNo--)
+                {
                 while (source >= 0 && frames[source].FrameNo > frameNo) source--;
                 if (source < 0 || frames[source].FrameNo != frameNo)
                 {
@@ -250,21 +250,16 @@ internal sealed unsafe class WalIndexFile : IDisposable
                     mappedFrameCount = 0;
                     break;
                 }
-                BinaryPrimitives.WriteUInt32LittleEndian(entry, frameNo);
-                BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], frames[source].Pgno);
                 long mapOffset = FrameMapBaseOffset +
                     (frameNo % FrameMapCapacity) * FrameMapEntrySize;
-                RandomAccess.Write(_stream.SafeFileHandle, entry, mapOffset);
+                WriteFrameMapEntry(mapOffset, frameNo, frames[source].Pgno);
                 if (frameNo == writeFirst) break;
                 source--;
             }
         }
         var next = new WalIndexState(prior.Sequence + 1, generation, salt1, salt2,
             committedFrame, databasePages, firstMappedFrame, mappedFrameCount);
-        long offset = (next.Sequence & 1) == 0 ? 0 : HeaderSize;
-        Span<byte> header = stackalloc byte[HeaderSize];
-        EncodeHeader(header, next);
-        RandomAccess.Write(_stream.SafeFileHandle, header, offset);
+        WritePublishedHeader(next);
         // The shared index is coordination/cache state, not the durable source
         // of truth. FULL commits synchronize the WAL before publication and a
         // missing or torn index is rebuilt from that WAL during recovery. An
@@ -299,18 +294,25 @@ internal sealed unsafe class WalIndexFile : IDisposable
         }
 
         if (writeFirst > committedFrame) return firstMappedFrame;
-        Span<byte> entry = stackalloc byte[FrameMapEntrySize];
         int source = frames.Count - 1;
+        if (writeFirst == committedFrame && source >= 0 &&
+            frames[source].FrameNo == committedFrame)
+        {
+            long singleOffset = FrameMapBaseOffset +
+                (committedFrame % FrameMapCapacity) * FrameMapEntrySize;
+            WriteFrameMapEntry(singleOffset, committedFrame,
+                frames[source].Pgno);
+            return firstMappedFrame;
+        }
+
         for (uint frameNo = committedFrame; frameNo >= writeFirst; frameNo--)
         {
             while (source >= 0 && frames[source].FrameNo > frameNo) source--;
             if (source < 0 || frames[source].FrameNo != frameNo)
                 return 0;
-            BinaryPrimitives.WriteUInt32LittleEndian(entry, frameNo);
-            BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], frames[source].Pgno);
             long mapOffset = FrameMapBaseOffset +
                 (frameNo % FrameMapCapacity) * FrameMapEntrySize;
-            RandomAccess.Write(_stream.SafeFileHandle, entry, mapOffset);
+            WriteFrameMapEntry(mapOffset, frameNo, frames[source].Pgno);
             if (frameNo == writeFirst) break;
             source--;
         }
@@ -328,19 +330,16 @@ internal sealed unsafe class WalIndexFile : IDisposable
             snapshot.MappedFrameCount == 0)
             return false;
 
-        Span<byte> entry = stackalloc byte[FrameMapEntrySize];
         for (uint frameNo = first; frameNo <= snapshot.CommittedFrame; frameNo++)
         {
             long offset = FrameMapBaseOffset +
                 (frameNo % FrameMapCapacity) * FrameMapEntrySize;
-            if (RandomAccess.Read(_stream.SafeFileHandle, entry, offset) != FrameMapEntrySize ||
-                BinaryPrimitives.ReadUInt32LittleEndian(entry) != frameNo)
+            if (!TryReadFrameMapEntry(offset, frameNo, out uint pageNo))
             {
                 destination.Clear();
                 return false;
             }
-            destination.Add(new WalFrameMapEntry(
-                frameNo, BinaryPrimitives.ReadUInt32LittleEndian(entry[4..])));
+            destination.Add(new WalFrameMapEntry(frameNo, pageNo));
         }
 
         var confirmed = ReadState();
@@ -362,19 +361,16 @@ internal sealed unsafe class WalIndexFile : IDisposable
         if (snapshot.FirstMappedFrame == 0 || first < snapshot.FirstMappedFrame)
             return false;
 
-        Span<byte> entry = stackalloc byte[FrameMapEntrySize];
         for (uint frameNo = first; frameNo <= snapshot.CommittedFrame; frameNo++)
         {
             long offset = FrameMapBaseOffset +
                 (frameNo % FrameMapCapacity) * FrameMapEntrySize;
-            if (RandomAccess.Read(_stream.SafeFileHandle, entry, offset) != FrameMapEntrySize ||
-                BinaryPrimitives.ReadUInt32LittleEndian(entry) != frameNo)
+            if (!TryReadFrameMapEntry(offset, frameNo, out uint pageNo))
             {
                 destination.Clear();
                 return false;
             }
-            destination.Add(new WalFrameMapEntry(
-                frameNo, BinaryPrimitives.ReadUInt32LittleEndian(entry[4..])));
+            destination.Add(new WalFrameMapEntry(frameNo, pageNo));
         }
 
         var confirmed = ReadStagedState();
@@ -388,7 +384,14 @@ internal sealed unsafe class WalIndexFile : IDisposable
     }
 
     public IDisposable AcquireWriter(int timeoutMilliseconds, CancellationToken cancellationToken)
-        => AcquireByteLock(WriterLockOffset, timeoutMilliseconds, cancellationToken);
+        => _writerLock.Acquire(timeoutMilliseconds, cancellationToken);
+
+    internal void AcquirePersistentWriterLock(int timeoutMilliseconds,
+        CancellationToken cancellationToken)
+        => _writerLock.AcquireLock(timeoutMilliseconds, cancellationToken);
+
+    internal void ReleasePersistentWriterLock()
+        => _writerLock.ReleaseLock();
 
     public WalProcessRegistration RegisterProcess()
     {
@@ -474,8 +477,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         for (int index = 0; index < ReaderSlotCount; index++)
         {
             long offset = ReaderBaseOffset + index * ReaderSlotSize;
-            if (RandomAccess.Read(_stream.SafeFileHandle, slot, offset) != ReaderSlotSize)
-                continue;
+            new ReadOnlySpan<byte>(_mappedBase + offset, ReaderSlotSize).CopyTo(slot);
             if (BinaryPrimitives.ReadInt32LittleEndian(slot) == 0)
                 continue;
             if (BinaryPrimitives.ReadUInt32LittleEndian(slot[24..]) != Checksum(slot[..24]))
@@ -508,39 +510,14 @@ internal sealed unsafe class WalIndexFile : IDisposable
 
     private IDisposable AcquireByteLock(long offset, int timeoutMilliseconds,
         CancellationToken cancellationToken)
-    {
-        string lockPath = _path + (offset == WriterLockOffset ? ".writer-lock" : ".coord-lock");
-        var processLock = ProcessLocks.GetOrAdd(lockPath, static _ => new SemaphoreSlim(1, 1));
-        var started = timeoutMilliseconds >= 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            int wait = timeoutMilliseconds < 0 ? 25 :
-                Math.Min(25, Math.Max(0, timeoutMilliseconds - (int)started!.ElapsedMilliseconds));
-            if (processLock.Wait(wait, cancellationToken))
-            {
-                try
-                {
-                    var lockStream = new FileStream(lockPath, FileMode.OpenOrCreate,
-                        FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
-                    return new ByteLockLease(lockStream, processLock);
-                }
-                catch (IOException)
-                {
-                    processLock.Release();
-                }
-            }
-            if (timeoutMilliseconds >= 0 && started!.ElapsedMilliseconds >= timeoutMilliseconds)
-                throw new SatsaviException("shared WAL lock is busy", ResultCode.Busy);
-            Thread.Sleep(1);
-        }
-    }
+        => (offset == WriterLockOffset ? _writerLock : _coordinationLock)
+            .Acquire(timeoutMilliseconds, cancellationToken);
 
     private bool ReadHeader(long offset, Span<byte> buffer, out WalIndexState state)
     {
         state = default;
-        new ReadOnlySpan<byte>(_mappedBase + offset, HeaderSize).CopyTo(buffer);
-        if (BinaryPrimitives.ReadUInt64LittleEndian(buffer) != Magic ||
+        if (!CopyStableChecksummedBlock(offset, buffer, 56) ||
+            BinaryPrimitives.ReadUInt64LittleEndian(buffer) != Magic ||
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[8..]) != Version ||
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[56..]) != Checksum(buffer[..56]))
             return false;
@@ -559,8 +536,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private bool ReadStagedHeader(long offset, Span<byte> buffer, out WalStagedState state)
     {
         state = default;
-        new ReadOnlySpan<byte>(_mappedBase + offset, StagedHeaderSize).CopyTo(buffer);
-        if (BinaryPrimitives.ReadUInt64LittleEndian(buffer) != StagedMagic ||
+        if (!CopyStableChecksummedBlock(offset, buffer, 68) ||
+            BinaryPrimitives.ReadUInt64LittleEndian(buffer) != StagedMagic ||
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[8..]) != StagedVersion ||
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[68..]) != Checksum(buffer[..68]))
             return false;
@@ -597,14 +574,79 @@ internal sealed unsafe class WalIndexFile : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(header[56..], state.OwnerProcessId);
         BinaryPrimitives.WriteUInt32LittleEndian(header[60..], state.CommitCount);
         BinaryPrimitives.WriteUInt32LittleEndian(header[68..], Checksum(header[..68]));
-        RandomAccess.Write(_stream.SafeFileHandle, header, offset);
+        PublishChecksummedBlock(offset, header, 68);
     }
 
     private void ClearStagedHeaders()
     {
-        Span<byte> cleared = stackalloc byte[StagedHeaderSize * HeaderCopies];
-        cleared.Clear();
-        RandomAccess.Write(_stream.SafeFileHandle, cleared, StagedHeaderBaseOffset);
+        Volatile.Write(ref Unsafe.AsRef<long>(_mappedBase + StagedHeaderBaseOffset), 0);
+        Volatile.Write(ref Unsafe.AsRef<long>(
+            _mappedBase + StagedHeaderBaseOffset + StagedHeaderSize), 0);
+    }
+
+    private void WritePublishedHeader(WalIndexState state)
+    {
+        long offset = (state.Sequence & 1) == 0 ? 0 : HeaderSize;
+        Span<byte> header = stackalloc byte[HeaderSize];
+        EncodeHeader(header, state);
+        PublishChecksummedBlock(offset, header, 56);
+    }
+
+    private void PublishChecksummedBlock(long offset, ReadOnlySpan<byte> encoded,
+        int checksumOffset)
+    {
+        ref uint checksumTarget = ref Unsafe.AsRef<uint>(
+            _mappedBase + offset + checksumOffset);
+        Volatile.Write(ref checksumTarget, 0);
+        Thread.MemoryBarrier();
+        var destination = new Span<byte>(_mappedBase + offset, encoded.Length);
+        encoded[..checksumOffset].CopyTo(destination);
+        encoded[(checksumOffset + sizeof(uint))..].CopyTo(
+            destination[(checksumOffset + sizeof(uint))..]);
+        Thread.MemoryBarrier();
+        Volatile.Write(ref checksumTarget,
+            BinaryPrimitives.ReadUInt32LittleEndian(encoded[checksumOffset..]));
+    }
+
+    private bool CopyStableChecksummedBlock(long offset, Span<byte> destination,
+        int checksumOffset)
+    {
+        ref uint checksumSource = ref Unsafe.AsRef<uint>(
+            _mappedBase + offset + checksumOffset);
+        uint before = Volatile.Read(ref checksumSource);
+        if (before == 0) return false;
+        new ReadOnlySpan<byte>(_mappedBase + offset, destination.Length)
+            .CopyTo(destination);
+        uint after = Volatile.Read(ref checksumSource);
+        return before == after &&
+            BinaryPrimitives.ReadUInt32LittleEndian(
+                destination[checksumOffset..]) == after;
+    }
+
+    private void WriteFrameMapEntry(long offset, uint frameNo, uint pageNo)
+    {
+        ref uint frameTarget = ref Unsafe.AsRef<uint>(_mappedBase + offset);
+        Volatile.Write(ref frameTarget, 0);
+        Thread.MemoryBarrier();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            new Span<byte>(_mappedBase + offset + sizeof(uint), sizeof(uint)), pageNo);
+        Thread.MemoryBarrier();
+        Volatile.Write(ref frameTarget, frameNo);
+    }
+
+    private bool TryReadFrameMapEntry(long offset, uint expectedFrame,
+        out uint pageNo)
+    {
+        uint observedFrame = Volatile.Read(
+            ref Unsafe.AsRef<uint>(_mappedBase + offset));
+        if (observedFrame != expectedFrame)
+        {
+            pageNo = 0;
+            return false;
+        }
+        pageNo = BinaryPrimitives.ReadUInt32LittleEndian(
+            new ReadOnlySpan<byte>(_mappedBase + offset + sizeof(uint), sizeof(uint)));
+        return true;
     }
 
     private static void EncodeHeader(Span<byte> buffer, WalIndexState state)
@@ -656,17 +698,184 @@ internal sealed unsafe class WalIndexFile : IDisposable
         _view.Dispose();
         _mapping.Dispose();
         _stream.Dispose();
+        _writerLock.Dispose();
+        _coordinationLock.Dispose();
     }
 
-    private sealed class ByteLockLease(FileStream lockStream, SemaphoreSlim processLock) : IDisposable
+    private sealed class PersistentByteLock : IDisposable
     {
-        private int _disposed;
+        private static readonly object HandleGate = new();
+        private static readonly Dictionary<string, SharedHandle> Handles =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        private readonly string _path;
+        private readonly SharedHandle _handle;
+        private readonly SemaphoreSlim _processLock;
+        private bool _disposed;
+
+        internal PersistentByteLock(string path)
+        {
+            _path = path;
+            _processLock = ProcessLocks.GetOrAdd(path,
+                static _ => new SemaphoreSlim(1, 1));
+            lock (HandleGate)
+            {
+                if (!Handles.TryGetValue(path, out var handle))
+                {
+                    handle = new SharedHandle(path);
+                    Handles.Add(path, handle);
+                }
+                else
+                {
+                    handle.References++;
+                }
+                _handle = handle;
+            }
+        }
+
+        internal IDisposable Acquire(int timeoutMilliseconds,
+            CancellationToken cancellationToken)
+        {
+            AcquireLock(timeoutMilliseconds, cancellationToken);
+            return new ByteLockLease(this);
+        }
+
+        internal void AcquireLock(int timeoutMilliseconds,
+            CancellationToken cancellationToken)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            long waitStarted = timeoutMilliseconds >= 0
+                ? System.Diagnostics.Stopwatch.GetTimestamp()
+                : 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int wait = timeoutMilliseconds < 0 ? 25 : Math.Min(25,
+                    Math.Max(0, timeoutMilliseconds -
+                        (int)ElapsedMilliseconds(waitStarted)));
+                if (_processLock.Wait(wait, cancellationToken))
+                {
+                    if (TryLock()) return;
+                    _processLock.Release();
+                }
+                if (timeoutMilliseconds >= 0 &&
+                    ElapsedMilliseconds(waitStarted) >= timeoutMilliseconds)
+                    throw new SatsaviException("shared WAL lock is busy",
+                        ResultCode.Busy);
+                Thread.Sleep(1);
+            }
+        }
+
+        private static long ElapsedMilliseconds(long startedTimestamp)
+            => (long)System.Diagnostics.Stopwatch
+                .GetElapsedTime(startedTimestamp).TotalMilliseconds;
+
+        private bool TryLock()
+        {
+            if (!OperatingSystem.IsWindows())
+                return Flock(_handle.Descriptor,
+                    LockExclusive | LockNonBlocking) == 0;
+#pragma warning disable CA1416
+            try { _handle.Stream!.Lock(0, 1); return true; }
+#pragma warning restore CA1416
+            catch (IOException) { return false; }
+        }
+
+        internal void ReleaseLock()
+        {
+            if (!OperatingSystem.IsWindows())
+                Flock(_handle.Descriptor, LockUnlock);
+            else
+            {
+#pragma warning disable CA1416
+                try { _handle.Stream!.Unlock(0, 1); }
+#pragma warning restore CA1416
+                catch (IOException) { }
+            }
+            _processLock.Release();
+        }
+
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            lockStream.Dispose();
-            processLock.Release();
+            if (_disposed) return;
+            _disposed = true;
+            lock (HandleGate)
+            {
+                if (!Handles.TryGetValue(_path, out var handle)) return;
+                if (--handle.References == 0)
+                {
+                    Handles.Remove(_path);
+                    handle.Dispose();
+                }
+            }
         }
+
+        private sealed class ByteLockLease(PersistentByteLock owner) : IDisposable
+        {
+            private int _disposed;
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                    owner.ReleaseLock();
+            }
+        }
+
+        private sealed class SharedHandle : IDisposable
+        {
+            internal FileStream? Stream { get; }
+            internal int Descriptor { get; } = -1;
+            internal int References { get; set; } = 1;
+
+            internal SharedHandle(string path)
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    Stream = new FileStream(path, FileMode.OpenOrCreate,
+                        FileAccess.ReadWrite,
+                        FileShare.ReadWrite | FileShare.Delete, 1,
+                        FileOptions.None);
+                    if (Stream.Length == 0) Stream.SetLength(1);
+                    return;
+                }
+
+                // open(2) is variadic when O_CREAT is used; invoking that form
+                // directly is ABI-sensitive on arm64. Create through .NET once,
+                // then retain a raw descriptor opened with the fixed two-arg ABI.
+                if (!File.Exists(path))
+                {
+                    using var created = new FileStream(path,
+                        FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                        FileShare.ReadWrite | FileShare.Delete, 1,
+                        FileOptions.None);
+                }
+                Descriptor = NativeOpen(path, 0x0002);
+                if (Descriptor < 0)
+                    throw new IOException($"Cannot open WAL lock file '{path}' " +
+                        $"(errno {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}).");
+            }
+
+            public void Dispose()
+            {
+                Stream?.Dispose();
+                if (Descriptor >= 0) NativeClose(Descriptor);
+            }
+        }
+
+        private const int LockExclusive = 2;
+        private const int LockNonBlocking = 4;
+        private const int LockUnlock = 8;
+
+        [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "flock",
+            SetLastError = true)]
+        private static extern int Flock(int descriptor, int operation);
+
+        [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "open",
+            SetLastError = true)]
+        private static extern int NativeOpen(string path, int flags);
+
+        [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "close",
+            SetLastError = true)]
+        private static extern int NativeClose(int descriptor);
     }
 
 }

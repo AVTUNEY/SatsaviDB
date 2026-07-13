@@ -615,6 +615,14 @@ internal sealed class Wal
                 // WAL generation. Copying safe frames is allowed; resetting or
                 // recycling frame numbers is not.
                 if (hasReaders)
+                    return mode == (int)SatsaviCheckpointMode.Passive
+                        ? ResultCode.OK
+                        : ResultCode.Busy;
+
+                // FULL guarantees that every committed frame has reached the
+                // database file but deliberately preserves the current WAL
+                // generation. RESTART and TRUNCATE additionally recycle it.
+                if (mode == (int)SatsaviCheckpointMode.Full)
                     return ResultCode.OK;
 
                 _index.Clear();
@@ -631,8 +639,11 @@ internal sealed class Wal
                 }
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
 
-                var truncateRc = _fd!.Truncate(WalHeaderSize);
-                if (truncateRc != ResultCode.OK) return truncateRc;
+                if (mode != (int)SatsaviCheckpointMode.Restart)
+                {
+                    var truncateRc = _fd!.Truncate(WalHeaderSize);
+                    if (truncateRc != ResultCode.OK) return truncateRc;
+                }
 
                 syncRc = _fd.Sync(SyncFlags.Full);
                 if (syncRc != ResultCode.OK) return syncRc;

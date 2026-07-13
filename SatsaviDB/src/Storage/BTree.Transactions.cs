@@ -234,10 +234,18 @@ internal sealed partial class BTree
         => Bt?.Pager?.ReleaseNamedSavepoint(name) ?? ResultCode.OK;
 
     public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt)
+        => Checkpoint(mode, out nLog, out nCkpt,
+            Db is SatsaviConnection { OwnsWriterRole: true });
+
+    internal ResultCode CheckpointWithOwnedWriter(int mode, out int nLog,
+        out int nCkpt)
+        => Checkpoint(mode, out nLog, out nCkpt, ownsWalWriter: true);
+
+    private ResultCode Checkpoint(int mode, out int nLog, out int nCkpt,
+        bool ownsWalWriter)
     {
         nLog = nCkpt = 0;
         if (Bt?.Pager == null) return ResultCode.OK;
-        bool ownsWalWriter = Db is SatsaviConnection { OwnsWriterRole: true };
         var rc = Bt.Pager.Checkpoint(mode, out nLog, out nCkpt, ownsWalWriter);
         if (rc != ResultCode.OK) return rc;
 
