@@ -49,17 +49,24 @@ internal static partial class PhysicalPlanCompiler
         var ctx = session.CreateSingleTableContext(select, table, indexCursor);
         int endLabel = session.Builder.MakeLabel();
         var limit = EmitLimitSetup(select, ctx, session.Builder, endLabel);
+        int equalityPrefixColumns = accessPath.Type == QueryPlan.PlanType.IndexRange
+            ? accessPath.IndexPrefixTerms?.Count ?? 0
+            : IndexSeekKeyColumnCount(accessPath);
+        bool reverseScan = !needsSort &&
+            TryGetRequestedIndexDirection(select, index, equalityPrefixColumns, out bool requestedReverse) &&
+            requestedReverse;
         int loopTop = accessPath.Type == QueryPlan.PlanType.IndexRange
-            ? EmitIndexRangePosition(accessPath, indexCursor, ctx, session.Builder, endLabel)
-            : EmitIndexEqualityPosition(accessPath, indexCursor, ctx, session.Builder, endLabel);
+            ? EmitIndexRangePosition(accessPath, index, indexCursor, ctx, session.Builder, endLabel, reverseScan)
+            : EmitIndexEqualityPosition(accessPath, indexCursor, ctx, session.Builder, endLabel, reverseScan);
 
-        session.Builder.AddOp4(
+        int resultOp = session.Builder.AddOp4(
             Opcode.IndexCoveredResult,
             indexCursor,
             endLabel,
             projectionSpec.Length,
             new P4Union { Ai = projectionSpec },
             P4Type.IntArray);
+        session.Builder.Vdbe.AOp[resultOp].P5 = (ushort)(reverseScan ? 1 : 0);
         EmitLimitAfterRow(limit, new SortState(-1, -1, 0), session.Builder, endLabel);
         session.Builder.AddOp2(Opcode.Goto, 0, loopTop);
         session.Builder.ResolveLabel(endLabel);

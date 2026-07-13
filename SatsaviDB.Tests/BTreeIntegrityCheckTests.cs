@@ -12,7 +12,7 @@ public sealed class BTreeIntegrityCheckTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        _conn = DbHelper.OpenFile(Path.Combine(_tempDir, "test.db"));
+        _conn = DbHelper.OpenFile(Path.Combine(_tempDir, "test.satsavi"));
     }
 
     public void Dispose()

@@ -6,7 +6,7 @@ namespace SatsaviDB.Storage;
 
 internal sealed partial class BTree
 {
-    internal ResultCode BalanceAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx)
+    internal ResultCode BalanceAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx, byte[]? newBlobKey)
     {
         var page = cur.PPage!;
         var wasLeaf = page.Leaf;
@@ -22,7 +22,7 @@ internal sealed partial class BTree
             newCellIdx = (ushort)rootIdx;
         }
 
-        return SplitAndInsert(cur, newCell, newCellLen, newCellIdx);
+        return SplitAndInsert(cur, newCell, newCellLen, newCellIdx, newBlobKey);
     }
 
     private ResultCode GrowRoot(BtCursor cur)
@@ -79,21 +79,21 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-    private ResultCode SplitAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx)
+    private ResultCode SplitAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx, byte[]? newBlobKey)
     {
         var page = cur.PPage!;
         var oldFlags = page.Flags;
         bool isLeaf = page.Leaf;
         bool isIntKey = page.IntKey;
 
-        var allCells = new List<byte[]>(page.NCell + 1);
+        var allCells = new List<BalanceCell>(page.NCell + 1);
         for (int i = 0; i <= page.NCell; i++)
         {
             if (i == newCellIdx)
             {
                 var cellCopy = GC.AllocateUninitializedArray<byte>(newCellLen);
                 newCell.AsSpan(0, newCellLen).CopyTo(cellCopy);
-                allCells.Add(cellCopy);
+                allCells.Add(new BalanceCell(cellCopy, isIntKey ? null : newBlobKey?.ToArray()));
             }
             if (i < page.NCell)
             {
@@ -101,7 +101,13 @@ internal sealed partial class BTree
                 var ci = ParseCell(page, co);
                 var buf = GC.AllocateUninitializedArray<byte>(ci.NSize);
                 page.Data!.AsSpan(co, ci.NSize).CopyTo(buf);
-                allCells.Add(buf);
+                byte[]? blobKey = null;
+                if (!isIntKey)
+                {
+                    var keyRc = ReadBlobKey(cur, i, out blobKey);
+                    if (keyRc != ResultCode.OK) return keyRc;
+                }
+                allCells.Add(new BalanceCell(buf, blobKey));
             }
         }
 
@@ -123,15 +129,15 @@ internal sealed partial class BTree
 
         if (isLeaf)
         {
-            dividerKey = ParseCellKey(rightCells[0], isLeaf: true, isIntKey);
-            dividerKeyBytes = isIntKey ? Array.Empty<byte>() : rightCells[0];
+            dividerKey = ParseCellKey(rightCells[0].Cell, isLeaf: true, isIntKey);
+            dividerKeyBytes = isIntKey ? Array.Empty<byte>() : rightCells[0].BlobKey!;
         }
         else
         {
             var lastLeftCell = leftCells[leftCells.Count - 1];
-            dividerKey = ParseCellKey(lastLeftCell, isLeaf: false, isIntKey);
-            dividerKeyBytes = lastLeftCell;
-            promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(lastLeftCell.AsSpan(0, 4));
+            dividerKey = ParseCellKey(lastLeftCell.Cell, isLeaf: false, isIntKey);
+            dividerKeyBytes = isIntKey ? Array.Empty<byte>() : lastLeftCell.BlobKey!;
+            promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(lastLeftCell.Cell.AsSpan(0, 4));
             leftCells.RemoveAt(leftCells.Count - 1);
         }
 
@@ -156,8 +162,6 @@ internal sealed partial class BTree
             BinaryPrimitives.WriteUInt32BigEndian(rightSibling!.Data!.AsSpan(rightSibling.HdrOffset + 8), oldRightPtr);
         }
 
-        byte[] dividerCell = BuildInteriorDividerCell(page.Pgno, dividerKey, dividerKeyBytes, isIntKey);
-
         var rcWriteRight = Bt.Pager.Write(rightSibling!.DbPage!);
         Bt.Pager.Unref(rightSibling!.DbPage!);
         if (rcWriteRight != ResultCode.OK) return rcWriteRight;
@@ -165,7 +169,11 @@ internal sealed partial class BTree
         var parent = cur.ApPage[cur.IPage - 1]!;
         ushort idxInParent = cur.AiIdx[cur.IPage - 1];
 
-        var rcParent = InsertIntoInteriorPage(cur, parent, idxInParent, dividerCell, rightPgno, isInsertedLeftChild: true);
+        var dividerRc = BuildInteriorDividerCell(cur, parent, page.Pgno, dividerKey, dividerKeyBytes, isIntKey, out byte[] dividerCell);
+        if (dividerRc != ResultCode.OK) return dividerRc;
+
+        var rcParent = InsertIntoInteriorPage(cur, parent, idxInParent, dividerCell,
+            isIntKey ? null : dividerKeyBytes, rightPgno, isInsertedLeftChild: true);
         if (rcParent != ResultCode.OK) return rcParent;
 
         cur.EState = CursorState.Invalid;
@@ -173,7 +181,7 @@ internal sealed partial class BTree
     }
 
     private ResultCode InsertIntoInteriorPage(BtCursor cur, MemPage parent, ushort idxInParent,
-        byte[] dividerCell, uint newRightSiblingPgno, bool isInsertedLeftChild)
+        byte[] dividerCell, byte[]? dividerBlobKey, uint newRightSiblingPgno, bool isInsertedLeftChild)
     {
         var rcW = Bt!.Pager!.Write(parent.DbPage!);
         if (rcW != ResultCode.OK) return rcW;
@@ -209,7 +217,7 @@ internal sealed partial class BTree
         cur.PPage = parent;
         cur.Ix = idxInParent;
 
-        var rcSplit = SplitAndInsertInterior(cur, dividerCell, idxInParent, newRightSiblingPgno);
+        var rcSplit = SplitAndInsertInterior(cur, dividerCell, dividerBlobKey, idxInParent, newRightSiblingPgno);
 
         cur.IPage = savedIPage;
         cur.PPage = savedPage;
@@ -218,7 +226,8 @@ internal sealed partial class BTree
         return rcSplit;
     }
 
-    private ResultCode SplitAndInsertInterior(BtCursor cur, byte[] dividerCell, ushort newCellIdx, uint newRightSiblingPgno)
+    private ResultCode SplitAndInsertInterior(BtCursor cur, byte[] dividerCell, byte[]? dividerBlobKey,
+        ushort newCellIdx, uint newRightSiblingPgno)
     {
         var page = cur.PPage!;
 
@@ -233,13 +242,13 @@ internal sealed partial class BTree
         uint oldRightPtr = BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8));
         uint postInsertRightPtr = newCellIdx == page.NCell ? newRightSiblingPgno : oldRightPtr;
 
-        var allCells = new List<byte[]>(page.NCell + 1);
+        var allCells = new List<BalanceCell>(page.NCell + 1);
 
         for (int i = 0; i <= page.NCell; i++)
         {
             if (i == newCellIdx)
             {
-                allCells.Add(dividerCell);
+                allCells.Add(new BalanceCell(dividerCell, dividerBlobKey));
 
                 if (i < page.NCell)
                 {
@@ -248,7 +257,13 @@ internal sealed partial class BTree
                     var buf = GC.AllocateUninitializedArray<byte>(ci.NSize);
                     page.Data!.AsSpan(co, ci.NSize).CopyTo(buf);
                     BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), newRightSiblingPgno);
-                    allCells.Add(buf);
+                    byte[]? blobKey = null;
+                    if (!page.IntKey)
+                    {
+                        var keyRc = ReadBlobKey(cur, i, out blobKey);
+                        if (keyRc != ResultCode.OK) return keyRc;
+                    }
+                    allCells.Add(new BalanceCell(buf, blobKey));
                 }
             }
             else if (i < page.NCell)
@@ -257,7 +272,13 @@ internal sealed partial class BTree
                 var ci = ParseCell(page, co);
                 var buf = GC.AllocateUninitializedArray<byte>(ci.NSize);
                 page.Data!.AsSpan(co, ci.NSize).CopyTo(buf);
-                allCells.Add(buf);
+                byte[]? blobKey = null;
+                if (!page.IntKey)
+                {
+                    var keyRc = ReadBlobKey(cur, i, out blobKey);
+                    if (keyRc != ResultCode.OK) return keyRc;
+                }
+                allCells.Add(new BalanceCell(buf, blobKey));
             }
         }
 
@@ -271,7 +292,7 @@ internal sealed partial class BTree
         var rightCells = allCells.GetRange(splitAt, total - splitAt);
 
         var promotedDivider = rightCells[0];
-        uint promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(promotedDivider.AsSpan(0, 4));
+        uint promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(promotedDivider.Cell.AsSpan(0, 4));
         rightCells.RemoveAt(0);
 
         var rcAlloc = AllocatePage(out var rightSibling, out uint rightPgno);
@@ -293,10 +314,6 @@ internal sealed partial class BTree
 
         BinaryPrimitives.WriteUInt32BigEndian(rightSibling!.Data!.AsSpan(rightSibling.HdrOffset + 8), postInsertRightPtr);
 
-        long dividerKey = ParseCellKey(promotedDivider, isLeaf: false, isIntKey: page.IntKey);
-        byte[] keyBytes = page.IntKey ? Array.Empty<byte>() : promotedDivider;
-        byte[] newDivider = BuildInteriorDividerCell(page.Pgno, dividerKey, keyBytes, page.IntKey);
-
         var rcWriteRight = Bt.Pager.Write(rightSibling!.DbPage!);
         Bt.Pager.Unref(rightSibling!.DbPage!);
         if (rcWriteRight != ResultCode.OK) return rcWriteRight;
@@ -304,7 +321,14 @@ internal sealed partial class BTree
         var parent = cur.ApPage[cur.IPage - 1]!;
         ushort idxInParent = cur.AiIdx[cur.IPage - 1];
 
-        return InsertIntoInteriorPage(cur, parent, idxInParent, newDivider, rightPgno, isInsertedLeftChild: true);
+        long dividerKey = ParseCellKey(promotedDivider.Cell, isLeaf: false, isIntKey: page.IntKey);
+        byte[] keyBytes = page.IntKey ? Array.Empty<byte>() : promotedDivider.BlobKey!;
+        var dividerRc = BuildInteriorDividerCell(cur, parent, page.Pgno, dividerKey, keyBytes,
+            page.IntKey, out byte[] newDivider);
+        if (dividerRc != ResultCode.OK) return dividerRc;
+
+        return InsertIntoInteriorPage(cur, parent, idxInParent, newDivider,
+            page.IntKey ? null : keyBytes, rightPgno, isInsertedLeftChild: true);
     }
 
     private static long ParseCellKey(byte[] cell, bool isLeaf, bool isIntKey)
@@ -329,8 +353,10 @@ internal sealed partial class BTree
         return 0;
     }
 
-    private static byte[] BuildInteriorDividerCell(uint leftChildPgno, long key, byte[] keyBytesForIndex, bool isIntKey)
+    private static ResultCode BuildInteriorDividerCell(BtCursor cur, MemPage parent, uint leftChildPgno,
+        long key, byte[] keyBytesForIndex, bool isIntKey, out byte[] cell)
     {
+        cell = Array.Empty<byte>();
         if (isIntKey)
         {
 
@@ -340,28 +366,35 @@ internal sealed partial class BTree
             int intKeyLen = 4 + n;
             var intKeyArr = GC.AllocateUninitializedArray<byte>(intKeyLen);
             tmp.Slice(0, intKeyLen).CopyTo(intKeyArr);
-            return intKeyArr;
+            cell = intKeyArr;
+            return ResultCode.OK;
         }
-        else
+
+        var savedPage = cur.PPage;
+        var savedState = cur.EState;
+        var savedIx = cur.Ix;
+        try
         {
-
-            int payloadSize = keyBytesForIndex.Length;
-            int pos = 0;
-            int prefix = 0;
-            var (existingPayload, prefBytes) = ReadVarInt(keyBytesForIndex, 0);
-            prefix = prefBytes;
-            int actualPayload = (int)existingPayload;
-
-            int wn = VarIntLen((ulong)actualPayload);
-            byte[] trimmed = GC.AllocateUninitializedArray<byte>(4 + wn + actualPayload);
-            BinaryPrimitives.WriteUInt32BigEndian(trimmed.AsSpan(0, 4), leftChildPgno);
-            WriteVarInt(trimmed.AsSpan(4), (ulong)actualPayload);
-            keyBytesForIndex.AsSpan(prefix, actualPayload).CopyTo(trimmed.AsSpan(4 + wn));
-            return trimmed;
+            cur.PPage = parent;
+            cur.EState = CursorState.Valid;
+            cur.Ix = 0;
+            var payload = new BtreePayload { PKey = keyBytesForIndex, NKey = keyBytesForIndex.Length };
+            var rc = BtCursorExt.BuildCellOwned(cur, payload, out cell);
+            if (rc != ResultCode.OK) return rc;
+            if (cell.Length < 4) return ResultCode.Corrupt;
+            BinaryPrimitives.WriteUInt32BigEndian(cell.AsSpan(0, 4), leftChildPgno);
+            return ResultCode.OK;
+        }
+        finally
+        {
+            cur.PPage = savedPage;
+            cur.EState = savedState;
+            cur.Ix = savedIx;
+            cur.HasCachedCellInfo = false;
         }
     }
 
-    private static ResultCode WriteCellsToPage(MemPage page, List<byte[]> cells)
+    private static ResultCode WriteCellsToPage(MemPage page, List<BalanceCell> cells)
     {
         var data = page.Data!;
         int hdr = page.HdrOffset;
@@ -370,7 +403,7 @@ internal sealed partial class BTree
         int ptrAreaEnd = page.CellOffset + count * 2;
 
         int totalContent = 0;
-        for (int i = 0; i < count; i++) totalContent += cells[i].Length;
+        for (int i = 0; i < count; i++) totalContent += cells[i].Cell.Length;
 
         int contentStart = (int)usable - totalContent;
         if (contentStart < ptrAreaEnd)
@@ -381,7 +414,7 @@ internal sealed partial class BTree
         int cur = (int)usable;
         for (int i = count - 1; i >= 0; i--)
         {
-            var cell = cells[i];
+            var cell = cells[i].Cell;
             cur -= cell.Length;
             cell.AsSpan().CopyTo(data.AsSpan(cur));
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2), (ushort)cur);
@@ -424,8 +457,45 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-    internal ResultCode BalanceAndInsertPub(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx)
-        => BalanceAndInsert(cur, newCell, newCellLen, newCellIdx);
+    private static ResultCode ReadBlobKey(BtCursor cur, int index, out byte[] key)
+    {
+        key = Array.Empty<byte>();
+        ushort savedIx = cur.Ix;
+        var savedState = cur.EState;
+        bool savedCache = cur.HasCachedCellInfo;
+        try
+        {
+            cur.Ix = (ushort)index;
+            cur.EState = CursorState.Valid;
+            cur.HasCachedCellInfo = false;
+            uint size = cur.PayloadSize();
+            if (size > int.MaxValue) return ResultCode.TooBig;
+            key = GC.AllocateUninitializedArray<byte>((int)size);
+            return cur.Payload(0, size, key);
+        }
+        finally
+        {
+            cur.Ix = savedIx;
+            cur.EState = savedState;
+            cur.HasCachedCellInfo = savedCache;
+        }
+    }
+
+    private readonly struct BalanceCell
+    {
+        internal readonly byte[] Cell;
+        internal readonly byte[]? BlobKey;
+
+        internal BalanceCell(byte[] cell, byte[]? blobKey)
+        {
+            Cell = cell;
+            BlobKey = blobKey;
+        }
+    }
+
+    internal ResultCode BalanceAndInsertPub(BtCursor cur, byte[] newCell, int newCellLen,
+        ushort newCellIdx, byte[]? newBlobKey)
+        => BalanceAndInsert(cur, newCell, newCellLen, newCellIdx, newBlobKey);
 
     private static int VarIntLen(ulong v)
     {

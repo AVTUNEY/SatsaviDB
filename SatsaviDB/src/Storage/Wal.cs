@@ -17,25 +17,47 @@ internal sealed class Wal
 
     private IVirtualFileSystem? _vfs;
     private IVirtualFile? _fd;
+    private WalIndexFile? _sharedIndex;
     private string _walPath = "";
     private int _pageSize;
     private uint _nFrames;
     private uint _dbSize;
     private uint _salt1, _salt2;
+    private uint _generation;
+    private ulong _snapshotSequence;
     private bool _readLock;
 
     private readonly Dictionary<uint, uint> _index = new();
+    // Checkpoint scratch state is protected by _indexLock. Retaining its
+    // capacity avoids rebuilding two potentially large collections on every
+    // automatic checkpoint.
+    private readonly Dictionary<uint, uint> _checkpointPageFrames = new();
+    private readonly List<(uint Pgno, uint FrameNo)> _checkpointPages = new();
     private readonly ReaderWriterLockSlim _indexLock = new();
 
     private readonly List<(uint FrameNo, uint Pgno)> _frames = new();
+    private readonly List<WalFrameMapEntry> _frameMapChanges = new();
+    private readonly List<uint> _changedPages = new();
+    private bool _lastRefreshWasIncremental;
 
     private uint _savedNFrames;
+    private ulong _stagedSequence;
+    private long _frameWriteTicks;
+    private long _syncTicks;
+    private long _stageTicks;
+    private long _publishTicks;
+    private long _snapshotRefreshTicks;
+    private byte[]? _frameWriteBuffer;
 
     public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize)
     {
         _vfs = vfs;
         _walPath = walPath;
         _pageSize = pageSize;
+        string databasePath = walPath.EndsWith("-wal", StringComparison.Ordinal)
+            ? walPath[..^4]
+            : walPath;
+        _sharedIndex = new WalIndexFile(databasePath);
 
         var flags = OpenFlags.ReadWrite | OpenFlags.Create;
         var rc = vfs.Open(walPath, flags, out _fd, out _);
@@ -46,21 +68,303 @@ internal sealed class Wal
         if (!recovered)
             WriteWalHeader();
 
-        return ResultCode.OK;
+        var published = _sharedIndex.ReadState();
+        _generation = published.Generation;
+        if (published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
+            published.CommittedFrame <= _nFrames)
+        {
+            if (published.CommittedFrame < _nFrames)
+            {
+                try
+                {
+                    using var recoveryWriter = _sharedIndex.AcquireWriter(0, default);
+                    if (_sharedIndex.TryPublish(published.Sequence, _generation, _salt1, _salt2,
+                        _nFrames, _dbSize, out var recoveredState, _frames))
+                    {
+                        published = recoveredState;
+                    }
+                }
+                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+                {
+                    TrimSnapshotTo(published.CommittedFrame);
+                }
+            }
+        }
+        else
+        {
+            _generation++;
+            if (_sharedIndex.TryPublish(published.Sequence, _generation, _salt1, _salt2,
+                _nFrames, _dbSize, out var initializedState, _frames))
+            {
+                published = initializedState;
+            }
+        }
+
+        // The local frame map represents exactly 'published'. A concurrent
+        // writer may advance the shared head after that point; refresh from
+        // this known baseline instead of adopting a newer sequence before its
+        // frame-map changes have been loaded.
+        _snapshotSequence = published.Sequence;
+        _generation = published.Generation;
+        return RefreshSnapshot();
     }
 
     public ResultCode Close()
     {
         _indexLock.Dispose();
+        _sharedIndex?.Dispose();
+        _sharedIndex = null;
         _fd?.Dispose();
         _fd = null;
+        _frameWriteBuffer = null;
         return ResultCode.OK;
     }
 
     public ResultCode Sync(SyncFlags flags)
-        => _fd?.Sync(flags) ?? ResultCode.OK;
+    {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return _fd?.Sync(flags) ?? ResultCode.OK; }
+        finally
+        {
+            Interlocked.Add(ref _syncTicks,
+                System.Diagnostics.Stopwatch.GetTimestamp() - started);
+        }
+    }
+
+    public ResultCode PublishCommit()
+    {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null) return ResultCode.OK;
+            if (!_sharedIndex.TryPublish(_snapshotSequence, _generation, _salt1, _salt2,
+                _nFrames, _dbSize, out var published, _frames))
+                return ResultCode.Busy;
+            _snapshotSequence = published.Sequence;
+            return ResultCode.OK;
+        }
+        finally { RecordTicks(ref _publishTicks, started); }
+    }
+
+    public ResultCode StageCommit()
+    {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null) return ResultCode.OK;
+            if (!_sharedIndex.TryStage(_snapshotSequence, _generation, _salt1, _salt2,
+                _nFrames, _dbSize, out var staged, _frames))
+                return ResultCode.Busy;
+            _stagedSequence = staged.Sequence;
+            return ResultCode.OK;
+        }
+        finally { RecordTicks(ref _stageTicks, started); }
+    }
+
+    public ResultCode PromoteStagedCommit()
+    {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null || _stagedSequence == 0) return ResultCode.OK;
+            if (!_sharedIndex.TryPromoteStaged(_snapshotSequence, _stagedSequence,
+                out var published, _frames))
+                return ResultCode.Busy;
+            _snapshotSequence = published.Sequence;
+            _stagedSequence = 0;
+            return ResultCode.OK;
+        }
+        finally { RecordTicks(ref _publishTicks, started); }
+    }
+
+    public void AbandonStagedCommit()
+    {
+        if (_stagedSequence == 0) return;
+        _sharedIndex?.ClearStaged(_stagedSequence);
+        _stagedSequence = 0;
+    }
+
+    internal uint StagedCommitFrame => _nFrames;
+    internal bool HasLiveForeignProcess => _sharedIndex?.HasLiveForeignProcess() == true;
+
+    internal ResultCode SynchronizeAndPromoteOwn(SyncFlags flags)
+    {
+        var rc = Sync(flags);
+        if (rc != ResultCode.OK)
+        {
+            AbandonStagedCommit();
+            return rc;
+        }
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+        return PromoteStagedCommit();
+    }
+
+    internal ResultCode RefreshStagedWriterSnapshot()
+    {
+        var rc = RefreshSnapshot();
+        if (rc != ResultCode.OK || _sharedIndex == null) return rc;
+        var staged = _sharedIndex.ReadStagedState();
+        if (staged.IsEmpty || staged.BasePublishedSequence != _snapshotSequence)
+            return ResultCode.OK;
+        if (staged.Generation != _generation || staged.Salt1 != _salt1 ||
+            staged.Salt2 != _salt2 || staged.CommittedFrame < _nFrames ||
+            !_sharedIndex.TryReadStagedFrameMap(staged, _nFrames, _frameMapChanges))
+            return ResultCode.Busy;
+
+        _indexLock.EnterWriteLock();
+        try
+        {
+            _changedPages.Clear();
+            foreach (var change in _frameMapChanges)
+            {
+                _frames.Add((change.FrameNo, change.PageNo));
+                _index[change.PageNo] = change.FrameNo;
+                _changedPages.Add(change.PageNo);
+            }
+            _nFrames = staged.CommittedFrame;
+            _dbSize = staged.DatabasePages;
+            _lastRefreshWasIncremental = true;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _indexLock.ExitWriteLock();
+        }
+    }
+
+    internal ResultCode SynchronizeAndPromoteLatest(SyncFlags flags, uint requiredFrame)
+    {
+        var rc = Sync(flags);
+        if (rc != ResultCode.OK)
+        {
+            DiscardStagedBatch();
+            return rc;
+        }
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+        long publishStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null) return ResultCode.OK;
+            if (_sharedIndex.TryPromoteLatestStaged(out var promoted))
+                return promoted.CommittedFrame >= requiredFrame ? ResultCode.OK : ResultCode.Busy;
+            var published = _sharedIndex.ReadState();
+            return published.Generation == _generation && published.Salt1 == _salt1 &&
+                published.Salt2 == _salt2 && published.CommittedFrame >= requiredFrame
+                ? ResultCode.OK
+                : ResultCode.Busy;
+        }
+        finally { RecordTicks(ref _publishTicks, publishStarted); }
+    }
+
+    internal ResultCode ObservePromotedBatch(uint requiredFrame)
+    {
+        var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+        if (published.Generation != _generation || published.Salt1 != _salt1 ||
+            published.Salt2 != _salt2 || published.CommittedFrame < requiredFrame)
+            return ResultCode.Busy;
+        _stagedSequence = 0;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return RefreshSnapshot(); }
+        finally { RecordTicks(ref _snapshotRefreshTicks, started); }
+    }
+
+    private void DiscardStagedBatch()
+    {
+        if (_sharedIndex == null) return;
+        var staged = _sharedIndex.ReadStagedState();
+        if (!staged.IsEmpty) _sharedIndex.ClearStaged(staged.Sequence);
+        var published = _sharedIndex.ReadState();
+        TrimSnapshotTo(published.CommittedFrame);
+        _fd?.Truncate(FrameOffset(published.CommittedFrame + 1));
+        _snapshotSequence = published.Sequence;
+        _stagedSequence = 0;
+    }
+
+    public WalReaderRegistration? RegisterReaderSnapshot(int timeoutMilliseconds)
+        => _sharedIndex?.RegisterReader(
+            new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);
+
+    public uint OldestReaderFrame()
+        => _sharedIndex?.OldestReaderFrame(_generation, _nFrames) ?? _nFrames;
+
+    public bool TryGetOldestReaderFrame(out uint frame)
+    {
+        if (_sharedIndex == null) { frame = 0; return false; }
+        return _sharedIndex.TryGetOldestReaderFrame(_generation, out frame);
+    }
 
     public uint DbSize => _dbSize;
+    internal ulong SnapshotSequence => _snapshotSequence;
+    internal ulong PublishedSequence => _sharedIndex?.ReadState().Sequence ?? 0;
+    public long SnapshotVersion
+        => unchecked(((long)(_salt1 ^ ((_salt2 << 13) | (_salt2 >> 19))) << 32) | _nFrames);
+    public long FileSize
+    {
+        get
+        {
+            if (_fd?.FileSize(out long size) == ResultCode.OK) return size;
+            return 0;
+        }
+    }
+
+    public ResultCode RefreshSnapshot()
+    {
+        if (_fd == null) return ResultCode.IoErr;
+
+        var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+        if (published.Sequence == _snapshotSequence)
+            return ResultCode.OK;
+
+        _indexLock.EnterWriteLock();
+        try
+        {
+            _changedPages.Clear();
+            _lastRefreshWasIncremental = false;
+            published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+            if (published.Sequence == _snapshotSequence)
+                return ResultCode.OK;
+
+            if (published.Generation == _generation &&
+                published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
+                published.CommittedFrame >= _nFrames && _sharedIndex != null &&
+                _sharedIndex.TryReadFrameMap(published, _nFrames, _frameMapChanges))
+            {
+                foreach (var change in _frameMapChanges)
+                {
+                    _frames.Add((change.FrameNo, change.PageNo));
+                    _index[change.PageNo] = change.FrameNo;
+                    _changedPages.Add(change.PageNo);
+                }
+                _nFrames = published.CommittedFrame;
+                _dbSize = published.DatabasePages;
+                _snapshotSequence = published.Sequence;
+                _generation = published.Generation;
+                _lastRefreshWasIncremental = true;
+                return ResultCode.OK;
+            }
+
+            Span<byte> header = stackalloc byte[WalHeaderSize];
+            if (_fd.Read(header, WalHeaderSize, 0) != ResultCode.OK)
+                return ResultCode.OK;
+            if (!RecoverFromExistingWal(header)) return ResultCode.Corrupt;
+            if (published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
+                published.CommittedFrame < _nFrames)
+                TrimSnapshotTo(published.CommittedFrame);
+            _snapshotSequence = published.Sequence;
+            _generation = published.Generation;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _indexLock.ExitWriteLock();
+        }
+    }
+
+    internal bool TryGetIncrementalChangedPages(out IReadOnlyList<uint> pages)
+    {
+        pages = _changedPages;
+        return _lastRefreshWasIncremental;
+    }
 
     public ResultCode Read(uint pgno, Span<byte> buf, out bool hit)
     {
@@ -87,6 +391,7 @@ internal sealed class Wal
     {
         if (_fd == null) return ResultCode.IoErr;
 
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
         _indexLock.EnterWriteLock();
         try
         {
@@ -94,7 +399,11 @@ internal sealed class Wal
             uint frameNo = _nFrames;
             long offset = FrameOffset(frameNo);
 
-            Span<byte> hdr = stackalloc byte[FrameHeaderSize];
+            _frameWriteBuffer ??= GC.AllocateUninitializedArray<byte>(
+                FrameHeaderSize + _pageSize);
+            Span<byte> frame = _frameWriteBuffer.AsSpan(
+                0, FrameHeaderSize + _pageSize);
+            Span<byte> hdr = frame[..FrameHeaderSize];
             BinaryPrimitives.WriteUInt32BigEndian(hdr, pgno);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], commitDbSize);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[8..], _salt1);
@@ -104,13 +413,24 @@ internal sealed class Wal
             BinaryPrimitives.WriteUInt32BigEndian(hdr[16..], c1);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[20..], c2);
 
-            var rc = _fd.Write(hdr, FrameHeaderSize, offset);
-            if (rc != ResultCode.OK) { _nFrames--; return rc; }
-            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameHeaderWrite);
-
-            rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
-            if (rc != ResultCode.OK) { _nFrames--; return rc; }
-            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameDataWrite);
+            ResultCode rc;
+            if (PagerCrashInjection.IsConfigured)
+            {
+                // Preserve deterministic header/data crash boundaries during
+                // fault campaigns. Production writes use one contiguous call.
+                rc = _fd.Write(hdr, FrameHeaderSize, offset);
+                if (rc != ResultCode.OK) { _nFrames--; return rc; }
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameHeaderWrite);
+                rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
+                if (rc != ResultCode.OK) { _nFrames--; return rc; }
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameDataWrite);
+            }
+            else
+            {
+                data.CopyTo(frame[FrameHeaderSize..]);
+                rc = _fd.Write(frame, frame.Length, offset);
+                if (rc != ResultCode.OK) { _nFrames--; return rc; }
+            }
 
             _index[pgno] = frameNo;
             _frames.Add((frameNo, pgno));
@@ -121,11 +441,35 @@ internal sealed class Wal
         finally
         {
             _indexLock.ExitWriteLock();
+            RecordTicks(ref _frameWriteTicks, started);
         }
     }
 
+    internal (long FrameWriteMicroseconds, long SyncMicroseconds,
+        long StageMicroseconds, long PublishMicroseconds,
+        long SnapshotRefreshMicroseconds) CommitTimingMetrics()
+        => (ToMicroseconds(Volatile.Read(ref _frameWriteTicks)),
+            ToMicroseconds(Volatile.Read(ref _syncTicks)),
+            ToMicroseconds(Volatile.Read(ref _stageTicks)),
+            ToMicroseconds(Volatile.Read(ref _publishTicks)),
+            ToMicroseconds(Volatile.Read(ref _snapshotRefreshTicks)));
+
+    private static void RecordTicks(ref long target, long started)
+        => Interlocked.Add(ref target,
+            System.Diagnostics.Stopwatch.GetTimestamp() - started);
+
+    private static long ToMicroseconds(long ticks)
+        => (long)(ticks * 1_000_000d /
+            System.Diagnostics.Stopwatch.Frequency);
+
     public ResultCode SavePoint(out uint walData)
     {
+        var refreshRc = RefreshSnapshot();
+        if (refreshRc != ResultCode.OK)
+        {
+            walData = 0;
+            return refreshRc;
+        }
         walData = _nFrames;
         _savedNFrames = _nFrames;
         return ResultCode.OK;
@@ -152,6 +496,7 @@ internal sealed class Wal
                 }
             }
             _nFrames = walData;
+            _fd?.Truncate(FrameOffset(walData + 1));
             _dbSize = 0;
             Span<byte> hdr = stackalloc byte[FrameHeaderSize];
             foreach (var frame in _frames)
@@ -170,29 +515,77 @@ internal sealed class Wal
         }
     }
 
+    private void TrimSnapshotTo(uint frame)
+    {
+        while (_frames.Count > 0 && _frames[^1].FrameNo > frame)
+            _frames.RemoveAt(_frames.Count - 1);
+        _index.Clear();
+        _dbSize = 0;
+        Span<byte> hdr = stackalloc byte[FrameHeaderSize];
+        foreach (var item in _frames)
+        {
+            _index[item.Pgno] = item.FrameNo;
+            if (_fd!.Read(hdr, FrameHeaderSize, FrameOffset(item.FrameNo)) == ResultCode.OK)
+            {
+                uint commitDbSize = BinaryPrimitives.ReadUInt32BigEndian(hdr[4..]);
+                if (commitDbSize != 0) _dbSize = commitDbSize;
+            }
+        }
+        _nFrames = frame;
+    }
+
     public int Callback() => (int)_nFrames;
 
-    public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt)
+    public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt,
+        bool ownsWriterRole = false)
     {
         nLog = (int)_nFrames;
         nCkpt = 0;
 
+        IDisposable? checkpointWriter = null;
+        try
+        {
+            if (!ownsWriterRole)
+                checkpointWriter = _sharedIndex?.AcquireWriter(0, default);
+        }
+        catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+        {
+            return ResultCode.Busy;
+        }
+
         _indexLock.EnterWriteLock();
         try
         {
+            bool hasReaders = TryGetOldestReaderFrame(out uint oldestReaderFrame);
+            uint safeFrame = hasReaders ? Math.Min(oldestReaderFrame, _nFrames) : _nFrames;
             byte[] buf = ArrayPool<byte>.Shared.Rent(_pageSize);
             try
             {
-                var pages = new List<(uint Pgno, uint FrameNo)>(_index.Count);
-                foreach (var entry in _index)
-                    pages.Add((entry.Key, entry.Value));
-                pages.Sort(static (a, b) => a.Pgno.CompareTo(b.Pgno));
-
-                uint checkpointDbSize = _dbSize;
-                foreach (var (pgno, frameNo) in pages)
+                _checkpointPageFrames.Clear();
+                foreach (var frame in _frames)
                 {
-                    if (pgno > checkpointDbSize)
-                        checkpointDbSize = pgno;
+                    if (frame.FrameNo > safeFrame) break;
+                    _checkpointPageFrames[frame.Pgno] = frame.FrameNo;
+                }
+                _checkpointPages.Clear();
+                if (_checkpointPages.Capacity < _checkpointPageFrames.Count)
+                    _checkpointPages.Capacity = _checkpointPageFrames.Count;
+                foreach (var entry in _checkpointPageFrames)
+                    _checkpointPages.Add((entry.Key, entry.Value));
+                _checkpointPages.Sort(static (a, b) => a.Pgno.CompareTo(b.Pgno));
+
+                uint checkpointDbSize = 0;
+                Span<byte> commitHeader = stackalloc byte[FrameHeaderSize];
+                foreach (var frame in _frames)
+                {
+                    if (frame.FrameNo > safeFrame) break;
+                    if (_fd!.Read(commitHeader, FrameHeaderSize, FrameOffset(frame.FrameNo)) != ResultCode.OK)
+                        return ResultCode.IoErr;
+                    uint committedSize = BinaryPrimitives.ReadUInt32BigEndian(commitHeader[4..]);
+                    if (committedSize != 0) checkpointDbSize = committedSize;
+                }
+                foreach (var (pgno, frameNo) in _checkpointPages)
+                {
                     long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
                     var rc = _fd!.Read(buf, _pageSize, walOffset);
                     if (rc != ResultCode.OK) return rc;
@@ -218,14 +611,41 @@ internal sealed class Wal
                 if (syncRc != ResultCode.OK) return syncRc;
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointDbSync);
 
+                // Readers continue resolving their snapshot through the current
+                // WAL generation. Copying safe frames is allowed; resetting or
+                // recycling frame numbers is not.
+                if (hasReaders)
+                    return mode == (int)SatsaviCheckpointMode.Passive
+                        ? ResultCode.OK
+                        : ResultCode.Busy;
+
+                // FULL guarantees that every committed frame has reached the
+                // database file but deliberately preserves the current WAL
+                // generation. RESTART and TRUNCATE additionally recycle it.
+                if (mode == (int)SatsaviCheckpointMode.Full)
+                    return ResultCode.OK;
+
                 _index.Clear();
                 _frames.Clear();
                 _nFrames = 0;
                 _dbSize = 0;
                 WriteWalHeader();
+                _generation++;
+                if (_sharedIndex != null)
+                {
+                    var published = _sharedIndex.Publish(
+                        _generation, _salt1, _salt2, 0, 0);
+                    _snapshotSequence = published.Sequence;
+                }
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
 
-                syncRc = _fd!.Sync(SyncFlags.Full);
+                if (mode != (int)SatsaviCheckpointMode.Restart)
+                {
+                    var truncateRc = _fd!.Truncate(WalHeaderSize);
+                    if (truncateRc != ResultCode.OK) return truncateRc;
+                }
+
+                syncRc = _fd.Sync(SyncFlags.Full);
                 if (syncRc != ResultCode.OK) return syncRc;
 
                 return ResultCode.OK;
@@ -238,8 +658,10 @@ internal sealed class Wal
         finally
         {
             _indexLock.ExitWriteLock();
+            checkpointWriter?.Dispose();
         }
     }
+
 
     private long FrameOffset(uint frameNo)
         => WalHeaderSize + ((long)(frameNo - 1)) * (_pageSize + FrameHeaderSize);
@@ -264,6 +686,8 @@ internal sealed class Wal
         byte[] data = ArrayPool<byte>.Shared.Rent(_pageSize);
         try
         {
+            _index.Clear();
+            _frames.Clear();
             while (true)
             {
                 frameNo++;

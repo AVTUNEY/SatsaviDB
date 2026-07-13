@@ -16,7 +16,7 @@ public class AggSlotArrayPoolTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+        _db = OpenFile(Path.Combine(_tempDir, "test.satsavi"));
     }
 
     public void Dispose()
@@ -140,7 +140,7 @@ public class AggregateExecutorTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var db = OpenFile(dbPath))
         {
             try
@@ -179,7 +179,7 @@ public class AggregateExecutorTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var db = OpenFile(dbPath))
         {
             try
@@ -218,7 +218,7 @@ public class AggregateExecutorTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var db = OpenFile(dbPath))
         {
             try
@@ -290,7 +290,7 @@ public class AggregateExecutorTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var db = OpenFile(dbPath))
         {
             try
@@ -327,7 +327,7 @@ public class AggregateExecutorTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         using (var db = OpenFile(dbPath))
         {
             try

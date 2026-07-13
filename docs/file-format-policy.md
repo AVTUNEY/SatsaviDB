@@ -1,0 +1,28 @@
+# SatsaviDB file-format policy
+
+SatsaviDB database files use the `SatsaviDB v1.0` header and schema format 4. The engine rejects unknown read/write versions and schema formats newer than `FileFormatVersion.Current`; it never silently opens a future format.
+
+## Compatibility rules
+
+- Existing fields and page encodings are immutable within a released format.
+- Additive metadata must use reserved header bytes or a versioned page structure.
+- A change that alters interpretation of existing bytes requires a new read/write version.
+- The engine may read older supported versions, but writes only the current version.
+- Removing read support requires a major release and a documented offline migration tool.
+- Recovery, backup, restore, and integrity checking must support every readable version.
+
+## Release fixture gate
+
+Before publishing a release, add an immutable `.satsavi` fixture under `SatsaviDB.Tests/Fixtures/<release>/` containing:
+
+- tables with integer, text, blob, null, and overflow values;
+- primary and secondary indexes;
+- user/application version values;
+- both an empty and populated freelist;
+- the release number and SHA-256 hash in `manifest.json`.
+
+Compatibility tests must open every fixture read-only in intent, run `PRAGMA integrity_check`, verify its manifest queries, back it up, and restore that backup. Fixtures are never regenerated in place. The current repository predates a published immutable fixture; the first release produced from this policy establishes `v1` and must commit its fixture before tagging.
+
+## Migration protocol
+
+Migrations are offline and copy-based: open the source with an engine that supports its format, create a new destination, copy logical content in one consistent snapshot, validate it, then switch application configuration. In-place byte rewriting is prohibited.

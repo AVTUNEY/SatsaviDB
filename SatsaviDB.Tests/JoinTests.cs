@@ -16,7 +16,7 @@ public class JoinTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE dept (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE emp  (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER)");
@@ -992,7 +992,7 @@ public sealed class RightJoinTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE a(id INT, v TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE b(id INT, w TEXT)");
@@ -1035,7 +1035,7 @@ public sealed class FullOuterJoinTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE a(id INT)");
         DbHelper.Exec(_conn, "CREATE TABLE b(id INT)");

@@ -15,7 +15,7 @@ public sealed class ResultCacheTests : IDisposable
     {
         _tempPath = Path.Combine(Path.GetTempPath(), $"satsavi_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempPath);
-        _conn = new SatsaviConnection($"Data Source={Path.Combine(_tempPath, "test.db")}");
+        _conn = new SatsaviConnection($"Data Source={Path.Combine(_tempPath, "test.satsavi")}");
         _conn.Open();
     }
 

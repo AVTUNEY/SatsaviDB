@@ -348,6 +348,8 @@ public sealed class VdbeCursor
     public HashSet<string>? EphValueSet;
     public HashSet<RowFingerprint>? EphFingerprintSet;
     public SatsaviDB.Compiler.IndexInfo? IndexData;
+    public SatsaviDB.Compiler.IndexEntry PersistentIndexEntry;
+    public bool HasPersistentIndexEntry;
     public int IndexReadIdx;
     public int IndexReadEnd = -1;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
@@ -436,6 +438,8 @@ public sealed class VdbeCursor
         SeekHit = 0;
         PVCur = null;
         IndexData = null;
+        PersistentIndexEntry = default;
+        HasPersistentIndexEntry = false;
         IndexReadIdx = 0;
         IndexReadEnd = -1;
         FtsTable = null;

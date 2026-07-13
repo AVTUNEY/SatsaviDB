@@ -24,4 +24,9 @@
     <ProjectReference Include="../SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Fixtures/**/*.satsavi" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/**/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

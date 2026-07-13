@@ -14,6 +14,9 @@ public sealed class SatsaviCommand : IDisposable
     private bool _disposed;
     private bool _isDdlStatement;
     private bool _isDmlStatement;
+    private Action? _exitOperationCallback;
+    private static readonly Action NoopReleaseOperation = static () => { };
+    internal bool BypassOperationLease { get; set; }
 
     public SatsaviCommand() { }
 
@@ -68,22 +71,50 @@ public sealed class SatsaviCommand : IDisposable
     public SatsaviDataReader ExecuteReader()
     {
         ThrowIfDisposed();
-        EnsureCompiled();
-        BindParameters(_compiled!);
-        if (_cachedReader == null)
+        EnsureConnection();
+        if (!BypassOperationLease) Connection!.YieldWriterOwnership();
+        if (!BypassOperationLease) Connection!.EnterOperation();
+        try
         {
-            _cachedReader = new SatsaviDataReader(_compiled!);
+            EnsureCompiled();
+            BindParameters(_compiled!);
+            var releaseOperation = BypassOperationLease
+                ? NoopReleaseOperation
+                : (_exitOperationCallback ??= Connection.ExitOperation);
+            if (_cachedReader == null)
+                _cachedReader = new SatsaviDataReader(_compiled!,
+                    releaseOperation);
+            else
+                _cachedReader.Rebind(_compiled!,
+                    releaseOperation);
+            return _cachedReader;
         }
-        else
+        catch
         {
-            _cachedReader.Rebind(_compiled!);
+            if (!BypassOperationLease) Connection.ExitOperation();
+            throw;
         }
-        return _cachedReader;
     }
 
     public int ExecuteNonQuery()
     {
         ThrowIfDisposed();
+        EnsureConnection();
+        if (!BypassOperationLease) Connection!.EnterOperation();
+        IDisposable? writerGate = null;
+        try
+        {
+        bool connectionLocalPragma = CommandText.TrimStart().StartsWith(
+            "PRAGMA", StringComparison.OrdinalIgnoreCase);
+        if (!BypassOperationLease && RequiresWriterOwnership())
+            writerGate = Connection!.EnterWriterGate(
+                retainForConnection: !_isDmlStatement && !connectionLocalPragma,
+                attachSharedStorage: !connectionLocalPragma);
+        if (_compiled != null)
+        {
+            _compiled.InternalVdbe.Btree = Connection!.Btree;
+            _compiled.InternalVdbe.Db = Connection;
+        }
         if (TryExecuteTclDirectNonQuery(out int tclChanges))
             return tclChanges;
         if (TryExecutePragmaDirectNonQuery(out int pragmaChanges))
@@ -100,13 +131,22 @@ public sealed class SatsaviCommand : IDisposable
         } while (result == StepResult.Row);
         long changes = _compiled.Changes;
         string? errMsg = _compiled.ErrMsg;
+        int errorCode = _compiled.ErrorCode;
+        int extendedErrorCode = _compiled.ExtendedErrorCode;
         _compiled.Reset();
         if (result == StepResult.Error)
-            throw new SatsaviException(errMsg ?? "Error executing statement.");
+            throw new SatsaviException(
+                errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
         InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
 
         return (int)changes;
+        }
+        finally
+        {
+            writerGate?.Dispose();
+            if (!BypassOperationLease) Connection.ExitOperation();
+        }
     }
 
     private bool TryExecutePragmaDirectNonQuery(out int totalChanges)
@@ -179,7 +219,10 @@ public sealed class SatsaviCommand : IDisposable
         bool invalidateResultCaches = false;
         foreach (var ast in statements)
         {
-            using var stmt = SqlStatementCompiler.Compile(ast, Connection!.Schema, caseSensitiveLike: Connection.CaseSensitiveLike);
+            using var stmt = SqlStatementCompiler.Compile(
+                ast,
+                Connection!.Schema,
+                caseSensitiveLike: Connection.CaseSensitiveLike);
             stmt.InternalVdbe.ZSql = _commandText;
             stmt.InternalVdbe.Btree = Connection.Btree;
             stmt.InternalVdbe.Db = Connection;
@@ -298,6 +341,15 @@ public sealed class SatsaviCommand : IDisposable
             || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
     }
 
+    private bool RequiresWriterOwnership()
+    {
+        if (_isDmlStatement) return true;
+        var trimmed = _commandText.AsSpan().TrimStart();
+        return trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DROP", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase);
+    }
+
     private void InvalidateCachesAfterExecution(bool planAffecting, bool dataAffecting)
     {
         if (!planAffecting && !dataAffecting)
@@ -313,6 +365,10 @@ public sealed class SatsaviCommand : IDisposable
 
         if (planAffecting)
         {
+            // The compiler has already applied this connection's DDL to its
+            // in-memory schema. Mark the committed cookie as observed so the
+            // next statement does not discard and reload that same schema.
+            Connection?.ObserveOwnSchemaCookie();
             GlobalConfig.Instance.QueryPlanCache.Clear();
             Connection?.ClearQueryPlanCache();
             Connection?.InvalidateSchemaKey();
@@ -329,13 +385,22 @@ public sealed class SatsaviCommand : IDisposable
     public object? ExecuteScalar()
     {
         ThrowIfDisposed();
-        EnsureCompiled();
-        BindParameters(_compiled!);
-        object? value = null;
-        if (_compiled!.Step() == StepResult.Row)
-            value = _compiled.ColumnValue(0);
-        _compiled.Reset();
-        return value;
+        EnsureConnection();
+        if (!BypassOperationLease) Connection!.EnterOperation();
+        try
+        {
+            EnsureCompiled();
+            BindParameters(_compiled!);
+            object? value = null;
+            if (_compiled!.Step() == StepResult.Row)
+                value = _compiled.ColumnValue(0);
+            _compiled.Reset();
+            return value;
+        }
+        finally
+        {
+            if (!BypassOperationLease) Connection.ExitOperation();
+        }
     }
 
     private void BindParameters(SatsaviStatement stmt)
@@ -429,6 +494,8 @@ public sealed class SatsaviCommand : IDisposable
         _commandText = string.Empty;
         _isDdlStatement = false;
         _isDmlStatement = false;
+        BypassOperationLease = false;
+        _exitOperationCallback = null;
         Connection = null;
         Transaction = null;
         Parameters.Clear();
@@ -437,6 +504,11 @@ public sealed class SatsaviCommand : IDisposable
     private void EnsureCompiled()
     {
         EnsureConnection();
+        var snapshotRc = Connection!.RefreshReadSnapshot(out var schemaChanged);
+        if (snapshotRc != ResultCode.OK)
+            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}");
+        if (schemaChanged)
+            ReleaseCompiled();
         if (_compiled == null)
             Prepare();
     }

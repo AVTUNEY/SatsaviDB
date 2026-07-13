@@ -11,10 +11,30 @@ namespace SatsaviDB.Storage;
 
 internal sealed partial class BTree
 {
+    private bool _statementSnapshotReady;
+    private bool _writerCacheSafeForBegin;
+
+    public long WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
+    internal ulong WalSnapshotSequence => Bt?.Pager?.WalSnapshotSequence ?? 0;
+    internal ulong WalPublishedSequence => Bt?.Pager?.WalPublishedSequence ?? 0;
+    public int WalFrameCount => Bt?.Pager?.WalCallback() ?? 0;
+    internal long CacheClearCount => Bt?.Pager?.CacheClearCount ?? 0;
+
     public ResultCode BeginTrans(int wrflag, out int pSchemaVersion)
     {
         pSchemaVersion = 0;
         var bt = Bt!;
+        bool reuseWriterCache = wrflag != 0 && _writerCacheSafeForBegin;
+        _writerCacheSafeForBegin = false;
+        if (_statementSnapshotReady)
+        {
+            _statementSnapshotReady = false;
+        }
+        else
+        {
+            var walRefreshRc = RefreshReadSnapshot();
+            if (walRefreshRc != ResultCode.OK) return walRefreshRc;
+        }
 
         if (InTrans == TransactionState.Write ||
             (InTrans == TransactionState.Read && wrflag == 0))
@@ -34,6 +54,15 @@ internal sealed partial class BTree
         {
             rc = bt.Pager!.Begin(exclusive: wrflag > 1);
             if (rc != ResultCode.OK) return rc;
+
+            rc = reuseWriterCache
+                ? ResultCode.OK
+                : RefreshReadSnapshot(forceCacheReload: true);
+            if (rc != ResultCode.OK)
+            {
+                bt.Pager.Rollback();
+                return rc;
+            }
             bt.InTransaction = TransactionState.Write;
         }
         else if (bt.InTransaction == TransactionState.None)
@@ -60,6 +89,101 @@ internal sealed partial class BTree
             pSchemaVersion = (int)BinaryPrimitives.ReadUInt32BigEndian(
                 bt.Page1.Data.AsSpan(DbHeader.SchemaCookieOffset));
 
+        return ResultCode.OK;
+    }
+
+    public ResultCode RefreshReadSnapshot(bool forceCacheReload = false)
+    {
+        var bt = Bt!;
+        long priorWalVersion = bt.Pager!.WalSnapshotVersion;
+        var rc = bt.Pager.RefreshWalSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        if (bt.Pager.WalSnapshotVersion == priorWalVersion)
+        {
+            if (!forceCacheReload) return ResultCode.OK;
+        }
+        else
+        {
+            // The WAL snapshot carries the committed database size. Keep the
+            // B-tree's range checks in step with the pager before returning
+            // from the incremental invalidation fast path; otherwise newly
+            // allocated root and overflow pages appear out of range.
+            bt.Pager.PageCount(out int pageCount);
+            bt.NPage = (uint)Math.Max(0, pageCount);
+            TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+            if (bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
+            {
+                if (pageOneChanged)
+                {
+                    bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+                    bt.Page1 = null;
+                    bt.Pager.InvalidateCachedPage(1);
+                }
+                return ResultCode.OK;
+            }
+        }
+
+        TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        bt.Page1 = null;
+        bt.Pager.ClearCache();
+        return ResultCode.OK;
+    }
+
+    public ResultCode RefreshWriterSnapshot()
+    {
+        var rc = RefreshReadSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        var bt = Bt!;
+        long priorVersion = bt.Pager!.WalSnapshotVersion;
+        ulong priorSequence = bt.Pager.WalSnapshotSequence;
+        rc = bt.Pager!.RefreshWalWriterSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        if (bt.Pager.WalSnapshotVersion == priorVersion &&
+            bt.Pager.WalSnapshotSequence == priorSequence)
+            return ResultCode.OK;
+        bt.Pager.PageCount(out int pageCount);
+        bt.NPage = (uint)Math.Max(0, pageCount);
+        TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+        if (bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
+        {
+            if (pageOneChanged)
+            {
+                bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+                bt.Page1 = null;
+                bt.Pager.InvalidateCachedPage(1);
+            }
+            return ResultCode.OK;
+        }
+
+        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        bt.Page1 = null;
+        bt.Pager.ClearCache();
+        return ResultCode.OK;
+    }
+
+    internal void PrepareWriterBegin(bool cacheSafe)
+        => _writerCacheSafeForBegin = cacheSafe;
+
+    public ResultCode AcquireStatementSnapshot()
+    {
+        _statementSnapshotReady = false;
+        var rc = RefreshReadSnapshot();
+        if (rc == ResultCode.OK)
+            _statementSnapshotReady = true;
+        return rc;
+    }
+
+    internal ResultCode ReadSchemaCookie(out uint cookie)
+    {
+        cookie = 0;
+        var bt = Bt!;
+        if (bt.Page1 == null)
+        {
+            var rc = LockBtree();
+            if (rc != ResultCode.OK) return rc;
+        }
+        GetMeta(BTreeConstants.SchemaVersion, out cookie);
         return ResultCode.OK;
     }
 
@@ -124,10 +248,19 @@ internal sealed partial class BTree
         => Bt?.Pager?.ReleaseNamedSavepoint(name) ?? ResultCode.OK;
 
     public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt)
+        => Checkpoint(mode, out nLog, out nCkpt,
+            Db is SatsaviConnection { OwnsWriterRole: true });
+
+    internal ResultCode CheckpointWithOwnedWriter(int mode, out int nLog,
+        out int nCkpt)
+        => Checkpoint(mode, out nLog, out nCkpt, ownsWalWriter: true);
+
+    private ResultCode Checkpoint(int mode, out int nLog, out int nCkpt,
+        bool ownsWalWriter)
     {
         nLog = nCkpt = 0;
         if (Bt?.Pager == null) return ResultCode.OK;
-        var rc = Bt.Pager.Checkpoint(mode, out nLog, out nCkpt);
+        var rc = Bt.Pager.Checkpoint(mode, out nLog, out nCkpt, ownsWalWriter);
         if (rc != ResultCode.OK) return rc;
 
         if (Bt.Page1?.DbPage != null)
@@ -137,6 +270,12 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
+    public ResultCode BackupTo(
+        string destinationPath,
+        IProgress<SatsaviBackupProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+        => Bt?.Pager?.BackupTo(destinationPath, progress, cancellationToken) ?? ResultCode.Misuse;
+
     public int GetJournalMode()
         => Bt?.Pager?.GetJournalMode() ?? (int)JournalMode.Delete;
 
@@ -144,6 +283,12 @@ internal sealed partial class BTree
     {
         actualMode = GetJournalMode();
         if (Bt?.Pager == null) return ResultCode.OK;
+
+        // Setting the current mode is observational. In particular, every
+        // process opening an existing WAL database reports WAL already; do
+        // not start a redundant write transaction merely to confirm it.
+        if (mode == actualMode)
+            return ResultCode.OK;
 
         if (mode == (int)JournalMode.Wal)
         {

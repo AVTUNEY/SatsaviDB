@@ -63,6 +63,9 @@ public sealed class BoundColumn
     public int ColumnIndex { get; init; }
     public string? TypeName { get; init; }
     public bool Nullable { get; init; }
+
+    public bool IsHiddenRowid => ColumnIndex == -1 &&
+                                 string.Equals(ColumnName, "rowid", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class BoundExpression
@@ -127,6 +130,20 @@ public sealed class BindingScope
             match = MakeColumn(table, columnIndex);
         }
 
+        if (match == null && IsRowidAlias(columnName))
+        {
+            foreach (var table in _tables)
+            {
+                if (!TryResolveRowidAlias(table, out var rowidColumn))
+                    continue;
+
+                if (match != null)
+                    throw new SatsaviException($"binder failure: ambiguous column '{columnName}'");
+
+                match = rowidColumn;
+            }
+        }
+
         return match ?? throw new SatsaviException($"binder failure: unknown column '{columnName}'");
     }
 
@@ -134,10 +151,77 @@ public sealed class BindingScope
     {
         var columnIndex = table.Table.ColumnIndex(columnName);
         if (columnIndex < 0)
+        {
+            if (IsRowidAlias(columnName) &&
+                TryResolveRowidAlias(table, out var rowidColumn))
+            {
+                return rowidColumn;
+            }
+
             throw new SatsaviException($"binder failure: unknown column '{table.BindingName}.{columnName}'");
+        }
 
         return MakeColumn(table, columnIndex);
     }
+
+    private static bool TryResolveRowidAlias(BoundTable table, out BoundColumn column)
+    {
+        column = null!;
+        if (table.Table.WithoutRowid)
+            return false;
+
+        var columnIndex = table.Table.PkColumnIndex;
+        if (columnIndex < 0)
+        {
+            for (int i = 0; i < table.Table.Columns.Count; i++)
+            {
+                if (QueryPlanningHelpers.IsIntegerPrimaryKey(table.Table.Columns[i]))
+                {
+                    columnIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (columnIndex < 0 ||
+            columnIndex >= table.Table.Columns.Count ||
+            !QueryPlanningHelpers.IsIntegerPrimaryKey(table.Table.Columns[columnIndex]))
+        {
+            column = new BoundColumn
+            {
+                Table = table,
+                Column = HiddenRowidColumn,
+                ColumnName = "rowid",
+                ColumnIndex = -1,
+                TypeName = "INTEGER",
+                Nullable = false,
+            };
+            return true;
+        }
+
+        column = MakeColumn(table, columnIndex);
+        return true;
+    }
+
+    private static bool IsRowidAlias(string columnName)
+        => string.Equals(columnName, "rowid", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(columnName, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(columnName, "oid", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsHiddenRowidColumn(ColumnInfo column)
+        => ReferenceEquals(column, HiddenRowidColumn) ||
+           (column.Index == -1 &&
+            string.Equals(column.Name, "rowid", StringComparison.OrdinalIgnoreCase));
+
+    internal static ColumnInfo CreateHiddenRowidColumn() => HiddenRowidColumn;
+
+    private static readonly ColumnInfo HiddenRowidColumn = new()
+    {
+        Name = "rowid",
+        TypeName = "INTEGER",
+        Index = -1,
+        NotNull = true,
+    };
 
     private static BoundColumn MakeColumn(BoundTable table, int columnIndex)
     {
@@ -192,8 +276,11 @@ public static class BoundQueryValidator
             var column = expression.Column;
             if (column == null)
                 throw new SatsaviException("binder invariant validation failure: column expression has no column binding");
-            if (column.ColumnIndex < 0 || column.ColumnIndex >= column.Table.Table.Columns.Count)
+            if (!column.IsHiddenRowid &&
+                (column.ColumnIndex < 0 || column.ColumnIndex >= column.Table.Table.Columns.Count))
+            {
                 throw new SatsaviException("binder invariant validation failure: column index out of range");
+            }
         }
 
         foreach (var arg in expression.Args)

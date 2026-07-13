@@ -16,7 +16,7 @@ public class InsertSelectTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER, name TEXT, age INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO users VALUES (1, 'Alice', 30)");
@@ -202,7 +202,7 @@ public sealed class WithCteUpdateDeleteTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d')");
@@ -268,7 +268,7 @@ public sealed class DmlEdgeCaseTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INTEGER, name TEXT, score REAL)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'Alice',9.5),(2,'Bob',7.0),(3,'Charlie',8.5),(4,'Diana',6.0)");

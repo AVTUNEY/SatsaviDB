@@ -16,7 +16,7 @@ public sealed class SavepointTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT, v TEXT)");
     }
@@ -71,4 +71,3 @@ public sealed class SavepointTests : IDisposable
         Assert.Equal(new[] { "1" }, rows);
     }
 }
-

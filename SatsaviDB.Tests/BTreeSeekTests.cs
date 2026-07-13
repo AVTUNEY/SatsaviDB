@@ -14,7 +14,7 @@ public class BTreeSeekTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 

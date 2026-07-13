@@ -12,12 +12,14 @@ internal static partial class PhysicalPlanCompiler
         public readonly int Cursor;
         public readonly int SortBase;
         public readonly int OrderByCount;
+        public readonly bool Distinct;
 
-        public SortState(int cursor, int sortBase, int orderByCount)
+        public SortState(int cursor, int sortBase, int orderByCount, bool distinct = false)
         {
             Cursor = cursor;
             SortBase = sortBase;
             OrderByCount = orderByCount;
+            Distinct = distinct;
         }
 
         public bool HasSort => Cursor >= 0;
@@ -51,7 +53,8 @@ internal static partial class PhysicalPlanCompiler
         b.AddOp4(Opcode.SorterOpen, sorterCursor, orderByCount, 0,
             new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
 
-        if (select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
+        if (!select.Distinct &&
+            select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
             select.Offset == null &&
             !select.WithTies)
         {
@@ -67,14 +70,15 @@ internal static partial class PhysicalPlanCompiler
         }
 
         int sortBase = ctx.AllocTemp(orderByCount + resultColumnCount);
-        return new SortState(sorterCursor, sortBase, orderByCount);
+        return new SortState(sorterCursor, sortBase, orderByCount, select.Distinct);
     }
 
     private static bool CanUseSorterCheck(Select select)
     {
         return select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
             select.Offset == null &&
-            !select.WithTies;
+            !select.WithTies &&
+            !select.Distinct;
     }
 
     private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)
@@ -96,8 +100,24 @@ internal static partial class PhysicalPlanCompiler
                 bool matchesTable = false;
                 foreach (var (alias, table, _) in ctx.Tables)
                 {
-                    if (table.Columns.Count <= projectedColumn.Index || table.Columns[projectedColumn.Index] != projectedColumn)
+                    if (BindingScope.IsHiddenRowidColumn(projectedColumn))
+                    {
+                        if (string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchesTable = true;
+                            break;
+                        }
+
                         continue;
+                    }
+
+                    if (projectedColumn.Index < 0 ||
+                        table.Columns.Count <= projectedColumn.Index ||
+                        table.Columns[projectedColumn.Index] != projectedColumn)
+                    {
+                        continue;
+                    }
 
                     if (string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
@@ -126,13 +146,28 @@ internal static partial class PhysicalPlanCompiler
         b.AddOp1(Opcode.SorterSort, sort.Cursor);
         b.AddOp2(Opcode.Rewind, sort.Cursor, sortEndLabel);
 
+        int dataBase = b.AllocReg(resultColumnCount);
+        int distinctSetReg = -1;
+        int distinctKeyReg = -1;
+        if (sort.Distinct)
+        {
+            distinctSetReg = b.AllocReg(1);
+            distinctKeyReg = b.AllocReg(1);
+        }
+
         int drainTop = b.Vdbe.NOp;
         int nextRowLabel = b.MakeLabel();
+        b.AddOp3(Opcode.SorterData, sort.Cursor, dataBase, resultColumnCount);
+        if (sort.Distinct)
+        {
+            b.AddOp3(Opcode.MakeRecord, dataBase, resultColumnCount, distinctKeyReg);
+            b.AddOp3(Opcode.EphHas, distinctSetReg, nextRowLabel, distinctKeyReg);
+            b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+        }
+
         if (limit.HasOffset)
             b.AddOp3(Opcode.IfPos, limit.OffsetReg, nextRowLabel, 1);
 
-        int dataBase = b.AllocReg(resultColumnCount);
-        b.AddOp3(Opcode.SorterData, sort.Cursor, dataBase, resultColumnCount);
         b.AddOp2(Opcode.ResultRow, dataBase, resultColumnCount);
         if (limit.HasLimit)
             b.AddOp2(Opcode.DecrJumpZero, limit.LimitReg, sortEndLabel);

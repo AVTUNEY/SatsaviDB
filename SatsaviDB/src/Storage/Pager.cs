@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -51,8 +52,18 @@ internal sealed class Pager : IDisposable
     private Bitvec? _pInJournal;
 
     private Func<int, bool>? _xBusy;
+    private int _busyTimeoutMs;
 
     private Wal? _wal;
+    private Func<Wal, SyncFlags, ResultCode>? _walGroupCommit;
+    private WalReaderRegistration? _walReaderSnapshot;
+    private long _checkpointAttempts;
+    private long _checkpointCompletions;
+    private long _checkpointBusy;
+    private long _recoveries;
+    private long _lockContentions;
+    private long _lockWaitMilliseconds;
+    private long _cacheClears;
 
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
@@ -111,6 +122,8 @@ internal sealed class Pager : IDisposable
 
         _pcache.Close();
         _jfd?.Dispose(); _jfd = null;
+        _walReaderSnapshot?.Dispose(); _walReaderSnapshot = null;
+        _wal?.Close(); _wal = null;
         _fd?.Dispose(); _fd = null;
         _pInJournal = null;
         Dispose();
@@ -190,6 +203,12 @@ internal sealed class Pager : IDisposable
         rc = OpenExistingWalIfPresent();
         if (rc != ResultCode.OK) goto fail;
 
+        if (_wal != null && _walReaderSnapshot == null)
+        {
+            try { _walReaderSnapshot = _wal.RegisterReaderSnapshot(_busyTimeoutMs); }
+            catch (SatsaviException ex) { rc = (ResultCode)ex.SatsaviErrorCode; goto fail; }
+        }
+
         if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory && _journalMode != JournalMode.Wal)
         {
             rc = RecoverFromJournalIfNeeded();
@@ -224,9 +243,9 @@ internal sealed class Pager : IDisposable
             if (pg == null) return ResultCode.NoMem;
             pg.Pager = this;
 
-            if ((getFlags & PagerGetFlags.NoContent) == 0 && (pg.Flags & PageFlags.Dirty) == 0)
+            if ((getFlags & PagerGetFlags.NoContent) == 0 &&
+                (pg.Flags & (PageFlags.Dirty | PageFlags.Loaded)) == 0)
             {
-
                 bool walHit = false;
                 if (_wal != null)
                 {
@@ -238,11 +257,15 @@ internal sealed class Pager : IDisposable
                     var rc = ReadPageFromFile(pg);
                     if (rc != ResultCode.OK) return rc;
                 }
+                pg.Flags |= PageFlags.Loaded;
             }
-            else if (pgno > _dbSize)
+            else if ((getFlags & PagerGetFlags.NoContent) != 0)
             {
-                _dbSize = pgno;
+                pg.Flags |= PageFlags.Loaded;
             }
+
+            if (pgno > _dbSize)
+                _dbSize = pgno;
 
             page = pg;
             return ResultCode.OK;
@@ -257,7 +280,13 @@ internal sealed class Pager : IDisposable
             if ((getFlags & PagerGetFlags.NoContent) != 0 && pgno > _dbSize)
                 _dbSize = pgno;
 
-            if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 && (pg.Flags & PageFlags.Dirty) == 0)
+            // Rollback-journal connections do not yet publish a cross-process
+            // data generation. Re-read clean pages after reacquiring the
+            // database lock so another connection's commit becomes visible.
+            // WAL mode uses the publication sequence and may safely retain its
+            // loaded pages in the branch above.
+            if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 &&
+                (pg.Flags & PageFlags.Dirty) == 0)
             {
                 var rc = ReadPageFromFile(pg);
                 if (rc != ResultCode.OK) { _pcache.Drop(pg); return rc; }
@@ -310,8 +339,16 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
         }
 
-        var lrc = ObtainLock(LockType.Reserved);
-        if (lrc != ResultCode.OK) return lrc;
+        // Rollback-journal writers reserve the database file itself. WAL
+        // writers are serialized by the shared WAL writer lease instead; a
+        // RESERVED database-file lock would remain held until phase two and
+        // prevent another writer from staging into the same commit batch.
+        var lrc = ResultCode.OK;
+        if (_wal == null)
+        {
+            lrc = ObtainLock(LockType.Reserved);
+            if (lrc != ResultCode.OK) return lrc;
+        }
 
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
@@ -321,7 +358,7 @@ internal sealed class Pager : IDisposable
         else
             _pInJournal.ResetTo(_dbSize);
 
-        if (exclusive)
+        if (exclusive && _wal == null)
         {
             lrc = ObtainLock(LockType.Exclusive);
             if (lrc != ResultCode.OK) return lrc;
@@ -344,15 +381,47 @@ internal sealed class Pager : IDisposable
                 if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
                 if (!noSync)
                 {
-                    rc = _wal.Sync(SyncType(_flags));
-                    if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
-                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+                    if ((_flags & PagerFlags.SynchronousMask) >= PagerFlags.SynchronousFull)
+                    {
+                        rc = _wal.StageCommit();
+                        if (rc != ResultCode.OK) { _wal.SavePointUndo(walData); return rc; }
+                        var syncFlags = SyncType(_flags);
+                        if (_walGroupCommit != null)
+                        {
+                            rc = _walGroupCommit(_wal, syncFlags);
+                            if (rc != ResultCode.OK) return rc;
+                        }
+                        else
+                        {
+                        rc = _wal.Sync(syncFlags);
+                        if (rc != ResultCode.OK)
+                        {
+                            _wal.AbandonStagedCommit();
+                            _wal.SavePointUndo(walData);
+                            return rc;
+                        }
+                        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+                        rc = _wal.PromoteStagedCommit();
+                        }
+                    }
+                    else
+                    {
+                        rc = _wal.PublishCommit();
+                    }
+                    if (rc != ResultCode.OK)
+                    {
+                        _wal.AbandonStagedCommit();
+                        _wal.SavePointUndo(walData);
+                        return rc;
+                    }
                 }
             }
             else
             {
                 var rc = ResultCode.OK;
-                if (!noSync)
+                bool syncEnabled = !noSync &&
+                    (_flags & PagerFlags.SynchronousMask) != PagerFlags.SynchronousOff;
+                if (syncEnabled)
                 {
                     rc = SyncJournal();
                     if (rc != ResultCode.OK) return rc;
@@ -362,9 +431,12 @@ internal sealed class Pager : IDisposable
                 rc = WriteDirtyPages();
                 if (rc != ResultCode.OK) return rc;
 
-                rc = _fd!.Sync(SyncType(_flags));
-                if (rc != ResultCode.OK) return rc;
-                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseSync);
+                if (syncEnabled)
+                {
+                    rc = _fd!.Sync(SyncType(_flags));
+                    if (rc != ResultCode.OK) return rc;
+                    PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseSync);
+                }
             }
         }
 
@@ -374,7 +446,15 @@ internal sealed class Pager : IDisposable
 
     public ResultCode CommitPhaseTwo()
     {
-        if (_state < PagerState.Writer_Locked) return ResultCode.OK;
+        if (_state < PagerState.Writer_Locked)
+        {
+            if (_state == PagerState.Reader && !_memDb)
+            {
+                UnlockDb(LockType.None);
+                _state = PagerState.Open;
+            }
+            return ResultCode.OK;
+        }
 
         _pcache.CleanAll();
         _pcache.ClearWritable();
@@ -393,7 +473,7 @@ internal sealed class Pager : IDisposable
 
         UnlockDb(LockType.None);
         _savepoints.Clear();
-        _state = PagerState.Reader;
+        _state = _memDb ? PagerState.Reader : PagerState.Open;
         return ResultCode.OK;
     }
 
@@ -409,7 +489,9 @@ internal sealed class Pager : IDisposable
         if (deleteRc != ResultCode.OK) return deleteRc;
         UnlockDb(LockType.None);
         _savepoints.Clear();
-        _state = _state == PagerState.Error ? PagerState.Error : PagerState.Reader;
+        _state = _state == PagerState.Error
+            ? PagerState.Error
+            : (_memDb ? PagerState.Reader : PagerState.Open);
         return rc;
     }
 
@@ -511,6 +593,19 @@ internal sealed class Pager : IDisposable
     }
 
     public void SetCacheSize(int n) => _pcache.SetCacheSize(n);
+    public void SetSynchronous(int level)
+    {
+        var mode = level switch
+        {
+            <= 0 => PagerFlags.SynchronousOff,
+            1 => PagerFlags.SynchronousNormal,
+            2 => PagerFlags.SynchronousFull,
+            _ => PagerFlags.SynchronousExtra,
+        };
+        _flags = (_flags & ~PagerFlags.SynchronousMask) | mode;
+    }
+    internal void ConfigureWalGroupCommit(Func<Wal, SyncFlags, ResultCode>? coordinator)
+        => _walGroupCommit = coordinator;
     public int SetSpillSize(int n) { _pcache.SetSpillSize(n); return (int)_pageSize; }
     public void SetMmapLimit(long limit) { }
     public void Shrink() => _pcache.Shrink();
@@ -562,7 +657,13 @@ internal sealed class Pager : IDisposable
         if (reset) { _pcache.ResetStats(); }
     }
 
-    public void ClearCache() => _pcache.Clear();
+    public void ClearCache()
+    {
+        Interlocked.Increment(ref _cacheClears);
+        _pcache.Clear();
+    }
+
+    internal long CacheClearCount => Interlocked.Read(ref _cacheClears);
 
     public bool WalSupported() => !_memDb;
 
@@ -604,24 +705,192 @@ internal sealed class Pager : IDisposable
         return rc;
     }
 
-    public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt)
+    public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt,
+        bool ownsWalWriter = false)
     {
         nLog = nCkpt = 0;
         if (_wal == null) return ResultCode.OK;
-        var walDbSize = _wal.DbSize;
-        var rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt);
-        if (rc == ResultCode.OK && walDbSize > _dbSize)
-            _dbSize = walDbSize;
-        if (rc == ResultCode.OK && _fd!.FileSize(out var fileSize) == ResultCode.OK)
+        Interlocked.Increment(ref _checkpointAttempts);
+        var rc = ObtainLock(LockType.Reserved);
+        if (rc != ResultCode.OK)
         {
-            uint filePages = (uint)((fileSize + _pageSize - 1) / _pageSize);
-            if (filePages > _dbSize)
-                _dbSize = filePages;
+            if (rc == ResultCode.Busy) Interlocked.Increment(ref _checkpointBusy);
+            return rc;
         }
-        return rc;
+        try
+        {
+            rc = _wal.RefreshSnapshot();
+            if (rc != ResultCode.OK) return rc;
+            var walDbSize = _wal.DbSize;
+            rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt, ownsWalWriter);
+            if (rc == ResultCode.OK) Interlocked.Increment(ref _checkpointCompletions);
+            if (rc == ResultCode.OK && walDbSize > _dbSize)
+                _dbSize = walDbSize;
+            if (rc == ResultCode.OK && _fd!.FileSize(out var fileSize) == ResultCode.OK)
+            {
+                uint filePages = (uint)((fileSize + _pageSize - 1) / _pageSize);
+                if (filePages > _dbSize)
+                    _dbSize = filePages;
+            }
+            return rc;
+        }
+        finally
+        {
+            UnlockDb(LockType.Shared);
+        }
     }
 
+    public ResultCode BackupTo(
+        string destinationPath,
+        IProgress<SatsaviBackupProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (_memDb || _fd == null) return ResultCode.Misuse;
+        if (string.Equals(Path.GetFullPath(destinationPath), Path.GetFullPath(_filename),
+            StringComparison.OrdinalIgnoreCase))
+            return ResultCode.Misuse;
+
+        var rc = ObtainLock(LockType.Exclusive);
+        if (rc != ResultCode.OK) return rc;
+        IVirtualFile? destination = null;
+        try
+        {
+            if (_wal != null)
+            {
+                rc = _wal.RefreshSnapshot();
+                if (rc != ResultCode.OK) return rc;
+                rc = _wal.Checkpoint(_fd, 0, out _, out _);
+                if (rc != ResultCode.OK) return rc;
+            }
+
+            rc = _fd.Sync(SyncFlags.Full);
+            if (rc != ResultCode.OK) return rc;
+            rc = _vfs.Open(destinationPath,
+                OpenFlags.ReadWrite | OpenFlags.Create,
+                out destination, out _);
+            if (rc != ResultCode.OK || destination == null) return rc;
+            rc = destination.Truncate(0);
+            if (rc != ResultCode.OK) return rc;
+            rc = _fd.FileSize(out long size);
+            if (rc != ResultCode.OK) return rc;
+            progress?.Report(new SatsaviBackupProgress(0, size));
+
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+            try
+            {
+                for (long offset = 0; offset < size; offset += buffer.Length)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int count = (int)Math.Min(buffer.Length, size - offset);
+                    rc = _fd.Read(buffer, count, offset);
+                    if (rc != ResultCode.OK) return rc;
+                    rc = destination.Write(buffer, count, offset);
+                    if (rc != ResultCode.OK) return rc;
+                    progress?.Report(new SatsaviBackupProgress(offset + count, size));
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+            return destination.Sync(SyncFlags.Full);
+        }
+        finally
+        {
+            destination?.Dispose();
+            UnlockDb(LockType.None);
+            _state = PagerState.Open;
+        }
+    }
+
+    public ResultCode RefreshWalSnapshot()
+    {
+        if (_wal == null) return ResultCode.OK;
+        var rc = _wal.RefreshSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        if (_wal.DbSize > _dbSize)
+            _dbSize = _wal.DbSize;
+        return ResultCode.OK;
+    }
+
+    public ResultCode RefreshWalWriterSnapshot()
+    {
+        if (_wal == null) return ResultCode.OK;
+        var rc = _wal.RefreshStagedWriterSnapshot();
+        if (rc != ResultCode.OK) return rc;
+        if (_wal.DbSize > _dbSize) _dbSize = _wal.DbSize;
+        return ResultCode.OK;
+    }
+
+    public bool TryInvalidateIncrementalWalPages(out bool pageOneChanged)
+    {
+        pageOneChanged = false;
+        if (_wal == null || !_wal.TryGetIncrementalChangedPages(out var pages))
+            return false;
+
+        foreach (uint pgno in pages)
+        {
+            if (pgno == 1) continue;
+            var page = _pcache.Fetch(pgno, create: false);
+            if (page == null) continue;
+            bool pinned = page.RefCount > 1;
+            _pcache.Release(page);
+            if (pinned) return false;
+        }
+
+        foreach (uint pgno in pages)
+        {
+            if (pgno == 1)
+            {
+                pageOneChanged = true;
+                continue;
+            }
+            var page = _pcache.Fetch(pgno, create: false);
+            if (page == null) continue;
+            _pcache.Release(page);
+            _pcache.Drop(page);
+        }
+        return true;
+    }
+
+    internal void InvalidateCachedPage(uint pgno)
+    {
+        var page = _pcache.Fetch(pgno, create: false);
+        if (page == null) return;
+        _pcache.Release(page);
+        _pcache.Drop(page);
+    }
+    public long WalSnapshotVersion => _wal?.SnapshotVersion ?? 0;
+    internal ulong WalSnapshotSequence => _wal?.SnapshotSequence ?? 0;
+    internal ulong WalPublishedSequence => _wal?.PublishedSequence ?? 0;
+
     public int WalCallback() => _wal?.Callback() ?? 0;
+
+    public (int WalFrames, long WalBytes, long CheckpointAttempts,
+        long CheckpointCompletions, long CheckpointBusy, long Recoveries,
+        long LockContentions, long LockWaitMilliseconds,
+        long WalFrameWriteMicroseconds, long WalSyncMicroseconds,
+        long WalStageMicroseconds, long WalPublishMicroseconds,
+        long SnapshotRefreshMicroseconds) OperationalMetrics()
+    {
+        var timing = _wal?.CommitTimingMetrics() ?? default;
+        return (_wal?.Callback() ?? 0, _wal?.FileSize ?? 0,
+            Interlocked.Read(ref _checkpointAttempts),
+            Interlocked.Read(ref _checkpointCompletions),
+            Interlocked.Read(ref _checkpointBusy),
+            Interlocked.Read(ref _recoveries),
+            Interlocked.Read(ref _lockContentions),
+            Interlocked.Read(ref _lockWaitMilliseconds),
+            timing.FrameWriteMicroseconds, timing.SyncMicroseconds,
+            timing.StageMicroseconds, timing.PublishMicroseconds,
+            timing.SnapshotRefreshMicroseconds);
+    }
+
+    internal void RecordExternalLockContention(long waitMilliseconds)
+    {
+        Interlocked.Increment(ref _lockContentions);
+        Interlocked.Add(ref _lockWaitMilliseconds, Math.Max(0, waitMilliseconds));
+    }
 
     public ResultCode MovePage(PgHdr pg, uint newPgno, bool isCommit)
     {
@@ -630,6 +899,7 @@ internal sealed class Pager : IDisposable
     }
 
     public void SetBusyHandler(Func<int, bool>? xBusy) => _xBusy = xBusy;
+    public void SetBusyTimeout(int milliseconds) => _busyTimeoutMs = Math.Max(0, milliseconds);
 
     private byte[]? _tmpSpace;
     private byte[]? _journalRecBuf;
@@ -811,6 +1081,13 @@ internal sealed class Pager : IDisposable
         var rc = _vfs.Access(_journalPath, AccessType.Exists, out hasJournal);
         if (rc != ResultCode.OK || !hasJournal) return ResultCode.OK;
 
+        if (_fd != null)
+        {
+            rc = _fd.CheckReservedLock(out var writerActive);
+            if (rc != ResultCode.OK) return rc;
+            if (writerActive) return ResultCode.OK;
+        }
+
         if (_jfd != null)
         {
             _jfd.Dispose();
@@ -857,6 +1134,7 @@ internal sealed class Pager : IDisposable
 
         rc = ApplyJournalRecords(JournalHeader.Size, journalNRec, recSize, fileSize, _pageSize);
         if (rc != ResultCode.OK) return rc;
+        Interlocked.Increment(ref _recoveries);
 
         return DeleteJournal();
     }
@@ -926,6 +1204,7 @@ internal sealed class Pager : IDisposable
             if (pg == null) return ResultCode.NoMem;
 
             pageData.CopyTo(pg.Data);
+            pg.Flags |= PageFlags.Loaded;
             _pcache.MakeClean(pg);
 
             if (_fd != null)
@@ -957,15 +1236,46 @@ internal sealed class Pager : IDisposable
         if (_memDb || _fd == null) return ResultCode.OK;
         if (_eLock >= type) return ResultCode.OK;
 
-        var rc = _fd.Lock(type);
-        if (rc != ResultCode.OK) return rc;
-        _eLock = type;
-        return ResultCode.OK;
+        var started = _busyTimeoutMs > 0 ? Stopwatch.StartNew() : null;
+        int attempt = 0;
+        while (true)
+        {
+            var rc = _fd.Lock(type);
+            if (rc == ResultCode.OK)
+            {
+                _eLock = type;
+                return ResultCode.OK;
+            }
+            if (rc != ResultCode.Busy) return rc;
+
+            attempt++;
+            Interlocked.Increment(ref _lockContentions);
+            if (_xBusy != null)
+            {
+                if (!_xBusy(attempt)) return rc;
+            }
+            else
+            {
+                if (started == null || started.ElapsedMilliseconds >= _busyTimeoutMs)
+                {
+                    if (started != null)
+                        Interlocked.Add(ref _lockWaitMilliseconds, started.ElapsedMilliseconds);
+                    return rc;
+                }
+                int remaining = _busyTimeoutMs - (int)started.ElapsedMilliseconds;
+                Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
+            }
+        }
     }
 
     private void UnlockDb(LockType type)
     {
         if (_memDb || _fd == null) return;
+        if (type == LockType.None)
+        {
+            _walReaderSnapshot?.Dispose();
+            _walReaderSnapshot = null;
+        }
         if (type < _eLock)
         {
             _fd.Unlock(type);
@@ -1000,6 +1310,16 @@ internal sealed class Pager : IDisposable
 
         if (IsMagicValid(hdr.Slice(0, DbHeader.MagicLength)))
         {
+            byte writeVersion = hdr[DbHeader.WriteVersionOffset];
+            byte readVersion = hdr[DbHeader.ReadVersionOffset];
+            if (writeVersion is not (1 or 2) || readVersion is not (1 or 2))
+                return ResultCode.NotADb;
+
+            uint schemaFormat = BinaryPrimitives.ReadUInt32BigEndian(
+                hdr[DbHeader.SchemaFormatOffset..]);
+            if (schemaFormat is < 1 or > FileFormatVersion.Current)
+                return ResultCode.Corrupt;
+
             ushort pgsz = BinaryPrimitives.ReadUInt16BigEndian(hdr[DbHeader.PageSizeOffset..]);
             uint dbPageSize = pgsz == 1 ? DbHeader.MaxPageSize : pgsz;
 

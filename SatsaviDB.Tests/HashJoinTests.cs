@@ -18,7 +18,7 @@ public class HashJoinTableTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        _db = OpenFile(Path.Combine(_tempDir, "test.db"));
+        _db = OpenFile(Path.Combine(_tempDir, "test.satsavi"));
     }
 
     public void Dispose()
@@ -386,7 +386,7 @@ public class HashJoinIntegrationTests : IDisposable
         Directory.CreateDirectory(tempDir);
         _tempDirs.Add(tempDir);
 
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         var conn = DbHelper.OpenFile(dbPath);
         return conn;
     }
@@ -1004,7 +1004,7 @@ public class LeftJoinHashJoinTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_LeftHashJoin_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        _db = DbHelper.OpenFile(Path.Combine(_tempDir, "test.db"));
+        _db = DbHelper.OpenFile(Path.Combine(_tempDir, "test.satsavi"));
         var cmd = _db.CreateCommand();
         cmd.CommandText = "CREATE TABLE A (id INT, val TEXT)";
         cmd.ExecuteNonQuery();

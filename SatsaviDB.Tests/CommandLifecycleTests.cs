@@ -9,7 +9,7 @@ public sealed class CommandLifecycleTests : IDisposable
 
     public CommandLifecycleTests()
     {
-        _conn = DbHelper.OpenMemory();
+        _conn = DbHelper.OpenTemporaryFile();
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT PRIMARY KEY, v TEXT)");
     }
 

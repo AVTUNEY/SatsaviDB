@@ -18,7 +18,7 @@ public static class SqlStatementCompiler
         switch (stmt)
         {
             case Select sel:
-                SelectPipeline.Compile(sel, b, schema, pool, caseSensitiveLike);
+                PhysicalPlanCompiler.Compile(sel, b, schema, pool, caseSensitiveLike);
                 break;
             case InsertStmt ins:
                 DmlCompiler.Compile(ins, b, schema);
@@ -60,7 +60,7 @@ public static class SqlStatementCompiler
                 PragmaCompiler.Compile(pr, b, schema);
                 break;
             case ExplainStmt ex:
-                return SelectCompiler.CompileExplain(ex, schema, pool, caseSensitiveLike);
+                return PhysicalSelectCompiler.CompileExplain(ex, schema, pool, caseSensitiveLike);
             case AlterTableStmt alt:
                 DdlCompiler.Compile(alt, b, schema);
                 break;

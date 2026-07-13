@@ -11,7 +11,7 @@ public class FeatureProbeTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
 
@@ -61,7 +61,8 @@ public class FeatureProbeTests : IDisposable
     [Fact]
     public void AttachDatabase_CrossSchemaQuery()
     {
-        DbHelper.Exec(_conn, "ATTACH DATABASE ':memory:' AS aux");
+        var attachedPath = Path.Combine(_tempDir, "aux.satsavi").Replace("'", "''");
+        DbHelper.Exec(_conn, $"ATTACH DATABASE '{attachedPath}' AS aux");
         DbHelper.Exec(_conn, "CREATE TABLE aux.data(x INT)");
         DbHelper.Exec(_conn, "INSERT INTO aux.data VALUES(99)");
         Assert.Equal("99", DbHelper.Scalar(_conn, "SELECT x FROM aux.data"));
@@ -110,4 +111,3 @@ public class FeatureProbeTests : IDisposable
         Assert.Equal("42", DbHelper.Scalar(_conn, "SELECT x FROM t"));
     }
 }
-

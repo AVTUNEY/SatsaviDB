@@ -16,7 +16,7 @@ public class InsertRegressionTests
     [InlineData(500)]
     public void Insert_RowsAcrossPageSplitBoundaries_ThenCountMatches(int rowCount)
     {
-        using var connection = OpenMemory();
+        using var connection = OpenTemporaryFile();
         Exec(connection, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
 
         for (int rowId = 0; rowId < rowCount; rowId++)
@@ -28,7 +28,7 @@ public class InsertRegressionTests
     [Fact]
     public void Insert_374Rows_ThenLimitCanReadFirstPage()
     {
-        using var connection = OpenMemory();
+        using var connection = OpenTemporaryFile();
         Exec(connection, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)");
 
         for (int rowId = 0; rowId < 374; rowId++)

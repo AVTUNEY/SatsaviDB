@@ -74,12 +74,14 @@ internal static partial class PhysicalPlanCompiler
             const int tableCursor = 0;
             const int indexCursor = 1;
             bool covering = new CoveringIndexOpener(_session).OpenForProjection(
-                select, table, projectedColumns, accessPath, tableCursor, indexCursor, out var ctx, out _);
+                select, table, projectedColumns, accessPath, tableCursor, indexCursor, out var ctx, out var index);
+            bool reverseScan = !needsSort && index != null &&
+                TryGetRequestedIndexDirection(select, index, 0, out bool requestedReverse) && requestedReverse;
 
             int endLabel = Builder.MakeLabel();
             var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, Builder);
             var limit = EmitLimitSetup(select, ctx, Builder, endLabel);
-            Builder.AddOp2(Opcode.Rewind, indexCursor, endLabel);
+            Builder.AddOp2(reverseScan ? Opcode.Last : Opcode.Rewind, indexCursor, endLabel);
             int loopTop = Builder.Vdbe.NOp;
 
             int skipRowLabel = Builder.MakeLabel();
@@ -94,7 +96,7 @@ internal static partial class PhysicalPlanCompiler
             EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
             EmitLimitAfterRow(limit, sort, Builder, endLabel);
             Builder.ResolveLabel(skipRowLabel);
-            Builder.AddOp2(Opcode.Next, indexCursor, loopTop);
+            Builder.AddOp2(reverseScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);
             Builder.ResolveLabel(endLabel);
             EmitSortDrain(sort, projectedColumns.Count, limit, Builder);
             Builder.AddOp0(Opcode.Halt);
@@ -234,9 +236,10 @@ internal static partial class PhysicalPlanCompiler
             const int tableCursor = 0;
             const int indexCursor = 1;
             var index = _session.Schema.FindIndex(accessPath.IndexName!);
-            bool reverseRangeScan = needsSort &&
-                index != null &&
-                CanUseReverseIndexRangeOrder(select, table, index, accessPath);
+            bool reverseRangeScan = index != null &&
+                ((!needsSort && TryGetRequestedIndexDirection(select, index,
+                    accessPath.IndexPrefixTerms?.Count ?? 0, out bool requestedReverse) && requestedReverse) ||
+                 (needsSort && CanUseReverseIndexRangeOrder(select, table, index, accessPath)));
             if (reverseRangeScan)
                 needsSort = false;
 
@@ -246,7 +249,7 @@ internal static partial class PhysicalPlanCompiler
             int endLabel = Builder.MakeLabel();
             var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, Builder);
             var limit = EmitLimitSetup(select, ctx, Builder, endLabel);
-            int loopTop = EmitIndexRangePosition(accessPath, indexCursor, ctx, Builder, endLabel, reverseRangeScan);
+            int loopTop = EmitIndexRangePosition(accessPath, index, indexCursor, ctx, Builder, endLabel, reverseRangeScan);
 
             int skipRowLabel = Builder.MakeLabel();
             if (!covering)
@@ -498,6 +501,7 @@ internal static partial class PhysicalPlanCompiler
 
     private static int EmitIndexRangePosition(
         QueryPlan accessPath,
+        IndexInfo? index,
         int indexCursor,
         CompileContext ctx,
         VdbeBuilder b,
@@ -507,6 +511,80 @@ internal static partial class PhysicalPlanCompiler
         int prefixKeyCols = accessPath.IndexPrefixTerms?.Count ?? 0;
         int keyCols = prefixKeyCols + 1;
         int keyReg = ctx.AllocTemp(keyCols);
+        bool rangeDescending = index != null &&
+            prefixKeyCols < index.Descending.Count &&
+            index.Descending[prefixKeyCols];
+
+        if (rangeDescending)
+        {
+            if (reverseRangeScan)
+            {
+                if (accessPath.LowerBound != null)
+                {
+                    CompileIndexPrefix(accessPath, keyReg, ctx);
+                    ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
+                    var seekOp = accessPath.LowerOp == ">=" ? Opcode.SeekLE : Opcode.SeekLT;
+                    b.AddOp4Int(seekOp, indexCursor, endLabel, keyReg, keyCols);
+                }
+                else
+                {
+                    b.AddOp2(Opcode.Last, indexCursor, endLabel);
+                }
+
+                int reverseDescendingLoopTop = b.Vdbe.NOp;
+                if (accessPath.UpperBound != null)
+                {
+                    int upperReg = ctx.AllocTemp(keyCols);
+                    CompileIndexPrefix(accessPath, upperReg, ctx);
+                    ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, upperReg + prefixKeyCols, ctx);
+                    var stopOp = accessPath.UpperOp == "<=" ? Opcode.IdxLT : Opcode.IdxLE;
+                    b.AddOp4Int(stopOp, indexCursor, endLabel, upperReg, keyCols);
+                }
+                else if (prefixKeyCols > 0)
+                {
+                    int prefixStopReg = ctx.AllocTemp(prefixKeyCols);
+                    CompileIndexPrefix(accessPath, prefixStopReg, ctx);
+                    b.AddOp4Int(Opcode.IdxLT, indexCursor, endLabel, prefixStopReg, prefixKeyCols);
+                }
+
+                return reverseDescendingLoopTop;
+            }
+
+            if (accessPath.UpperBound != null)
+            {
+                CompileIndexPrefix(accessPath, keyReg, ctx);
+                ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
+                var seekOp = accessPath.UpperOp == "<=" ? Opcode.SeekGE : Opcode.SeekGT;
+                b.AddOp4Int(seekOp, indexCursor, endLabel, keyReg, keyCols);
+            }
+            else if (prefixKeyCols > 0)
+            {
+                CompileIndexPrefix(accessPath, keyReg, ctx);
+                b.AddOp4Int(Opcode.SeekGE, indexCursor, endLabel, keyReg, prefixKeyCols);
+            }
+            else
+            {
+                b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
+            }
+
+            int descendingLoopTop = b.Vdbe.NOp;
+            if (accessPath.LowerBound != null)
+            {
+                int lowerReg = ctx.AllocTemp(keyCols);
+                CompileIndexPrefix(accessPath, lowerReg, ctx);
+                ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, lowerReg + prefixKeyCols, ctx);
+                var stopOp = accessPath.LowerOp == ">=" ? Opcode.IdxGT : Opcode.IdxGE;
+                b.AddOp4Int(stopOp, indexCursor, endLabel, lowerReg, keyCols);
+            }
+            else if (prefixKeyCols > 0)
+            {
+                int prefixStopReg = ctx.AllocTemp(prefixKeyCols);
+                CompileIndexPrefix(accessPath, prefixStopReg, ctx);
+                b.AddOp4Int(Opcode.IdxGT, indexCursor, endLabel, prefixStopReg, prefixKeyCols);
+            }
+
+            return descendingLoopTop;
+        }
 
         if (reverseRangeScan)
         {

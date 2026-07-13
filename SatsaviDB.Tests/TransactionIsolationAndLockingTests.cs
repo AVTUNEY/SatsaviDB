@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Diagnostics;
 using SatsaviDB;
 using SatsaviDB.Storage;
 using Xunit;
@@ -15,7 +16,7 @@ public sealed class TransactionIsolationAndLockingTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Isolation_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
-        _dbPath = Path.Combine(_tempDir, "test.db");
+        _dbPath = Path.Combine(_tempDir, "test.satsavi");
 
         using var conn = Open();
         DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT)");
@@ -38,6 +39,33 @@ public sealed class TransactionIsolationAndLockingTests : IDisposable
         Assert.Throws<SatsaviException>(() => DbHelper.Exec(second, "BEGIN IMMEDIATE"));
 
         DbHelper.Exec(first, "ROLLBACK");
+    }
+
+    [Fact]
+    public void BusyTimeout_WaitsBeforeReturningBusy()
+    {
+        using var first = Open();
+        using var second = Open();
+        second.BusyTimeout = 75;
+        DbHelper.Exec(first, "BEGIN IMMEDIATE");
+
+        var elapsed = Stopwatch.StartNew();
+        Assert.Throws<SatsaviException>(() => DbHelper.Exec(second, "BEGIN IMMEDIATE"));
+        elapsed.Stop();
+
+        Assert.True(elapsed.ElapsedMilliseconds >= 50, $"Busy timeout returned after {elapsed.ElapsedMilliseconds} ms.");
+        DbHelper.Exec(first, "ROLLBACK");
+    }
+
+    [Fact]
+    public void BusyTimeout_Pragma_SetGet()
+    {
+        using var connection = Open();
+
+        DbHelper.Exec(connection, "PRAGMA busy_timeout=125");
+
+        Assert.Equal("125", DbHelper.Scalar(connection, "PRAGMA busy_timeout"));
+        Assert.Equal(125, connection.BusyTimeout);
     }
 
     [Fact]

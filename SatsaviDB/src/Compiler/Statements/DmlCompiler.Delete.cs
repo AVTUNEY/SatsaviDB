@@ -457,7 +457,7 @@ internal static partial class DmlCompiler
     }
 
     private static void EmitForeignKeyDeleteCheck(string tableName, int rowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-        => SelectCompiler.EmitForeignKeyDeleteCheck(tableName, rowidReg, ctx, b, schema);
+        => PhysicalSelectCompiler.EmitForeignKeyDeleteCheck(tableName, rowidReg, ctx, b, schema);
 
     private static bool CanUseRowidDeleteFastPath(DeleteStmt del, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> indexes)
     {

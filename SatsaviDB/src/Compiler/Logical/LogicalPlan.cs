@@ -412,8 +412,11 @@ public static class LogicalPlanValidator
 
         foreach (var column in node.OutputColumns)
         {
-            if (column.ColumnIndex < 0 || column.ColumnIndex >= column.Table.Table.Columns.Count)
+            if (!column.IsHiddenRowid &&
+                (column.ColumnIndex < 0 || column.ColumnIndex >= column.Table.Table.Columns.Count))
+            {
                 throw new SatsaviException("logical plan invariant failure: output column index out of range");
+            }
         }
 
         if (node.Properties.OutputSchema.Count != node.OutputColumns.Count)

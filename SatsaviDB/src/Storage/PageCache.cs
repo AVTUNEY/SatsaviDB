@@ -17,6 +17,7 @@ public enum PageFlags : ushort
     DontWrite = 0x010,
     Mmap = 0x020,
     WalAppend = 0x040,
+    Loaded = 0x080,
 }
 
 public sealed class PgHdr
@@ -404,4 +405,3 @@ internal sealed class PCache : IPagerCache
         pg.LruPrev = null;
     }
 }
-

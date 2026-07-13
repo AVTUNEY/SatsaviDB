@@ -12,7 +12,7 @@ public sealed class WalCrashRecoveryTests
     public void Reopen_AfterWalFrameHeaderCrash_IgnoresIncompleteFrame()
     {
         var (conn, tempDir) = OpenSeededWalDatabase();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -43,7 +43,7 @@ public sealed class WalCrashRecoveryTests
     public void Reopen_AfterWalFrameDataCrash_KeepsSingleFrameCommit()
     {
         var (conn, tempDir) = OpenSeededWalDatabase();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -74,7 +74,7 @@ public sealed class WalCrashRecoveryTests
     public void Reopen_AfterWalSyncCrash_KeepsCommittedWrite()
     {
         var (conn, tempDir) = OpenSeededWalDatabase();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -105,7 +105,7 @@ public sealed class WalCrashRecoveryTests
     public void Reopen_AfterFirstWalFrameDataCrash_IgnoresPartialMultiPageCommit()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -154,7 +154,7 @@ public sealed class WalCrashRecoveryTests
     {
         var crashPoint = (PagerCrashPoint)crashPointValue;
         var (conn, tempDir) = OpenSeededWalDatabase();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -187,7 +187,7 @@ public sealed class WalCrashRecoveryTests
     public void Reopen_AfterWalFrameChecksumCorruption_IgnoresCorruptCommit()
     {
         var (conn, tempDir) = OpenSeededWalDatabase();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         string walPath = dbPath + "-wal";
         SatsaviConnection? recovered = null;
 
@@ -225,7 +225,7 @@ public sealed class WalCrashRecoveryTests
     public void Reopen_AfterIncompleteWalTail_AppliesPriorCommittedFrames()
     {
         var (conn, tempDir) = OpenSeededWalDatabase();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         string walPath = dbPath + "-wal";
         SatsaviConnection? recovered = null;
 
@@ -263,7 +263,7 @@ public sealed class WalCrashRecoveryTests
     public void Reopen_RepeatedlyWithExistingWal_IsIdempotent()
     {
         var (conn, tempDir) = OpenSeededWalDatabase();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? firstRecovery = null;
         SatsaviConnection? secondRecovery = null;
 
@@ -297,7 +297,7 @@ public sealed class WalCrashRecoveryTests
     public void Wal_CheckpointAfterReopenAndMoreWrites_PreservesRows()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
 
         try
         {

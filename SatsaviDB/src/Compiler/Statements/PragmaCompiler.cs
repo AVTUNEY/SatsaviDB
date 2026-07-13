@@ -228,13 +228,21 @@ internal static class PragmaCompiler
 
             case "synchronous":
                 {
-                    if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
                     int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, 2, r);
-                    b.AddOp2(Opcode.ResultRow, r, 1);
-                    b.AddOp0(Opcode.Halt);
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, "synchronous");
+                    if (pr.Value != null)
+                    {
+                        b.AddOp4Str(Opcode.SetDbInt, ParseSynchronousLevel(pr.Value), r, 0, "synchronous");
+                        b.AddOp0(Opcode.Halt);
+                        b.SetNumCols(0);
+                    }
+                    else
+                    {
+                        b.AddOp4Str(Opcode.GetDbInt, 0, r, 0, "synchronous");
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.AddOp0(Opcode.Halt);
+                        b.SetNumCols(1);
+                        b.SetColName(0, 0, "synchronous");
+                    }
                     return;
                 }
 
@@ -347,12 +355,20 @@ internal static class PragmaCompiler
 
             case "busy_timeout":
                 {
-                    if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
-                    b.SetNumCols(1); b.SetColName(0, 0, "timeout");
                     int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, 0, r);
-                    b.AddOp2(Opcode.ResultRow, r, 1);
-                    b.AddOp0(Opcode.Halt);
+                    if (pr.Value != null)
+                    {
+                        int timeout = pr.Value.Kind == ExprKind.Lit_Int ? (int)Math.Max(0, pr.Value.IntVal) : 0;
+                        b.AddOp4Str(Opcode.SetDbInt, timeout, r, 0, "busy_timeout");
+                        b.AddOp0(Opcode.Halt); b.SetNumCols(0);
+                    }
+                    else
+                    {
+                        b.SetNumCols(1); b.SetColName(0, 0, "timeout");
+                        b.AddOp4Str(Opcode.GetDbInt, 0, r, 0, "busy_timeout");
+                        b.AddOp2(Opcode.ResultRow, r, 1);
+                        b.AddOp0(Opcode.Halt);
+                    }
                     return;
                 }
 
@@ -798,9 +814,26 @@ internal static class PragmaCompiler
     }
 
     private static string? ExprLiteralString(Expr e)
-        => SelectCompiler.ExprLiteralString(e);
+        => PhysicalSelectCompiler.ExprLiteralString(e);
 
     private static long? ExprLiteralInt(Expr e)
-        => SelectCompiler.ExprLiteralInt(e);
+        => PhysicalSelectCompiler.ExprLiteralInt(e);
+
+    private static int ParseSynchronousLevel(Expr expression)
+    {
+        if (ExprLiteralInt(expression) is long numeric)
+            return Math.Clamp((int)numeric, 0, 3);
+
+        string value = (ExprLiteralString(expression) ?? expression.Name ?? "")
+            .Trim().ToUpperInvariant();
+        return value switch
+        {
+            "OFF" => 0,
+            "NORMAL" => 1,
+            "FULL" => 2,
+            "EXTRA" => 3,
+            _ => throw new SatsaviException($"unknown synchronous mode: {value}", ResultCode.Error),
+        };
+    }
 
 }

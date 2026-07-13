@@ -17,20 +17,20 @@ internal static partial class DmlCompiler
         => CompileDelete(del, b, schema);
 
     private static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
-        => SelectCompiler.SetupDmlCtes(ctes, ctx, b, schema, cteCursorBase);
+        => PhysicalSelectCompiler.SetupDmlCtes(ctes, ctx, b, schema, cteCursorBase);
 
     private static void EmitReturningFromRegs(List<ResultColumn> returning, int baseReg, int nCols, int rowidReg, TableInfo? table, CompileContext ctx, VdbeBuilder b)
-        => SelectCompiler.EmitReturningFromRegs(returning, baseReg, nCols, rowidReg, table, ctx, b);
+        => PhysicalSelectCompiler.EmitReturningFromRegs(returning, baseReg, nCols, rowidReg, table, ctx, b);
 
     private static void EmitStrictTypeChecks(TableInfo table, int baseReg, VdbeBuilder b)
-        => SelectCompiler.EmitStrictTypeChecks(table, baseReg, b);
+        => PhysicalSelectCompiler.EmitStrictTypeChecks(table, baseReg, b);
 
     private static void EmitCheckConstraints(TableInfo? table, int baseReg, string tableName, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-        => SelectCompiler.EmitCheckConstraints(table, baseReg, tableName, ctx, b, schema);
+        => PhysicalSelectCompiler.EmitCheckConstraints(table, baseReg, tableName, ctx, b, schema);
 
     private static List<WhereTerm> CollectWhereTerms(Expr? where)
-        => SelectCompiler.CollectWhereTerms(where);
+        => PhysicalSelectCompiler.CollectWhereTerms(where);
 
     private static QueryPlan SelectQueryPlan(List<WhereTerm> terms, string tableName, TableInfo table, DatabaseSchema schema)
-        => SelectCompiler.SelectQueryPlan(terms, tableName, table, schema);
+        => PhysicalSelectCompiler.SelectQueryPlan(terms, tableName, table, schema);
 }

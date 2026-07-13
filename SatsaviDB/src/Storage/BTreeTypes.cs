@@ -211,7 +211,10 @@ internal sealed class KeyInfo
     public ushort NAllField;
     public string[]? CollNames;
     public byte[]? SortFlags;
+    public BlobKeyComparison? Comparer;
 }
+
+internal delegate int BlobKeyComparison(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right);
 
 internal struct BtreePayload
 {
@@ -331,4 +334,3 @@ internal class BtCursorPool
         _reuseCount = 0;
     }
 }
-

@@ -11,7 +11,7 @@ public sealed class LargeRecordOverflowTests
     public void LargeText_InsertReadReopen_PreservesPayload()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? reopened = null;
 
         try
@@ -89,7 +89,7 @@ public sealed class LargeRecordOverflowTests
     public void MixedSmallLargeRows_ReopenPreservesRowsAfterSplits()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? reopened = null;
 
         try
@@ -123,7 +123,7 @@ public sealed class LargeRecordOverflowTests
     public void WalMode_LargeTextReopen_PreservesUncheckpointedPayload()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? reopened = null;
 
         try
@@ -153,7 +153,7 @@ public sealed class LargeRecordOverflowTests
     {
         var crashPoint = (PagerCrashPoint)crashPointValue;
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try

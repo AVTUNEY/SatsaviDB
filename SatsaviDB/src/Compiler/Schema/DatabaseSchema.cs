@@ -38,6 +38,14 @@ public class DatabaseSchema
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
     public bool HasTriggers => _triggers.Count != 0;
 
+    internal void MarkStorageRebased()
+    {
+        foreach (var table in _tables.Values)
+            table.InvalidateColumnCache();
+        SchemaVersion++;
+        StatisticsVersion++;
+    }
+
     public void AddTableWithSchema(TableInfo t, string schemaName)
     {
         t.Schema = schemaName;
@@ -67,6 +75,30 @@ public class DatabaseSchema
         => _indexes.TryGetValue(name, out var idx) ? idx : null;
 
     public IEnumerable<IndexInfo> AllIndexes() => _indexes.Values;
+
+    internal void ResetMainSchema()
+    {
+        var mainTables = _tables.Values
+            .Where(static table => string.Equals(table.Schema, "main",
+                StringComparison.OrdinalIgnoreCase))
+            .Select(static table => table.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string indexName in _indexes.Values
+            .Where(index => mainTables.Contains(index.TableName))
+            .Select(static index => index.Name).ToArray())
+            DropIndex(indexName);
+        foreach (string triggerName in _triggers.Values
+            .Where(trigger => mainTables.Contains(trigger.Table))
+            .Select(static trigger => trigger.Name).ToArray())
+            DropTrigger(triggerName);
+        foreach (string key in _tables
+            .Where(pair => string.Equals(pair.Value.Schema, "main",
+                StringComparison.OrdinalIgnoreCase))
+            .Select(static pair => pair.Key).ToArray())
+            _tables.Remove(key);
+        SchemaVersion++;
+        StatisticsVersion++;
+    }
 
     public void DropIndex(string name)
     {

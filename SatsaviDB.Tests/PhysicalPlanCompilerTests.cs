@@ -8,7 +8,7 @@ namespace SatsaviDB.Tests;
 
 public sealed class PhysicalPlanCompilerTests : IDisposable
 {
-    private readonly SatsaviConnection _conn = DbHelper.OpenMemory();
+    private readonly SatsaviConnection _conn = DbHelper.OpenTemporaryFile();
 
     public void Dispose() => _conn.Dispose();
 

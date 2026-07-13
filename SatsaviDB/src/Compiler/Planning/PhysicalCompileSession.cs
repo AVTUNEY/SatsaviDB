@@ -30,6 +30,20 @@ internal sealed class PhysicalCompileSession
         return ctx;
     }
 
+    public CompileContext CreateTableContext(IReadOnlyList<(FromItem From, TableInfo Table, int Cursor)> sources)
+    {
+        var ctx = new CompileContext
+        {
+            Builder = Builder,
+            Schema = Schema
+        };
+
+        foreach (var (from, table, cursor) in sources)
+            ctx.Tables.Add((from.Alias ?? from.TableName, table, cursor));
+
+        return ctx;
+    }
+
     public void OpenReadTable(TableInfo table, int cursor)
     {
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;

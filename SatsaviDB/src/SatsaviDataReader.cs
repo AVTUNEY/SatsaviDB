@@ -16,18 +16,21 @@ public sealed class SatsaviDataReader : IDisposable
     private int[]? _stringCacheVersions;
     private object?[]? _valueCache;
     private int[]? _valueCacheVersions;
+    private Action? _releaseOperation;
 
-    internal SatsaviDataReader(SatsaviStatement stmt)
+    internal SatsaviDataReader(SatsaviStatement stmt, Action releaseOperation)
     {
         _stmt = stmt;
+        _releaseOperation = releaseOperation;
         _fieldCount = stmt.ColumnCount;
         _open = true;
         Advance();
     }
 
-    internal void Rebind(SatsaviStatement stmt)
+    internal void Rebind(SatsaviStatement stmt, Action releaseOperation)
     {
         _stmt = stmt;
+        _releaseOperation = releaseOperation;
         _fieldCount = stmt.ColumnCount;
         _open = true;
         _hasRow = false;
@@ -53,6 +56,7 @@ public sealed class SatsaviDataReader : IDisposable
             return true;
         }
         _done = true;
+        ReleaseOperation();
         return false;
     }
 
@@ -62,10 +66,17 @@ public sealed class SatsaviDataReader : IDisposable
         if (result == StepResult.Error)
         {
             _done = true;
-            throw new SatsaviException(_stmt.ErrMsg ?? "Error executing statement.");
+            throw new SatsaviException(
+                _stmt.ErrMsg ?? "Error executing statement.",
+                _stmt.ErrorCode,
+                _stmt.ExtendedErrorCode);
         }
         _hasRow = result == StepResult.Row;
-        if (!_hasRow) _done = true;
+        if (!_hasRow)
+        {
+            _done = true;
+            ReleaseOperation();
+        }
         else InvalidateRowCaches();
     }
 
@@ -171,6 +182,12 @@ public sealed class SatsaviDataReader : IDisposable
         if (!_open) return;
         _open = false;
         _stmt.Reset();
+        ReleaseOperation();
+    }
+
+    private void ReleaseOperation()
+    {
+        Interlocked.Exchange(ref _releaseOperation, null)?.Invoke();
     }
 
     private void InvalidateRowCaches()

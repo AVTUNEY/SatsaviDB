@@ -28,7 +28,9 @@ internal static class DdlCompiler
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
-        if (!ct.IfNotExists || schema.FindTable(ct.Table, ct.Schema ?? "main") == null)
+        bool createsTable = !ct.IfNotExists ||
+            schema.FindTable(ct.Table, ct.Schema ?? "main") == null;
+        if (createsTable)
         {
 
             var ti = new TableInfo { Name = ct.Table, Schema = ct.Schema ?? "main", IsView = ct.IsView };
@@ -306,6 +308,7 @@ internal static class DdlCompiler
             }
         }
 
+        if (createsTable) EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -342,6 +345,7 @@ internal static class DdlCompiler
             b.AddOp1(Opcode.Close, 0);
         }
 
+        if (tableExists || !dt.IfExists) EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -385,6 +389,9 @@ internal static class DdlCompiler
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
+
+        int indexRootReg = b.AllocReg(1);
+        b.AddOp4Str(Opcode.CreateBtree, 0, indexRootReg, 1, ci.Index);
 
         int tblCsr = 0;
         int idxCsr = 1;
@@ -439,7 +446,7 @@ internal static class DdlCompiler
             b.AddOp4Str(Opcode.String8, 0, mBaseReg, 0, "index");
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 1, 0, ci.Index);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 2, 0, ci.Table);
-            b.AddOp2(Opcode.Integer, 0, mBaseReg + 3);
+            b.AddOp2(Opcode.IntCopy, indexRootReg, mBaseReg + 3);
             b.AddOp4Str(Opcode.String8, 0, mBaseReg + 4, 0, idxSql);
             b.AddOp4Str(Opcode.OpenWrite, 2, 1, 0, "satsavi_master");
             b.AddOp3(Opcode.NewRowid, 2, mRowidReg, 0);
@@ -448,6 +455,7 @@ internal static class DdlCompiler
             b.AddOp1(Opcode.Close, 2);
         }
 
+        EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -456,7 +464,9 @@ internal static class DdlCompiler
     {
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
-        bool indexExists = schema.FindIndex(di.Index) != null;
+        var existingIndex = schema.FindIndex(di.Index);
+        bool indexExists = existingIndex != null;
+        int indexRootPage = existingIndex?.RootPage ?? 0;
         if (!di.IfExists || indexExists)
             schema.DropIndex(di.Index);
 
@@ -481,8 +491,14 @@ internal static class DdlCompiler
             b.AddOp2(Opcode.Next, 0, loopTop);
             b.ResolveLabel(endLbl);
             b.AddOp1(Opcode.Close, 0);
+            if (indexRootPage > 0)
+            {
+                int movedRootReg = b.AllocReg(1);
+                b.AddOp2(Opcode.Destroy, indexRootPage, movedRootReg);
+            }
         }
 
+        if (indexExists || !di.IfExists) EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -622,6 +638,7 @@ internal static class DdlCompiler
                             if (ix.ColumnIndexes[ki] > dropIdx) ix.ColumnIndexes[ki]--;
                     }
 
+                    EmitSchemaCookieIncrement(b);
                     b.AddOp0(Opcode.Halt);
                     break;
                 }
@@ -653,24 +670,32 @@ internal static class DdlCompiler
                     break;
                 }
         }
+        EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
 
     private static bool ExprReferencesColumn(Expr? e, string colName)
-        => SelectCompiler.ExprReferencesColumn(e, colName);
+        => PhysicalSelectCompiler.ExprReferencesColumn(e, colName);
+
+    private static void EmitSchemaCookieIncrement(VdbeBuilder b)
+    {
+        int cookie = b.AllocReg(1);
+        b.AddOp3(Opcode.ReadCookie, 0, cookie, 1);
+        b.AddOp2(Opcode.AddImm, cookie, 1);
+        b.AddOp3(Opcode.SetCookie, 0, cookie, 1);
+    }
 
     private static string ReconstructCreateTableSql(CreateTableStmt ct)
-        => SelectCompiler.ReconstructCreateTableSql(ct);
+        => PhysicalSelectCompiler.ReconstructCreateTableSql(ct);
 
     private static string ReplaceTableNameInSql(string sql, string oldName, string newName)
-        => SelectCompiler.ReplaceTableNameInSql(sql, oldName, newName);
+        => PhysicalSelectCompiler.ReplaceTableNameInSql(sql, oldName, newName);
 
     private static string ReconstructCreateIndexSql(CreateIndexStmt ci)
-        => SelectCompiler.ReconstructCreateIndexSql(ci);
+        => PhysicalSelectCompiler.ReconstructCreateIndexSql(ci);
 
     private static List<ResultColumn> ExpandResultColumns(List<ResultColumn> cols, CompileContext ctx)
-        => SelectCompiler.ExpandResultColumns(cols, ctx);
+        => PhysicalSelectCompiler.ExpandResultColumns(cols, ctx);
 
 }
-

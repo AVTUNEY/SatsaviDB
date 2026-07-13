@@ -11,7 +11,7 @@ public class WindowFunctionTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE wf (id INTEGER PRIMARY KEY, val TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO wf VALUES (1, 'a')");
@@ -168,7 +168,7 @@ public sealed class NamedWindowTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(x INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1),(2),(3),(4),(5)");
@@ -217,7 +217,7 @@ public sealed class WindowFrameTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t(id INT, v INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40),(5,50)");
@@ -337,7 +337,7 @@ public sealed class WindowInArithmeticTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER)");
         DbHelper.Exec(_conn, "INSERT INTO emp VALUES (1,'Alice',95000)");
@@ -431,7 +431,7 @@ public sealed class ChainedCteTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER, salary INTEGER)");
         DbHelper.Exec(_conn, "CREATE TABLE dept (id INTEGER PRIMARY KEY, name TEXT)");
@@ -553,7 +553,7 @@ public sealed class RangeFrameTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE scores (id INT, grp INT, val INT)");
         DbHelper.Exec(_conn,
@@ -621,7 +621,7 @@ public sealed class RangeFrameExtendedTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
 
         DbHelper.Exec(_conn, "CREATE TABLE t (id INT, grp TEXT, val INT)");
@@ -691,7 +691,7 @@ public sealed class VdbeOpcodeSmoke : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
     }
     public void Dispose()
@@ -798,7 +798,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(_tempDir);
-        var dbPath = Path.Combine(_tempDir, "test.db");
+        var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(_conn, "CREATE TABLE t (id INT, grp TEXT, val INT)");
         DbHelper.Exec(_conn, "INSERT INTO t VALUES (1,'A',10),(2,'A',20),(3,'A',30),(4,'A',40)");
@@ -835,7 +835,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -852,7 +852,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -870,7 +870,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -888,7 +888,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -906,7 +906,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -932,7 +932,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -950,7 +950,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -968,7 +968,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -986,7 +986,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -1004,7 +1004,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -1022,7 +1022,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);
@@ -1048,7 +1048,7 @@ public sealed class WindowNavFuncTests : IDisposable
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         try
         {
             using var c = DbHelper.OpenFile(dbPath);

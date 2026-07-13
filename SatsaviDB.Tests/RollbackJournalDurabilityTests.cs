@@ -14,7 +14,7 @@ public sealed class RollbackJournalDurabilityTests
         SatsaviConnection.VirtualFileSystemFactory = _ => new CountingVfs(new DefaultVfs(), metrics);
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? conn = null;
 
         try
@@ -39,13 +39,79 @@ public sealed class RollbackJournalDurabilityTests
     }
 
     [Fact]
+    public void WalCommit_NormalPublishesWithoutPerCommitSync()
+    {
+        var metrics = new CountingVfsMetrics();
+        SatsaviConnection.VirtualFileSystemFactory = _ => new CountingVfs(new DefaultVfs(), metrics);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
+        SatsaviConnection? conn = null;
+
+        try
+        {
+            conn = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(conn, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(conn, "PRAGMA synchronous=NORMAL");
+            DbHelper.Exec(conn, "CREATE TABLE normal_sync_probe(id INTEGER PRIMARY KEY, value TEXT)");
+
+            var before = metrics.Snapshot();
+            DbHelper.Exec(conn, "INSERT INTO normal_sync_probe VALUES (1, 'visible')");
+            var delta = metrics.Snapshot() - before;
+
+            Assert.Equal(0, delta.SyncCalls);
+            Assert.Equal(0, delta.FullSyncCalls);
+            Assert.Equal("visible", DbHelper.Scalar(conn,
+                "SELECT value FROM normal_sync_probe WHERE id = 1"));
+        }
+        finally
+        {
+            SatsaviConnection.VirtualFileSystemFactory = null;
+            conn?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void WalCommit_OffDoesNotSync()
+    {
+        var metrics = new CountingVfsMetrics();
+        SatsaviConnection.VirtualFileSystemFactory = _ => new CountingVfs(new DefaultVfs(), metrics);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
+        SatsaviConnection? conn = null;
+
+        try
+        {
+            conn = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(conn, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(conn, "PRAGMA synchronous=OFF");
+            DbHelper.Exec(conn, "CREATE TABLE off_sync_probe(id INTEGER PRIMARY KEY)");
+
+            var before = metrics.Snapshot();
+            DbHelper.Exec(conn, "INSERT INTO off_sync_probe VALUES (1)");
+            var delta = metrics.Snapshot() - before;
+
+            Assert.Equal(0, delta.SyncCalls);
+            Assert.Equal("1", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM off_sync_probe"));
+        }
+        finally
+        {
+            SatsaviConnection.VirtualFileSystemFactory = null;
+            conn?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void RollbackJournalCommit_PropagatesJournalRecordCountWriteFailure()
     {
         var vfs = new FailJournalRecordCountWriteVfs(new DefaultVfs());
         SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
         var tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "test.db");
+        var dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? conn = null;
 
         try

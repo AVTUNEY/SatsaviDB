@@ -1,0 +1,62 @@
+name: production-gates
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  durability:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - run: dotnet test SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-restore --blame-hang --blame-hang-timeout 30s
+      - name: Shared-WAL adversarial smoke gate
+        if: runner.os != 'Windows'
+        run: >-
+          dotnet test SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-build
+          --filter "FullyQualifiedName~SeededProcesses_WritersReadersAndCheckpointsPreserveEveryCommit|FullyQualifiedName~SeededHardKillCampaign_AlwaysReopensWithIntegrity|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~WalIndexFileTests"
+      - name: Windows shared-WAL lock and recovery gate
+        if: runner.os == 'Windows'
+        run: >-
+          dotnet test SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-build
+          --filter "FullyQualifiedName~WriterLock_SerializesIndependentIndexHandles|FullyQualifiedName~WalCommit_FromSecondProcess_BecomesVisibleToExistingConnection|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIoFaultTests"
+
+  file-performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - shell: pwsh
+        run: ./tools/production-benchmark-gate.ps1
+
+  storage-soak:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - run: dotnet build SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-restore
+      - name: Sustained shared-WAL, hard-kill, disk-full, permission, and recovery campaign
+        shell: pwsh
+        run: ./tools/storage-soak.ps1 -DurationMinutes 60 -NoBuild

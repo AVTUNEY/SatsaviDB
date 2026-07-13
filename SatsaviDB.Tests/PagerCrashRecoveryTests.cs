@@ -18,7 +18,7 @@ public sealed class PagerCrashRecoveryTests
     {
         var crashPoint = (PagerCrashPoint)crashPointValue;
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -55,7 +55,7 @@ public sealed class PagerCrashRecoveryTests
     public void Reopen_AfterCrashAfterJournalDelete_KeepsCommittedWrite()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -92,7 +92,7 @@ public sealed class PagerCrashRecoveryTests
     public void Reopen_AfterTinyCacheCrashDuringDirtyPageFlush_RollsBackTransaction()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
@@ -134,7 +134,7 @@ public sealed class PagerCrashRecoveryTests
     public void Reopen_AfterCrashDuringSplitHeavyCommit_RollsBackTransaction()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
-        string dbPath = Path.Combine(tempDir, "test.db");
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
         SatsaviConnection? recovered = null;
 
         try
