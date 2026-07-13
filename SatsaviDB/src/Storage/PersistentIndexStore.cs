@@ -19,11 +19,7 @@ internal static class PersistentIndexStore
 
     internal static ResultCode Upsert(BtCursor cursor, ReadOnlySpan<Mem> keys, long rowid)
     {
-        var recordFields = new Mem[keys.Length + 1];
-        for (int i = 0; i < keys.Length; i++)
-            recordFields[i] = keys[i];
-        recordFields[^1].SetInt64(rowid);
-        byte[] record = EncodeRecord(recordFields);
+        byte[] record = EncodeRecordWithRowid(keys, rowid);
         if (cursor.CurIntKey)
         {
             return cursor.Insert(new BtreePayload
@@ -51,10 +47,7 @@ internal static class PersistentIndexStore
         }
         else
         {
-            var fields = new Mem[keys.Length + 1];
-            keys.CopyTo(fields);
-            fields[^1].SetInt64(rowid);
-            byte[] record = EncodeRecord(fields);
+            byte[] record = EncodeRecordWithRowid(keys, rowid);
             rc = cursor.BlobMoveto(record, out result);
             if (rc == ResultCode.OK && result != 0)
             {
@@ -195,6 +188,27 @@ internal static class PersistentIndexStore
         return ResultCode.OK;
     }
 
+    internal static ResultCode HasPrefixConflict(BtCursor cursor, IndexInfo index,
+        ReadOnlySpan<Mem> keys, long excludedRowid, out bool conflict)
+    {
+        conflict = false;
+        if (keys.Length == 0) return ResultCode.OK;
+        byte[] search = EncodeRecord(keys);
+        var rc = cursor.BlobSeekLowerBound(search, strictGreater: false, out bool found);
+        if (rc != ResultCode.OK || !found) return rc;
+        rc = ReadCurrent(cursor, index, out var entry);
+        if (rc == ResultCode.NotFound) return ResultCode.OK;
+        if (rc != ResultCode.OK) return rc;
+        if (entry.Keys.Length < keys.Length) return ResultCode.Corrupt;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            if (IndexInfo.CompareMemVal(in entry.Keys[i], in keys[i]) != 0)
+                return ResultCode.OK;
+        }
+        conflict = entry.Rowid != excludedRowid;
+        return ResultCode.OK;
+    }
+
     internal static int ComparePrefix(IndexInfo index, Mem[] current, Mem[] search,
         int keyBase, int keyCount)
     {
@@ -234,6 +248,44 @@ internal static class PersistentIndexStore
             position += BTree.WriteVarIntStatic(record.AsSpan(position), types[i]);
         for (int i = 0; i < types.Length; i++)
             position += VdbeMem.SerialPut(record.AsSpan(position), fields[i], types[i]);
+        return record;
+    }
+
+    private static byte[] EncodeRecordWithRowid(ReadOnlySpan<Mem> keys, long rowid)
+    {
+        int fieldCount = keys.Length + 1;
+        Span<uint> types = fieldCount <= 32
+            ? stackalloc uint[fieldCount]
+            : new uint[fieldCount];
+        int dataLength = 0;
+        int headerFieldsLength = 0;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            uint type = VdbeMem.SerialType(keys[i], 4);
+            types[i] = type;
+            dataLength += VdbeMem.SerialTypeLen(type);
+            headerFieldsLength += VarIntLength(type);
+        }
+
+        Mem rowidValue = default;
+        rowidValue.SetInt64(rowid);
+        uint rowidType = VdbeMem.SerialType(rowidValue, 4);
+        types[^1] = rowidType;
+        dataLength += VdbeMem.SerialTypeLen(rowidType);
+        headerFieldsLength += VarIntLength(rowidType);
+
+        int headerLength = headerFieldsLength + VarIntLength((ulong)(headerFieldsLength + 1));
+        int headerVarintLength = VarIntLength((ulong)headerLength);
+        if (headerVarintLength != headerLength - headerFieldsLength)
+            headerLength = headerFieldsLength + headerVarintLength;
+
+        byte[] record = GC.AllocateUninitializedArray<byte>(headerLength + dataLength);
+        int position = BTree.WriteVarIntStatic(record, (ulong)headerLength);
+        for (int i = 0; i < types.Length; i++)
+            position += BTree.WriteVarIntStatic(record.AsSpan(position), types[i]);
+        for (int i = 0; i < keys.Length; i++)
+            position += VdbeMem.SerialPut(record.AsSpan(position), keys[i], types[i]);
+        VdbeMem.SerialPut(record.AsSpan(position), rowidValue, rowidType);
         return record;
     }
 

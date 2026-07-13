@@ -55,9 +55,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
-        var index = reopened.Schema.FindIndex("idx_items_score");
-        Assert.NotNull(index);
-        Assert.Equal(3, index!.Entries.Count);
+        var index = Materialize(reopened, "idx_items_score");
+        Assert.Equal(3, index.Entries.Count);
         Assert.Equal("2", DbHelper.Scalar(reopened, "SELECT COUNT(*) FROM items WHERE score = 10"));
     }
 
@@ -73,13 +72,12 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
             DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
             DbHelper.Exec(conn, "UPDATE items SET score = 11 WHERE id = 1");
             DbHelper.Exec(conn, "DELETE FROM items WHERE id = 2");
-            Assert.Single(conn.Schema.FindIndex("idx_items_score")!.Entries);
+            Assert.Single(Materialize(conn, "idx_items_score").Entries);
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
-        var index = reopened.Schema.FindIndex("idx_items_score");
-        Assert.NotNull(index);
-        Assert.Single(index!.Entries);
+        var index = Materialize(reopened, "idx_items_score");
+        Assert.Single(index.Entries);
         Assert.Equal(1, index.Entries[0].Rowid);
         Assert.Equal(11, index.Entries[0].Keys[0].I);
     }
@@ -180,9 +178,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 20, 'two')");
         DbHelper.Exec(conn, "CREATE INDEX idx_items_score ON items(score)");
 
-        var index = conn.Schema.FindIndex("idx_items_score");
-        Assert.NotNull(index);
-        index!.Entries.RemoveAt(0);
+        var index = Materialize(conn, "idx_items_score");
+        index.Entries.RemoveAt(0);
         index.InvalidateExactKeyCache();
 
         var result = DbHelper.Scalar(conn, "PRAGMA integrity_check");
@@ -370,9 +367,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
-        var index = reopened.Schema.FindIndex("idx_lower_name");
-        Assert.NotNull(index);
-        Assert.True(index!.RootPage > 0);
+        var index = Materialize(reopened, "idx_lower_name");
+        Assert.True(index.RootPage > 0);
         Assert.Equal(2, index.Entries.Count);
         Assert.Equal("1", DbHelper.Scalar(reopened, "SELECT COUNT(*) FROM contacts WHERE lower(name) = 'alice'"));
     }
@@ -392,9 +388,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
-        var index = reopened.Schema.FindIndex("idx_active_score");
-        Assert.NotNull(index);
-        Assert.True(index!.RootPage > 0);
+        var index = Materialize(reopened, "idx_active_score");
+        Assert.True(index.RootPage > 0);
         Assert.Equal(2, index.Entries.Count);
         Assert.Equal("2", DbHelper.Scalar(reopened,
             "SELECT COUNT(*) FROM items WHERE active = 1 AND score >= 10"));
@@ -418,9 +413,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
-        var index = reopened.Schema.FindIndex("idx_items_score");
-        Assert.NotNull(index);
-        Assert.Equal(600, index!.Entries.Count);
+        var index = Materialize(reopened, "idx_items_score");
+        Assert.Equal(600, index.Entries.Count);
         Assert.Equal("17", DbHelper.Scalar(reopened,
             "SELECT COUNT(*) FROM items WHERE score = 5"));
         Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
@@ -443,9 +437,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         }
 
         using var reopened = DbHelper.OpenFile(dbPath);
-        var index = reopened.Schema.FindIndex("idx_items_value");
-        Assert.NotNull(index);
-        Assert.Single(index!.Entries);
+        var index = Materialize(reopened, "idx_items_value");
+        Assert.Single(index.Entries);
         Assert.Equal(20_000, index.Entries[0].Keys[0].N);
         Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
     }
@@ -466,9 +459,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
             DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 20)");
             DbHelper.Exec(conn, "ROLLBACK TO SAVEPOINT changed_index");
 
-            var index = conn.Schema.FindIndex("idx_items_score");
-            Assert.NotNull(index);
-            Assert.Single(index!.Entries);
+            var index = Materialize(conn, "idx_items_score");
+            Assert.Single(index.Entries);
             Assert.Equal("1", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE score = 10"));
             Assert.Equal("0", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE score IN (11, 20)"));
             DbHelper.Exec(conn, "COMMIT");
@@ -493,9 +485,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         Assert.ThrowsAny<Exception>(() => DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 'A')"));
         DbHelper.Exec(conn, "ROLLBACK");
 
-        var index = conn.Schema.FindIndex("idx_items_code");
-        Assert.NotNull(index);
-        Assert.Single(index!.Entries);
+        var index = Materialize(conn, "idx_items_code");
+        Assert.Single(index.Entries);
         Assert.Equal("1", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE code = 'A'"));
     }
 
@@ -513,9 +504,8 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         DbHelper.Exec(conn, "INSERT INTO items VALUES(2, 20, 'two')");
         DbHelper.Exec(conn, "ROLLBACK");
 
-        var index = conn.Schema.FindIndex("idx_items_score");
-        Assert.NotNull(index);
-        Assert.Single(index!.Entries);
+        var index = Materialize(conn, "idx_items_score");
+        Assert.Single(index.Entries);
         Assert.Equal("0", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE score = 20"));
     }
 
@@ -534,14 +524,13 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         DbHelper.Exec(conn, "DELETE FROM items WHERE id = 2");
         DbHelper.Exec(conn, "ROLLBACK");
 
-        var index = conn.Schema.FindIndex("idx_items_score");
-        Assert.NotNull(index);
-        Assert.Equal(2, index!.Entries.Count);
+        var index = Materialize(conn, "idx_items_score");
+        Assert.Equal(2, index.Entries.Count);
         Assert.Equal("1", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items WHERE score = 20"));
     }
 
     [Fact]
-    public void WalAdvance_MaterializesOnlyTheIndexOpenedByTheNextStatement()
+    public void WalAdvance_NativeIndexQueryDoesNotMaterializeManagedEntries()
     {
         var dbPath = Path.Combine(_tempDir, "lazy_index_rebase.satsavi");
         using var reader = DbHelper.OpenFile(dbPath);
@@ -565,7 +554,16 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
 
         Assert.Equal("1", DbHelper.Scalar(reader,
             "SELECT COUNT(*) FROM items WHERE score = 20"));
-        Assert.True(score.StorageCurrent);
+        Assert.False(score.StorageCurrent);
         Assert.False(code.StorageCurrent);
+    }
+
+    private static global::SatsaviDB.Compiler.IndexInfo Materialize(
+        SatsaviConnection connection, string indexName)
+    {
+        var index = connection.Schema.FindIndex(indexName);
+        Assert.NotNull(index);
+        connection.EnsurePersistentIndexCurrent(index!);
+        return index;
     }
 }

@@ -28,6 +28,11 @@ internal sealed class Wal
     private bool _readLock;
 
     private readonly Dictionary<uint, uint> _index = new();
+    // Checkpoint scratch state is protected by _indexLock. Retaining its
+    // capacity avoids rebuilding two potentially large collections on every
+    // automatic checkpoint.
+    private readonly Dictionary<uint, uint> _checkpointPageFrames = new();
+    private readonly List<(uint Pgno, uint FrameNo)> _checkpointPages = new();
     private readonly ReaderWriterLockSlim _indexLock = new();
 
     private readonly List<(uint FrameNo, uint Pgno)> _frames = new();
@@ -485,16 +490,18 @@ internal sealed class Wal
             byte[] buf = ArrayPool<byte>.Shared.Rent(_pageSize);
             try
             {
-                var safePageFrames = new Dictionary<uint, uint>();
+                _checkpointPageFrames.Clear();
                 foreach (var frame in _frames)
                 {
                     if (frame.FrameNo > safeFrame) break;
-                    safePageFrames[frame.Pgno] = frame.FrameNo;
+                    _checkpointPageFrames[frame.Pgno] = frame.FrameNo;
                 }
-                var pages = new List<(uint Pgno, uint FrameNo)>(safePageFrames.Count);
-                foreach (var entry in safePageFrames)
-                    pages.Add((entry.Key, entry.Value));
-                pages.Sort(static (a, b) => a.Pgno.CompareTo(b.Pgno));
+                _checkpointPages.Clear();
+                if (_checkpointPages.Capacity < _checkpointPageFrames.Count)
+                    _checkpointPages.Capacity = _checkpointPageFrames.Count;
+                foreach (var entry in _checkpointPageFrames)
+                    _checkpointPages.Add((entry.Key, entry.Value));
+                _checkpointPages.Sort(static (a, b) => a.Pgno.CompareTo(b.Pgno));
 
                 uint checkpointDbSize = 0;
                 Span<byte> commitHeader = stackalloc byte[FrameHeaderSize];
@@ -506,7 +513,7 @@ internal sealed class Wal
                     uint committedSize = BinaryPrimitives.ReadUInt32BigEndian(commitHeader[4..]);
                     if (committedSize != 0) checkpointDbSize = committedSize;
                 }
-                foreach (var (pgno, frameNo) in pages)
+                foreach (var (pgno, frameNo) in _checkpointPages)
                 {
                     long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
                     var rc = _fd!.Read(buf, _pageSize, walOffset);

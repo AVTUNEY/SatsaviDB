@@ -106,7 +106,17 @@ internal sealed class DatabaseEnvironment
         => _groupCommit.Commit(freezeWriters, synchronizeAndPromote,
             collectionWindowMilliseconds, maxBatchSize);
 
+    internal ResultCode CoordinateGroupCommit<TState>(TState state,
+        Func<TState, IDisposable> freezeWriters,
+        Func<TState, ResultCode> synchronizeAndPromote,
+        int collectionWindowMilliseconds = 2,
+        int maxBatchSize = 64)
+        => _groupCommit.Commit(state, freezeWriters, synchronizeAndPromote,
+            collectionWindowMilliseconds, maxBatchSize);
+
     internal void RecordDirectWalCommit() => _groupCommit.RecordDirectCommit();
+    internal int RecommendedGroupCommitDelayMilliseconds
+        => _groupCommit.RecommendedCollectionDelayMilliseconds;
 
     internal EnvironmentMetrics Metrics()
     {
@@ -129,7 +139,8 @@ internal sealed class DatabaseEnvironment
             groupCommit.Batches,
             groupCommit.DirectCommits,
             groupCommit.MaxBatchSize,
-            groupCommit.BarrierMilliseconds);
+            groupCommit.BarrierMilliseconds,
+            groupCommit.CollectionWaitMilliseconds);
     }
 
     internal void ScheduleBackgroundCheckpoint(int busyTimeoutMilliseconds)
@@ -337,10 +348,24 @@ internal sealed class DatabaseEnvironment
         private long _directCommits;
         private int _maxBatchSize;
         private long _barrierTicks;
+        private long _collectionTicks;
+        private int _lastBatchSize;
+
+        internal int RecommendedCollectionDelayMilliseconds
+            => Volatile.Read(ref _lastBatchSize) > 1 ? 1 : 0;
 
         internal ResultCode Commit(Func<IDisposable> freezeWriters,
             Func<ResultCode> synchronizeAndPromote, int collectionWindowMilliseconds,
             int maxBatchSize)
+            => Commit((freezeWriters, synchronizeAndPromote),
+                static state => state.freezeWriters(),
+                static state => state.synchronizeAndPromote(),
+                collectionWindowMilliseconds, maxBatchSize);
+
+        internal ResultCode Commit<TState>(TState state,
+            Func<TState, IDisposable> freezeWriters,
+            Func<TState, ResultCode> synchronizeAndPromote,
+            int collectionWindowMilliseconds, int maxBatchSize)
         {
             Batch batch;
             bool leader;
@@ -350,7 +375,10 @@ internal sealed class DatabaseEnvironment
             {
                 if (_collecting == null)
                 {
-                    batch = _collecting = new Batch();
+                    batch = _collecting = new Batch
+                    {
+                        CollectionStarted = System.Diagnostics.Stopwatch.GetTimestamp(),
+                    };
                     leader = true;
                     Interlocked.Increment(ref _batches);
                 }
@@ -362,7 +390,7 @@ internal sealed class DatabaseEnvironment
                 batch.Participants++;
                 UpdateMaximum(ref _maxBatchSize, batch.Participants);
                 if (batch.Participants >= maxBatchSize && ReferenceEquals(_collecting, batch))
-                    _collecting = null;
+                    CloseCollectionLocked(batch);
             }
 
             if (leader)
@@ -377,16 +405,16 @@ internal sealed class DatabaseEnvironment
                     // Re-entering writer admission closes the batch only after
                     // every writer already ahead of the leader has staged its
                     // frames and released the physical WAL writer role.
-                    using var freeze = freezeWriters();
+                    using var freeze = freezeWriters(state);
                     lock (_gate)
                     {
                         if (ReferenceEquals(_collecting, batch))
-                            _collecting = null;
+                            CloseCollectionLocked(batch);
                     }
                     long barrierStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     try
                     {
-                        result = synchronizeAndPromote();
+                        result = synchronizeAndPromote(state);
                     }
                     finally
                     {
@@ -399,7 +427,7 @@ internal sealed class DatabaseEnvironment
                     lock (_gate)
                     {
                         if (ReferenceEquals(_collecting, batch))
-                            _collecting = null;
+                            CloseCollectionLocked(batch);
                     }
                     result = (ResultCode)ex.SatsaviErrorCode;
                 }
@@ -408,7 +436,7 @@ internal sealed class DatabaseEnvironment
                     lock (_gate)
                     {
                         if (ReferenceEquals(_collecting, batch))
-                            _collecting = null;
+                            CloseCollectionLocked(batch);
                     }
                     result = ResultCode.IoErr;
                     fatal = ex;
@@ -445,7 +473,18 @@ internal sealed class DatabaseEnvironment
                 Volatile.Read(ref _batches),
                 Volatile.Read(ref _directCommits),
                 Volatile.Read(ref _maxBatchSize),
-                (long)(ticks * 1000d / System.Diagnostics.Stopwatch.Frequency));
+                (long)(ticks * 1000d / System.Diagnostics.Stopwatch.Frequency),
+                (long)(Volatile.Read(ref _collectionTicks) * 1000d /
+                    System.Diagnostics.Stopwatch.Frequency));
+        }
+
+        private void CloseCollectionLocked(Batch batch)
+        {
+            if (!ReferenceEquals(_collecting, batch)) return;
+            _collecting = null;
+            Volatile.Write(ref _lastBatchSize, batch.Participants);
+            Interlocked.Add(ref _collectionTicks,
+                System.Diagnostics.Stopwatch.GetTimestamp() - batch.CollectionStarted);
         }
 
         private static void UpdateMaximum(ref int target, int value)
@@ -463,6 +502,7 @@ internal sealed class DatabaseEnvironment
         {
             internal readonly object Gate = new();
             internal int Participants;
+            internal long CollectionStarted;
             internal bool Completed;
             internal ResultCode Result;
         }
@@ -472,7 +512,8 @@ internal sealed class DatabaseEnvironment
             long Batches,
             long DirectCommits,
             int MaxBatchSize,
-            long BarrierMilliseconds);
+            long BarrierMilliseconds,
+            long CollectionWaitMilliseconds);
     }
 
     private sealed class FrozenWriterLease(IDisposable walWriter,
@@ -503,7 +544,8 @@ internal sealed class DatabaseEnvironment
         long GroupCommitBatches,
         long GroupCommitDirectCommits,
         int GroupCommitMaxBatchSize,
-        long GroupCommitBarrierMilliseconds);
+        long GroupCommitBarrierMilliseconds,
+        long GroupCommitCollectionWaitMilliseconds);
 
     private readonly record struct WriterQueueMetrics(
         int WaitingWriters,

@@ -2004,8 +2004,6 @@ public sealed partial class VdbeExecutor
                         if (_v.Db is global::SatsaviDB.SatsaviConnection sconn2)
                         {
                             var idxInfo = sconn2.Schema.FindIndex(op.P4.Z ?? "");
-                            if (idxInfo != null)
-                                sconn2.EnsurePersistentIndexCurrent(idxInfo);
                             cur.IndexData = idxInfo;
                             if (idxInfo?.RootPage > 0 && _v.Btree != null)
                             {
@@ -3549,10 +3547,53 @@ public sealed partial class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) break;
                         int nCols = op.P3;
+                        long rowid = IntVal(aMem[op.P2 + nCols]);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            var nativeKeys = aMem.AsSpan(op.P2, nCols);
+                            bool anyNull = false;
+                            for (int i = 0; i < nativeKeys.Length; i++)
+                            {
+                                if ((nativeKeys[i].Flags & MemFlags.Null) == 0) continue;
+                                anyNull = true;
+                                break;
+                            }
+                            if (cur.IndexData.Unique && !anyNull)
+                            {
+                                var conflictRc = PersistentIndexStore.HasPrefixConflict(
+                                    cur.PBtCursor!, cur.IndexData, nativeKeys, rowid,
+                                    out bool conflict);
+                                if (conflictRc != ResultCode.OK)
+                                {
+                                    _v.ZErrMsg = $"persistent index conflict probe failed: {conflictRc}";
+                                    _v.Rc = (int)conflictRc;
+                                    _v.EVdbeState = VdbeState.Halt;
+                                    return StepResult.Error;
+                                }
+                                if (conflict)
+                                {
+                                    string colName = cur.IndexData.Columns.Count > 0
+                                        ? cur.IndexData.Columns[0]
+                                        : "?";
+                                    throw new SatsaviException(
+                                        $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
+                                }
+                            }
+                            var nativeInsertRc = PersistentIndexStore.Upsert(
+                                cur.PBtCursor!, nativeKeys, rowid);
+                            if (nativeInsertRc != ResultCode.OK)
+                            {
+                                _v.ZErrMsg = $"persistent index insert failed: {nativeInsertRc}";
+                                _v.Rc = (int)nativeInsertRc;
+                                _v.EVdbeState = VdbeState.Halt;
+                                return StepResult.Error;
+                            }
+                            cur.IndexData.MarkStorageStale();
+                            break;
+                        }
                         var keys = new global::SatsaviDB.Vdbe.Mem[nCols];
                         for (int i = 0; i < nCols; i++)
                             keys[i] = Mem.CloneMem(aMem[op.P2 + i]);
-                        long rowid = IntVal(aMem[op.P2 + nCols]);
 
                         if (cur.IndexData.Unique && nCols > 0)
                         {
@@ -3611,8 +3652,23 @@ public sealed partial class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (cur?.IndexData == null) break;
                         int nCols = op.P3;
-                        var keys = FillSearchKeyBuf(aMem, op.P2, nCols);
                         long rowid = IntVal(aMem[op.P2 + nCols]);
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            var nativeDeleteRc = PersistentIndexStore.Delete(
+                                cur.PBtCursor!, aMem.AsSpan(op.P2, nCols), rowid);
+                            if (nativeDeleteRc != ResultCode.OK &&
+                                nativeDeleteRc != ResultCode.NotFound)
+                            {
+                                _v.ZErrMsg = $"persistent index delete failed: {nativeDeleteRc}";
+                                _v.Rc = (int)nativeDeleteRc;
+                                _v.EVdbeState = VdbeState.Halt;
+                                return StepResult.Error;
+                            }
+                            cur.IndexData.MarkStorageStale();
+                            break;
+                        }
+                        var keys = FillSearchKeyBuf(aMem, op.P2, nCols);
                         int pos = cur.IndexData.FindExact(keys, rowid, nCols);
                         if (pos >= 0)
                         {
@@ -5837,8 +5893,6 @@ public sealed partial class VdbeExecutor
                         {
                             if (cur.IsEphemeral && cur.EphRows != null)
                                 count = cur.EphRows.Count;
-                            else if (cur.IndexData != null)
-                                count = cur.IndexData.Entries.Count;
                             else if (cur.PBtCursor != null)
                             {
                                 cur.PBtCursor.First(out int pRes);
@@ -5849,6 +5903,8 @@ public sealed partial class VdbeExecutor
                                     if (nrc != ResultCode.OK || cur.PBtCursor.Eof()) break;
                                 }
                             }
+                            else if (cur.IndexData != null)
+                                count = cur.IndexData.Entries.Count;
                         }
 
                         aMem[op.P2].SetInt64(count);
@@ -6051,6 +6107,27 @@ public sealed partial class VdbeExecutor
                         {
                             pc = op.P2;
                             continue;
+                        }
+
+                        if (UsesNativePersistentIndex(cur))
+                        {
+                            var conflictRc = PersistentIndexStore.HasPrefixConflict(
+                                cur.PBtCursor!, cur.IndexData,
+                                aMem.AsSpan(op.P3, nCols), long.MinValue,
+                                out bool nativeConflict);
+                            if (conflictRc != ResultCode.OK)
+                            {
+                                _v.ZErrMsg = $"persistent index conflict probe failed: {conflictRc}";
+                                _v.Rc = (int)conflictRc;
+                                _v.EVdbeState = VdbeState.Halt;
+                                return StepResult.Error;
+                            }
+                            if (!nativeConflict)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            break;
                         }
 
                         var pos = cur.IndexData.FindFirstGE(keys, nCols);

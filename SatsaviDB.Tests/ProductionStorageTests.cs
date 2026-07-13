@@ -386,6 +386,52 @@ public sealed class ProductionStorageTests
     }
 
     [Fact]
+    public void LargeIndexedTransaction_WritesDirtyPagesRatherThanOneFramePerMutation()
+    {
+        var (connection, tempDir) = DbHelper.OpenFileInTempDirectory();
+        try
+        {
+            DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(connection, "PRAGMA wal_autocheckpoint=0");
+            DbHelper.Exec(connection,
+                "CREATE TABLE batched(id INTEGER PRIMARY KEY, lookup_key INTEGER, value TEXT)");
+            DbHelper.Exec(connection, "CREATE INDEX ix_batched_lookup ON batched(lookup_key)");
+            DbHelper.Query(connection, "PRAGMA wal_checkpoint");
+            Assert.Equal(0, connection.GetStorageMetrics().WalFrames);
+
+            DbHelper.Exec(connection, "BEGIN IMMEDIATE");
+            using (var insert = connection.CreateCommand())
+            {
+                insert.CommandText =
+                    "INSERT INTO batched(id, lookup_key, value) VALUES (?1, ?2, ?3)";
+                insert.Prepare();
+                var id = insert.Parameters.AddWithValue("?1", 0);
+                var key = insert.Parameters.AddWithValue("?2", 0);
+                var value = insert.Parameters.AddWithValue("?3", "");
+                for (int i = 1; i <= 500; i++)
+                {
+                    id.SetInt64(i);
+                    key.SetInt64(10_000 - i);
+                    value.SetText($"value-{i:D4}");
+                    Assert.Equal(1, insert.ExecuteNonQuery());
+                }
+            }
+            DbHelper.Exec(connection, "COMMIT");
+
+            int frames = connection.GetStorageMetrics().WalFrames;
+            Assert.InRange(frames, 1, 499);
+            Assert.Equal("250", DbHelper.Scalar(connection,
+                "SELECT id FROM batched WHERE lookup_key = 9750"));
+            Assert.Equal("500", DbHelper.Scalar(connection, "SELECT COUNT(*) FROM batched"));
+        }
+        finally
+        {
+            connection.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public async Task SustainedWalStress_MultipleConnectionsPreserveAllCommits()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Stress_{Guid.NewGuid():N}");

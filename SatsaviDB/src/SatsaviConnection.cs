@@ -76,7 +76,7 @@ public sealed class SatsaviConnection : IDisposable
     public string Encoding { get; internal set; } = "UTF-8";
     public int WalAutoCheckpoint { get; internal set; } = 1000;
     public bool BackgroundWalCheckpoint { get; set; }
-    public int GroupCommitDelayMilliseconds { get; set; }
+    public int GroupCommitDelayMilliseconds { get; set; } = -1;
     public int GroupCommitMaxBatchSize { get; set; } = 64;
     public int Synchronous
     {
@@ -339,9 +339,10 @@ public sealed class SatsaviConnection : IDisposable
                 Schema.AddIndex(idx);
                 if (idx.RootPage > 0)
                 {
-                    var loadRc = PersistentIndexStore.Load(_btree!, idx);
-                    if (loadRc != ResultCode.OK)
-                        throw new SatsaviException($"Cannot load persistent index '{idx.Name}'.", loadRc);
+                    // Persistent indexes are opened through native B-tree
+                    // cursors. Do not duplicate every entry during database
+                    // open; diagnostics and ANALYZE materialize on demand.
+                    idx.MarkStorageStale();
                 }
                 else if (CanRebuildSimpleIndex(idx))
                 {
@@ -919,7 +920,6 @@ public sealed class SatsaviConnection : IDisposable
         _observedWalVersion = version;
         if (changed)
         {
-            ClearQueryPlanCache();
             QueryResultCache.Invalidate();
             RebaseLogicalStorageState();
         }
@@ -1058,10 +1058,7 @@ public sealed class SatsaviConnection : IDisposable
     private void RebaseLogicalStorageState()
     {
         _nextRowidCache.Clear();
-        _queryPlanCache.Clear();
-        ClearLastExactSelectCache();
         InvalidateFtsCaches();
-        Schema.MarkStorageRebased();
         foreach (var index in Schema.AllIndexes().ToArray())
         {
             if (index.RootPage > 0)
@@ -1101,9 +1098,7 @@ public sealed class SatsaviConnection : IDisposable
             index.InvalidateExactKeyCache();
             if (index.RootPage > 0)
             {
-                var loadRc = PersistentIndexStore.Load(_btree, index);
-                if (loadRc != ResultCode.OK)
-                    throw new SatsaviException($"Cannot reload persistent index '{index.Name}' after rollback.", loadRc);
+                index.MarkStorageStale();
             }
             else if (CanRebuildSimpleIndex(index))
             {
@@ -1182,10 +1177,16 @@ public sealed class SatsaviConnection : IDisposable
 
         uint requiredFrame = wal.StagedCommitFrame;
         ReleaseWriterForGroupCommit();
-        var rc = environment.CoordinateGroupCommit(
-            () => environment.FreezeWriters(_busyTimeout),
-            () => wal.SynchronizeAndPromoteLatest(flags, requiredFrame),
-            collectionWindowMilliseconds: Math.Clamp(GroupCommitDelayMilliseconds, 0, 100),
+        var state = (Environment: environment, Wal: wal, Flags: flags,
+            RequiredFrame: requiredFrame, BusyTimeout: _busyTimeout);
+        int collectionDelay = GroupCommitDelayMilliseconds < 0
+            ? environment.RecommendedGroupCommitDelayMilliseconds
+            : Math.Clamp(GroupCommitDelayMilliseconds, 0, 100);
+        var rc = environment.CoordinateGroupCommit(state,
+            static item => item.Environment.FreezeWriters(item.BusyTimeout),
+            static item => item.Wal.SynchronizeAndPromoteLatest(
+                item.Flags, item.RequiredFrame),
+            collectionWindowMilliseconds: collectionDelay,
             maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096));
         return rc == ResultCode.OK
             ? wal.ObservePromotedBatch(requiredFrame)
@@ -1536,6 +1537,7 @@ public sealed class SatsaviConnection : IDisposable
             GroupCommitDirectCommits = environment.GroupCommitDirectCommits,
             GroupCommitMaxBatchSize = environment.GroupCommitMaxBatchSize,
             GroupCommitBarrierMilliseconds = environment.GroupCommitBarrierMilliseconds,
+            GroupCommitCollectionWaitMilliseconds = environment.GroupCommitCollectionWaitMilliseconds,
         };
     }
 

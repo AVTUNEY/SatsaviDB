@@ -192,7 +192,9 @@ internal sealed class DefaultFile : IVirtualFile
         try
         {
             var syncType = (SyncFlags)((int)flags & 0x0f);
-            _stream.Flush(flushToDisk: syncType == SyncFlags.Full);
+            _stream.Flush(flushToDisk: false);
+            if (syncType == SyncFlags.Full && !NativeFileSync.Flush(_stream.SafeFileHandle))
+                return ResultCode.IoErr;
             return ResultCode.OK;
         }
         catch (IOException) { return ResultCode.IoErr; }
@@ -275,6 +277,27 @@ internal sealed class DefaultFile : IVirtualFile
         _stream.Dispose();
         _crossProcessLock?.Dispose();
     }
+}
+
+internal static class NativeFileSync
+{
+    internal static bool Flush(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        if (OperatingSystem.IsWindows())
+            return FlushFileBuffers(handle);
+        int descriptor = unchecked((int)handle.DangerousGetHandle());
+        return Fsync(descriptor) == 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "fsync",
+        SetLastError = true)]
+    private static extern int Fsync(int descriptor);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(
+        System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool FlushFileBuffers(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle);
 }
 
 internal sealed class CrossProcessFileLock : IDisposable
