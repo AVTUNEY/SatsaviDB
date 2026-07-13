@@ -953,6 +953,7 @@ public sealed class SatsaviConnection : IDisposable
         {
             ClearQueryPlanCache();
             QueryResultCache.Invalidate();
+            RebaseLogicalStorageState();
         }
         return ResultCode.OK;
     }
@@ -1075,6 +1076,11 @@ public sealed class SatsaviConnection : IDisposable
         _observedWalVersion = _btree.WalSnapshotVersion;
         if (!rebaseLogicalState)
             return;
+        RebaseLogicalStorageState();
+    }
+
+    private void RebaseLogicalStorageState()
+    {
         _nextRowidCache.Clear();
         _queryPlanCache.Clear();
         ClearLastExactSelectCache();

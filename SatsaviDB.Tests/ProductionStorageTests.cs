@@ -454,6 +454,69 @@ public sealed class ProductionStorageTests
     }
 
     [Fact]
+    public void SelectiveWriterRebase_AlternatingWritersPreserveRowsAndSecondaryIndex()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Rebase_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string path = Path.Combine(tempDir, "selective-rebase.satsavi");
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA synchronous=NORMAL");
+                DbHelper.Exec(setup,
+                    "CREATE TABLE items(id INTEGER PRIMARY KEY, category INTEGER, payload TEXT)");
+                DbHelper.Exec(setup, "CREATE INDEX idx_items_category ON items(category)");
+            }
+
+            using var first = OpenStressConnection(path);
+            using var second = OpenStressConnection(path);
+            DbHelper.Exec(first, "PRAGMA synchronous=NORMAL");
+            DbHelper.Exec(second, "PRAGMA synchronous=NORMAL");
+
+            for (int id = 1; id <= 100; id++)
+                DbHelper.Exec(first,
+                    $"INSERT INTO items VALUES ({id}, {id % 5}, 'first-{id}')");
+
+            // Warm the first connection's table and index pages before another
+            // writer publishes changes to both structures.
+            Assert.Equal("20", DbHelper.Scalar(first,
+                "SELECT COUNT(*) FROM items WHERE category = 3"));
+
+            for (int id = 101; id <= 150; id++)
+                DbHelper.Exec(second,
+                    $"INSERT INTO items VALUES ({id}, {id % 5}, 'second-{id}')");
+            DbHelper.Exec(second,
+                "UPDATE items SET category = 9 WHERE id >= 1 AND id <= 10");
+
+            // Switching back must invalidate only changed cached pages while
+            // rebuilding connection-local logical index state as required.
+            Assert.Equal("10", DbHelper.Scalar(first,
+                "SELECT COUNT(*) FROM items WHERE category = 9"));
+            DbHelper.Exec(first,
+                "UPDATE items SET payload = 'observed' WHERE category = 9");
+            DbHelper.Exec(first, "DELETE FROM items WHERE id IN (125, 150)");
+            DbHelper.Exec(first, "INSERT INTO items VALUES (151, 9, 'last')");
+
+            using var verified = new SatsaviConnection(path) { VerifyIntegrityOnOpen = true };
+            verified.Open();
+            Assert.Equal("149", DbHelper.Scalar(verified, "SELECT COUNT(*) FROM items"));
+            Assert.Equal("11", DbHelper.Scalar(verified,
+                "SELECT COUNT(*) FROM items WHERE category = 9"));
+            Assert.Equal("10", DbHelper.Scalar(verified,
+                "SELECT COUNT(*) FROM items WHERE category = 9 AND payload = 'observed'"));
+            Assert.Equal("0", DbHelper.Scalar(verified,
+                "SELECT COUNT(*) FROM items WHERE id IN (125, 150)"));
+            Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void AlternatingAutocommitWriters_AlwaysBuildOnPublishedHead()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Alternating_{Guid.NewGuid():N}");

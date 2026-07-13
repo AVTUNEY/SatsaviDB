@@ -98,6 +98,12 @@ internal sealed partial class BTree
         }
         else
         {
+            // The WAL snapshot carries the committed database size. Keep the
+            // B-tree's range checks in step with the pager before returning
+            // from the incremental invalidation fast path; otherwise newly
+            // allocated root and overflow pages appear out of range.
+            bt.Pager.PageCount(out int pageCount);
+            bt.NPage = (uint)Math.Max(0, pageCount);
             TripAllCursors((int)ResultCode.Abort, writeOnly: false);
             if (bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
             {
