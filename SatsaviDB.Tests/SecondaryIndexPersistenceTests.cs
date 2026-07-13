@@ -89,6 +89,12 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         using var conn = DbHelper.OpenFile(dbPath);
         DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, category INTEGER, value INTEGER)");
         DbHelper.Exec(conn, "CREATE INDEX idx_items_category ON items(category)");
+        var streamedOpcodes = DbHelper.Column(conn,
+            "EXPLAIN UPDATE items SET value = value + 1 WHERE category = 7", col: 1);
+        Assert.DoesNotContain("RowidListAdd", streamedOpcodes);
+        var stagedOpcodes = DbHelper.Column(conn,
+            "EXPLAIN UPDATE items SET category = 8 WHERE category = 7", col: 1);
+        Assert.Contains("RowidListAdd", stagedOpcodes);
         DbHelper.Exec(conn, "BEGIN");
         for (int id = 1; id <= 1000; id++)
             DbHelper.Exec(conn, $"INSERT INTO items VALUES({id}, {id % 10}, {id})");

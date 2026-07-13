@@ -229,6 +229,8 @@ public struct Mem
     {
         if (Obj is EphemeralStringSet stringSet)
             EphemeralSetPool.Return(stringSet);
+        else if (Obj is PooledRowidList rowidList)
+            PooledRowidListPool.Return(rowidList);
         Obj = null;
 
         ReleaseRowSet();

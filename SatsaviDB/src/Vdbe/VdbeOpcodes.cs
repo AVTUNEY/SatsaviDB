@@ -306,6 +306,8 @@ public enum Opcode
     IndexRowidKeyResult = 374,
     IndexRowidResult = 375,
     IndexCoveredResult = 376,
+    RowidListAdd = 377,
+    RowidListRead = 378,
 }
 
 public enum P4Type : sbyte

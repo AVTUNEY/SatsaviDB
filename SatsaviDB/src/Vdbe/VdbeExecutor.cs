@@ -5459,6 +5459,34 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.RowidListAdd:
+                    {
+                        ref Mem listReg = ref aMem[op.P1];
+                        if (listReg.Obj is not PooledRowidList list)
+                        {
+                            listReg.ReleaseTransientCollections();
+                            list = PooledRowidListPool.Rent();
+                            listReg.Obj = list;
+                        }
+                        list.Add(IntVal(aMem[op.P2]));
+                        break;
+                    }
+
+                case Opcode.RowidListRead:
+                    {
+                        ref Mem listReg = ref aMem[op.P1];
+                        if (listReg.Obj is not PooledRowidList list ||
+                            !list.TryRead(out long rowid))
+                        {
+                            nextPc = op.P2;
+                        }
+                        else
+                        {
+                            aMem[op.P3].SetInt64(rowid);
+                        }
+                        break;
+                    }
+
                 case Opcode.Param:
                     {
                         if (_v.TriggerParams != null && op.P1 < _v.TriggerParams.Length)

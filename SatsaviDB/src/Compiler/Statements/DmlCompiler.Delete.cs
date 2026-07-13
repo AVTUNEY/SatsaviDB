@@ -358,10 +358,7 @@ internal static partial class DmlCompiler
 
                 int seekIdxCsrD = delIdxBase + delIndexes.Count;
                 b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrD, 0, 0, delQPlan.IndexName!);
-                int indexDeleteSorterCur = Math.Max(205, b.NextCursorSlot);
-                b.AllocCursor(indexDeleteSorterCur + 1);
-                b.AddOp4(Opcode.SorterOpen, indexDeleteSorterCur, 1, 0,
-                    new P4Union { Ai = new[] { 0 } }, P4Type.IntArray);
+                int indexDeleteRowidsReg = ctx.AllocTemp();
 
                 int keyRegD = ctx.AllocTemp();
                 int scanEndLD2 = b.MakeLabel();
@@ -394,19 +391,16 @@ internal static partial class DmlCompiler
                     b.AddOp4Int(stopOpD, seekIdxCsrD, scanEndLD2, ubRegD, 1);
                 }
 
-                int collectBaseD = ctx.AllocTemp(2);
-                b.AddOp2(Opcode.Sequence, indexDeleteSorterCur, collectBaseD);
-                b.AddOp2(Opcode.IdxRowid, seekIdxCsrD, collectBaseD + 1);
-                b.AddOp3(Opcode.SorterInsert, indexDeleteSorterCur, collectBaseD, 2);
+                int collectRowidRegD = ctx.AllocTemp();
+                b.AddOp2(Opcode.IdxRowid, seekIdxCsrD, collectRowidRegD);
+                b.AddOp2(Opcode.RowidListAdd, indexDeleteRowidsReg, collectRowidRegD);
                 b.AddOp2(Opcode.Next, seekIdxCsrD, loopTopD);
                 b.ResolveLabel(scanEndLD2);
 
-                b.AddOp1(Opcode.SorterSort, indexDeleteSorterCur);
                 int drainEndLD2 = b.MakeLabel();
-                b.AddOp2(Opcode.Rewind, indexDeleteSorterCur, drainEndLD2);
                 int drainTopD = b.Vdbe.NOp;
                 int idxRowRegD = ctx.AllocTemp();
-                b.AddOp3(Opcode.SorterData, indexDeleteSorterCur, idxRowRegD, 1);
+                b.AddOp3(Opcode.RowidListRead, indexDeleteRowidsReg, drainEndLD2, idxRowRegD);
                 int skipLD = b.MakeLabel();
                 b.AddOp3(Opcode.SeekRowid, cursor, skipLD, idxRowRegD);
 
@@ -426,7 +420,7 @@ internal static partial class DmlCompiler
                 EmitDeleteRow(cursor);
 
                 b.ResolveLabel(skipLD);
-                b.AddOp2(Opcode.SorterNext, indexDeleteSorterCur, drainTopD);
+                b.AddOp2(Opcode.Goto, 0, drainTopD);
                 b.ResolveLabel(drainEndLD2);
             }
             else

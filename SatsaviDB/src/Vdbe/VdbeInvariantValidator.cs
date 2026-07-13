@@ -118,6 +118,7 @@ public static class VdbeInvariantValidator
             case Opcode.EphHas:
             case Opcode.EphSeekFrom:
             case Opcode.RowSetRead:
+            case Opcode.RowidListRead:
             case Opcode.RowSetTest:
             case Opcode.IntSetTest:
             case Opcode.IsNullRowidResult:
@@ -258,6 +259,14 @@ public static class VdbeInvariantValidator
                 break;
             case Opcode.NewRowid:
                 CheckReg(op.P2, pc, "P2", nMem, programName);
+                break;
+            case Opcode.RowidListAdd:
+                CheckReg(op.P1, pc, "P1", nMem, programName);
+                CheckReg(op.P2, pc, "P2", nMem, programName);
+                break;
+            case Opcode.RowidListRead:
+                CheckReg(op.P1, pc, "P1", nMem, programName);
+                CheckReg(op.P3, pc, "P3", nMem, programName);
                 break;
             case Opcode.Insert:
             case Opcode.InsertInt:

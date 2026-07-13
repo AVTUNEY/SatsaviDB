@@ -617,7 +617,6 @@ internal static class BtCursorExt
     {
         if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
         if ((cur.CurFlags & CursorFlags.Write) == 0) return ResultCode.ReadOnly;
-        cur.HasCachedCellInfo = false;
 
         var owner = cur.Pbtree!;
         var bt = cur.Bt!;
@@ -642,6 +641,38 @@ internal static class BtCursorExt
         var page = cur.PPage!;
         var rc = pager.Write(page.DbPage!);
         if (rc != ResultCode.OK) return rc;
+
+        if (useCurrentPosition && seekResult == 0 && cur.EState == CursorState.Valid)
+        {
+            var (currentOffset, currentInfo) = GetCurrentCell(cur);
+            int newPayloadLength = page.IntKey
+                ? (page.Leaf && payload.PData != null ? payload.NData + payload.NZero : 0)
+                : payload.PKey?.Length ?? 0;
+            bool currentHasOverflow = currentInfo.NPayload > currentInfo.NLocal;
+            bool newHasOverflow = newPayloadLength > ComputeLocalPayloadLength(page, newPayloadLength);
+            if (!currentHasOverflow && !newHasOverflow)
+            {
+                byte[]? overwriteBuffer = null;
+                var overwriteCell = BuildCellInto(cur, payload, out int overwriteLength,
+                    out overwriteBuffer, out var overwriteRc);
+                if (overwriteRc != ResultCode.OK)
+                {
+                    if (overwriteBuffer != null) ArrayPool<byte>.Shared.Return(overwriteBuffer);
+                    return overwriteRc;
+                }
+                if (overwriteLength == currentInfo.NSize)
+                {
+                    overwriteCell.Slice(0, overwriteLength)
+                        .CopyTo(page.Data!.AsSpan(currentOffset, overwriteLength));
+                    if (overwriteBuffer != null) ArrayPool<byte>.Shared.Return(overwriteBuffer);
+                    cur.HasCachedCellInfo = false;
+                    return ResultCode.OK;
+                }
+                if (overwriteBuffer != null) ArrayPool<byte>.Shared.Return(overwriteBuffer);
+            }
+        }
+
+        cur.HasCachedCellInfo = false;
 
         if (seekResult == 0)
         {

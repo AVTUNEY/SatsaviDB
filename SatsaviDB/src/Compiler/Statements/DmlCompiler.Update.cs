@@ -438,10 +438,8 @@ internal static partial class DmlCompiler
 
                 int seekIdxCsrU = updIdxBase + updIndexes.Count;
                 b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrU, 0, 0, updQPlan.IndexName!);
-                int indexUpdateSorterCur = Math.Max(205, b.NextCursorSlot);
-                b.AllocCursor(indexUpdateSorterCur + 1);
-                b.AddOp4(Opcode.SorterOpen, indexUpdateSorterCur, 1, 0,
-                    new P4Union { Ai = new[] { 0 } }, P4Type.IntArray);
+                bool mutatesSeekIndex = updIndexes.Any(index =>
+                    string.Equals(index.Name, updQPlan.IndexName, StringComparison.OrdinalIgnoreCase));
 
                 int keyRegU = ctx.AllocTemp();
                 int scanEndLU2 = b.MakeLabel();
@@ -474,35 +472,57 @@ internal static partial class DmlCompiler
                     b.AddOp4Int(stopOpU, seekIdxCsrU, scanEndLU2, ubRegU, 1);
                 }
 
-                int collectBaseU = ctx.AllocTemp(2);
-                b.AddOp2(Opcode.Sequence, indexUpdateSorterCur, collectBaseU);
-                b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, collectBaseU + 1);
-                b.AddOp3(Opcode.SorterInsert, indexUpdateSorterCur, collectBaseU, 2);
-                b.AddOp2(Opcode.Next, seekIdxCsrU, loopTopU);
-                b.ResolveLabel(scanEndLU2);
-
-                b.AddOp1(Opcode.SorterSort, indexUpdateSorterCur);
-                int drainEndLU2 = b.MakeLabel();
-                b.AddOp2(Opcode.Rewind, indexUpdateSorterCur, drainEndLU2);
-                int drainTopU = b.Vdbe.NOp;
-                int idxRowRegU = ctx.AllocTemp();
-                b.AddOp3(Opcode.SorterData, indexUpdateSorterCur, idxRowRegU, 1);
-                int skipLU = b.MakeLabel();
-                b.AddOp3(Opcode.SeekRowid, cursor, skipLU, idxRowRegU);
-
-                if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
+                if (!mutatesSeekIndex)
                 {
-                    int condRegU2 = ctx.AllocTemp();
-                    ExprCompiler.Compile(upd.Where, condRegU2, ctx);
-                    b.AddOp2(Opcode.IfNot, condRegU2, skipLU);
+                    int idxRowRegU = ctx.AllocTemp();
+                    b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, idxRowRegU);
+                    int skipLU = b.MakeLabel();
+                    b.AddOp3(Opcode.NotExists, cursor, skipLU, idxRowRegU);
+
+                    if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
+                    {
+                        int condRegU2 = ctx.AllocTemp();
+                        ExprCompiler.Compile(upd.Where, condRegU2, ctx);
+                        b.AddOp2(Opcode.IfNot, condRegU2, skipLU);
+                    }
+                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, scanEndLU2, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+
+                    EmitUpdateBody();
+
+                    b.ResolveLabel(skipLU);
+                    b.AddOp2(Opcode.Next, seekIdxCsrU, loopTopU);
+                    b.ResolveLabel(scanEndLU2);
                 }
-                if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, drainEndLU2, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+                else
+                {
+                    int indexUpdateRowidsReg = ctx.AllocTemp();
+                    int collectRowidRegU = ctx.AllocTemp();
+                    b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, collectRowidRegU);
+                    b.AddOp2(Opcode.RowidListAdd, indexUpdateRowidsReg, collectRowidRegU);
+                    b.AddOp2(Opcode.Next, seekIdxCsrU, loopTopU);
+                    b.ResolveLabel(scanEndLU2);
 
-                EmitUpdateBody();
+                    int drainEndLU2 = b.MakeLabel();
+                    int drainTopU = b.Vdbe.NOp;
+                    int idxRowRegU = ctx.AllocTemp();
+                    b.AddOp3(Opcode.RowidListRead, indexUpdateRowidsReg, drainEndLU2, idxRowRegU);
+                    int skipLU = b.MakeLabel();
+                    b.AddOp3(Opcode.SeekRowid, cursor, skipLU, idxRowRegU);
 
-                b.ResolveLabel(skipLU);
-                b.AddOp2(Opcode.SorterNext, indexUpdateSorterCur, drainTopU);
-                b.ResolveLabel(drainEndLU2);
+                    if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
+                    {
+                        int condRegU2 = ctx.AllocTemp();
+                        ExprCompiler.Compile(upd.Where, condRegU2, ctx);
+                        b.AddOp2(Opcode.IfNot, condRegU2, skipLU);
+                    }
+                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, drainEndLU2, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+
+                    EmitUpdateBody();
+
+                    b.ResolveLabel(skipLU);
+                    b.AddOp2(Opcode.Goto, 0, drainTopU);
+                    b.ResolveLabel(drainEndLU2);
+                }
             }
             else
             {
