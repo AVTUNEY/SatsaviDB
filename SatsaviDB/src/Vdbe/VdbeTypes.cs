@@ -350,6 +350,8 @@ public sealed class VdbeCursor
     public SatsaviDB.Compiler.IndexInfo? IndexData;
     public SatsaviDB.Compiler.IndexEntry PersistentIndexEntry;
     public bool HasPersistentIndexEntry;
+    public long PersistentIndexRowid;
+    public bool HasPersistentIndexRowid;
     public int IndexReadIdx;
     public int IndexReadEnd = -1;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
@@ -440,6 +442,8 @@ public sealed class VdbeCursor
         IndexData = null;
         PersistentIndexEntry = default;
         HasPersistentIndexEntry = false;
+        PersistentIndexRowid = 0;
+        HasPersistentIndexRowid = false;
         IndexReadIdx = 0;
         IndexReadEnd = -1;
         FtsTable = null;

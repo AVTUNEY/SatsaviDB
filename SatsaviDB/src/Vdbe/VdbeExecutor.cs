@@ -229,6 +229,7 @@ public sealed partial class VdbeExecutor
         cur.CacheStatus = uint.MaxValue;
         cur.HasCachedPayloadRowid = false;
         cur.HasPersistentIndexEntry = false;
+        cur.HasPersistentIndexRowid = false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3184,11 +3185,31 @@ public sealed partial class VdbeExecutor
                         if (UsesNativePersistentIndex(cur))
                         {
                             int nativeCols = op.P4.I;
-                            if (cur!.NullRow ||
-                                PersistentIndexStore.CompareCurrentPrefix(
+                            bool rowidIsNext = nextPc < nOp &&
+                                aOp[nextPc].Opcode == Opcode.IdxRowid &&
+                                aOp[nextPc].P1 == op.P1;
+                            ResultCode compareRc;
+                            int comparison = 0;
+                            if (rowidIsNext && !cur!.NullRow)
+                            {
+                                compareRc = PersistentIndexStore.CompareCurrentPrefixAndReadRowid(
                                     cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
-                                    out int comparison) != ResultCode.OK ||
-                                comparison > 0)
+                                    out comparison, out long rowid);
+                                if (compareRc == ResultCode.OK)
+                                {
+                                    cur.PersistentIndexRowid = rowid;
+                                    cur.HasPersistentIndexRowid = true;
+                                }
+                            }
+                            else
+                            {
+                                compareRc = cur!.NullRow
+                                    ? ResultCode.NotFound
+                                    : PersistentIndexStore.CompareCurrentPrefix(
+                                        cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
+                                        out comparison);
+                            }
+                            if (compareRc != ResultCode.OK || comparison > 0)
                             {
                                 pc = op.P2;
                                 continue;
@@ -3513,8 +3534,11 @@ public sealed partial class VdbeExecutor
                         if (UsesNativePersistentIndex(cur))
                         {
                             long nativeRowid = 0;
-                            bool hasEntry = !cur!.NullRow &&
-                                PersistentIndexStore.ReadCurrentRowid(
+                            bool hasEntry = !cur!.NullRow;
+                            if (hasEntry && cur.HasPersistentIndexRowid)
+                                nativeRowid = cur.PersistentIndexRowid;
+                            else if (hasEntry)
+                                hasEntry = PersistentIndexStore.ReadCurrentRowid(
                                     cur.PBtCursor!, cur.IndexData!.Columns.Count,
                                     out nativeRowid) == ResultCode.OK;
                             if (nextPc < nOp &&

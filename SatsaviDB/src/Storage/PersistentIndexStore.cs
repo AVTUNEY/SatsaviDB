@@ -259,6 +259,82 @@ internal static class PersistentIndexStore
         }
     }
 
+    internal static ResultCode CompareCurrentPrefixAndReadRowid(
+        BtCursor cursor,
+        IndexInfo index,
+        Mem[] registers,
+        int keyBase,
+        int keyCount,
+        out int comparison,
+        out long rowid)
+    {
+        comparison = 0;
+        rowid = 0;
+        if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount ||
+            keyCount > index.Columns.Count)
+            return ResultCode.Misuse;
+        uint size = cursor.PayloadSize();
+        if (size == 0) return ResultCode.Corrupt;
+        if (size > int.MaxValue) return ResultCode.TooBig;
+
+        byte[] payload = ArrayPool<byte>.Shared.Rent((int)size);
+        try
+        {
+            var rc = cursor.Payload(0, size, payload);
+            if (rc != ResultCode.OK) return rc;
+            int expected = index.Columns.Count + 1;
+            uint[]? rentedTypes = null;
+            Span<uint> types = expected <= 32
+                ? stackalloc uint[expected]
+                : (rentedTypes = ArrayPool<uint>.Shared.Rent(expected));
+            try
+            {
+                var record = payload.AsSpan(0, (int)size);
+                if (!TryParseRecordHeader(record, types, out int count, out int dataOffset) ||
+                    count != expected)
+                    return ResultCode.Corrupt;
+
+                for (int i = 0; i < index.Columns.Count; i++)
+                {
+                    if (i < keyCount)
+                    {
+                        if (!TryDecodeField(record, types[i], ref dataOffset, out Mem current))
+                            return ResultCode.Corrupt;
+                        if (comparison == 0)
+                        {
+                            comparison = IndexInfo.CompareMemVal(
+                                in current, in registers[keyBase + i]);
+                            if (comparison != 0 &&
+                                i < index.Descending.Count && index.Descending[i])
+                                comparison = -comparison;
+                        }
+                    }
+                    else
+                    {
+                        int length = VdbeMem.SerialTypeLen(types[i]);
+                        if (dataOffset > record.Length - length) return ResultCode.Corrupt;
+                        dataOffset += length;
+                    }
+                }
+
+                Mem rowidValue = default;
+                if (!TryDecodeField(record, types[^1], ref dataOffset, out rowidValue) ||
+                    (rowidValue.Flags & MemFlags.Int) == 0)
+                    return ResultCode.Corrupt;
+                rowid = rowidValue.I;
+                return ResultCode.OK;
+            }
+            finally
+            {
+                if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+        }
+    }
+
     internal static ResultCode SeekPrefix(BtCursor cursor, IndexInfo index, Mem[] registers,
         int keyBase, int keyCount, bool strictGreater, out bool found)
     {

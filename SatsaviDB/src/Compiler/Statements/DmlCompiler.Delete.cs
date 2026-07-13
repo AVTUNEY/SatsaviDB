@@ -358,14 +358,18 @@ internal static partial class DmlCompiler
 
                 int seekIdxCsrD = delIdxBase + delIndexes.Count;
                 b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrD, 0, 0, delQPlan.IndexName!);
+                int indexDeleteSorterCur = Math.Max(205, b.NextCursorSlot);
+                b.AllocCursor(indexDeleteSorterCur + 1);
+                b.AddOp4(Opcode.SorterOpen, indexDeleteSorterCur, 1, 0,
+                    new P4Union { Ai = new[] { 0 } }, P4Type.IntArray);
 
                 int keyRegD = ctx.AllocTemp();
-                int exitLD2 = b.MakeLabel();
+                int scanEndLD2 = b.MakeLabel();
 
                 if (delQPlan.Type == QueryPlan.PlanType.IndexEquality)
                 {
                     ExprCompiler.Compile(delQPlan.EqualityTerm!.Value.ValueExpr, keyRegD, ctx);
-                    b.AddOp4Int(Opcode.SeekGE, seekIdxCsrD, exitLD2, keyRegD, 1);
+                    b.AddOp4Int(Opcode.SeekGE, seekIdxCsrD, scanEndLD2, keyRegD, 1);
                 }
                 else
                 {
@@ -373,27 +377,38 @@ internal static partial class DmlCompiler
                     {
                         ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, keyRegD, ctx);
                         var seekOpD = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                        b.AddOp4Int(seekOpD, seekIdxCsrD, exitLD2, keyRegD, 1);
+                        b.AddOp4Int(seekOpD, seekIdxCsrD, scanEndLD2, keyRegD, 1);
                     }
-                    else b.AddOp2(Opcode.Rewind, seekIdxCsrD, exitLD2);
+                    else b.AddOp2(Opcode.Rewind, seekIdxCsrD, scanEndLD2);
                 }
 
                 int loopTopD = b.Vdbe.NOp;
 
                 if (delQPlan.Type == QueryPlan.PlanType.IndexEquality)
-                    b.AddOp4Int(Opcode.IdxGT, seekIdxCsrD, exitLD2, keyRegD, 1);
+                    b.AddOp4Int(Opcode.IdxGT, seekIdxCsrD, scanEndLD2, keyRegD, 1);
                 else if (delQPlan.UpperBound != null)
                 {
                     int ubRegD = ctx.AllocTemp();
                     ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, ubRegD, ctx);
                     var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
-                    b.AddOp4Int(stopOpD, seekIdxCsrD, exitLD2, ubRegD, 1);
+                    b.AddOp4Int(stopOpD, seekIdxCsrD, scanEndLD2, ubRegD, 1);
                 }
 
+                int collectBaseD = ctx.AllocTemp(2);
+                b.AddOp2(Opcode.Sequence, indexDeleteSorterCur, collectBaseD);
+                b.AddOp2(Opcode.IdxRowid, seekIdxCsrD, collectBaseD + 1);
+                b.AddOp3(Opcode.SorterInsert, indexDeleteSorterCur, collectBaseD, 2);
+                b.AddOp2(Opcode.Next, seekIdxCsrD, loopTopD);
+                b.ResolveLabel(scanEndLD2);
+
+                b.AddOp1(Opcode.SorterSort, indexDeleteSorterCur);
+                int drainEndLD2 = b.MakeLabel();
+                b.AddOp2(Opcode.Rewind, indexDeleteSorterCur, drainEndLD2);
+                int drainTopD = b.Vdbe.NOp;
                 int idxRowRegD = ctx.AllocTemp();
-                b.AddOp2(Opcode.IdxRowid, seekIdxCsrD, idxRowRegD);
+                b.AddOp3(Opcode.SorterData, indexDeleteSorterCur, idxRowRegD, 1);
                 int skipLD = b.MakeLabel();
-                b.AddOp3(Opcode.NotExists, cursor, skipLD, idxRowRegD);
+                b.AddOp3(Opcode.SeekRowid, cursor, skipLD, idxRowRegD);
 
                 if (del.Where != null && delQPlan.RemainingTerms.Count > 0)
                 {
@@ -402,13 +417,17 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condRegD2, skipLD);
                 }
 
-                if (delLimitReg >= 0) { b.AddOp3(Opcode.Ge, delLimitCountReg, exitLD2, delLimitReg); b.AddOp2(Opcode.AddImm, delLimitCountReg, 1); }
+                if (delLimitReg >= 0)
+                {
+                    b.AddOp3(Opcode.Ge, delLimitCountReg, drainEndLD2, delLimitReg);
+                    b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
+                }
 
                 EmitDeleteRow(cursor);
 
                 b.ResolveLabel(skipLD);
-                b.AddOp2(Opcode.Next, seekIdxCsrD, loopTopD);
-                b.ResolveLabel(exitLD2);
+                b.AddOp2(Opcode.SorterNext, indexDeleteSorterCur, drainTopD);
+                b.ResolveLabel(drainEndLD2);
             }
             else
             {

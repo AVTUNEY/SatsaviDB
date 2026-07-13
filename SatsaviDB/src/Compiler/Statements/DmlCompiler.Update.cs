@@ -436,16 +436,20 @@ internal static partial class DmlCompiler
                      schema.FindIndex(updQPlan.IndexName!) != null)
             {
 
-                const int seekIdxCsrU = 100;
+                int seekIdxCsrU = updIdxBase + updIndexes.Count;
                 b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrU, 0, 0, updQPlan.IndexName!);
+                int indexUpdateSorterCur = Math.Max(205, b.NextCursorSlot);
+                b.AllocCursor(indexUpdateSorterCur + 1);
+                b.AddOp4(Opcode.SorterOpen, indexUpdateSorterCur, 1, 0,
+                    new P4Union { Ai = new[] { 0 } }, P4Type.IntArray);
 
                 int keyRegU = ctx.AllocTemp();
-                int exitLU2 = b.MakeLabel();
+                int scanEndLU2 = b.MakeLabel();
 
                 if (updQPlan.Type == QueryPlan.PlanType.IndexEquality)
                 {
                     ExprCompiler.Compile(updQPlan.EqualityTerm!.Value.ValueExpr, keyRegU, ctx);
-                    b.AddOp4Int(Opcode.SeekGE, seekIdxCsrU, exitLU2, keyRegU, 1);
+                    b.AddOp4Int(Opcode.SeekGE, seekIdxCsrU, scanEndLU2, keyRegU, 1);
                 }
                 else
                 {
@@ -453,27 +457,38 @@ internal static partial class DmlCompiler
                     {
                         ExprCompiler.Compile(updQPlan.LowerBound.Value.ValueExpr, keyRegU, ctx);
                         var seekOpU = updQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                        b.AddOp4Int(seekOpU, seekIdxCsrU, exitLU2, keyRegU, 1);
+                        b.AddOp4Int(seekOpU, seekIdxCsrU, scanEndLU2, keyRegU, 1);
                     }
-                    else b.AddOp2(Opcode.Rewind, seekIdxCsrU, exitLU2);
+                    else b.AddOp2(Opcode.Rewind, seekIdxCsrU, scanEndLU2);
                 }
 
                 int loopTopU = b.Vdbe.NOp;
 
                 if (updQPlan.Type == QueryPlan.PlanType.IndexEquality)
-                    b.AddOp4Int(Opcode.IdxGT, seekIdxCsrU, exitLU2, keyRegU, 1);
+                    b.AddOp4Int(Opcode.IdxGT, seekIdxCsrU, scanEndLU2, keyRegU, 1);
                 else if (updQPlan.UpperBound != null)
                 {
                     int ubRegU = ctx.AllocTemp();
                     ExprCompiler.Compile(updQPlan.UpperBound.Value.ValueExpr, ubRegU, ctx);
                     var stopOpU = updQPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
-                    b.AddOp4Int(stopOpU, seekIdxCsrU, exitLU2, ubRegU, 1);
+                    b.AddOp4Int(stopOpU, seekIdxCsrU, scanEndLU2, ubRegU, 1);
                 }
 
+                int collectBaseU = ctx.AllocTemp(2);
+                b.AddOp2(Opcode.Sequence, indexUpdateSorterCur, collectBaseU);
+                b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, collectBaseU + 1);
+                b.AddOp3(Opcode.SorterInsert, indexUpdateSorterCur, collectBaseU, 2);
+                b.AddOp2(Opcode.Next, seekIdxCsrU, loopTopU);
+                b.ResolveLabel(scanEndLU2);
+
+                b.AddOp1(Opcode.SorterSort, indexUpdateSorterCur);
+                int drainEndLU2 = b.MakeLabel();
+                b.AddOp2(Opcode.Rewind, indexUpdateSorterCur, drainEndLU2);
+                int drainTopU = b.Vdbe.NOp;
                 int idxRowRegU = ctx.AllocTemp();
-                b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, idxRowRegU);
+                b.AddOp3(Opcode.SorterData, indexUpdateSorterCur, idxRowRegU, 1);
                 int skipLU = b.MakeLabel();
-                b.AddOp3(Opcode.NotExists, cursor, skipLU, idxRowRegU);
+                b.AddOp3(Opcode.SeekRowid, cursor, skipLU, idxRowRegU);
 
                 if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
                 {
@@ -481,13 +496,13 @@ internal static partial class DmlCompiler
                     ExprCompiler.Compile(upd.Where, condRegU2, ctx);
                     b.AddOp2(Opcode.IfNot, condRegU2, skipLU);
                 }
-                if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU2, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+                if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, drainEndLU2, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
 
                 EmitUpdateBody();
 
                 b.ResolveLabel(skipLU);
-                b.AddOp2(Opcode.Next, seekIdxCsrU, loopTopU);
-                b.ResolveLabel(exitLU2);
+                b.AddOp2(Opcode.SorterNext, indexUpdateSorterCur, drainTopU);
+                b.ResolveLabel(drainEndLU2);
             }
             else
             {
