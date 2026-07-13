@@ -3508,23 +3508,21 @@ public sealed partial class VdbeExecutor
                                     return StepResult.Error;
                                 }
 
-                                acConn.OnExplicitTransactionEnded();
-                                if (op.P2 == 1)
+                                try
                                 {
-                                    acConn.DeferredFkViolations = 0;
-                                    _v.Btree?.Rollback(0, 0);
+                                    if (op.P2 == 1)
+                                        acConn.RollbackTransactionDirect();
+                                    else
+                                        acConn.CommitTransactionDirect();
                                 }
-                                else
+                                catch (global::SatsaviDB.SatsaviException ex)
                                 {
-                                    if (acConn.DeferredFkViolations > 0)
-                                    {
-                                        acConn.DeferredFkViolations = 0;
-                                        _v.Btree?.Rollback(0, 0);
-                                        _v.ZErrMsg = "FOREIGN KEY constraint failed";
-                                        _v.Rc = ExtendedResultCode.ConstraintForeignKey;
-                                        _v.EVdbeState = VdbeState.Halt;
-                                        return StepResult.Error;
-                                    }
+                                    _v.ZErrMsg = ex.Message;
+                                    _v.Rc = ex.SatsaviExtendedErrorCode != 0
+                                        ? ex.SatsaviExtendedErrorCode
+                                        : ex.SatsaviErrorCode;
+                                    _v.EVdbeState = VdbeState.Halt;
+                                    return StepResult.Error;
                                 }
                             }
                         }

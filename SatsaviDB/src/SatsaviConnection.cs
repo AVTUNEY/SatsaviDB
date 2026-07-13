@@ -20,12 +20,13 @@ public sealed class SatsaviConnection : IDisposable
     private int _activeOperation;
     private CountingVfsMetrics? _storageIoMetrics;
     private IVirtualFileSystem? _openedVfs;
+    private DatabaseEnvironment? _databaseEnvironment;
     private IDisposable? _writerOwnership;
     private int _transientWriterLeases;
-    private bool _sharedWriterRegistered;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
+    private TransactionContext? _transactionContext;
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
     private long _observedWalVersion;
@@ -36,7 +37,6 @@ public sealed class SatsaviConnection : IDisposable
     private int _lastExactSelectSchemaVersion = -1;
     private int _lastExactSelectStatisticsVersion = -1;
     private bool _lastExactSelectCaseSensitiveLike;
-    private List<IndexUndoEntry>? _indexTransactionUndo;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     private int _busyTimeout;
@@ -184,10 +184,7 @@ public sealed class SatsaviConnection : IDisposable
 
         _open = true;
         if (dataSource != ":memory:")
-        {
-            SharedWriterStorageRegistry.Register(dataSource);
-            _sharedWriterRegistered = true;
-        }
+            _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
         _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
         var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
         if (headerRc != ResultCode.OK)
@@ -229,19 +226,15 @@ public sealed class SatsaviConnection : IDisposable
         _btree = null;
         _openedVfs = null;
         _open = false;
-        if (_sharedWriterRegistered && _openedDataSource is { } registeredPath)
-        {
-            _sharedWriterRegistered = false;
-            SharedWriterStorageRegistry.Release(registeredPath);
-        }
+        _databaseEnvironment?.Release();
+        _databaseEnvironment = null;
     }
 
     internal void SimulateCrashCloseForTests()
     {
         if (!_open) return;
         InvalidateFtsCaches();
-        if (_openedDataSource is { } crashPath && crashPath != ":memory:")
-            SharedWriterStorageRegistry.SimulateCrashClose(crashPath);
+        _databaseEnvironment?.SimulateCrashClose();
         _writerOwnership?.Dispose();
         _writerOwnership = null;
         // Disposing the attachment restores the connection-local BtShared.
@@ -251,11 +244,8 @@ public sealed class SatsaviConnection : IDisposable
         _currentTransaction = null;
         InExplicitTransaction = false;
         _open = false;
-        if (_sharedWriterRegistered && _openedDataSource is { } registeredPath)
-        {
-            _sharedWriterRegistered = false;
-            SharedWriterStorageRegistry.Release(registeredPath);
-        }
+        _databaseEnvironment?.Release();
+        _databaseEnvironment = null;
     }
 
     public void Dispose()
@@ -665,14 +655,18 @@ public sealed class SatsaviConnection : IDisposable
 
     internal void ClearTransaction() => _currentTransaction = null;
 
-    internal void OnExplicitTransactionStarted()
+    internal void OnExplicitTransactionStarted(
+        TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
     {
+        _transactionContext = new TransactionContext(
+            level, _btree?.WalSnapshotVersion ?? 0);
         InExplicitTransaction = true;
     }
 
     internal void OnExplicitTransactionEnded()
     {
         InExplicitTransaction = false;
+        _transactionContext = null;
         _currentTransaction?.CompleteExternally();
         _currentTransaction = null;
     }
@@ -697,8 +691,7 @@ public sealed class SatsaviConnection : IDisposable
         if (rc != ResultCode.OK)
             throw new SatsaviException($"Cannot begin transaction: {rc}.", rc);
 
-        OnExplicitTransactionStarted();
-        _indexTransactionUndo = new List<IndexUndoEntry>();
+        OnExplicitTransactionStarted(level);
     }
 
     internal void CommitTransactionDirect()
@@ -709,11 +702,13 @@ public sealed class SatsaviConnection : IDisposable
 
         try
         {
+            _transactionContext?.BeginCommit();
             if (DeferredFkViolations > 0)
             {
                 DeferredFkViolations = 0;
                 _btree?.Rollback(0, 0);
                 RollbackIndexChanges();
+                _transactionContext?.MarkFailed();
                 throw new SatsaviException("FOREIGN KEY constraint failed", (int)ResultCode.Constraint, ExtendedResultCode.ConstraintForeignKey);
             }
 
@@ -722,13 +717,15 @@ public sealed class SatsaviConnection : IDisposable
             {
                 AutoCheckpointWalIfNeeded();
                 DeferredFkViolations = 0;
-                _indexTransactionUndo = null;
+                _transactionContext?.ClearIndexUndo();
+                _transactionContext?.MarkCommitted();
                 return;
             }
 
             DeferredFkViolations = 0;
             _btree?.Rollback(0, 0);
             RollbackIndexChanges();
+            _transactionContext?.MarkFailed();
             throw new SatsaviException("Cannot commit transaction.", rc);
         }
         finally
@@ -746,9 +743,11 @@ public sealed class SatsaviConnection : IDisposable
 
         try
         {
+            _transactionContext?.BeginRollback();
             DeferredFkViolations = 0;
             _btree?.Rollback(0, 0);
             RollbackIndexChanges();
+            _transactionContext?.MarkRolledBack();
         }
         finally
         {
@@ -759,78 +758,17 @@ public sealed class SatsaviConnection : IDisposable
 
     internal void RecordIndexInsert(IndexInfo index, IndexEntry entry)
     {
-        if (_indexTransactionUndo == null)
-            return;
-
-        _indexTransactionUndo.Add(IndexUndoEntry.ForInsert(index, entry));
+        _transactionContext?.RecordInsert(index, entry);
     }
 
     internal void RecordIndexDelete(IndexInfo index, IndexEntry entry)
     {
-        if (_indexTransactionUndo == null)
-            return;
-
-        _indexTransactionUndo.Add(IndexUndoEntry.ForDelete(index, entry));
+        _transactionContext?.RecordDelete(index, entry);
     }
 
     private void RollbackIndexChanges()
     {
-        var undo = _indexTransactionUndo;
-        _indexTransactionUndo = null;
-        if (undo == null)
-            return;
-
-        for (int i = undo.Count - 1; i >= 0; i--)
-        {
-            var item = undo[i];
-            var index = item.Index;
-            var entry = item.Entry;
-            if (item.Kind == IndexUndoKind.Insert)
-            {
-                int pos = index.FindExact(entry.Keys, entry.Rowid, entry.Keys.Length);
-                if (pos >= 0)
-                    index.Entries.RemoveAt(pos);
-            }
-            else
-            {
-                int existing = index.FindExact(entry.Keys, entry.Rowid, entry.Keys.Length);
-                if (existing < 0)
-                {
-                    int pos = index.FindInsertPos(entry.Keys, entry.Rowid, entry.Keys.Length);
-                    if (pos == index.Entries.Count)
-                        index.Entries.Add(entry);
-                    else
-                        index.Entries.Insert(pos, entry);
-                }
-            }
-            index.InvalidateExactKeyCache(suppressRebuild: true);
-        }
-    }
-
-    private enum IndexUndoKind
-    {
-        Insert,
-        Delete,
-    }
-
-    private readonly struct IndexUndoEntry
-    {
-        private IndexUndoEntry(IndexUndoKind kind, IndexInfo index, IndexEntry entry)
-        {
-            Kind = kind;
-            Index = index;
-            Entry = entry;
-        }
-
-        public readonly IndexUndoKind Kind;
-        public readonly IndexInfo Index;
-        public readonly IndexEntry Entry;
-
-        public static IndexUndoEntry ForInsert(IndexInfo index, IndexEntry entry)
-            => new(IndexUndoKind.Insert, index, entry);
-
-        public static IndexUndoEntry ForDelete(IndexInfo index, IndexEntry entry)
-            => new(IndexUndoKind.Delete, index, entry);
+        _transactionContext?.RollbackIndexChanges();
     }
 
     public SatsaviStatement Prepare(string sql)
@@ -997,13 +935,13 @@ public sealed class SatsaviConnection : IDisposable
                 ? new ReleaseWriterOnDispose(this)
                 : NoopDisposable.Instance;
         var lease = AcquireWriterGate(path);
-        SharedWriterStorageRegistry.Attachment? storage = null;
-        SharedWriterStorageRegistry.Attachment? sharedStorage = null;
+        DatabaseEnvironment.Attachment? storage = null;
+        DatabaseEnvironment.Attachment? sharedStorage = null;
         try
         {
             if (attachSharedStorage && _openedVfs != null && _btree != null)
             {
-                sharedStorage = storage = SharedWriterStorageRegistry.Attach(path, _openedVfs, _btree);
+                sharedStorage = storage = _databaseEnvironment?.Attach(_btree);
             }
             ReloadStorageForWriter(path,
                 refreshStorage: storage == null,
@@ -1029,13 +967,13 @@ public sealed class SatsaviConnection : IDisposable
         if (_writerOwnership != null || _openedDataSource is not { } path || path == ":memory:")
             return;
         var lease = AcquireWriterGate(path);
-        SharedWriterStorageRegistry.Attachment? storage = null;
-        SharedWriterStorageRegistry.Attachment? sharedStorage = null;
+        DatabaseEnvironment.Attachment? storage = null;
+        DatabaseEnvironment.Attachment? sharedStorage = null;
         try
         {
             if (_openedVfs != null && _btree != null)
             {
-                sharedStorage = storage = SharedWriterStorageRegistry.Attach(path, _openedVfs, _btree);
+                sharedStorage = storage = _databaseEnvironment?.Attach(_btree);
             }
             ReloadStorageForWriter(path,
                 refreshStorage: storage == null,
@@ -1103,7 +1041,9 @@ public sealed class SatsaviConnection : IDisposable
         {
             try
             {
-                writerTurn = SharedWriterStorageRegistry.AcquireWriterTurn(path, _busyTimeout);
+                writerTurn = (_databaseEnvironment ??
+                    throw new SatsaviException("database environment is not open", ResultCode.Misuse))
+                    .AcquireWriterTurn(_busyTimeout);
             }
             catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
             {
@@ -1114,7 +1054,7 @@ public sealed class SatsaviConnection : IDisposable
             {
                 try
                 {
-                    var lease = SharedWriterStorageRegistry.AcquireCrossProcessWriter(path);
+                    var lease = _databaseEnvironment!.AcquireCrossProcessWriter();
                     var result = new WalWriterLease(lease, writerTurn!);
                     writerTurn = null;
                     return result;
@@ -1446,20 +1386,27 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviStorageMetrics GetStorageMetrics()
     {
         EnsureOpen();
-        // Writes may have been performed by the per-file shared writer pager.
-        // Refresh the connection pager so WAL frame/byte counters describe the
-        // currently published head rather than its last read operation.
+        // Refresh this connection's stable pager so WAL counters describe the
+        // currently published head rather than its last statement snapshot.
         _btree?.RefreshReadSnapshot();
         var pager = _btree?.Bt?.Pager;
         var storage = pager?.OperationalMetrics() ?? default;
         var io = _storageIoMetrics?.Snapshot() ?? default;
+        var environment = _databaseEnvironment?.Metrics() ?? default;
         return new SatsaviStorageMetrics(
             storage.WalFrames, storage.WalBytes,
             storage.CheckpointAttempts, storage.CheckpointCompletions,
             storage.CheckpointBusy, storage.Recoveries,
             storage.LockContentions, storage.LockWaitMilliseconds,
             io.ReadCalls, io.WriteCalls, io.SyncCalls,
-            io.BytesRead, io.BytesWritten);
+            io.BytesRead, io.BytesWritten)
+        {
+            ActiveConnections = environment.ActiveConnections,
+            WaitingWriters = environment.WaitingWriters,
+            PeakWaitingWriters = environment.PeakWaitingWriters,
+            WriterAdmissions = environment.WriterAdmissions,
+            WriterQueueWaitMilliseconds = environment.WriterQueueWaitMilliseconds,
+        };
     }
 
     public static void RestoreDatabase(

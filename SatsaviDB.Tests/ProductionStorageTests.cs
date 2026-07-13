@@ -368,10 +368,15 @@ public sealed class ProductionStorageTests
 
             using var contender = DbHelper.OpenFile(path);
             contender.BusyTimeout = 20;
+            Assert.Equal(2, contender.GetStorageMetrics().ActiveConnections);
             DbHelper.Exec(owner, "BEGIN IMMEDIATE");
             Assert.Throws<SatsaviException>(() => DbHelper.Exec(contender, "BEGIN IMMEDIATE"));
             DbHelper.Exec(owner, "ROLLBACK");
-            Assert.True(contender.GetStorageMetrics().LockContentions > 0);
+            var contention = contender.GetStorageMetrics();
+            Assert.True(contention.LockContentions > 0);
+            Assert.True(contention.WriterAdmissions > 0);
+            Assert.True(contention.PeakWaitingWriters > 0);
+            Assert.True(contention.WriterQueueWaitMilliseconds > 0);
         }
         finally
         {

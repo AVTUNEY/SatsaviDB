@@ -13,4 +13,11 @@ public readonly record struct SatsaviStorageMetrics(
     long WriteCalls,
     long SyncCalls,
     long BytesRead,
-    long BytesWritten);
+    long BytesWritten)
+{
+    public int ActiveConnections { get; init; }
+    public int WaitingWriters { get; init; }
+    public int PeakWaitingWriters { get; init; }
+    public long WriterAdmissions { get; init; }
+    public long WriterQueueWaitMilliseconds { get; init; }
+}
