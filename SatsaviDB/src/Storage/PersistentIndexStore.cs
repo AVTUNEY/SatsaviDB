@@ -1,3 +1,4 @@
+using System.Buffers;
 using SatsaviDB.Compiler;
 using SatsaviDB.Vdbe;
 
@@ -149,17 +150,17 @@ internal static class PersistentIndexStore
         if (cursor.Eof()) return ResultCode.NotFound;
         uint size = cursor.PayloadSize();
         if (size == 0 || size > int.MaxValue) return ResultCode.Corrupt;
-        byte[] payload = GC.AllocateUninitializedArray<byte>((int)size);
-        var rc = cursor.Payload(0, size, payload);
-        if (rc != ResultCode.OK) return rc;
-        Mem[] fields = DecodeRecord(payload);
-        if (fields.Length != index.Columns.Count + 1 ||
-            (fields[^1].Flags & MemFlags.Int) == 0)
-            return ResultCode.Corrupt;
-        var keys = new Mem[fields.Length - 1];
-        Array.Copy(fields, keys, keys.Length);
-        entry = new IndexEntry(keys, fields[^1].I);
-        return ResultCode.OK;
+        byte[] payload = ArrayPool<byte>.Shared.Rent((int)size);
+        try
+        {
+            var rc = cursor.Payload(0, size, payload);
+            if (rc != ResultCode.OK) return rc;
+            return TryDecodeIndexEntry(payload.AsSpan(0, (int)size),
+                index.Columns.Count, out entry)
+                ? ResultCode.OK
+                : ResultCode.Corrupt;
+        }
+        finally { ArrayPool<byte>.Shared.Return(payload); }
     }
 
     internal static ResultCode SeekPrefix(BtCursor cursor, IndexInfo index, Mem[] registers,
@@ -317,28 +318,132 @@ internal static class PersistentIndexStore
         return fields;
     }
 
+    private static bool TryDecodeIndexEntry(ReadOnlySpan<byte> record,
+        int keyCount, out IndexEntry entry)
+    {
+        entry = default;
+        int expected = keyCount + 1;
+        uint[]? rented = null;
+        Span<uint> types = expected <= 32
+            ? stackalloc uint[expected]
+            : (rented = ArrayPool<uint>.Shared.Rent(expected));
+        try
+        {
+            if (!TryParseRecordHeader(record, types, out int count,
+                out int dataOffset) || count != expected)
+                return false;
+            var keys = new Mem[keyCount];
+            for (int i = 0; i < expected; i++)
+            {
+                int length = VdbeMem.SerialTypeLen(types[i]);
+                if (dataOffset > record.Length - length) return false;
+                if (i < keyCount)
+                    VdbeMem.SerialGet(record.Slice(dataOffset, length), types[i],
+                        ref keys[i]);
+                else
+                {
+                    Mem rowid = default;
+                    VdbeMem.SerialGet(record.Slice(dataOffset, length), types[i],
+                        ref rowid);
+                    if ((rowid.Flags & MemFlags.Int) == 0) return false;
+                    entry = new IndexEntry(keys, rowid.I);
+                }
+                dataOffset += length;
+            }
+            return true;
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<uint>.Shared.Return(rented);
+        }
+    }
+
     private static int CompareRecords(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, IndexInfo index)
     {
-        Mem[] leftFields = DecodeRecord(left);
-        Mem[] rightFields = DecodeRecord(right);
         int expected = index.Columns.Count + 1;
-        if (leftFields.Length == 0 || rightFields.Length == 0 ||
-            leftFields.Length > expected || rightFields.Length > expected)
-            return left.SequenceCompareTo(right);
-
-        int comparable = Math.Min(Math.Min(leftFields.Length, rightFields.Length), index.Columns.Count);
-        for (int i = 0; i < comparable; i++)
+        uint[]? leftRented = null;
+        uint[]? rightRented = null;
+        Span<uint> leftTypes = expected <= 32
+            ? stackalloc uint[expected]
+            : (leftRented = ArrayPool<uint>.Shared.Rent(expected));
+        Span<uint> rightTypes = expected <= 32
+            ? stackalloc uint[expected]
+            : (rightRented = ArrayPool<uint>.Shared.Rent(expected));
+        try
         {
-            int comparison = IndexInfo.CompareMemVal(in leftFields[i], in rightFields[i]);
-            if (comparison == 0) continue;
-            return i < index.Descending.Count && index.Descending[i] ? -comparison : comparison;
-        }
+            if (!TryParseRecordHeader(left, leftTypes, out int leftCount,
+                    out int leftOffset) ||
+                !TryParseRecordHeader(right, rightTypes, out int rightCount,
+                    out int rightOffset) ||
+                leftCount == 0 || rightCount == 0 ||
+                leftCount > expected || rightCount > expected)
+                return left.SequenceCompareTo(right);
 
-        if (leftFields.Length != rightFields.Length)
-            return leftFields.Length.CompareTo(rightFields.Length);
-        if (leftFields.Length == expected)
-            return IndexInfo.CompareMemVal(in leftFields[^1], in rightFields[^1]);
-        return 0;
+            int comparable = Math.Min(Math.Min(leftCount, rightCount),
+                index.Columns.Count);
+            for (int i = 0; i < comparable; i++)
+            {
+                if (!TryDecodeField(left, leftTypes[i], ref leftOffset,
+                        out Mem leftValue) ||
+                    !TryDecodeField(right, rightTypes[i], ref rightOffset,
+                        out Mem rightValue))
+                    return left.SequenceCompareTo(right);
+                int comparison = IndexInfo.CompareMemVal(in leftValue, in rightValue);
+                if (comparison == 0) continue;
+                return i < index.Descending.Count && index.Descending[i]
+                    ? -comparison
+                    : comparison;
+            }
+
+            if (leftCount != rightCount)
+                return leftCount.CompareTo(rightCount);
+            if (leftCount == expected)
+            {
+                if (!TryDecodeField(left, leftTypes[^1], ref leftOffset,
+                        out Mem leftRowid) ||
+                    !TryDecodeField(right, rightTypes[^1], ref rightOffset,
+                        out Mem rightRowid))
+                    return left.SequenceCompareTo(right);
+                return IndexInfo.CompareMemVal(in leftRowid, in rightRowid);
+            }
+            return 0;
+        }
+        finally
+        {
+            if (leftRented != null) ArrayPool<uint>.Shared.Return(leftRented);
+            if (rightRented != null) ArrayPool<uint>.Shared.Return(rightRented);
+        }
+    }
+
+    private static bool TryParseRecordHeader(ReadOnlySpan<byte> record,
+        Span<uint> types, out int count, out int dataOffset)
+    {
+        count = 0;
+        dataOffset = 0;
+        int position = 0;
+        if (!TryReadVarint(record, ref position, out uint headerLength) ||
+            headerLength > record.Length || position > headerLength)
+            return false;
+        while (position < headerLength)
+        {
+            if (count >= types.Length ||
+                !TryReadVarint(record, ref position, out types[count]))
+                return false;
+            count++;
+        }
+        dataOffset = (int)headerLength;
+        return true;
+    }
+
+    private static bool TryDecodeField(ReadOnlySpan<byte> record, uint type,
+        ref int dataOffset, out Mem value)
+    {
+        value = default;
+        int length = VdbeMem.SerialTypeLen(type);
+        if (dataOffset > record.Length - length) return false;
+        VdbeMem.SerialGet(record.Slice(dataOffset, length), type, ref value);
+        dataOffset += length;
+        return true;
     }
 
     private static bool TryReadVarint(ReadOnlySpan<byte> data, ref int position, out uint value)

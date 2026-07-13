@@ -365,6 +365,10 @@ public sealed class SatsaviCommand : IDisposable
 
         if (planAffecting)
         {
+            // The compiler has already applied this connection's DDL to its
+            // in-memory schema. Mark the committed cookie as observed so the
+            // next statement does not discard and reload that same schema.
+            Connection?.ObserveOwnSchemaCookie();
             GlobalConfig.Instance.QueryPlanCache.Clear();
             Connection?.ClearQueryPlanCache();
             Connection?.InvalidateSchemaKey();
@@ -500,10 +504,10 @@ public sealed class SatsaviCommand : IDisposable
     private void EnsureCompiled()
     {
         EnsureConnection();
-        var snapshotRc = Connection!.RefreshReadSnapshot(out var snapshotChanged);
+        var snapshotRc = Connection!.RefreshReadSnapshot(out var schemaChanged);
         if (snapshotRc != ResultCode.OK)
             throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}");
-        if (snapshotChanged)
+        if (schemaChanged)
             ReleaseCompiled();
         if (_compiled == null)
             Prepare();

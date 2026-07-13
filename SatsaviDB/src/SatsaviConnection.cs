@@ -31,6 +31,7 @@ public sealed class SatsaviConnection : IDisposable
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
     private long _observedWalVersion;
+    private uint _observedSchemaCookie;
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;
@@ -212,6 +213,8 @@ public sealed class SatsaviConnection : IDisposable
                 throw new SatsaviException($"Cannot initialize database '{dataSource}'.", initializeRc);
             }
         }
+        if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
+            _observedSchemaCookie = 0;
         LoadSchema();
         if (VerifyIntegrityOnOpen &&
             !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
@@ -909,19 +912,38 @@ public sealed class SatsaviConnection : IDisposable
         ClearLastExactSelectCache();
     }
 
-    internal ResultCode RefreshReadSnapshot(out bool changed)
+    internal void ObserveOwnSchemaCookie()
     {
-        changed = false;
+        if (_btree?.ReadSchemaCookie(out uint schemaCookie) == ResultCode.OK)
+            _observedSchemaCookie = schemaCookie;
+    }
+
+    internal ResultCode RefreshReadSnapshot(out bool schemaChanged)
+    {
+        schemaChanged = false;
         if (_btree == null) return ResultCode.OK;
         var rc = _btree.AcquireStatementSnapshot();
         if (rc != ResultCode.OK) return rc;
         var version = _btree.WalSnapshotVersion;
-        changed = version != _observedWalVersion;
+        bool changed = version != _observedWalVersion;
         _observedWalVersion = version;
         if (changed)
         {
             QueryResultCache.Invalidate();
-            RebaseLogicalStorageState();
+            rc = _btree.ReadSchemaCookie(out uint schemaCookie);
+            if (rc != ResultCode.OK) return rc;
+            schemaChanged = schemaCookie != _observedSchemaCookie;
+            if (schemaChanged)
+            {
+                _observedSchemaCookie = schemaCookie;
+                Schema.ResetMainSchema();
+                ClearQueryPlanCache();
+                LoadSchema();
+            }
+            else
+            {
+                RebaseLogicalStorageState();
+            }
         }
         return ResultCode.OK;
     }
@@ -1179,15 +1201,20 @@ public sealed class SatsaviConnection : IDisposable
         ReleaseWriterForGroupCommit();
         var state = (Environment: environment, Wal: wal, Flags: flags,
             RequiredFrame: requiredFrame, BusyTimeout: _busyTimeout);
-        int collectionDelay = GroupCommitDelayMilliseconds < 0
-            ? environment.RecommendedGroupCommitDelayMilliseconds
+        bool adaptiveCollection = GroupCommitDelayMilliseconds < 0;
+        int collectionDelay = adaptiveCollection
+            ? 0
             : Math.Clamp(GroupCommitDelayMilliseconds, 0, 100);
+        int adaptiveDelayMicroseconds = adaptiveCollection
+            ? environment.RecommendedGroupCommitDelayMicroseconds
+            : 0;
         var rc = environment.CoordinateGroupCommit(state,
             static item => item.Environment.FreezeWriters(item.BusyTimeout),
             static item => item.Wal.SynchronizeAndPromoteLatest(
                 item.Flags, item.RequiredFrame),
             collectionWindowMilliseconds: collectionDelay,
-            maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096));
+            maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096),
+            adaptiveCollectionWindowMicroseconds: adaptiveDelayMicroseconds);
         return rc == ResultCode.OK
             ? wal.ObservePromotedBatch(requiredFrame)
             : rc;
@@ -1538,6 +1565,12 @@ public sealed class SatsaviConnection : IDisposable
             GroupCommitMaxBatchSize = environment.GroupCommitMaxBatchSize,
             GroupCommitBarrierMilliseconds = environment.GroupCommitBarrierMilliseconds,
             GroupCommitCollectionWaitMilliseconds = environment.GroupCommitCollectionWaitMilliseconds,
+            FullSyncCalls = io.FullSyncCalls,
+            WalFrameWriteMicroseconds = storage.WalFrameWriteMicroseconds,
+            WalSyncMicroseconds = storage.WalSyncMicroseconds,
+            WalStageMicroseconds = storage.WalStageMicroseconds,
+            WalPublishMicroseconds = storage.WalPublishMicroseconds,
+            SnapshotRefreshMicroseconds = storage.SnapshotRefreshMicroseconds,
         };
     }
 

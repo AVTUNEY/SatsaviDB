@@ -28,7 +28,9 @@ internal static class DdlCompiler
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
-        if (!ct.IfNotExists || schema.FindTable(ct.Table, ct.Schema ?? "main") == null)
+        bool createsTable = !ct.IfNotExists ||
+            schema.FindTable(ct.Table, ct.Schema ?? "main") == null;
+        if (createsTable)
         {
 
             var ti = new TableInfo { Name = ct.Table, Schema = ct.Schema ?? "main", IsView = ct.IsView };
@@ -306,6 +308,7 @@ internal static class DdlCompiler
             }
         }
 
+        if (createsTable) EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -342,6 +345,7 @@ internal static class DdlCompiler
             b.AddOp1(Opcode.Close, 0);
         }
 
+        if (tableExists || !dt.IfExists) EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -451,6 +455,7 @@ internal static class DdlCompiler
             b.AddOp1(Opcode.Close, 2);
         }
 
+        EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -493,6 +498,7 @@ internal static class DdlCompiler
             }
         }
 
+        if (indexExists || !di.IfExists) EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
@@ -632,6 +638,7 @@ internal static class DdlCompiler
                             if (ix.ColumnIndexes[ki] > dropIdx) ix.ColumnIndexes[ki]--;
                     }
 
+                    EmitSchemaCookieIncrement(b);
                     b.AddOp0(Opcode.Halt);
                     break;
                 }
@@ -663,12 +670,21 @@ internal static class DdlCompiler
                     break;
                 }
         }
+        EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
 
     private static bool ExprReferencesColumn(Expr? e, string colName)
         => PhysicalSelectCompiler.ExprReferencesColumn(e, colName);
+
+    private static void EmitSchemaCookieIncrement(VdbeBuilder b)
+    {
+        int cookie = b.AllocReg(1);
+        b.AddOp3(Opcode.ReadCookie, 0, cookie, 1);
+        b.AddOp2(Opcode.AddImm, cookie, 1);
+        b.AddOp3(Opcode.SetCookie, 0, cookie, 1);
+    }
 
     private static string ReconstructCreateTableSql(CreateTableStmt ct)
         => PhysicalSelectCompiler.ReconstructCreateTableSql(ct);

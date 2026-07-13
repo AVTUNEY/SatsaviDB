@@ -1,7 +1,7 @@
 param(
     [string]$Configuration = "Release",
     [int]$Rows = 2000,
-    [int]$Iterations = 3,
+    [int]$Iterations = 30,
     [switch]$NoBuild
 )
 
@@ -16,7 +16,7 @@ $output = & dotnet run --project "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.cspr
     -c $Configuration --no-build -- `
     --rows $Rows --iterations $Iterations --warmup 1 --runs 2 `
     --scenario "indexed_point,batched_commit,checkpoint,concurrent_autocommit" `
-    --writers "1,2,4,8,16" `
+    --writers "1,2,4,8,16,32" `
     --storage file --journal wal --no-sqlite --instrument-vfs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -25,14 +25,23 @@ $rowsData = @($output | Where-Object { $_ -match '^satsavi,' } | ConvertFrom-Csv
 if ($rowsData.Count -eq 0) { throw "Benchmark produced no SatsaviDB rows." }
 
 $limits = @{
-    indexed_point = 50.0
-    batched_commit = 2000.0
-    checkpoint = 2000.0
-    concurrent_autocommit_w1 = 2000.0
-    concurrent_autocommit_w2 = 2000.0
-    concurrent_autocommit_w4 = 2000.0
-    concurrent_autocommit_w8 = 2000.0
-    concurrent_autocommit_w16 = 2000.0
+    indexed_point = 2.0
+    batched_commit = 20.0
+    checkpoint = 25.0
+    concurrent_autocommit_w1 = 10.0
+    concurrent_autocommit_w2 = 15.0
+    concurrent_autocommit_w4 = 30.0
+    concurrent_autocommit_w8 = 75.0
+    concurrent_autocommit_w16 = 150.0
+    concurrent_autocommit_w32 = 300.0
+}
+$throughputLimits = @{
+    concurrent_autocommit_w1 = 300.0
+    concurrent_autocommit_w2 = 500.0
+    concurrent_autocommit_w4 = 700.0
+    concurrent_autocommit_w8 = 600.0
+    concurrent_autocommit_w16 = 400.0
+    concurrent_autocommit_w32 = 250.0
 }
 $failures = @()
 foreach ($row in $rowsData) {
@@ -47,19 +56,29 @@ foreach ($row in $rowsData) {
     if ($row.scenario -match '^concurrent_autocommit_w(\d+)$') {
         $writers = [int]$Matches[1]
         $throughput = [double]::Parse($row.rows_per_sec, [Globalization.CultureInfo]::InvariantCulture)
-        if ($throughput -lt 25.0) {
-            $failures += "$($row.scenario) throughput $throughput commits/s is below 25 commits/s"
+        $minimumThroughput = $throughputLimits[$row.scenario]
+        if ($throughput -lt $minimumThroughput) {
+            $failures += "$($row.scenario) throughput $throughput commits/s is below $minimumThroughput commits/s"
         }
         $syncs = [long]::Parse($row.vfs_sync_calls, [Globalization.CultureInfo]::InvariantCulture)
+        $fullSyncs = [long]::Parse($row.vfs_full_sync_calls, [Globalization.CultureInfo]::InvariantCulture)
         $commits = [long]::Parse($row.rows, [Globalization.CultureInfo]::InvariantCulture)
+        if ($syncs -le 0 -or $fullSyncs -ne $syncs) {
+            $failures += "$($row.scenario) did not use FULL durability for every sync: syncs=$syncs full=$fullSyncs"
+        }
         if ($writers -gt 1 -and $syncs -ge $commits) {
             $failures += "$($row.scenario) used $syncs syncs for $commits commits; group commit did not batch"
+        }
+        $writes = [long]::Parse($row.vfs_write_calls, [Globalization.CultureInfo]::InvariantCulture)
+        $writeLimit = $commits + [Math]::Max(16, [long]($commits / 10))
+        if ($writes -gt $writeLimit) {
+            $failures += "$($row.scenario) used $writes WAL writes for $commits commits; contiguous frame writes regressed"
         }
     }
 }
 
 if ($failures.Count -gt 0) {
-    $failures | ForEach-Object { Write-Error $_ }
+    $failures | ForEach-Object { Write-Host "ERROR: $_" -ForegroundColor Red }
     exit 1
 }
 

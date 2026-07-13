@@ -76,6 +76,30 @@ public class DatabaseSchema
 
     public IEnumerable<IndexInfo> AllIndexes() => _indexes.Values;
 
+    internal void ResetMainSchema()
+    {
+        var mainTables = _tables.Values
+            .Where(static table => string.Equals(table.Schema, "main",
+                StringComparison.OrdinalIgnoreCase))
+            .Select(static table => table.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string indexName in _indexes.Values
+            .Where(index => mainTables.Contains(index.TableName))
+            .Select(static index => index.Name).ToArray())
+            DropIndex(indexName);
+        foreach (string triggerName in _triggers.Values
+            .Where(trigger => mainTables.Contains(trigger.Table))
+            .Select(static trigger => trigger.Name).ToArray())
+            DropTrigger(triggerName);
+        foreach (string key in _tables
+            .Where(pair => string.Equals(pair.Value.Schema, "main",
+                StringComparison.OrdinalIgnoreCase))
+            .Select(static pair => pair.Key).ToArray())
+            _tables.Remove(key);
+        SchemaVersion++;
+        StatisticsVersion++;
+    }
+
     public void DropIndex(string name)
     {
         if (_indexes.TryGetValue(name, out var idx))

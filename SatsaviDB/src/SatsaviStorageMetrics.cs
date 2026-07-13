@@ -31,6 +31,12 @@ public readonly record struct SatsaviStorageMetrics(
     public int GroupCommitMaxBatchSize { get; init; }
     public long GroupCommitBarrierMilliseconds { get; init; }
     public long GroupCommitCollectionWaitMilliseconds { get; init; }
+    public long FullSyncCalls { get; init; }
+    public long WalFrameWriteMicroseconds { get; init; }
+    public long WalSyncMicroseconds { get; init; }
+    public long WalStageMicroseconds { get; init; }
+    public long WalPublishMicroseconds { get; init; }
+    public long SnapshotRefreshMicroseconds { get; init; }
     public double GroupCommitAverageBatchSize
         => GroupCommitBatches == 0
             ? 0

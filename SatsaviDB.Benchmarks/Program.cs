@@ -195,6 +195,30 @@ internal static class Program
                 journalCmd.ExecuteNonQuery();
             }
             Exec(sqlite, $"PRAGMA synchronous={options.SynchronousMode}");
+            using (var verify = sqlite.CreateCommand())
+            {
+                verify.CommandText = "PRAGMA synchronous";
+                int actualSync = Convert.ToInt32(verify.ExecuteScalar());
+                int expectedSync = options.SynchronousMode switch
+                {
+                    "OFF" => 0,
+                    "NORMAL" => 1,
+                    "FULL" => 2,
+                    "EXTRA" => 3,
+                    _ => 2,
+                };
+                if (actualSync != expectedSync)
+                    throw new InvalidOperationException(
+                        $"SQLite synchronous mode mismatch: expected {expectedSync}, got {actualSync}.");
+                if (options.JournalMode == "wal" && options.StorageMode == "file")
+                {
+                    verify.CommandText = "PRAGMA journal_mode";
+                    string actualJournal = Convert.ToString(verify.ExecuteScalar()) ?? "";
+                    if (!string.Equals(actualJournal, "wal", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException(
+                            $"SQLite journal mode mismatch: expected WAL, got {actualJournal}.");
+                }
+            }
             Seed(sqlite, options.Rows);
 
             foreach (var benchmark in benchmarks)

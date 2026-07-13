@@ -110,13 +110,21 @@ internal sealed class DatabaseEnvironment
         Func<TState, IDisposable> freezeWriters,
         Func<TState, ResultCode> synchronizeAndPromote,
         int collectionWindowMilliseconds = 2,
-        int maxBatchSize = 64)
+        int maxBatchSize = 64,
+        int adaptiveCollectionWindowMicroseconds = 0)
         => _groupCommit.Commit(state, freezeWriters, synchronizeAndPromote,
-            collectionWindowMilliseconds, maxBatchSize);
+            collectionWindowMilliseconds, maxBatchSize,
+            adaptiveCollectionWindowMicroseconds);
 
     internal void RecordDirectWalCommit() => _groupCommit.RecordDirectCommit();
-    internal int RecommendedGroupCommitDelayMilliseconds
-        => _groupCommit.RecommendedCollectionDelayMilliseconds;
+    internal int RecommendedGroupCommitDelayMicroseconds
+    {
+        get
+        {
+            int waiting = _writerQueue.Metrics().WaitingWriters;
+            return _groupCommit.RecommendedCollectionDelayMicroseconds(waiting);
+        }
+    }
 
     internal EnvironmentMetrics Metrics()
     {
@@ -350,9 +358,24 @@ internal sealed class DatabaseEnvironment
         private long _barrierTicks;
         private long _collectionTicks;
         private int _lastBatchSize;
+        private long _lastSubmissionTicks;
+        private long _averageArrivalTicks;
 
-        internal int RecommendedCollectionDelayMilliseconds
-            => Volatile.Read(ref _lastBatchSize) > 1 ? 1 : 0;
+        internal int RecommendedCollectionDelayMicroseconds(int waitingWriters)
+        {
+            if (waitingWriters >= 8) return 2_000;
+            if (waitingWriters >= 4) return 1_000;
+            if (waitingWriters > 0)
+            {
+                long arrivalTicks = Volatile.Read(ref _averageArrivalTicks);
+                long oneMillisecond = System.Diagnostics.Stopwatch.Frequency / 1000;
+                return arrivalTicks > 0 && arrivalTicks < oneMillisecond ? 500 : 250;
+            }
+
+            // A historical burst must not tax a sequential writer once the
+            // admission queue has drained; there is nobody available to join.
+            return 0;
+        }
 
         internal ResultCode Commit(Func<IDisposable> freezeWriters,
             Func<ResultCode> synchronizeAndPromote, int collectionWindowMilliseconds,
@@ -365,7 +388,8 @@ internal sealed class DatabaseEnvironment
         internal ResultCode Commit<TState>(TState state,
             Func<TState, IDisposable> freezeWriters,
             Func<TState, ResultCode> synchronizeAndPromote,
-            int collectionWindowMilliseconds, int maxBatchSize)
+            int collectionWindowMilliseconds, int maxBatchSize,
+            int adaptiveCollectionWindowMicroseconds = 0)
         {
             Batch batch;
             bool leader;
@@ -373,6 +397,15 @@ internal sealed class DatabaseEnvironment
             Interlocked.Increment(ref _submissions);
             lock (_gate)
             {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (_lastSubmissionTicks != 0)
+                {
+                    long interval = now - _lastSubmissionTicks;
+                    _averageArrivalTicks = _averageArrivalTicks == 0
+                        ? interval
+                        : ((_averageArrivalTicks * 7) + interval) / 8;
+                }
+                _lastSubmissionTicks = now;
                 if (_collecting == null)
                 {
                     batch = _collecting = new Batch
@@ -395,8 +428,10 @@ internal sealed class DatabaseEnvironment
 
             if (leader)
             {
-                if (collectionWindowMilliseconds > 0)
-                    Thread.Sleep(collectionWindowMilliseconds);
+                int collectionMicroseconds = adaptiveCollectionWindowMicroseconds > 0
+                    ? adaptiveCollectionWindowMicroseconds
+                    : Math.Max(0, collectionWindowMilliseconds) * 1000;
+                CollectArrivals(batch, collectionMicroseconds, maxBatchSize);
 
                 ResultCode result;
                 Exception? fatal = null;
@@ -461,6 +496,24 @@ internal sealed class DatabaseEnvironment
             }
 
             return batch.Result;
+        }
+
+        private static void CollectArrivals(Batch batch, int microseconds,
+            int maxBatchSize)
+        {
+            if (microseconds <= 0 || Volatile.Read(ref batch.Participants) >= maxBatchSize)
+                return;
+            long duration = Math.Max(1,
+                (long)(microseconds * (double)System.Diagnostics.Stopwatch.Frequency /
+                    1_000_000d));
+            long deadline = System.Diagnostics.Stopwatch.GetTimestamp() + duration;
+            var spinner = new SpinWait();
+            while (Volatile.Read(ref batch.Participants) < maxBatchSize &&
+                System.Diagnostics.Stopwatch.GetTimestamp() < deadline)
+            {
+                if (spinner.Count < 8) spinner.SpinOnce();
+                else Thread.Yield();
+            }
         }
 
         internal void RecordDirectCommit() => Interlocked.Increment(ref _directCommits);

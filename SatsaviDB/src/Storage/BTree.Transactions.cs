@@ -111,6 +111,7 @@ internal sealed partial class BTree
                 {
                     bt.Page1?.DbPage?.Let(bt.Pager.Unref);
                     bt.Page1 = null;
+                    bt.Pager.InvalidateCachedPage(1);
                 }
                 return ResultCode.OK;
             }
@@ -125,7 +126,7 @@ internal sealed partial class BTree
 
     public ResultCode RefreshWriterSnapshot()
     {
-        var rc = RefreshReadSnapshot(forceCacheReload: true);
+        var rc = RefreshReadSnapshot();
         if (rc != ResultCode.OK) return rc;
         var bt = Bt!;
         rc = bt.Pager!.RefreshWalWriterSnapshot();
@@ -133,6 +134,17 @@ internal sealed partial class BTree
         bt.Pager.PageCount(out int pageCount);
         bt.NPage = (uint)Math.Max(0, pageCount);
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+        if (bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
+        {
+            if (pageOneChanged)
+            {
+                bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+                bt.Page1 = null;
+                bt.Pager.InvalidateCachedPage(1);
+            }
+            return ResultCode.OK;
+        }
+
         bt.Page1?.DbPage?.Let(bt.Pager.Unref);
         bt.Page1 = null;
         bt.Pager.ClearCache();
@@ -146,6 +158,19 @@ internal sealed partial class BTree
         if (rc == ResultCode.OK)
             _statementSnapshotReady = true;
         return rc;
+    }
+
+    internal ResultCode ReadSchemaCookie(out uint cookie)
+    {
+        cookie = 0;
+        var bt = Bt!;
+        if (bt.Page1 == null)
+        {
+            var rc = LockBtree();
+            if (rc != ResultCode.OK) return rc;
+        }
+        GetMeta(BTreeConstants.SchemaVersion, out cookie);
+        return ResultCode.OK;
     }
 
     public ResultCode CommitPhaseOne(string? superJournal)

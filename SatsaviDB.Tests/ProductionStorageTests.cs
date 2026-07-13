@@ -358,6 +358,12 @@ public sealed class ProductionStorageTests
             Assert.True(beforeCheckpoint.WalBytes > 32);
             Assert.True(beforeCheckpoint.WriteCalls > 0);
             Assert.True(beforeCheckpoint.BytesWritten > 0);
+            Assert.True(beforeCheckpoint.FullSyncCalls > 0);
+            Assert.Equal(beforeCheckpoint.SyncCalls, beforeCheckpoint.FullSyncCalls);
+            Assert.True(beforeCheckpoint.WalFrameWriteMicroseconds > 0);
+            Assert.True(beforeCheckpoint.WalSyncMicroseconds > 0);
+            Assert.True(beforeCheckpoint.WalStageMicroseconds > 0);
+            Assert.True(beforeCheckpoint.WalPublishMicroseconds > 0);
 
             DbHelper.Query(owner, "PRAGMA wal_checkpoint");
             var afterCheckpoint = owner.GetStorageMetrics();
@@ -428,6 +434,57 @@ public sealed class ProductionStorageTests
         {
             connection.Dispose();
             DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
+    public void CrossConnectionDdl_ReloadsSchemaButDataCommitKeepsPreparedStatementValid()
+    {
+        var (owner, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string path = Path.Combine(tempDir, "test.satsavi");
+        try
+        {
+            DbHelper.Exec(owner, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(owner, "CREATE TABLE original(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(owner, "INSERT INTO original VALUES (1, 'one')");
+            using var observer = DbHelper.OpenFile(path);
+
+            using var prepared = observer.CreateCommand();
+            prepared.CommandText = "SELECT value FROM original WHERE id = ?1";
+            prepared.Prepare();
+            var id = prepared.Parameters.AddWithValue("?1", 1);
+            Assert.Equal("one", ReadSingleString(prepared));
+
+            DbHelper.Exec(owner, "UPDATE original SET value = 'updated' WHERE id = 1");
+            id.SetInt64(1);
+            Assert.Equal("updated", ReadSingleString(prepared));
+
+            long beforeCookie = Convert.ToInt64(DbHelper.Scalar(observer,
+                "PRAGMA schema_version"));
+            DbHelper.Exec(owner,
+                "CREATE TABLE remote_table(id INTEGER PRIMARY KEY, amount INTEGER)");
+            DbHelper.Exec(owner, "INSERT INTO remote_table VALUES (7, 70)");
+            Assert.Equal("70", DbHelper.Scalar(observer,
+                "SELECT amount FROM remote_table WHERE id = 7"));
+            long afterCookie = Convert.ToInt64(DbHelper.Scalar(observer,
+                "PRAGMA schema_version"));
+            Assert.True(afterCookie > beforeCookie);
+
+            DbHelper.Exec(owner, "DROP TABLE original");
+            Assert.Throws<SatsaviException>(() =>
+                DbHelper.Query(observer, "SELECT * FROM original"));
+        }
+        finally
+        {
+            owner.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+
+        static string ReadSingleString(SatsaviCommand command)
+        {
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+            return reader.GetString(0)!;
         }
     }
 

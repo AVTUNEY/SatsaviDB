@@ -845,6 +845,14 @@ internal sealed class Pager : IDisposable
         }
         return true;
     }
+
+    internal void InvalidateCachedPage(uint pgno)
+    {
+        var page = _pcache.Fetch(pgno, create: false);
+        if (page == null) return;
+        _pcache.Release(page);
+        _pcache.Drop(page);
+    }
     public long WalSnapshotVersion => _wal?.SnapshotVersion ?? 0;
     internal ulong WalSnapshotSequence => _wal?.SnapshotSequence ?? 0;
     internal ulong WalPublishedSequence => _wal?.PublishedSequence ?? 0;
@@ -853,14 +861,23 @@ internal sealed class Pager : IDisposable
 
     public (int WalFrames, long WalBytes, long CheckpointAttempts,
         long CheckpointCompletions, long CheckpointBusy, long Recoveries,
-        long LockContentions, long LockWaitMilliseconds) OperationalMetrics()
-        => (_wal?.Callback() ?? 0, _wal?.FileSize ?? 0,
+        long LockContentions, long LockWaitMilliseconds,
+        long WalFrameWriteMicroseconds, long WalSyncMicroseconds,
+        long WalStageMicroseconds, long WalPublishMicroseconds,
+        long SnapshotRefreshMicroseconds) OperationalMetrics()
+    {
+        var timing = _wal?.CommitTimingMetrics() ?? default;
+        return (_wal?.Callback() ?? 0, _wal?.FileSize ?? 0,
             Interlocked.Read(ref _checkpointAttempts),
             Interlocked.Read(ref _checkpointCompletions),
             Interlocked.Read(ref _checkpointBusy),
             Interlocked.Read(ref _recoveries),
             Interlocked.Read(ref _lockContentions),
-            Interlocked.Read(ref _lockWaitMilliseconds));
+            Interlocked.Read(ref _lockWaitMilliseconds),
+            timing.FrameWriteMicroseconds, timing.SyncMicroseconds,
+            timing.StageMicroseconds, timing.PublishMicroseconds,
+            timing.SnapshotRefreshMicroseconds);
+    }
 
     internal void RecordExternalLockContention(long waitMilliseconds)
     {

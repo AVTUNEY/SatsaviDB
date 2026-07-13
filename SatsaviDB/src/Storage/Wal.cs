@@ -42,6 +42,12 @@ internal sealed class Wal
 
     private uint _savedNFrames;
     private ulong _stagedSequence;
+    private long _frameWriteTicks;
+    private long _syncTicks;
+    private long _stageTicks;
+    private long _publishTicks;
+    private long _snapshotRefreshTicks;
+    private byte[]? _frameWriteBuffer;
 
     public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize)
     {
@@ -110,41 +116,65 @@ internal sealed class Wal
         _sharedIndex = null;
         _fd?.Dispose();
         _fd = null;
+        _frameWriteBuffer = null;
         return ResultCode.OK;
     }
 
     public ResultCode Sync(SyncFlags flags)
-        => _fd?.Sync(flags) ?? ResultCode.OK;
+    {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return _fd?.Sync(flags) ?? ResultCode.OK; }
+        finally
+        {
+            Interlocked.Add(ref _syncTicks,
+                System.Diagnostics.Stopwatch.GetTimestamp() - started);
+        }
+    }
 
     public ResultCode PublishCommit()
     {
-        if (_sharedIndex == null) return ResultCode.OK;
-        if (!_sharedIndex.TryPublish(_snapshotSequence, _generation, _salt1, _salt2,
-            _nFrames, _dbSize, out var published, _frames))
-            return ResultCode.Busy;
-        _snapshotSequence = published.Sequence;
-        return ResultCode.OK;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null) return ResultCode.OK;
+            if (!_sharedIndex.TryPublish(_snapshotSequence, _generation, _salt1, _salt2,
+                _nFrames, _dbSize, out var published, _frames))
+                return ResultCode.Busy;
+            _snapshotSequence = published.Sequence;
+            return ResultCode.OK;
+        }
+        finally { RecordTicks(ref _publishTicks, started); }
     }
 
     public ResultCode StageCommit()
     {
-        if (_sharedIndex == null) return ResultCode.OK;
-        if (!_sharedIndex.TryStage(_snapshotSequence, _generation, _salt1, _salt2,
-            _nFrames, _dbSize, out var staged, _frames))
-            return ResultCode.Busy;
-        _stagedSequence = staged.Sequence;
-        return ResultCode.OK;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null) return ResultCode.OK;
+            if (!_sharedIndex.TryStage(_snapshotSequence, _generation, _salt1, _salt2,
+                _nFrames, _dbSize, out var staged, _frames))
+                return ResultCode.Busy;
+            _stagedSequence = staged.Sequence;
+            return ResultCode.OK;
+        }
+        finally { RecordTicks(ref _stageTicks, started); }
     }
 
     public ResultCode PromoteStagedCommit()
     {
-        if (_sharedIndex == null || _stagedSequence == 0) return ResultCode.OK;
-        if (!_sharedIndex.TryPromoteStaged(_snapshotSequence, _stagedSequence,
-            out var published, _frames))
-            return ResultCode.Busy;
-        _snapshotSequence = published.Sequence;
-        _stagedSequence = 0;
-        return ResultCode.OK;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null || _stagedSequence == 0) return ResultCode.OK;
+            if (!_sharedIndex.TryPromoteStaged(_snapshotSequence, _stagedSequence,
+                out var published, _frames))
+                return ResultCode.Busy;
+            _snapshotSequence = published.Sequence;
+            _stagedSequence = 0;
+            return ResultCode.OK;
+        }
+        finally { RecordTicks(ref _publishTicks, started); }
     }
 
     public void AbandonStagedCommit()
@@ -211,14 +241,19 @@ internal sealed class Wal
             return rc;
         }
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
-        if (_sharedIndex == null) return ResultCode.OK;
-        if (_sharedIndex.TryPromoteLatestStaged(out var promoted))
-            return promoted.CommittedFrame >= requiredFrame ? ResultCode.OK : ResultCode.Busy;
-        var published = _sharedIndex.ReadState();
-        return published.Generation == _generation && published.Salt1 == _salt1 &&
-            published.Salt2 == _salt2 && published.CommittedFrame >= requiredFrame
-            ? ResultCode.OK
-            : ResultCode.Busy;
+        long publishStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            if (_sharedIndex == null) return ResultCode.OK;
+            if (_sharedIndex.TryPromoteLatestStaged(out var promoted))
+                return promoted.CommittedFrame >= requiredFrame ? ResultCode.OK : ResultCode.Busy;
+            var published = _sharedIndex.ReadState();
+            return published.Generation == _generation && published.Salt1 == _salt1 &&
+                published.Salt2 == _salt2 && published.CommittedFrame >= requiredFrame
+                ? ResultCode.OK
+                : ResultCode.Busy;
+        }
+        finally { RecordTicks(ref _publishTicks, publishStarted); }
     }
 
     internal ResultCode ObservePromotedBatch(uint requiredFrame)
@@ -228,7 +263,9 @@ internal sealed class Wal
             published.Salt2 != _salt2 || published.CommittedFrame < requiredFrame)
             return ResultCode.Busy;
         _stagedSequence = 0;
-        return RefreshSnapshot();
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return RefreshSnapshot(); }
+        finally { RecordTicks(ref _snapshotRefreshTicks, started); }
     }
 
     private void DiscardStagedBatch()
@@ -354,6 +391,7 @@ internal sealed class Wal
     {
         if (_fd == null) return ResultCode.IoErr;
 
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
         _indexLock.EnterWriteLock();
         try
         {
@@ -361,7 +399,11 @@ internal sealed class Wal
             uint frameNo = _nFrames;
             long offset = FrameOffset(frameNo);
 
-            Span<byte> hdr = stackalloc byte[FrameHeaderSize];
+            _frameWriteBuffer ??= GC.AllocateUninitializedArray<byte>(
+                FrameHeaderSize + _pageSize);
+            Span<byte> frame = _frameWriteBuffer.AsSpan(
+                0, FrameHeaderSize + _pageSize);
+            Span<byte> hdr = frame[..FrameHeaderSize];
             BinaryPrimitives.WriteUInt32BigEndian(hdr, pgno);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[4..], commitDbSize);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[8..], _salt1);
@@ -371,13 +413,24 @@ internal sealed class Wal
             BinaryPrimitives.WriteUInt32BigEndian(hdr[16..], c1);
             BinaryPrimitives.WriteUInt32BigEndian(hdr[20..], c2);
 
-            var rc = _fd.Write(hdr, FrameHeaderSize, offset);
-            if (rc != ResultCode.OK) { _nFrames--; return rc; }
-            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameHeaderWrite);
-
-            rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
-            if (rc != ResultCode.OK) { _nFrames--; return rc; }
-            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameDataWrite);
+            ResultCode rc;
+            if (PagerCrashInjection.IsConfigured)
+            {
+                // Preserve deterministic header/data crash boundaries during
+                // fault campaigns. Production writes use one contiguous call.
+                rc = _fd.Write(hdr, FrameHeaderSize, offset);
+                if (rc != ResultCode.OK) { _nFrames--; return rc; }
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameHeaderWrite);
+                rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
+                if (rc != ResultCode.OK) { _nFrames--; return rc; }
+                PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameDataWrite);
+            }
+            else
+            {
+                data.CopyTo(frame[FrameHeaderSize..]);
+                rc = _fd.Write(frame, frame.Length, offset);
+                if (rc != ResultCode.OK) { _nFrames--; return rc; }
+            }
 
             _index[pgno] = frameNo;
             _frames.Add((frameNo, pgno));
@@ -388,8 +441,26 @@ internal sealed class Wal
         finally
         {
             _indexLock.ExitWriteLock();
+            RecordTicks(ref _frameWriteTicks, started);
         }
     }
+
+    internal (long FrameWriteMicroseconds, long SyncMicroseconds,
+        long StageMicroseconds, long PublishMicroseconds,
+        long SnapshotRefreshMicroseconds) CommitTimingMetrics()
+        => (ToMicroseconds(Volatile.Read(ref _frameWriteTicks)),
+            ToMicroseconds(Volatile.Read(ref _syncTicks)),
+            ToMicroseconds(Volatile.Read(ref _stageTicks)),
+            ToMicroseconds(Volatile.Read(ref _publishTicks)),
+            ToMicroseconds(Volatile.Read(ref _snapshotRefreshTicks)));
+
+    private static void RecordTicks(ref long target, long started)
+        => Interlocked.Add(ref target,
+            System.Diagnostics.Stopwatch.GetTimestamp() - started);
+
+    private static long ToMicroseconds(long ticks)
+        => (long)(ticks * 1_000_000d /
+            System.Diagnostics.Stopwatch.Frequency);
 
     public ResultCode SavePoint(out uint walData)
     {

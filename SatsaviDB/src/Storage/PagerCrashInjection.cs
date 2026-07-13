@@ -35,6 +35,8 @@ internal static class PagerCrashInjection
 {
     private static Func<PagerCrashPoint, bool>? s_shouldCrash;
 
+    internal static bool IsConfigured => Volatile.Read(ref s_shouldCrash) != null;
+
     public static void Configure(Func<PagerCrashPoint, bool>? shouldCrash)
         => s_shouldCrash = shouldCrash;
 
