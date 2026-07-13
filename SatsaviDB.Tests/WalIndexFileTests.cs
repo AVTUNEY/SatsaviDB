@@ -193,6 +193,46 @@ public sealed class WalIndexFileTests
     }
 
     [Fact]
+    public void LatestStagedPromotion_MergesDeltaWithPublishedFrameMap()
+    {
+        string directory = CreateDirectory();
+        string database = Path.Combine(directory, "staged-delta.satsavi");
+        try
+        {
+            using var index = new WalIndexFile(database);
+            var frames = new List<(uint FrameNo, uint Pgno)>
+            {
+                (1, 11), (2, 12),
+            };
+            var initial = index.Publish(8, 51, 52, 2, 3, frames);
+
+            frames.Add((3, 13));
+            Assert.True(index.TryStage(initial.Sequence, 8, 51, 52, 3, 4,
+                out var first, frames));
+            Assert.Equal((uint)3, first.FirstMappedFrame);
+
+            frames.Add((4, 14));
+            Assert.True(index.TryStage(initial.Sequence, 8, 51, 52, 4, 5,
+                out var second, frames));
+            Assert.Equal((uint)3, second.FirstMappedFrame);
+            Assert.True(index.TryPromoteLatestStaged(out var promoted));
+            Assert.Equal((uint)1, promoted.FirstMappedFrame);
+            Assert.Equal((uint)4, promoted.MappedFrameCount);
+
+            var changes = new List<WalFrameMapEntry>();
+            Assert.True(index.TryReadFrameMap(promoted, 0, changes));
+            Assert.Equal(new[] { 1u, 2u, 3u, 4u },
+                changes.Select(change => change.FrameNo));
+            Assert.Equal(new[] { 11u, 12u, 13u, 14u },
+                changes.Select(change => change.PageNo));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
     public void CorruptSharedHeaders_AreReconstructedFromCommittedWal()
     {
         string directory = CreateDirectory();

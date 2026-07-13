@@ -110,7 +110,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
             prior.Generation == generation && prior.Salt1 == salt1 && prior.Salt2 == salt2 &&
             committedFrame >= prior.CommittedFrame;
         ulong nextSequence = prior.Sequence + 1;
-        uint firstMappedFrame = WriteCompleteFrameMap(committedFrame, frames);
+        uint firstMappedFrame = WriteStagedFrameMap(published, prior,
+            extendsBatch, committedFrame, frames);
         staged = new WalStagedState(nextSequence, expectedPublishedSequence,
             generation, salt1, salt2, committedFrame, databasePages, firstMappedFrame,
             ownerProcessId, extendsBatch ? prior.CommitCount + 1 : 1);
@@ -152,12 +153,24 @@ internal sealed unsafe class WalIndexFile : IDisposable
             return false;
         }
 
-        uint mappedCount = staged.FirstMappedFrame == 0
+        uint retainedFirst = staged.CommittedFrame >= FrameMapCapacity
+            ? staged.CommittedFrame - FrameMapCapacity + 1
+            : 1;
+        bool extendsPublishedMap = prior.Generation == staged.Generation &&
+            prior.Salt1 == staged.Salt1 && prior.Salt2 == staged.Salt2 &&
+            prior.CommittedFrame < staged.CommittedFrame &&
+            prior.FirstMappedFrame != 0 && prior.MappedFrameCount != 0 &&
+            staged.FirstMappedFrame != 0 &&
+            staged.FirstMappedFrame <= prior.CommittedFrame + 1;
+        uint firstMappedFrame = staged.FirstMappedFrame;
+        if (extendsPublishedMap)
+            firstMappedFrame = Math.Max(retainedFirst, prior.FirstMappedFrame);
+        uint mappedCount = firstMappedFrame == 0
             ? 0
-            : staged.CommittedFrame - staged.FirstMappedFrame + 1;
+            : staged.CommittedFrame - firstMappedFrame + 1;
         published = new WalIndexState(prior.Sequence + 1, staged.Generation,
             staged.Salt1, staged.Salt2, staged.CommittedFrame, staged.DatabasePages,
-            staged.FirstMappedFrame, mappedCount);
+            firstMappedFrame, mappedCount);
         long offset = (published.Sequence & 1) == 0 ? 0 : HeaderSize;
         Span<byte> header = stackalloc byte[HeaderSize];
         EncodeHeader(header, published);
@@ -260,16 +273,35 @@ internal sealed unsafe class WalIndexFile : IDisposable
         return next;
     }
 
-    private uint WriteCompleteFrameMap(uint committedFrame,
+    private uint WriteStagedFrameMap(WalIndexState published,
+        WalStagedState prior, bool extendsBatch, uint committedFrame,
         IReadOnlyList<(uint FrameNo, uint Pgno)> frames)
     {
         if (committedFrame == 0 || frames.Count == 0) return 0;
-        uint firstMappedFrame = committedFrame >= FrameMapCapacity
+        uint retainedFirst = committedFrame >= FrameMapCapacity
             ? committedFrame - FrameMapCapacity + 1
             : 1;
+        uint firstMappedFrame;
+        uint writeFirst;
+        if (extendsBatch)
+        {
+            if (prior.FirstMappedFrame == 0) return 0;
+            firstMappedFrame = Math.Max(retainedFirst, prior.FirstMappedFrame);
+            writeFirst = Math.Max(firstMappedFrame, prior.CommittedFrame + 1);
+        }
+        else
+        {
+            // Published entries are already present in the shared ring. A
+            // staged snapshot only needs the transaction frames that follow
+            // its published base, not a rewrite of the full WAL history.
+            firstMappedFrame = Math.Max(retainedFirst, published.CommittedFrame + 1);
+            writeFirst = firstMappedFrame;
+        }
+
+        if (writeFirst > committedFrame) return firstMappedFrame;
         Span<byte> entry = stackalloc byte[FrameMapEntrySize];
         int source = frames.Count - 1;
-        for (uint frameNo = committedFrame; frameNo >= firstMappedFrame; frameNo--)
+        for (uint frameNo = committedFrame; frameNo >= writeFirst; frameNo--)
         {
             while (source >= 0 && frames[source].FrameNo > frameNo) source--;
             if (source < 0 || frames[source].FrameNo != frameNo)
@@ -279,7 +311,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
             long mapOffset = FrameMapBaseOffset +
                 (frameNo % FrameMapCapacity) * FrameMapEntrySize;
             RandomAccess.Write(_stream.SafeFileHandle, entry, mapOffset);
-            if (frameNo == firstMappedFrame) break;
+            if (frameNo == writeFirst) break;
             source--;
         }
         return firstMappedFrame;
