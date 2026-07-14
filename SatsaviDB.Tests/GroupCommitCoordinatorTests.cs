@@ -34,7 +34,7 @@ public sealed class GroupCommitCoordinatorTests
             }
             using var ready = new CountdownEvent(writerCount);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, writerCount).Select(writer => Task.Run(() =>
+            var tasks = Enumerable.Range(0, writerCount).Select(writer => StartLongRunning(() =>
             {
                 var connection = connections[writer];
                 ready.Signal();
@@ -109,7 +109,7 @@ public sealed class GroupCommitCoordinatorTests
 
             using var ready = new CountdownEvent(writerCount);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, writerCount).Select(writer => Task.Run(() =>
+            var tasks = Enumerable.Range(0, writerCount).Select(writer => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -153,7 +153,7 @@ public sealed class GroupCommitCoordinatorTests
         {
             using var ready = new CountdownEvent(6);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, 6).Select(_ => Task.Run(() =>
+            var tasks = Enumerable.Range(0, 6).Select(_ => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -194,7 +194,7 @@ public sealed class GroupCommitCoordinatorTests
             int barriers = 0;
             using var ready = new CountdownEvent(8);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+            var tasks = Enumerable.Range(0, 8).Select(_ => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -238,7 +238,7 @@ public sealed class GroupCommitCoordinatorTests
         {
             using var ready = new CountdownEvent(4);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+            var tasks = Enumerable.Range(0, 4).Select(_ => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -259,6 +259,14 @@ public sealed class GroupCommitCoordinatorTests
             DbHelper.DeleteDirectoryRecursive(directory);
         }
     }
+
+    private static Task StartLongRunning(Action action)
+        => Task.Factory.StartNew(action, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static Task<T> StartLongRunning<T>(Func<T> action)
+        => Task.Factory.StartNew(action, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private sealed class NoopDisposable : IDisposable
     {
