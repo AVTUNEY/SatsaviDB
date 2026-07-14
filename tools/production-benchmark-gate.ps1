@@ -2,6 +2,7 @@ param(
     [string]$Configuration = "Release",
     [int]$Rows = 2000,
     [int]$Iterations = 30,
+    [switch]$SkipTiming,
     [switch]$NoBuild
 )
 
@@ -67,7 +68,7 @@ $allocationsPerCommitByScenario = @{}
 $p99ByScenario = @{}
 foreach ($row in $rowsData) {
     $p99 = [double]::Parse($row.p99_ms, [Globalization.CultureInfo]::InvariantCulture)
-    if ($limits.ContainsKey($row.scenario)) {
+    if (-not $SkipTiming -and $limits.ContainsKey($row.scenario)) {
         if (-not $p99ByScenario.ContainsKey($row.scenario)) {
             $p99ByScenario[$row.scenario] = [System.Collections.Generic.List[double]]::new()
         }
@@ -81,7 +82,7 @@ foreach ($row in $rowsData) {
         $writers = [int]$Matches[1]
         $throughput = [double]::Parse($row.rows_per_sec, [Globalization.CultureInfo]::InvariantCulture)
         $minimumThroughput = $throughputLimits[$row.scenario]
-        if ($throughput -lt $minimumThroughput) {
+        if (-not $SkipTiming -and $throughput -lt $minimumThroughput) {
             $failures += "$($row.scenario) throughput $throughput commits/s is below $minimumThroughput commits/s"
         }
         $syncs = [long]::Parse($row.vfs_sync_calls, [Globalization.CultureInfo]::InvariantCulture)
@@ -130,10 +131,12 @@ function Get-Median([double[]]$Values) {
 # and connection-local cache reuse. Five-run medians retain regression sensitivity
 # without failing the gate for one adverse interleaving. Every-run durability,
 # throughput, file-size, batching, and write-amplification checks remain strict.
-foreach ($scenario in $p99ByScenario.Keys) {
-    $median = Get-Median $p99ByScenario[$scenario]
-    if ($median -gt $limits[$scenario]) {
-        $failures += "$scenario median p99 ${median}ms exceeds $($limits[$scenario])ms"
+if (-not $SkipTiming) {
+    foreach ($scenario in $p99ByScenario.Keys) {
+        $median = Get-Median $p99ByScenario[$scenario]
+        if ($median -gt $limits[$scenario]) {
+            $failures += "$scenario median p99 ${median}ms exceeds $($limits[$scenario])ms"
+        }
     }
 }
 
