@@ -48,10 +48,7 @@ internal static partial class PhysicalSelectCompiler
                     if (i > 0)
                         withSb.Append(", ");
 
-                    withSb.Append(processedCteDefs[i].Name)
-                        .Append(" AS (")
-                        .Append(StatementSerializer.SelectToSql(processedCteDefs[i].Body))
-                        .Append(')');
+                    withSb.Append(StatementSerializer.CteToSql(processedCteDefs[i]));
                 }
 
                 if (withSb.Length > 0)

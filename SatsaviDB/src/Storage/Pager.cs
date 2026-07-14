@@ -200,8 +200,15 @@ internal sealed class Pager : IDisposable
         if (rc != ResultCode.OK) return rc;
         _fileReadEpoch++;
 
-        rc = ReadDatabaseHeaderState();
-        if (rc != ResultCode.OK) goto fail;
+        // Once WAL is open, its published snapshot is authoritative for page 1
+        // as well as every other database page. Re-reading the main-file header
+        // on each autocommit transaction adds a syscall and can only observe a
+        // checkpointed (potentially older) image.
+        if (_wal == null)
+        {
+            rc = ReadDatabaseHeaderState();
+            if (rc != ResultCode.OK) goto fail;
+        }
 
         rc = OpenExistingWalIfPresent();
         if (rc != ResultCode.OK) goto fail;
@@ -1067,11 +1074,10 @@ internal sealed class Pager : IDisposable
 
             if (pg.Pgno == 1 && pg.Data.Length >= DbHeader.DbSizeOffset + 4)
                 BinaryPrimitives.WriteUInt32BigEndian(pg.Data.AsSpan(DbHeader.DbSizeOffset), _dbSize);
-            uint commitDbSize = ReferenceEquals(pg, lastToWrite) ? _dbSize : 0;
-            var rc = _wal!.Write(pg.Pgno, pg.Data.AsSpan(0, (int)_pageSize), commitDbSize);
-            if (rc != ResultCode.OK) return rc;
         }
-        return ResultCode.OK;
+        return lastToWrite == null
+            ? ResultCode.OK
+            : _wal!.WriteBatch(dirty, lastToWrite, _dbSize);
     }
 
     private ResultCode SyncJournal()

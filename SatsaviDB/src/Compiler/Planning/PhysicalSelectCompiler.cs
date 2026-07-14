@@ -32,6 +32,9 @@ internal static partial class PhysicalSelectCompiler
         if (TryCompileRecursiveCounterMax(sel, b, ctx, initAddr))
             return;
 
+        if (TryCompileRecursiveCounterSum(sel, b, ctx, initAddr))
+            return;
+
         int cursorCount = 0;
         var sourceSetup = PreparePhysicalSources(sel, b, schema, pool, ctx, ref cursorCount);
         var cursorMap = sourceSetup.CursorMap;

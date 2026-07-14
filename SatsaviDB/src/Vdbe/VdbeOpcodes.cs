@@ -1,5 +1,10 @@
 namespace SatsaviDB.Vdbe;
 
+internal static class VdbeOpFlags
+{
+    internal const ushort InsertUseCurrentPosition = 0x01;
+}
+
 public enum Opcode
 {
     Noop = 0,
@@ -301,6 +306,9 @@ public enum Opcode
     IndexRowidKeyResult = 374,
     IndexRowidResult = 375,
     IndexCoveredResult = 376,
+    RowidListAdd = 377,
+    RowidListRead = 378,
+    PatchRecord = 379,
 }
 
 public enum P4Type : sbyte

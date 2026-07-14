@@ -8,6 +8,7 @@ param(
     [string]$OutputDir = "perf-results",
     [string]$Storage = "memory",
     [string]$Journal = "rollback",
+    [Nullable[int]]$CacheSize = $null,
     [switch]$InstrumentVfs,
     [switch]$NoBuild,
     [string]$InputCsv = ""
@@ -97,6 +98,9 @@ else {
     if ($InstrumentVfs) {
         $args += "--instrument-vfs"
     }
+    if ($null -ne $CacheSize) {
+        $args += @("--cache-size", $CacheSize.ToString([System.Globalization.CultureInfo]::InvariantCulture))
+    }
 
     $output = & dotnet @args
     $output | Set-Content -Path $rawLogPath
@@ -182,6 +186,7 @@ $report = [System.Text.StringBuilder]::new()
 [void]$report.AppendLine("- Scenario filter: $Scenario")
 [void]$report.AppendLine("- Storage: $Storage")
 [void]$report.AppendLine("- Journal: $Journal")
+[void]$report.AppendLine("- Cache size: $(if ($null -eq $CacheSize) { 'default' } else { $CacheSize })")
 [void]$report.AppendLine("- Instrument VFS: $InstrumentVfs")
 if ($rawLogPath -ne "") {
     [void]$report.AppendLine("- Raw log: ``$rawLogPath``")

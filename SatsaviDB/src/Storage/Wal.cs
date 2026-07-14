@@ -48,6 +48,7 @@ internal sealed class Wal
     private long _publishTicks;
     private long _snapshotRefreshTicks;
     private byte[]? _frameWriteBuffer;
+    private byte[]? _batchWriteBuffer;
 
     public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize)
     {
@@ -120,6 +121,11 @@ internal sealed class Wal
         _fd?.Dispose();
         _fd = null;
         _frameWriteBuffer = null;
+        if (_batchWriteBuffer != null)
+        {
+            ArrayPool<byte>.Shared.Return(_batchWriteBuffer);
+            _batchWriteBuffer = null;
+        }
         return ResultCode.OK;
     }
 
@@ -439,6 +445,91 @@ internal sealed class Wal
             _frames.Add((frameNo, pgno));
             if (commitDbSize != 0)
                 _dbSize = commitDbSize;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _indexLock.ExitWriteLock();
+            RecordTicks(ref _frameWriteTicks, started);
+        }
+    }
+
+    internal ResultCode WriteBatch(PgHdr? dirty, PgHdr lastToWrite,
+        uint commitDbSize)
+    {
+        if (_fd == null) return ResultCode.IoErr;
+
+        if (PagerCrashInjection.IsConfigured)
+        {
+            for (var pg = dirty; pg != null; pg = pg.DirtyNext)
+            {
+                if ((pg.Flags & PageFlags.DontWrite) != 0) continue;
+                uint size = ReferenceEquals(pg, lastToWrite) ? commitDbSize : 0;
+                var rc = Write(pg.Pgno, pg.Data.AsSpan(0, _pageSize), size);
+                if (rc != ResultCode.OK) return rc;
+            }
+            return ResultCode.OK;
+        }
+
+        int pageCount = 0;
+        for (var pg = dirty; pg != null; pg = pg.DirtyNext)
+            if ((pg.Flags & PageFlags.DontWrite) == 0)
+                pageCount++;
+        if (pageCount == 0) return ResultCode.OK;
+
+        int frameSize = checked(FrameHeaderSize + _pageSize);
+        int writeSize;
+        try { writeSize = checked(pageCount * frameSize); }
+        catch (OverflowException) { return ResultCode.TooBig; }
+
+        if (_batchWriteBuffer == null || _batchWriteBuffer.Length < writeSize)
+        {
+            if (_batchWriteBuffer != null)
+                ArrayPool<byte>.Shared.Return(_batchWriteBuffer);
+            _batchWriteBuffer = ArrayPool<byte>.Shared.Rent(writeSize);
+        }
+
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        _indexLock.EnterWriteLock();
+        try
+        {
+            uint firstFrame = _nFrames + 1;
+            int offset = 0;
+            uint frameNo = firstFrame;
+            for (var pg = dirty; pg != null; pg = pg.DirtyNext)
+            {
+                if ((pg.Flags & PageFlags.DontWrite) != 0) continue;
+
+                Span<byte> frame = _batchWriteBuffer.AsSpan(offset, frameSize);
+                Span<byte> header = frame[..FrameHeaderSize];
+                uint size = ReferenceEquals(pg, lastToWrite) ? commitDbSize : 0;
+                BinaryPrimitives.WriteUInt32BigEndian(header, pg.Pgno);
+                BinaryPrimitives.WriteUInt32BigEndian(header[4..], size);
+                BinaryPrimitives.WriteUInt32BigEndian(header[8..], _salt1);
+                BinaryPrimitives.WriteUInt32BigEndian(header[12..], _salt2);
+                ReadOnlySpan<byte> data = pg.Data.AsSpan(0, _pageSize);
+                (uint c1, uint c2) = WalChecksum(header[..8], data, _salt1, _salt2);
+                BinaryPrimitives.WriteUInt32BigEndian(header[16..], c1);
+                BinaryPrimitives.WriteUInt32BigEndian(header[20..], c2);
+                data.CopyTo(frame[FrameHeaderSize..]);
+                offset += frameSize;
+                frameNo++;
+            }
+
+            var writeRc = _fd.Write(_batchWriteBuffer.AsSpan(0, writeSize),
+                writeSize, FrameOffset(firstFrame));
+            if (writeRc != ResultCode.OK) return writeRc;
+
+            frameNo = firstFrame;
+            for (var pg = dirty; pg != null; pg = pg.DirtyNext)
+            {
+                if ((pg.Flags & PageFlags.DontWrite) != 0) continue;
+                _index[pg.Pgno] = frameNo;
+                _frames.Add((frameNo, pg.Pgno));
+                frameNo++;
+            }
+            _nFrames = frameNo - 1;
+            _dbSize = commitDbSize;
             return ResultCode.OK;
         }
         finally

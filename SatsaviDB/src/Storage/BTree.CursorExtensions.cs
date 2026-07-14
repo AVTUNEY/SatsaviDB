@@ -617,20 +617,20 @@ internal static class BtCursorExt
     {
         if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
         if ((cur.CurFlags & CursorFlags.Write) == 0) return ResultCode.ReadOnly;
-        cur.HasCachedCellInfo = false;
 
         var owner = cur.Pbtree!;
         var bt = cur.Bt!;
         var pager = bt.Pager!;
 
-        if (seekResult == 0 && cur.CurIntKey)
+        bool useCurrentPosition = (flags & (int)BtreeInsertFlags.UseCurrentPosition) != 0;
+        if (!useCurrentPosition && seekResult == 0 && cur.CurIntKey)
         {
             owner.SeekCount++;
             var rc2 = cur.TableMoveto(payload.NKey, 1, out int sr);
             if (rc2 != ResultCode.OK) return rc2;
             seekResult = sr;
         }
-        else if (seekResult == 0 && payload.PKey != null)
+        else if (!useCurrentPosition && seekResult == 0 && payload.PKey != null)
         {
             owner.SeekCount++;
             var rc2 = cur.BlobMoveto(payload.PKey, out int sr);
@@ -642,6 +642,51 @@ internal static class BtCursorExt
         var rc = pager.Write(page.DbPage!);
         if (rc != ResultCode.OK) return rc;
 
+        if (useCurrentPosition && seekResult == 0 && cur.EState == CursorState.Valid)
+        {
+            var (currentOffset, currentInfo) = GetCurrentCell(cur);
+            int newPayloadLength = page.IntKey
+                ? (page.Leaf && payload.PData != null ? payload.NData + payload.NZero : 0)
+                : payload.PKey?.Length ?? 0;
+            bool currentHasOverflow = currentInfo.NPayload > currentInfo.NLocal;
+            bool newHasOverflow = newPayloadLength > ComputeLocalPayloadLength(page, newPayloadLength);
+            if (!currentHasOverflow && !newHasOverflow)
+            {
+                if (page.IntKey && page.Leaf && payload.PData != null &&
+                    currentInfo.NPayload == (uint)newPayloadLength)
+                {
+                    var destination = page.Data!.AsSpan(
+                        currentOffset + currentInfo.PayloadOffset,
+                        newPayloadLength);
+                    payload.PData.AsSpan(0, payload.NData).CopyTo(destination);
+                    if (payload.NZero > 0)
+                        destination.Slice(payload.NData, payload.NZero).Clear();
+                    cur.HasCachedCellInfo = false;
+                    return ResultCode.OK;
+                }
+
+                byte[]? overwriteBuffer = null;
+                var overwriteCell = BuildCellInto(cur, payload, out int overwriteLength,
+                    out overwriteBuffer, out var overwriteRc);
+                if (overwriteRc != ResultCode.OK)
+                {
+                    if (overwriteBuffer != null) ArrayPool<byte>.Shared.Return(overwriteBuffer);
+                    return overwriteRc;
+                }
+                if (overwriteLength == currentInfo.NSize)
+                {
+                    overwriteCell.Slice(0, overwriteLength)
+                        .CopyTo(page.Data!.AsSpan(currentOffset, overwriteLength));
+                    if (overwriteBuffer != null) ArrayPool<byte>.Shared.Return(overwriteBuffer);
+                    cur.HasCachedCellInfo = false;
+                    return ResultCode.OK;
+                }
+                if (overwriteBuffer != null) ArrayPool<byte>.Shared.Return(overwriteBuffer);
+            }
+        }
+
+        cur.HasCachedCellInfo = false;
+
         if (seekResult == 0)
         {
             if (!CanDropCell(page, cur.Ix))
@@ -649,6 +694,10 @@ internal static class BtCursorExt
                 cur.EState = CursorState.Invalid;
                 return ResultCode.Corrupt;
             }
+
+            var freeRc = FreeCellOverflow(cur, page, cur.Ix);
+            if (freeRc != ResultCode.OK)
+                return freeRc;
 
             DropCell(page, cur.Ix);
             page.NCell--;
@@ -696,6 +745,9 @@ internal static class BtCursorExt
             return ResultCode.Corrupt;
         }
 
+        rc = FreeCellOverflow(cur, page, cur.Ix);
+        if (rc != ResultCode.OK) return rc;
+
         DropCell(page, cur.Ix);
         page.NCell--;
 
@@ -703,12 +755,113 @@ internal static class BtCursorExt
         BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdr + 3), page.NCell);
         CompactPage(page);
 
+        if (page.NCell == 0 && page.Leaf && cur.IPage > 0)
+        {
+            rc = ReclaimEmptyLeaf(cur);
+            if (rc != ResultCode.OK) return rc;
+            return ResultCode.OK;
+        }
+
         if (page.NCell == 0 || cur.Ix >= page.NCell)
             cur.EState = CursorState.Invalid;
         else
             cur.EState = CursorState.Valid;
 
         return ResultCode.OK;
+    }
+
+    private static ResultCode ReclaimEmptyLeaf(BtCursor cur)
+    {
+        var owner = cur.Pbtree!;
+        var emptyLeaf = cur.PPage!;
+        var parent = cur.ApPage[cur.IPage - 1]!;
+        int childIndex = FindChildIndex(parent, emptyLeaf.Pgno);
+        if (childIndex < 0)
+            return ResultCode.Corrupt;
+
+        var rc = cur.Bt!.Pager!.Write(parent.DbPage!);
+        if (rc != ResultCode.OK) return rc;
+
+        if (parent.NCell == 0)
+        {
+            if (GetRightChild(parent) != emptyLeaf.Pgno)
+                return ResultCode.Corrupt;
+
+            owner.ConvertToEmptyLeaf(parent, emptyLeaf.Flags);
+            rc = owner.FreePage(emptyLeaf.Pgno);
+            if (rc != ResultCode.OK) return rc;
+
+            owner.ReleasePage(emptyLeaf);
+            cur.IPage--;
+            cur.PPage = parent;
+            cur.ApPage[cur.IPage] = null;
+            cur.Ix = 0;
+            cur.EState = CursorState.Invalid;
+            return cur.IPage > 0 ? ReclaimEmptyLeaf(cur) : ResultCode.OK;
+        }
+
+        int separatorIndex;
+        if (childIndex == 0)
+        {
+            separatorIndex = 0;
+        }
+        else if (childIndex < parent.NCell)
+        {
+            // Cell i stores child i and the separator for child i+1. When a
+            // middle child disappears, retain the following separator but
+            // transfer the preceding child pointer into its cell before the
+            // preceding separator is removed.
+            separatorIndex = childIndex - 1;
+            int precedingOffset = BTree.GetCellOffsetStatic(parent, separatorIndex);
+            uint precedingChild = BinaryPrimitives.ReadUInt32BigEndian(
+                parent.Data!.AsSpan(precedingOffset, 4));
+            int followingOffset = BTree.GetCellOffsetStatic(parent, childIndex);
+            BinaryPrimitives.WriteUInt32BigEndian(
+                parent.Data.AsSpan(followingOffset, 4), precedingChild);
+        }
+        else
+        {
+            if (parent.NCell == 0)
+                return ResultCode.Corrupt;
+            separatorIndex = parent.NCell - 1;
+            int separatorOffset = BTree.GetCellOffsetStatic(parent, separatorIndex);
+            uint newRightChild = BinaryPrimitives.ReadUInt32BigEndian(
+                parent.Data!.AsSpan(separatorOffset, 4));
+            BinaryPrimitives.WriteUInt32BigEndian(
+                parent.Data.AsSpan(parent.HdrOffset + 8, 4), newRightChild);
+        }
+
+        rc = FreeCellOverflow(cur, parent, separatorIndex);
+        if (rc != ResultCode.OK) return rc;
+        DropCell(parent, separatorIndex);
+        parent.NCell--;
+        BinaryPrimitives.WriteUInt16BigEndian(
+            parent.Data!.AsSpan(parent.HdrOffset + 3, 2), parent.NCell);
+        CompactPage(parent);
+
+        rc = owner.FreePage(emptyLeaf.Pgno);
+        if (rc != ResultCode.OK) return rc;
+
+        if (cur.IPage == 1 && parent.NCell == 0)
+        {
+            rc = owner.TryCollapseRoot(parent);
+            if (rc != ResultCode.OK) return rc;
+        }
+
+        rc = owner.MoveToRootPub(cur);
+        if (rc != ResultCode.OK && rc != ResultCode.Empty) return rc;
+        cur.EState = CursorState.Invalid;
+        return ResultCode.OK;
+    }
+
+    private static int FindChildIndex(MemPage parent, uint childPgno)
+    {
+        for (int i = 0; i < parent.NCell; i++)
+        {
+            if (GetChildPgno(parent, i) == childPgno)
+                return i;
+        }
+        return GetRightChild(parent) == childPgno ? parent.NCell : -1;
     }
 
     public static void Close(this BtCursor cur)
@@ -841,6 +994,38 @@ internal static class BtCursorExt
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(ptr + nAfter), 0);
 
         data[hdr + 7] += (byte)Math.Min((int)ci.NSize, 255);
+    }
+
+    private static ResultCode FreeCellOverflow(BtCursor cur, MemPage page, int idx)
+    {
+        int cellOffset = BTree.GetCellOffsetStatic(page, idx);
+        var cellInfo = BTree.ParseCellStatic(page, cellOffset);
+        if (cellInfo.NPayload <= cellInfo.NLocal)
+            return ResultCode.OK;
+
+        int overflowOffset = cellOffset + cellInfo.PayloadOffset + cellInfo.NLocal;
+        uint overflowPage = BinaryPrimitives.ReadUInt32BigEndian(
+            page.Data!.AsSpan(overflowOffset, 4));
+        var owner = cur.Pbtree!;
+        var bt = cur.Bt!;
+        uint remainingPages = bt.NPage;
+
+        while (overflowPage != 0)
+        {
+            if (remainingPages-- == 0 || overflowPage <= 1 || overflowPage > bt.NPage)
+                return ResultCode.Corrupt;
+
+            var rc = bt.Pager!.Get(overflowPage, out var overflowDbPage);
+            if (rc != ResultCode.OK) return rc;
+            uint next = BinaryPrimitives.ReadUInt32BigEndian(
+                Pager.GetData(overflowDbPage!).AsSpan(0, 4));
+            bt.Pager.Unref(overflowDbPage!);
+
+            rc = owner.FreePage(overflowPage);
+            if (rc != ResultCode.OK) return rc;
+            overflowPage = next;
+        }
+        return ResultCode.OK;
     }
 
     private static void CompactPage(MemPage page)

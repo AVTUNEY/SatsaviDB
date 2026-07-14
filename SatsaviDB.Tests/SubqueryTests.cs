@@ -275,6 +275,30 @@ public sealed class RecursiveCteTests : IDisposable
     }
 
     [Fact]
+    public void RecursiveCte_SumCounter_UsesClosedFormFastPath()
+    {
+        var sql = "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<1000) SELECT SUM(n) FROM cnt";
+
+        Assert.Equal("500500", DbHelper.Scalar(_conn, sql));
+
+        var rows = DbHelper.Query(_conn, "EXPLAIN " + sql);
+        Assert.DoesNotContain(rows, row => row.Length > 1 && row[1] == "OpenEphemeral");
+        Assert.DoesNotContain(rows, row => row.Length > 1 && row[1] == "AggStep");
+    }
+
+    [Fact]
+    public void RecursiveCte_SumSquare_WithNonUnitStep_UsesClosedFormFastPath()
+    {
+        var sql = "WITH RECURSIVE cnt(n) AS (SELECT 2 UNION ALL SELECT n+3 FROM cnt WHERE n<10) SELECT SUM(n*n) FROM cnt";
+
+        Assert.Equal("214", DbHelper.Scalar(_conn, sql));
+
+        var rows = DbHelper.Query(_conn, "EXPLAIN " + sql);
+        Assert.DoesNotContain(rows, row => row.Length > 1 && row[1] == "OpenEphemeral");
+        Assert.DoesNotContain(rows, row => row.Length > 1 && row[1] == "Multiply");
+    }
+
+    [Fact]
     public void RecursiveCte_Fibonacci()
     {
         var rows = DbHelper.Column(_conn,

@@ -173,6 +173,22 @@ public static class StatementSerializer
         return sb.ToString();
     }
 
+    public static string CteToSql(CteDefinition cte)
+    {
+        var sb = new StringBuilder(cte.Name);
+        if (cte.ColumnNames is { Count: > 0 })
+        {
+            sb.Append('(');
+            AppendJoined(sb, cte.ColumnNames, static name => name);
+            sb.Append(')');
+        }
+
+        sb.Append(" AS (")
+            .Append(SelectToSql(cte.Body))
+            .Append(')');
+        return sb.ToString();
+    }
+
     private static void AppendSelectBranch(StringBuilder sb, Select sel)
     {
         if (sel.Prior != null)

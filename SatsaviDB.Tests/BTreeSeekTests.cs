@@ -123,4 +123,19 @@ public class BTreeSeekTests : IDisposable
         Assert.Equal("10001", DbHelper.Scalar(_conn, "SELECT id FROM range_seek WHERE id > 10000 ORDER BY id LIMIT 1"));
         Assert.Equal("500", DbHelper.Scalar(_conn, "SELECT count(*) FROM range_seek WHERE id > 10000"));
     }
+
+    [Fact]
+    public void UpdateAtPosition_DoesNotRepeatTableSeek()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE positioned_update(id INTEGER PRIMARY KEY, category INTEGER, value INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_positioned_update_category ON positioned_update(category)");
+        DbHelper.Exec(_conn, "INSERT INTO positioned_update VALUES (1, 7, 10), (2, 7, 20), (3, 8, 30)");
+
+        ulong seeksBefore = _conn.Btree!.SeekCount;
+        DbHelper.Exec(_conn, "UPDATE positioned_update SET value = value + 1 WHERE category = 7");
+
+        Assert.Equal(seeksBefore, _conn.Btree.SeekCount);
+        Assert.Equal(["11", "21"],
+            DbHelper.Column(_conn, "SELECT value FROM positioned_update WHERE category = 7 ORDER BY id"));
+    }
 }

@@ -195,6 +195,26 @@ public struct Mem
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<byte> PrepareBlobWrite(int length)
+    {
+        const MemFlags NotWritableMask = MemFlags.Static | MemFlags.Ephem;
+        if (Z == null || Z.Length < length || (Flags & NotWritableMask) != 0)
+        {
+            Release();
+            Z = ArrayPool<byte>.Shared.Rent(length);
+            XDel = VdbeMem.s_returnByteArrayToSharedPool;
+            Flags = MemFlags.Blob | MemFlags.Dyn;
+        }
+        else
+        {
+            Flags = MemFlags.Blob | (Flags & MemFlags.Dyn);
+        }
+        N = length;
+        NZero = 0;
+        return Z.AsSpan(0, length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Release()
     {
         const MemFlags BufferMask = MemFlags.Str | MemFlags.Blob | MemFlags.Dyn;
@@ -229,6 +249,8 @@ public struct Mem
     {
         if (Obj is EphemeralStringSet stringSet)
             EphemeralSetPool.Return(stringSet);
+        else if (Obj is PooledRowidList rowidList)
+            PooledRowidListPool.Return(rowidList);
         Obj = null;
 
         ReleaseRowSet();
@@ -350,6 +372,8 @@ public sealed class VdbeCursor
     public SatsaviDB.Compiler.IndexInfo? IndexData;
     public SatsaviDB.Compiler.IndexEntry PersistentIndexEntry;
     public bool HasPersistentIndexEntry;
+    public long PersistentIndexRowid;
+    public bool HasPersistentIndexRowid;
     public int IndexReadIdx;
     public int IndexReadEnd = -1;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
@@ -440,6 +464,8 @@ public sealed class VdbeCursor
         IndexData = null;
         PersistentIndexEntry = default;
         HasPersistentIndexEntry = false;
+        PersistentIndexRowid = 0;
+        HasPersistentIndexRowid = false;
         IndexReadIdx = 0;
         IndexReadEnd = -1;
         FtsTable = null;
