@@ -1,0 +1,31 @@
+{
+  "campaign_id": "satsavidb-linux-physical-YYYYMMDD",
+  "engine_commit": "FULL_GIT_COMMIT_SHA",
+  "evidence_class": "physical",
+  "cut_method": "network-controlled-PDU-immediate-outlet-off",
+  "controller_host": "controller.example",
+  "oracle_storage": "controller-local-fsynced-ledger",
+  "configurations": [
+    {
+      "id": "linux-ext4-wal-full",
+      "os": "Linux 6.x",
+      "filesystem": "ext4",
+      "storage": "MODEL_AND_FIRMWARE",
+      "journal_mode": "wal",
+      "durability": "FULL",
+      "iterations": 10000,
+      "evidence_directory": "evidence/linux-ext4-wal-full"
+    },
+    {
+      "id": "linux-xfs-wal-full",
+      "os": "Linux 6.x",
+      "filesystem": "xfs",
+      "storage": "MODEL_AND_FIRMWARE",
+      "journal_mode": "wal",
+      "durability": "FULL",
+      "iterations": 10000,
+      "evidence_directory": "evidence/linux-xfs-wal-full"
+    }
+  ]
+}
+
