@@ -145,7 +145,10 @@ if (-not $SkipTiming) {
 
 foreach ($scenario in $allocationsPerCommitByScenario.Keys) {
     $median = Get-Median $allocationsPerCommitByScenario[$scenario]
-    $allocationLimit = $allocationLimits[$scenario]
+    # Total process allocations include runtime and thread-pool bookkeeping.
+    # Shared hosted runners receive limited cross-runtime headroom; controlled
+    # strict runs continue to enforce the original allocation budgets exactly.
+    $allocationLimit = $allocationLimits[$scenario] * $(if ($SkipTiming) { 1.10 } else { 1.0 })
     if ($median -gt $allocationLimit) {
         $failures += "$scenario median allocated $([Math]::Round($median)) bytes/commit; limit is $allocationLimit"
     }
