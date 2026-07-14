@@ -273,6 +273,97 @@ public sealed class FaultInjectingVfsTests
         RunAtomicCommitFaultCampaign("wal", Assert.IsType<FaultIoRule>(ruleValue));
     }
 
+    [Fact]
+    public void WalCreationHeaderWriteFault_IsReportedAndLeavesDatabaseReadable()
+    {
+        string directory = NewDirectory();
+        string path = Path.Combine(directory, "wal-create-header.satsavi");
+        var vfs = new FaultInjectingVfs(new DefaultVfs(), seed: 149);
+        SatsaviConnection? connection = null;
+        try
+        {
+            SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
+            connection = new SatsaviConnection(path);
+            connection.Open();
+            DbHelper.Exec(connection,
+                "CREATE TABLE durable(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(connection, "INSERT INTO durable VALUES (1, 'baseline')");
+
+            vfs.ClearLog();
+            vfs.Arm(new FaultIoRule(FaultIoOperation.Write,
+                FileRole: FaultFileRole.Wal, ResultCode: ResultCode.IoErr));
+            Assert.Throws<SatsaviException>(() =>
+                DbHelper.Query(connection, "PRAGMA journal_mode=WAL"));
+            Assert.True(vfs.FaultInjected);
+            vfs.Disarm();
+            connection.Dispose();
+            connection = null;
+            SatsaviConnection.VirtualFileSystemFactory = null;
+
+            using var reopened = new SatsaviConnection(path)
+            {
+                VerifyIntegrityOnOpen = true,
+            };
+            reopened.Open();
+            Assert.Equal("baseline", DbHelper.Scalar(reopened,
+                "SELECT value FROM durable WHERE id=1"));
+        }
+        finally
+        {
+            vfs.Disarm();
+            SatsaviConnection.VirtualFileSystemFactory = null;
+            connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
+    public void WalResetHeaderWriteFault_PreservesCommittedContent()
+    {
+        string directory = NewDirectory();
+        string path = Path.Combine(directory, "wal-reset-header.satsavi");
+        var vfs = new FaultInjectingVfs(new DefaultVfs(), seed: 151);
+        SatsaviConnection? connection = null;
+        try
+        {
+            SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
+            connection = new SatsaviConnection(path);
+            connection.Open();
+            DbHelper.Query(connection, "PRAGMA journal_mode=WAL");
+            DbHelper.Exec(connection,
+                "CREATE TABLE durable(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(connection, "INSERT INTO durable VALUES (1, 'committed')");
+
+            vfs.ClearLog();
+            vfs.Arm(new FaultIoRule(FaultIoOperation.Write,
+                FileRole: FaultFileRole.Wal, ResultCode: ResultCode.IoErr));
+            Assert.Throws<SatsaviException>(() =>
+                connection.Checkpoint(SatsaviCheckpointMode.Truncate));
+            Assert.True(vfs.FaultInjected);
+            vfs.Disarm();
+            connection.SimulateCrashCloseForTests();
+            connection.Dispose();
+            connection = null;
+            SatsaviConnection.VirtualFileSystemFactory = null;
+
+            using var reopened = new SatsaviConnection(path)
+            {
+                VerifyIntegrityOnOpen = true,
+            };
+            reopened.Open();
+            Assert.Equal("committed", DbHelper.Scalar(reopened,
+                "SELECT value FROM durable WHERE id=1"));
+            Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            vfs.Disarm();
+            SatsaviConnection.VirtualFileSystemFactory = null;
+            connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
     [Theory]
     [InlineData((int)FaultIoEffect.ReturnError)]
     [InlineData((int)FaultIoEffect.ShortRead)]

@@ -23,16 +23,22 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet restore SatsaviDB.slnx
       - run: dotnet test SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-restore --blame-hang --blame-hang-timeout 30s
+      - name: Power-cut host/guest protocol smoke
+        shell: pwsh
+        run: |
+          ./tools/powercut-campaign.ps1 -JournalMode delete -Iterations 2 -NoBuild
+          ./tools/powercut-campaign.ps1 -JournalMode truncate -Iterations 2 -NoBuild
+          ./tools/powercut-campaign.ps1 -JournalMode wal -Iterations 2 -NoBuild
       - name: Shared-WAL adversarial smoke gate
         if: runner.os != 'Windows'
         run: >-
           dotnet test SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-build
-          --filter "FullyQualifiedName~SeededProcesses_WritersReadersAndCheckpointsPreserveEveryCommit|FullyQualifiedName~SeededHardKillCampaign_AlwaysReopensWithIntegrity|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~WalIndexFileTests"
+          --filter "FullyQualifiedName~SeededProcesses_WritersReadersAndCheckpointsPreserveEveryCommit|FullyQualifiedName~SeededHardKillCampaign_AlwaysReopensWithIntegrity|FullyQualifiedName~HardKill_AfterAcknowledgedCommits|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~WalIndexFileTests"
       - name: Windows shared-WAL lock and recovery gate
         if: runner.os == 'Windows'
         run: >-
           dotnet test SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-build
-          --filter "FullyQualifiedName~WriterLock_SerializesIndependentIndexHandles|FullyQualifiedName~WalCommit_FromSecondProcess_BecomesVisibleToExistingConnection|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIoFaultTests"
+          --filter "FullyQualifiedName~WriterLock_SerializesIndependentIndexHandles|FullyQualifiedName~WalCommit_FromSecondProcess_BecomesVisibleToExistingConnection|FullyQualifiedName~HardKill_AfterAcknowledgedCommits|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIoFaultTests"
 
   file-performance:
     runs-on: ubuntu-latest
@@ -60,3 +66,18 @@ jobs:
       - name: Sustained shared-WAL, hard-kill, disk-full, permission, and recovery campaign
         shell: pwsh
         run: ./tools/storage-soak.ps1 -DurationMinutes 60 -NoBuild
+
+  ext4-device-loss:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build privileged ext4 device-loss image
+        run: docker build --file tools/powercut-docker/Dockerfile --tag satsavidb-powercut:ci .
+      - name: Seeded ext4 block-device-loss campaign
+        shell: pwsh
+        run: |
+          ./tools/docker-powercut-campaign.ps1 -JournalMode delete -Iterations 25 -Seed 913800 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -JournalMode truncate -Iterations 25 -Seed 913900 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -JournalMode wal -Iterations 25 -Seed 914000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild

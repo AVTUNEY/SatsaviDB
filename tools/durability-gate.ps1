@@ -10,7 +10,7 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$filter = "FullyQualifiedName~FaultInjectingVfsTests|FullyQualifiedName~PagerCrashInjectionTests|FullyQualifiedName~PagerCrashRecoveryTests|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~StorageRecoveryTests|FullyQualifiedName~RollbackJournalDurabilityTests"
+$filter = "FullyQualifiedName~FaultInjectingVfsTests|FullyQualifiedName~PagerCrashInjectionTests|FullyQualifiedName~PagerCrashRecoveryTests|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~StorageRecoveryTests|FullyQualifiedName~RollbackJournalDurabilityTests|FullyQualifiedName~HardKill_AfterAcknowledgedCommits"
 
 dotnet test "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
     --filter $filter --logger "console;verbosity=minimal"

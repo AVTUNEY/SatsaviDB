@@ -25,3 +25,4 @@ packages/
 *.satsavi
 /traces
 /perf-results
+/artifacts

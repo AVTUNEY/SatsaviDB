@@ -233,6 +233,58 @@ public sealed class MultiProcessSafetyTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("delete")]
+    [InlineData("truncate")]
+    [InlineData("wal")]
+    public void HardKill_AfterAcknowledgedCommits_PreservesExternalLedger(
+        string journalMode)
+    {
+        string receiptsPath = Path.Combine(_tempDir,
+            $"{journalMode}-acknowledged.log");
+        using (var setup = DbHelper.OpenFile(_dbPath))
+        {
+            DbHelper.Exec(setup,
+                "CREATE TABLE durability_commits(id INTEGER PRIMARY KEY, token TEXT)");
+            DbHelper.Exec(setup,
+                "CREATE TABLE durability_rows(id INTEGER PRIMARY KEY, commit_id INTEGER, ordinal INTEGER, payload TEXT)");
+        }
+
+        var random = new Random(0x5A75 + journalMode.Length);
+        for (int iteration = 0; iteration < 5; iteration++)
+        {
+            int priorReceipts = ReadReceipts(receiptsPath).Length;
+            string ready = Path.Combine(_tempDir,
+                $"{journalMode}-ack-{iteration}.ready");
+            using var child = StartProbe("durability-ack-loop", _dbPath,
+                ready, receiptsPath, journalMode, (71_000 + iteration).ToString());
+            WaitForFile(ready);
+            WaitForReceiptCount(receiptsPath, priorReceipts + 1);
+            Thread.Sleep(random.Next(0, 12));
+            child.Kill(entireProcessTree: true);
+            Assert.True(child.WaitForExit(5_000));
+
+            var acknowledged = ReadReceipts(receiptsPath);
+            Assert.True(acknowledged.Length > priorReceipts);
+            using var recovered = new SatsaviConnection(_dbPath)
+            {
+                VerifyIntegrityOnOpen = true,
+            };
+            recovered.Open();
+            foreach (var receipt in acknowledged)
+            {
+                string[] fields = receipt.Split('|');
+                Assert.Equal(3, fields.Length);
+                int commitId = int.Parse(fields[0]);
+                Assert.Equal(fields[1], DbHelper.Scalar(recovered,
+                    $"SELECT token FROM durability_commits WHERE id={commitId}"));
+                Assert.Equal(fields[2], DbHelper.Scalar(recovered,
+                    $"SELECT COUNT(*) FROM durability_rows WHERE commit_id={commitId}"));
+            }
+            Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+        }
+    }
+
     private static int RunProbe(params string[] args)
     {
         using var process = StartProbe(args);
@@ -288,5 +340,33 @@ public sealed class MultiProcessSafetyTests : IDisposable
         }
 
         throw new TimeoutException($"Timed out waiting for {path}");
+    }
+
+    private static void WaitForReceiptCount(string path, int expected)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (ReadReceipts(path).Length >= expected)
+                return;
+            Thread.Sleep(10);
+        }
+        throw new TimeoutException(
+            $"Timed out waiting for {expected} acknowledged commits in {path}");
+    }
+
+    private static string[] ReadReceipts(string path)
+    {
+        if (!File.Exists(path)) return [];
+        try
+        {
+            return File.ReadAllLines(path)
+                .Where(static line => line.Count(static c => c == '|') == 2)
+                .ToArray();
+        }
+        catch (IOException)
+        {
+            return [];
+        }
     }
 }
