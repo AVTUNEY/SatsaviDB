@@ -505,7 +505,7 @@ public sealed class ProductionStorageTests
             }
 
             using var stopReaders = new CancellationTokenSource();
-            var readers = Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
+            var readers = Enumerable.Range(0, 2).Select(_ => StartLongRunning(() =>
             {
                 using var reader = OpenStressConnection(path);
                 while (!stopReaders.IsCancellationRequested)
@@ -517,7 +517,7 @@ public sealed class ProductionStorageTests
 
             const int writerCount = 4;
             const int writesPerWriter = 200;
-            var writers = Enumerable.Range(0, writerCount).Select(writerId => Task.Run(() =>
+            var writers = Enumerable.Range(0, writerCount).Select(writerId => StartLongRunning(() =>
             {
                 var random = new Random(seed ^ (writerId * 7919));
                 using var writer = OpenStressConnection(path);
@@ -1187,6 +1187,10 @@ public sealed class ProductionStorageTests
             }
         }
     }
+
+    private static Task StartLongRunning(Action action)
+        => Task.Factory.StartNew(action, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private static string CaptureWalFailure(string databasePath, string scenario,
         string seed, Exception exception)
