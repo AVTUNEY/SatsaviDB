@@ -4,13 +4,23 @@ set -euo pipefail
 mode="${1:-wal}"
 iterations="${2:-5}"
 seed="${3:-913733}"
+filesystem="${4:-ext4}"
+preserve_passing_images="${5:-0}"
 
 case "$mode" in
     delete|truncate|wal) ;;
     *) echo "Journal mode must be delete, truncate, or wal." >&2; exit 2 ;;
 esac
+case "$filesystem" in
+    ext4|xfs) ;;
+    *) echo "Filesystem must be ext4 or xfs." >&2; exit 2 ;;
+esac
 if ! [[ "$iterations" =~ ^[1-9][0-9]*$ ]]; then
     echo "Iterations must be a positive integer." >&2
+    exit 2
+fi
+if [[ "$preserve_passing_images" != 0 && "$preserve_passing_images" != 1 ]]; then
+    echo "Preserve-passing-images must be 0 or 1." >&2
     exit 2
 fi
 if [[ ! -d /evidence ]]; then
@@ -39,7 +49,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-run_id="$(date -u +%Y%m%dT%H%M%SZ)-${mode}-${seed}"
+run_id="$(date -u +%Y%m%dT%H%M%SZ)-${filesystem}-${mode}-${seed}"
 run_dir="/evidence/$run_id"
 mkdir -p "$run_dir"
 
@@ -49,7 +59,7 @@ mkdir -p "$run_dir"
     echo "iterations=$iterations"
     echo "seed=$seed"
     echo "kernel=$(uname -srmo)"
-    echo "filesystem=ext4"
+    echo "filesystem=$filesystem"
     echo "cut=device-mapper-error-target"
     echo "probe_sha256=$(sha256sum "$probe" | awk '{print $1}')"
 } > "$run_dir/metadata.txt"
@@ -64,15 +74,21 @@ for ((iteration = 0; iteration < iterations; iteration++)); do
     stderr_log="$case_dir/workload.stderr.log"
     fifo="$case_dir/workload.fifo"
     database="$mountpoint/powercut.satsavi"
-    mapping="satsavi-cut-$$-$iteration"
+    mapping="satsavi-${filesystem}-${mode}-${seed}-${iteration}"
 
-    truncate -s 256M "$image"
+    if [[ "$filesystem" == xfs ]]; then image_size=512M; else image_size=256M; fi
+    truncate -s "$image_size" "$image"
     loop_device="$(losetup --find --show "$image")"
     sectors="$(blockdev --getsz "$loop_device")"
     dmsetup create "$mapping" --table "0 $sectors linear $loop_device 0"
     dmsetup mknodes "$mapping"
-    mkfs.ext4 -q -F "/dev/mapper/$mapping"
-    mount -t ext4 -o data=ordered,barrier=1 "/dev/mapper/$mapping" "$mountpoint"
+    if [[ "$filesystem" == xfs ]]; then
+        mkfs.xfs -q -f "/dev/mapper/$mapping"
+        mount -t xfs "/dev/mapper/$mapping" "$mountpoint"
+    else
+        mkfs.ext4 -q -F "/dev/mapper/$mapping"
+        mount -t ext4 -o data=ordered,barrier=1 "/dev/mapper/$mapping" "$mountpoint"
+    fi
 
     mkfifo "$fifo"
     exec 3<>"$fifo"
@@ -120,26 +136,42 @@ for ((iteration = 0; iteration < iterations; iteration++)); do
     loop_device=""
     echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 
-    # Reattach the same bytes as a newly discovered device. e2fsck exit 1
-    # means it repaired the crash-dirty filesystem and is a successful result.
+    # Reattach the same bytes as a newly discovered device. ext4 is repaired
+    # by e2fsck; XFS replays its log during the recovery mount and is checked
+    # with xfs_repair after the verifier cleanly unmounts it.
     loop_device="$(losetup --find --show "$image")"
     sectors="$(blockdev --getsz "$loop_device")"
-    mapping="satsavi-cut-$$-$iteration"
+    mapping="satsavi-${filesystem}-${mode}-${seed}-${iteration}"
     dmsetup create "$mapping" --table "0 $sectors linear $loop_device 0"
     dmsetup mknodes "$mapping"
-    set +e
-    e2fsck -pf "/dev/mapper/$mapping" >"$case_dir/e2fsck.log" 2>&1
-    fsck_result=$?
-    set -e
-    if [[ "$fsck_result" -gt 1 ]]; then
-        echo "Filesystem recovery failed with e2fsck exit $fsck_result." >&2
-        exit "$fsck_result"
+    fsck_result=0
+    if [[ "$filesystem" == ext4 ]]; then
+        set +e
+        e2fsck -pf "/dev/mapper/$mapping" >"$case_dir/filesystem-check.log" 2>&1
+        fsck_result=$?
+        set -e
+        if [[ "$fsck_result" -gt 1 ]]; then
+            echo "Filesystem recovery failed with e2fsck exit $fsck_result." >&2
+            exit "$fsck_result"
+        fi
+        mount -t ext4 -o data=ordered,barrier=1 "/dev/mapper/$mapping" "$mountpoint"
+    else
+        mount -t xfs "/dev/mapper/$mapping" "$mountpoint"
     fi
-    mount -t ext4 -o data=ordered,barrier=1 "/dev/mapper/$mapping" "$mountpoint"
     dotnet "$probe" powercut-verify "$database" "$ledger" \
         >"$case_dir/verify.log" 2>&1
     sync -f "$case_dir/verify.log"
     umount "$mountpoint"
+    if [[ "$filesystem" == xfs ]]; then
+        set +e
+        xfs_repair -n "/dev/mapper/$mapping" >"$case_dir/filesystem-check.log" 2>&1
+        fsck_result=$?
+        set -e
+        if [[ "$fsck_result" -ne 0 ]]; then
+            echo "Filesystem validation failed with xfs_repair exit $fsck_result." >&2
+            exit "$fsck_result"
+        fi
+    fi
     dmsetup remove "$mapping"
     mapping=""
     losetup -d "$loop_device"
@@ -148,8 +180,11 @@ for ((iteration = 0; iteration < iterations; iteration++)); do
     echo "PASS iteration=$iteration delay_ms=$delay_ms fsck_exit=$fsck_result" \
         | tee "$case_dir/result.txt"
     sync -f "$case_dir/result.txt"
+    if [[ "$preserve_passing_images" == 0 ]]; then
+        rm -f "$image"
+    fi
 done
 
-echo "Docker ext4 device-loss campaign passed $iterations iterations in $mode mode."
+echo "Docker $filesystem device-loss campaign passed $iterations iterations in $mode mode."
 echo "Evidence: $run_dir"
 echo "This is block-device-loss simulation, not physical hardware power-loss evidence."

@@ -465,6 +465,57 @@ internal sealed unsafe class WalIndexFile : IDisposable
         return false;
     }
 
+    internal WalIndexDiagnosticSnapshot CaptureDiagnosticSnapshot()
+    {
+        ThrowIfDisposed();
+        var processes = new List<int>();
+        for (int index = 0; index < ProcessSlotCount; index++)
+        {
+            long offset = ProcessBaseOffset + index * ProcessSlotSize;
+            int owner = Volatile.Read(ref Unsafe.AsRef<int>(_mappedBase + offset));
+            if (owner != 0) processes.Add(owner);
+        }
+
+        var readers = new List<WalReaderDiagnostic>();
+        Span<byte> slot = stackalloc byte[ReaderSlotSize];
+        for (int index = 0; index < ReaderSlotCount; index++)
+        {
+            long offset = ReaderBaseOffset + index * ReaderSlotSize;
+            new ReadOnlySpan<byte>(_mappedBase + offset, ReaderSlotSize).CopyTo(slot);
+            int owner = BinaryPrimitives.ReadInt32LittleEndian(slot);
+            if (owner == 0) continue;
+            readers.Add(new WalReaderDiagnostic(
+                index,
+                owner,
+                BinaryPrimitives.ReadUInt32LittleEndian(slot[4..]),
+                BinaryPrimitives.ReadUInt32LittleEndian(slot[8..]),
+                BinaryPrimitives.ReadUInt32LittleEndian(slot[24..]) ==
+                    Checksum(slot[..24])));
+        }
+
+        return new WalIndexDiagnosticSnapshot(
+            ReadState(),
+            ReadStagedState(),
+            processes,
+            readers,
+            IsLockHeld(_writerLock),
+            IsLockHeld(_coordinationLock));
+    }
+
+    private static bool IsLockHeld(PersistentByteLock target)
+    {
+        try
+        {
+            using var lease = target.Acquire(0, default);
+            return false;
+        }
+        catch (SatsaviException ex) when (
+            ex.SatsaviErrorCode == (int)ResultCode.Busy)
+        {
+            return true;
+        }
+    }
+
     internal void ReleaseProcess(int index, uint token)
     {
         long offset = ProcessBaseOffset + index * ProcessSlotSize;

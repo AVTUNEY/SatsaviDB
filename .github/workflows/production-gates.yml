@@ -78,6 +78,9 @@ jobs:
       - name: Seeded ext4 block-device-loss campaign
         shell: pwsh
         run: |
-          ./tools/docker-powercut-campaign.ps1 -JournalMode delete -Iterations 25 -Seed 913800 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
-          ./tools/docker-powercut-campaign.ps1 -JournalMode truncate -Iterations 25 -Seed 913900 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
-          ./tools/docker-powercut-campaign.ps1 -JournalMode wal -Iterations 25 -Seed 914000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -JournalMode delete -Iterations 100 -Seed 915000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -JournalMode truncate -Iterations 100 -Seed 916000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -JournalMode wal -Iterations 100 -Seed 917000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -Filesystem xfs -JournalMode delete -Iterations 100 -Seed 918100 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -Filesystem xfs -JournalMode truncate -Iterations 100 -Seed 918200 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          ./tools/docker-powercut-campaign.ps1 -Filesystem xfs -JournalMode wal -Iterations 100 -Seed 918300 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild

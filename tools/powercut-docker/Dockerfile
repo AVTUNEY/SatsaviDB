@@ -1,7 +1,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends dmsetup e2fsprogs util-linux \
+    && apt-get install -y --no-install-recommends dmsetup e2fsprogs util-linux xfsprogs \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -12,4 +12,3 @@ RUN dotnet restore SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.cspro
 
 RUN chmod +x /src/tools/powercut-docker/run-ext4-device-loss.sh
 ENTRYPOINT ["/src/tools/powercut-docker/run-ext4-device-loss.sh"]
-

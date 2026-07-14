@@ -34,3 +34,18 @@ internal readonly record struct WalStagedState(
 internal readonly record struct WalReaderSnapshot(
     uint Generation,
     uint MaximumFrame);
+
+internal readonly record struct WalReaderDiagnostic(
+    int Slot,
+    int ProcessId,
+    uint Generation,
+    uint MaximumFrame,
+    bool ChecksumValid);
+
+internal readonly record struct WalIndexDiagnosticSnapshot(
+    WalIndexState Published,
+    WalStagedState Staged,
+    IReadOnlyList<int> ProcessIds,
+    IReadOnlyList<WalReaderDiagnostic> Readers,
+    bool WriterLockHeld,
+    bool CoordinationLockHeld);

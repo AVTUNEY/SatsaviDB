@@ -1,10 +1,13 @@
 param(
     [ValidateSet("delete", "truncate", "wal")]
     [string]$JournalMode = "wal",
+    [ValidateSet("ext4", "xfs")]
+    [string]$Filesystem = "ext4",
     [int]$Iterations = 5,
     [int]$Seed = 913733,
     [string]$Image = "satsavidb-powercut:local",
     [string]$EvidenceDirectory = "",
+    [switch]$PreservePassingImages,
     [switch]$NoBuild
 )
 
@@ -25,6 +28,6 @@ if (-not $NoBuild) {
 
 docker run --rm --privileged `
     --mount "type=bind,source=$EvidenceDirectory,target=/evidence" `
-    $Image $JournalMode $Iterations $Seed
+    $Image $JournalMode $Iterations $Seed $Filesystem `
+    $(if ($PreservePassingImages) { "1" } else { "0" })
 exit $LASTEXITCODE
-
