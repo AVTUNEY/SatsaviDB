@@ -27,11 +27,11 @@ public sealed class PgHdr
     public byte[]? Extra;
     public PageFlags Flags;
     public long RefCount;
+    internal long FileReadEpoch;
 
     public PgHdr? DirtyNext;
     public PgHdr? DirtyPrev;
 
-    // LRU eviction list (unpinned clean pages only)
     internal PgHdr? LruNext;
     internal PgHdr? LruPrev;
 

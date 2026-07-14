@@ -65,6 +65,7 @@ internal sealed class Pager : IDisposable
     private long _lockContentions;
     private long _lockWaitMilliseconds;
     private long _cacheClears;
+    private long _fileReadEpoch;
 
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
@@ -197,6 +198,7 @@ internal sealed class Pager : IDisposable
 
         var rc = ObtainLock(LockType.Shared);
         if (rc != ResultCode.OK) return rc;
+        _fileReadEpoch++;
 
         rc = ReadDatabaseHeaderState();
         if (rc != ResultCode.OK) goto fail;
@@ -257,6 +259,7 @@ internal sealed class Pager : IDisposable
                 {
                     var rc = ReadPageFromFile(pg);
                     if (rc != ResultCode.OK) return rc;
+                    pg.FileReadEpoch = _fileReadEpoch;
                 }
                 pg.Flags |= PageFlags.Loaded;
             }
@@ -287,10 +290,12 @@ internal sealed class Pager : IDisposable
             // WAL mode uses the publication sequence and may safely retain its
             // loaded pages in the branch above.
             if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 &&
-                (pg.Flags & PageFlags.Dirty) == 0)
+                (pg.Flags & PageFlags.Dirty) == 0 &&
+                pg.FileReadEpoch != _fileReadEpoch)
             {
                 var rc = ReadPageFromFile(pg);
                 if (rc != ResultCode.OK) { _pcache.Drop(pg); return rc; }
+                pg.FileReadEpoch = _fileReadEpoch;
             }
 
             page = pg;
