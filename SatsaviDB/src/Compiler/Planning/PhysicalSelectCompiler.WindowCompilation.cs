@@ -736,10 +736,9 @@ internal static partial class PhysicalSelectCompiler
                 b.ResolveLabel(wDontSkipLabel);
             }
             b.AddOp2(Opcode.ResultRow, wResultBase, nCols);
-            // LIMIT: decrement; jump to end when exhausted
             if (wLimitReg >= 0)
                 b.AddOp2(Opcode.DecrJumpZero, wLimitReg, wLimitHitLabel);
-            if (wSkipRowLabel >= 0)
+            if (wSkipRowLabel != -1)
                 b.ResolveLabel(wSkipRowLabel);
         }
         ctx.HavingResultMap = null;
@@ -771,7 +770,7 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.ResultRow, outerDrainBase, nCols);
             if (wLimitReg >= 0)
                 b.AddOp2(Opcode.DecrJumpZero, wLimitReg, wLimitHitLabel);
-            if (outerSkipRowLabel >= 0)
+            if (outerSkipRowLabel != -1)
                 b.ResolveLabel(outerSkipRowLabel);
             b.AddOp2(Opcode.SorterNext, outerSortCur, outerDrainTop);
             b.ResolveLabel(outerDrainEnd);

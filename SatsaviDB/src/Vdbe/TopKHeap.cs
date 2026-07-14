@@ -203,40 +203,10 @@ public sealed class TopKHeap
         int count = Math.Min(_heapCount, destination.Length);
         int[] temp = ArrayPool<int>.Shared.Rent(_heapCount);
         _heap.AsSpan(0, _heapCount).CopyTo(temp);
-        int size = _heapCount;
-
-        for (int i = 0; i < count; i++)
-        {
-            destination[i] = temp[0];
-            temp[0] = temp[--size];
-            if (size > 0)
-                SiftDownArray(temp, 0, size);
-        }
-
+        Array.Sort(temp, 0, _heapCount, Comparer<int>.Create(CompareRows));
+        temp.AsSpan(0, count).CopyTo(destination);
         ArrayPool<int>.Shared.Return(temp);
-        destination[..count].Reverse();
         return count;
-    }
-
-    private void SiftDownArray(int[] heap, int idx, int size)
-    {
-        while (true)
-        {
-            int smallest = idx;
-            int left = 2 * idx + 1;
-            int right = 2 * idx + 2;
-
-            if (left < size && -CompareRows(heap[left], heap[smallest]) < 0)
-                smallest = left;
-
-            if (right < size && -CompareRows(heap[right], heap[smallest]) < 0)
-                smallest = right;
-
-            if (smallest == idx) break;
-
-            (heap[idx], heap[smallest]) = (heap[smallest], heap[idx]);
-            idx = smallest;
-        }
     }
 
     private void BuildHeap()

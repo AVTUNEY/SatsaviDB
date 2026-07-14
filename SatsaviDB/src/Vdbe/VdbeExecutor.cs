@@ -243,8 +243,10 @@ public sealed partial class VdbeExecutor
             entry = cur.PersistentIndexEntry;
             return true;
         }
+        var reusableKeys = cur.PersistentIndexEntry.Keys;
         if (cur.PBtCursor == null || cur.IndexData == null || cur.NullRow ||
-            PersistentIndexStore.ReadCurrent(cur.PBtCursor, cur.IndexData, out entry) != ResultCode.OK)
+            PersistentIndexStore.ReadCurrent(cur.PBtCursor, cur.IndexData, out entry,
+                reusableKeys) != ResultCode.OK)
             return false;
         cur.PersistentIndexEntry = entry;
         cur.HasPersistentIndexEntry = true;

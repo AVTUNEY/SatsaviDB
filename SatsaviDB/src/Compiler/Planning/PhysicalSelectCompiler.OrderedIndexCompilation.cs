@@ -135,7 +135,7 @@ internal static partial class PhysicalSelectCompiler
         {
             int limitHitOrdered = b.MakeLabel();
             b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitOrdered);
-            if (orderedSkipLabel >= 0)
+            if (orderedSkipLabel != -1)
                 b.ResolveLabel(orderedSkipLabel);
             b.ResolveLabel(orderedTableSkip);
             b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
@@ -144,7 +144,7 @@ internal static partial class PhysicalSelectCompiler
             return;
         }
 
-        if (orderedSkipLabel >= 0)
+        if (orderedSkipLabel != -1)
             b.ResolveLabel(orderedSkipLabel);
         b.ResolveLabel(orderedTableSkip);
         b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
@@ -168,7 +168,7 @@ internal static partial class PhysicalSelectCompiler
         {
             int limitHitOrdered = b.MakeLabel();
             b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitOrdered);
-            if (orderedSkipLabel >= 0)
+            if (orderedSkipLabel != -1)
                 b.ResolveLabel(orderedSkipLabel);
             b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
             b.ResolveLabel(orderedExitLabel);
@@ -176,7 +176,7 @@ internal static partial class PhysicalSelectCompiler
             return;
         }
 
-        if (orderedSkipLabel >= 0)
+        if (orderedSkipLabel != -1)
             b.ResolveLabel(orderedSkipLabel);
         b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, orderedIdxCsr, orderedLoopTop);
         b.ResolveLabel(orderedExitLabel);

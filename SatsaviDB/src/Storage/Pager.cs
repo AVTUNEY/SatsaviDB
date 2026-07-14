@@ -36,6 +36,7 @@ internal sealed class Pager : IDisposable
     private uint _dbSize;
     private uint _dbOrigSize;
     private uint _dbFileSize;
+    private object? _memTransactionSnapshot;
 
     private IPagerCache _pcache;
     private bool _useUnmanagedCache;
@@ -352,6 +353,8 @@ internal sealed class Pager : IDisposable
 
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
+        if (_memDb)
+            _memTransactionSnapshot = _pcache.TakeSnapshot();
         _changeCountDone = false;
         if (_pInJournal == null)
             _pInJournal = new Bitvec(_dbSize);
@@ -418,7 +421,13 @@ internal sealed class Pager : IDisposable
             }
             else
             {
-                var rc = ResultCode.OK;
+                // Rollback-journal publication modifies the main database
+                // file. It must not proceed while another connection holds a
+                // shared read lock; otherwise that reader can observe pages
+                // from two different commits.
+                var rc = ObtainLock(LockType.Exclusive);
+                if (rc != ResultCode.OK) return rc;
+
                 bool syncEnabled = !noSync &&
                     (_flags & PagerFlags.SynchronousMask) != PagerFlags.SynchronousOff;
                 if (syncEnabled)
@@ -473,6 +482,7 @@ internal sealed class Pager : IDisposable
 
         UnlockDb(LockType.None);
         _savepoints.Clear();
+        _memTransactionSnapshot = null;
         _state = _memDb ? PagerState.Reader : PagerState.Open;
         return ResultCode.OK;
     }
@@ -481,12 +491,25 @@ internal sealed class Pager : IDisposable
     {
         if (_state < PagerState.Writer_Locked) return ResultCode.OK;
 
-        var rc = PlaybackJournal(wholeFile: true);
+        ResultCode rc;
+        if (_memDb)
+        {
+            _pcache.RestoreSnapshot(_memTransactionSnapshot);
+            rc = ResultCode.OK;
+        }
+        else
+        {
+            rc = PlaybackJournal(wholeFile: true);
+        }
         _pcache.CleanAll();
         _pcache.ClearWritable();
         _dbSize = _dbOrigSize;
-        var deleteRc = DeleteJournal();
-        if (deleteRc != ResultCode.OK) return deleteRc;
+        _memTransactionSnapshot = null;
+        if (!_memDb)
+        {
+            var deleteRc = DeleteJournal();
+            if (deleteRc != ResultCode.OK) return deleteRc;
+        }
         UnlockDb(LockType.None);
         _savepoints.Clear();
         _state = _state == PagerState.Error

@@ -38,6 +38,22 @@ internal static partial class PhysicalPlanCompiler
         PhysicalSelectCompiler.EmitSelect(select, builder, schema, pool, caseSensitiveLike);
     }
 
+    internal static void CompileFallback(
+        Select select,
+        VdbeBuilder builder,
+        DatabaseSchema schema,
+        StringInterningPool? pool = null,
+        bool caseSensitiveLike = false)
+    {
+        if (select.Prior != null)
+        {
+            CompoundSelectCompiler.Compile(select, builder, schema);
+            return;
+        }
+
+        PhysicalSelectCompiler.EmitSelect(select, builder, schema, pool, caseSensitiveLike);
+    }
+
     public static bool TryCompile(
         Select select,
         VdbeBuilder b,

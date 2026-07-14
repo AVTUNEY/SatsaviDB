@@ -289,6 +289,7 @@ internal sealed class PCache : IPagerCache
             if (_pages.TryGetValue(kv.Key, out var pg))
             {
                 Buffer.BlockCopy(kv.Value, 0, pg.Data, 0, _szPage);
+                pg.BtPageHelper = null;
                 pg.Flags |= PageFlags.Dirty;
             }
             else

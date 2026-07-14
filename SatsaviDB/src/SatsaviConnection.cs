@@ -934,6 +934,12 @@ public sealed class SatsaviConnection : IDisposable
     {
         schemaChanged = false;
         if (_btree == null) return ResultCode.OK;
+        // BEGIN establishes the transaction snapshot. Statements executed
+        // inside that transaction must keep using it rather than advancing to
+        // the latest published WAL head between statements.
+        if (InExplicitTransaction)
+            return ResultCode.OK;
+
         var rc = _btree.AcquireStatementSnapshot();
         if (rc != ResultCode.OK) return rc;
         var version = _btree.WalSnapshotVersion;

@@ -451,7 +451,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         b.ResolveLabel(doneLabel);
-        if (limitReg >= 0 && limitZeroLabel >= 0)
+        if (limitReg >= 0 && limitZeroLabel != -1)
             b.ResolveLabel(limitZeroLabel);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
