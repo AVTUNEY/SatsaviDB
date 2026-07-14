@@ -116,6 +116,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         ulong nextSequence = prior.Sequence + 1;
         uint firstMappedFrame = WriteStagedFrameMap(published, prior,
             extendsBatch, committedFrame, frames);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexStagedFrameMapWrite);
         staged = new WalStagedState(nextSequence, expectedPublishedSequence,
             generation, salt1, salt2, committedFrame, databasePages, firstMappedFrame,
             ownerProcessId, extendsBatch ? prior.CommitCount + 1 : 1);
@@ -175,6 +177,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         published = new WalIndexState(prior.Sequence + 1, staged.Generation,
             staged.Salt1, staged.Salt2, staged.CommittedFrame, staged.DatabasePages,
             firstMappedFrame, mappedCount);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexPublishedFrameMapWrite);
         WritePublishedHeader(published);
         ClearStagedHeaders();
         return true;
@@ -259,6 +263,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         }
         var next = new WalIndexState(prior.Sequence + 1, generation, salt1, salt2,
             committedFrame, databasePages, firstMappedFrame, mappedFrameCount);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexPublishedFrameMapWrite);
         WritePublishedHeader(next);
         // The shared index is coordination/cache state, not the durable source
         // of truth. FULL commits synchronize the WAL before publication and a
@@ -575,6 +581,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(header[60..], state.CommitCount);
         BinaryPrimitives.WriteUInt32LittleEndian(header[68..], Checksum(header[..68]));
         PublishChecksummedBlock(offset, header, 68);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexStagedHeaderWrite);
     }
 
     private void ClearStagedHeaders()
@@ -582,6 +590,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         Volatile.Write(ref Unsafe.AsRef<long>(_mappedBase + StagedHeaderBaseOffset), 0);
         Volatile.Write(ref Unsafe.AsRef<long>(
             _mappedBase + StagedHeaderBaseOffset + StagedHeaderSize), 0);
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalIndexStagedClear);
     }
 
     private void WritePublishedHeader(WalIndexState state)
@@ -590,6 +599,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         Span<byte> header = stackalloc byte[HeaderSize];
         EncodeHeader(header, state);
         PublishChecksummedBlock(offset, header, 56);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexPublishedHeaderWrite);
     }
 
     private void PublishChecksummedBlock(long offset, ReadOnlySpan<byte> encoded,

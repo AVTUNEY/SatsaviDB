@@ -6,8 +6,51 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
+[Collection("VFS fault serialization")]
 public sealed class WalCrashRecoveryTests
 {
+    [Theory]
+    [InlineData((int)PagerCrashPoint.AfterWalIndexStagedFrameMapWrite)]
+    [InlineData((int)PagerCrashPoint.AfterWalIndexStagedHeaderWrite)]
+    [InlineData((int)PagerCrashPoint.AfterWalIndexPublishedFrameMapWrite)]
+    [InlineData((int)PagerCrashPoint.AfterWalIndexPublishedHeaderWrite)]
+    [InlineData((int)PagerCrashPoint.AfterWalIndexStagedClear)]
+    public void Reopen_AfterWalIndexPublicationCrash_RecoversAtomicCommit(
+        int crashPointValue)
+    {
+        var crashPoint = (PagerCrashPoint)crashPointValue;
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            PagerCrashInjection.Configure(point => point == crashPoint);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'index-crash')"));
+            Assert.Equal(crashPoint, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            recovered = new SatsaviConnection(dbPath) { VerifyIntegrityOnOpen = true };
+            recovered.Open();
+            Assert.Equal("baseline", DbHelper.Scalar(recovered,
+                "SELECT name FROM wal_crash WHERE id = 1"));
+            string? pending = DbHelper.Scalar(recovered,
+                "SELECT name FROM wal_crash WHERE id = 2");
+            Assert.True(pending is null or "index-crash");
+            Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     [Fact]
     public void Reopen_AfterWalFrameHeaderCrash_IgnoresIncompleteFrame()
     {

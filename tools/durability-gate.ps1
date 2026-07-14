@@ -1,0 +1,19 @@
+param(
+    [string]$Configuration = "Release",
+    [switch]$NoBuild
+)
+
+$ErrorActionPreference = "Stop"
+
+if (-not $NoBuild) {
+    dotnet build "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-restore -v minimal
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+$filter = "FullyQualifiedName~FaultInjectingVfsTests|FullyQualifiedName~PagerCrashInjectionTests|FullyQualifiedName~PagerCrashRecoveryTests|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~StorageRecoveryTests|FullyQualifiedName~RollbackJournalDurabilityTests"
+
+dotnet test "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
+    --filter $filter --logger "console;verbosity=minimal"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host "Durability fault-injection gate passed."

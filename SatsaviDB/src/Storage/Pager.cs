@@ -972,7 +972,16 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
 
             rc = WriteJournalHeader();
-            if (rc != ResultCode.OK) return rc;
+            if (rc != ResultCode.OK)
+            {
+                _jfd?.Dispose();
+                _jfd = null;
+                _ = _vfs.Delete(_journalPath, true);
+                _journalOff = 0;
+                _nRec = 0;
+                _journalStarted = false;
+                return rc;
+            }
         }
 
         int recSize = 4 + (int)_pageSize + 4;
@@ -1124,6 +1133,11 @@ internal sealed class Pager : IDisposable
 
         rc = _vfs.Open(_journalPath, OpenFlags.ReadOnly, out _jfd, out _);
         if (rc != ResultCode.OK || _jfd == null) return rc;
+
+        rc = _jfd.FileSize(out long journalFileSize);
+        if (rc != ResultCode.OK) return rc;
+        if (journalFileSize == 0)
+            return DeleteJournal();
 
         Span<byte> header = stackalloc byte[JournalHeader.Size];
         rc = _jfd.Read(header, JournalHeader.Size, 0);

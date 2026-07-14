@@ -18,6 +18,11 @@ internal enum PagerCrashPoint
     AfterWalCheckpointPageWrite,
     AfterWalCheckpointDbSync,
     AfterWalCheckpointHeaderWrite,
+    AfterWalIndexStagedFrameMapWrite,
+    AfterWalIndexStagedHeaderWrite,
+    AfterWalIndexPublishedFrameMapWrite,
+    AfterWalIndexPublishedHeaderWrite,
+    AfterWalIndexStagedClear,
 }
 
 internal sealed class PagerCrashInjectionException : Exception

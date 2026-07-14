@@ -2816,11 +2816,14 @@ public sealed partial class VdbeExecutor
                             };
                             var irc = cur.PBtCursor.Insert(payload, 0, 0);
                             if (irc != ResultCode.OK)
+                            {
+                                _v.Rc = (int)irc;
                                 _v.ZErrMsg = $"Insert failed: {irc}";
-                            else if (_v.Db is SatsaviConnection rowidConn)
+                                return StepResult.Error;
+                            }
+                            if (_v.Db is SatsaviConnection rowidConn)
                                 rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
-                            if (irc == ResultCode.OK)
-                                ClearRowidExistsCaches(cur.PgnoRoot);
+                            ClearRowidExistsCaches(cur.PgnoRoot);
                         }
 
                         InvalidateCursorRowCache(cur);
