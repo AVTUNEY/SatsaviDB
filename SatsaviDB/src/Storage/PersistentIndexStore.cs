@@ -20,22 +20,29 @@ internal static class PersistentIndexStore
 
     internal static ResultCode Upsert(BtCursor cursor, ReadOnlySpan<Mem> keys, long rowid)
     {
-        byte[] record = EncodeRecordWithRowid(keys, rowid);
-        if (cursor.CurIntKey)
+        byte[] record = RentEncodedRecordWithRowid(keys, rowid, out int recordLength);
+        try
         {
+            if (cursor.CurIntKey)
+            {
+                return cursor.Insert(new BtreePayload
+                {
+                    NKey = rowid,
+                    PData = record,
+                    NData = recordLength,
+                }, 0, 0);
+            }
+
             return cursor.Insert(new BtreePayload
             {
-                NKey = rowid,
-                PData = record,
-                NData = record.Length,
+                NKey = recordLength,
+                PKey = record,
             }, 0, 0);
         }
-
-        return cursor.Insert(new BtreePayload
+        finally
         {
-            NKey = record.Length,
-            PKey = record,
-        }, 0, 0);
+            ArrayPool<byte>.Shared.Return(record);
+        }
     }
 
     internal static ResultCode Delete(BtCursor cursor, ReadOnlySpan<Mem> keys, long rowid)
@@ -48,31 +55,14 @@ internal static class PersistentIndexStore
         }
         else
         {
-            byte[] record = EncodeRecordWithRowid(keys, rowid);
-            rc = cursor.BlobMoveto(record, out result);
-            if (rc == ResultCode.OK && result != 0)
+            byte[] record = RentEncodedRecordWithRowid(keys, rowid, out int recordLength);
+            try
             {
-                rc = cursor.First(out int empty);
-                if (rc != ResultCode.OK) return rc;
-                result = -1;
-                while (empty == 0 && !cursor.Eof())
-                {
-                    uint size = cursor.PayloadSize();
-                    if (size > int.MaxValue) return ResultCode.TooBig;
-                    byte[] existing = GC.AllocateUninitializedArray<byte>((int)size);
-                    rc = cursor.Payload(0, size, existing);
-                    if (rc != ResultCode.OK) return rc;
-                    Mem[] existingFields = DecodeRecord(existing);
-                    if (existingFields.Length > 0 &&
-                        (existingFields[^1].Flags & MemFlags.Int) != 0 &&
-                        existingFields[^1].I == rowid)
-                    {
-                        result = 0;
-                        break;
-                    }
-                    rc = cursor.Next(0);
-                    if (rc != ResultCode.OK) return rc;
-                }
+                rc = cursor.BlobMoveto(record.AsSpan(0, recordLength), out result);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(record);
             }
         }
         if (rc != ResultCode.OK)
@@ -161,6 +151,224 @@ internal static class PersistentIndexStore
                 : ResultCode.Corrupt;
         }
         finally { ArrayPool<byte>.Shared.Return(payload); }
+    }
+
+    internal static ResultCode CompareCurrentPrefix(
+        BtCursor cursor,
+        IndexInfo index,
+        Mem[] registers,
+        int keyBase,
+        int keyCount,
+        out int comparison)
+    {
+        comparison = 0;
+        if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount ||
+            keyCount > index.Columns.Count)
+            return ResultCode.Misuse;
+
+        if (cursor.TryGetLocalPayload(out ReadOnlySpan<byte> localPayload))
+            return Decode(localPayload, index, registers, keyBase, keyCount,
+                out comparison);
+
+        uint size = cursor.PayloadSize();
+        if (size == 0) return ResultCode.Corrupt;
+        if (size > int.MaxValue) return ResultCode.TooBig;
+
+        byte[] payload = ArrayPool<byte>.Shared.Rent((int)size);
+        try
+        {
+            var rc = cursor.Payload(0, size, payload);
+            if (rc != ResultCode.OK) return rc;
+            return Decode(payload.AsSpan(0, (int)size), index, registers,
+                keyBase, keyCount, out comparison);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+        }
+
+        static ResultCode Decode(ReadOnlySpan<byte> record, IndexInfo index,
+            Mem[] registers, int keyBase, int keyCount, out int comparison)
+        {
+            comparison = 0;
+            int expected = index.Columns.Count + 1;
+            uint[]? rentedTypes = null;
+            Span<uint> types = expected <= 32
+                ? stackalloc uint[expected]
+                : (rentedTypes = ArrayPool<uint>.Shared.Rent(expected));
+            try
+            {
+                if (!TryParseRecordHeader(record, types, out int count, out int dataOffset) ||
+                    count != expected)
+                    return ResultCode.Corrupt;
+                for (int i = 0; i < keyCount; i++)
+                {
+                    if (!TryDecodeField(record, types[i], ref dataOffset, out Mem current))
+                        return ResultCode.Corrupt;
+                    comparison = IndexInfo.CompareMemVal(in current, in registers[keyBase + i]);
+                    if (comparison == 0) continue;
+                    if (i < index.Descending.Count && index.Descending[i])
+                        comparison = -comparison;
+                    return ResultCode.OK;
+                }
+                return ResultCode.OK;
+            }
+            finally
+            {
+                if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
+            }
+        }
+    }
+
+    internal static ResultCode ReadCurrentRowid(
+        BtCursor cursor,
+        int keyCount,
+        out long rowid)
+    {
+        rowid = 0;
+        if (keyCount < 0) return ResultCode.Misuse;
+
+        if (cursor.TryGetLocalPayload(out ReadOnlySpan<byte> localPayload))
+            return Decode(localPayload, keyCount, out rowid);
+
+        uint size = cursor.PayloadSize();
+        if (size == 0) return ResultCode.Corrupt;
+        if (size > int.MaxValue) return ResultCode.TooBig;
+
+        byte[] payload = ArrayPool<byte>.Shared.Rent((int)size);
+        try
+        {
+            var rc = cursor.Payload(0, size, payload);
+            if (rc != ResultCode.OK) return rc;
+            return Decode(payload.AsSpan(0, (int)size), keyCount, out rowid);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+        }
+
+        static ResultCode Decode(ReadOnlySpan<byte> record, int keyCount,
+            out long rowid)
+        {
+            rowid = 0;
+            int expected = keyCount + 1;
+            uint[]? rentedTypes = null;
+            Span<uint> types = expected <= 32
+                ? stackalloc uint[expected]
+                : (rentedTypes = ArrayPool<uint>.Shared.Rent(expected));
+            try
+            {
+                if (!TryParseRecordHeader(record, types, out int count, out int dataOffset) ||
+                    count != expected)
+                    return ResultCode.Corrupt;
+                for (int i = 0; i < keyCount; i++)
+                {
+                    int length = VdbeMem.SerialTypeLen(types[i]);
+                    if (dataOffset > record.Length - length) return ResultCode.Corrupt;
+                    dataOffset += length;
+                }
+                Mem rowidValue = default;
+                if (!TryDecodeField(record, types[keyCount], ref dataOffset, out rowidValue) ||
+                    (rowidValue.Flags & MemFlags.Int) == 0)
+                    return ResultCode.Corrupt;
+                rowid = rowidValue.I;
+                return ResultCode.OK;
+            }
+            finally
+            {
+                if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
+            }
+        }
+    }
+
+    internal static ResultCode CompareCurrentPrefixAndReadRowid(
+        BtCursor cursor,
+        IndexInfo index,
+        Mem[] registers,
+        int keyBase,
+        int keyCount,
+        out int comparison,
+        out long rowid)
+    {
+        comparison = 0;
+        rowid = 0;
+        if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount ||
+            keyCount > index.Columns.Count)
+            return ResultCode.Misuse;
+
+        if (cursor.TryGetLocalPayload(out ReadOnlySpan<byte> localPayload))
+            return Decode(localPayload, index, registers, keyBase, keyCount,
+                out comparison, out rowid);
+
+        uint size = cursor.PayloadSize();
+        if (size == 0) return ResultCode.Corrupt;
+        if (size > int.MaxValue) return ResultCode.TooBig;
+
+        byte[] payload = ArrayPool<byte>.Shared.Rent((int)size);
+        try
+        {
+            var rc = cursor.Payload(0, size, payload);
+            if (rc != ResultCode.OK) return rc;
+            return Decode(payload.AsSpan(0, (int)size), index, registers,
+                keyBase, keyCount, out comparison, out rowid);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+        }
+
+        static ResultCode Decode(ReadOnlySpan<byte> record, IndexInfo index,
+            Mem[] registers, int keyBase, int keyCount, out int comparison,
+            out long rowid)
+        {
+            comparison = 0;
+            rowid = 0;
+            int expected = index.Columns.Count + 1;
+            uint[]? rentedTypes = null;
+            Span<uint> types = expected <= 32
+                ? stackalloc uint[expected]
+                : (rentedTypes = ArrayPool<uint>.Shared.Rent(expected));
+            try
+            {
+                if (!TryParseRecordHeader(record, types, out int count, out int dataOffset) ||
+                    count != expected)
+                    return ResultCode.Corrupt;
+
+                for (int i = 0; i < index.Columns.Count; i++)
+                {
+                    if (i < keyCount)
+                    {
+                        if (!TryDecodeField(record, types[i], ref dataOffset, out Mem current))
+                            return ResultCode.Corrupt;
+                        if (comparison == 0)
+                        {
+                            comparison = IndexInfo.CompareMemVal(
+                                in current, in registers[keyBase + i]);
+                            if (comparison != 0 &&
+                                i < index.Descending.Count && index.Descending[i])
+                                comparison = -comparison;
+                        }
+                    }
+                    else
+                    {
+                        int length = VdbeMem.SerialTypeLen(types[i]);
+                        if (dataOffset > record.Length - length) return ResultCode.Corrupt;
+                        dataOffset += length;
+                    }
+                }
+
+                Mem rowidValue = default;
+                if (!TryDecodeField(record, types[^1], ref dataOffset, out rowidValue) ||
+                    (rowidValue.Flags & MemFlags.Int) == 0)
+                    return ResultCode.Corrupt;
+                rowid = rowidValue.I;
+                return ResultCode.OK;
+            }
+            finally
+            {
+                if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
+            }
+        }
     }
 
     internal static ResultCode SeekPrefix(BtCursor cursor, IndexInfo index, Mem[] registers,
@@ -252,7 +460,10 @@ internal static class PersistentIndexStore
         return record;
     }
 
-    private static byte[] EncodeRecordWithRowid(ReadOnlySpan<Mem> keys, long rowid)
+    private static byte[] RentEncodedRecordWithRowid(
+        ReadOnlySpan<Mem> keys,
+        long rowid,
+        out int recordLength)
     {
         int fieldCount = keys.Length + 1;
         Span<uint> types = fieldCount <= 32
@@ -280,7 +491,8 @@ internal static class PersistentIndexStore
         if (headerVarintLength != headerLength - headerFieldsLength)
             headerLength = headerFieldsLength + headerVarintLength;
 
-        byte[] record = GC.AllocateUninitializedArray<byte>(headerLength + dataLength);
+        recordLength = headerLength + dataLength;
+        byte[] record = ArrayPool<byte>.Shared.Rent(recordLength);
         int position = BTree.WriteVarIntStatic(record, (ulong)headerLength);
         for (int i = 0; i < types.Length; i++)
             position += BTree.WriteVarIntStatic(record.AsSpan(position), types[i]);

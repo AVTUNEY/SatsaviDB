@@ -34,6 +34,7 @@ public sealed partial class VdbeExecutor
 
     private Vdbe _v;
     private Utf8ConversionCache? _utf8Cache;
+    private bool _hasRowidPayloadCaches;
 
     private AggSlot[] _aggSlots = null!;
     private int _aggCount = 0;
@@ -217,6 +218,7 @@ public sealed partial class VdbeExecutor
             stmt.Dispose();
         _preparedStatements.Clear();
         _onceFlags = null;
+        _hasRowidPayloadCaches = false;
     }
 
     private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 128);
@@ -229,6 +231,7 @@ public sealed partial class VdbeExecutor
         cur.CacheStatus = uint.MaxValue;
         cur.HasCachedPayloadRowid = false;
         cur.HasPersistentIndexEntry = false;
+        cur.HasPersistentIndexRowid = false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -467,6 +470,29 @@ public sealed partial class VdbeExecutor
         }
     }
 
+    private void InvalidateRowidPayloadCache(uint rootPage, long rowid)
+    {
+        if (!_hasRowidPayloadCaches)
+            return;
+
+        var cursors = _v.ApCsr;
+        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
+        for (int i = 0; i < cursors.Length; i++)
+        {
+            var cur = cursors[i];
+            if (cur?.PgnoRoot != rootPage)
+                continue;
+
+            var keys = cur.RowidPayloadCacheKeys;
+            var rows = cur.RowidPayloadCacheRows;
+            if (keys != null && rows != null && keys[slot] == rowid)
+            {
+                keys[slot] = 0;
+                rows[slot] = null;
+            }
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryGetRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
     {
@@ -482,8 +508,9 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool MarkRowidPayloadCacheSeen(VdbeCursor cur, long rowid)
+    private bool MarkRowidPayloadCacheSeen(VdbeCursor cur, long rowid)
     {
+        _hasRowidPayloadCaches = true;
         cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
         cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
         int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
@@ -495,7 +522,7 @@ public sealed partial class VdbeExecutor
         return false;
     }
 
-    private static bool StoreRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
+    private bool StoreRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
     {
         row = null;
         if (cur.PBtCursor == null)
@@ -512,9 +539,29 @@ public sealed partial class VdbeExecutor
 
         cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
         cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
+        _hasRowidPayloadCaches = true;
         int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
         cur.RowidPayloadCacheKeys[slot] = rowid;
         cur.RowidPayloadCacheRows[slot] = row;
+        return true;
+    }
+
+    private bool EnsureCurrentRowPayload(VdbeCursor cur)
+    {
+        if (cur.ARow != null && cur.CacheStatus == _v.CacheCtr)
+            return true;
+        if (cur.PBtCursor == null)
+            return false;
+        uint payloadSize = cur.PBtCursor.PayloadSize();
+        if (payloadSize == 0 || payloadSize > int.MaxValue)
+            return false;
+        int needed = (int)payloadSize;
+        if (cur.ARowBuf == null || cur.ARowBuf.Length < needed)
+            cur.ARowBuf = new byte[Math.Max(needed, 64)];
+        if (cur.PBtCursor.Payload(0, payloadSize, cur.ARowBuf.AsSpan(0, needed)) != ResultCode.OK)
+            return false;
+        ParseRowHeader(cur, cur.ARowBuf);
+        cur.CacheStatus = _v.CacheCtr;
         return true;
     }
 
@@ -2700,31 +2747,127 @@ public sealed partial class VdbeExecutor
                             hdrTotal = hdrLen + hdrSizeVarintLen;
                         int recordSize = hdrTotal + total;
 
-                        var recordBuf = ArrayPool<byte>.Shared.Rent(recordSize);
+                        ref Mem recordMem = ref aMem[op.P3];
                         bool aliased = false;
                         for (int i = 0; i < nField; i++)
                         {
-                            if (object.ReferenceEquals(aMem[regBase + i].Z, recordBuf))
+                            if (recordMem.Z != null &&
+                                object.ReferenceEquals(aMem[regBase + i].Z, recordMem.Z))
                             {
                                 aliased = true;
                                 break;
                             }
                         }
-                        if (aliased)
-                        {
-                            ArrayPool<byte>.Shared.Return(recordBuf);
-                            recordBuf = new byte[recordSize];
-                        }
-                        int pos = WriteVarint(recordBuf.AsSpan(), (ulong)hdrTotal);
-                        for (int i = 0; i < nField; i++) pos += WriteVarint(recordBuf.AsSpan(pos), types[i]);
+                        byte[]? temporaryRecord = null;
+                        Span<byte> record = aliased
+                            ? (temporaryRecord = ArrayPool<byte>.Shared.Rent(recordSize)).AsSpan(0, recordSize)
+                            : recordMem.PrepareBlobWrite(recordSize);
+                        int pos = WriteVarint(record, (ulong)hdrTotal);
+                        for (int i = 0; i < nField; i++) pos += WriteVarint(record.Slice(pos), types[i]);
                         for (int i = 0; i < nField; i++)
-                            pos += VdbeMem.SerialPut(recordBuf.AsSpan(pos), aMem[regBase + i], types[i]);
+                            pos += VdbeMem.SerialPut(record.Slice(pos), aMem[regBase + i], types[i]);
 
-                        aMem[op.P3].SetBlobSpan(recordBuf.AsSpan(0, pos));
-                        if (!aliased)
-                            ArrayPool<byte>.Shared.Return(recordBuf);
+                        if (temporaryRecord != null)
+                        {
+                            recordMem.SetBlobSpan(temporaryRecord.AsSpan(0, pos));
+                            ArrayPool<byte>.Shared.Return(temporaryRecord);
+                        }
+                        else
+                        {
+                            recordMem.N = pos;
+                        }
                         if (rentedTypes != null)
                             ArrayPool<uint>.Shared.Return(rentedTypes);
+                        break;
+                    }
+
+                case Opcode.PatchRecord:
+                    {
+                        var cur = _v.Cursor(op.P1);
+                        int column = op.P4.I;
+                        if (cur?.PBtCursor == null || cur.NullRow ||
+                            !EnsureCurrentRowPayload(cur) ||
+                            cur.AType == null || cur.AOffset == null ||
+                            (uint)column >= (uint)cur.NField)
+                        {
+                            _v.Rc = (int)ResultCode.Corrupt;
+                            _v.ZErrMsg = "Unable to patch current row record";
+                            return StepResult.Error;
+                        }
+
+                        ref Mem destination = ref aMem[op.P3];
+                        ref Mem replacement = ref aMem[op.P2];
+                        uint replacementType = VdbeMem.SerialType(replacement, 4);
+                        if (replacementType == cur.AType[column])
+                        {
+                            int payloadLength = checked((int)cur.PBtCursor.PayloadSize());
+                            byte[] source = cur.ARow!;
+                            if (destination.Z != null && ReferenceEquals(destination.Z, source))
+                            {
+                                byte[] temporary = ArrayPool<byte>.Shared.Rent(payloadLength);
+                                source.AsSpan(0, payloadLength).CopyTo(temporary);
+                                VdbeMem.SerialPut(temporary.AsSpan((int)cur.AOffset[column]),
+                                    replacement, replacementType);
+                                destination.SetBlobSpan(temporary.AsSpan(0, payloadLength));
+                                ArrayPool<byte>.Shared.Return(temporary);
+                            }
+                            else
+                            {
+                                Span<byte> record = destination.PrepareBlobWrite(payloadLength);
+                                source.AsSpan(0, payloadLength).CopyTo(record);
+                                VdbeMem.SerialPut(record.Slice((int)cur.AOffset[column]),
+                                    replacement, replacementType);
+                            }
+                            break;
+                        }
+
+                        int fieldCount = cur.NField;
+                        Mem[] fields = MemArrayPool.Rent(fieldCount);
+                        try
+                        {
+                            for (int i = 0; i < fieldCount; i++)
+                                VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[i]),
+                                    cur.AType[i], ref fields[i]);
+                            Copy(replacement, ref fields[column]);
+
+                            uint[]? rentedTypes = null;
+                            Span<uint> types = fieldCount <= 32
+                                ? stackalloc uint[fieldCount]
+                                : (rentedTypes = ArrayPool<uint>.Shared.Rent(fieldCount));
+                            try
+                            {
+                                int dataLength = 0;
+                                int headerTypesLength = 0;
+                                for (int i = 0; i < fieldCount; i++)
+                                {
+                                    uint type = VdbeMem.SerialType(fields[i], 4);
+                                    types[i] = type;
+                                    dataLength += VdbeMem.SerialTypeLen(type);
+                                    headerTypesLength += VarIntLen(type);
+                                }
+                                int headerLength = headerTypesLength +
+                                    VarIntLen((ulong)(headerTypesLength + 1));
+                                int headerVarintLength = VarIntLen((ulong)headerLength);
+                                if (headerVarintLength != headerLength - headerTypesLength)
+                                    headerLength = headerTypesLength + headerVarintLength;
+                                Span<byte> record = destination.PrepareBlobWrite(headerLength + dataLength);
+                                int pos = WriteVarint(record, (ulong)headerLength);
+                                for (int i = 0; i < fieldCount; i++)
+                                    pos += WriteVarint(record.Slice(pos), types[i]);
+                                for (int i = 0; i < fieldCount; i++)
+                                    pos += VdbeMem.SerialPut(record.Slice(pos), fields[i], types[i]);
+                                destination.N = pos;
+                            }
+                            finally
+                            {
+                                if (rentedTypes != null) ArrayPool<uint>.Shared.Return(rentedTypes);
+                            }
+                        }
+                        finally
+                        {
+                            for (int i = 0; i < fieldCount; i++) fields[i].Release();
+                            MemArrayPool.Return(fields);
+                        }
                         break;
                     }
 
@@ -2812,13 +2955,31 @@ public sealed partial class VdbeExecutor
                                 PData = recDataBuf,
                                 NData = recDataLen,
                             };
-                            var irc = cur.PBtCursor.Insert(payload, 0, 0);
+                            int insertFlags = 0;
+                            bool replacesCurrentRow = false;
+                            if ((op.P5 & VdbeOpFlags.InsertUseCurrentPosition) != 0 &&
+                                cur.PBtCursor.EState == CursorState.Valid &&
+                                cur.PBtCursor.IntegerKey() == rowid)
+                            {
+                                insertFlags = (int)BtreeInsertFlags.UseCurrentPosition;
+                                replacesCurrentRow = true;
+                            }
+                            var irc = cur.PBtCursor.Insert(payload, insertFlags, 0);
                             if (irc != ResultCode.OK)
                                 _v.ZErrMsg = $"Insert failed: {irc}";
-                            else if (_v.Db is SatsaviConnection rowidConn)
-                                rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
                             if (irc == ResultCode.OK)
-                                ClearRowidExistsCaches(cur.PgnoRoot);
+                            {
+                                if (replacesCurrentRow)
+                                {
+                                    InvalidateRowidPayloadCache(cur.PgnoRoot, rowid);
+                                }
+                                else
+                                {
+                                    if (_v.Db is SatsaviConnection rowidConn)
+                                        rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                                    ClearRowidExistsCaches(cur.PgnoRoot);
+                                }
+                            }
                         }
 
                         InvalidateCursorRowCache(cur);
@@ -3177,8 +3338,31 @@ public sealed partial class VdbeExecutor
                         if (UsesNativePersistentIndex(cur))
                         {
                             int nativeCols = op.P4.I;
-                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
-                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) > 0)
+                            bool rowidIsNext = nextPc < nOp &&
+                                aOp[nextPc].Opcode == Opcode.IdxRowid &&
+                                aOp[nextPc].P1 == op.P1;
+                            ResultCode compareRc;
+                            int comparison = 0;
+                            if (rowidIsNext && !cur!.NullRow)
+                            {
+                                compareRc = PersistentIndexStore.CompareCurrentPrefixAndReadRowid(
+                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
+                                    out comparison, out long rowid);
+                                if (compareRc == ResultCode.OK)
+                                {
+                                    cur.PersistentIndexRowid = rowid;
+                                    cur.HasPersistentIndexRowid = true;
+                                }
+                            }
+                            else
+                            {
+                                compareRc = cur!.NullRow
+                                    ? ResultCode.NotFound
+                                    : PersistentIndexStore.CompareCurrentPrefix(
+                                        cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
+                                        out comparison);
+                            }
+                            if (compareRc != ResultCode.OK || comparison > 0)
                             {
                                 pc = op.P2;
                                 continue;
@@ -3227,8 +3411,11 @@ public sealed partial class VdbeExecutor
                         if (UsesNativePersistentIndex(cur))
                         {
                             int nativeCols = op.P4.I;
-                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
-                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) >= 0)
+                            if (cur!.NullRow ||
+                                PersistentIndexStore.CompareCurrentPrefix(
+                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
+                                    out int comparison) != ResultCode.OK ||
+                                comparison >= 0)
                             {
                                 pc = op.P2;
                                 continue;
@@ -3266,8 +3453,11 @@ public sealed partial class VdbeExecutor
                         if (UsesNativePersistentIndex(cur))
                         {
                             int nativeCols = op.P4.I;
-                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
-                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) < 0)
+                            if (cur!.NullRow ||
+                                PersistentIndexStore.CompareCurrentPrefix(
+                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
+                                    out int comparison) != ResultCode.OK ||
+                                comparison < 0)
                             {
                                 pc = op.P2;
                                 continue;
@@ -3305,8 +3495,11 @@ public sealed partial class VdbeExecutor
                         if (UsesNativePersistentIndex(cur))
                         {
                             int nativeCols = op.P4.I;
-                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var entry) ||
-                                PersistentIndexStore.ComparePrefix(cur.IndexData!, entry.Keys, aMem, op.P3, nativeCols) <= 0)
+                            if (cur!.NullRow ||
+                                PersistentIndexStore.CompareCurrentPrefix(
+                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
+                                    out int comparison) != ResultCode.OK ||
+                                comparison <= 0)
                             {
                                 pc = op.P2;
                                 continue;
@@ -3493,8 +3686,14 @@ public sealed partial class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         if (UsesNativePersistentIndex(cur))
                         {
-                            IndexEntry nativeEntry = default;
-                            bool hasEntry = !cur!.NullRow && TryGetPersistentIndexEntry(cur, out nativeEntry);
+                            long nativeRowid = 0;
+                            bool hasEntry = !cur!.NullRow;
+                            if (hasEntry && cur.HasPersistentIndexRowid)
+                                nativeRowid = cur.PersistentIndexRowid;
+                            else if (hasEntry)
+                                hasEntry = PersistentIndexStore.ReadCurrentRowid(
+                                    cur.PBtCursor!, cur.IndexData!.Columns.Count,
+                                    out nativeRowid) == ResultCode.OK;
                             if (nextPc < nOp &&
                                 aOp[nextPc].Opcode == Opcode.ResultRow &&
                                 aOp[nextPc].P1 == op.P2 &&
@@ -3502,12 +3701,12 @@ public sealed partial class VdbeExecutor
                             {
                                 if (_v.PResultRow == null || _v.PResultRow.Length < 1)
                                     _v.PResultRow = MemArrayPool.Rent(1);
-                                if (hasEntry) _v.PResultRow[0].SetInt64(nativeEntry.Rowid);
+                                if (hasEntry) _v.PResultRow[0].SetInt64(nativeRowid);
                                 else _v.PResultRow[0].SetNull();
                                 _v.Pc = nextPc + 1;
                                 return StepResult.Row;
                             }
-                            if (hasEntry) aMem[op.P2].SetInt64(nativeEntry.Rowid);
+                            if (hasEntry) aMem[op.P2].SetInt64(nativeRowid);
                             else aMem[op.P2].SetNull();
                             break;
                         }
@@ -5413,6 +5612,34 @@ public sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.RowidListAdd:
+                    {
+                        ref Mem listReg = ref aMem[op.P1];
+                        if (listReg.Obj is not PooledRowidList list)
+                        {
+                            listReg.ReleaseTransientCollections();
+                            list = PooledRowidListPool.Rent();
+                            listReg.Obj = list;
+                        }
+                        list.Add(IntVal(aMem[op.P2]));
+                        break;
+                    }
+
+                case Opcode.RowidListRead:
+                    {
+                        ref Mem listReg = ref aMem[op.P1];
+                        if (listReg.Obj is not PooledRowidList list ||
+                            !list.TryRead(out long rowid))
+                        {
+                            nextPc = op.P2;
+                        }
+                        else
+                        {
+                            aMem[op.P3].SetInt64(rowid);
+                        }
+                        break;
+                    }
+
                 case Opcode.Param:
                     {
                         if (_v.TriggerParams != null && op.P1 < _v.TriggerParams.Length)
@@ -5448,7 +5675,11 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.Pagecount:
                     {
-                        long pgcnt = _v.Btree != null ? (long)_v.Btree.LastPage() : 0L;
+                        long pgcnt = _v.Btree == null
+                            ? 0L
+                            : op.P1 == 1
+                                ? _v.Btree.FreelistCount()
+                                : _v.Btree.LastPage();
                         aMem[op.P2].SetInt64(pgcnt);
                         break;
                     }

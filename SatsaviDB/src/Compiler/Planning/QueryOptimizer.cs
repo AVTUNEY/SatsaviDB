@@ -256,7 +256,7 @@ public static class QueryOptimizer
 
     private static Select InlineSingleUseCtes(Select select, bool caseSensitiveLike)
     {
-        if (select.Ctes == null || select.Ctes.Count != 1 || select.From == null || select.From.Count == 0)
+        if (select.Ctes == null || select.Ctes.Count == 0 || select.From == null || select.From.Count == 0)
             return select;
 
         var remaining = new List<CteDefinition>(select.Ctes.Count);
@@ -265,6 +265,12 @@ public static class QueryOptimizer
         foreach (var cte in select.Ctes)
         {
             if (IsRecursiveCte(cte) || CteReferencedByOtherCtes(cte.Name, select.Ctes))
+            {
+                remaining.Add(cte);
+                continue;
+            }
+
+            if (select.Ctes.Count > 1 && !ReferencesRecursiveCte(cte.Body, select.Ctes))
             {
                 remaining.Add(cte);
                 continue;
@@ -382,6 +388,17 @@ public static class QueryOptimizer
             if (SelectReferencesTable(cte.Body, cteName))
                 return true;
         }
+        return false;
+    }
+
+    private static bool ReferencesRecursiveCte(Select body, List<CteDefinition> ctes)
+    {
+        foreach (var candidate in ctes)
+        {
+            if (IsRecursiveCte(candidate) && SelectReferencesTable(body, candidate.Name))
+                return true;
+        }
+
         return false;
     }
 

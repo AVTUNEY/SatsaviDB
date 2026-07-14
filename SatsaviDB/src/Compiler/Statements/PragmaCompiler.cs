@@ -336,7 +336,7 @@ internal static class PragmaCompiler
                 {
                     b.SetNumCols(1); b.SetColName(0, 0, "freelist_count");
                     int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, 0, r);
+                    b.AddOp2(Opcode.Pagecount, 1, r);
                     b.AddOp2(Opcode.ResultRow, r, 1);
                     b.AddOp0(Opcode.Halt);
                     return;

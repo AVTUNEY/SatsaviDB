@@ -205,6 +205,7 @@ public sealed class VdbeBuilder
         Opcode.SeekLE => true,
         Opcode.EphHas => true,
         Opcode.RowSetTest => true,
+        Opcode.RowidListRead => true,
         Opcode.IntSetTest => true,
         Opcode.IsNullRowidResult => true,
         Opcode.IndexRowidKeyResult => true,

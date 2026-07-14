@@ -229,6 +229,13 @@ internal struct BtreePayload
     public ushort NMem;
 }
 
+[Flags]
+internal enum BtreeInsertFlags
+{
+    None = 0,
+    UseCurrentPosition = 1,
+}
+
 internal static class BTreeConstants
 {
     public const int MaxDepth = 20;

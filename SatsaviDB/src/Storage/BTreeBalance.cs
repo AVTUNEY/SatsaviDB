@@ -116,7 +116,9 @@ internal sealed partial class BTree
             oldRightPtr = BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8));
 
         int total = allCells.Count;
-        int splitAt = total / 2;
+        int splitAt = isLeaf
+            ? ChooseLeafSplit(allCells, newCellIdx, page.NCell)
+            : total / 2;
         if (splitAt < 1) splitAt = 1;
         if (splitAt >= total) splitAt = total - 1;
 
@@ -427,6 +429,97 @@ internal sealed partial class BTree
         page.NCell = (ushort)count;
         page.IsInit = true;
         return ResultCode.OK;
+    }
+
+    internal ResultCode TryCollapseRoot(MemPage root)
+    {
+        if (root.Leaf || root.NCell != 0)
+            return ResultCode.OK;
+
+        uint childPgno = BinaryPrimitives.ReadUInt32BigEndian(
+            root.Data!.AsSpan(root.HdrOffset + 8, 4));
+        if (childPgno <= 1 || childPgno > Bt!.NPage)
+            return ResultCode.Corrupt;
+
+        var rc = GetPage(childPgno, out var child);
+        if (rc != ResultCode.OK) return rc;
+        try
+        {
+            int headerSize = child!.Leaf ? 8 : 12;
+            int pointerEnd = root.HdrOffset + headerSize + child.NCell * 2;
+            int totalCellBytes = 0;
+            var cells = new List<BalanceCell>(child.NCell);
+            for (int i = 0; i < child.NCell; i++)
+            {
+                int offset = GetCellOffsetStatic(child, i);
+                var info = ParseCell(child, offset);
+                totalCellBytes += info.NSize;
+                var bytes = GC.AllocateUninitializedArray<byte>(info.NSize);
+                child.Data!.AsSpan(offset, info.NSize).CopyTo(bytes);
+                cells.Add(new BalanceCell(bytes, null));
+            }
+
+            if ((int)Bt.UsableSize - totalCellBytes < pointerEnd)
+                return ResultCode.OK;
+
+            uint rightChild = child.Leaf
+                ? 0
+                : BinaryPrimitives.ReadUInt32BigEndian(
+                    child.Data!.AsSpan(child.HdrOffset + 8, 4));
+
+            rc = Bt.Pager!.Write(root.DbPage!);
+            if (rc != ResultCode.OK) return rc;
+            InitPage(root, (byte)child.Flags);
+            rc = WriteCellsToPage(root, cells);
+            if (rc != ResultCode.OK) return rc;
+            if (!root.Leaf)
+                BinaryPrimitives.WriteUInt32BigEndian(
+                    root.Data!.AsSpan(root.HdrOffset + 8, 4), rightChild);
+
+            return FreePage(childPgno);
+        }
+        finally
+        {
+            ReleasePage(child);
+        }
+    }
+
+    internal void ConvertToEmptyLeaf(MemPage page, PageTypeFlags leafFlags)
+        => InitPage(page, (byte)(leafFlags | PageTypeFlags.Leaf));
+
+    private static int ChooseLeafSplit(List<BalanceCell> cells, ushort insertedAt,
+        ushort previousCellCount)
+    {
+        int total = cells.Count;
+
+        // Sequential rowid and index builds are overwhelmingly append-heavy.
+        // Preserve the already-full page and start a new right page instead of
+        // permanently leaving the old page half empty. The symmetric rule
+        // keeps descending builds dense as well.
+        if (insertedAt >= previousCellCount)
+            return total - 1;
+        if (insertedAt == 0)
+            return 1;
+
+        // For an insertion in the middle, balance by encoded bytes rather than
+        // cell count. Records can vary greatly in size, so count-based halves
+        // may have very different utilization or even fail to fit one side.
+        long totalBytes = 0;
+        for (int i = 0; i < total; i++)
+            totalBytes += cells[i].Cell.Length + 2L;
+
+        long leftBytes = 0;
+        long bestDifference = long.MaxValue;
+        int best = total / 2;
+        for (int i = 1; i < total; i++)
+        {
+            leftBytes += cells[i - 1].Cell.Length + 2L;
+            long difference = Math.Abs(totalBytes - 2 * leftBytes);
+            if (difference >= bestDifference) continue;
+            bestDifference = difference;
+            best = i;
+        }
+        return best;
     }
 
     private static ResultCode TryInsertInteriorCell(MemPage page, ushort idx, byte[] cell)

@@ -83,6 +83,91 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
     }
 
     [Fact]
+    public void IndexedMultiRowDelete_RemovesEveryMatchingRow()
+    {
+        var dbPath = Path.Combine(_tempDir, "index_multi_delete.db");
+        using var conn = DbHelper.OpenFile(dbPath);
+        DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, category INTEGER, value INTEGER)");
+        DbHelper.Exec(conn, "CREATE INDEX idx_items_category ON items(category)");
+        var streamedOpcodes = DbHelper.Column(conn,
+            "EXPLAIN UPDATE items SET value = value + 1 WHERE category = 7", col: 1);
+        Assert.DoesNotContain("RowidListAdd", streamedOpcodes);
+        Assert.Contains("PatchRecord", streamedOpcodes);
+        var stagedOpcodes = DbHelper.Column(conn,
+            "EXPLAIN UPDATE items SET category = 8 WHERE category = 7", col: 1);
+        Assert.Contains("RowidListAdd", stagedOpcodes);
+        DbHelper.Exec(conn, "BEGIN");
+        for (int id = 1; id <= 1000; id++)
+            DbHelper.Exec(conn, $"INSERT INTO items VALUES({id}, {id % 10}, {id})");
+        DbHelper.Exec(conn, "COMMIT");
+
+        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(conn, "UPDATE items SET value = value + 1 WHERE category = 7");
+        Assert.Equal("128", DbHelper.Scalar(conn,
+            "SELECT value FROM items WHERE id = 127"));
+        DbHelper.Exec(conn, "ROLLBACK");
+        Assert.Equal("127", DbHelper.Scalar(conn,
+            "SELECT value FROM items WHERE id = 127"));
+
+        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(conn, """
+            WITH c0 AS (SELECT 0), c1 AS (SELECT 1), c2 AS (SELECT 2),
+                 c3 AS (SELECT 3), c4 AS (SELECT 4), c5 AS (SELECT 5)
+            DELETE FROM items WHERE category = 7
+            """);
+        Assert.Equal("0", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 7"));
+        DbHelper.Exec(conn, "ROLLBACK");
+        Assert.Equal("100", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 7"));
+
+        DbHelper.Exec(conn, "DELETE FROM items WHERE category = 7");
+
+        Assert.Equal("0", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 7"));
+        Assert.Equal("900", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items"));
+        Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public void IndexedMultiRowUpdate_ChangingSearchKeyUpdatesEveryMatchingRow()
+    {
+        var dbPath = Path.Combine(_tempDir, "index_multi_update.db");
+        using var conn = DbHelper.OpenFile(dbPath);
+        DbHelper.Exec(conn, "CREATE TABLE items(id INTEGER PRIMARY KEY, category INTEGER, value INTEGER)");
+        DbHelper.Exec(conn, "CREATE INDEX idx_items_category ON items(category)");
+        DbHelper.Exec(conn, "BEGIN");
+        for (int id = 1; id <= 1000; id++)
+            DbHelper.Exec(conn, $"INSERT INTO items VALUES({id}, {id % 10}, {id})");
+        DbHelper.Exec(conn, "COMMIT");
+
+        DbHelper.Exec(conn, "BEGIN");
+        DbHelper.Exec(conn, """
+            WITH c0 AS (SELECT 0), c1 AS (SELECT 1), c2 AS (SELECT 2),
+                 c3 AS (SELECT 3), c4 AS (SELECT 4), c5 AS (SELECT 5)
+            UPDATE items SET category = 8 WHERE category = 7
+            """);
+        Assert.Equal("0", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 7"));
+        Assert.Equal("200", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 8"));
+        DbHelper.Exec(conn, "ROLLBACK");
+        Assert.Equal("100", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 7"));
+        Assert.Equal("100", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 8"));
+
+        DbHelper.Exec(conn, "UPDATE items SET category = 8 WHERE category = 7");
+
+        Assert.Equal("0", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 7"));
+        Assert.Equal("200", DbHelper.Scalar(conn,
+            "SELECT COUNT(*) FROM items WHERE category = 8"));
+        Assert.Equal("1000", DbHelper.Scalar(conn, "SELECT COUNT(*) FROM items"));
+        Assert.Equal("ok", DbHelper.Scalar(conn, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
     public void AscendingIndexQueries_ReadPhysicalTree_WhenLogicalEntryMirrorIsEmpty()
     {
         var dbPath = Path.Combine(_tempDir, "native_index_cursor.db");

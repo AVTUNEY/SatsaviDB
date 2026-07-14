@@ -1531,6 +1531,26 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void RecursiveCte_WithSingleUseConsumer_ReusesMaterializedProducer()
+    {
+        const string sql = @"
+            WITH RECURSIVE numbers(n) AS (
+                SELECT 1
+                UNION ALL
+                SELECT n + 1 FROM numbers WHERE n < 1000
+            ),
+            squares AS (
+                SELECT n, n * n AS square FROM numbers
+            )
+            SELECT SUM(square) FROM squares";
+
+        Assert.Equal("333833500", DbHelper.Scalar(_conn, sql));
+
+        var opcodes = DbHelper.Column(_conn, "EXPLAIN " + sql, col: 1);
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+    }
+
+    [Fact]
     public void CountStar_WithIndexedWhere_UsesIndexOnlyCountLoop()
     {
         DbHelper.Exec(_conn, "CREATE TABLE metrics (id INTEGER PRIMARY KEY, amount INTEGER)");

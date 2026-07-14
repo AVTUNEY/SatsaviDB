@@ -1,4 +1,5 @@
-﻿using SatsaviDB.Vdbe;
+﻿using System.Numerics;
+using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
@@ -48,6 +49,125 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
         b.SetColName(0, 0, $"MAX({maxColumn})");
+        return true;
+    }
+
+    private static bool TryCompileRecursiveCounterSum(Select sel, VdbeBuilder b, CompileContext ctx, int initAddr)
+    {
+        if (sel.Ctes == null ||
+            sel.Ctes.Count != 1 ||
+            sel.From.Count != 1 ||
+            sel.Columns.Count != 1 ||
+            sel.Where != null ||
+            sel.GroupBy != null ||
+            sel.Having != null ||
+            sel.OrderBy != null ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.Distinct)
+        {
+            return false;
+        }
+
+        var cte = sel.Ctes[0];
+        var from = sel.From[0];
+        if (!string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string cteColumnName = cte.ColumnNames is { Count: > 0 }
+            ? cte.ColumnNames[0]
+            : "";
+        if (cteColumnName.Length == 0 ||
+            !TryGetRecursiveCounterSumKind(sel.Columns[0].Expression, cteColumnName, out bool square) ||
+            !TryGetRecursiveCounterSpec(cte, cteColumnName, out long seed, out long step, out long bound, out bool inclusive) ||
+            !TryComputeRecursiveCounterSum(seed, step, bound, inclusive, square, out long sum))
+        {
+            return false;
+        }
+
+        b.JumpHere(initAddr);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+        int resultReg = ctx.AllocTemp();
+        EmitRecursiveCounterInteger(b, resultReg, sum);
+        b.AddOp2(Opcode.ResultRow, resultReg, 1);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        b.SetColName(0, 0, square ? $"SUM({cteColumnName} * {cteColumnName})" : $"SUM({cteColumnName})");
+        return true;
+    }
+
+    private static bool TryGetRecursiveCounterSumKind(Expr? expr, string columnName, out bool square)
+    {
+        square = false;
+        if (expr?.Kind != ExprKind.Function ||
+            !string.Equals(expr.Name, "SUM", StringComparison.OrdinalIgnoreCase) ||
+            expr.Args == null ||
+            expr.Args.Count != 1)
+        {
+            return false;
+        }
+
+        var arg = expr.Args[0];
+        if (ExprIsColumn(arg, columnName))
+            return true;
+
+        if (arg.Kind == ExprKind.Binary &&
+            string.Equals(arg.Name, "*", StringComparison.Ordinal) &&
+            arg.Args is { Count: 2 } &&
+            ExprIsColumn(arg.Args[0], columnName) &&
+            ExprIsColumn(arg.Args[1], columnName))
+        {
+            square = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryComputeRecursiveCounterSum(
+        long seed,
+        long step,
+        long bound,
+        bool inclusive,
+        bool square,
+        out long sum)
+    {
+        sum = 0;
+        var first = new BigInteger(seed);
+        var delta = new BigInteger(step);
+        var limit = new BigInteger(bound);
+        BigInteger count;
+
+        if (inclusive)
+            count = first > limit ? BigInteger.One : (limit - first) / delta + 2;
+        else
+            count = first >= limit ? BigInteger.One : (limit - first - BigInteger.One) / delta + 2;
+
+        var last = first + (count - BigInteger.One) * delta;
+        if (last < long.MinValue || last > long.MaxValue)
+            return false;
+
+        var kSum = count * (count - BigInteger.One) / 2;
+        BigInteger value;
+
+        if (square)
+        {
+            var maxMagnitude = BigInteger.Max(BigInteger.Abs(first), BigInteger.Abs(last));
+            if (maxMagnitude * maxMagnitude > long.MaxValue)
+                return false;
+
+            var kSquareSum = count * (count - BigInteger.One) * (2 * count - BigInteger.One) / 6;
+            value = count * first * first + 2 * first * delta * kSum + delta * delta * kSquareSum;
+        }
+        else
+        {
+            value = count * first + delta * kSum;
+        }
+
+        if (value < long.MinValue || value > long.MaxValue)
+            return false;
+
+        sum = (long)value;
         return true;
     }
 
@@ -210,13 +330,12 @@ internal static partial class PhysicalSelectCompiler
             string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
             if (processedCtes.Count > 0)
             {
-                string prevPrefix = "WITH " + string.Join(", ", processedCtes.Select(pc =>
-                    $"{pc.Name} AS ({StatementSerializer.SelectToSql(pc.Body)})")) + " ";
+                string prevPrefix = "WITH " + string.Join(", ", processedCtes.Select(StatementSerializer.CteToSql)) + " ";
                 cteBodySql = prevPrefix + cteBodySql;
             }
             b.AddOp4Str(Opcode.SubQueryEval, cteCur, 0, 0, cteBodySql);
             ctx.CteDefs[cte.Name] = (cteCur, cteTi);
-            prefixParts.Add($"{cte.Name} AS ({StatementSerializer.SelectToSql(cte.Body)})");
+            prefixParts.Add(StatementSerializer.CteToSql(cte));
             processedCtes.Add(cte);
         }
         if (prefixParts.Count > 0)

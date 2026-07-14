@@ -1,7 +1,8 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:edit="clr-namespace:AvaloniaEdit;assembly=AvaloniaEdit"
         x:Class="SatsaviDB.Desktop.MainWindow"
-        Title="SatsaviDB Explorer"
+        Title="SatsaviDB Studio"
         Width="1200" Height="750"
         MinWidth="700" MinHeight="500"
         Background="#1E1E1E">
@@ -9,7 +10,7 @@
     <DockPanel>
 
         <Border DockPanel.Dock="Top" Background="#2D2D2D" Padding="10,7" BorderThickness="0,0,0,1" BorderBrush="#3C3C3C">
-            <Grid ColumnDefinitions="Auto,8,*,8,Auto,8,Auto,16,Auto,8,Auto">
+            <Grid ColumnDefinitions="Auto,8,*,8,Auto,8,Auto,8,Auto,16,Auto,8,Auto">
                 <TextBlock Grid.Column="0" Text="Database:" VerticalAlignment="Center" Foreground="#CCC" FontSize="13" />
                 <TextBox Grid.Column="2" x:Name="ConnectionBox"
                          PlaceholderText=":memory:  or  /path/to/file.db"
@@ -19,12 +20,14 @@
                          VerticalAlignment="Center" />
                 <Button Grid.Column="4" x:Name="ConnectBtn" Content="Connect"
                         Width="80" Click="ConnectBtn_Click" />
-                <Button Grid.Column="6" x:Name="OpenFileBtn" Content="Open File…"
+                <Button Grid.Column="6" x:Name="NewFileBtn" Content="New…"
+                        Width="70" Click="NewFileBtn_Click" />
+                <Button Grid.Column="8" x:Name="OpenFileBtn" Content="Open…"
                         Width="90" Click="OpenFileBtn_Click" />
-                <TextBlock Grid.Column="8" x:Name="ConnStatus"
+                <TextBlock Grid.Column="10" x:Name="ConnStatus"
                            VerticalAlignment="Center" Foreground="#888" FontSize="12"
                            Text="Not connected" />
-                <Button Grid.Column="10" x:Name="RefreshBtn" Content="↻"
+                <Button Grid.Column="12" x:Name="RefreshBtn" Content="↻"
                         Width="32" ToolTip.Tip="Refresh table list" Click="RefreshBtn_Click" />
             </Grid>
         </Border>
@@ -35,12 +38,25 @@
 
         <Grid ColumnDefinitions="200,4,*">
 
-            <DockPanel Grid.Column="0" Background="#252526">
+            <Grid Grid.Column="0" Background="#252526" RowDefinitions="Auto,*,Auto,180">
                 <Border DockPanel.Dock="Top" Background="#333" Padding="8,5">
                     <TextBlock Text="TABLES" FontSize="11" FontWeight="Bold" Foreground="#AAAAAA" LetterSpacing="1" />
                 </Border>
-                <ListBox x:Name="TableList" Background="Transparent"
-                         SelectionChanged="TableList_SelectionChanged">
+                <ListBox Grid.Row="1" x:Name="TableList" Background="Transparent"
+                         SelectionChanged="TableList_SelectionChanged"
+                         PointerPressed="TableList_PointerPressed">
+                    <ListBox.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Browse first 200 rows" Click="BrowseTable_Click" />
+                            <MenuItem Header="Generate SELECT" Click="GenerateSelect_Click" />
+                            <MenuItem Header="Copy table name" Click="CopyTableName_Click" />
+                            <Separator />
+                            <MenuItem Header="Rename table…" Click="RenameTable_Click" />
+                            <MenuItem Header="Add column…" Click="AddColumn_Click" />
+                            <Separator />
+                            <MenuItem Header="Drop table…" Foreground="#F48771" Click="DropTable_Click" />
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
                     <ListBox.Styles>
                         <Style Selector="ListBoxItem">
                             <Setter Property="Padding" Value="10,5" />
@@ -56,7 +72,29 @@
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
-            </DockPanel>
+                <Border Grid.Row="2" Background="#333" Padding="8,5">
+                    <TextBlock Text="COLUMNS" FontSize="11" FontWeight="Bold" Foreground="#AAAAAA" LetterSpacing="1" />
+                </Border>
+                <ListBox Grid.Row="3" x:Name="ColumnList" Background="Transparent" Padding="4"
+                         PointerPressed="ColumnList_PointerPressed">
+                    <ListBox.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Copy column name" Click="CopyColumnName_Click" />
+                            <MenuItem Header="Rename column…" Click="RenameColumn_Click" />
+                            <MenuItem Header="Set NOT NULL" Click="SetNotNull_Click" />
+                            <MenuItem Header="Drop NOT NULL" Click="DropNotNull_Click" />
+                            <Separator />
+                            <MenuItem Header="Drop column…" Foreground="#F48771" Click="DropColumn_Click" />
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{ReflectionBinding Display}" FontFamily="Menlo,Consolas,monospace"
+                                       Foreground="#CE9178" FontSize="12" TextWrapping="Wrap" Margin="4,2" />
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
 
             <GridSplitter Grid.Column="1" Background="#3C3C3C" ResizeDirection="Columns" />
 
@@ -64,25 +102,23 @@
 
                 <DockPanel Grid.Row="0" Background="#1E1E1E">
                     <Border DockPanel.Dock="Top" Background="#2D2D2D" Padding="8,5" BorderThickness="0,0,0,1" BorderBrush="#3C3C3C">
-                        <Grid ColumnDefinitions="*,8,Auto,8,Auto,8,Auto">
+                        <Grid ColumnDefinitions="*,8,Auto,8,Auto,8,Auto,8,Auto">
                             <TextBlock Grid.Column="0" Text="SQL Editor" VerticalAlignment="Center" Foreground="#CCCCCC" FontSize="12" />
                             <Button Grid.Column="2" x:Name="RunBtn" Content="▶  Run" Width="80" Click="RunBtn_Click" />
                             <Button Grid.Column="4" x:Name="FormatBtn" Content="Format" Width="70" Click="FormatBtn_Click" />
                             <Button Grid.Column="6" x:Name="ClearBtn" Content="Clear" Width="60" Click="ClearBtn_Click" />
+                            <Button Grid.Column="8" x:Name="DiagramBtn" Content="Relationships" Width="110" Click="DiagramBtn_Click" />
                         </Grid>
                     </Border>
-                    <TextBox x:Name="SqlEditor"
-                             AcceptsReturn="True"
-                             AcceptsTab="True"
+                    <edit:TextEditor x:Name="SqlEditor"
+                             ShowLineNumbers="True"
                              FontFamily="Menlo,Consolas,monospace"
                              FontSize="14"
                              Background="#1E1E1E"
                              Foreground="#D4D4D4"
-                             CaretBrush="White"
-                             Padding="12,10"
-                             TextWrapping="NoWrap"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto"
-                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                             Padding="8,6"
+                             HorizontalScrollBarVisibility="Auto"
+                             VerticalScrollBarVisibility="Auto"
                              Text="SELECT * FROM satsavi_master;" />
                 </DockPanel>
 
@@ -90,11 +126,13 @@
 
                 <DockPanel Grid.Row="2" Background="#1E1E1E">
                     <Border DockPanel.Dock="Top" Background="#2D2D2D" Padding="8,5" BorderThickness="0,0,0,1" BorderBrush="#3C3C3C">
-                        <Grid ColumnDefinitions="*,Auto">
+                        <Grid ColumnDefinitions="*,Auto,12,Auto">
                             <TextBlock Grid.Column="0" x:Name="ResultLabel"
                                        Text="Results" VerticalAlignment="Center"
                                        Foreground="#CCCCCC" FontSize="12" />
-                            <TextBlock Grid.Column="1" x:Name="RowCountLabel"
+                            <Button Grid.Column="1" x:Name="ExportBtn" Content="Export CSV…"
+                                    IsEnabled="False" Click="ExportBtn_Click" Padding="10,3" />
+                            <TextBlock Grid.Column="3" x:Name="RowCountLabel"
                                        VerticalAlignment="Center" Foreground="#888" FontSize="12" />
                         </Grid>
                     </Border>
