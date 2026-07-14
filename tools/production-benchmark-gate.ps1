@@ -63,10 +63,15 @@ $readCallLimits = @{
 }
 $failures = @()
 $readsPerCommitByScenario = @{}
+$allocationsPerCommitByScenario = @{}
+$p99ByScenario = @{}
 foreach ($row in $rowsData) {
     $p99 = [double]::Parse($row.p99_ms, [Globalization.CultureInfo]::InvariantCulture)
-    if ($limits.ContainsKey($row.scenario) -and $p99 -gt $limits[$row.scenario]) {
-        $failures += "$($row.scenario) p99 ${p99}ms exceeds $($limits[$row.scenario])ms"
+    if ($limits.ContainsKey($row.scenario)) {
+        if (-not $p99ByScenario.ContainsKey($row.scenario)) {
+            $p99ByScenario[$row.scenario] = [System.Collections.Generic.List[double]]::new()
+        }
+        $p99ByScenario[$row.scenario].Add($p99)
     }
     $maxFile = [long]::Parse($row.vfs_max_file_size, [Globalization.CultureInfo]::InvariantCulture)
     if ($maxFile -gt 67108864) {
@@ -85,10 +90,10 @@ foreach ($row in $rowsData) {
         $allocated = [long]::Parse($row.allocated_bytes,
             [Globalization.CultureInfo]::InvariantCulture)
         $allocatedPerCommit = if ($commits -gt 0) { $allocated / $commits } else { 0 }
-        $allocationLimit = $allocationLimits[$row.scenario]
-        if ($allocatedPerCommit -gt $allocationLimit) {
-            $failures += "$($row.scenario) allocated $([Math]::Round($allocatedPerCommit)) bytes/commit; limit is $allocationLimit"
+        if (-not $allocationsPerCommitByScenario.ContainsKey($row.scenario)) {
+            $allocationsPerCommitByScenario[$row.scenario] = [System.Collections.Generic.List[double]]::new()
         }
+        $allocationsPerCommitByScenario[$row.scenario].Add($allocatedPerCommit)
         $reads = [long]::Parse($row.vfs_read_calls,
             [Globalization.CultureInfo]::InvariantCulture)
         $readsPerCommit = if ($commits -gt 0) { $reads / $commits } else { 0 }
@@ -110,18 +115,36 @@ foreach ($row in $rowsData) {
     }
 }
 
-# Connection-local cache reuse depends on which writer the OS schedules next.
-# Use repeated-run medians for read amplification so one adverse interleaving
-# does not make the gate flaky; every-run durability and latency checks above
-# remain strict.
-foreach ($scenario in $readsPerCommitByScenario.Keys) {
-    $samples = @($readsPerCommitByScenario[$scenario] | Sort-Object)
+function Get-Median([double[]]$Values) {
+    $samples = @($Values | Sort-Object)
     $middle = [int][Math]::Floor($samples.Count / 2)
-    $median = if (($samples.Count % 2) -eq 0) {
-        ($samples[$middle - 1] + $samples[$middle]) / 2
-    } else {
-        $samples[$middle]
+    if (($samples.Count % 2) -eq 0) {
+        return ($samples[$middle - 1] + $samples[$middle]) / 2
     }
+    return $samples[$middle]
+}
+
+# Hosted-runner scheduling and runtime startup affect tail latency, allocations,
+# and connection-local cache reuse. Five-run medians retain regression sensitivity
+# without failing the gate for one adverse interleaving. Every-run durability,
+# throughput, file-size, batching, and write-amplification checks remain strict.
+foreach ($scenario in $p99ByScenario.Keys) {
+    $median = Get-Median $p99ByScenario[$scenario]
+    if ($median -gt $limits[$scenario]) {
+        $failures += "$scenario median p99 ${median}ms exceeds $($limits[$scenario])ms"
+    }
+}
+
+foreach ($scenario in $allocationsPerCommitByScenario.Keys) {
+    $median = Get-Median $allocationsPerCommitByScenario[$scenario]
+    $allocationLimit = $allocationLimits[$scenario]
+    if ($median -gt $allocationLimit) {
+        $failures += "$scenario median allocated $([Math]::Round($median)) bytes/commit; limit is $allocationLimit"
+    }
+}
+
+foreach ($scenario in $readsPerCommitByScenario.Keys) {
+    $median = Get-Median $readsPerCommitByScenario[$scenario]
     $readCallLimit = $readCallLimits[$scenario]
     if ($median -gt $readCallLimit) {
         $failures += "$scenario median was $([Math]::Round($median, 2)) reads/commit; limit is $readCallLimit"

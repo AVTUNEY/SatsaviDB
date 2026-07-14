@@ -360,7 +360,13 @@ public sealed class MultiProcessSafetyTests : IDisposable
         if (!File.Exists(path)) return [];
         try
         {
-            return File.ReadAllLines(path)
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var lines = new List<string>();
+            while (reader.ReadLine() is { } line)
+                lines.Add(line);
+            return lines
                 .Where(static line => line.Count(static c => c == '|') == 2)
                 .ToArray();
         }
