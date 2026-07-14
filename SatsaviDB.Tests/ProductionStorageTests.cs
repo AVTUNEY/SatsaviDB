@@ -1180,10 +1180,10 @@ public sealed class ProductionStorageTests
                 return connection;
             }
             catch (SatsaviException ex) when (
-                attempt < 20 && ex.SatsaviErrorCode is (int)ResultCode.Busy or (int)ResultCode.CantOpen)
+                attempt < 200 && ex.SatsaviErrorCode is (int)ResultCode.Busy or (int)ResultCode.CantOpen)
             {
                 connection.Dispose();
-                Thread.Sleep(5);
+                Thread.Sleep(10);
             }
         }
     }

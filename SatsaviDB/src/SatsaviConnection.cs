@@ -210,7 +210,8 @@ public sealed class SatsaviConnection : IDisposable
         if (headerRc != ResultCode.OK)
         {
             Close();
-            throw new SatsaviException($"Cannot validate database '{dataSource}'.", headerRc);
+            throw new SatsaviException(
+                $"Cannot validate database '{dataSource}': {headerRc}.", headerRc);
         }
         int openedPageCount = 0;
         _btree?.Bt?.Pager?.PageCount(out openedPageCount);
