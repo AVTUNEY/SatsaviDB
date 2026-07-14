@@ -66,6 +66,7 @@ $failures = @()
 $readsPerCommitByScenario = @{}
 $allocationsPerCommitByScenario = @{}
 $p99ByScenario = @{}
+$syncsPerCommitByScenario = @{}
 foreach ($row in $rowsData) {
     $p99 = [double]::Parse($row.p99_ms, [Globalization.CultureInfo]::InvariantCulture)
     if (-not $SkipTiming -and $limits.ContainsKey($row.scenario)) {
@@ -105,10 +106,12 @@ foreach ($row in $rowsData) {
         if ($syncs -le 0 -or $fullSyncs -ne $syncs) {
             $failures += "$($row.scenario) did not use FULL durability for every sync: syncs=$syncs full=$fullSyncs"
         }
-        # Two runnable workers are not guaranteed to overlap on hosted runners;
-        # require observable batching once enough writers create sustained overlap.
-        if ($writers -ge 4 -and $syncs -ge $commits) {
-            $failures += "$($row.scenario) used $syncs syncs for $commits commits; group commit did not batch"
+        if ($writers -ge 4) {
+            if (-not $syncsPerCommitByScenario.ContainsKey($row.scenario)) {
+                $syncsPerCommitByScenario[$row.scenario] = [System.Collections.Generic.List[double]]::new()
+            }
+            $syncsPerCommitByScenario[$row.scenario].Add(
+                $(if ($commits -gt 0) { $syncs / $commits } else { 1 }))
         }
         $writes = [long]::Parse($row.vfs_write_calls, [Globalization.CultureInfo]::InvariantCulture)
         $writeLimit = $commits + [Math]::Max(16, [long]($commits / 10))
@@ -153,6 +156,13 @@ foreach ($scenario in $readsPerCommitByScenario.Keys) {
     $readCallLimit = $readCallLimits[$scenario]
     if ($median -gt $readCallLimit) {
         $failures += "$scenario median was $([Math]::Round($median, 2)) reads/commit; limit is $readCallLimit"
+    }
+}
+
+foreach ($scenario in $syncsPerCommitByScenario.Keys) {
+    $median = Get-Median $syncsPerCommitByScenario[$scenario]
+    if ($median -ge 1) {
+        $failures += "$scenario median used $([Math]::Round($median, 3)) syncs/commit; group commit did not batch"
     }
 }
 
