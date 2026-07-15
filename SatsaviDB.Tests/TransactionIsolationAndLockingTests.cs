@@ -110,8 +110,11 @@ public sealed class TransactionIsolationAndLockingTests : IDisposable
     }
 
     [Fact]
-    public void ActiveDeferredReadTransaction_SeesCommittedPhantomOnSecondStatement()
+    public void ActiveDeferredReadTransaction_KeepsStableSnapshotAcrossStatements()
     {
+        using (var setup = Open())
+            DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+
         using var reader = Open();
         using var writer = Open();
 
@@ -122,8 +125,25 @@ public sealed class TransactionIsolationAndLockingTests : IDisposable
         DbHelper.Exec(writer, "INSERT INTO items VALUES (2, 'two')");
         DbHelper.Exec(writer, "COMMIT");
 
-        Assert.Equal("2", DbHelper.Scalar(reader, "SELECT COUNT(*) FROM items"));
+        Assert.Equal("1", DbHelper.Scalar(reader, "SELECT COUNT(*) FROM items"));
 
+        DbHelper.Exec(reader, "ROLLBACK");
+    }
+
+    [Fact]
+    public void RollbackJournalCommit_IsBlockedByActiveReadTransaction()
+    {
+        using var reader = Open();
+        using var writer = Open();
+
+        DbHelper.Exec(reader, "BEGIN");
+        Assert.Equal("1", DbHelper.Scalar(reader, "SELECT COUNT(*) FROM items"));
+
+        DbHelper.Exec(writer, "BEGIN IMMEDIATE");
+        DbHelper.Exec(writer, "INSERT INTO items VALUES (2, 'two')");
+        Assert.Throws<SatsaviException>(() => DbHelper.Exec(writer, "COMMIT"));
+
+        Assert.Equal("1", DbHelper.Scalar(reader, "SELECT COUNT(*) FROM items"));
         DbHelper.Exec(reader, "ROLLBACK");
     }
 

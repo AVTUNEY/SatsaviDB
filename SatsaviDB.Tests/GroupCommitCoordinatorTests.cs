@@ -6,6 +6,79 @@ namespace SatsaviDB.Tests;
 public sealed class GroupCommitCoordinatorTests
 {
     [Fact]
+    public async Task StagedGroupLeaderWaitsForItsFairQueueTurnPastBusyTimeout()
+    {
+        string directory = Path.Combine(Path.GetTempPath(),
+            $"SatsaviDB_GroupCommitTimeout_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "batch.satsavi");
+        var connections = new SatsaviConnection[4];
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA synchronous=FULL");
+                DbHelper.Exec(setup, "PRAGMA wal_autocheckpoint=0");
+                DbHelper.Exec(setup,
+                    "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER)");
+            }
+
+            const int writerCount = 4;
+            const int rowsPerWriter = 100;
+            for (int writer = 0; writer < writerCount; writer++)
+            {
+                connections[writer] = new SatsaviConnection(path) { BusyTimeout = 1 };
+                connections[writer].Open();
+                connections[writer].Synchronous = 2;
+            }
+            using var ready = new CountdownEvent(writerCount);
+            using var start = new ManualResetEventSlim();
+            var tasks = Enumerable.Range(0, writerCount).Select(writer => StartLongRunning(() =>
+            {
+                var connection = connections[writer];
+                ready.Signal();
+                start.Wait();
+
+                for (int retry = 0; ; retry++)
+                {
+                    try
+                    {
+                        DbHelper.Exec(connection, "BEGIN IMMEDIATE");
+                        break;
+                    }
+                    catch (SatsaviException ex) when (
+                        ex.SatsaviErrorCode == (int)ResultCode.Busy && retry < 2_000)
+                    {
+                        Thread.Sleep(1);
+                    }
+                }
+                for (int row = 0; row < rowsPerWriter; row++)
+                {
+                    int id = writer * 10_000 + row;
+                    DbHelper.Exec(connection,
+                        $"INSERT INTO commits VALUES ({id}, {writer})");
+                }
+                DbHelper.Exec(connection, "COMMIT");
+            })).ToArray();
+
+            Assert.True(ready.Wait(TimeSpan.FromSeconds(5)));
+            start.Set();
+            await Task.WhenAll(tasks);
+
+            using var verifier = DbHelper.OpenFile(path);
+            Assert.Equal((writerCount * rowsPerWriter).ToString(),
+                DbHelper.Scalar(verifier, "SELECT COUNT(*) FROM commits"));
+            Assert.Equal("ok", DbHelper.Scalar(verifier, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            foreach (var connection in connections) connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
     public async Task FileBackedConcurrentCommitsUseFewerDurabilityBarriersThanCommits()
     {
         string directory = Path.Combine(Path.GetTempPath(),
@@ -36,7 +109,7 @@ public sealed class GroupCommitCoordinatorTests
 
             using var ready = new CountdownEvent(writerCount);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, writerCount).Select(writer => Task.Run(() =>
+            var tasks = Enumerable.Range(0, writerCount).Select(writer => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -80,7 +153,7 @@ public sealed class GroupCommitCoordinatorTests
         {
             using var ready = new CountdownEvent(6);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, 6).Select(_ => Task.Run(() =>
+            var tasks = Enumerable.Range(0, 6).Select(_ => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -121,7 +194,7 @@ public sealed class GroupCommitCoordinatorTests
             int barriers = 0;
             using var ready = new CountdownEvent(8);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+            var tasks = Enumerable.Range(0, 8).Select(_ => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -165,7 +238,7 @@ public sealed class GroupCommitCoordinatorTests
         {
             using var ready = new CountdownEvent(4);
             using var start = new ManualResetEventSlim();
-            var tasks = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+            var tasks = Enumerable.Range(0, 4).Select(_ => StartLongRunning(() =>
             {
                 ready.Signal();
                 start.Wait();
@@ -186,6 +259,14 @@ public sealed class GroupCommitCoordinatorTests
             DbHelper.DeleteDirectoryRecursive(directory);
         }
     }
+
+    private static Task StartLongRunning(Action action)
+        => Task.Factory.StartNew(action, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static Task<T> StartLongRunning<T>(Func<T> action)
+        => Task.Factory.StartNew(action, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private sealed class NoopDisposable : IDisposable
     {

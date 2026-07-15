@@ -120,6 +120,116 @@ try
                 return 0;
             }
 
+        case "durability-ack-loop" when args.Length >= 6:
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                string journalMode = args[4].ToUpperInvariant();
+                int seed = int.Parse(args[5]);
+                connection.ExecuteNonQuery($"PRAGMA journal_mode={journalMode}");
+                connection.ExecuteNonQuery("PRAGMA synchronous=FULL");
+                connection.ExecuteNonQuery("PRAGMA wal_autocheckpoint=0");
+
+                int commitId = Convert.ToInt32(connection.ExecuteScalar(
+                    "SELECT COALESCE(MAX(id), 0) + 1 FROM durability_commits"));
+                var random = new Random(seed);
+                using var receiptFile = new FileStream(args[3], FileMode.Append,
+                    FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                using var receipts = new StreamWriter(receiptFile);
+                File.WriteAllText(args[2], "ready");
+
+                while (true)
+                {
+                    string token = $"{seed:x8}-{commitId:x8}";
+                    connection.ExecuteNonQuery("BEGIN IMMEDIATE");
+                    connection.ExecuteNonQuery(
+                        $"INSERT INTO durability_commits VALUES ({commitId}, '{token}')");
+                    for (int ordinal = 0; ordinal < 8; ordinal++)
+                    {
+                        int rowId = checked(commitId * 16 + ordinal);
+                        char fill = (char)('a' + ((commitId + ordinal) % 26));
+                        string payload = new(fill, 700);
+                        connection.ExecuteNonQuery(
+                            $"INSERT INTO durability_rows VALUES ({rowId}, {commitId}, {ordinal}, '{payload}')");
+                    }
+                    connection.ExecuteNonQuery("COMMIT");
+
+                    receipts.WriteLine($"{commitId}|{token}|8");
+                    receipts.Flush();
+                    receiptFile.Flush(flushToDisk: true);
+                    commitId++;
+                    if ((commitId & 3) == 0)
+                        Thread.Sleep(random.Next(0, 3));
+                }
+            }
+
+        case "powercut-workload" when args.Length >= 4:
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                string journalMode = args[2].ToUpperInvariant();
+                int seed = int.Parse(args[3]);
+                connection.ExecuteNonQuery($"PRAGMA journal_mode={journalMode}");
+                connection.ExecuteNonQuery("PRAGMA synchronous=FULL");
+                connection.ExecuteNonQuery("PRAGMA wal_autocheckpoint=0");
+                connection.ExecuteNonQuery(
+                    "CREATE TABLE IF NOT EXISTS powercut_commits(id INTEGER PRIMARY KEY, token TEXT)");
+                connection.ExecuteNonQuery(
+                    "CREATE TABLE IF NOT EXISTS powercut_rows(id INTEGER PRIMARY KEY, commit_id INTEGER, ordinal INTEGER, payload TEXT)");
+
+                int commitId = Convert.ToInt32(connection.ExecuteScalar(
+                    "SELECT COALESCE(MAX(id), 0) + 1 FROM powercut_commits"));
+                var random = new Random(seed);
+                Console.WriteLine("READY");
+                Console.Out.Flush();
+                while (true)
+                {
+                    string token = $"{seed:x8}-{commitId:x8}";
+                    connection.ExecuteNonQuery("BEGIN IMMEDIATE");
+                    connection.ExecuteNonQuery(
+                        $"INSERT INTO powercut_commits VALUES ({commitId}, '{token}')");
+                    for (int ordinal = 0; ordinal < 8; ordinal++)
+                    {
+                        int rowId = checked(commitId * 16 + ordinal);
+                        char fill = (char)('a' + ((commitId + ordinal) % 26));
+                        string payload = new(fill, 700);
+                        connection.ExecuteNonQuery(
+                            $"INSERT INTO powercut_rows VALUES ({rowId}, {commitId}, {ordinal}, '{payload}')");
+                    }
+                    connection.ExecuteNonQuery("COMMIT");
+                    Console.WriteLine($"ACK|{commitId}|{token}|8");
+                    Console.Out.Flush();
+                    commitId++;
+                    if ((commitId & 3) == 0)
+                        Thread.Sleep(random.Next(0, 3));
+                }
+            }
+
+        case "powercut-verify" when args.Length >= 3:
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                int verified = 0;
+                foreach (string receipt in File.ReadLines(args[2]))
+                {
+                    string[] fields = receipt.Split('|');
+                    if (fields.Length != 4 || fields[0] != "ACK") continue;
+                    int commitId = int.Parse(fields[1]);
+                    string? token = Convert.ToString(connection.ExecuteScalar(
+                        $"SELECT token FROM powercut_commits WHERE id={commitId}"));
+                    int rows = Convert.ToInt32(connection.ExecuteScalar(
+                        $"SELECT COUNT(*) FROM powercut_rows WHERE commit_id={commitId}"));
+                    if (token != fields[2] || rows != int.Parse(fields[3]))
+                    {
+                        Console.Error.WriteLine(
+                            $"Missing acknowledged commit {commitId}: token={token}, rows={rows}");
+                        return 5;
+                    }
+                    verified++;
+                }
+                if (Convert.ToString(connection.ExecuteScalar("PRAGMA integrity_check")) != "ok")
+                    return 6;
+                Console.WriteLine($"VERIFIED|{verified}");
+                return 0;
+            }
+
         default:
             return 64;
     }

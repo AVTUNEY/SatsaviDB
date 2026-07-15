@@ -465,17 +465,21 @@ public sealed class DmlEdgeCaseTests : IDisposable
         DbHelper.Exec(_conn, "CREATE INDEX idx_range_orders_customer ON range_orders(customer_id)");
         DbHelper.Exec(_conn, "CREATE INDEX idx_range_orders_product ON range_orders(product_id)");
 
+        DbHelper.Exec(_conn, "BEGIN");
         for (int i = 1; i <= rowCount; i++)
         {
             DbHelper.Exec(_conn, $"INSERT INTO range_products VALUES ({i}, {i * 1.25})");
             DbHelper.Exec(_conn, $"INSERT INTO range_orders VALUES ({i}, {i % 100}, {i}, {i * 2.5})");
         }
+        DbHelper.Exec(_conn, "COMMIT");
 
         DbHelper.Exec(_conn, $"DELETE FROM range_orders WHERE id > {highId}");
         Assert.Equal(rowCount.ToString(), DbHelper.Scalar(_conn, "SELECT count(*) FROM range_orders"));
 
+        DbHelper.Exec(_conn, "BEGIN");
         for (int i = 1; i <= 500; i++)
             DbHelper.Exec(_conn, $"INSERT INTO range_orders VALUES ({highId + i}, {i % 100}, {i}, {i * 3.75})");
+        DbHelper.Exec(_conn, "COMMIT");
 
         Assert.Equal((rowCount + 500).ToString(), DbHelper.Scalar(_conn, "SELECT count(*) FROM range_orders"));
         Assert.Equal("500", DbHelper.Scalar(_conn, $"SELECT count(*) FROM range_orders WHERE id > {highId}"));

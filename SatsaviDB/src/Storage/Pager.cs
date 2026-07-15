@@ -36,6 +36,7 @@ internal sealed class Pager : IDisposable
     private uint _dbSize;
     private uint _dbOrigSize;
     private uint _dbFileSize;
+    private object? _memTransactionSnapshot;
 
     private IPagerCache _pcache;
     private bool _useUnmanagedCache;
@@ -64,6 +65,7 @@ internal sealed class Pager : IDisposable
     private long _lockContentions;
     private long _lockWaitMilliseconds;
     private long _cacheClears;
+    private long _fileReadEpoch;
 
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
@@ -196,6 +198,7 @@ internal sealed class Pager : IDisposable
 
         var rc = ObtainLock(LockType.Shared);
         if (rc != ResultCode.OK) return rc;
+        _fileReadEpoch++;
 
         // Once WAL is open, its published snapshot is authoritative for page 1
         // as well as every other database page. Re-reading the main-file header
@@ -263,6 +266,7 @@ internal sealed class Pager : IDisposable
                 {
                     var rc = ReadPageFromFile(pg);
                     if (rc != ResultCode.OK) return rc;
+                    pg.FileReadEpoch = _fileReadEpoch;
                 }
                 pg.Flags |= PageFlags.Loaded;
             }
@@ -293,10 +297,12 @@ internal sealed class Pager : IDisposable
             // WAL mode uses the publication sequence and may safely retain its
             // loaded pages in the branch above.
             if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 &&
-                (pg.Flags & PageFlags.Dirty) == 0)
+                (pg.Flags & PageFlags.Dirty) == 0 &&
+                pg.FileReadEpoch != _fileReadEpoch)
             {
                 var rc = ReadPageFromFile(pg);
                 if (rc != ResultCode.OK) { _pcache.Drop(pg); return rc; }
+                pg.FileReadEpoch = _fileReadEpoch;
             }
 
             page = pg;
@@ -359,6 +365,8 @@ internal sealed class Pager : IDisposable
 
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
+        if (_memDb)
+            _memTransactionSnapshot = _pcache.TakeSnapshot();
         _changeCountDone = false;
         if (_pInJournal == null)
             _pInJournal = new Bitvec(_dbSize);
@@ -425,7 +433,13 @@ internal sealed class Pager : IDisposable
             }
             else
             {
-                var rc = ResultCode.OK;
+                // Rollback-journal publication modifies the main database
+                // file. It must not proceed while another connection holds a
+                // shared read lock; otherwise that reader can observe pages
+                // from two different commits.
+                var rc = ObtainLock(LockType.Exclusive);
+                if (rc != ResultCode.OK) return rc;
+
                 bool syncEnabled = !noSync &&
                     (_flags & PagerFlags.SynchronousMask) != PagerFlags.SynchronousOff;
                 if (syncEnabled)
@@ -480,6 +494,7 @@ internal sealed class Pager : IDisposable
 
         UnlockDb(LockType.None);
         _savepoints.Clear();
+        _memTransactionSnapshot = null;
         _state = _memDb ? PagerState.Reader : PagerState.Open;
         return ResultCode.OK;
     }
@@ -488,12 +503,25 @@ internal sealed class Pager : IDisposable
     {
         if (_state < PagerState.Writer_Locked) return ResultCode.OK;
 
-        var rc = PlaybackJournal(wholeFile: true);
+        ResultCode rc;
+        if (_memDb)
+        {
+            _pcache.RestoreSnapshot(_memTransactionSnapshot);
+            rc = ResultCode.OK;
+        }
+        else
+        {
+            rc = PlaybackJournal(wholeFile: true);
+        }
         _pcache.CleanAll();
         _pcache.ClearWritable();
         _dbSize = _dbOrigSize;
-        var deleteRc = DeleteJournal();
-        if (deleteRc != ResultCode.OK) return deleteRc;
+        _memTransactionSnapshot = null;
+        if (!_memDb)
+        {
+            var deleteRc = DeleteJournal();
+            if (deleteRc != ResultCode.OK) return deleteRc;
+        }
         UnlockDb(LockType.None);
         _savepoints.Clear();
         _state = _state == PagerState.Error
@@ -951,7 +979,16 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
 
             rc = WriteJournalHeader();
-            if (rc != ResultCode.OK) return rc;
+            if (rc != ResultCode.OK)
+            {
+                _jfd?.Dispose();
+                _jfd = null;
+                _ = _vfs.Delete(_journalPath, true);
+                _journalOff = 0;
+                _nRec = 0;
+                _journalStarted = false;
+                return rc;
+            }
         }
 
         int recSize = 4 + (int)_pageSize + 4;
@@ -1102,6 +1139,11 @@ internal sealed class Pager : IDisposable
 
         rc = _vfs.Open(_journalPath, OpenFlags.ReadOnly, out _jfd, out _);
         if (rc != ResultCode.OK || _jfd == null) return rc;
+
+        rc = _jfd.FileSize(out long journalFileSize);
+        if (rc != ResultCode.OK) return rc;
+        if (journalFileSize == 0)
+            return DeleteJournal();
 
         Span<byte> header = stackalloc byte[JournalHeader.Size];
         rc = _jfd.Read(header, JournalHeader.Size, 0);

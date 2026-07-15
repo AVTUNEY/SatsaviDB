@@ -443,7 +443,7 @@ internal static partial class PhysicalSelectCompiler
                 int dontSkip = b.MakeLabel();
                 b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                 b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                if (skipLabel < 0) skipLabel = b.MakeLabel();
+                if (skipLabel == -1) skipLabel = b.MakeLabel();
                 b.AddOp2(Opcode.Goto, 0, skipLabel);
                 b.ResolveLabel(dontSkip);
             }
@@ -620,7 +620,7 @@ internal static partial class PhysicalSelectCompiler
                 int dontSkip = b.MakeLabel();
                 b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                 b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                if (skipLabel < 0) skipLabel = b.MakeLabel();
+                if (skipLabel == -1) skipLabel = b.MakeLabel();
                 b.AddOp2(Opcode.Goto, 0, skipLabel);
                 b.ResolveLabel(dontSkip);
             }
@@ -650,7 +650,7 @@ internal static partial class PhysicalSelectCompiler
             b.ResolveLabel(nextValueLabel);
         }
 
-        if (earlyExitLabel >= 0)
+        if (earlyExitLabel != -1)
             b.ResolveLabel(earlyExitLabel);
 
         if (!hasOrderBy || canStreamOrdered)
@@ -730,7 +730,7 @@ internal static partial class PhysicalSelectCompiler
                 int dontSkip = b.MakeLabel();
                 b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                 b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                if (skipLabel < 0) skipLabel = b.MakeLabel();
+                if (skipLabel == -1) skipLabel = b.MakeLabel();
                 b.AddOp2(Opcode.Goto, 0, skipLabel);
                 b.ResolveLabel(dontSkip);
             }
@@ -749,7 +749,7 @@ internal static partial class PhysicalSelectCompiler
             b.ResolveLabel(nextPrefixLabel);
         }
 
-        if (earlyExitLabel >= 0)
+        if (earlyExitLabel != -1)
             b.ResolveLabel(earlyExitLabel);
 
         EmitPhysicalResultMetadata(resultExprs, nCols, limitReg, limitZeroLabel, b);

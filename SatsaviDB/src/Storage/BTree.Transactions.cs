@@ -26,6 +26,13 @@ internal sealed partial class BTree
         var bt = Bt!;
         bool reuseWriterCache = wrflag != 0 && _writerCacheSafeForBegin;
         _writerCacheSafeForBegin = false;
+
+        if (InTrans == TransactionState.Write ||
+            (InTrans == TransactionState.Read && wrflag == 0))
+        {
+            return ResultCode.OK;
+        }
+
         if (_statementSnapshotReady)
         {
             _statementSnapshotReady = false;
@@ -35,10 +42,6 @@ internal sealed partial class BTree
             var walRefreshRc = RefreshReadSnapshot();
             if (walRefreshRc != ResultCode.OK) return walRefreshRc;
         }
-
-        if (InTrans == TransactionState.Write ||
-            (InTrans == TransactionState.Read && wrflag == 0))
-            return ResultCode.OK;
 
         if ((bt.BtsFlags & BtSharedFlags.ReadOnly) != 0 && wrflag != 0)
             return ResultCode.ReadOnly;
@@ -95,6 +98,11 @@ internal sealed partial class BTree
     public ResultCode RefreshReadSnapshot(bool forceCacheReload = false)
     {
         var bt = Bt!;
+        // An in-memory database has no external publication source to refresh
+        // from. Clearing its pager cache would discard the database itself.
+        if (bt.Pager!.IsMemdb)
+            return ResultCode.OK;
+
         long priorWalVersion = bt.Pager!.WalSnapshotVersion;
         var rc = bt.Pager.RefreshWalSnapshot();
         if (rc != ResultCode.OK) return rc;
@@ -218,6 +226,13 @@ internal sealed partial class BTree
         bt.NTransaction = 0;
         InTrans = TransactionState.None;
         TripAllCursors(tripCode, writeOnly != 0);
+        if (bt.Pager?.IsMemdb == true)
+        {
+            bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+            bt.Page1 = null;
+            bt.Pager.PageCount(out int pageCount);
+            bt.NPage = (uint)Math.Max(0, pageCount);
+        }
         return rc;
     }
 

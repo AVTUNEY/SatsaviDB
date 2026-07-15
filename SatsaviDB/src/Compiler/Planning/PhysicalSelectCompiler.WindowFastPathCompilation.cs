@@ -563,11 +563,11 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.ResultRow, resultBase, resultExprs.Count);
         if (limitReg >= 0)
             b.AddOp2(Opcode.DecrJumpZero, limitReg, endLabel);
-        if (skipLabel >= 0)
+        if (skipLabel != -1)
             b.ResolveLabel(skipLabel);
         b.AddOp2(orderIndex != null && reverseIndexScan ? Opcode.Prev : Opcode.Next, scanCursor, loopTop);
         b.ResolveLabel(endLabel);
-        if (limitZeroLabel >= 0)
+        if (limitZeroLabel != -1)
             b.ResolveLabel(limitZeroLabel);
         b.AddOp0(Opcode.Halt);
 
@@ -764,7 +764,7 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.DecrJumpZero, limitReg, endLabel);
         b.AddOp2(Opcode.Next, indexCursor, loopTop);
         b.ResolveLabel(endLabel);
-        if (limitZeroLabel >= 0)
+        if (limitZeroLabel != -1)
             b.ResolveLabel(limitZeroLabel);
         b.AddOp0(Opcode.Halt);
 
@@ -951,7 +951,7 @@ internal static partial class PhysicalSelectCompiler
 
         b.AddOp2(reverseIndexScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);
         b.ResolveLabel(endLabel);
-        if (limitZeroLabel >= 0)
+        if (limitZeroLabel != -1)
             b.ResolveLabel(limitZeroLabel);
         b.AddOp0(Opcode.Halt);
 

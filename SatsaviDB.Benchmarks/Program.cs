@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using SatsaviDB;
@@ -12,6 +13,8 @@ namespace SatsaviDB.Benchmarks;
 internal static class Program
 {
     private static long s_writeSequence;
+    private static readonly ConcurrentDictionary<string, CountingVfsMetrics> s_vfsMetricsByDatabase =
+        new(StringComparer.Ordinal);
     private static readonly byte[] s_recordCodecSmallText = Encoding.UTF8.GetBytes("category");
     private static readonly byte[] s_recordCodecLargeText = Encoding.UTF8.GetBytes(LargePayload(20_000, 17));
 
@@ -30,8 +33,12 @@ internal static class Program
 
         if (vfsMetrics != null)
         {
+            s_vfsMetricsByDatabase[NormalizeDatabasePath(dataSource)] = vfsMetrics;
             SatsaviConnection.VirtualFileSystemFactory = path =>
-                new CountingVfs(path == ":memory:" ? MemoryVfs.Instance : new DefaultVfs(), vfsMetrics);
+                new CountingVfs(path == ":memory:" ? MemoryVfs.Instance : new DefaultVfs(),
+                    s_vfsMetricsByDatabase.TryGetValue(NormalizeDatabasePath(path), out var metrics)
+                        ? metrics
+                        : vfsMetrics);
         }
 
         using var conn = new SatsaviConnection(dataSource);
@@ -837,6 +844,9 @@ internal static class Program
         string concurrentDataSource = Path.Combine(
             Path.GetDirectoryName(dataSource)!,
             $"satsavi-concurrent-{writerCount}-{run}.satsavi");
+        var benchmarkVfsMetrics = vfsMetrics is null ? null : new CountingVfsMetrics();
+        if (benchmarkVfsMetrics != null)
+            s_vfsMetricsByDatabase[NormalizeDatabasePath(concurrentDataSource)] = benchmarkVfsMetrics;
         using (var setup = new SatsaviConnection(concurrentDataSource))
         {
             setup.Open();
@@ -855,7 +865,7 @@ internal static class Program
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
-        var vfsBefore = vfsMetrics?.Snapshot() ?? default;
+        var vfsBefore = benchmarkVfsMetrics?.Snapshot() ?? default;
         long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
         int gen0Before = GC.CollectionCount(0);
         int gen1Before = GC.CollectionCount(1);
@@ -868,7 +878,9 @@ internal static class Program
         sw.Stop();
 
         long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
-        var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
+        var vfsDelta = benchmarkVfsMetrics is null
+            ? default
+            : benchmarkVfsMetrics.Snapshot() - vfsBefore;
         Array.Sort(latencies);
         double totalMs = sw.Elapsed.TotalMilliseconds;
         Console.WriteLine(
@@ -878,8 +890,16 @@ internal static class Program
         {
             foreach (var command in commands) command.Dispose();
             foreach (var connection in connections) connection.Dispose();
+            if (benchmarkVfsMetrics != null)
+                s_vfsMetricsByDatabase.TryRemove(
+                    NormalizeDatabasePath(concurrentDataSource), out _);
         }
     }
+
+    private static string NormalizeDatabasePath(string? path)
+        => path == ":memory:" || string.IsNullOrEmpty(path)
+            ? path ?? string.Empty
+            : Path.GetFullPath(path);
 
     private static void CreateSatsaviConcurrentWorkers(string dataSource,
         BenchmarkOptions options, int writerCount, out SatsaviConnection[] connections,

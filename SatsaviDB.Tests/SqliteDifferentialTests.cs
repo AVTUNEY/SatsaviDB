@@ -84,6 +84,58 @@ public sealed class SqliteDifferentialTests : IDisposable
         }
     }
 
+    [Fact]
+    public void GeneratedRelationalShapes_MatchSqlite()
+    {
+        const int seed = 0x51A7;
+        var random = new Random(seed);
+
+        for (var iteration = 0; iteration < 200; iteration++)
+        {
+            var threshold = random.Next(18, 47);
+            var upper = random.Next(threshold, 48);
+            var department = random.Next(1, 3);
+            var limit = random.Next(1, 12);
+            var sql = random.Next(10) switch
+            {
+                0 => $"SELECT id, CASE WHEN note IS NULL THEN 'missing' ELSE note END " +
+                     $"FROM diff_users WHERE age BETWEEN {threshold} AND {upper} ORDER BY id LIMIT {limit}",
+                1 => $"SELECT u.id, u.age, (SELECT d.label FROM diff_depts d WHERE d.id = u.dept_id) " +
+                     $"FROM diff_users u WHERE u.age >= {threshold} ORDER BY u.id LIMIT {limit}",
+                2 => $"SELECT u.id, u.name FROM diff_users u " +
+                     $"WHERE EXISTS (SELECT 1 FROM diff_depts d WHERE d.id = u.dept_id AND d.id = {department}) " +
+                     $"ORDER BY u.id LIMIT {limit}",
+                3 => $"WITH filtered AS (SELECT id, age, dept_id FROM diff_users WHERE age >= {threshold}), " +
+                     $"projected AS (SELECT id, age * 2 AS doubled FROM filtered WHERE dept_id = {department}) " +
+                     $"SELECT id, doubled FROM projected ORDER BY id LIMIT {limit}",
+                4 => $"SELECT dept_id, COUNT(*), MIN(age), MAX(age), SUM(age) FROM diff_users " +
+                     $"WHERE age <= {upper} GROUP BY dept_id HAVING COUNT(*) >= 1 ORDER BY dept_id",
+                5 => $"SELECT id, name, ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY age, id) " +
+                     $"FROM diff_users WHERE age >= {threshold} ORDER BY id LIMIT {limit}",
+                6 => $"SELECT u.id, COALESCE(d.label, 'none') FROM diff_users u " +
+                     $"LEFT JOIN diff_depts d ON d.id = u.dept_id AND d.id = {department} " +
+                     $"WHERE u.age <= {upper} ORDER BY u.id LIMIT {limit}",
+                7 => $"SELECT id, age + dept_id, age % 5 FROM diff_users " +
+                     $"WHERE (age + dept_id) >= {threshold} ORDER BY id LIMIT {limit}",
+                8 => $"SELECT DISTINCT dept_id, note FROM diff_users WHERE age BETWEEN {threshold} AND {upper} " +
+                     "ORDER BY dept_id, note",
+                _ => $"SELECT u.id, (SELECT COUNT(*) FROM diff_users v " +
+                     $"WHERE v.dept_id = u.dept_id AND v.age <= u.age) FROM diff_users u " +
+                     $"WHERE u.dept_id = {department} ORDER BY u.id LIMIT {limit}",
+            };
+
+            try
+            {
+                AssertSameRows(sql);
+            }
+            catch (Exception exception)
+            {
+                throw new Xunit.Sdk.XunitException(
+                    $"Differential mismatch for seed {seed}, iteration {iteration}. SQL: {sql}{Environment.NewLine}{exception}");
+            }
+        }
+    }
+
     private void SeedBoth()
     {
         var setup = new List<string>

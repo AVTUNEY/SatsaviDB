@@ -43,7 +43,7 @@ internal static partial class PhysicalSelectCompiler
             int dontSkip = b.MakeLabel();
             b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
             b.AddOp2(Opcode.AddImm, offsetReg, -1);
-            if (skipLabel < 0)
+            if (skipLabel == -1)
                 skipLabel = b.MakeLabel();
             b.AddOp2(Opcode.Goto, 0, skipLabel);
             b.ResolveLabel(dontSkip);
@@ -139,7 +139,7 @@ internal static partial class PhysicalSelectCompiler
             int dontSkip = b.MakeLabel();
             b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
             b.AddOp2(Opcode.AddImm, offsetReg, -1);
-            if (skipLabel < 0)
+            if (skipLabel == -1)
                 skipLabel = b.MakeLabel();
             b.AddOp2(Opcode.Goto, 0, skipLabel);
             b.ResolveLabel(dontSkip);
@@ -169,7 +169,7 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.Next, tableCursor, rowidRangeTop);
         b.ResolveLabel(rowidRangeExit);
 
-        if (limitHitRowidRange >= 0)
+        if (limitHitRowidRange != -1)
             b.ResolveLabel(limitHitRowidRange);
 
         if (limitReg >= 0)

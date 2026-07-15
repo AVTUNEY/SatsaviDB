@@ -116,6 +116,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         ulong nextSequence = prior.Sequence + 1;
         uint firstMappedFrame = WriteStagedFrameMap(published, prior,
             extendsBatch, committedFrame, frames);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexStagedFrameMapWrite);
         staged = new WalStagedState(nextSequence, expectedPublishedSequence,
             generation, salt1, salt2, committedFrame, databasePages, firstMappedFrame,
             ownerProcessId, extendsBatch ? prior.CommitCount + 1 : 1);
@@ -175,6 +177,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         published = new WalIndexState(prior.Sequence + 1, staged.Generation,
             staged.Salt1, staged.Salt2, staged.CommittedFrame, staged.DatabasePages,
             firstMappedFrame, mappedCount);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexPublishedFrameMapWrite);
         WritePublishedHeader(published);
         ClearStagedHeaders();
         return true;
@@ -259,6 +263,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         }
         var next = new WalIndexState(prior.Sequence + 1, generation, salt1, salt2,
             committedFrame, databasePages, firstMappedFrame, mappedFrameCount);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexPublishedFrameMapWrite);
         WritePublishedHeader(next);
         // The shared index is coordination/cache state, not the durable source
         // of truth. FULL commits synchronize the WAL before publication and a
@@ -459,6 +465,57 @@ internal sealed unsafe class WalIndexFile : IDisposable
         return false;
     }
 
+    internal WalIndexDiagnosticSnapshot CaptureDiagnosticSnapshot()
+    {
+        ThrowIfDisposed();
+        var processes = new List<int>();
+        for (int index = 0; index < ProcessSlotCount; index++)
+        {
+            long offset = ProcessBaseOffset + index * ProcessSlotSize;
+            int owner = Volatile.Read(ref Unsafe.AsRef<int>(_mappedBase + offset));
+            if (owner != 0) processes.Add(owner);
+        }
+
+        var readers = new List<WalReaderDiagnostic>();
+        Span<byte> slot = stackalloc byte[ReaderSlotSize];
+        for (int index = 0; index < ReaderSlotCount; index++)
+        {
+            long offset = ReaderBaseOffset + index * ReaderSlotSize;
+            new ReadOnlySpan<byte>(_mappedBase + offset, ReaderSlotSize).CopyTo(slot);
+            int owner = BinaryPrimitives.ReadInt32LittleEndian(slot);
+            if (owner == 0) continue;
+            readers.Add(new WalReaderDiagnostic(
+                index,
+                owner,
+                BinaryPrimitives.ReadUInt32LittleEndian(slot[4..]),
+                BinaryPrimitives.ReadUInt32LittleEndian(slot[8..]),
+                BinaryPrimitives.ReadUInt32LittleEndian(slot[24..]) ==
+                    Checksum(slot[..24])));
+        }
+
+        return new WalIndexDiagnosticSnapshot(
+            ReadState(),
+            ReadStagedState(),
+            processes,
+            readers,
+            IsLockHeld(_writerLock),
+            IsLockHeld(_coordinationLock));
+    }
+
+    private static bool IsLockHeld(PersistentByteLock target)
+    {
+        try
+        {
+            using var lease = target.Acquire(0, default);
+            return false;
+        }
+        catch (SatsaviException ex) when (
+            ex.SatsaviErrorCode == (int)ResultCode.Busy)
+        {
+            return true;
+        }
+    }
+
     internal void ReleaseProcess(int index, uint token)
     {
         long offset = ProcessBaseOffset + index * ProcessSlotSize;
@@ -575,6 +632,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(header[60..], state.CommitCount);
         BinaryPrimitives.WriteUInt32LittleEndian(header[68..], Checksum(header[..68]));
         PublishChecksummedBlock(offset, header, 68);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexStagedHeaderWrite);
     }
 
     private void ClearStagedHeaders()
@@ -582,6 +641,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         Volatile.Write(ref Unsafe.AsRef<long>(_mappedBase + StagedHeaderBaseOffset), 0);
         Volatile.Write(ref Unsafe.AsRef<long>(
             _mappedBase + StagedHeaderBaseOffset + StagedHeaderSize), 0);
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalIndexStagedClear);
     }
 
     private void WritePublishedHeader(WalIndexState state)
@@ -590,6 +650,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
         Span<byte> header = stackalloc byte[HeaderSize];
         EncodeHeader(header, state);
         PublishChecksummedBlock(offset, header, 56);
+        PagerCrashInjection.MaybeCrash(
+            PagerCrashPoint.AfterWalIndexPublishedHeaderWrite);
     }
 
     private void PublishChecksummedBlock(long offset, ReadOnlySpan<byte> encoded,

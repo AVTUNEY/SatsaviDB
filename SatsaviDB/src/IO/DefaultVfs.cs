@@ -273,7 +273,7 @@ internal sealed class DefaultFile : IVirtualFile
     }
 
     public int SectorSize => 4096;
-    public DeviceCharacteristics DeviceCharacteristics => DeviceCharacteristics.SafeAppend;
+    public DeviceCharacteristics DeviceCharacteristics => DeviceCharacteristics.None;
 
     public ResultCode ShmMap(int region, int regionSize, bool extend, out Memory<byte> memory)
     {

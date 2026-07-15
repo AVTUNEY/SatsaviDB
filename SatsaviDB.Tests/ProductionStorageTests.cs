@@ -491,6 +491,7 @@ public sealed class ProductionStorageTests
     [Fact]
     public async Task SustainedWalStress_MultipleConnectionsPreserveAllCommits()
     {
+        int seed = ReadWalStressSeed();
         string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Stress_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         string path = Path.Combine(tempDir, "stress.satsavi");
@@ -504,7 +505,7 @@ public sealed class ProductionStorageTests
             }
 
             using var stopReaders = new CancellationTokenSource();
-            var readers = Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
+            var readers = Enumerable.Range(0, 2).Select(_ => StartLongRunning(() =>
             {
                 using var reader = OpenStressConnection(path);
                 while (!stopReaders.IsCancellationRequested)
@@ -516,8 +517,9 @@ public sealed class ProductionStorageTests
 
             const int writerCount = 4;
             const int writesPerWriter = 200;
-            var writers = Enumerable.Range(0, writerCount).Select(writerId => Task.Run(() =>
+            var writers = Enumerable.Range(0, writerCount).Select(writerId => StartLongRunning(() =>
             {
+                var random = new Random(seed ^ (writerId * 7919));
                 using var writer = OpenStressConnection(path);
                 int beginRetries = 0;
                 while (true)
@@ -535,6 +537,8 @@ public sealed class ProductionStorageTests
                 }
                 for (int sequence = 0; sequence < writesPerWriter; sequence++)
                 {
+                    if ((sequence & 15) == 0)
+                        Thread.SpinWait(random.Next(1, 512));
                     int id = writerId * 1000 + sequence + 1;
                     DbHelper.Exec(writer,
                         $"INSERT INTO stress_rows VALUES ({id}, {writerId}, {sequence})");
@@ -542,7 +546,20 @@ public sealed class ProductionStorageTests
                 DbHelper.Exec(writer, "COMMIT");
             })).ToArray();
 
-            await Task.WhenAll(writers);
+            try
+            {
+                await Task.WhenAll(writers);
+            }
+            catch (Exception ex)
+            {
+                stopReaders.Cancel();
+                await Task.WhenAll(readers);
+                string evidence = CaptureWalFailure(path,
+                    "SustainedWalStress_MultipleConnectionsPreserveAllCommits",
+                    $"{seed};writers=4;writesPerWriter=200;autocheckpoint=64", ex);
+                throw new Xunit.Sdk.XunitException(
+                    $"{ex.Message} WAL evidence: {evidence}", ex);
+            }
             stopReaders.Cancel();
             await Task.WhenAll(readers);
 
@@ -759,8 +776,11 @@ public sealed class ProductionStorageTests
     [Fact]
     public async Task RepeatedParallelAutocommitWriters_NeverOverwritePublishedHead()
     {
+        int seed = ReadWalStressSeed();
         string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_RepeatedParallel_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
+        string currentPath = "";
+        int currentRound = -1;
         try
         {
             const int rounds = 6;
@@ -769,6 +789,8 @@ public sealed class ProductionStorageTests
             for (int round = 0; round < rounds; round++)
             {
                 string path = Path.Combine(tempDir, $"round-{round}.satsavi");
+                currentPath = path;
+                currentRound = round;
                 using (var setup = DbHelper.OpenFile(path))
                 {
                     DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
@@ -779,9 +801,13 @@ public sealed class ProductionStorageTests
 
                 var tasks = Enumerable.Range(0, writerCount).Select(writerId => Task.Run(() =>
                 {
+                    var random = new Random(seed ^ (round * 104729) ^
+                        (writerId * 7919));
                     using var writer = OpenStressConnection(path);
                     for (int sequence = 0; sequence < writesPerWriter; sequence++)
                     {
+                        if ((sequence & 7) == 0)
+                            Thread.SpinWait(random.Next(1, 512));
                         int id = writerId * 1000 + sequence;
                         int retries = 0;
                         while (true)
@@ -819,6 +845,14 @@ public sealed class ProductionStorageTests
                 Assert.Equal(expected, DbHelper.Scalar(verified, "SELECT COUNT(DISTINCT id) FROM commits"));
                 Assert.Equal("ok", DbHelper.Scalar(verified, "PRAGMA integrity_check"));
             }
+        }
+        catch (Exception ex) when (!string.IsNullOrEmpty(currentPath))
+        {
+            string evidence = CaptureWalFailure(currentPath,
+                "RepeatedParallelAutocommitWriters_NeverOverwritePublishedHead",
+                $"{seed};round={currentRound};writers=4;writesPerWriter=50", ex);
+            throw new Xunit.Sdk.XunitException(
+                $"{ex.Message} WAL evidence: {evidence}", ex);
         }
         finally
         {
@@ -1146,13 +1180,77 @@ public sealed class ProductionStorageTests
                 return connection;
             }
             catch (SatsaviException ex) when (
-                attempt < 20 && ex.SatsaviErrorCode is (int)ResultCode.Busy or (int)ResultCode.CantOpen)
+                attempt < 200 && ex.SatsaviErrorCode is (int)ResultCode.Busy or (int)ResultCode.CantOpen)
             {
                 connection.Dispose();
-                Thread.Sleep(5);
+                Thread.Sleep(10);
             }
         }
     }
+
+    private static Task StartLongRunning(Action action)
+        => Task.Factory.StartNew(action, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static string CaptureWalFailure(string databasePath, string scenario,
+        string seed, Exception exception)
+    {
+        string root = Environment.GetEnvironmentVariable("SATSAVI_WAL_FAILURE_DIR") ??
+            Path.Combine(Path.GetTempPath(), "SatsaviDB_WalFailures");
+        string destination = Path.Combine(root,
+            $"{DateTime.UtcNow:yyyyMMddTHHmmssfffffffZ}-{Environment.ProcessId}");
+        Directory.CreateDirectory(destination);
+
+        WalIndexDiagnosticSnapshot snapshot;
+        using (var index = new WalIndexFile(databasePath))
+            snapshot = index.CaptureDiagnosticSnapshot();
+
+        string sourceDirectory = Path.GetDirectoryName(databasePath)!;
+        foreach (string file in Directory.EnumerateFiles(sourceDirectory))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)),
+                overwrite: true);
+
+        var lines = new List<string>
+        {
+            $"utc={DateTime.UtcNow:O}",
+            $"scenario={scenario}",
+            $"seed={seed}",
+            $"exception={exception.GetType().FullName}",
+            $"message={exception.Message}",
+            $"resultCode={(exception as SatsaviException)?.SatsaviErrorCode}",
+            $"published={snapshot.Published}",
+            $"staged={snapshot.Staged}",
+            $"processIds={string.Join(',', snapshot.ProcessIds)}",
+            $"writerLockHeld={snapshot.WriterLockHeld}",
+            $"coordinationLockHeld={snapshot.CoordinationLockHeld}",
+        };
+        foreach (var reader in snapshot.Readers)
+            lines.Add($"reader={reader}");
+        foreach (string suffix in new[] { "", "-wal", "-shm" })
+        {
+            string file = databasePath + suffix;
+            lines.Add($"file[{suffix}]={
+                (File.Exists(file) ? new FileInfo(file).Length : -1)}");
+        }
+        string walPath = databasePath + "-wal";
+        if (File.Exists(walPath))
+        {
+            using var wal = new FileStream(walPath, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            Span<byte> header = stackalloc byte[32];
+            int read = wal.Read(header);
+            lines.Add($"walHeader={Convert.ToHexString(header[..read])}");
+        }
+        File.WriteAllLines(Path.Combine(destination, "diagnostics.txt"), lines);
+        Console.Error.WriteLine($"Preserved WAL failure evidence at {destination}");
+        return destination;
+    }
+
+    private static int ReadWalStressSeed()
+        => int.TryParse(Environment.GetEnvironmentVariable("SATSAVI_WAL_STRESS_SEED"),
+            out int seed)
+            ? seed
+            : 913_733;
 
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
     {

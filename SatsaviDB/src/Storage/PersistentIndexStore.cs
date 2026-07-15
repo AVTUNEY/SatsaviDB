@@ -134,7 +134,8 @@ internal static class PersistentIndexStore
         return ResultCode.OK;
     }
 
-    internal static ResultCode ReadCurrent(BtCursor cursor, IndexInfo index, out IndexEntry entry)
+    internal static ResultCode ReadCurrent(BtCursor cursor, IndexInfo index, out IndexEntry entry,
+        Mem[]? reusableKeys = null)
     {
         entry = default;
         if (cursor.Eof()) return ResultCode.NotFound;
@@ -146,7 +147,7 @@ internal static class PersistentIndexStore
             var rc = cursor.Payload(0, size, payload);
             if (rc != ResultCode.OK) return rc;
             return TryDecodeIndexEntry(payload.AsSpan(0, (int)size),
-                index.Columns.Count, out entry)
+                index.Columns.Count, reusableKeys, out entry)
                 ? ResultCode.OK
                 : ResultCode.Corrupt;
         }
@@ -531,7 +532,7 @@ internal static class PersistentIndexStore
     }
 
     private static bool TryDecodeIndexEntry(ReadOnlySpan<byte> record,
-        int keyCount, out IndexEntry entry)
+        int keyCount, Mem[]? reusableKeys, out IndexEntry entry)
     {
         entry = default;
         int expected = keyCount + 1;
@@ -544,7 +545,9 @@ internal static class PersistentIndexStore
             if (!TryParseRecordHeader(record, types, out int count,
                 out int dataOffset) || count != expected)
                 return false;
-            var keys = new Mem[keyCount];
+            var keys = reusableKeys is { Length: var reusableLength } && reusableLength == keyCount
+                ? reusableKeys
+                : new Mem[keyCount];
             for (int i = 0; i < expected; i++)
             {
                 int length = VdbeMem.SerialTypeLen(types[i]);

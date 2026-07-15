@@ -246,8 +246,10 @@ public sealed partial class VdbeExecutor
             entry = cur.PersistentIndexEntry;
             return true;
         }
+        var reusableKeys = cur.PersistentIndexEntry.Keys;
         if (cur.PBtCursor == null || cur.IndexData == null || cur.NullRow ||
-            PersistentIndexStore.ReadCurrent(cur.PBtCursor, cur.IndexData, out entry) != ResultCode.OK)
+            PersistentIndexStore.ReadCurrent(cur.PBtCursor, cur.IndexData, out entry,
+                reusableKeys) != ResultCode.OK)
             return false;
         cur.PersistentIndexEntry = entry;
         cur.HasPersistentIndexEntry = true;
@@ -2966,19 +2968,21 @@ public sealed partial class VdbeExecutor
                             }
                             var irc = cur.PBtCursor.Insert(payload, insertFlags, 0);
                             if (irc != ResultCode.OK)
-                                _v.ZErrMsg = $"Insert failed: {irc}";
-                            if (irc == ResultCode.OK)
                             {
-                                if (replacesCurrentRow)
-                                {
-                                    InvalidateRowidPayloadCache(cur.PgnoRoot, rowid);
-                                }
-                                else
-                                {
-                                    if (_v.Db is SatsaviConnection rowidConn)
-                                        rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
-                                    ClearRowidExistsCaches(cur.PgnoRoot);
-                                }
+                                _v.Rc = (int)irc;
+                                _v.ZErrMsg = $"Insert failed: {irc}";
+                                return StepResult.Error;
+                            }
+
+                            if (replacesCurrentRow)
+                            {
+                                InvalidateRowidPayloadCache(cur.PgnoRoot, rowid);
+                            }
+                            else
+                            {
+                                if (_v.Db is SatsaviConnection rowidConn)
+                                    rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                                ClearRowidExistsCaches(cur.PgnoRoot);
                             }
                         }
 

@@ -210,7 +210,8 @@ public sealed class SatsaviConnection : IDisposable
         if (headerRc != ResultCode.OK)
         {
             Close();
-            throw new SatsaviException($"Cannot validate database '{dataSource}'.", headerRc);
+            throw new SatsaviException(
+                $"Cannot validate database '{dataSource}': {headerRc}.", headerRc);
         }
         int openedPageCount = 0;
         _btree?.Bt?.Pager?.PageCount(out openedPageCount);
@@ -772,7 +773,7 @@ public sealed class SatsaviConnection : IDisposable
             _btree?.Rollback(0, 0);
             RollbackIndexChanges();
             _transactionContext?.MarkFailed();
-            throw new SatsaviException("Cannot commit transaction.", rc);
+            throw new SatsaviException($"Cannot commit transaction: {rc}.", rc);
         }
         finally
         {
@@ -934,6 +935,12 @@ public sealed class SatsaviConnection : IDisposable
     {
         schemaChanged = false;
         if (_btree == null) return ResultCode.OK;
+        // BEGIN establishes the transaction snapshot. Statements executed
+        // inside that transaction must keep using it rather than advancing to
+        // the latest published WAL head between statements.
+        if (InExplicitTransaction)
+            return ResultCode.OK;
+
         var rc = _btree.AcquireStatementSnapshot();
         if (rc != ResultCode.OK) return rc;
         var version = _btree.WalSnapshotVersion;
@@ -1275,7 +1282,7 @@ public sealed class SatsaviConnection : IDisposable
         uint requiredFrame = wal.StagedCommitFrame;
         ReleaseWriterForGroupCommit();
         var state = (Environment: environment, Wal: wal, Flags: flags,
-            RequiredFrame: requiredFrame, BusyTimeout: _busyTimeout);
+            RequiredFrame: requiredFrame);
         bool adaptiveCollection = GroupCommitDelayMilliseconds < 0;
         int collectionDelay = adaptiveCollection
             ? 0
@@ -1284,7 +1291,13 @@ public sealed class SatsaviConnection : IDisposable
             ? environment.RecommendedGroupCommitDelayMicroseconds
             : 0;
         var rc = environment.CoordinateGroupCommit(state,
-            static item => item.Environment.FreezeWriters(item.BusyTimeout),
+            // Once a commit has entered the shared staged batch, returning
+            // Busy while the leader queues behind the other batch members is
+            // not safe: those writers extend the same staged WAL range. The
+            // fair writer queue guarantees progress, so close the batch only
+            // after the leader reaches its turn. Cross-process writers never
+            // use this batching path.
+            static item => item.Environment.FreezeWriters(Timeout.Infinite),
             static item => item.Wal.SynchronizeAndPromoteLatest(
                 item.Flags, item.RequiredFrame),
             collectionWindowMilliseconds: collectionDelay,

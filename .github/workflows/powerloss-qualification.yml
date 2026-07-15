@@ -1,0 +1,59 @@
+name: power-loss-qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: Seeded device-loss cuts per filesystem and journal mode
+        required: true
+        default: '10000'
+
+jobs:
+  linux-device-loss:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - filesystem: ext4
+            journal: delete
+            seed: 920100
+          - filesystem: ext4
+            journal: truncate
+            seed: 920200
+          - filesystem: ext4
+            journal: wal
+            seed: 920300
+          - filesystem: xfs
+            journal: delete
+            seed: 921100
+          - filesystem: xfs
+            journal: truncate
+            seed: 921200
+          - filesystem: xfs
+            journal: wal
+            seed: 921300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build qualification image
+        run: docker build --file tools/powercut-docker/Dockerfile --tag satsavidb-powercut:qualification .
+      - name: Run qualification campaign
+        shell: pwsh
+        run: >-
+          ./tools/docker-powercut-campaign.ps1
+          -Filesystem ${{ matrix.filesystem }}
+          -JournalMode ${{ matrix.journal }}
+          -Iterations ${{ inputs.iterations }}
+          -Seed ${{ matrix.seed }}
+          -Image satsavidb-powercut:qualification
+          -EvidenceDirectory ${{ runner.temp }}/powercut
+          -NoBuild
+      - name: Preserve campaign evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: powercut-${{ matrix.filesystem }}-${{ matrix.journal }}
+          path: ${{ runner.temp }}/powercut
+          retention-days: 30
+

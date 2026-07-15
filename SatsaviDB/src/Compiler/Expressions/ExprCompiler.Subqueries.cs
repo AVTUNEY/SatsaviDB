@@ -6,6 +6,65 @@ public static partial class ExprCompiler
 {
     private const ushort NotExistsExistsOnly = 0x01;
 
+    private static bool TryCompileScalarLookupInline(Select innerSel, int targetReg, CompileContext ctx)
+    {
+        if (innerSel.Prior != null || innerSel.From.Count != 1 || innerSel.Columns.Count != 1)
+            return false;
+        var resultExpression = innerSel.Columns[0].Expression;
+        if (resultExpression == null)
+            return false;
+        if (innerSel.Where == null || innerSel.GroupBy != null || innerSel.Having != null)
+            return false;
+
+        var fromItem = innerSel.From[0];
+        if (fromItem.TableName == null)
+            return false;
+        var innerTable = ctx.Schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main");
+        if (innerTable == null || innerTable.RootPage <= 0 || innerTable.WithoutRowid)
+            return false;
+        if (innerTable.IsView || innerTable.IsFts5 || innerTable.IsRTree)
+            return false;
+
+        var innerAlias = fromItem.Alias ?? fromItem.TableName;
+        var conjuncts = new List<Expr>();
+        CollectAndConjuncts(innerSel.Where, conjuncts);
+        foreach (var conjunct in conjuncts)
+        {
+            if (!TryExtractInnerEqOuter(conjunct, innerAlias, innerTable, ctx,
+                    out var innerColumn, out var outerExpression) ||
+                outerExpression == null ||
+                innerColumn < 0 || innerColumn >= innerTable.Columns.Count ||
+                !QueryPlanningHelpers.IsIntegerPrimaryKey(innerTable.Columns[innerColumn]))
+            {
+                continue;
+            }
+
+            var b = ctx.Builder;
+            var innerCursor = b.NextCursorSlot;
+            b.AllocCursor(innerCursor + 1);
+            var openDone = b.MakeLabel();
+            b.AddOp2(Opcode.Once, b.Vdbe.NOp, openDone);
+            b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+            b.ResolveLabel(openDone);
+
+            var keyRegister = ctx.AllocTemp();
+            Compile(outerExpression, keyRegister, ctx);
+            b.AddOp2(Opcode.Null, 0, targetReg);
+            var notFound = b.MakeLabel();
+            b.AddOp2(Opcode.MustBeInt, keyRegister, notFound);
+            b.AddOp3(Opcode.NotExists, innerCursor, notFound, keyRegister);
+
+            ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+            EmitResidualWhereCheck(conjuncts, conjunct, notFound, ctx);
+            Compile(resultExpression, targetReg, ctx);
+            ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+            b.ResolveLabel(notFound);
+            return true;
+        }
+
+        return false;
+    }
+
     private static bool TryCompileScalarSumInline(Select innerSel, int targetReg, CompileContext ctx)
     {
         if (innerSel.Prior != null) return false;
@@ -139,9 +198,14 @@ public static partial class ExprCompiler
             }
             if (matchIdx == null) continue;
 
-            if (conjuncts.Count > 1) continue;
-
             var b = ctx.Builder;
+
+            int innerCursor = b.NextCursorSlot;
+            b.AllocCursor(innerCursor + 1);
+            int openReadDone = b.MakeLabel();
+            b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
+            b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+            b.ResolveLabel(openReadDone);
 
             int idxCsr = b.NextCursorSlot;
             b.AllocCursor(idxCsr + 1);
@@ -155,18 +219,57 @@ public static partial class ExprCompiler
             int keyReg = ctx.AllocTemp();
             Compile(outerExpr!, keyReg, ctx);
 
+            ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+
             int exitLabel = b.MakeLabel();
             b.AddOp4Int(Opcode.SeekGE, idxCsr, exitLabel, keyReg, 1);
 
             int loopTop = b.Vdbe.NOp;
             b.AddOp4Int(Opcode.IdxGT, idxCsr, exitLabel, keyReg, 1);
+
+            int nextLabel = b.MakeLabel();
+            int rowidReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.IdxRowid, idxCsr, rowidReg);
+            b.AddOp3(Opcode.NotExists, innerCursor, nextLabel, rowidReg);
+            EmitResidualWhereCheck(conjuncts, conj, nextLabel, ctx);
             b.AddOp2(Opcode.AddImm, targetReg, 1);
+
+            b.ResolveLabel(nextLabel);
             b.AddOp2(Opcode.Next, idxCsr, loopTop);
 
             b.ResolveLabel(exitLabel);
+            ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
             return true;
         }
-        return false;
+
+        // No suitable equality index exists. Keep correlation in the parent
+        // VDBE by scanning the inner table here; executing serialized SQL in a
+        // detached statement cannot resolve outer-row column values.
+        {
+            var b = ctx.Builder;
+            int innerCursor = b.NextCursorSlot;
+            b.AllocCursor(innerCursor + 1);
+            int openReadDone = b.MakeLabel();
+            b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
+            b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+            b.ResolveLabel(openReadDone);
+
+            ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+            b.AddOp2(Opcode.Integer, 0, targetReg);
+            int exitLabel = b.MakeLabel();
+            b.AddOp2(Opcode.Rewind, innerCursor, exitLabel);
+            int loopTop = b.Vdbe.NOp;
+            int nextLabel = b.MakeLabel();
+            int conditionReg = ctx.AllocTemp();
+            Compile(innerSel.Where, conditionReg, ctx);
+            b.AddOp2(Opcode.IfNot, conditionReg, nextLabel);
+            b.AddOp2(Opcode.AddImm, targetReg, 1);
+            b.ResolveLabel(nextLabel);
+            b.AddOp2(Opcode.Next, innerCursor, loopTop);
+            b.ResolveLabel(exitLabel);
+            ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+            return true;
+        }
     }
 
     private static bool TryCompileExistsInline(Select innerSel, bool negated, int targetReg, CompileContext ctx)

@@ -27,11 +27,11 @@ public sealed class PgHdr
     public byte[]? Extra;
     public PageFlags Flags;
     public long RefCount;
+    internal long FileReadEpoch;
 
     public PgHdr? DirtyNext;
     public PgHdr? DirtyPrev;
 
-    // LRU eviction list (unpinned clean pages only)
     internal PgHdr? LruNext;
     internal PgHdr? LruPrev;
 
@@ -289,6 +289,7 @@ internal sealed class PCache : IPagerCache
             if (_pages.TryGetValue(kv.Key, out var pg))
             {
                 Buffer.BlockCopy(kv.Value, 0, pg.Data, 0, _szPage);
+                pg.BtPageHelper = null;
                 pg.Flags |= PageFlags.Dirty;
             }
             else

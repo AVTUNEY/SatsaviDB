@@ -60,14 +60,17 @@ internal sealed class Wal
             : walPath;
         _sharedIndex = new WalIndexFile(databasePath);
 
-        var flags = OpenFlags.ReadWrite | OpenFlags.Create;
+        var flags = OpenFlags.ReadWrite | OpenFlags.Create | OpenFlags.Wal;
         var rc = vfs.Open(walPath, flags, out _fd, out _);
         if (rc != ResultCode.OK) return rc;
 
         Span<byte> hdr = stackalloc byte[WalHeaderSize];
         bool recovered = _fd!.Read(hdr, WalHeaderSize, 0) == ResultCode.OK && RecoverFromExistingWal(hdr);
         if (!recovered)
-            WriteWalHeader();
+        {
+            rc = WriteWalHeader();
+            if (rc != ResultCode.OK) return rc;
+        }
 
         var published = _sharedIndex.ReadState();
         _generation = published.Generation;
@@ -720,7 +723,8 @@ internal sealed class Wal
                 _frames.Clear();
                 _nFrames = 0;
                 _dbSize = 0;
-                WriteWalHeader();
+                var headerRc = WriteWalHeader();
+                if (headerRc != ResultCode.OK) return headerRc;
                 _generation++;
                 if (_sharedIndex != null)
                 {
@@ -819,7 +823,7 @@ internal sealed class Wal
         }
     }
 
-    private void WriteWalHeader()
+    private ResultCode WriteWalHeader()
     {
         Span<byte> hdr = stackalloc byte[WalHeaderSize];
         BinaryPrimitives.WriteUInt32BigEndian(hdr, WalMagicBE);
@@ -834,8 +838,10 @@ internal sealed class Wal
         (uint c1, uint c2) = WalChecksum(hdr[..24], default, 0, 0);
         BinaryPrimitives.WriteUInt32BigEndian(hdr[24..], c1);
         BinaryPrimitives.WriteUInt32BigEndian(hdr[28..], c2);
-        _fd?.Write(hdr, WalHeaderSize, 0);
+        var rc = _fd?.Write(hdr, WalHeaderSize, 0) ?? ResultCode.IoErr;
+        if (rc != ResultCode.OK) return rc;
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalHeaderWrite);
+        return ResultCode.OK;
     }
 
     private static (uint, uint) WalChecksum(
