@@ -166,8 +166,8 @@ public sealed partial class VdbeExecutor
                 continue;
             }
 
-            _funcCtx.Reset(aMem, resultBase + fn.ResultColumnIndex, 0, _v.Db);
-            func.Final(agg, _funcCtx);
+            _frame.FunctionContext.Reset(aMem, resultBase + fn.ResultColumnIndex, 0, _v.Db);
+            func.Final(agg, _frame.FunctionContext);
         }
     }
 

@@ -164,12 +164,12 @@ public sealed partial class VdbeExecutor
 
     private void CleanupHashTables()
     {
-        foreach (var hashTable in _hashTables.Values)
+        foreach (var hashTable in _frame.HashTables.Values)
         {
             HashTablePool.Return(hashTable);
         }
 
-        _hashTables.Clear();
+        _frame.HashTables.Clear();
     }
 
     private void ExecuteTableAgg(TableAggSpec spec, int cursor, int resultBase)
@@ -1348,16 +1348,16 @@ public sealed partial class VdbeExecutor
 
     private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
     {
-        if (!_hashTables.TryGetValue(spec.HashTableId, out _))
+        if (!_frame.HashTables.TryGetValue(spec.HashTableId, out _))
         {
             var hashTable = HashTablePool.Rent(spec.EstimatedRows);
-            _hashTables[spec.HashTableId] = hashTable;
+            _frame.HashTables[spec.HashTableId] = hashTable;
         }
     }
 
     private void AddRowToHashTable(int hashTableId, ulong hashKey, Mem[] aMem, int firstValReg, int valueCount)
     {
-        if (!_hashTables.TryGetValue(hashTableId, out var hashTable))
+        if (!_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
             return;
 
         var valuesArr = HashJoinTable.RentValues(valueCount);

@@ -1,5 +1,4 @@
 using SatsaviDB.Storage;
-using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
@@ -56,10 +55,9 @@ public sealed partial class VdbeExecutor
             return StepResult.Done;
         }
 
-        if (_v.PResultRow == null || _v.PResultRow.Length < 2)
-            _v.PResultRow = MemArrayPool.Rent(2);
+        _frame.EnsureResultRow(2);
 
-        var row = _v.PResultRow;
+        var row = _frame.ResultRow;
         int outputOffset = checked((int)(runtime.OutputIndex - runtime.HeadIndex));
         row[spec.RowidResultIndex].SetInt64(runtime.RowIdAt(outputOffset));
         if (runtime.NonNullCount == 0)
@@ -129,10 +127,9 @@ public sealed partial class VdbeExecutor
             return StepResult.Done;
         }
 
-        if (_v.PResultRow == null || _v.PResultRow.Length < spec.ResultColumnCount)
-            _v.PResultRow = MemArrayPool.Rent(spec.ResultColumnCount);
+        _frame.EnsureResultRow(spec.ResultColumnCount);
 
-        var row = _v.PResultRow;
+        var row = _frame.ResultRow;
         long lagValue = runtime.HasPrevious ? runtime.PreviousAmount : runtime.CurrentAmount;
         long leadValue = runtime.HasNext ? runtime.NextAmount : runtime.CurrentAmount;
         row[spec.RowidResultIndex].SetInt64(runtime.CurrentRowid);

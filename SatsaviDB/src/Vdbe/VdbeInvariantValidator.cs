@@ -37,14 +37,17 @@ public static class VdbeInvariantValidator
         for (int pc = 0; pc < nOp; pc++)
         {
             ref readonly var op = ref ops[pc];
-            if (DeclaresCursor(op.Opcode))
+            if (!OpcodeCatalog.TryGet(op.Opcode, out var metadata))
+                throw Fail($"{programName}[{pc}]: unknown opcode value {(int)op.Opcode}");
+            if (metadata.DeclaresCursor)
                 effectiveCursorCount = Math.Max(effectiveCursorCount, op.P1 + 1);
         }
 
         for (int pc = 0; pc < nOp; pc++)
         {
             ref readonly var op = ref ops[pc];
-            if (IsUnsupported(op.Opcode))
+            var metadata = OpcodeCatalog.Get(op.Opcode);
+            if (!metadata.Supported)
                 throw Fail($"{programName}[{pc}]: unsupported opcode {op.Opcode}");
 
             ValidateJumpTargets(op, pc, nOp, programName);
@@ -369,32 +372,6 @@ public static class VdbeInvariantValidator
                 break;
         }
     }
-
-    private static bool DeclaresCursor(Opcode opcode) => opcode switch
-    {
-        Opcode.OpenRead or
-        Opcode.OpenWrite or
-        Opcode.OpenDup or
-        Opcode.OpenAutoindex or
-        Opcode.OpenEphemeral or
-        Opcode.OpenPseudo or
-        Opcode.ReopenIdx or
-        Opcode.SorterOpen or
-        Opcode.OpenIndex => true,
-        _ => false,
-    };
-
-    private static bool IsUnsupported(Opcode opcode) => opcode switch
-    {
-        Opcode.FkCheck2 or
-        Opcode.FtsInsert or
-        Opcode.FtsDelete or
-        Opcode.FtsScan or
-        Opcode.RTreeInsert or
-        Opcode.RTreeDelete or
-        Opcode.RTreeScan => true,
-        _ => false
-    };
 
     private static void CheckTarget(int target, int pc, string operand, int nOp, string programName)
     {

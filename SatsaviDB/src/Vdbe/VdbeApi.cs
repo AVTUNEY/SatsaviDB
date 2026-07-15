@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
@@ -38,41 +37,9 @@ public sealed class SatsaviStatement : IDisposable
     public void Reset()
     {
         EndReadTransactionIfNeeded();
-        _v.Pc = 0;
-        _v.Rc = 0;
-        _v.NChange = 0;
-        _v.EVdbeState = VdbeState.Init;
-        _v.ZErrMsg = null;
-
-        if (_v.HasEphemeralCursors)
-            ReleaseEphRows();
-        if (_v.HasSorterCursors)
-            ReleaseSorterRows();
-
-        for (int i = 0; i < _v.AMem.Length; i++)
-            _v.AMem[i].ReleaseTransientCollections();
+        _exec.ResetExecution();
 
         if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
-    }
-
-    private void ReleaseSorterRows()
-    {
-        if (_v.ApCsr == null) return;
-        for (int i = 0; i < _v.ApCsr.Length; i++)
-        {
-            var c = _v.ApCsr[i];
-            c?.PSorter?.Reset();
-        }
-    }
-
-    private void ReleaseEphRows()
-    {
-        if (_v.ApCsr == null) return;
-        for (int i = 0; i < _v.ApCsr.Length; i++)
-        {
-            var c = _v.ApCsr[i];
-            c?.ReleaseEphemeralRows();
-        }
     }
 
     public void FinalizeStatement() => Dispose();
@@ -88,42 +55,13 @@ public sealed class SatsaviStatement : IDisposable
     {
         if (!_disposed)
             ReleaseResources();
-        _exec.CleanupForReuse();
         _disposed = true;
     }
 
     private void ReleaseResources()
     {
         EndReadTransactionIfNeeded();
-        _exec.CleanupForReuse();
-
-        for (int i = 0; i < _v.AMem.Length; i++)
-        {
-            _v.AMem[i].Release();
-            _v.AMem[i].ReleaseTransientCollections();
-        }
-        for (int i = 0; i < _v.AVar.Length; i++)
-        {
-            _v.AVar[i].Release();
-            _v.AVar[i].ReleaseTransientCollections();
-        }
-        if (_v.ApCsr != null)
-        {
-            for (int i = 0; i < _v.ApCsr.Length; i++)
-            {
-                var c = _v.ApCsr[i];
-                c?.ResetTransientState(_v.CursorPool);
-            }
-        }
-        if (_v.PResultRow != null)
-        {
-            MemArrayPool.Return(_v.PResultRow);
-            _v.PResultRow = null;
-        }
-        _v.ReturnRegistersToPool();
-        _v.ReturnCursorArrayToPool();
-        _v.EVdbeState = VdbeState.Halt;
-        _v.ReturnObjectToPool();
+        _exec.ReleaseStatementResources();
     }
 
     private void EndReadTransactionIfNeeded()

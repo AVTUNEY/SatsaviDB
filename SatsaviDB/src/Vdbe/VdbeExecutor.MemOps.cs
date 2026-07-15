@@ -15,16 +15,7 @@ public sealed partial class VdbeExecutor
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Mem[] RentArgsBuf(int n)
-    {
-        if ((uint)n < (uint)_funcArgsBySize.Length)
-        {
-            if (_funcArgsBySize[n] == null)
-                _funcArgsBySize[n] = MemArrayPool.Rent(n);
-            return _funcArgsBySize[n]!;
-        }
-
-        return MemArrayPool.Rent(n);
-    }
+        => _frame.RentFunctionArguments(n);
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>
         s_utf8Cache = new(StringComparer.Ordinal);

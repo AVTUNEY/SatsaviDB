@@ -33,24 +33,14 @@ public sealed partial class VdbeExecutor
     private const int MaxCachedRowPayloadBytes = 4096;
 
     private Vdbe _v;
-    private Utf8ConversionCache? _utf8Cache;
-    private bool _hasRowidPayloadCaches;
+    private readonly ExecutionFrame _frame;
 
     private AggSlot[] _aggSlots = null!;
     private int _aggCount = 0;
     private Dictionary<int, int>? _aggSlotIndex;
 
 
-    private readonly SatsaviContext _funcCtx = new();
-    private readonly Mem[]?[] _funcArgsBySize = new Mem[]?[16];
-    private Mem[]? _searchKeyBuf = null;
-
-    private readonly Dictionary<int, HashJoinTable> _hashTables = new();
     private static readonly HashJoinTablePool s_hashTablePool = new(50);
-
-    private readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)> _subqueryCache = new();
-    private readonly Dictionary<string, SatsaviStatement> _preparedStatements = new();
-    private byte[]? _onceFlags;
 
     private static bool TryFastUnaryStringFunction(string? name, in Mem arg, ref Mem result)
     {
@@ -193,12 +183,14 @@ public sealed partial class VdbeExecutor
     public VdbeExecutor(Vdbe v)
     {
         _v = v;
+        _frame = new ExecutionFrame(v);
     }
 
     internal void Rebind(Vdbe v)
     {
         CleanupForReuse();
         _v = v;
+        _frame.Rebind(v);
     }
 
     internal void CleanupForReuse()
@@ -207,21 +199,29 @@ public sealed partial class VdbeExecutor
         CleanupHashTables();
         CleanupGroupAggStates();
         CleanupRowidJoinGroupResultStates();
-        foreach (var entry in _subqueryCache.Values)
+        foreach (var entry in _frame.SubqueryCache.Values)
         {
             if (entry.inSet is EphemeralStringSet set)
                 EphemeralSetPool.Return(set);
         }
 
-        _subqueryCache.Clear();
-        foreach (var stmt in _preparedStatements.Values)
+        _frame.SubqueryCache.Clear();
+        foreach (var stmt in _frame.PreparedStatements.Values)
             stmt.Dispose();
-        _preparedStatements.Clear();
-        _onceFlags = null;
-        _hasRowidPayloadCaches = false;
+        _frame.PreparedStatements.Clear();
+        _frame.BeginExecution();
     }
 
-    private Utf8ConversionCache Utf8Cache => _utf8Cache ??= new Utf8ConversionCache(capacity: 128);
+    internal void ResetExecution() => _frame.ResetProgram();
+
+    internal void ReleaseStatementResources()
+    {
+        CleanupForReuse();
+        _frame.ReleaseProgramResources();
+    }
+
+    private Utf8ConversionCache Utf8Cache =>
+        _frame.Utf8Cache ??= new Utf8ConversionCache(capacity: 128);
     private static HashJoinTablePool HashTablePool => s_hashTablePool;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -284,10 +284,9 @@ public sealed partial class VdbeExecutor
                 out int resultPc, out int resultBase, out int resultCount))
             return false;
 
-        if (_v.PResultRow == null || _v.PResultRow.Length < resultCount)
-            _v.PResultRow = MemArrayPool.Rent(resultCount);
+        _frame.EnsureResultRow(resultCount);
 
-        var row = _v.PResultRow;
+        var row = _frame.ResultRow;
         for (int pc = firstPc; pc < resultPc; pc++)
         {
             var resultOp = aOp[pc];
@@ -355,10 +354,9 @@ public sealed partial class VdbeExecutor
             keys = indexCur.IndexData.Entries[indexCur.IndexReadIdx].Keys;
         }
 
-        if (_v.PResultRow == null || _v.PResultRow.Length < 3)
-            _v.PResultRow = MemArrayPool.Rent(3);
+        _frame.EnsureResultRow(3);
 
-        var row = _v.PResultRow;
+        var row = _frame.ResultRow;
         if ((uint)firstIndexColumn.P2 < (uint)keys.Length)
             ShallowCopy(keys[firstIndexColumn.P2], ref row[0]);
         else
@@ -474,7 +472,7 @@ public sealed partial class VdbeExecutor
 
     private void InvalidateRowidPayloadCache(uint rootPage, long rowid)
     {
-        if (!_hasRowidPayloadCaches)
+        if (!_frame.HasRowidPayloadCaches)
             return;
 
         var cursors = _v.ApCsr;
@@ -512,7 +510,7 @@ public sealed partial class VdbeExecutor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool MarkRowidPayloadCacheSeen(VdbeCursor cur, long rowid)
     {
-        _hasRowidPayloadCaches = true;
+        _frame.HasRowidPayloadCaches = true;
         cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
         cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
         int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
@@ -541,7 +539,7 @@ public sealed partial class VdbeExecutor
 
         cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
         cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
-        _hasRowidPayloadCaches = true;
+        _frame.HasRowidPayloadCaches = true;
         int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
         cur.RowidPayloadCacheKeys[slot] = rowid;
         cur.RowidPayloadCacheRows[slot] = row;
@@ -579,7 +577,7 @@ public sealed partial class VdbeExecutor
             _v.EVdbeState = VdbeState.Run;
 
             _aggCount = 0;
-            _onceFlags = null;
+            _frame.BeginExecution();
 
             if (_v.Db is SatsaviConnection listingConn && listingConn.VdbeListing)
             {
@@ -610,7 +608,7 @@ public sealed partial class VdbeExecutor
 
     private StepResult ExecuteLoop()
     {
-        Mem[] aMem = _v.AMem;
+        Mem[] aMem = _frame.Registers;
         VdbeOp[] aOp = _v.AOp;
         int pc = _v.Pc;
         int nOp = _v.NOp;
@@ -821,7 +819,7 @@ public sealed partial class VdbeExecutor
 
                         if (mode == 4)
                         {
-                            if (_subqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
+                            if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
                             {
                                 aMem[op.P1].Obj = cached.inSet;
                                 break;
@@ -839,13 +837,13 @@ public sealed partial class VdbeExecutor
                             }
 
                             aMem[op.P1].Obj = inSet;
-                            _subqueryCache[cacheKey] = (inSet, null, true);
+                            _frame.SubqueryCache[cacheKey] = (inSet, null, true);
                             break;
                         }
 
                         if (mode == 2)
                         {
-                            if (_subqueryCache.TryGetValue(cacheKey, out var cached2) && cached2.cached)
+                            if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached2) && cached2.cached)
                             {
                                 if (cached2.scalarValue.HasValue)
                                     Copy(cached2.scalarValue.Value, ref aMem[op.P1]);
@@ -862,18 +860,18 @@ public sealed partial class VdbeExecutor
                                 if (row != null && sub2.Vdbe.NResColumn > 0)
                                 {
                                     Copy(row[0], ref aMem[op.P1]);
-                                    _subqueryCache[cacheKey] = (null, row[0], true);
+                                    _frame.SubqueryCache[cacheKey] = (null, row[0], true);
                                 }
                                 else
                                 {
                                     aMem[op.P1].SetNull();
-                                    _subqueryCache[cacheKey] = (null, null, true);
+                                    _frame.SubqueryCache[cacheKey] = (null, null, true);
                                 }
                             }
                             else
                             {
                                 aMem[op.P1].SetNull();
-                                _subqueryCache[cacheKey] = (null, null, true);
+                                _frame.SubqueryCache[cacheKey] = (null, null, true);
                             }
                             break;
                         }
@@ -1162,61 +1160,28 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.String8:
                 case Opcode.String:
-                    {
-                        string? s = op.P4.Z;
-                        if (s == null)
-                        {
-                            aMem[op.P2].SetNull();
-                            break;
-                        }
-
-                        byte[] b = op.P4.Blob ??= Encoding.UTF8.GetBytes(s);
-                        aMem[op.P2].SetStringSpan(b.AsSpan(0, b.Length));
-                        break;
-                    }
+                    ExecuteString(ref op, aMem);
+                    break;
 
                 case Opcode.Null:
-
-                    for (int i = op.P2; i <= (op.P3 >= op.P2 ? op.P3 : op.P2); i++)
-                        aMem[i].SetNull();
+                    ExecuteNull(in op, aMem);
                     break;
 
                 case Opcode.Blob:
-                    {
-                        byte[]? b = op.P4.Blob;
-                        if (b == null)
-                        {
-                            aMem[op.P2].SetBlob(Array.Empty<byte>(), 0);
-                            break;
-                        }
-
-                        aMem[op.P2].SetBlob(b, op.P1);
-                        break;
-                    }
+                    ExecuteBlob(in op, aMem);
+                    break;
 
                 case Opcode.SoftNull:
                     aMem[op.P2].Flags = MemFlags.Null | MemFlags.Cleared;
                     break;
 
                 case Opcode.Move:
-                    {
-                        int n = op.P3;
-                        for (int i = 0; i < n; i++)
-                        {
-                            Copy(aMem[op.P1 + i], ref aMem[op.P2 + i]);
-                            aMem[op.P1 + i].SetNull();
-                        }
-
-                        break;
-                    }
+                    ExecuteMove(in op, aMem);
+                    break;
 
                 case Opcode.Copy:
-                    {
-                        int n = op.P3 + 1;
-                        for (int i = 0; i < n; i++)
-                            Copy(aMem[op.P1 + i], ref aMem[op.P2 + i]);
-                        break;
-                    }
+                    ExecuteCopy(in op, aMem);
+                    break;
 
                 case Opcode.SCopy:
                     ShallowCopy(aMem[op.P1], ref aMem[op.P2]);
@@ -1251,22 +1216,12 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Negative:
-                    {
-                        ref var src = ref aMem[op.P1];
-                        if ((src.Flags & MemFlags.Int) != 0) aMem[op.P2].SetInt64(-src.I);
-                        else if ((src.Flags & MemFlags.Real) != 0) aMem[op.P2].SetDouble(-src.R);
-                        else aMem[op.P2].SetNull();
-                        break;
-                    }
+                    ExecuteNegative(in op, aMem);
+                    break;
 
                 case Opcode.AbsValue:
-                    {
-                        ref var src = ref aMem[op.P1];
-                        if ((src.Flags & MemFlags.Int) != 0) aMem[op.P2].SetInt64(Math.Abs(src.I));
-                        else if ((src.Flags & MemFlags.Real) != 0) aMem[op.P2].SetDouble(Math.Abs(src.R));
-                        else Copy(src, ref aMem[op.P2]);
-                        break;
-                    }
+                    ExecuteAbsoluteValue(in op, aMem);
+                    break;
 
                 case Opcode.BitAnd:
                     aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) & IntVal(aMem[op.P2]));
@@ -1328,43 +1283,24 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.AddImm:
-                    {
-                        ref var m = ref aMem[op.P1];
-                        long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I
-                            : (m.Flags & MemFlags.Real) != 0 ? (long)m.R : 0L;
-                        aMem[op.P1].SetInt64(v + op.P2);
-                        break;
-                    }
+                    ExecuteAddImmediate(in op, aMem);
+                    break;
 
                 case Opcode.IfPos:
+                    if (ExecuteIfPositive(in op, aMem))
                     {
-                        ref var m = ref aMem[op.P1];
-                        long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I
-                            : (m.Flags & MemFlags.Real) != 0 ? (long)m.R : 0L;
-                        if (v > 0)
-                        {
-                            if (op.P3 != 0) aMem[op.P1].SetInt64(v - op.P3);
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.DecrJumpZero:
+                    if (ExecuteDecrementAndTestZero(in op, aMem))
                     {
-                        ref var m = ref aMem[op.P1];
-                        long v = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? m.I : 0L;
-                        if (v > long.MinValue) v--;
-                        aMem[op.P1].SetInt64(v);
-                        if (v == 0)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.Eq:
                 case Opcode.Ne:
@@ -1372,50 +1308,20 @@ public sealed partial class VdbeExecutor
                 case Opcode.Le:
                 case Opcode.Gt:
                 case Opcode.Ge:
+                    if (ShouldJumpComparison(in op, aMem))
                     {
-                        int cmp = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null);
-                        bool jump = op.Opcode switch
-                        {
-                            Opcode.Eq => cmp == 0,
-                            Opcode.Ne => cmp != 0,
-                            Opcode.Lt => cmp < 0,
-                            Opcode.Le => cmp <= 0,
-                            Opcode.Gt => cmp > 0,
-                            Opcode.Ge => cmp >= 0,
-                            _ => false,
-                        };
-
-                        bool anyNull = (aMem[op.P1].Flags & MemFlags.Null) != 0 ||
-                                       (aMem[op.P3].Flags & MemFlags.Null) != 0;
-                        if (anyNull)
-                        {
-                            jump = (op.P5 & 0x10) != 0;
-                            if (!jump)
-                            {
-                                break;
-                            }
-                        }
-
-                        if (jump)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.NeNull:
+                    if (ShouldJumpNotEqualNull(in op, aMem))
                     {
-                        bool lNull = (aMem[op.P1].Flags & MemFlags.Null) != 0;
-                        bool rNull = (aMem[op.P3].Flags & MemFlags.Null) != 0;
-                        bool neq;
-                        if (lNull && rNull) neq = false;
-                        else if (lNull || rNull) neq = true;
-                        else neq = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null) != 0;
-                        if (neq) { pc = op.P2; continue; }
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.EqInt:
                 case Opcode.NeInt:
@@ -1423,50 +1329,25 @@ public sealed partial class VdbeExecutor
                 case Opcode.LeInt:
                 case Opcode.GtInt:
                 case Opcode.GeInt:
+                    if (ShouldJumpIntegerComparison(in op, aMem))
                     {
-                        ref readonly var m = ref aMem[op.P1];
-                        bool isNull = (m.Flags & MemFlags.Null) != 0;
-                        bool isInt = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-                        bool isReal = (m.Flags & MemFlags.Real) != 0;
-                        int cmp = 1;
-                        if (!isNull && isInt)
-                            cmp = m.I.CompareTo((long)op.P3);
-                        else if (!isNull && isReal)
-                            cmp = m.R.CompareTo((double)op.P3);
-
-                        bool jump = op.Opcode switch
-                        {
-                            Opcode.EqInt => cmp == 0,
-                            Opcode.NeInt => cmp != 0,
-                            Opcode.LtInt => cmp < 0,
-                            Opcode.LeInt => cmp <= 0,
-                            Opcode.GtInt => cmp > 0,
-                            Opcode.GeInt => cmp >= 0,
-                            _ => false,
-                        };
-
-                        if (isNull)
-                            jump = (op.P5 & 0x10) != 0;
-                        if (jump)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.Compare:
 
-                    _lastCompare = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null);
+                    _frame.LastCompare = VdbeMem.Compare(aMem[op.P1], aMem[op.P3], null);
                     break;
 
                 case Opcode.Jump:
-                    if (_lastCompare < 0)
+                    if (_frame.LastCompare < 0)
                     {
                         pc = op.P1;
                         continue;
                     }
-                    else if (_lastCompare == 0)
+                    else if (_frame.LastCompare == 0)
                     {
                         pc = op.P2;
                         continue;
@@ -1571,46 +1452,13 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.ResultRow:
-                    {
-                        int n = op.P2;
-                        if (_v.PResultRow == null || _v.PResultRow.Length < n)
-                            _v.PResultRow = MemArrayPool.Rent(n);
-                        var row = _v.PResultRow;
-                        if (n == 1)
-                        {
-                            CopySingleResult(in aMem[op.P1], ref row[0]);
-                        }
-                        else
-                        {
-                            for (int i = 0; i < n; i++)
-                                ShallowCopy(aMem[op.P1 + i], ref row[i]);
-                        }
-                        _v.Pc = nextPc;
-                        return StepResult.Row;
-                    }
+                    return ExecuteResultRow(in op, nextPc, aMem);
 
                 case Opcode.ResultRow2:
-                    {
-                        if (_v.PResultRow == null || _v.PResultRow.Length < 2)
-                            _v.PResultRow = MemArrayPool.Rent(2);
-                        var row = _v.PResultRow;
-                        ShallowCopy(aMem[op.P1], ref row[0]);
-                        ShallowCopy(aMem[op.P2], ref row[1]);
-                        _v.Pc = nextPc;
-                        return StepResult.Row;
-                    }
+                    return ExecuteResultRow2(in op, nextPc, aMem);
 
                 case Opcode.ResultRow3:
-                    {
-                        if (_v.PResultRow == null || _v.PResultRow.Length < 3)
-                            _v.PResultRow = MemArrayPool.Rent(3);
-                        var row = _v.PResultRow;
-                        ShallowCopy(aMem[op.P1], ref row[0]);
-                        ShallowCopy(aMem[op.P2], ref row[1]);
-                        ShallowCopy(aMem[op.P3], ref row[2]);
-                        _v.Pc = nextPc;
-                        return StepResult.Row;
-                    }
+                    return ExecuteResultRow3(in op, nextPc, aMem);
 
                 case Opcode.RowidRangeResult:
                     {
@@ -1633,9 +1481,8 @@ public sealed partial class VdbeExecutor
                             }
                         }
 
-                        if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                            _v.PResultRow = MemArrayPool.Rent(1);
-                        _v.PResultRow[0].SetInt64(rowid);
+                        _frame.EnsureResultRow(1);
+                        _frame.ResultRow[0].SetInt64(rowid);
 
                         var rc2 = cur.PBtCursor.Next(0);
                         if (rc2 == ResultCode.OK && !cur.PBtCursor.Eof())
@@ -1680,9 +1527,8 @@ public sealed partial class VdbeExecutor
 
                             if (isNull)
                             {
-                                if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                                    _v.PResultRow = MemArrayPool.Rent(1);
-                                _v.PResultRow[0].SetInt64(rowid);
+                                _frame.EnsureResultRow(1);
+                                _frame.ResultRow[0].SetInt64(rowid);
                                 _v.Pc = nextPc;
                                 return StepResult.Row;
                             }
@@ -1706,10 +1552,9 @@ public sealed partial class VdbeExecutor
                                 pc = op.P2;
                                 continue;
                             }
-                            if (_v.PResultRow == null || _v.PResultRow.Length < 2)
-                                _v.PResultRow = MemArrayPool.Rent(2);
-                            _v.PResultRow[0].SetInt64(nativeEntry.Rowid);
-                            ShallowCopy(nativeEntry.Keys[op.P3], ref _v.PResultRow[1]);
+                            _frame.EnsureResultRow(2);
+                            _frame.ResultRow[0].SetInt64(nativeEntry.Rowid);
+                            ShallowCopy(nativeEntry.Keys[op.P3], ref _frame.ResultRow[1]);
                             AdvancePersistentIndex(cur);
                             _v.Pc = nextPc;
                             return StepResult.Row;
@@ -1731,11 +1576,10 @@ public sealed partial class VdbeExecutor
                             continue;
                         }
 
-                        if (_v.PResultRow == null || _v.PResultRow.Length < 2)
-                            _v.PResultRow = MemArrayPool.Rent(2);
+                        _frame.EnsureResultRow(2);
 
-                        _v.PResultRow[0].SetInt64(entry.Rowid);
-                        ShallowCopy(entry.Keys[keyColumn], ref _v.PResultRow[1]);
+                        _frame.ResultRow[0].SetInt64(entry.Rowid);
+                        ShallowCopy(entry.Keys[keyColumn], ref _frame.ResultRow[1]);
 
                         cur.IndexReadIdx++;
                         if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
@@ -1763,9 +1607,8 @@ public sealed partial class VdbeExecutor
                                 pc = op.P2;
                                 continue;
                             }
-                            if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                                _v.PResultRow = MemArrayPool.Rent(1);
-                            _v.PResultRow[0].SetInt64(nativeEntry.Rowid);
+                            _frame.EnsureResultRow(1);
+                            _frame.ResultRow[0].SetInt64(nativeEntry.Rowid);
                             AdvancePersistentIndex(cur);
                             _v.Pc = nextPc;
                             return StepResult.Row;
@@ -1779,10 +1622,9 @@ public sealed partial class VdbeExecutor
                             continue;
                         }
 
-                        if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                            _v.PResultRow = MemArrayPool.Rent(1);
+                        _frame.EnsureResultRow(1);
 
-                        _v.PResultRow[0].SetInt64(cur.IndexData.Entries[cur.IndexReadIdx].Rowid);
+                        _frame.ResultRow[0].SetInt64(cur.IndexData.Entries[cur.IndexReadIdx].Rowid);
 
                         cur.IndexReadIdx++;
                         if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
@@ -1813,15 +1655,14 @@ public sealed partial class VdbeExecutor
                                 pc = op.P2;
                                 continue;
                             }
-                            if (_v.PResultRow == null || _v.PResultRow.Length < nResult)
-                                _v.PResultRow = MemArrayPool.Rent(nResult);
+                            _frame.EnsureResultRow(nResult);
                             for (int i = 0; i < nResult; i++)
                             {
                                 int source = spec[i];
-                                if (source < 0) _v.PResultRow[i].SetInt64(nativeEntry.Rowid);
+                                if (source < 0) _frame.ResultRow[i].SetInt64(nativeEntry.Rowid);
                                 else if ((uint)source < (uint)nativeEntry.Keys.Length)
-                                    ShallowCopy(nativeEntry.Keys[source], ref _v.PResultRow[i]);
-                                else _v.PResultRow[i].SetNull();
+                                    ShallowCopy(nativeEntry.Keys[source], ref _frame.ResultRow[i]);
+                                else _frame.ResultRow[i].SetNull();
                             }
                             if (op.P5 != 0)
                             {
@@ -1849,36 +1690,35 @@ public sealed partial class VdbeExecutor
                         }
 
                         var entry = cur.IndexData.Entries[cur.IndexReadIdx];
-                        if (_v.PResultRow == null || _v.PResultRow.Length < nResult)
-                            _v.PResultRow = MemArrayPool.Rent(nResult);
+                        _frame.EnsureResultRow(nResult);
 
                         if (nResult == 1)
                         {
                             int source = spec[0];
                             if (source < 0)
-                                _v.PResultRow[0].SetInt64(entry.Rowid);
+                                _frame.ResultRow[0].SetInt64(entry.Rowid);
                             else if ((uint)source < (uint)entry.Keys.Length)
-                                ShallowCopy(entry.Keys[source], ref _v.PResultRow[0]);
+                                ShallowCopy(entry.Keys[source], ref _frame.ResultRow[0]);
                             else
-                                _v.PResultRow[0].SetNull();
+                                _frame.ResultRow[0].SetNull();
                         }
                         else if (nResult == 2)
                         {
                             int source0 = spec[0];
                             if (source0 < 0)
-                                _v.PResultRow[0].SetInt64(entry.Rowid);
+                                _frame.ResultRow[0].SetInt64(entry.Rowid);
                             else if ((uint)source0 < (uint)entry.Keys.Length)
-                                ShallowCopy(entry.Keys[source0], ref _v.PResultRow[0]);
+                                ShallowCopy(entry.Keys[source0], ref _frame.ResultRow[0]);
                             else
-                                _v.PResultRow[0].SetNull();
+                                _frame.ResultRow[0].SetNull();
 
                             int source1 = spec[1];
                             if (source1 < 0)
-                                _v.PResultRow[1].SetInt64(entry.Rowid);
+                                _frame.ResultRow[1].SetInt64(entry.Rowid);
                             else if ((uint)source1 < (uint)entry.Keys.Length)
-                                ShallowCopy(entry.Keys[source1], ref _v.PResultRow[1]);
+                                ShallowCopy(entry.Keys[source1], ref _frame.ResultRow[1]);
                             else
-                                _v.PResultRow[1].SetNull();
+                                _frame.ResultRow[1].SetNull();
                         }
                         else
                         {
@@ -1886,11 +1726,11 @@ public sealed partial class VdbeExecutor
                             {
                                 int source = spec[i];
                                 if (source < 0)
-                                    _v.PResultRow[i].SetInt64(entry.Rowid);
+                                    _frame.ResultRow[i].SetInt64(entry.Rowid);
                                 else if ((uint)source < (uint)entry.Keys.Length)
-                                    ShallowCopy(entry.Keys[source], ref _v.PResultRow[i]);
+                                    ShallowCopy(entry.Keys[source], ref _frame.ResultRow[i]);
                                 else
-                                    _v.PResultRow[i].SetNull();
+                                    _frame.ResultRow[i].SetNull();
                             }
                         }
 
@@ -2558,10 +2398,9 @@ public sealed partial class VdbeExecutor
                             cur.IndexData == null &&
                             !cur.NullRow)
                         {
-                            if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                                _v.PResultRow = MemArrayPool.Rent(1);
+                            _frame.EnsureResultRow(1);
 
-                            if (TryReadColumnFast(cur, op.P2, ref _v.PResultRow[0], _v.CacheCtr))
+                            if (TryReadColumnFast(cur, op.P2, ref _frame.ResultRow[0], _v.CacheCtr))
                             {
                                 _v.Pc = nextPc + 1;
                                 return StepResult.Row;
@@ -3703,10 +3542,9 @@ public sealed partial class VdbeExecutor
                                 aOp[nextPc].P1 == op.P2 &&
                                 aOp[nextPc].P2 == 1)
                             {
-                                if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                                    _v.PResultRow = MemArrayPool.Rent(1);
-                                if (hasEntry) _v.PResultRow[0].SetInt64(nativeRowid);
-                                else _v.PResultRow[0].SetNull();
+                                _frame.EnsureResultRow(1);
+                                if (hasEntry) _frame.ResultRow[0].SetInt64(nativeRowid);
+                                else _frame.ResultRow[0].SetNull();
                                 _v.Pc = nextPc + 1;
                                 return StepResult.Row;
                             }
@@ -3719,10 +3557,9 @@ public sealed partial class VdbeExecutor
                             aOp[nextPc].P1 == op.P2 &&
                             aOp[nextPc].P2 == 1)
                         {
-                            if (_v.PResultRow == null || _v.PResultRow.Length < 1)
-                                _v.PResultRow = MemArrayPool.Rent(1);
+                            _frame.EnsureResultRow(1);
 
-                            ref var dst = ref _v.PResultRow[0];
+                            ref var dst = ref _frame.ResultRow[0];
                             if (cur?.IndexData == null || cur.NullRow || cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                                 dst.SetNull();
                             else
@@ -4424,8 +4261,8 @@ public sealed partial class VdbeExecutor
                         for (int ai = 0; ai < nArgs; ai++)
                             argsBuf[ai] = aMem[baseArg + ai];
 
-                        _funcCtx.Reset(aMem, resReg, nArgs, _v.Db);
-                        func.Scalar(_funcCtx, argsBuf);
+                        _frame.FunctionContext.Reset(aMem, resReg, nArgs, _v.Db);
+                        func.Scalar(_frame.FunctionContext, argsBuf);
                         break;
                     }
 
@@ -4500,8 +4337,8 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
-                        _funcCtx.Reset(aMem, resReg, 0);
-                        func.Final(aggContext, _funcCtx);
+                        _frame.FunctionContext.Reset(aMem, resReg, 0);
+                        func.Final(aggContext, _frame.FunctionContext);
 
                         if (rentedForFinalOnly)
                             AggregateContextPool.Return(aggContext);
@@ -4513,19 +4350,19 @@ public sealed partial class VdbeExecutor
                 case Opcode.Once:
                     {
                         int onceIdx = op.P1 >= 0 ? op.P1 : pc;
-                        if (_onceFlags == null || onceIdx >= _onceFlags.Length)
+                        if (_frame.OnceFlags == null || onceIdx >= _frame.OnceFlags.Length)
                         {
-                            int newLen = Math.Max(onceIdx + 1, _onceFlags?.Length * 2 ?? 16);
-                            Array.Resize(ref _onceFlags, newLen);
+                            int newLen = Math.Max(onceIdx + 1, _frame.OnceFlags?.Length * 2 ?? 16);
+                            Array.Resize(ref _frame.OnceFlags, newLen);
                         }
 
-                        if (_onceFlags[onceIdx] != 0)
+                        if (_frame.OnceFlags[onceIdx] != 0)
                         {
                             pc = op.P2;
                             continue;
                         }
 
-                        _onceFlags[onceIdx] = 1;
+                        _frame.OnceFlags[onceIdx] = 1;
                     }
                     break;
 
@@ -4960,10 +4797,9 @@ public sealed partial class VdbeExecutor
                             aOp[nextPc].P1 == op.P2 &&
                             aOp[nextPc].P2 == nData2)
                         {
-                            if (_v.PResultRow == null || _v.PResultRow.Length < nData2)
-                                _v.PResultRow = MemArrayPool.Rent(nData2);
+                            _frame.EnsureResultRow(nData2);
 
-                            var resultRow = _v.PResultRow;
+                            var resultRow = _frame.ResultRow;
                             if (s.ProjectFirstKeyAsData && nData2 > 0 && row.Length > 0)
                             {
                                 ShallowCopy(row[0], ref resultRow[0]);
@@ -5764,13 +5600,11 @@ public sealed partial class VdbeExecutor
                             for (var ri = 0; ri < 4 && ri < fkRow.Length; ri++)
                                 Copy(fkRow[ri], ref aMem[fkBase + ri]);
 
-                            var fkResultBuf = MemArrayPool.Rent(4);
+                            var fkResultBuf = _frame.EnsureResultRow(4);
                             ShallowCopy(aMem[fkBase], ref fkResultBuf[0]);
                             ShallowCopy(aMem[fkBase + 1], ref fkResultBuf[1]);
                             ShallowCopy(aMem[fkBase + 2], ref fkResultBuf[2]);
                             ShallowCopy(aMem[fkBase + 3], ref fkResultBuf[3]);
-                            _v.PResultRow = fkResultBuf;
-
                             _v.Pc = nextPc;
                             pc = nextPc;
                             return StepResult.Row;
@@ -6112,7 +5946,7 @@ public sealed partial class VdbeExecutor
 
                 case Opcode.Permutation:
                     {
-                        _permutation = op.P4.Ai;
+                        _frame.Permutation = op.P4.Ai;
                         break;
                     }
 
@@ -6401,13 +6235,13 @@ public sealed partial class VdbeExecutor
                         else if (cur.IndexData != null)
                         {
 
-                            if (_searchKeyBuf == null)
-                                _searchKeyBuf = MemArrayPool.Rent(16);
+                            if (_frame.SearchKeyBuffer == null)
+                                _frame.SearchKeyBuffer = MemArrayPool.Rent(16);
 
-                            _searchKeyBuf[0] = keyMem;
-                            var pos = cur.IndexData.FindFirstGE(_searchKeyBuf, 1);
+                            _frame.SearchKeyBuffer[0] = keyMem;
+                            var pos = cur.IndexData.FindFirstGE(_frame.SearchKeyBuffer, 1);
                             if (pos < cur.IndexData.Entries.Count &&
-                                IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, _searchKeyBuf, 1) == 0)
+                                IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, _frame.SearchKeyBuffer, 1) == 0)
                             {
                                 cur.IndexReadIdx = pos;
                                 cur.NullRow = false;
@@ -6690,7 +6524,7 @@ public sealed partial class VdbeExecutor
                         int keyReg = op.P2;
                         int resultReg = op.P3;
 
-                        if (_hashTables.TryGetValue(hashTableId, out var hashTable))
+                        if (_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
                         {
                             ulong hashValue = HashJoinTable.HashMem(aMem[keyReg]);
 
@@ -6710,7 +6544,7 @@ public sealed partial class VdbeExecutor
                         int hashTableId = op.P1;
                         int resultReg = op.P2;
 
-                        if (_hashTables.TryGetValue(hashTableId, out var hashTable))
+                        if (_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
                         {
                             long nextRowid = hashTable.ProbeNext();
                             aMem[resultReg].SetInt64(nextRowid);
@@ -6729,7 +6563,7 @@ public sealed partial class VdbeExecutor
                         int cursorIdx = op.P2;
                         int keyReg = op.P3;
 
-                        if (_hashTables.TryGetValue(hashTableId, out var hashTable))
+                        if (_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
                         {
                             var cursor = _v.Cursor(cursorIdx);
                             if (cursor != null)
@@ -6779,10 +6613,6 @@ public sealed partial class VdbeExecutor
         return StepResult.Done;
     }
 
-    private int _lastCompare;
-    private int[]? _permutation;
-
-
     private void EnsureCursor(int idx)
     {
         if (_v.ApCsr.Length <= idx)
@@ -6800,27 +6630,31 @@ public sealed partial class VdbeExecutor
     // This avoids repeated parse+compile for both correlated and non-correlated subqueries.
     private SatsaviStatement GetOrPrepareStatement(global::SatsaviDB.SatsaviConnection conn, string key, string sql)
     {
-        if (_preparedStatements.TryGetValue(key, out var stmt))
+        if (_frame.PreparedStatements.TryGetValue(key, out var stmt))
         {
             stmt.Reset();
             return stmt;
         }
         stmt = conn.GetOrPrepareSubquery(sql);
-        _preparedStatements[key] = stmt;
+        _frame.PreparedStatements[key] = stmt;
         return stmt;
     }
 
     private Mem[] FillSearchKeyBuf(Mem[] aMem, int keyBase, int nCols)
     {
-        if (_searchKeyBuf == null || _searchKeyBuf.Length < nCols)
+        if (_frame.SearchKeyBuffer == null || _frame.SearchKeyBuffer.Length < nCols)
         {
-
-            _searchKeyBuf = MemArrayPool.Rent(nCols * 2);
+            if (_frame.SearchKeyBuffer != null)
+            {
+                Array.Clear(_frame.SearchKeyBuffer);
+                MemArrayPool.Return(_frame.SearchKeyBuffer, clearBuffer: false);
+            }
+            _frame.SearchKeyBuffer = MemArrayPool.Rent(nCols * 2);
         }
 
         for (int i = 0; i < nCols; i++)
-            _searchKeyBuf[i] = aMem[keyBase + i];
-        return _searchKeyBuf;
+            _frame.SearchKeyBuffer[i] = aMem[keyBase + i];
+        return _frame.SearchKeyBuffer;
     }
 
 }
