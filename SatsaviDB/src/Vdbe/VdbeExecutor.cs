@@ -1022,17 +1022,9 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Transaction:
-                    {
-                        var transactionRc = _v.Btree?.BeginTrans(op.P2, out _) ?? ResultCode.OK;
-                        if (transactionRc != ResultCode.OK)
-                        {
-                            _v.Rc = (int)transactionRc;
-                            _v.ZErrMsg = $"cannot begin transaction: {transactionRc}";
-                            _v.EVdbeState = VdbeState.Halt;
-                            return StepResult.Error;
-                        }
-                        break;
-                    }
+                    if (!ExecuteTransaction(in op))
+                        return StepResult.Error;
+                    break;
 
                 case Opcode.IdxConflict:
                     if (ShouldJumpIndexConflict(in op, aMem))
@@ -1112,153 +1104,26 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.Savepoint:
-                    {
-                        string? spName = op.P4.Z;
-                        if (spName == null) break;
-                        if (_v.Btree == null) break;
-                        switch (op.P1)
-                        {
-                            case 0: _v.Btree.BeginSavepoint(spName); break;
-                            case 1: _v.Btree.ReleaseSavepoint(spName); break;
-                            case 2:
-                                {
-                                    var rollbackRc = _v.Btree.RollbackSavepoint(spName);
-                                    if (rollbackRc != ResultCode.OK)
-                                    {
-                                        _v.ZErrMsg = $"cannot roll back savepoint: {rollbackRc}";
-                                        _v.Rc = (int)rollbackRc;
-                                        _v.EVdbeState = VdbeState.Halt;
-                                        return StepResult.Error;
-                                    }
-                                    if (_v.Db is SatsaviConnection rollbackConnection)
-                                        rollbackConnection.ReloadIndexesAfterStorageRollback();
-                                    break;
-                                }
-                        }
-
-                        break;
-                    }
+                    if (!ExecuteSavepoint(in op))
+                        return StepResult.Error;
+                    break;
 
                 case Opcode.AutoCommit:
-                    {
-                        if (_v.Db is global::SatsaviDB.SatsaviConnection acConn)
-                        {
-                            if (op.P1 == 0)
-                            {
-                                if (acConn.InExplicitTransaction)
-                                {
-                                    _v.ZErrMsg = "cannot start a transaction within a transaction";
-                                    _v.Rc = (int)ResultCode.Error;
-                                    _v.EVdbeState = VdbeState.Halt;
-                                    return StepResult.Error;
-                                }
-
-                                acConn.OnExplicitTransactionStarted();
-                            }
-                            else
-                            {
-                                if (!acConn.InExplicitTransaction)
-                                {
-                                    _v.ZErrMsg = op.P2 == 1
-                                        ? "cannot rollback - no transaction is active"
-                                        : "cannot commit - no transaction is active";
-                                    _v.Rc = (int)ResultCode.Error;
-                                    _v.EVdbeState = VdbeState.Halt;
-                                    return StepResult.Error;
-                                }
-
-                                try
-                                {
-                                    if (op.P2 == 1)
-                                        acConn.RollbackTransactionDirect();
-                                    else
-                                        acConn.CommitTransactionDirect();
-                                }
-                                catch (global::SatsaviDB.SatsaviException ex)
-                                {
-                                    _v.ZErrMsg = ex.Message;
-                                    _v.Rc = ex.SatsaviExtendedErrorCode != 0
-                                        ? ex.SatsaviExtendedErrorCode
-                                        : ex.SatsaviErrorCode;
-                                    _v.EVdbeState = VdbeState.Halt;
-                                    return StepResult.Error;
-                                }
-                            }
-                        }
-
-                        break;
-                    }
+                    if (!ExecuteAutoCommit(in op))
+                        return StepResult.Error;
+                    break;
 
                 case Opcode.CreateBtree:
-                    {
-                        string? tblTag = op.P4.Z;
-                        BTree? targetBtree = _v.Btree;
-
-                        if (tblTag != null && _v.Db is global::SatsaviDB.SatsaviConnection sconnCb)
-                        {
-                            var dotCb = tblTag.IndexOf('.');
-                            if (dotCb > 0)
-                            {
-                                string schemaCb = tblTag[..dotCb];
-                                string tableOnlyCb = tblTag[(dotCb + 1)..];
-                                var attachedBtreeCb = sconnCb.GetAttachedBtree(schemaCb);
-                                if (attachedBtreeCb != null)
-                                {
-                                    attachedBtreeCb.BeginTrans(1, out _);
-                                    targetBtree = attachedBtreeCb;
-                                    tblTag = tableOnlyCb;
-                                }
-                            }
-                        }
-
-                        if (targetBtree != null)
-                        {
-                            var rc2 = targetBtree.CreateTable(out uint rootPage, op.P1);
-                            if (rc2 != ResultCode.OK)
-                            {
-                                _v.ZErrMsg = $"CreateBtree failed: {rc2}";
-                                _v.EVdbeState = VdbeState.Halt;
-                                _v.Rc = 1;
-                                return StepResult.Error;
-                            }
-
-                            aMem[op.P2].SetInt64((long)rootPage);
-
-                            if (tblTag != null && _v.Db is global::SatsaviDB.SatsaviConnection sconn2)
-                            {
-                                if (op.P3 == 1)
-                                {
-                                    var index = sconn2.Schema.FindIndex(tblTag);
-                                    if (index != null) index.RootPage = (int)rootPage;
-                                }
-                                else
-                                {
-                                    var tbl = sconn2.Schema.FindTable(tblTag) ??
-                                              sconn2.Schema.FindTable(op.P4.Z ?? tblTag);
-                                    if (tbl != null) tbl.RootPage = (int)rootPage;
-                                }
-                            }
-                        }
-
-                        break;
-                    }
+                    if (!ExecuteCreateBtree(in op, aMem))
+                        return StepResult.Error;
+                    break;
 
                 case Opcode.ReadCookie:
-                    if (_v.Btree != null)
-                    {
-                        _v.Btree.GetMeta(op.P3, out var cval);
-                        aMem[op.P2].SetInt64(cval);
-                    }
-                    else
-                    {
-                        aMem[op.P2].SetInt64(0);
-                    }
-
+                    ExecuteReadCookie(in op, aMem);
                     break;
 
                 case Opcode.SetCookie:
-                    if (_v.Btree != null)
-                        _v.Btree.UpdateMeta(op.P3, (uint)aMem[op.P2].I);
+                    ExecuteSetCookie(in op, aMem);
                     break;
 
                 case Opcode.Affinity:
@@ -2111,35 +1976,18 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.Param:
-                    {
-                        if (_v.TriggerParams != null && op.P1 < _v.TriggerParams.Length)
-                            aMem[op.P2] = _v.TriggerParams[op.P1];
-                        else
-                            aMem[op.P2].SetNull();
-                        break;
-                    }
+                    ExecuteTriggerParameter(in op, aMem);
+                    break;
 
                 case Opcode.FkCounter:
-                    {
-                        bool treatAsDeferred = op.P1 == 0 ||
-                                               (_v.Db is global::SatsaviDB.SatsaviConnection fkDfConn0 &&
-                                                fkDfConn0.DeferForeignKeys);
-                        if (treatAsDeferred && _v.Db is global::SatsaviDB.SatsaviConnection fkConn)
-                            fkConn.DeferredFkViolations += op.P2;
-                        else
-                            _v.FkViolations += op.P2;
-                        break;
-                    }
+                    ExecuteForeignKeyCounter(in op);
+                    break;
+
                 case Opcode.FkIfZero:
-                    {
-                        int count;
-                        if (op.P1 == 0 && _v.Db is global::SatsaviDB.SatsaviConnection fkConn2)
-                            count = fkConn2.DeferredFkViolations;
-                        else
-                            count = op.P1 == 0 ? _v.FkViolations : _v.FkImmViolations;
-                        if (count == 0) nextPc = op.P2;
-                        break;
-                    }
+                    if (ShouldJumpForeignKeyIfZero(in op))
+                        nextPc = op.P2;
+                    break;
+
                 case Opcode.FkCheck:
                     break;
 
@@ -2570,8 +2418,14 @@ public sealed partial class VdbeExecutor
                 case Opcode.ElseEq:
                 case Opcode.CollSeq:
                 case Opcode.ColumnsUsed:
+                    break;
+
                 case Opcode.LoadAnalysis:
+                    ExecuteLoadAnalysis(in op);
+                    break;
+
                 case Opcode.ParseSchema:
+                    ExecuteParseSchema(in op);
                     break;
 
                 case Opcode.Permutation:
@@ -2770,184 +2624,44 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.Clear:
-                    {
-                        if (_v.Btree != null)
-                        {
-                            _v.Btree.ClearTable((uint)op.P1, out var nDel);
-                            if (op.P3 > 0) aMem[op.P3].SetInt64(IntVal(aMem[op.P3]) + nDel);
-                            _v.NChange += nDel;
-                        }
-
-                        break;
-                    }
+                    ExecuteClear(in op, aMem);
+                    break;
 
                 case Opcode.Destroy:
-                    {
-                        if (_v.Btree != null)
-                            _v.Btree.DropTable((uint)op.P1, out _);
-                        aMem[op.P2].SetInt64(0);
-                        break;
-                    }
+                    ExecuteDestroy(in op, aMem);
+                    break;
 
                 case Opcode.Checkpoint:
-                    {
-                        int nLog = 0, nCkpt = 0, busy = 0;
-                        if (_v.Btree != null)
-                        {
-                            var ckRc = _v.Btree.Checkpoint(op.P2, out nLog, out nCkpt);
-                            busy = (ckRc == ResultCode.Busy) ? 1 : 0;
-                        }
-                        if (op.P1 > 0)
-                        {
-                            aMem[op.P1].SetInt64(busy);
-                            aMem[op.P1 + 1].SetInt64(nLog);
-                            aMem[op.P1 + 2].SetInt64(nCkpt);
-                        }
-                        break;
-                    }
+                    ExecuteCheckpoint(in op, aMem);
+                    break;
 
                 case Opcode.JournalMode:
-                    {
-                        var modeNames = new[] { "delete", "persist", "off", "truncate", "memory", "wal" };
-                        int actualMode = _v.Btree?.GetJournalMode() ?? 0;
-                        if (op.P3 >= 0 && op.P3 < modeNames.Length && _v.Btree != null)
-                        {
-                            var rc = _v.Btree.SetJournalMode(op.P3, out actualMode);
-                            if (rc != ResultCode.OK)
-                                throw new SatsaviDB.SatsaviException($"failed to set journal mode: {rc}");
-                        }
-
-                        var mode = (actualMode >= 0 && actualMode < modeNames.Length) ? modeNames[actualMode] : "delete";
-                        var b = Encoding.UTF8.GetBytes(mode);
-                        aMem[op.P2].SetString(b, b.Length);
-                        break;
-                    }
+                    ExecuteJournalMode(in op, aMem);
+                    break;
 
                 case Opcode.IntegrityCk:
-                    {
-                        string ickResult = "ok";
-                        if (_v.Db is SatsaviConnection ickConn)
-                        {
-                            var ickSchema = ickConn.Schema;
-                            var ickSb = _fkQueryBuilder ??= new StringBuilder(512);
-                            ickSb.Clear();
-                            foreach (var ickTbl in ickSchema.AllTables())
-                            {
-                                for (var fi = 0; fi < ickTbl.ForeignKeys.Count; fi++)
-                                {
-                                    var fk = ickTbl.ForeignKeys[fi];
-                                    var parentTbl = ickSchema.FindTable(fk.ParentTable);
-                                    string parentPkCol;
-                                    if (fk.ParentColName != null)
-                                        parentPkCol = fk.ParentColName;
-                                    else if (parentTbl != null)
-                                    {
-                                        var pkc = parentTbl.PkColumnIndex >= 0
-                                            ? parentTbl.Columns[parentTbl.PkColumnIndex]
-                                            : (parentTbl.Columns.Count > 0 ? parentTbl.Columns[0] : null);
-                                        parentPkCol = pkc?.Name ?? "rowid";
-                                    }
-                                    else
-                                        parentPkCol = "rowid";
-
-                                    var childCol = ickTbl.Columns.Count > fk.LocalColIndex
-                                        ? ickTbl.Columns[fk.LocalColIndex].Name
-                                        : "rowid";
-
-                                    var fkSql = $"SELECT 1 FROM \"{ickTbl.Name}\" AS child WHERE child.\"{childCol}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"{fk.ParentTable}\" AS parent WHERE parent.\"{parentPkCol}\" = child.\"{childCol}\") LIMIT 1";
-                                    try
-                                    {
-                                        using var fkChk = ickConn.Prepare(fkSql);
-                                        fkChk.Vdbe.NoAutoCommit = true;
-                                        if (fkChk.Step() == StepResult.Row)
-                                        {
-                                            if (ickSb.Length > 0) ickSb.Append('\n');
-                                            ickSb.Append($"FOREIGN KEY constraint violation in table \"{ickTbl.Name}\" referencing \"{fk.ParentTable}\"");
-                                        }
-                                    }
-                                    catch { /* skip tables that fail to query */ }
-                                }
-                            }
-                            ickConn.AppendIndexIntegrityErrors(ickSb);
-                            ickConn.AppendBTreeIntegrityErrors(ickSb);
-                            if (ickSb.Length > 0) ickResult = ickSb.ToString();
-                        }
-                        var ickBytes = Encoding.UTF8.GetBytes(ickResult);
-                        aMem[op.P2].SetString(ickBytes, ickBytes.Length);
-                        break;
-                    }
+                    ExecuteIntegrityCheck(in op, aMem);
+                    break;
 
                 case Opcode.DropTable:
-                    {
-                        var name = op.P4.Z;
-                        if (name != null && _v.Db is SatsaviConnection dtConn)
-                            dtConn.Schema.RemoveTable(name, op.P2 == 0 ? "main" : "temp");
-                        break;
-                    }
+                    ExecuteDropTable(in op);
+                    break;
 
                 case Opcode.DropIndex:
-                    {
-                        var name = op.P4.Z;
-                        if (name != null && _v.Db is SatsaviConnection diConn)
-                            diConn.Schema.DropIndex(name);
-                        break;
-                    }
+                    ExecuteDropIndex(in op);
+                    break;
 
                 case Opcode.DropTrigger:
-                    {
-                        var name = op.P4.Z;
-                        if (name != null && _v.Db is SatsaviConnection dtrigConn)
-                            dtrigConn.Schema.DropTrigger(name);
-                        break;
-                    }
+                    ExecuteDropTrigger(in op);
+                    break;
 
                 case Opcode.SqlExec:
-                    {
-                        var sql = op.P4.Z;
-                        if (!string.IsNullOrEmpty(sql) && _v.Db is SatsaviConnection seConn)
-                        {
-                            using var cmd = seConn.CreateCommand();
-                            cmd.BypassOperationLease = true;
-                            cmd.CommandText = sql;
-                            try
-                            {
-                                cmd.ExecuteNonQuery();
-                            }
-                            catch
-                            {
-                            }
-                        }
-
-                        break;
-                    }
+                    ExecuteSql(in op);
+                    break;
 
                 case Opcode.Program:
-                    {
-                        var sub = op.P4.PProgram;
-                        if (sub == null || sub.NOp == 0) break;
-                        var subVdbe = new Vdbe
-                        {
-                            Db = _v.Db,
-                            Btree = _v.Btree,
-                            AMem = new Mem[sub.NMem + 1],
-                            ApCsr = new VdbeCursor[Math.Max(sub.NCsr + 1, 1)],
-                            AOp = sub.AOp,
-                            NOp = sub.NOp,
-                            NMem = sub.NMem,
-                            NCursor = sub.NCsr,
-                            EVdbeState = VdbeState.Init,
-                        };
-                        for (var mi = 0; mi <= sub.NMem; mi++) subVdbe.AMem[mi] = new Mem();
-                        for (var ci = 0; ci < subVdbe.ApCsr.Length; ci++) subVdbe.ApCsr[ci] = new VdbeCursor();
-                        var subExec = new VdbeExecutor(subVdbe);
-                        StepResult sr;
-                        do
-                        {
-                            sr = subExec.Step();
-                        } while (sr == StepResult.Row);
-
-                        break;
-                    }
+                    ExecuteProgram(in op);
+                    break;
 
                 case Opcode.AggInverse:
                     {
