@@ -1,0 +1,34 @@
+namespace SatsaviDB.Vdbe;
+
+public sealed partial class VdbeExecutor
+{
+    private static void ExecuteVirtualTableMarker(in VdbeOp op)
+    {
+    }
+
+    private void ExecuteRTreeFilter(in VdbeOp op, Mem[] registers)
+    {
+        var cursor = _v.Cursor(op.P1);
+        if (cursor?.RTreeTable == null)
+            return;
+
+        int dimensions = op.P2;
+        int firstRegister = op.P3;
+        var minimums = new double[dimensions];
+        var maximums = new double[dimensions];
+        for (int dimension = 0; dimension < dimensions; dimension++)
+        {
+            ref readonly var minimum = ref registers[firstRegister + dimension * 2];
+            ref readonly var maximum = ref registers[firstRegister + dimension * 2 + 1];
+            minimums[dimension] = (minimum.Flags & MemFlags.Real) != 0
+                ? minimum.R
+                : IntVal(minimum);
+            maximums[dimension] = (maximum.Flags & MemFlags.Real) != 0
+                ? maximum.R
+                : IntVal(maximum);
+        }
+
+        cursor.RTreeMatchRowids = cursor.RTreeTable.QueryRange(minimums, maximums);
+        cursor.RTreeMatchIdx = 0;
+    }
+}

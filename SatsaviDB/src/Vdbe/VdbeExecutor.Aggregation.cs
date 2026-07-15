@@ -1346,15 +1346,6 @@ public sealed partial class VdbeExecutor
         => right > 0 ? left > long.MaxValue - right
            : right < 0 && left < long.MinValue - right;
 
-    private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
-    {
-        if (!_frame.HashTables.TryGetValue(spec.HashTableId, out _))
-        {
-            var hashTable = HashTablePool.Rent(spec.EstimatedRows);
-            _frame.HashTables[spec.HashTableId] = hashTable;
-        }
-    }
-
     private void AddRowToHashTable(int hashTableId, ulong hashKey, Mem[] aMem, int firstValReg, int valueCount)
     {
         if (!_frame.HashTables.TryGetValue(hashTableId, out var hashTable))

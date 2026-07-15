@@ -2704,124 +2704,28 @@ public sealed partial class VdbeExecutor
                 case Opcode.VCheck:
                 case Opcode.VInitIn:
                 case Opcode.VRename:
+                    ExecuteVirtualTableMarker(in op);
                     break;
 
                 case Opcode.RTreeFilter:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur?.RTreeTable != null)
-                        {
-                            int numDims = op.P2;
-                            int firstReg = op.P3;
-                            var mins = new double[numDims];
-                            var maxs = new double[numDims];
-                            for (int d = 0; d < numDims; d++)
-                            {
-                                mins[d] = (aMem[firstReg + d * 2].Flags & MemFlags.Real) != 0
-                                    ? aMem[firstReg + d * 2].R
-                                    : (double)IntVal(aMem[firstReg + d * 2]);
-                                maxs[d] = (aMem[firstReg + d * 2 + 1].Flags & MemFlags.Real) != 0
-                                    ? aMem[firstReg + d * 2 + 1].R
-                                    : (double)IntVal(aMem[firstReg + d * 2 + 1]);
-                            }
-
-                            cur.RTreeMatchRowids = cur.RTreeTable.QueryRange(mins, maxs);
-                            cur.RTreeMatchIdx = 0;
-                        }
-
-                        break;
-                    }
+                    ExecuteRTreeFilter(in op, aMem);
+                    break;
 
                 case Opcode.BuildHashTable:
-                    {
-                        var spec = op.P4.P as HashJoinSpec;
-                        if (spec != null)
-                        {
-                            ExecuteBuildHashTable(spec, aMem);
-                        }
-
-                        break;
-                    }
+                    ExecuteBuildHashTable(in op);
+                    break;
 
                 case Opcode.ProbeHashTable:
-                    {
-                        int hashTableId = op.P1;
-                        int keyReg = op.P2;
-                        int resultReg = op.P3;
-
-                        if (_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
-                        {
-                            ulong hashValue = HashJoinTable.HashMem(aMem[keyReg]);
-
-                            long firstRowid = hashTable.ProbeFirst(hashValue);
-                            aMem[resultReg].SetInt64(firstRowid);
-                        }
-                        else
-                        {
-                            aMem[resultReg].SetInt64(0);
-                        }
-
-                        break;
-                    }
+                    ExecuteProbeHashTable(in op, aMem);
+                    break;
 
                 case Opcode.NextHashMatch:
-                    {
-                        int hashTableId = op.P1;
-                        int resultReg = op.P2;
-
-                        if (_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
-                        {
-                            long nextRowid = hashTable.ProbeNext();
-                            aMem[resultReg].SetInt64(nextRowid);
-                        }
-                        else
-                        {
-                            aMem[resultReg].SetInt64(0);
-                        }
-
-                        break;
-                    }
+                    ExecuteNextHashMatch(in op, aMem);
+                    break;
 
                 case Opcode.AddRowToHashTable:
-                    {
-                        int hashTableId = op.P1;
-                        int cursorIdx = op.P2;
-                        int keyReg = op.P3;
-
-                        if (_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
-                        {
-                            var cursor = _v.Cursor(cursorIdx);
-                            if (cursor != null)
-                            {
-                                ulong hashValue = HashJoinTable.HashMem(aMem[keyReg]);
-
-                                long rowid = 0;
-                                if (!cursor.NullRow)
-                                {
-                                    if (cursor.IsEphemeral)
-                                        rowid = cursor.EphReadIdx + 1; // 1-based rowid for ephemeral rows
-                                    else if (cursor.FtsTable != null)
-                                        rowid = cursor.FtsCurrentRowid;
-                                    else if (cursor.RTreeTable != null)
-                                        rowid = cursor.RTreeCurrentRowid;
-                                    else if (cursor.PBtCursor != null)
-                                        rowid = cursor.PBtCursor.IntegerKey();
-                                }
-
-                                var rowData = new RowData
-                                {
-                                    Cursor = cursorIdx,
-                                    RowId = rowid,
-                                    Values = null,
-                                    EstimatedMemoryUsage = 50
-                                };
-
-                                hashTable.Insert(hashValue, rowData);
-                            }
-                        }
-
-                        break;
-                    }
+                    ExecuteAddRowToHashTable(in op, aMem);
+                    break;
 
                     _v.ZErrMsg = $"Unimplemented opcode: {op.Opcode}";
                     _v.EVdbeState = VdbeState.Halt;
