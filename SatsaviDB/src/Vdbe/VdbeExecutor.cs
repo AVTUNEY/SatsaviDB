@@ -1385,541 +1385,69 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.SeekGE:
+                    if (ExecuteSeekGreaterOrEqual(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        int nCols = op.P4.I;
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
-                                aMem, op.P3, nCols, strictGreater: false, out bool nativeFound);
-                            if (nativeRc != ResultCode.OK || !nativeFound)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-                            cur.NullRow = false;
-                            InvalidateCursorRowCache(cur);
-                            break;
-                        }
-                        if (cur?.IndexData != null)
-                        {
-                            if (nCols == 1 &&
-                                !cur.NullRow &&
-                                cur.IndexReadIdx >= 0 &&
-                                cur.IndexReadIdx < cur.IndexData.Entries.Count &&
-                                IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3]) == 0)
-                            {
-                            }
-                            else
-                            {
-                                if (nCols == 1 && cur.IndexData.TryFindExactIntKeyPosition(in aMem[op.P3], out var exactPos))
-                                {
-                                    cur.IndexReadIdx = exactPos;
-                                    cur.IndexReadEnd = -1;
-                                }
-                                else if (nCols == 2 &&
-                                         (aMem[op.P3].Flags & MemFlags.Int) != 0 &&
-                                         (aMem[op.P3 + 1].Flags & MemFlags.Int) != 0 &&
-                                         cur.IndexData.TryFindExactTwoIntKeyRange(aMem[op.P3].I, aMem[op.P3 + 1].I, out exactPos, out var exactEnd))
-                                {
-                                    cur.IndexReadIdx = exactPos;
-                                    cur.IndexReadEnd = exactEnd;
-                                }
-                                else
-                                {
-                                    cur.IndexReadEnd = -1;
-                                    cur.IndexReadIdx = cur.IndexData.TryFindExactIntKeyPosition(aMem, op.P3, nCols, out exactPos)
-                                        ? exactPos
-                                        : nCols == 1
-                                            ? cur.IndexData.FindFirstGE(in aMem[op.P3])
-                                            : cur.IndexData.FindFirstGE(aMem, op.P3, nCols);
-                                }
-                            }
-                            if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-
-                            cur.NullRow = false;
-
-                            break;
-                        }
-
-                        if (cur?.PBtCursor == null) break;
-                        long rid = IntVal(aMem[op.P3]);
-                        var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: false, out bool found);
-                        if (rc2 != ResultCode.OK || !found)
-                        {
-                            cur.NullRow = true;
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        InvalidateCursorRowCache(cur);
-                        cur.NullRow = false;
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.SeekGT:
+                    if (ExecuteSeekGreaterThan(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        int nCols = op.P4.I;
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
-                                aMem, op.P3, nCols, strictGreater: true, out bool nativeFound);
-                            if (nativeRc != ResultCode.OK || !nativeFound)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-                            cur.NullRow = false;
-                            InvalidateCursorRowCache(cur);
-                            break;
-                        }
-                        if (cur?.IndexData != null)
-                        {
-                            cur.IndexReadEnd = -1;
-                            cur.IndexReadIdx = nCols == 1
-                                ? cur.IndexData.FindFirstGT(in aMem[op.P3])
-                                : cur.IndexData.FindFirstGT(aMem, op.P3, nCols);
-                            if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-
-                            cur.NullRow = false;
-
-                            break;
-                        }
-
-                        if (cur?.PBtCursor == null) break;
-                        long rid = IntVal(aMem[op.P3]);
-                        var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: true, out bool found);
-                        if (rc2 != ResultCode.OK || !found)
-                        {
-                            cur.NullRow = true;
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        InvalidateCursorRowCache(cur);
-                        cur.NullRow = false;
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.IdxGT:
+                    if (ShouldJumpIndexGreaterThan(in op, aMem, nextPc, nOp, aOp))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            int nativeCols = op.P4.I;
-                            bool rowidIsNext = nextPc < nOp &&
-                                aOp[nextPc].Opcode == Opcode.IdxRowid &&
-                                aOp[nextPc].P1 == op.P1;
-                            ResultCode compareRc;
-                            int comparison = 0;
-                            if (rowidIsNext && !cur!.NullRow)
-                            {
-                                compareRc = PersistentIndexStore.CompareCurrentPrefixAndReadRowid(
-                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
-                                    out comparison, out long rowid);
-                                if (compareRc == ResultCode.OK)
-                                {
-                                    cur.PersistentIndexRowid = rowid;
-                                    cur.HasPersistentIndexRowid = true;
-                                }
-                            }
-                            else
-                            {
-                                compareRc = cur!.NullRow
-                                    ? ResultCode.NotFound
-                                    : PersistentIndexStore.CompareCurrentPrefix(
-                                        cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
-                                        out comparison);
-                            }
-                            if (compareRc != ResultCode.OK || comparison > 0)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (cur?.IndexData == null || cur.NullRow)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        int nCols = op.P4.I;
-                        if (cur.IndexReadEnd >= 0)
-                        {
-                            if (cur.IndexReadIdx >= cur.IndexReadEnd)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                        }
-                        else
-                        {
-                            int cmp = nCols == 1
-                                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
-                            if (cmp > 0)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.IdxGE:
+                    if (ShouldJumpIndexGreaterOrEqual(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            int nativeCols = op.P4.I;
-                            if (cur!.NullRow ||
-                                PersistentIndexStore.CompareCurrentPrefix(
-                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
-                                    out int comparison) != ResultCode.OK ||
-                                comparison >= 0)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (cur?.IndexData == null || cur.NullRow)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        int nCols = op.P4.I;
-                        int cmp = nCols == 1
-                            ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
-                        if (cmp >= 0)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.IdxLT:
+                    if (ShouldJumpIndexLessThan(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            int nativeCols = op.P4.I;
-                            if (cur!.NullRow ||
-                                PersistentIndexStore.CompareCurrentPrefix(
-                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
-                                    out int comparison) != ResultCode.OK ||
-                                comparison < 0)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (cur?.IndexData == null || cur.NullRow)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        int nCols = op.P4.I;
-                        int cmp = nCols == 1
-                            ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
-                        if (cmp < 0)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.IdxLE:
+                    if (ShouldJumpIndexLessOrEqual(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            int nativeCols = op.P4.I;
-                            if (cur!.NullRow ||
-                                PersistentIndexStore.CompareCurrentPrefix(
-                                    cur.PBtCursor!, cur.IndexData!, aMem, op.P3, nativeCols,
-                                    out int comparison) != ResultCode.OK ||
-                                comparison <= 0)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (cur?.IndexData == null || cur.NullRow)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        int nCols = op.P4.I;
-                        int cmp = nCols == 1
-                            ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                            : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
-                        if (cmp <= 0)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.IndexColumnStringNe:
+                    if (ShouldJumpIndexColumnStringNotEqual(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            if (cur!.NullRow || !TryGetPersistentIndexEntry(cur, out var nativeEntry) ||
-                                (uint)op.P3 >= (uint)nativeEntry.Keys.Length)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                            ref readonly var nativeLhs = ref nativeEntry.Keys[op.P3];
-                            bool nativeEqual;
-                            if (op.P4.Blob != null)
-                            {
-                                var rhsBytes = op.P4.Blob;
-                                nativeEqual = (nativeLhs.Flags & MemFlags.Str) != 0 &&
-                                              nativeLhs.N == rhsBytes.Length && nativeLhs.Z != null &&
-                                              nativeLhs.Z.AsSpan(0, nativeLhs.N).SequenceEqual(rhsBytes);
-                            }
-                            else
-                            {
-                                ref readonly var rhs = ref aMem[op.P4.I];
-                                nativeEqual = (nativeLhs.Flags & MemFlags.Str) != 0 &&
-                                              (rhs.Flags & MemFlags.Str) != 0 &&
-                                              nativeLhs.N == rhs.N && nativeLhs.Z != null && rhs.Z != null &&
-                                              nativeLhs.Z.AsSpan(0, nativeLhs.N).SequenceEqual(rhs.Z.AsSpan(0, rhs.N));
-                            }
-                            if (!nativeEqual)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (cur?.IndexData == null || cur.NullRow ||
-                            cur.IndexReadIdx < 0 ||
-                            cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        var keys = cur.IndexData.Entries[cur.IndexReadIdx].Keys;
-                        int keyColumn = op.P3;
-                        if (keyColumn < 0 || keyColumn >= keys.Length)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        ref readonly var lhs = ref keys[keyColumn];
-                        bool equal;
-                        if (op.P4.Blob != null)
-                        {
-                            var rhsBytes = op.P4.Blob;
-                            equal = (lhs.Flags & MemFlags.Str) != 0 &&
-                                    lhs.N == rhsBytes.Length &&
-                                    lhs.Z != null &&
-                                    lhs.Z.AsSpan(0, lhs.N).SequenceEqual(rhsBytes);
-                        }
-                        else
-                        {
-                            ref readonly var rhs = ref aMem[op.P4.I];
-                            equal = (lhs.Flags & MemFlags.Str) != 0 &&
-                                    (rhs.Flags & MemFlags.Str) != 0 &&
-                                    lhs.N == rhs.N &&
-                                    lhs.Z != null &&
-                                    rhs.Z != null &&
-                                    lhs.Z.AsSpan(0, lhs.N).SequenceEqual(rhs.Z.AsSpan(0, rhs.N));
-                        }
-                        if (!equal)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.IndexCountRange:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        ref var dest = ref aMem[op.P2];
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            if (cur!.NullRow)
-                            {
-                                dest.SetInt64(0);
-                                break;
-                            }
-                            var nativeSpec = op.P4.Ai;
-                            int stopReg = -1;
-                            int stopCols = 0;
-                            int stopMode = 0;
-                            if (nativeSpec is { Length: >= 3 })
-                            {
-                                stopReg = nativeSpec[0];
-                                stopCols = nativeSpec[1];
-                                stopMode = nativeSpec[2];
-                            }
-                            long nativeCount = 0;
-                            while (!cur.PBtCursor!.Eof())
-                            {
-                                if (!TryGetPersistentIndexEntry(cur, out var nativeEntry)) break;
-                                if (stopReg >= 0 && stopCols > 0)
-                                {
-                                    int comparison = PersistentIndexStore.ComparePrefix(
-                                        cur.IndexData!, nativeEntry.Keys, aMem, stopReg, stopCols);
-                                    if ((stopMode == 2 && comparison >= 0) ||
-                                        (stopMode != 2 && comparison > 0))
-                                        break;
-                                }
-                                nativeCount++;
-                                if (!AdvancePersistentIndex(cur)) break;
-                            }
-                            dest.SetInt64(nativeCount);
-                            break;
-                        }
-                        if (cur?.IndexData == null || cur.NullRow ||
-                            cur.IndexReadIdx < 0 ||
-                            cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                        {
-                            dest.SetInt64(0);
-                            break;
-                        }
-
-                        int start = cur.IndexReadIdx;
-                        int end = cur.IndexData.Entries.Count;
-                        var spec = op.P4.Ai;
-                        if (spec is { Length: >= 3 })
-                        {
-                            int stopReg = spec[0];
-                            int stopCols = spec[1];
-                            int stopMode = spec[2];
-                            if (stopReg >= 0 && stopCols > 0)
-                            {
-                                end = stopMode == 2
-                                    ? cur.IndexData.FindFirstGE(aMem, stopReg, stopCols)
-                                    : cur.IndexData.FindFirstGT(aMem, stopReg, stopCols);
-                            }
-                        }
-
-                        long count = end > start ? end - start : 0;
-                        dest.SetInt64(count);
-                        cur.IndexReadIdx = Math.Min(end, cur.IndexData.Entries.Count);
-                        cur.NullRow = cur.IndexReadIdx >= cur.IndexData.Entries.Count;
-                        break;
-                    }
+                    ExecuteIndexCountRange(in op, aMem);
+                    break;
 
                 case Opcode.IdxRowid:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            long nativeRowid = 0;
-                            bool hasEntry = !cur!.NullRow;
-                            if (hasEntry && cur.HasPersistentIndexRowid)
-                                nativeRowid = cur.PersistentIndexRowid;
-                            else if (hasEntry)
-                                hasEntry = PersistentIndexStore.ReadCurrentRowid(
-                                    cur.PBtCursor!, cur.IndexData!.Columns.Count,
-                                    out nativeRowid) == ResultCode.OK;
-                            if (nextPc < nOp &&
-                                aOp[nextPc].Opcode == Opcode.ResultRow &&
-                                aOp[nextPc].P1 == op.P2 &&
-                                aOp[nextPc].P2 == 1)
-                            {
-                                _frame.EnsureResultRow(1);
-                                if (hasEntry) _frame.ResultRow[0].SetInt64(nativeRowid);
-                                else _frame.ResultRow[0].SetNull();
-                                _v.Pc = nextPc + 1;
-                                return StepResult.Row;
-                            }
-                            if (hasEntry) aMem[op.P2].SetInt64(nativeRowid);
-                            else aMem[op.P2].SetNull();
-                            break;
-                        }
-                        if (nextPc < nOp &&
-                            aOp[nextPc].Opcode == Opcode.ResultRow &&
-                            aOp[nextPc].P1 == op.P2 &&
-                            aOp[nextPc].P2 == 1)
-                        {
-                            _frame.EnsureResultRow(1);
-
-                            ref var dst = ref _frame.ResultRow[0];
-                            if (cur?.IndexData == null || cur.NullRow || cur.IndexReadIdx >= cur.IndexData.Entries.Count)
-                                dst.SetNull();
-                            else
-                                dst.SetInt64(cur.IndexData.Entries[cur.IndexReadIdx].Rowid);
-
-                            _v.Pc = nextPc + 1;
-                            return StepResult.Row;
-                        }
-
-                        if (cur?.IndexData == null || cur.NullRow)
-                        {
-                            aMem[op.P2].SetNull();
-                            break;
-                        }
-
-                        if (cur.IndexReadIdx < cur.IndexData.Entries.Count)
-                            aMem[op.P2].SetInt64(cur.IndexData.Entries[cur.IndexReadIdx].Rowid);
-                        else
-                            aMem[op.P2].SetNull();
-                        break;
-                    }
+                    if (ExecuteIndexRowid(in op, nextPc, nOp, aOp, aMem))
+                        return StepResult.Row;
+                    break;
 
                 case Opcode.IdxInsert:
                     if (!ExecuteIndexInsert(in op, aMem))
@@ -1945,194 +1473,28 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.IdxConflict:
+                    if (ShouldJumpIndexConflict(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur?.IndexData == null || !cur.IndexData.Unique) break;
-                        int nCols = op.P4.I;
-                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
-                        bool anyNull = false;
-                        for (int i = 0; i < nCols; i++)
-                            if ((keys[i].Flags & MemFlags.Null) != 0)
-                            {
-                                anyNull = true;
-                                break;
-                            }
-
-                        if (anyNull) break;
-                        int chkPos = cur.IndexData.FindFirstGE(keys, nCols);
-                        if (chkPos < cur.IndexData.Entries.Count)
-                        {
-                            var existing = cur.IndexData.Entries[chkPos];
-                            if (IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.SeekLE:
+                    if (ExecuteSeekLessOrEqual(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            int nativeCols = op.P4.I;
-                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
-                                aMem, op.P3, nativeCols, strictGreater: true, out bool foundHigher);
-                            bool nativeFound = false;
-                            if (nativeRc == ResultCode.OK)
-                            {
-                                if (foundHigher)
-                                {
-                                    nativeRc = cur.PBtCursor!.Previous(0);
-                                    nativeFound = nativeRc == ResultCode.OK && !cur.PBtCursor.Eof();
-                                }
-                                else
-                                {
-                                    nativeRc = cur.PBtCursor!.Last(out int nativeRes);
-                                    nativeFound = nativeRc == ResultCode.OK && nativeRes == 0;
-                                }
-                            }
-                            if (!nativeFound)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-                            cur.NullRow = false;
-                            InvalidateCursorRowCache(cur);
-                            break;
-                        }
-                        if (cur?.IndexData == null)
-                        {
-                            if (cur?.PBtCursor == null) break;
-
-                            long rid = IntVal(aMem[op.P3]);
-                            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: true, out bool foundHigher);
-                            bool found = false;
-                            if (rc2 == ResultCode.OK)
-                            {
-                                if (foundHigher)
-                                {
-                                    rc2 = cur.PBtCursor.Previous(0);
-                                    found = rc2 == ResultCode.OK && !cur.PBtCursor.Eof();
-                                }
-                                else
-                                {
-                                    rc2 = cur.PBtCursor.Last(out int pRes);
-                                    found = rc2 == ResultCode.OK && pRes == 0;
-                                }
-                            }
-
-                            if (!found)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-
-                            InvalidateCursorRowCache(cur);
-                            cur.NullRow = false;
-                            break;
-                        }
-
-                        int nCols = op.P4.I;
-                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
-
-                        int pos = cur.IndexData.FindFirstGT(keys, nCols) - 1;
-                        if (pos < 0)
-                        {
-                            cur.NullRow = true;
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        cur.IndexReadIdx = pos;
-                        cur.NullRow = false;
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.SeekLT:
+                    if (ExecuteSeekLessThan(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            int nativeCols = op.P4.I;
-                            var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,
-                                aMem, op.P3, nativeCols, strictGreater: false, out bool foundGreaterOrEqual);
-                            bool nativeFound = false;
-                            if (nativeRc == ResultCode.OK)
-                            {
-                                if (foundGreaterOrEqual)
-                                {
-                                    nativeRc = cur.PBtCursor!.Previous(0);
-                                    nativeFound = nativeRc == ResultCode.OK && !cur.PBtCursor.Eof();
-                                }
-                                else
-                                {
-                                    nativeRc = cur.PBtCursor!.Last(out int nativeRes);
-                                    nativeFound = nativeRc == ResultCode.OK && nativeRes == 0;
-                                }
-                            }
-                            if (!nativeFound)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-                            cur.NullRow = false;
-                            InvalidateCursorRowCache(cur);
-                            break;
-                        }
-                        if (cur?.IndexData == null)
-                        {
-                            if (cur?.PBtCursor == null) break;
-
-                            long rid = IntVal(aMem[op.P3]);
-                            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: false, out bool foundGreaterOrEqual);
-                            bool found = false;
-                            if (rc2 == ResultCode.OK)
-                            {
-                                if (foundGreaterOrEqual)
-                                {
-                                    rc2 = cur.PBtCursor.Previous(0);
-                                    found = rc2 == ResultCode.OK && !cur.PBtCursor.Eof();
-                                }
-                                else
-                                {
-                                    rc2 = cur.PBtCursor.Last(out int pRes);
-                                    found = rc2 == ResultCode.OK && pRes == 0;
-                                }
-                            }
-
-                            if (!found)
-                            {
-                                cur.NullRow = true;
-                                pc = op.P2;
-                                continue;
-                            }
-
-                            InvalidateCursorRowCache(cur);
-                            cur.NullRow = false;
-                            break;
-                        }
-
-                        int nCols = op.P4.I;
-                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
-                        int pos = cur.IndexData.FindFirstGE(keys, nCols) - 1;
-                        if (pos < 0)
-                        {
-                            cur.NullRow = true;
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        cur.IndexReadIdx = pos;
-                        cur.NullRow = false;
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.SeekRowid:
                     {
