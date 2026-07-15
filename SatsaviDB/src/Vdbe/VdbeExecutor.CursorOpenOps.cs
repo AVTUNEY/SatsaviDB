@@ -201,4 +201,99 @@ public sealed partial class VdbeExecutor
 
         } while (false);
     }
+
+    private void ExecuteSequence(in VdbeOp op, Mem[] registers)
+    {
+        var cursor = _v.Cursor(op.P1);
+        if (cursor != null)
+            registers[op.P2].SetInt64(cursor.SeqCount++);
+    }
+
+    private void ExecuteNewRowid(in VdbeOp op, Mem[] registers)
+    {
+        var cursor = _v.Cursor(op.P1);
+        long rowid = 1;
+        if (cursor?.FtsTable != null)
+        {
+            rowid = cursor.FtsTable.Docs.Count > 0 ? cursor.FtsTable.MaxRowid + 1 : 1;
+        }
+        else if (cursor?.RTreeTable != null)
+        {
+            rowid = cursor.RTreeTable.Entries.Count > 0 ? cursor.RTreeTable.MaxRowid + 1 : 1;
+        }
+        else if (cursor?.PBtCursor != null)
+        {
+            var connection = _v.Db as SatsaviConnection;
+            if (connection != null &&
+                connection.TryTakeCachedNextRowid(cursor.PgnoRoot, out var cachedRowid))
+            {
+                rowid = cachedRowid;
+            }
+            else
+            {
+                var rc = cursor.PBtCursor.Last(out int result);
+                if (rc == ResultCode.OK && result == 0 && !cursor.PBtCursor.Eof())
+                    rowid = cursor.PBtCursor.IntegerKey() + 1;
+                connection?.NoteInsertedRowid(cursor.PgnoRoot, rowid);
+            }
+        }
+        else if (cursor != null)
+        {
+            rowid = ++cursor.SeqCount;
+        }
+
+        registers[op.P2].SetInt64(rowid);
+    }
+
+    private void ExecuteOpenDuplicate(in VdbeOp op)
+    {
+        EnsureCursor(op.P1);
+        var source = _v.Cursor(op.P2);
+        if (source == null)
+            return;
+
+        var destination = _v.ApCsr[op.P1];
+        destination.ECurType = source.ECurType;
+        destination.PBtCursor = source.PBtCursor;
+        destination.IsEphemeral = source.IsEphemeral;
+        destination.EphRows = source.EphRows;
+        destination.EphRowHashes = source.EphRowHashes;
+        destination.EphRowFingerprints = source.EphRowFingerprints;
+        destination.EphFingerprintSet = source.EphFingerprintSet;
+        destination.NullRow = source.NullRow;
+        destination.IsTable = source.IsTable;
+        destination.PgnoRoot = source.PgnoRoot;
+        destination.NField = source.NField;
+        destination.IndexData = source.IndexData;
+    }
+
+    private void ExecuteOpenPseudo(in VdbeOp op)
+    {
+        EnsureCursor(op.P1);
+        var cursor = _v.ApCsr[op.P1];
+        cursor.ECurType = CursorType.Pseudo;
+        cursor.PseudoReg = op.P2;
+        cursor.NField = (short)op.P3;
+        cursor.NullRow = true;
+        cursor.IsTable = true;
+    }
+
+    private void ExecuteReopenIndex(in VdbeOp op)
+    {
+        EnsureCursor(op.P1);
+        var cursor = _v.ApCsr[op.P1];
+        if (cursor.IndexData != null || cursor.PBtCursor != null)
+            return;
+        if (_v.Db is not SatsaviConnection connection)
+            return;
+
+        var index = connection.Schema.FindIndex(op.P4.Z ?? "");
+        if (index == null)
+            return;
+
+        cursor.IndexData = index;
+        cursor.IndexReadIdx = 0;
+        cursor.NullRow = true;
+        cursor.IsTable = false;
+    }
 }

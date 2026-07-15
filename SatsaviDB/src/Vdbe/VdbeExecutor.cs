@@ -773,12 +773,8 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.Sequence:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur != null)
-                            aMem[op.P2].SetInt64(cur.SeqCount++);
-                        break;
-                    }
+                    ExecuteSequence(in op, aMem);
+                    break;
 
                 case Opcode.ResultRow:
                     return ExecuteResultRow(in op, nextPc, aMem);
@@ -879,39 +875,8 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.NewRowid:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        long rowid = 1;
-                        if (cur?.FtsTable != null)
-                        {
-                            rowid = cur.FtsTable.Docs.Count > 0 ? cur.FtsTable.MaxRowid + 1 : 1;
-                        }
-                        else if (cur?.RTreeTable != null)
-                        {
-                            rowid = cur.RTreeTable.Entries.Count > 0 ? cur.RTreeTable.MaxRowid + 1 : 1;
-                        }
-                        else if (cur?.PBtCursor != null)
-                        {
-                            var rowidConn = _v.Db as SatsaviConnection;
-                            if (rowidConn != null &&
-                                rowidConn.TryTakeCachedNextRowid(cur.PgnoRoot, out var cachedRowid))
-                            {
-                                rowid = cachedRowid;
-                            }
-                            else
-                            {
-                                var lrc = cur.PBtCursor.Last(out int pRes);
-                                if (lrc == ResultCode.OK && pRes == 0 && !cur.PBtCursor.Eof())
-                                    rowid = cur.PBtCursor.IntegerKey() + 1;
-                                rowidConn?.NoteInsertedRowid(cur.PgnoRoot, rowid);
-                            }
-                        }
-                        else if (cur != null)
-                            rowid = ++cur.SeqCount;
-
-                        aMem[op.P2].SetInt64(rowid);
-                        break;
-                    }
+                    ExecuteNewRowid(in op, aMem);
+                    break;
 
                 case Opcode.FastColumn:
                     {
@@ -2727,56 +2692,16 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.OpenDup:
-                    {
-                        EnsureCursor(op.P1);
-                        var src = _v.Cursor(op.P2);
-                        if (src == null) break;
-                        var dst = _v.ApCsr[op.P1];
-                        dst.ECurType = src.ECurType;
-                        dst.PBtCursor = src.PBtCursor;
-                        dst.IsEphemeral = src.IsEphemeral;
-                        dst.EphRows = src.EphRows;
-                        dst.EphRowHashes = src.EphRowHashes;
-                        dst.EphRowFingerprints = src.EphRowFingerprints;
-                        dst.EphFingerprintSet = src.EphFingerprintSet;
-                        dst.NullRow = src.NullRow;
-                        dst.IsTable = src.IsTable;
-                        dst.PgnoRoot = src.PgnoRoot;
-                        dst.NField = src.NField;
-                        dst.IndexData = src.IndexData;
-                        break;
-                    }
+                    ExecuteOpenDuplicate(in op);
+                    break;
 
                 case Opcode.OpenPseudo:
-                    {
-                        EnsureCursor(op.P1);
-                        var cur = _v.ApCsr[op.P1];
-                        cur.ECurType = CursorType.Pseudo;
-                        cur.PseudoReg = op.P2;
-                        cur.NField = (short)op.P3;
-                        cur.NullRow = true;
-                        cur.IsTable = true;
-                        break;
-                    }
+                    ExecuteOpenPseudo(in op);
+                    break;
 
                 case Opcode.ReopenIdx:
-                    {
-                        EnsureCursor(op.P1);
-                        var cur = _v.ApCsr[op.P1];
-                        if (cur.IndexData != null || cur.PBtCursor != null) break;
-                        if (!(_v.Db is SatsaviConnection reopConn)) break;
-                        var idxName = op.P4.Z ?? "";
-                        var idxInfo = reopConn.Schema.FindIndex(idxName);
-                        if (idxInfo != null)
-                        {
-                            cur.IndexData = idxInfo;
-                            cur.IndexReadIdx = 0;
-                            cur.NullRow = true;
-                            cur.IsTable = false;
-                        }
-
-                        break;
-                    }
+                    ExecuteReopenIndex(in op);
+                    break;
 
                 case Opcode.DeferredSeek:
                     ExecuteDeferredSeek(in op);
@@ -2787,62 +2712,15 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.NoConflict:
+                    switch (ExecuteNoConflict(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur?.IndexData == null)
-                        {
+                        case IndexConstraintOutcome.Jump:
                             pc = op.P2;
                             continue;
-                        }
-
-                        var nCols = op.P4.I > 0 ? op.P4.I : 1;
-                        var keys = FillSearchKeyBuf(aMem, op.P3, nCols);
-                        var anyNull = false;
-                        for (int i = 0; i < nCols; i++)
-                            if ((keys[i].Flags & MemFlags.Null) != 0)
-                            {
-                                anyNull = true;
-                                break;
-                            }
-
-                        if (anyNull)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        if (UsesNativePersistentIndex(cur))
-                        {
-                            var conflictRc = PersistentIndexStore.HasPrefixConflict(
-                                cur.PBtCursor!, cur.IndexData,
-                                aMem.AsSpan(op.P3, nCols), long.MinValue,
-                                out bool nativeConflict);
-                            if (conflictRc != ResultCode.OK)
-                            {
-                                _v.ZErrMsg = $"persistent index conflict probe failed: {conflictRc}";
-                                _v.Rc = (int)conflictRc;
-                                _v.EVdbeState = VdbeState.Halt;
-                                return StepResult.Error;
-                            }
-                            if (!nativeConflict)
-                            {
-                                pc = op.P2;
-                                continue;
-                            }
-                            break;
-                        }
-
-                        var pos = cur.IndexData.FindFirstGE(keys, nCols);
-                        var hasConflict = pos < cur.IndexData.Entries.Count &&
-                                          IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, keys, nCols) == 0;
-                        if (!hasConflict)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        case IndexConstraintOutcome.Error:
+                            return StepResult.Error;
                     }
+                    break;
 
                 case Opcode.IFindKey:
                     {
