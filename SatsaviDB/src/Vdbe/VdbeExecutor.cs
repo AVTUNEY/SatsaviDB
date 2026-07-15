@@ -1819,50 +1819,30 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.SeekHit:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur != null)
-                        {
-                            if (cur.SeekHit < (ushort)op.P2) cur.SeekHit = (ushort)op.P2;
-                            else if (cur.SeekHit > (ushort)op.P3) cur.SeekHit = (ushort)op.P3;
-                        }
-
-                        break;
-                    }
+                    ExecuteSeekHit(in op);
+                    break;
 
                 case Opcode.SeekEnd:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur == null) break;
-                        cur.SeekResult = -1;
-                        if (cur.PBtCursor != null && cur.PBtCursor.EState != CursorState.Valid)
-                        {
-                            cur.PBtCursor.Last(out var res);
-                            cur.NullRow = res != 0;
-                            cur.DeferredMoveto = false;
-                        }
-
-                        break;
-                    }
+                    ExecuteSeekEnd(in op);
+                    break;
 
                 case Opcode.IfNotOpen:
+                    if (ShouldJumpIfNotOpen(in op))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur == null || cur.NullRow)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.IfNoHope:
+                    if (HasSeekHope(in op))
+                        break;
+                    if (ExecuteNotFound(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur != null && cur.SeekHit >= (ushort)op.P4.I) break;
-                        goto case Opcode.NotFound;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
                 case Opcode.Expire:
                 case Opcode.TableLock:
                 case Opcode.CursorLock:
@@ -1875,29 +1855,18 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.IfEmpty:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur == null || cur.NullRow)
-                            nextPc = op.P2;
-                        break;
-                    }
+                    if (ShouldJumpIfEmpty(in op))
+                        nextPc = op.P2;
+                    break;
 
                 case Opcode.SequenceTest:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur != null && cur.SeqCount > 0)
-                            nextPc = op.P2;
-                        break;
-                    }
+                    if (ShouldJumpSequenceTest(in op))
+                        nextPc = op.P2;
+                    break;
 
                 case Opcode.RowCell:
-                    {
-                        var src = _v.Cursor(op.P2);
-                        var dst = _v.Cursor(op.P1);
-                        if (src != null && dst != null)
-                            dst.ARow = src.ARow;
-                        break;
-                    }
+                    ExecuteRowCell(in op);
+                    break;
 
                 case Opcode.IncrVacuum:
                     break;
@@ -1910,70 +1879,27 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.RowSetAdd:
-                    {
-                        ref Mem rsReg = ref aMem[op.P1];
-                        if (rsReg.RowSet == null) rsReg.SetPooledRowSet(Utils.Memory.RowSetPool.Rent());
-                        rsReg.RowSet.Add(IntVal(aMem[op.P2]));
-                        break;
-                    }
+                    ExecuteRowSetAdd(in op, aMem);
+                    break;
+
                 case Opcode.RowSetRead:
-                    {
-                        ref Mem rsReg = ref aMem[op.P1];
-                        if (rsReg.RowSet == null || rsReg.RowSet.Count == 0)
-                        {
-                            nextPc = op.P2;
-                        }
-                        else
-                        {
-                            long first = rsReg.RowSet.Min;
-                            rsReg.RowSet.Remove(first);
-                            aMem[op.P3].SetInt64(first);
-                        }
+                    if (ShouldJumpRowSetRead(in op, aMem))
+                        nextPc = op.P2;
+                    break;
 
-                        break;
-                    }
                 case Opcode.RowSetTest:
-                    {
-                        ref Mem rsReg = ref aMem[op.P1];
-                        long rowid = IntVal(aMem[op.P3]);
-                        if (rsReg.RowSet != null && rsReg.RowSet.Contains(rowid))
-                            nextPc = op.P2;
-                        else
-                        {
-                            if (rsReg.RowSet == null) rsReg.SetPooledRowSet(Utils.Memory.RowSetPool.Rent());
-                            rsReg.RowSet.Add(rowid);
-                        }
-
-                        break;
-                    }
+                    if (ShouldJumpRowSetTest(in op, aMem))
+                        nextPc = op.P2;
+                    break;
 
                 case Opcode.RowidListAdd:
-                    {
-                        ref Mem listReg = ref aMem[op.P1];
-                        if (listReg.Obj is not PooledRowidList list)
-                        {
-                            listReg.ReleaseTransientCollections();
-                            list = PooledRowidListPool.Rent();
-                            listReg.Obj = list;
-                        }
-                        list.Add(IntVal(aMem[op.P2]));
-                        break;
-                    }
+                    ExecuteRowidListAdd(in op, aMem);
+                    break;
 
                 case Opcode.RowidListRead:
-                    {
-                        ref Mem listReg = ref aMem[op.P1];
-                        if (listReg.Obj is not PooledRowidList list ||
-                            !list.TryRead(out long rowid))
-                        {
-                            nextPc = op.P2;
-                        }
-                        else
-                        {
-                            aMem[op.P3].SetInt64(rowid);
-                        }
-                        break;
-                    }
+                    if (ShouldJumpRowidListRead(in op, aMem))
+                        nextPc = op.P2;
+                    break;
 
                 case Opcode.Param:
                     ExecuteTriggerParameter(in op, aMem);
@@ -1992,30 +1918,16 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Pagecount:
-                    {
-                        long pgcnt = _v.Btree == null
-                            ? 0L
-                            : op.P1 == 1
-                                ? _v.Btree.FreelistCount()
-                                : _v.Btree.LastPage();
-                        aMem[op.P2].SetInt64(pgcnt);
-                        break;
-                    }
+                    ExecutePageCount(in op, aMem);
+                    break;
+
                 case Opcode.MaxPgcnt:
-                    {
-                        if (op.P3 > 0 && _v.Btree != null)
-                            _v.Btree.MaxPageCount((uint)op.P3);
-                        long cur2 = _v.Btree != null ? (long)_v.Btree.LastPage() : 0L;
-                        aMem[op.P2].SetInt64(cur2);
-                        break;
-                    }
+                    ExecuteMaxPageCount(in op, aMem);
+                    break;
 
                 case Opcode.ReadDbPageSize:
-                    {
-                        var pgsz = _v.Btree?.GetPageSize() ?? (int)DbHeader.DefaultPageSize;
-                        aMem[op.P2].SetInt64(pgsz);
-                        break;
-                    }
+                    ExecuteReadDatabasePageSize(in op, aMem);
+                    break;
 
                 case Opcode.ForeignKeyCheck:
                     {
@@ -2435,76 +2347,20 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.ResetCount:
-                    _v.NChange = 0;
+                    ExecuteResetChangeCount();
                     break;
 
                 case Opcode.Count:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        long count = 0;
-                        if (cur != null)
-                        {
-                            if (cur.IsEphemeral && cur.EphRows != null)
-                                count = cur.EphRows.Count;
-                            else if (cur.PBtCursor != null)
-                            {
-                                cur.PBtCursor.First(out int pRes);
-                                while (pRes == 0 && cur.PBtCursor.EState == CursorState.Valid)
-                                {
-                                    count++;
-                                    var nrc = cur.PBtCursor.Next(0);
-                                    if (nrc != ResultCode.OK || cur.PBtCursor.Eof()) break;
-                                }
-                            }
-                            else if (cur.IndexData != null)
-                                count = cur.IndexData.Entries.Count;
-                        }
-
-                        aMem[op.P2].SetInt64(count);
-                        break;
-                    }
+                    ExecuteCount(in op, aMem);
+                    break;
 
                 case Opcode.RowData:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur == null || cur.NullRow)
-                        {
-                            aMem[op.P2].SetNull();
-                            break;
-                        }
-
-                        if (cur.ARow != null)
-                        {
-                            aMem[op.P2].SetBlobSpan(cur.ARow.AsSpan());
-                        }
-                        else if (cur.ECurType == CursorType.Pseudo && cur.PseudoReg > 0)
-                        {
-                            ref var srcMem = ref aMem[cur.PseudoReg];
-                            if ((srcMem.Flags & MemFlags.Blob) != 0 && srcMem.Z != null)
-                            {
-                                aMem[op.P2].SetBlobSpan(srcMem.Z.AsSpan(0, srcMem.N));
-                            }
-                            else
-                                aMem[op.P2].SetNull();
-                        }
-                        else
-                            aMem[op.P2].SetNull();
-
-                        break;
-                    }
+                    ExecuteRowData(in op, aMem);
+                    break;
 
                 case Opcode.Offset:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur?.AOffset == null || op.P2 >= cur.NField)
-                        {
-                            aMem[op.P3].SetNull();
-                            break;
-                        }
-
-                        aMem[op.P3].SetInt64((long)cur.AOffset[op.P2]);
-                        break;
-                    }
+                    ExecuteOffset(in op, aMem);
+                    break;
 
                 case Opcode.OffsetLimit:
                     {
