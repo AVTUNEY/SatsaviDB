@@ -272,280 +272,6 @@ public sealed partial class VdbeExecutor
         return true;
     }
 
-    private bool TryReturnSimpleRowidSeekResult(
-        VdbeCursor cur,
-        long rowid,
-        int cursor,
-        int firstPc,
-        int nOp,
-        VdbeOp[] aOp)
-    {
-        if (!TryGetSimpleRowidSeekResultShape(cursor, firstPc, nOp, aOp,
-                out int resultPc, out int resultBase, out int resultCount))
-            return false;
-
-        _frame.EnsureResultRow(resultCount);
-
-        var row = _frame.ResultRow;
-        for (int pc = firstPc; pc < resultPc; pc++)
-        {
-            var resultOp = aOp[pc];
-            if (resultOp.Opcode == Opcode.Rowid)
-            {
-                row[resultOp.P2 - resultBase].SetInt64(rowid);
-                continue;
-            }
-
-            ref var dest = ref row[resultOp.P3 - resultBase];
-            if (!TryReadColumnFast(cur, resultOp.P2, ref dest, _v.CacheCtr))
-                return false;
-        }
-
-        _v.Pc = resultPc + 1;
-        return true;
-    }
-
-    private bool TryReturnIndexTableResult3(
-        int tableCursor,
-        int firstPc,
-        int nOp,
-        VdbeOp[] aOp)
-    {
-        if (firstPc + 3 >= nOp)
-            return false;
-
-        var firstIndexColumn = aOp[firstPc];
-        var secondIndexColumn = aOp[firstPc + 1];
-        var tableColumn = aOp[firstPc + 2];
-        var result = aOp[firstPc + 3];
-
-        if (firstIndexColumn.Opcode != Opcode.Column ||
-            secondIndexColumn.Opcode != Opcode.Column ||
-            firstIndexColumn.P1 != secondIndexColumn.P1 ||
-            tableColumn.Opcode != Opcode.FastColumn ||
-            tableColumn.P1 != tableCursor ||
-            result.Opcode != Opcode.ResultRow3 ||
-            result.P1 != firstIndexColumn.P3 ||
-            result.P2 != secondIndexColumn.P3 ||
-            result.P3 != tableColumn.P3)
-        {
-            return false;
-        }
-
-        var indexCur = _v.Cursor(firstIndexColumn.P1);
-        var tableCur = _v.Cursor(tableCursor);
-        if (indexCur?.IndexData == null || tableCur == null ||
-            indexCur.NullRow || tableCur.NullRow)
-        {
-            return false;
-        }
-
-        Mem[] keys;
-        if (UsesNativePersistentIndex(indexCur))
-        {
-            if (!TryGetPersistentIndexEntry(indexCur, out var persistentEntry))
-                return false;
-            keys = persistentEntry.Keys;
-        }
-        else
-        {
-            if ((uint)indexCur.IndexReadIdx >= (uint)indexCur.IndexData.Entries.Count)
-                return false;
-            keys = indexCur.IndexData.Entries[indexCur.IndexReadIdx].Keys;
-        }
-
-        _frame.EnsureResultRow(3);
-
-        var row = _frame.ResultRow;
-        if ((uint)firstIndexColumn.P2 < (uint)keys.Length)
-            ShallowCopy(keys[firstIndexColumn.P2], ref row[0]);
-        else
-            row[0].SetNull();
-
-        if ((uint)secondIndexColumn.P2 < (uint)keys.Length)
-            ShallowCopy(keys[secondIndexColumn.P2], ref row[1]);
-        else
-            row[1].SetNull();
-
-        if (!TryReadColumnFast(tableCur, tableColumn.P2, ref row[2], _v.CacheCtr))
-            return false;
-
-        _v.Pc = firstPc + 4;
-        return true;
-    }
-
-    private static bool TryGetSimpleRowidSeekResultShape(
-        int cursor,
-        int firstPc,
-        int nOp,
-        VdbeOp[] aOp,
-        out int resultPc,
-        out int resultBase,
-        out int resultCount)
-    {
-        int pc = firstPc;
-        resultPc = -1;
-        resultBase = -1;
-        resultCount = 0;
-
-        while (pc < nOp)
-        {
-            var scanOp = aOp[pc];
-            if (scanOp.Opcode == Opcode.ResultRow)
-            {
-                resultPc = pc;
-                resultBase = scanOp.P1;
-                resultCount = scanOp.P2;
-                break;
-            }
-
-            if (scanOp.P1 != cursor ||
-                (scanOp.Opcode != Opcode.Rowid &&
-                 scanOp.Opcode != Opcode.Column &&
-                 scanOp.Opcode != Opcode.FastColumn))
-                return false;
-
-            pc++;
-        }
-
-        if (resultPc < 0 || resultCount <= 0 || resultCount > 16)
-            return false;
-
-        for (pc = firstPc; pc < resultPc; pc++)
-        {
-            var resultOp = aOp[pc];
-            int targetReg = resultOp.Opcode == Opcode.Rowid ? resultOp.P2 : resultOp.P3;
-            int outputIndex = targetReg - resultBase;
-            if ((uint)outputIndex >= (uint)resultCount)
-                return false;
-        }
-
-        return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryGetRowidExistsCache(VdbeCursor cur, long rowid, out bool exists)
-    {
-        exists = false;
-        var values = cur.RowidExistsCacheValues;
-        var keys = cur.RowidExistsCacheKeys;
-        if (values == null || keys == null)
-            return false;
-
-        int slot = (int)((ulong)rowid & (RowidExistsCacheSize - 1));
-        byte value = values[slot];
-        if (value == 0 || keys[slot] != rowid)
-            return false;
-
-        exists = value == 2;
-        return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StoreRowidExistsCache(VdbeCursor cur, long rowid, bool exists)
-    {
-        cur.RowidExistsCacheKeys ??= new long[RowidExistsCacheSize];
-        cur.RowidExistsCacheValues ??= new byte[RowidExistsCacheSize];
-        int slot = (int)((ulong)rowid & (RowidExistsCacheSize - 1));
-        cur.RowidExistsCacheKeys[slot] = rowid;
-        cur.RowidExistsCacheValues[slot] = exists ? (byte)2 : (byte)1;
-    }
-
-    private void ClearRowidExistsCaches(uint rootPage)
-    {
-        var cursors = _v.ApCsr;
-        for (int i = 0; i < cursors.Length; i++)
-        {
-            var cur = cursors[i];
-            if (cur?.PgnoRoot == rootPage)
-            {
-                cur.RowidExistsCacheValues = null;
-                cur.RowidPayloadCacheKeys = null;
-                cur.RowidPayloadCacheRows = null;
-                cur.SmallRowidSetValid = false;
-                cur.SmallRowidSetLength = 0;
-                cur.SmallRowidSetDense = false;
-                cur.HasCachedPayloadRowid = false;
-            }
-        }
-    }
-
-    private void InvalidateRowidPayloadCache(uint rootPage, long rowid)
-    {
-        if (!_frame.HasRowidPayloadCaches)
-            return;
-
-        var cursors = _v.ApCsr;
-        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
-        for (int i = 0; i < cursors.Length; i++)
-        {
-            var cur = cursors[i];
-            if (cur?.PgnoRoot != rootPage)
-                continue;
-
-            var keys = cur.RowidPayloadCacheKeys;
-            var rows = cur.RowidPayloadCacheRows;
-            if (keys != null && rows != null && keys[slot] == rowid)
-            {
-                keys[slot] = 0;
-                rows[slot] = null;
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryGetRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
-    {
-        row = null;
-        var keys = cur.RowidPayloadCacheKeys;
-        var rows = cur.RowidPayloadCacheRows;
-        if (keys == null || rows == null)
-            return false;
-
-        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
-        row = keys[slot] == rowid ? rows[slot] : null;
-        return row != null;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool MarkRowidPayloadCacheSeen(VdbeCursor cur, long rowid)
-    {
-        _frame.HasRowidPayloadCaches = true;
-        cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
-        cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
-        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
-        if (cur.RowidPayloadCacheKeys[slot] == rowid)
-            return true;
-
-        cur.RowidPayloadCacheKeys[slot] = rowid;
-        cur.RowidPayloadCacheRows[slot] = null;
-        return false;
-    }
-
-    private bool StoreRowidPayloadCache(VdbeCursor cur, long rowid, out byte[]? row)
-    {
-        row = null;
-        if (cur.PBtCursor == null)
-            return false;
-
-        uint payloadSize = cur.PBtCursor.PayloadSize();
-        if (payloadSize == 0 || payloadSize > MaxCachedRowPayloadBytes)
-            return false;
-
-        int len = (int)payloadSize;
-        row = new byte[len];
-        if (cur.PBtCursor.Payload(0, payloadSize, row) != ResultCode.OK)
-            return false;
-
-        cur.RowidPayloadCacheKeys ??= new long[RowidPayloadCacheSize];
-        cur.RowidPayloadCacheRows ??= new byte[RowidPayloadCacheSize][];
-        _frame.HasRowidPayloadCaches = true;
-        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
-        cur.RowidPayloadCacheKeys[slot] = rowid;
-        cur.RowidPayloadCacheRows[slot] = row;
-        return true;
-    }
-
     private bool EnsureCurrentRowPayload(VdbeCursor cur)
     {
         if (cur.ARow != null && cur.CacheStatus == _v.CacheCtr)
@@ -1145,29 +871,12 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.NullRow:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur != null) cur.NullRow = true;
-                        break;
-                    }
+                    ExecuteNullRow(in op);
+                    break;
 
                 case Opcode.Rowid:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur == null || cur.NullRow)
-                            aMem[op.P2].SetNull();
-                        else if (cur.FtsTable != null)
-                            aMem[op.P2].SetInt64(cur.FtsCurrentRowid);
-                        else if (cur.RTreeTable != null)
-                            aMem[op.P2].SetInt64(cur.RTreeCurrentRowid);
-                        else if (cur.HasCachedPayloadRowid)
-                            aMem[op.P2].SetInt64(cur.CachedPayloadRowid);
-                        else if (cur.PBtCursor != null)
-                            aMem[op.P2].SetInt64(cur.PBtCursor.IntegerKey());
-                        else
-                            aMem[op.P2].SetNull();
-                        break;
-                    }
+                    ExecuteRowid(in op, aMem);
+                    break;
 
                 case Opcode.NewRowid:
                     {
@@ -1246,143 +955,31 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.NotExists:
+                    switch (ExecuteNotExists(in op, nextPc, nOp, aOp, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        long rid = IntVal(aMem[op.P3]);
-                        bool exists = false;
-                        if (cur?.RTreeTable != null)
-                        {
-                            exists = cur.RTreeTable.Entries.ContainsKey(rid);
-                            if (exists)
-                            {
-                                cur.RTreeCurrentRowid = rid;
-                                cur.NullRow = false;
-                            }
-                        }
-                        else if (cur?.FtsTable != null)
-                        {
-                            exists = cur.FtsTable.Docs.ContainsKey(rid);
-                            if (exists)
-                            {
-                                cur.FtsCurrentRowid = rid;
-                                cur.NullRow = false;
-                            }
-                        }
-                        else if (cur?.IsEphemeral == true && cur.EphRows != null)
-                        {
-                            // Ephemeral rowids are 1-based; seek to EphRows[rid-1]
-                            int ephIdx = (int)rid - 1;
-                            exists = ephIdx >= 0 && ephIdx < cur.EphRows.Count;
-                            if (exists)
-                            {
-                                cur.EphReadIdx = ephIdx;
-                                cur.ARow = cur.EphRows[ephIdx];
-                                cur.NullRow = false;
-                                cur.CacheStatus = 0;
-                            }
-                        }
-                        else if (cur?.PBtCursor != null)
-                        {
-                            bool existsOnly = (op.P5 & NotExistsExistsOnly) != 0;
-                            bool payloadCache = (op.P5 & NotExistsPayloadCache) != 0;
-                            bool payloadCacheOnRepeat = (op.P5 & NotExistsPayloadCacheOnRepeat) != 0;
-                            if (existsOnly && TryGetRowidExistsCache(cur, rid, out exists))
-                            {
-                            }
-                            else if ((payloadCache || payloadCacheOnRepeat) && TryGetRowidPayloadCache(cur, rid, out var cachedRow))
-                            {
-                                exists = true;
-                                cur.ARow = cachedRow!;
-                                cur.NullRow = false;
-                                cur.CachedPayloadRowid = rid;
-                                cur.HasCachedPayloadRowid = true;
-                                ParseRowHeader(cur, cachedRow!);
-                                cur.CacheStatus = _v.CacheCtr;
-                            }
-                            else
-                            {
-                                var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                                exists = rc2 == ResultCode.OK && pRes == 0;
-                                InvalidateCursorRowCache(cur);
-                                if (existsOnly)
-                                    StoreRowidExistsCache(cur, rid, exists);
-                                else if (exists && (payloadCache || (payloadCacheOnRepeat && MarkRowidPayloadCacheSeen(cur, rid))))
-                                {
-                                    if (StoreRowidPayloadCache(cur, rid, out var storedRow))
-                                    {
-                                        cur.ARow = storedRow!;
-                                        cur.CachedPayloadRowid = rid;
-                                        cur.HasCachedPayloadRowid = true;
-                                        ParseRowHeader(cur, storedRow!);
-                                        cur.CacheStatus = _v.CacheCtr;
-                                    }
-                                }
-                            }
-                            if (exists && !existsOnly) cur.NullRow = false;
-
-                            if (exists &&
-                                !existsOnly &&
-                                TryReturnIndexTableResult3(op.P1, nextPc, nOp, aOp))
-                                return StepResult.Row;
-
-                            if (exists &&
-                                op.P5 == 0 &&
-                                TryReturnSimpleRowidSeekResult(cur, rid, op.P1, nextPc, nOp, aOp))
-                                return StepResult.Row;
-                        }
-
-                        if (!exists)
-                        {
+                        case TableSeekOutcome.Jump:
                             pc = op.P2;
                             continue;
-                        }
-
-                        break;
+                        case TableSeekOutcome.Row:
+                            return StepResult.Row;
                     }
+                    break;
 
                 case Opcode.Found:
+                    if (ExecuteFound(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        long rid = IntVal(aMem[op.P3]);
-                        bool exists = false;
-                        if (cur?.PBtCursor != null)
-                        {
-                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                            exists = rc2 == ResultCode.OK && pRes == 0;
-                            InvalidateCursorRowCache(cur);
-                            if (exists) cur.NullRow = false;
-                        }
-
-                        if (exists)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.NotFound:
+                    if (ExecuteNotFound(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        long rid = IntVal(aMem[op.P3]);
-                        bool exists = false;
-                        if (cur?.PBtCursor != null)
-                        {
-                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                            exists = rc2 == ResultCode.OK && pRes == 0;
-                            InvalidateCursorRowCache(cur);
-                            if (exists) cur.NullRow = false;
-                        }
-
-                        if (!exists)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.SeekGE:
                     if (ExecuteSeekGreaterOrEqual(in op, aMem))
@@ -1497,27 +1094,12 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.SeekRowid:
+                    if (ExecuteSeekRowid(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        long rid = IntVal(aMem[op.P3]);
-                        bool found = false;
-                        if (cur?.PBtCursor != null)
-                        {
-                            var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
-                            found = rc2 == ResultCode.OK && pRes == 0;
-                            InvalidateCursorRowCache(cur);
-                            _v.CacheCtr++;
-                        }
-
-                        cur!.NullRow = !found;
-                        if (!found)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.HaltIfNull:
                     {
@@ -3197,44 +2779,12 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.DeferredSeek:
-                    {
-                        var idxCur = _v.Cursor(op.P1);
-                        var tblCur = _v.Cursor(op.P3);
-                        if (idxCur == null || tblCur == null) break;
-                        long rowid = 0;
-                        if (idxCur.IndexData != null && idxCur.IndexReadIdx >= 0 &&
-                            idxCur.IndexReadIdx < idxCur.IndexData.Entries.Count)
-                            rowid = idxCur.IndexData.Entries[idxCur.IndexReadIdx].Rowid;
-                        else if (idxCur.PBtCursor != null)
-                            rowid = idxCur.PBtCursor.IntegerKey();
-                        if (tblCur.PBtCursor != null)
-                        {
-                            tblCur.PBtCursor.TableMoveto(rowid, 0, out _);
-                            InvalidateCursorRowCache(tblCur);
-                            tblCur.NullRow = false;
-                        }
-                        else
-                        {
-                            tblCur.MovetoTarget = rowid;
-                            tblCur.DeferredMoveto = true;
-                        }
-
-                        break;
-                    }
+                    ExecuteDeferredSeek(in op);
+                    break;
 
                 case Opcode.FinishSeek:
-                    {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur != null && cur.DeferredMoveto && cur.PBtCursor != null)
-                        {
-                            cur.PBtCursor.TableMoveto(cur.MovetoTarget, 0, out _);
-                            InvalidateCursorRowCache(cur);
-                            cur.NullRow = false;
-                            cur.DeferredMoveto = false;
-                        }
-
-                        break;
-                    }
+                    ExecuteFinishSeek(in op);
+                    break;
 
                 case Opcode.NoConflict:
                     {
