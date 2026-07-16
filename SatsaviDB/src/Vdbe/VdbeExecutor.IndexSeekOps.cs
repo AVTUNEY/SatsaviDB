@@ -438,6 +438,20 @@ public sealed partial class VdbeExecutor
                 }
 
             if (anyNull) break;
+            if (UsesNativePersistentIndex(cur))
+            {
+                var conflictRc = PersistentIndexStore.HasPrefixConflict(
+                    cur!.PBtCursor!, cur.IndexData, aMem.AsSpan(op.P3, nCols),
+                    long.MinValue, out bool nativeConflict);
+                if (conflictRc != ResultCode.OK)
+                {
+                    _v.ZErrMsg = $"persistent index conflict probe failed: {conflictRc}";
+                    _v.Rc = (int)conflictRc;
+                    _v.EVdbeState = VdbeState.Halt;
+                    return true;
+                }
+                return nativeConflict;
+            }
             int chkPos = cur.IndexData.FindFirstGE(keys, nCols);
             if (chkPos < cur.IndexData.Entries.Count)
             {

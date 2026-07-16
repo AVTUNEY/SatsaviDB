@@ -376,6 +376,27 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     }
 
     [Fact]
+    public void IndexedOrRowidProjection_DeduplicatesBitmapAndPooledSetRowids()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE physical_index_or_large (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_or_large_category ON physical_index_or_large(category)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_physical_index_or_large_amount ON physical_index_or_large(amount)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_or_large VALUES (1, 3, 777)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_or_large VALUES (65, 3, 777)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_index_or_large VALUES (130, 3, 777)");
+
+        const string sql =
+            "SELECT id FROM physical_index_or_large WHERE category = 3 OR amount = 777";
+        var first = DbHelper.Column(_conn, sql);
+        var second = DbHelper.Column(_conn, sql);
+
+        Assert.Equal(3, first.Count);
+        Assert.Equal(new[] { "1", "65", "130" }, first.OrderBy(long.Parse).ToArray());
+        Assert.Equal(3, second.Count);
+        Assert.Equal(new[] { "1", "65", "130" }, second.OrderBy(long.Parse).ToArray());
+    }
+
+    [Fact]
     public void IsNullRowidProjection_UsesFusedScan()
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_is_null_scan (id INTEGER PRIMARY KEY, note TEXT)");
@@ -1720,7 +1741,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Contains("OpenIndex", opcodes);
         Assert.Contains("SeekLE", opcodes);
         Assert.Contains("IdxLT", opcodes);
-        Assert.Contains("Prev", opcodes);
+        Assert.Contains("IndexCoveredResult", opcodes);
         Assert.DoesNotContain("SorterOpen", opcodes);
         Assert.DoesNotContain("SorterInsert", opcodes);
     }

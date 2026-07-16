@@ -3,6 +3,7 @@ namespace SatsaviDB.Vdbe;
 internal static class VdbeOpFlags
 {
     internal const ushort InsertUseCurrentPosition = 0x01;
+    internal const ushort PatchInPlaceAndSkipInsert = 0x02;
 }
 
 public enum Opcode

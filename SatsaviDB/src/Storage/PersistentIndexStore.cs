@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using SatsaviDB.Compiler;
 using SatsaviDB.Vdbe;
 
@@ -6,17 +7,25 @@ namespace SatsaviDB.Storage;
 
 internal static class PersistentIndexStore
 {
+    private static readonly ConditionalWeakTable<IndexInfo, KeyInfo> KeyInfoCache = new();
+
     internal static bool CanUseNativeCursor(BtCursor? cursor, IndexInfo? index)
         => cursor != null && index != null && !cursor.CurIntKey;
 
     internal static KeyInfo CreateKeyInfo(IndexInfo index)
-        => new()
+        => KeyInfoCache.GetValue(index, static cachedIndex =>
         {
-            NKeyField = (ushort)index.Columns.Count,
-            NAllField = (ushort)(index.Columns.Count + 1),
-            SortFlags = index.Descending.Select(static descending => (byte)(descending ? 1 : 0)).ToArray(),
-            Comparer = (left, right) => CompareRecords(left, right, index),
-        };
+            var sortFlags = new byte[cachedIndex.Descending.Count];
+            for (int i = 0; i < sortFlags.Length; i++)
+                sortFlags[i] = cachedIndex.Descending[i] ? (byte)1 : (byte)0;
+            return new KeyInfo
+            {
+                NKeyField = (ushort)cachedIndex.Columns.Count,
+                NAllField = (ushort)(cachedIndex.Columns.Count + 1),
+                SortFlags = sortFlags,
+                Comparer = (left, right) => CompareRecords(left, right, cachedIndex),
+            };
+        });
 
     internal static ResultCode Upsert(BtCursor cursor, ReadOnlySpan<Mem> keys, long rowid)
     {
@@ -139,6 +148,14 @@ internal static class PersistentIndexStore
     {
         entry = default;
         if (cursor.Eof()) return ResultCode.NotFound;
+        if (cursor.TryGetLocalPayload(out ReadOnlySpan<byte> localPayload))
+        {
+            return TryDecodeIndexEntry(localPayload, index.Columns.Count,
+                reusableKeys, out entry)
+                ? ResultCode.OK
+                : ResultCode.Corrupt;
+        }
+
         uint size = cursor.PayloadSize();
         if (size == 0 || size > int.MaxValue) return ResultCode.Corrupt;
         byte[] payload = ArrayPool<byte>.Shared.Rent((int)size);
@@ -157,7 +174,7 @@ internal static class PersistentIndexStore
     internal static ResultCode CompareCurrentPrefix(
         BtCursor cursor,
         IndexInfo index,
-        Mem[] registers,
+        ReadOnlySpan<Mem> registers,
         int keyBase,
         int keyCount,
         out int comparison)
@@ -189,7 +206,7 @@ internal static class PersistentIndexStore
         }
 
         static ResultCode Decode(ReadOnlySpan<byte> record, IndexInfo index,
-            Mem[] registers, int keyBase, int keyCount, out int comparison)
+            ReadOnlySpan<Mem> registers, int keyBase, int keyCount, out int comparison)
         {
             comparison = 0;
             int expected = index.Columns.Count + 1;
@@ -285,7 +302,7 @@ internal static class PersistentIndexStore
     internal static ResultCode CompareCurrentPrefixAndReadRowid(
         BtCursor cursor,
         IndexInfo index,
-        Mem[] registers,
+        ReadOnlySpan<Mem> registers,
         int keyBase,
         int keyCount,
         out int comparison,
@@ -319,7 +336,7 @@ internal static class PersistentIndexStore
         }
 
         static ResultCode Decode(ReadOnlySpan<byte> record, IndexInfo index,
-            Mem[] registers, int keyBase, int keyCount, out int comparison,
+            ReadOnlySpan<Mem> registers, int keyBase, int keyCount, out int comparison,
             out long rowid)
         {
             comparison = 0;
@@ -378,14 +395,39 @@ internal static class PersistentIndexStore
         found = false;
         if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount)
             return ResultCode.Misuse;
+
+        // For an ascending integer prefix, the lower bound of its immediate
+        // successor is also the upper bound of the requested prefix. This
+        // avoids walking every duplicate-prefix entry before a reverse scan.
+        ref Mem lastPrefix = ref registers[keyBase + keyCount - 1];
+        bool ascendingIntegerPrefix = strictGreater &&
+            keyCount <= index.Columns.Count &&
+            (index.Descending.Count <= keyCount - 1 || !index.Descending[keyCount - 1]) &&
+            (lastPrefix.Flags & MemFlags.Int) != 0 &&
+            lastPrefix.I < long.MaxValue;
+        if (ascendingIntegerPrefix)
+        {
+            lastPrefix.I++;
+            try
+            {
+                return SeekEncodedPrefix(cursor,
+                    registers.AsSpan(keyBase, keyCount), out found);
+            }
+            finally
+            {
+                lastPrefix.I--;
+            }
+        }
+
         var rc = SeekEncodedPrefix(cursor, registers.AsSpan(keyBase, keyCount), out found);
         if (rc != ResultCode.OK || !found || !strictGreater) return rc;
 
         while (!cursor.Eof())
         {
-            rc = ReadCurrent(cursor, index, out var entry);
+            rc = CompareCurrentPrefix(cursor, index, registers, keyBase,
+                keyCount, out int comparison);
             if (rc != ResultCode.OK) return rc;
-            if (ComparePrefix(index, entry.Keys, registers, keyBase, keyCount) > 0)
+            if (comparison > 0)
             {
                 found = true;
                 return ResultCode.OK;
@@ -404,16 +446,12 @@ internal static class PersistentIndexStore
         if (keys.Length == 0) return ResultCode.OK;
         var rc = SeekEncodedPrefix(cursor, keys, out bool found);
         if (rc != ResultCode.OK || !found) return rc;
-        rc = ReadCurrent(cursor, index, out var entry);
+        rc = CompareCurrentPrefixAndReadRowid(cursor, index, keys, 0,
+            keys.Length, out int comparison, out long rowid);
         if (rc == ResultCode.NotFound) return ResultCode.OK;
         if (rc != ResultCode.OK) return rc;
-        if (entry.Keys.Length < keys.Length) return ResultCode.Corrupt;
-        for (int i = 0; i < keys.Length; i++)
-        {
-            if (IndexInfo.CompareMemVal(in entry.Keys[i], in keys[i]) != 0)
-                return ResultCode.OK;
-        }
-        conflict = entry.Rowid != excludedRowid;
+        if (comparison != 0) return ResultCode.OK;
+        conflict = rowid != excludedRowid;
         return ResultCode.OK;
     }
 
@@ -615,59 +653,81 @@ internal static class PersistentIndexStore
     private static int CompareRecords(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, IndexInfo index)
     {
         int expected = index.Columns.Count + 1;
-        uint[]? leftRented = null;
-        uint[]? rightRented = null;
-        Span<uint> leftTypes = expected <= 32
-            ? stackalloc uint[expected]
-            : (leftRented = ArrayPool<uint>.Shared.Rent(expected));
-        Span<uint> rightTypes = expected <= 32
-            ? stackalloc uint[expected]
-            : (rightRented = ArrayPool<uint>.Shared.Rent(expected));
-        try
+        int leftHeaderPosition = 0;
+        int rightHeaderPosition = 0;
+        if (!TryReadVarint(left, ref leftHeaderPosition, out uint leftHeaderLength) ||
+            !TryReadVarint(right, ref rightHeaderPosition, out uint rightHeaderLength) ||
+            leftHeaderLength > left.Length || rightHeaderLength > right.Length ||
+            leftHeaderPosition > leftHeaderLength || rightHeaderPosition > rightHeaderLength)
         {
-            if (!TryParseRecordHeader(left, leftTypes, out int leftCount,
-                    out int leftOffset) ||
-                !TryParseRecordHeader(right, rightTypes, out int rightCount,
-                    out int rightOffset) ||
-                leftCount == 0 || rightCount == 0 ||
-                leftCount > expected || rightCount > expected)
-                return left.SequenceCompareTo(right);
+            return left.SequenceCompareTo(right);
+        }
 
-            int comparable = Math.Min(Math.Min(leftCount, rightCount),
-                index.Columns.Count);
-            for (int i = 0; i < comparable; i++)
+        int leftOffset = (int)leftHeaderLength;
+        int rightOffset = (int)rightHeaderLength;
+        int comparedFields = 0;
+        while (comparedFields < index.Columns.Count &&
+               leftHeaderPosition < leftHeaderLength &&
+               rightHeaderPosition < rightHeaderLength)
+        {
+            if (!TryReadVarint(left, ref leftHeaderPosition, out uint leftType) ||
+                !TryReadVarint(right, ref rightHeaderPosition, out uint rightType) ||
+                !TryDecodeField(left, leftType, ref leftOffset, out Mem leftValue) ||
+                !TryDecodeField(right, rightType, ref rightOffset, out Mem rightValue))
             {
-                if (!TryDecodeField(left, leftTypes[i], ref leftOffset,
-                        out Mem leftValue) ||
-                    !TryDecodeField(right, rightTypes[i], ref rightOffset,
-                        out Mem rightValue))
-                    return left.SequenceCompareTo(right);
-                int comparison = IndexInfo.CompareMemVal(in leftValue, in rightValue);
-                if (comparison == 0) continue;
-                return i < index.Descending.Count && index.Descending[i]
+                return left.SequenceCompareTo(right);
+            }
+
+            int comparison = IndexInfo.CompareMemVal(in leftValue, in rightValue);
+            if (comparison != 0)
+                return comparedFields < index.Descending.Count && index.Descending[comparedFields]
                     ? -comparison
                     : comparison;
-            }
-
-            if (leftCount != rightCount)
-                return leftCount.CompareTo(rightCount);
-            if (leftCount == expected)
-            {
-                if (!TryDecodeField(left, leftTypes[^1], ref leftOffset,
-                        out Mem leftRowid) ||
-                    !TryDecodeField(right, rightTypes[^1], ref rightOffset,
-                        out Mem rightRowid))
-                    return left.SequenceCompareTo(right);
-                return IndexInfo.CompareMemVal(in leftRowid, in rightRowid);
-            }
-            return 0;
+            comparedFields++;
         }
-        finally
+
+        if (!TryCountRemainingTypes(left, leftHeaderPosition, (int)leftHeaderLength,
+                comparedFields, expected, out int leftCount) ||
+            !TryCountRemainingTypes(right, rightHeaderPosition, (int)rightHeaderLength,
+                comparedFields, expected, out int rightCount) ||
+            leftCount == 0 || rightCount == 0)
         {
-            if (leftRented != null) ArrayPool<uint>.Shared.Return(leftRented);
-            if (rightRented != null) ArrayPool<uint>.Shared.Return(rightRented);
+            return left.SequenceCompareTo(right);
+        }
+
+        if (leftCount != rightCount)
+            return leftCount.CompareTo(rightCount);
+        if (leftCount != expected)
+            return 0;
+
+        if (!TryReadVarint(left, ref leftHeaderPosition, out uint leftRowidType) ||
+            !TryReadVarint(right, ref rightHeaderPosition, out uint rightRowidType) ||
+            leftHeaderPosition != leftHeaderLength ||
+            rightHeaderPosition != rightHeaderLength ||
+            !TryDecodeField(left, leftRowidType, ref leftOffset, out Mem leftRowid) ||
+            !TryDecodeField(right, rightRowidType, ref rightOffset, out Mem rightRowid))
+        {
+            return left.SequenceCompareTo(right);
+        }
+        return IndexInfo.CompareMemVal(in leftRowid, in rightRowid);
+
+        static bool TryCountRemainingTypes(ReadOnlySpan<byte> record, int position,
+            int headerLength, int count, int maximum, out int total)
+        {
+            while (position < headerLength)
+            {
+                if (count >= maximum || !TryReadVarint(record, ref position, out _))
+                {
+                    total = 0;
+                    return false;
+                }
+                count++;
+            }
+            total = count;
+            return position == headerLength;
         }
     }
+
 
     private static bool TryParseRecordHeader(ReadOnlySpan<byte> record,
         Span<uint> types, out int count, out int dataOffset)

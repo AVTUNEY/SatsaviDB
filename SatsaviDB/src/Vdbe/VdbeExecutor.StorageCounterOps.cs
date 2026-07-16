@@ -48,13 +48,18 @@ public sealed partial class VdbeExecutor
             }
             else if (cursor.PBtCursor != null)
             {
-                cursor.PBtCursor.First(out int result);
-                while (result == 0 && cursor.PBtCursor.EState == CursorState.Valid)
+                ResultCode rc = cursor.PBtCursor.Pbtree!.CountEntries(cursor.PBtCursor, out count);
+                if (rc != ResultCode.OK)
                 {
-                    count++;
-                    var rc = cursor.PBtCursor.Next(0);
-                    if (rc != ResultCode.OK || cursor.PBtCursor.Eof())
-                        break;
+                    count = 0;
+                    cursor.PBtCursor.First(out int result);
+                    while (result == 0 && cursor.PBtCursor.EState == CursorState.Valid)
+                    {
+                        count++;
+                        rc = cursor.PBtCursor.Next(0);
+                        if (rc != ResultCode.OK || cursor.PBtCursor.Eof())
+                            break;
+                    }
                 }
             }
             else if (cursor.IndexData != null)

@@ -712,7 +712,6 @@ internal static class BtCursorExt
             page.NCell--;
             int hdrOff = page.HdrOffset;
             BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdrOff + 3), page.NCell);
-            CompactPage(page);
         }
 
         byte[]? rentedCell = null;
@@ -762,7 +761,6 @@ internal static class BtCursorExt
 
         int hdr = page.HdrOffset;
         BinaryPrimitives.WriteUInt16BigEndian(page.Data!.AsSpan(hdr + 3), page.NCell);
-        CompactPage(page);
 
         if (page.NCell == 0 && page.Leaf && cur.IPage > 0)
         {
@@ -776,6 +774,38 @@ internal static class BtCursorExt
         else
             cur.EState = CursorState.Valid;
 
+        return ResultCode.OK;
+    }
+
+    internal static ResultCode TryOverwriteLocalPayload(
+        this BtCursor cur,
+        int payloadOffset,
+        ReadOnlySpan<byte> replacement,
+        out bool overwritten)
+    {
+        overwritten = false;
+        if (cur.EState != CursorState.Valid)
+            return ResultCode.Abort;
+        if ((cur.CurFlags & CursorFlags.Write) == 0)
+            return ResultCode.ReadOnly;
+
+        var page = cur.PPage;
+        if (page == null || !page.Leaf || !page.IntKey || payloadOffset < 0)
+            return ResultCode.OK;
+
+        var (cellOffset, info) = GetCurrentCell(cur);
+        if (info.NPayload != info.NLocal ||
+            payloadOffset > info.NLocal - replacement.Length)
+            return ResultCode.OK;
+
+        var rc = cur.Bt!.Pager!.Write(page.DbPage!);
+        if (rc != ResultCode.OK)
+            return rc;
+
+        replacement.CopyTo(page.Data!.AsSpan(
+            cellOffset + info.PayloadOffset + payloadOffset,
+            replacement.Length));
+        overwritten = true;
         return ResultCode.OK;
     }
 
@@ -846,7 +876,6 @@ internal static class BtCursorExt
         parent.NCell--;
         BinaryPrimitives.WriteUInt16BigEndian(
             parent.Data!.AsSpan(parent.HdrOffset + 3, 2), parent.NCell);
-        CompactPage(parent);
 
         rc = owner.FreePage(emptyLeaf.Pgno);
         if (rc != ResultCode.OK) return rc;
@@ -962,7 +991,13 @@ internal static class BtCursorExt
 
         ushort contentStart = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 5));
         if (contentStart == 0) contentStart = (ushort)usable;
-        if (contentStart - cellLen < ptrAreaEnd) return ResultCode.Full;
+        if (contentStart - cellLen < ptrAreaEnd)
+        {
+            CompactPage(page);
+            contentStart = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 5));
+            if (contentStart == 0) contentStart = (ushort)usable;
+            if (contentStart - cellLen < ptrAreaEnd) return ResultCode.Full;
+        }
 
         var newContent = (ushort)(contentStart - cellLen);
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 5), newContent);
@@ -1018,7 +1053,59 @@ internal static class BtCursorExt
 
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(ptr + nAfter), 0);
 
-        data[hdr + 7] += (byte)Math.Min((int)ci.NSize, 255);
+        AddFreeBlock(page, cellOff, ci.NSize);
+    }
+
+    private static void AddFreeBlock(MemPage page, int offset, int size)
+    {
+        var data = page.Data!;
+        int hdr = page.HdrOffset;
+        if (size < 4)
+        {
+            data[hdr + 7] = (byte)Math.Min(255, data[hdr + 7] + size);
+            return;
+        }
+
+        ushort previous = 0;
+        ushort current = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(hdr + 1));
+        while (current != 0 && current < offset)
+        {
+            previous = current;
+            current = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(current));
+        }
+
+        int mergedOffset = offset;
+        int mergedSize = size;
+        ushort mergedNext = current;
+        if (current != 0 && offset + size == current)
+        {
+            mergedSize += BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(current + 2));
+            mergedNext = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(current));
+        }
+
+        if (previous != 0)
+        {
+            int previousSize = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(previous + 2));
+            if (previous + previousSize == offset)
+            {
+                mergedOffset = previous;
+                mergedSize += previousSize;
+            }
+            else
+            {
+                BinaryPrimitives.WriteUInt16BigEndian(
+                    data.AsSpan(previous), checked((ushort)mergedOffset));
+            }
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(
+                data.AsSpan(hdr + 1), checked((ushort)mergedOffset));
+        }
+
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(mergedOffset), mergedNext);
+        BinaryPrimitives.WriteUInt16BigEndian(
+            data.AsSpan(mergedOffset + 2), checked((ushort)mergedSize));
     }
 
     private static ResultCode FreeCellOverflow(BtCursor cur, MemPage page, int idx)

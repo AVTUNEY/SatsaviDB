@@ -70,7 +70,7 @@ public sealed partial class VdbeExecutor
         } while (false);
     }
 
-    private bool ExecutePatchRecord(in VdbeOp op, Mem[] aMem)
+    private RecordPatchOutcome ExecutePatchRecord(in VdbeOp op, Mem[] aMem)
     {
         do
         {
@@ -83,7 +83,7 @@ public sealed partial class VdbeExecutor
             {
                 _v.Rc = (int)ResultCode.Corrupt;
                 _v.ZErrMsg = "Unable to patch current row record";
-                return false;
+                return RecordPatchOutcome.Error;
             }
 
             ref Mem destination = ref aMem[op.P3];
@@ -91,6 +91,50 @@ public sealed partial class VdbeExecutor
             uint replacementType = VdbeMem.SerialType(replacement, 4);
             if (replacementType == cur.AType[column])
             {
+                if ((op.P5 & VdbeOpFlags.PatchInPlaceAndSkipInsert) != 0)
+                {
+                    int replacementLength = VdbeMem.SerialTypeLen(replacementType);
+                    byte[]? rentedReplacement = null;
+                    Span<byte> encodedReplacement = replacementLength <= 64
+                        ? stackalloc byte[replacementLength]
+                        : (rentedReplacement = ArrayPool<byte>.Shared.Rent(replacementLength));
+                    try
+                    {
+                        int written = VdbeMem.SerialPut(
+                            encodedReplacement, replacement, replacementType);
+                        var overwriteRc = cur.PBtCursor.TryOverwriteLocalPayload(
+                            checked((int)cur.AOffset[column]),
+                            encodedReplacement.Slice(0, written),
+                            out bool overwritten);
+                        if (overwriteRc != ResultCode.OK)
+                        {
+                            _v.Rc = (int)overwriteRc;
+                            _v.ZErrMsg = $"Unable to patch current row record: {overwriteRc}";
+                            return RecordPatchOutcome.Error;
+                        }
+                        if (overwritten)
+                        {
+                            long rowid = cur.PBtCursor.IntegerKey();
+                            InvalidateRowidPayloadCache(cur.PgnoRoot, rowid);
+                            InvalidateCursorRowCache(cur);
+                            _v.CacheCtr++;
+                            _v.NChange++;
+                            if (_v.Db is SatsaviConnection connection)
+                            {
+                                connection.LastInsertRowid = rowid;
+                                connection.Changes++;
+                                connection.TotalChanges++;
+                            }
+                            return RecordPatchOutcome.UpdatedInPlace;
+                        }
+                    }
+                    finally
+                    {
+                        if (rentedReplacement != null)
+                            ArrayPool<byte>.Shared.Return(rentedReplacement);
+                    }
+                }
+
                 int payloadLength = checked((int)cur.PBtCursor.PayloadSize());
                 byte[] source = cur.ARow!;
                 if (destination.Z != null && ReferenceEquals(destination.Z, source))
@@ -162,6 +206,13 @@ public sealed partial class VdbeExecutor
             break;
 
         } while (false);
-        return true;
+        return RecordPatchOutcome.BuiltRecord;
+    }
+
+    private enum RecordPatchOutcome : byte
+    {
+        Error,
+        BuiltRecord,
+        UpdatedInPlace,
     }
 }

@@ -15,4 +15,17 @@ public sealed class TableAggSpec
 {
     public required TableAggFuncSpec[] Functions { get; init; }
     public required int[] ColumnIndexes { get; init; }
+    public int FilterColumnIndex { get; init; } = -1;
+    public TableAggFilterOp FilterOp { get; init; }
+    public long FilterInt64 { get; init; }
+}
+
+public enum TableAggFilterOp : byte
+{
+    None,
+    Equal,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
 }

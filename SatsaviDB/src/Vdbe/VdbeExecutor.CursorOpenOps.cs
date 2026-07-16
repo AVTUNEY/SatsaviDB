@@ -31,7 +31,7 @@ public sealed partial class VdbeExecutor
             cur.Fts5VocabRows = null;
             cur.RTreeTable = null;
             cur.RTreeScanEnum = null;
-            cur.RTreeMatchRowids = null;
+            cur.RTreeMatchRowids?.Clear();
             if (!preserveReadCaches)
             {
                 cur.RowidExistsCacheValues = null;

@@ -251,6 +251,8 @@ public struct Mem
             EphemeralSetPool.Return(stringSet);
         else if (Obj is PooledRowidList rowidList)
             PooledRowidListPool.Return(rowidList);
+        else if (Obj is PooledRowidSet rowidSet)
+            PooledRowidSetPool.Return(rowidSet);
         Obj = null;
 
         ReleaseRowSet();
@@ -431,7 +433,7 @@ public sealed class VdbeCursor
     public SatsaviDB.Compiler.RTreeIndex? RTreeTable;
     public IEnumerator<long>? RTreeScanEnum;
     public long RTreeCurrentRowid;
-    public List<long>? RTreeMatchRowids;
+    internal PooledRowidList? RTreeMatchRowids;
     public int RTreeMatchIdx;
     public List<(string term, long doc, long cnt)>? Fts5VocabRows;
     public int Fts5VocabIdx;
@@ -530,6 +532,11 @@ public sealed class VdbeCursor
         ReleaseEphemeralRows();
         FtsScanEnum?.Dispose();
         RTreeScanEnum?.Dispose();
+        if (RTreeMatchRowids != null)
+        {
+            PooledRowidListPool.Return(RTreeMatchRowids);
+            RTreeMatchRowids = null;
+        }
 
         if (PVCur is IDisposable disposableState)
             disposableState.Dispose();
@@ -558,7 +565,6 @@ public sealed class VdbeCursor
         RTreeTable = null;
         RTreeScanEnum = null;
         RTreeCurrentRowid = 0;
-        RTreeMatchRowids = null;
         RTreeMatchIdx = 0;
         Fts5VocabRows = null;
         Fts5VocabIdx = 0;
@@ -830,6 +836,7 @@ public sealed class SorterState
         for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
         RowCount = 0;
         ReadIdx = -1;
+        TopKHeapInstance?.Release();
         TopKHeapInstance = null;
         UseExternalSort = false;
         ExternalSortLimit = null;
@@ -861,6 +868,8 @@ public sealed class SorterState
 
     public void ReleaseBuffers()
     {
+        TopKHeapInstance?.Release();
+        TopKHeapInstance = null;
         ReturnBuf();
         if (SortedIdx.Length > 0)
         {

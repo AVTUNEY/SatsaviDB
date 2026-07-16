@@ -299,7 +299,13 @@ internal static partial class PhysicalPlanCompiler
                     rejectionReason = "index seek access path is missing metadata";
                     return false;
                 }
-                if (TryEmitCoveredIndexProjection(executionSelect, table, projectedColumns, accessPath, needsSort, session))
+                if (TryEmitCoveredIndexProjection(
+                    executionSelect,
+                    table,
+                    projectedColumns,
+                    accessPath,
+                    needsSort && !canUseReverseIndexEqualityPrefixOrder,
+                    session))
                     return true;
                 new IndexAccessEmitter(session).EmitIndexSeekProjection(executionSelect, table, projectedColumns, accessPath, needsSort, canUseReverseIndexEqualityPrefixOrder);
                 return true;

@@ -13,23 +13,20 @@ public sealed partial class VdbeExecutor
     private void ExecuteRowSetAdd(in VdbeOp op, Mem[] registers)
     {
         ref var register = ref registers[op.P1];
-        var rowSet = register.RowSet;
-        if (rowSet == null)
+        if (register.Obj is not PooledRowidSet rowSet)
         {
-            rowSet = RowSetPool.Rent();
-            register.SetPooledRowSet(rowSet);
+            register.ReleaseTransientCollections();
+            rowSet = PooledRowidSetPool.Rent();
+            register.Obj = rowSet;
         }
-        rowSet.Add(IntVal(registers[op.P2]));
+        rowSet.TryAdd(IntVal(registers[op.P2]));
     }
 
     private bool ShouldJumpRowSetRead(in VdbeOp op, Mem[] registers)
     {
         ref var register = ref registers[op.P1];
-        if (register.RowSet == null || register.RowSet.Count == 0)
+        if (register.Obj is not PooledRowidSet rowSet || !rowSet.TryReadSmallest(out long first))
             return true;
-
-        long first = register.RowSet.Min;
-        register.RowSet.Remove(first);
         registers[op.P3].SetInt64(first);
         return false;
     }
@@ -38,17 +35,13 @@ public sealed partial class VdbeExecutor
     {
         ref var register = ref registers[op.P1];
         long rowid = IntVal(registers[op.P3]);
-        if (register.RowSet != null && register.RowSet.Contains(rowid))
-            return true;
-
-        var rowSet = register.RowSet;
-        if (rowSet == null)
+        if (register.Obj is not PooledRowidSet rowSet)
         {
-            rowSet = RowSetPool.Rent();
-            register.SetPooledRowSet(rowSet);
+            register.ReleaseTransientCollections();
+            rowSet = PooledRowidSetPool.Rent();
+            register.Obj = rowSet;
         }
-        rowSet.Add(rowid);
-        return false;
+        return !rowSet.TryAdd(rowid);
     }
 
     private void ExecuteRowidListAdd(in VdbeOp op, Mem[] registers)
