@@ -254,25 +254,26 @@ internal static class JsonFunctions
     private static void JsonExtract(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
-        string? text = MemStr(args[0]);
-        if (text == null) { ctx.SetNull(); return; }
         JsonDocument? ownedDocument = null;
         JsonDocument? doc;
-        if (ctx.Db is SatsaviConnection connection)
+        if (ctx.Db is SatsaviConnection connection &&
+            (args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
         {
-            if (!connection.TryGetCachedJsonDocument(text, out doc))
+            if (!connection.TryGetCachedJsonDocument(
+                    args[0].Z.AsSpan(0, args[0].N), out doc))
             {
                 ctx.SetNull();
                 return;
             }
         }
-        else if (!TryParseJson(text, out ownedDocument))
-        {
-            ctx.SetNull();
-            return;
-        }
         else
         {
+            string? text = MemStr(args[0]);
+            if (text == null || !TryParseJson(text, out ownedDocument))
+            {
+                ctx.SetNull();
+                return;
+            }
             doc = ownedDocument;
         }
 
@@ -342,9 +343,30 @@ internal static class JsonFunctions
 
     private static void JsonArrayLength(SatsaviContext ctx, Mem[] args)
     {
-        string? text = MemStr(args[0]);
-        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
-        using (doc)
+        JsonDocument? ownedDocument = null;
+        JsonDocument? doc;
+        if (ctx.Db is SatsaviConnection connection &&
+            (args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        {
+            if (!connection.TryGetCachedJsonDocument(
+                    args[0].Z.AsSpan(0, args[0].N), out doc))
+            {
+                ctx.SetNull();
+                return;
+            }
+        }
+        else
+        {
+            string? text = MemStr(args[0]);
+            if (text == null || !TryParseJson(text, out ownedDocument))
+            {
+                ctx.SetNull();
+                return;
+            }
+            doc = ownedDocument;
+        }
+
+        try
         {
             JsonElement el = doc!.RootElement;
             if (ctx.ArgCount > 1)
@@ -356,6 +378,10 @@ internal static class JsonFunctions
             }
             if (el.ValueKind != JsonValueKind.Array) { ctx.SetNull(); return; }
             ctx.SetInt64(el.GetArrayLength());
+        }
+        finally
+        {
+            ownedDocument?.Dispose();
         }
     }
 

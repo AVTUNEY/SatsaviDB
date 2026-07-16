@@ -41,6 +41,8 @@ public sealed class SatsaviConnection : IDisposable
     private bool _lastExactSelectCaseSensitiveLike;
     private string? _lastJsonText;
     private System.Text.Json.JsonDocument? _lastJsonDocument;
+    private byte[]? _lastJsonUtf8;
+    private int _lastJsonUtf8Length;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     private int _busyTimeout;
@@ -281,6 +283,12 @@ public sealed class SatsaviConnection : IDisposable
         _lastJsonDocument?.Dispose();
         _lastJsonDocument = null;
         _lastJsonText = null;
+        if (_lastJsonUtf8 != null)
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(_lastJsonUtf8);
+            _lastJsonUtf8 = null;
+            _lastJsonUtf8Length = 0;
+        }
         Close();
         _queryPlanCache.Dispose();
         _disposed = true;
@@ -710,10 +718,50 @@ public sealed class SatsaviConnection : IDisposable
         _lastJsonDocument?.Dispose();
         _lastJsonDocument = null;
         _lastJsonText = null;
+        _lastJsonUtf8Length = 0;
         try
         {
             document = System.Text.Json.JsonDocument.Parse(text);
             _lastJsonText = text;
+            _lastJsonDocument = document;
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            document = null;
+            return false;
+        }
+    }
+
+    internal bool TryGetCachedJsonDocument(
+        ReadOnlySpan<byte> utf8, out System.Text.Json.JsonDocument? document)
+    {
+        if (_lastJsonDocument != null &&
+            _lastJsonUtf8 != null &&
+            _lastJsonUtf8Length == utf8.Length &&
+            utf8.SequenceEqual(_lastJsonUtf8.AsSpan(0, _lastJsonUtf8Length)))
+        {
+            document = _lastJsonDocument;
+            return true;
+        }
+
+        _lastJsonDocument?.Dispose();
+        _lastJsonDocument = null;
+        _lastJsonText = null;
+        if (_lastJsonUtf8 == null || _lastJsonUtf8.Length < utf8.Length)
+        {
+            if (_lastJsonUtf8 != null)
+                System.Buffers.ArrayPool<byte>.Shared.Return(_lastJsonUtf8);
+            _lastJsonUtf8 = System.Buffers.ArrayPool<byte>.Shared.Rent(
+                Math.Max(utf8.Length, 64));
+        }
+        utf8.CopyTo(_lastJsonUtf8);
+        _lastJsonUtf8Length = utf8.Length;
+
+        try
+        {
+            document = System.Text.Json.JsonDocument.Parse(
+                _lastJsonUtf8.AsMemory(0, _lastJsonUtf8Length));
             _lastJsonDocument = document;
             return true;
         }

@@ -48,6 +48,13 @@ public sealed class PgHdr
 
     internal void Return()
     {
+        if (BtPageHelper is MemPage page)
+        {
+            page.IsInit = false;
+            page.Data = null;
+            page.DbPage = null;
+        }
+        BtPageHelper = null;
         ArrayPool<byte>.Shared.Return(Data, clearArray: false);
     }
 }

@@ -30,7 +30,9 @@ the supported v1 profile until separately qualified.
 4. `tools/storage-soak.ps1` for at least 60 minutes on scheduled CI and at least
    24 hours before a stable release.
 5. `tools/production-benchmark-gate.ps1` for latency, allocation, I/O,
-   durability, WAL-size, and group-commit regression limits.
+   durability, WAL-size, group-commit, exact query-result counts, compound-query
+   allocation, JSON/FTS execution allocation, text-sort allocation, and
+   secondary-index reads per changed row.
 6. File-format compatibility against every immutable fixture.
 7. ext4 and XFS device-loss campaigns for every durable journal mode.
 

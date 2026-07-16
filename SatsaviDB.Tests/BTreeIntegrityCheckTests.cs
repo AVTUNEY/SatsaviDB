@@ -64,4 +64,40 @@ public sealed class BTreeIntegrityCheckTests : IDisposable
         Assert.Equal("1", orderedIds[0]);
         Assert.Equal("1199", orderedIds[^1]);
     }
+
+    [Fact]
+    public void WalBatchedInsert_GrowsLeafAndInteriorRootsWithoutStalePageMetadata()
+    {
+        DbHelper.Exec(_conn, "PRAGMA journal_mode = WAL");
+        DbHelper.Exec(_conn,
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+
+        const int rowCount = 15_000;
+        for (int batchStart = 0; batchStart < rowCount; batchStart += 100)
+        {
+            DbHelper.Exec(_conn, "BEGIN");
+            using var firstCommand = _conn.CreateCommand();
+            using var secondCommand = _conn.CreateCommand();
+            firstCommand.CommandText =
+                "INSERT INTO t(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)";
+            secondCommand.CommandText = firstCommand.CommandText;
+            firstCommand.Prepare();
+            secondCommand.Prepare();
+            for (int i = batchStart; i < Math.Min(batchStart + 100, rowCount); i++)
+            {
+                long sequence = i + 301L;
+                var command = (i & 1) == 0 ? firstCommand : secondCommand;
+                command.Parameters.Clear();
+                command.Parameters.AddWithValue("?1", 2_000L + sequence);
+                command.Parameters.AddWithValue("?2", sequence & 31);
+                command.Parameters.AddWithValue("?3", sequence % 1_000);
+                command.Parameters.AddWithValue("?4", "wal-batch-" + sequence);
+                Assert.Equal(1, command.ExecuteNonQuery());
+            }
+            DbHelper.Exec(_conn, "COMMIT");
+        }
+
+        Assert.Equal(rowCount.ToString(), DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM t"));
+        Assert.Equal("ok", DbHelper.Scalar(_conn, "PRAGMA integrity_check"));
+    }
 }
