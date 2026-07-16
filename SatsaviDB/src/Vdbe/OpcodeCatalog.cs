@@ -103,7 +103,7 @@ internal static class OpcodeCatalog
             traits |= OpcodeTraits.DeclaresCursor;
 
         if (opcode is Opcode.FkCheck2 or Opcode.FtsInsert or Opcode.FtsDelete or
-            Opcode.FtsScan or Opcode.RTreeInsert or Opcode.RTreeDelete or Opcode.RTreeScan)
+            Opcode.RTreeInsert or Opcode.RTreeDelete or Opcode.RTreeScan)
             traits |= OpcodeTraits.Unsupported;
         return traits;
     }

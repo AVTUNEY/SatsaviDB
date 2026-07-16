@@ -463,31 +463,69 @@ public sealed class SatsaviConnection : IDisposable
             if (!CanRebuildSimpleIndex(idx))
                 continue;
 
-            var expected = BuildSimpleIndexEntries(idx);
-            if (expected == null)
+            if (!ValidateSimpleIndexEntries(idx, out int expectedCount, out bool missingEntry))
             {
                 AppendIntegrityError(sb, $"Index \"{idx.Name}\" references missing table \"{idx.TableName}\"");
                 continue;
             }
 
-            if (idx.Entries.Count != expected.Count)
+            if (idx.Entries.Count != expectedCount)
             {
-                AppendIntegrityError(sb, $"Index \"{idx.Name}\" entry count mismatch: expected {expected.Count}, found {idx.Entries.Count}");
+                AppendIntegrityError(sb, $"Index \"{idx.Name}\" entry count mismatch: expected {expectedCount}, found {idx.Entries.Count}");
                 continue;
             }
 
-            for (int i = 0; i < expected.Count; i++)
+            if (missingEntry)
+                AppendIntegrityError(sb, $"Index \"{idx.Name}\" contains an entry mismatch");
+        }
+    }
+
+    private bool ValidateSimpleIndexEntries(
+        IndexInfo idx,
+        out int expectedCount,
+        out bool missingEntry)
+    {
+        expectedCount = 0;
+        missingEntry = false;
+        var table = Schema.FindTable(idx.TableName);
+        if (table == null || idx.Columns.Count == 0)
+            return false;
+
+        var sql = new System.Text.StringBuilder();
+        sql.Append("SELECT rowid");
+        for (int i = 0; i < idx.Columns.Count; i++)
+            sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
+        sql.Append(" FROM ").Append(QuoteIdentifier(idx.TableName));
+
+        var keys = new Mem[idx.Columns.Count];
+        try
+        {
+            using var cmd = new SatsaviCommand
             {
-                var actualEntry = idx.Entries[i];
-                var expectedEntry = expected[i];
-                if (actualEntry.Rowid != expectedEntry.Rowid ||
-                    actualEntry.Keys.Length != expectedEntry.Keys.Length ||
-                    IndexInfo.CompareKeys(actualEntry.Keys, expectedEntry.Keys, expectedEntry.Keys.Length) != 0)
+                Connection = this,
+                CommandText = sql.ToString(),
+                BypassOperationLease = true
+            };
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                long rowid = reader.GetInt64(0);
+                for (int i = 0; i < keys.Length; i++)
                 {
-                    AppendIntegrityError(sb, $"Index \"{idx.Name}\" entry mismatch at position {i}");
-                    break;
+                    keys[i].Release();
+                    keys[i] = ReadMem(reader, i + 1);
                 }
+
+                expectedCount++;
+                if (idx.FindExact(keys, rowid, keys.Length) < 0)
+                    missingEntry = true;
             }
+            return true;
+        }
+        finally
+        {
+            for (int i = 0; i < keys.Length; i++)
+                keys[i].Release();
         }
     }
 
@@ -634,6 +672,9 @@ public sealed class SatsaviConnection : IDisposable
     {
         try
         {
+            if (TryParseSimpleCreateTable(sql, name, rootPage, out var simpleTable))
+                return simpleTable;
+
             var stmt = new Parser(sql, _stringPool).ParseOne();
             if (stmt is not CreateTableStmt ct) return null;
 
@@ -658,6 +699,113 @@ public sealed class SatsaviConnection : IDisposable
         catch { return null; }
     }
 
+    private static bool TryParseSimpleCreateTable(
+        string sql,
+        string fallbackName,
+        int rootPage,
+        out TableInfo? table)
+    {
+        table = null;
+        ReadOnlySpan<char> text = sql.AsSpan().Trim();
+        const string Prefix = "CREATE TABLE ";
+        if (!text.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        text = text[Prefix.Length..].TrimStart();
+        int open = text.IndexOf('(');
+        if (open <= 0)
+            return false;
+        ReadOnlySpan<char> tableName = text[..open].Trim();
+        if (!IsSimpleIdentifier(tableName))
+            return false;
+
+        int close = text.LastIndexOf(')');
+        if (close <= open || !text[(close + 1)..].Trim().IsEmpty)
+            return false;
+        ReadOnlySpan<char> columns = text[(open + 1)..close];
+        if (columns.IndexOf('(') >= 0 || columns.IndexOf(')') >= 0 ||
+            columns.IndexOf('"') >= 0 || columns.IndexOf('\'') >= 0 ||
+            columns.IndexOf('`') >= 0 || columns.IndexOf('[') >= 0 ||
+            columns.IndexOf(']') >= 0)
+            return false;
+
+        var parsed = new TableInfo
+        {
+            Name = tableName.IsEmpty ? fallbackName : tableName.ToString(),
+            Schema = "main",
+            RootPage = rootPage,
+        };
+
+        int columnIndex = 0;
+        while (!columns.IsEmpty)
+        {
+            int comma = columns.IndexOf(',');
+            ReadOnlySpan<char> definition = (comma >= 0 ? columns[..comma] : columns).Trim();
+            columns = comma >= 0 ? columns[(comma + 1)..] : default;
+            if (definition.IsEmpty ||
+                !TryReadSimpleToken(ref definition, out var columnName) ||
+                !TryReadSimpleToken(ref definition, out var typeName) ||
+                !IsSimpleIdentifier(columnName) ||
+                !IsSimpleIdentifier(typeName) ||
+                !IsSupportedSimpleColumnTail(definition))
+            {
+                return false;
+            }
+
+            parsed.Columns.Add(new ColumnInfo
+            {
+                Name = columnName.ToString(),
+                TypeName = typeName.ToString(),
+                Index = columnIndex++,
+            });
+        }
+
+        if (parsed.Columns.Count == 0)
+            return false;
+        table = parsed;
+        return true;
+    }
+
+    private static bool TryReadSimpleToken(
+        ref ReadOnlySpan<char> input,
+        out ReadOnlySpan<char> token)
+    {
+        input = input.TrimStart();
+        int end = 0;
+        while (end < input.Length && !char.IsWhiteSpace(input[end]))
+            end++;
+        token = input[..end];
+        input = input[end..];
+        return !token.IsEmpty;
+    }
+
+    private static bool IsSimpleIdentifier(ReadOnlySpan<char> value)
+    {
+        if (value.IsEmpty || !(char.IsLetter(value[0]) || value[0] == '_'))
+            return false;
+        for (int i = 1; i < value.Length; i++)
+            if (!(char.IsLetterOrDigit(value[i]) || value[i] is '_' or '$'))
+                return false;
+        return true;
+    }
+
+    private static bool IsSupportedSimpleColumnTail(ReadOnlySpan<char> tail)
+    {
+        tail = tail.Trim();
+        while (!tail.IsEmpty)
+        {
+            if (tail.StartsWith("PRIMARY KEY", StringComparison.OrdinalIgnoreCase))
+                tail = tail["PRIMARY KEY".Length..].TrimStart();
+            else if (tail.StartsWith("NOT NULL", StringComparison.OrdinalIgnoreCase))
+                tail = tail["NOT NULL".Length..].TrimStart();
+            else if (tail.StartsWith("UNIQUE", StringComparison.OrdinalIgnoreCase))
+                tail = tail["UNIQUE".Length..].TrimStart();
+            else
+                return false;
+        }
+        return true;
+    }
+
     internal bool TryGetCachedFtsMatch(string tableName, string query, out HashSet<long>? matches)
     {
         if (string.Equals(LastFtsMatchTable, tableName, StringComparison.OrdinalIgnoreCase) &&
@@ -676,6 +824,21 @@ public sealed class SatsaviConnection : IDisposable
     {
         if (_lastFtsMatchTableUtf8 != null && _lastFtsQueryUtf8 != null &&
             tableName.SequenceEqual(_lastFtsMatchTableUtf8) &&
+            query.SequenceEqual(_lastFtsQueryUtf8))
+        {
+            matches = LastFtsMatchRows;
+            return matches != null;
+        }
+
+        matches = null;
+        return false;
+    }
+
+    internal bool TryGetCachedFtsMatch(
+        string tableName, ReadOnlySpan<byte> query, out HashSet<long>? matches)
+    {
+        if (string.Equals(LastFtsMatchTable, tableName, StringComparison.OrdinalIgnoreCase) &&
+            _lastFtsQueryUtf8 != null &&
             query.SequenceEqual(_lastFtsQueryUtf8))
         {
             matches = LastFtsMatchRows;

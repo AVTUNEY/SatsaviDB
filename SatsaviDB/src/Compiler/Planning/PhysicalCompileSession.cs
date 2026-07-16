@@ -48,6 +48,11 @@ internal sealed class PhysicalCompileSession
     {
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
         Builder.AllocCursor(cursor + 1);
+        if (table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+        {
+            Builder.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, table.Name);
+            return;
+        }
         bool isAttached = !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
         if (isAttached)
             Builder.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{table.Schema}.{table.Name}");

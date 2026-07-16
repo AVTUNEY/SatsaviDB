@@ -27,6 +27,7 @@ public sealed partial class VdbeExecutor
             cur.RTreeScanEnum?.Dispose();
             cur.FtsTable = null;
             cur.FtsScanEnum = null;
+            cur.FtsMatchRows = null;
             cur.Fts5VocabRows = null;
             cur.RTreeTable = null;
             cur.RTreeScanEnum = null;

@@ -28,7 +28,9 @@ public sealed partial class VdbeExecutor
 
             if (cur.FtsTable != null)
             {
-                cur.FtsScanEnum = cur.FtsTable.Docs.Keys.GetEnumerator();
+                cur.FtsScanEnum?.Dispose();
+                IEnumerable<long> ftsRows = cur.FtsMatchRows ?? (IEnumerable<long>)cur.FtsTable.Docs.Keys;
+                cur.FtsScanEnum = ftsRows.GetEnumerator();
                 if (!cur.FtsScanEnum.MoveNext())
                 {
                     cur.NullRow = true;
@@ -36,6 +38,8 @@ public sealed partial class VdbeExecutor
                 }
 
                 cur.FtsCurrentRowid = cur.FtsScanEnum.Current;
+                if (_v.Db is SatsaviConnection ftsConn)
+                    ftsConn.LastFtsRowid = cur.FtsCurrentRowid;
                 cur.NullRow = false;
                 break;
             }
@@ -183,6 +187,8 @@ public sealed partial class VdbeExecutor
                 if (cur.FtsScanEnum != null && cur.FtsScanEnum.MoveNext())
                 {
                     cur.FtsCurrentRowid = cur.FtsScanEnum.Current;
+                    if (_v.Db is SatsaviConnection ftsConn)
+                        ftsConn.LastFtsRowid = cur.FtsCurrentRowid;
                     cur.NullRow = false;
                     _v.CacheCtr++;
                     return true;

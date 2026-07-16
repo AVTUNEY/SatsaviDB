@@ -31,4 +31,35 @@ public sealed partial class VdbeExecutor
         cursor.RTreeMatchRowids = cursor.RTreeTable.QueryRange(minimums, maximums);
         cursor.RTreeMatchIdx = 0;
     }
+
+    private void ExecuteFtsScan(in VdbeOp op, Mem[] registers)
+    {
+        var cursor = _v.Cursor(op.P1);
+        var tableName = op.P4.Z;
+        if (cursor?.FtsTable == null || tableName == null ||
+            _v.Db is not SatsaviConnection connection)
+        {
+            return;
+        }
+
+        ref readonly var queryMem = ref registers[op.P2];
+        if ((queryMem.Flags & MemFlags.Str) == 0 || queryMem.Z == null)
+        {
+            cursor.FtsMatchRows = new HashSet<long>();
+            return;
+        }
+
+        var queryUtf8 = queryMem.Z.AsSpan(0, queryMem.N);
+        if (!connection.TryGetCachedFtsMatch(tableName, queryUtf8, out var matches))
+        {
+            string query = System.Text.Encoding.UTF8.GetString(queryUtf8);
+            matches = cursor.FtsTable.Match(query);
+            connection.CacheFtsMatch(tableName, query, matches);
+        }
+
+        cursor.FtsScanEnum?.Dispose();
+        cursor.FtsScanEnum = null;
+        cursor.FtsMatchRows = matches;
+        connection.LastFtsRowid = null;
+    }
 }

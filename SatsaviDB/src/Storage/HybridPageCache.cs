@@ -80,7 +80,15 @@ public sealed class HybridPageCache : IPagerCache
 
     public object? TakeSnapshot() => _managed.TakeSnapshot();
 
+    public object? TakeWriteSnapshot(uint originalPageCount)
+        => _managed.TakeWriteSnapshot(originalPageCount);
+
+    public void CaptureSnapshotPage(object? snapshot, PgHdr page)
+        => _managed.CaptureSnapshotPage(snapshot, page);
+
     public void RestoreSnapshot(object? snapshot) => _managed.RestoreSnapshot(snapshot);
+
+    public void ReleaseSnapshot(object? snapshot) => _managed.ReleaseSnapshot(snapshot);
 
     public (long Hits, long Misses, long Writes) GetStats() => _managed.GetStats();
 

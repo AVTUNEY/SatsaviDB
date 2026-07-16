@@ -426,6 +426,7 @@ public sealed class VdbeCursor
     public int IndexReadEnd = -1;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
     public IEnumerator<long>? FtsScanEnum;
+    public HashSet<long>? FtsMatchRows;
     public long FtsCurrentRowid;
     public SatsaviDB.Compiler.RTreeIndex? RTreeTable;
     public IEnumerator<long>? RTreeScanEnum;
@@ -552,6 +553,7 @@ public sealed class VdbeCursor
         IndexReadEnd = -1;
         FtsTable = null;
         FtsScanEnum = null;
+        FtsMatchRows = null;
         FtsCurrentRowid = 0;
         RTreeTable = null;
         RTreeScanEnum = null;

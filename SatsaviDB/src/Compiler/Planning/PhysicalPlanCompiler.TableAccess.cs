@@ -32,16 +32,24 @@ internal static partial class PhysicalPlanCompiler
             var ctx = _session.CreateSingleTableContext(select, table, cursor);
             var sort = EmitSortSetup(select, projectedColumns.Count, needsSort, ctx, Builder);
             var limit = EmitLimitSetup(select, ctx, Builder, endLabel);
+            Expr? where = select.Where;
+            if (TryExtractFtsMatchForTable(where, table, out var ftsQuery, out var residual))
+            {
+                int queryReg = ctx.AllocTemp();
+                ExprCompiler.Compile(ftsQuery!, queryReg, ctx);
+                Builder.AddOp4Str(Opcode.FtsScan, cursor, queryReg, 0, table.Name);
+                where = residual;
+            }
             Builder.AddOp2(Opcode.Rewind, cursor, endLabel);
             int loopTop = Builder.Vdbe.NOp;
             int skipRowLabel = Builder.MakeLabel();
 
-            if (select.Where != null)
+            if (where != null)
             {
-                if (!ExprCompiler.TryEmitJumpIfFalse(select.Where, skipRowLabel, ctx))
+                if (!ExprCompiler.TryEmitJumpIfFalse(where, skipRowLabel, ctx))
                 {
                     int condReg = ctx.AllocTemp();
-                    ExprCompiler.Compile(select.Where, condReg, ctx);
+                    ExprCompiler.Compile(where, condReg, ctx);
                     Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
                 }
             }
@@ -148,6 +156,69 @@ internal static partial class PhysicalPlanCompiler
 
             SetColumnNames(select, projectedColumns, Builder);
         }
+    }
+
+    private static bool TryExtractFtsMatchForTable(
+        Expr? where,
+        TableInfo table,
+        out Expr? query,
+        out Expr? residual)
+    {
+        query = null;
+        residual = where;
+        if (where == null || !table.IsFts5)
+            return false;
+
+        if (IsFtsMatchForTable(where, table))
+        {
+            query = where.Args![1];
+            residual = null;
+            return true;
+        }
+
+        if (where.Kind != ExprKind.Binary ||
+            !string.Equals(where.Name, "AND", StringComparison.OrdinalIgnoreCase) ||
+            where.Args?.Count != 2)
+        {
+            return false;
+        }
+
+        if (TryExtractFtsMatchForTable(where.Args[0], table, out query, out var leftResidual))
+        {
+            residual = CombineFtsResidual(leftResidual, where.Args[1]);
+            return true;
+        }
+        if (TryExtractFtsMatchForTable(where.Args[1], table, out query, out var rightResidual))
+        {
+            residual = CombineFtsResidual(where.Args[0], rightResidual);
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsFtsMatchForTable(Expr expr, TableInfo table)
+    {
+        if (expr.Kind != ExprKind.Binary ||
+            !string.Equals(expr.Name, "MATCH", StringComparison.OrdinalIgnoreCase) ||
+            expr.Args?.Count != 2 ||
+            expr.Args[0].Kind != ExprKind.Column)
+            return false;
+
+        var lhs = expr.Args[0];
+        return string.Equals(table.Name, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(table.Name, lhs.TableName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Expr? CombineFtsResidual(Expr? left, Expr? right)
+    {
+        if (left == null) return right;
+        if (right == null) return left;
+        return new Expr
+        {
+            Kind = ExprKind.Binary,
+            Name = "AND",
+            Args = new List<Expr> { left, right }
+        };
     }
 
     private static int EmitRowidRangePosition(

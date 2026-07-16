@@ -313,6 +313,8 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
         }
 
+        CaptureWriteSnapshots(pg);
+
         if ((pg.Flags & PageFlags.Writeable) != 0) return ResultCode.OK;
 
         var jrc = JournalPage(pg);
@@ -354,7 +356,7 @@ internal sealed class Pager : IDisposable
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
         if (_memDb)
-            _memTransactionSnapshot = _pcache.TakeSnapshot();
+            _memTransactionSnapshot = _pcache.TakeWriteSnapshot(_dbSize);
         if (_pInJournal == null)
             _pInJournal = new Bitvec(_dbSize);
         else
@@ -480,8 +482,7 @@ internal sealed class Pager : IDisposable
         }
 
         UnlockDb(LockType.None);
-        _savepoints.Clear();
-        _memTransactionSnapshot = null;
+        ReleaseAllWriteSnapshots();
         _state = _memDb ? PagerState.Reader : PagerState.Open;
         return ResultCode.OK;
     }
@@ -503,6 +504,7 @@ internal sealed class Pager : IDisposable
         _pcache.CleanAll();
         _pcache.ClearWritable();
         _dbSize = _dbOrigSize;
+        _pcache.ReleaseSnapshot(_memTransactionSnapshot);
         _memTransactionSnapshot = null;
         if (!_memDb)
         {
@@ -510,7 +512,7 @@ internal sealed class Pager : IDisposable
             if (deleteRc != ResultCode.OK) return deleteRc;
         }
         UnlockDb(LockType.None);
-        _savepoints.Clear();
+        ReleaseSavepointSnapshots(0);
         _state = _state == PagerState.Error
             ? PagerState.Error
             : (_memDb ? PagerState.Reader : PagerState.Open);
@@ -537,7 +539,7 @@ internal sealed class Pager : IDisposable
         while (_savepoints.Count < n)
         {
             var sp = new PagerSavepoint(_dbSize, _journalOff);
-            sp.PageSnapshot = _pcache.TakeSnapshot();
+            sp.PageSnapshot = _memDb ? _pcache.TakeWriteSnapshot(_dbSize) : _pcache.TakeSnapshot();
             sp.MemSize = _dbSize;
             _savepoints.Add(sp);
         }
@@ -549,9 +551,13 @@ internal sealed class Pager : IDisposable
 
         int idx = _savepoints.FindIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         var sp = new PagerSavepoint(_dbSize, _journalOff) { Name = name };
-        sp.PageSnapshot = _pcache.TakeSnapshot();
+        sp.PageSnapshot = _memDb ? _pcache.TakeWriteSnapshot(_dbSize) : _pcache.TakeSnapshot();
         sp.MemSize = _dbSize;
-        if (idx >= 0) _savepoints[idx] = sp;
+        if (idx >= 0)
+        {
+            _pcache.ReleaseSnapshot(_savepoints[idx].PageSnapshot);
+            _savepoints[idx] = sp;
+        }
         else _savepoints.Add(sp);
         return ResultCode.OK;
     }
@@ -567,7 +573,7 @@ internal sealed class Pager : IDisposable
             return rc;
 
         if (idx + 1 < _savepoints.Count)
-            _savepoints.RemoveRange(idx + 1, _savepoints.Count - idx - 1);
+            ReleaseSavepointSnapshots(idx + 1);
         return ResultCode.OK;
     }
 
@@ -576,7 +582,7 @@ internal sealed class Pager : IDisposable
         int idx = _savepoints.FindLastIndex(s =>
             string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         if (idx < 0) return ResultCode.OK;
-        _savepoints.RemoveRange(idx, _savepoints.Count - idx);
+        ReleaseSavepointSnapshots(idx);
         return ResultCode.OK;
     }
 
@@ -589,14 +595,15 @@ internal sealed class Pager : IDisposable
         {
             case SavepointOp.Begin: return ResultCode.OK;
             case SavepointOp.Release:
-                _savepoints.RemoveRange(iSavepoint, _savepoints.Count - iSavepoint);
+                ReleaseSavepointSnapshots(iSavepoint);
                 return ResultCode.OK;
             case SavepointOp.Rollback:
                 var sp = _savepoints[iSavepoint];
                 var rc = PlaybackJournalSavepoint(sp);
                 if (rc != ResultCode.OK)
                     return rc;
-                _savepoints.RemoveRange(iSavepoint + 1, _savepoints.Count - iSavepoint - 1);
+                if (iSavepoint + 1 < _savepoints.Count)
+                    ReleaseSavepointSnapshots(iSavepoint + 1);
                 return ResultCode.OK;
         }
         return ResultCode.OK;
@@ -604,6 +611,14 @@ internal sealed class Pager : IDisposable
 
     public void TruncateImage(uint pages)
     {
+        if (_memDb)
+        {
+            foreach (var page in _pcache.AllPages())
+            {
+                if (page.Pgno > pages)
+                    CaptureWriteSnapshots(page);
+            }
+        }
         _dbSize = pages;
         _pcache.Truncate(pages);
     }
@@ -916,8 +931,45 @@ internal sealed class Pager : IDisposable
 
     public ResultCode MovePage(PgHdr pg, uint newPgno, bool isCommit)
     {
+        if (_memDb)
+        {
+            CaptureWriteSnapshots(pg);
+            var destination = _pcache.Fetch(newPgno, create: false);
+            if (destination != null)
+            {
+                CaptureWriteSnapshots(destination);
+                _pcache.Release(destination);
+            }
+        }
         _pcache.Move(pg.Pgno, newPgno);
         return ResultCode.OK;
+    }
+
+    private void CaptureWriteSnapshots(PgHdr page)
+    {
+        if (!_memDb) return;
+
+        _pcache.CaptureSnapshotPage(_memTransactionSnapshot, page);
+        foreach (var savepoint in _savepoints)
+            _pcache.CaptureSnapshotPage(savepoint.PageSnapshot, page);
+    }
+
+    private void ReleaseAllWriteSnapshots()
+    {
+        _pcache.ReleaseSnapshot(_memTransactionSnapshot);
+        _memTransactionSnapshot = null;
+        ReleaseSavepointSnapshots(0);
+    }
+
+    private void ReleaseSavepointSnapshots(int startIndex)
+    {
+        for (int i = startIndex; i < _savepoints.Count; i++)
+        {
+            _pcache.ReleaseSnapshot(_savepoints[i].PageSnapshot);
+            _savepoints[i].PageSnapshot = null;
+        }
+        if (startIndex < _savepoints.Count)
+            _savepoints.RemoveRange(startIndex, _savepoints.Count - startIndex);
     }
 
     public void SetBusyHandler(Func<int, bool>? xBusy) => _xBusy = xBusy;

@@ -56,7 +56,10 @@ public sealed partial class VdbeExecutor
                 sorter.NOrderBy,
                 sorter.Desc,
                 sorter.Collations);
-            sorter.TopKHeapInstance.TryAddOrReplaceRow(registers, op.P2, op.P3);
+            if (op.P5 != 0)
+                sorter.TopKHeapInstance.AddOrReplacePrecheckedRow(registers, op.P2, op.P3);
+            else
+                sorter.TopKHeapInstance.TryAddOrReplaceRow(registers, op.P2, op.P3);
             return;
         }
         sorter.AddRow(registers, op.P2, op.P3);

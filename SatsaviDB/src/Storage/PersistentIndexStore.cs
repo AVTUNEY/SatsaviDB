@@ -378,8 +378,7 @@ internal static class PersistentIndexStore
         found = false;
         if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount)
             return ResultCode.Misuse;
-        byte[] search = EncodeRecord(registers.AsSpan(keyBase, keyCount));
-        var rc = cursor.BlobSeekLowerBound(search, strictGreater: false, out found);
+        var rc = SeekEncodedPrefix(cursor, registers.AsSpan(keyBase, keyCount), out found);
         if (rc != ResultCode.OK || !found || !strictGreater) return rc;
 
         while (!cursor.Eof())
@@ -403,8 +402,7 @@ internal static class PersistentIndexStore
     {
         conflict = false;
         if (keys.Length == 0) return ResultCode.OK;
-        byte[] search = EncodeRecord(keys);
-        var rc = cursor.BlobSeekLowerBound(search, strictGreater: false, out bool found);
+        var rc = SeekEncodedPrefix(cursor, keys, out bool found);
         if (rc != ResultCode.OK || !found) return rc;
         rc = ReadCurrent(cursor, index, out var entry);
         if (rc == ResultCode.NotFound) return ResultCode.OK;
@@ -432,33 +430,74 @@ internal static class PersistentIndexStore
         return 0;
     }
 
-    private static byte[] EncodeRecord(ReadOnlySpan<Mem> fields)
+    private static ResultCode SeekEncodedPrefix(
+        BtCursor cursor,
+        ReadOnlySpan<Mem> fields,
+        out bool found)
     {
+        const int StackKeyCapacity = 256;
+        Span<byte> stackKey = stackalloc byte[StackKeyCapacity];
+        if (TryEncodeRecord(fields, stackKey, out int recordLength))
+            return cursor.BlobSeekLowerBound(stackKey[..recordLength], strictGreater: false, out found);
+
+        byte[] rented = ArrayPool<byte>.Shared.Rent(recordLength);
+        try
+        {
+            if (!TryEncodeRecord(fields, rented, out recordLength))
+            {
+                found = false;
+                return ResultCode.TooBig;
+            }
+            return cursor.BlobSeekLowerBound(rented.AsSpan(0, recordLength), strictGreater: false, out found);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static bool TryEncodeRecord(
+        ReadOnlySpan<Mem> fields,
+        Span<byte> destination,
+        out int recordLength)
+    {
+        uint[]? rentedTypes = null;
         Span<uint> types = fields.Length <= 32
             ? stackalloc uint[fields.Length]
-            : new uint[fields.Length];
+            : (rentedTypes = ArrayPool<uint>.Shared.Rent(fields.Length));
         int dataLength = 0;
         int headerFieldsLength = 0;
-        for (int i = 0; i < fields.Length; i++)
+        try
         {
-            uint type = VdbeMem.SerialType(fields[i], 4);
-            types[i] = type;
-            dataLength += VdbeMem.SerialTypeLen(type);
-            headerFieldsLength += VarIntLength(type);
+            for (int i = 0; i < fields.Length; i++)
+            {
+                uint type = VdbeMem.SerialType(fields[i], 4);
+                types[i] = type;
+                dataLength += VdbeMem.SerialTypeLen(type);
+                headerFieldsLength += VarIntLength(type);
+            }
+
+            int headerLength = headerFieldsLength + VarIntLength((ulong)(headerFieldsLength + 1));
+            int headerVarintLength = VarIntLength((ulong)headerLength);
+            if (headerVarintLength != headerLength - headerFieldsLength)
+                headerLength = headerFieldsLength + headerVarintLength;
+
+            recordLength = headerLength + dataLength;
+            if (destination.Length < recordLength)
+                return false;
+
+            int position = BTree.WriteVarIntStatic(destination, (ulong)headerLength);
+            for (int i = 0; i < fields.Length; i++)
+                position += BTree.WriteVarIntStatic(destination[position..], types[i]);
+            for (int i = 0; i < fields.Length; i++)
+                position += VdbeMem.SerialPut(destination[position..], fields[i], types[i]);
+            return true;
         }
-
-        int headerLength = headerFieldsLength + VarIntLength((ulong)(headerFieldsLength + 1));
-        int headerVarintLength = VarIntLength((ulong)headerLength);
-        if (headerVarintLength != headerLength - headerFieldsLength)
-            headerLength = headerFieldsLength + headerVarintLength;
-
-        byte[] record = GC.AllocateUninitializedArray<byte>(headerLength + dataLength);
-        int position = BTree.WriteVarIntStatic(record, (ulong)headerLength);
-        for (int i = 0; i < types.Length; i++)
-            position += BTree.WriteVarIntStatic(record.AsSpan(position), types[i]);
-        for (int i = 0; i < types.Length; i++)
-            position += VdbeMem.SerialPut(record.AsSpan(position), fields[i], types[i]);
-        return record;
+        finally
+        {
+            if (rentedTypes != null)
+                ArrayPool<uint>.Shared.Return(rentedTypes);
+        }
     }
 
     private static byte[] RentEncodedRecordWithRowid(

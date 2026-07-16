@@ -267,6 +267,9 @@ public static class VdbeInvariantValidator
             case Opcode.NewRowid:
                 CheckReg(op.P2, pc, "P2", nMem, programName);
                 break;
+            case Opcode.FtsScan:
+                CheckReg(op.P2, pc, "P2", nMem, programName);
+                break;
             case Opcode.RowidListAdd:
                 CheckReg(op.P1, pc, "P1", nMem, programName);
                 CheckReg(op.P2, pc, "P2", nMem, programName);
@@ -367,6 +370,7 @@ public static class VdbeInvariantValidator
             case Opcode.EphClear:
             case Opcode.ResetSorter:
             case Opcode.RTreeFilter:
+            case Opcode.FtsScan:
             case Opcode.PatchRecord:
                 CheckCursor(op.P1, pc, "P1", nCursor, programName);
                 break;

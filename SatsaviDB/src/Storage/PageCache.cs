@@ -61,6 +61,15 @@ public sealed class PgHdr
 
 internal sealed class PCache : IPagerCache
 {
+    private sealed class WriteSnapshot
+    {
+        internal readonly uint OriginalPageCount;
+        internal readonly Dictionary<uint, byte[]> OriginalData = new();
+        internal bool Released;
+
+        internal WriteSnapshot(uint originalPageCount)
+            => OriginalPageCount = originalPageCount;
+    }
 
     private int _szPage;
     private int _szExtra;
@@ -268,8 +277,42 @@ internal sealed class PCache : IPagerCache
         return snap;
     }
 
+    public object? TakeWriteSnapshot(uint originalPageCount)
+        => new WriteSnapshot(originalPageCount);
+
+    public void CaptureSnapshotPage(object? snapshotObj, PgHdr page)
+    {
+        if (snapshotObj is not WriteSnapshot snapshot ||
+            page.Pgno == 0 || page.Pgno > snapshot.OriginalPageCount ||
+            snapshot.OriginalData.ContainsKey(page.Pgno))
+        {
+            return;
+        }
+
+        if (snapshot.Released)
+            throw new ObjectDisposedException(nameof(WriteSnapshot));
+
+        var copy = ArrayPool<byte>.Shared.Rent(_szPage);
+        try
+        {
+            Buffer.BlockCopy(page.Data, 0, copy, 0, _szPage);
+            snapshot.OriginalData.Add(page.Pgno, copy);
+        }
+        catch
+        {
+            ArrayPool<byte>.Shared.Return(copy, clearArray: false);
+            throw;
+        }
+    }
+
     public void RestoreSnapshot(object? snapshotObj)
     {
+        if (snapshotObj is WriteSnapshot writeSnapshot)
+        {
+            RestoreWriteSnapshot(writeSnapshot);
+            return;
+        }
+
         if (snapshotObj is not Dictionary<uint, byte[]> snap)
             return;
 
@@ -310,6 +353,67 @@ internal sealed class PCache : IPagerCache
                 _pDirty = newPg;
             }
         }
+    }
+
+    private void RestoreWriteSnapshot(WriteSnapshot snapshot)
+    {
+        var toRemove = new List<uint>();
+        foreach (uint pgno in _pages.Keys)
+        {
+            if (pgno == 0 || pgno > snapshot.OriginalPageCount)
+                toRemove.Add(pgno);
+        }
+        foreach (uint pgno in toRemove)
+            RemoveSnapshotPage(pgno);
+
+        foreach (var entry in snapshot.OriginalData)
+        {
+            if (_pages.TryGetValue(entry.Key, out var page))
+            {
+                Buffer.BlockCopy(entry.Value, 0, page.Data, 0, _szPage);
+                page.BtPageHelper = null;
+                MakeDirty(page);
+                page.Flags |= PageFlags.Dirty;
+                continue;
+            }
+
+            var restored = new PgHdr(_szPage, _szExtra)
+            {
+                Pgno = entry.Key,
+                Cache = this,
+                Flags = PageFlags.Dirty,
+            };
+            Buffer.BlockCopy(entry.Value, 0, restored.Data, 0, _szPage);
+            _pages[entry.Key] = restored;
+            restored.DirtyNext = _pDirty;
+            if (_pDirty != null) _pDirty.DirtyPrev = restored;
+            _pDirty = restored;
+        }
+    }
+
+    public void ReleaseSnapshot(object? snapshotObj)
+    {
+        if (snapshotObj is not WriteSnapshot snapshot || snapshot.Released)
+            return;
+
+        snapshot.Released = true;
+        foreach (byte[] data in snapshot.OriginalData.Values)
+            ArrayPool<byte>.Shared.Return(data, clearArray: false);
+        snapshot.OriginalData.Clear();
+    }
+
+    private void RemoveSnapshotPage(uint pgno)
+    {
+        var page = _pages[pgno];
+        _pages.Remove(pgno);
+        LruRemove(page);
+        if ((page.Flags & PageFlags.Dirty) != 0)
+        {
+            if (page.DirtyPrev != null) page.DirtyPrev.DirtyNext = page.DirtyNext;
+            else _pDirty = page.DirtyNext;
+            if (page.DirtyNext != null) page.DirtyNext.DirtyPrev = page.DirtyPrev;
+        }
+        page.Return();
     }
 
     public int PageCount() => _pages.Count;

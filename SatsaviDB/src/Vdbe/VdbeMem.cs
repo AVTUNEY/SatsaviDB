@@ -230,7 +230,7 @@ public static class VdbeMem
         }
     }
 
-    public static int Compare(Mem lhs, Mem rhs, string? pColl)
+    public static int Compare(in Mem lhs, in Mem rhs, string? pColl)
     {
 
         bool lNull = (lhs.Flags & MemFlags.Null) != 0;

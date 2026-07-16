@@ -4,7 +4,9 @@ namespace SatsaviDB.Utils.Memory;
 
 internal sealed class EphemeralRowFingerprintIndex : Dictionary<RowFingerprint, int>, IPoolable
 {
-    internal const int MaximumRetainedCapacity = 32_768;
+    // Dictionary capacity is prime-rounded; 100k entries currently require
+    // roughly 156k slots, so retain that common workspace but not larger ones.
+    internal const int MaximumRetainedCapacity = 200_000;
 
     public void Reset()
     {
@@ -16,7 +18,9 @@ internal sealed class EphemeralRowFingerprintIndex : Dictionary<RowFingerprint, 
 
 internal static class EphemeralRowFingerprintIndexPool
 {
-    private static readonly ObjectPool<EphemeralRowFingerprintIndex> s_pool = new(maxPoolSize: 256);
+    // Compound queries can require two workspaces concurrently. Keeping the pool
+    // deliberately small bounds retained memory for unusually large result sets.
+    private static readonly ObjectPool<EphemeralRowFingerprintIndex> s_pool = new(maxPoolSize: 2);
 
     internal static EphemeralRowFingerprintIndex Rent() => s_pool.Rent();
 
@@ -29,7 +33,7 @@ internal static class EphemeralRowFingerprintIndexPool
 
 internal sealed class EphemeralRowFingerprintList : List<RowFingerprint>, IPoolable
 {
-    internal const int MaximumRetainedCapacity = 32_768;
+    internal const int MaximumRetainedCapacity = 131_072;
 
     public void Reset()
     {
@@ -41,7 +45,7 @@ internal sealed class EphemeralRowFingerprintList : List<RowFingerprint>, IPoola
 
 internal static class EphemeralRowFingerprintListPool
 {
-    private static readonly ObjectPool<EphemeralRowFingerprintList> s_pool = new(maxPoolSize: 256);
+    private static readonly ObjectPool<EphemeralRowFingerprintList> s_pool = new(maxPoolSize: 2);
 
     internal static EphemeralRowFingerprintList Rent() => s_pool.Rent();
 

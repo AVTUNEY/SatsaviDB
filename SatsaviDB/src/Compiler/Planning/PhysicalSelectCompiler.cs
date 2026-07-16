@@ -295,6 +295,21 @@ internal static partial class PhysicalSelectCompiler
             if (sel.Where != null && cursorMap.Count > 1)
                 SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out earlyWhere, out lateWhere);
 
+            Expr? ftsScanQuery = null;
+            if (cursorMap.Count > 0)
+            {
+                if (TryExtractFtsMatch(earlyWhere, cursorMap[0].cursor, ctx, out var earlyFtsQuery, out var earlyResidual))
+                {
+                    ftsScanQuery = earlyFtsQuery;
+                    earlyWhere = earlyResidual;
+                }
+                else if (TryExtractFtsMatch(lateWhere, cursorMap[0].cursor, ctx, out var lateFtsQuery, out var lateResidual))
+                {
+                    ftsScanQuery = lateFtsQuery;
+                    lateWhere = lateResidual;
+                }
+            }
+
             int skipLabel = b.MakeLabel();
             int outerAdvanceLabel = b.MakeLabel();
             var outerAccess = PlanPhysicalOuterAccess(
@@ -352,6 +367,12 @@ internal static partial class PhysicalSelectCompiler
                 EmitPhysicalHashJoinBuilds(joinAnalysis, cursorMap, ctx, b);
 
                 EmitRTreeFilterIfNeeded(cursorMap[0].cursor, rTreeCursors, sel.Where, ctx, b);
+                if (ftsScanQuery != null && FindTableForCursor(ctx, cursorMap[0].cursor) is { } ftsTable)
+                {
+                    int ftsQueryReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(ftsScanQuery, ftsQueryReg, ctx);
+                    b.AddOp4Str(Opcode.FtsScan, cursorMap[0].cursor, ftsQueryReg, 0, ftsTable.Name);
+                }
                 EmitPhysicalOuterAccessStart(outerAccess, cursorMap, ctx, b);
                 outerInValueAdvanceLabel = outerAccess.InValueAdvanceLabel;
                 outerInValueLoopTop = outerAccess.InValueLoopTop;
@@ -626,7 +647,13 @@ internal static partial class PhysicalSelectCompiler
                             ExprCompiler.CompileWithColumnCache(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx, sorterColumnRegs);
                     }
 
-                    b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                    int sorterInsert = b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
+                    if (emittedSorterCheck ||
+                        sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
+                        sel.Offset == null && !sel.WithTies)
+                    {
+                        b.Vdbe.AOp[sorterInsert].P5 = 1;
+                    }
                 }
             }
             else if (canSkipSorter)

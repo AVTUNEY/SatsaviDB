@@ -402,7 +402,10 @@ public sealed partial class VdbeExecutor
                     if (!hasValidFingerprintSet)
                     {
                         var mergeSet = EphemeralRowFingerprintSetPool.Rent();
-                        var dedupedFingerprints = new List<RowFingerprint>(eph.EphRowCount);
+                        var dedupedFingerprints = EphemeralRowFingerprintListPool.Rent();
+                        bool transferredWorkspaces = false;
+                        try
+                        {
                         if (eph.EphemeralArena is { } existingArena)
                         {
                             int originalCount = existingArena.Count;
@@ -463,11 +466,23 @@ public sealed partial class VdbeExecutor
                             EphemeralRowListPool.Return(eph.EphRows!);
                             eph.EphRows = dedupedRows;
                         }
-                        eph.EphRowFingerprints = dedupedFingerprints;
-                        EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
-                        eph.EphValueSet = null;
-                        EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
-                        eph.EphFingerprintSet = mergeSet;
+                            var oldFingerprints = eph.EphRowFingerprints as EphemeralRowFingerprintList;
+                            eph.EphRowFingerprints = dedupedFingerprints;
+                            EphemeralRowFingerprintListPool.Return(oldFingerprints);
+                            EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                            eph.EphValueSet = null;
+                            EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                            eph.EphFingerprintSet = mergeSet;
+                            transferredWorkspaces = true;
+                        }
+                        finally
+                        {
+                            if (!transferredWorkspaces)
+                            {
+                                EphemeralRowFingerprintListPool.Return(dedupedFingerprints);
+                                EphemeralRowFingerprintSetPool.Return(mergeSet);
+                            }
+                        }
                     }
                     else
                     {
@@ -561,7 +576,12 @@ public sealed partial class VdbeExecutor
                         if (dedup)
                         {
                             var fp = MakeRowFingerprint(rowSpan);
-                            var fingerprints = eph.EphRowFingerprints ??= new List<RowFingerprint>();
+                            var fingerprints = eph.EphRowFingerprints;
+                            if (fingerprints == null)
+                            {
+                                fingerprints = EphemeralRowFingerprintListPool.Rent();
+                                eph.EphRowFingerprints = fingerprints;
+                            }
                             if (eph.EphemeralArena is { } arena)
                             {
                                 var record = SerializeMemRowToArena(rowSpan, arena);
@@ -640,9 +660,20 @@ public sealed partial class VdbeExecutor
             return;
         }
 
-        var rebuiltFingerprints = new List<RowFingerprint>(retainedCount);
-        for (int i = 0; i < retainedCount; i++)
-            rebuiltFingerprints.Add(MakeSerializedRowFingerprint(cursor.GetEphemeralRowSpan(i)));
+        var rebuiltFingerprints = EphemeralRowFingerprintListPool.Rent();
+        try
+        {
+            for (int i = 0; i < retainedCount; i++)
+                rebuiltFingerprints.Add(MakeSerializedRowFingerprint(cursor.GetEphemeralRowSpan(i)));
+        }
+        catch
+        {
+            EphemeralRowFingerprintListPool.Return(rebuiltFingerprints);
+            throw;
+        }
+
+        var oldFingerprints = cursor.EphRowFingerprints as EphemeralRowFingerprintList;
         cursor.EphRowFingerprints = rebuiltFingerprints;
+        EphemeralRowFingerprintListPool.Return(oldFingerprints);
     }
 }

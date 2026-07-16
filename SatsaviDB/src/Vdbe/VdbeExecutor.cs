@@ -2377,6 +2377,10 @@ public sealed partial class VdbeExecutor
                     ExecuteRTreeFilter(in op, aMem);
                     break;
 
+                case Opcode.FtsScan:
+                    ExecuteFtsScan(in op, aMem);
+                    break;
+
                 case Opcode.BuildHashTable:
                     ExecuteBuildHashTable(in op);
                     break;

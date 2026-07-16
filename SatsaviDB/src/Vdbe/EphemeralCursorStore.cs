@@ -72,6 +72,7 @@ internal sealed class EphemeralCursorStore
         Rows = null!;
         EphemeralRecordArenaPool.Return(Arena);
         Arena = null;
+        EphemeralRowFingerprintListPool.Return(RowFingerprints as EphemeralRowFingerprintList);
         RowFingerprints = null;
         EphemeralSetPool.Return(ValueSet as EphemeralStringSet);
         ValueSet = null;
