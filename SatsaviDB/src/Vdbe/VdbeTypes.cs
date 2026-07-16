@@ -362,12 +362,61 @@ public sealed class VdbeCursor
     internal BtCursor? PBtCursor;
     public SorterState? PSorter;
     public object? PVCur;
-    public List<byte[]>? EphRows;
-    public List<RowFingerprint>? EphRowFingerprints;
+    private EphemeralCursorStore? _ephemeralStore;
+    public List<byte[]>? EphRows
+    {
+        get => _ephemeralStore?.Rows;
+        set
+        {
+            if (value == null)
+                throw new InvalidOperationException("Release ephemeral cursor storage through ReleaseEphemeralRows.");
+            if (_ephemeralStore == null)
+                _ephemeralStore = EphemeralCursorStorePool.Rent(value);
+            else
+                _ephemeralStore.Rows = value;
+        }
+    }
+    public List<RowFingerprint>? EphRowFingerprints
+    {
+        get => _ephemeralStore?.RowFingerprints;
+        set
+        {
+            if (_ephemeralStore == null)
+            {
+                if (value == null) return;
+                throw new InvalidOperationException("Ephemeral rows must be initialized before fingerprints.");
+            }
+            _ephemeralStore.RowFingerprints = value;
+        }
+    }
     public int EphReadIdx = -1;
     public int EphScanEnd = int.MaxValue;
-    public HashSet<string>? EphValueSet;
-    public HashSet<RowFingerprint>? EphFingerprintSet;
+    public HashSet<string>? EphValueSet
+    {
+        get => _ephemeralStore?.ValueSet;
+        set
+        {
+            if (_ephemeralStore == null)
+            {
+                if (value == null) return;
+                throw new InvalidOperationException("Ephemeral rows must be initialized before value sets.");
+            }
+            _ephemeralStore.ValueSet = value;
+        }
+    }
+    public HashSet<RowFingerprint>? EphFingerprintSet
+    {
+        get => _ephemeralStore?.FingerprintSet;
+        set
+        {
+            if (_ephemeralStore == null)
+            {
+                if (value == null) return;
+                throw new InvalidOperationException("Ephemeral rows must be initialized before fingerprint sets.");
+            }
+            _ephemeralStore.FingerprintSet = value;
+        }
+    }
     public SatsaviDB.Compiler.IndexInfo? IndexData;
     public SatsaviDB.Compiler.IndexEntry PersistentIndexEntry;
     public bool HasPersistentIndexEntry;
@@ -418,19 +467,20 @@ public sealed class VdbeCursor
         if (PVCur is JsonTableCursorState jsonState)
             jsonState.CloseDocument();
 
-        if (EphRows != null)
-        {
-            if (EphRows is EphemeralRowList erl) erl.Reset();
-            EphemeralRowListPool.Return(EphRows);
-            EphRows = null;
-        }
-
-        EphRowFingerprints = null;
-        EphemeralSetPool.Return(EphValueSet as EphemeralStringSet);
-        EphValueSet = null;
-        EphemeralRowFingerprintSetPool.Return(EphFingerprintSet as EphemeralRowFingerprintSet);
-        EphFingerprintSet = null;
+        var store = _ephemeralStore;
+        _ephemeralStore = null;
+        store?.Release();
     }
+
+    internal void ShareEphemeralRowsFrom(VdbeCursor source)
+    {
+        if (ReferenceEquals(this, source))
+            return;
+        ReleaseEphemeralRows();
+        _ephemeralStore = source._ephemeralStore?.AddReference();
+    }
+
+    internal int EphemeralStoreReferenceCount => _ephemeralStore?.ReferenceCount ?? 0;
 
     internal void ReleaseSorter()
     {

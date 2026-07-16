@@ -257,12 +257,10 @@ public sealed partial class VdbeExecutor
             return;
 
         var destination = _v.ApCsr[op.P1];
+        destination.ShareEphemeralRowsFrom(source);
         destination.ECurType = source.ECurType;
         destination.PBtCursor = source.PBtCursor;
         destination.IsEphemeral = source.IsEphemeral;
-        destination.EphRows = source.EphRows;
-        destination.EphRowFingerprints = source.EphRowFingerprints;
-        destination.EphFingerprintSet = source.EphFingerprintSet;
         destination.NullRow = source.NullRow;
         destination.IsTable = source.IsTable;
         destination.PgnoRoot = source.PgnoRoot;

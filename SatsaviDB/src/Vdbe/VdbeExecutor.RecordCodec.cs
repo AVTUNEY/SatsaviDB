@@ -1281,6 +1281,9 @@ public sealed partial class VdbeExecutor
     }
 
     private static RowFingerprint MakeSerializedRowFingerprint(byte[] data)
+        => MakeSerializedRowFingerprint(data.AsSpan());
+
+    private static RowFingerprint MakeSerializedRowFingerprint(ReadOnlySpan<byte> data)
     {
         if (!TryReadRecordVarInt(data, 0, data.Length, out uint hdrSize, out int pos) ||
             hdrSize > (uint)data.Length)
@@ -1302,7 +1305,7 @@ public sealed partial class VdbeExecutor
             var value = new Mem { Flags = MemFlags.Null };
             try
             {
-                VdbeMem.SerialGet(data.AsSpan((int)dataOff, valueLength), st, ref value);
+                VdbeMem.SerialGet(data.Slice((int)dataOff, valueLength), st, ref value);
                 AddMemToRowFingerprint(ref h1, ref h2, in value, count);
             }
             finally
@@ -1364,6 +1367,9 @@ public sealed partial class VdbeExecutor
     }
 
     internal static bool SerializedRowsEqual(byte[] left, byte[] right)
+        => SerializedRowsEqual(left.AsSpan(), right.AsSpan());
+
+    internal static bool SerializedRowsEqual(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
     {
         if (!TryReadRecordVarInt(left, 0, left.Length, out uint leftHeaderSize, out int leftHeaderPos) ||
             !TryReadRecordVarInt(right, 0, right.Length, out uint rightHeaderSize, out int rightHeaderPos) ||
@@ -1388,8 +1394,8 @@ public sealed partial class VdbeExecutor
             if (leftDataPos + leftLength > left.Length || rightDataPos + rightLength > right.Length)
                 return false;
 
-            var leftValue = left.AsSpan(leftDataPos, leftLength);
-            var rightValue = right.AsSpan(rightDataPos, rightLength);
+            var leftValue = left.Slice(leftDataPos, leftLength);
+            var rightValue = right.Slice(rightDataPos, rightLength);
             if (!SerializedValuesEqual(leftType, leftValue, rightType, rightValue))
                 return false;
 
@@ -1476,6 +1482,28 @@ public sealed partial class VdbeExecutor
         return false;
     }
 
+    private static bool ContainsExactSerializedRow(
+        EphemeralRecordArena rows,
+        List<RowFingerprint> fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        ReadOnlySpan<byte> candidate)
+    {
+        if (!index.TryGetValue(fingerprint, out int firstIndex))
+            return false;
+
+        for (int i = firstIndex; i < rows.Count; i++)
+        {
+            RowFingerprint existing = i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows.GetSpan(i));
+            if (existing.Equals(fingerprint) && SerializedRowsEqual(rows.GetSpan(i), candidate))
+                return true;
+        }
+
+        return false;
+    }
+
     private static void BuildSerializedRowIndex(
         List<byte[]> rows,
         List<RowFingerprint>? fingerprints,
@@ -1530,5 +1558,36 @@ public sealed partial class VdbeExecutor
         for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);
         for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(span.Slice(pos), row[i], types[i]);
         return (record, !aliased);
+    }
+
+    private static EphemeralRecordSlice SerializeMemRowToArena(
+        ReadOnlySpan<Mem> row,
+        EphemeralRecordArena arena)
+    {
+        int nField = row.Length;
+        Span<uint> types = nField <= 64 ? stackalloc uint[64] : new uint[nField];
+        int dataLen = 0;
+        int hdrLen = 0;
+        for (int i = 0; i < nField; i++)
+        {
+            uint type = VdbeMem.SerialType(row[i], 4);
+            types[i] = type;
+            dataLen += VdbeMem.SerialTypeLen(type);
+            hdrLen += VarIntLen(type);
+        }
+
+        int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
+        int hdrSizeVarintLen = VarIntLen((ulong)hdrTotal);
+        if (hdrSizeVarintLen != hdrTotal - hdrLen)
+            hdrTotal = hdrLen + hdrSizeVarintLen;
+
+        var record = arena.Allocate(hdrTotal + dataLen);
+        Span<byte> destination = record.WritableSpan;
+        int pos = WriteVarint(destination, (ulong)hdrTotal);
+        for (int i = 0; i < nField; i++)
+            pos += WriteVarint(destination.Slice(pos), types[i]);
+        for (int i = 0; i < nField; i++)
+            pos += VdbeMem.SerialPut(destination.Slice(pos), row[i], types[i]);
+        return record;
     }
 }

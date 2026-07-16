@@ -211,7 +211,7 @@ public sealed partial class VdbeExecutor
                 var eph = _v.Cursor(op.P1);
                 if (eph?.EphRows == null) break;
                 var subSet = EphemeralRowFingerprintSetPool.Rent();
-                var subRows = EphemeralRowListPool.Rent();
+                var subRows = EphemeralRecordArenaPool.Rent();
                 var subFingerprints = EphemeralRowFingerprintListPool.Rent();
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
@@ -222,17 +222,17 @@ public sealed partial class VdbeExecutor
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
                         var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                         var fp = MakeRowFingerprint(rowSpan);
-                        var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                        var record = SerializeMemRowToArena(rowSpan, subRows);
                         if (subSet.Add(fp) ||
-                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record))
+                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span))
                         {
                             subIndex.TryAdd(fp, subRows.Count);
-                            AddOwnedSerializedEphRow(subRows, record, pooled);
+                            subRows.Commit(record);
                             subFingerprints.Add(fp);
                         }
                         else
                         {
-                            DiscardSerializedRow(record, pooled);
+                            subRows.DiscardLast(record);
                         }
                     }
 
@@ -273,7 +273,7 @@ public sealed partial class VdbeExecutor
                 }
                 finally
                 {
-                    EphemeralRowListPool.Return(subRows);
+                    EphemeralRecordArenaPool.Return(subRows);
                     EphemeralRowFingerprintSetPool.Return(subSet);
                     EphemeralRowFingerprintIndexPool.Return(subIndex);
                     EphemeralRowFingerprintListPool.Return(subFingerprints);
@@ -300,7 +300,7 @@ public sealed partial class VdbeExecutor
                 var eph = _v.Cursor(op.P1);
                 if (eph?.EphRows == null) break;
                 var subSet = EphemeralRowFingerprintSetPool.Rent();
-                var subRows = EphemeralRowListPool.Rent();
+                var subRows = EphemeralRecordArenaPool.Rent();
                 var subFingerprints = EphemeralRowFingerprintListPool.Rent();
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
@@ -311,17 +311,17 @@ public sealed partial class VdbeExecutor
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
                         var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                         var fp = MakeRowFingerprint(rowSpan);
-                        var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                        var record = SerializeMemRowToArena(rowSpan, subRows);
                         if (subSet.Add(fp) ||
-                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record))
+                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span))
                         {
                             subIndex.TryAdd(fp, subRows.Count);
-                            AddOwnedSerializedEphRow(subRows, record, pooled);
+                            subRows.Commit(record);
                             subFingerprints.Add(fp);
                         }
                         else
                         {
-                            DiscardSerializedRow(record, pooled);
+                            subRows.DiscardLast(record);
                         }
                     }
 
@@ -362,7 +362,7 @@ public sealed partial class VdbeExecutor
                 }
                 finally
                 {
-                    EphemeralRowListPool.Return(subRows);
+                    EphemeralRecordArenaPool.Return(subRows);
                     EphemeralRowFingerprintSetPool.Return(subSet);
                     EphemeralRowFingerprintIndexPool.Return(subIndex);
                     EphemeralRowFingerprintListPool.Return(subFingerprints);
