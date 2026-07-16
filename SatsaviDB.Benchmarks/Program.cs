@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Text;
+using BenchmarkDotNet.Running;
 using Microsoft.Data.Sqlite;
 using SatsaviDB;
 using SatsaviDB.Compiler;
@@ -20,6 +21,13 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--benchmarkdotnet", StringComparer.Ordinal))
+        {
+            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(
+                args.Where(static arg => arg != "--benchmarkdotnet").ToArray());
+            return 0;
+        }
+
         var options = BenchmarkOptions.Parse(args);
         string? tempDir = null;
         CountingVfsMetrics? vfsMetrics = options.InstrumentVfs ? new CountingVfsMetrics() : null;
@@ -110,6 +118,7 @@ internal static class Program
             new("function", "like_prefix", "SELECT id FROM bench WHERE name LIKE 'name-12%' ORDER BY id"),
             new("function", "like_prefix_indexed", "SELECT id FROM bench WHERE name LIKE 'name-12%'", SetupSql: "CREATE INDEX IF NOT EXISTS idx_bench_name ON bench(name)"),
             new("function", "string_function", "SELECT lower(name), length(payload) FROM bench WHERE id < 1000"),
+            new("function", "string_concat", "SELECT name || ':' || category FROM bench WHERE id < 1000"),
             new("function", "string_transform_mix", "SELECT upper(name), substr(payload, 1, 8), replace(name, 'name', 'n') FROM bench WHERE id < 1000"),
             new("function", "coalesce_nullif", "SELECT coalesce(note, 'missing'), nullif(category, 7) FROM nullable_data WHERE id < 1000"),
             new("json", "json_extract", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000"),

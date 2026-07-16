@@ -249,7 +249,7 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ConcatOp(Mem a, Mem b, ref Mem res)
+    internal static void ConcatOp(Mem a, Mem b, ref Mem res)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
         {
@@ -257,19 +257,43 @@ public sealed partial class VdbeExecutor
             return;
         }
 
-        VdbeMem.Stringify(ref a);
-        VdbeMem.Stringify(ref b);
-        int lena = a.N, lenb = b.N;
-        int total = lena + lenb;
+        bool releaseA = (a.Flags & (MemFlags.Str | MemFlags.Blob)) == 0;
+        bool releaseB = (b.Flags & (MemFlags.Str | MemFlags.Blob)) == 0;
+        byte[]? aliasScratch = null;
+        try
+        {
+            VdbeMem.Stringify(ref a);
+            VdbeMem.Stringify(ref b);
+            int lena = a.N, lenb = b.N;
+            int total = checked(lena + lenb);
 
-        byte[] buf = new byte[total];
-        if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(buf);
-        if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
-        res.Release();
-        res.Z = buf;
-        res.N = total;
-        res.Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-        res.Enc = 1;
+            bool aliasesInput = res.Z != null &&
+                (ReferenceEquals(res.Z, a.Z) || ReferenceEquals(res.Z, b.Z));
+            Span<byte> destination = aliasesInput
+                ? (aliasScratch = ArrayPool<byte>.Shared.Rent(total)).AsSpan(0, total)
+                : res.PrepareBlobWrite(total);
+            if (a.Z != null && lena > 0)
+                a.Z.AsSpan(0, lena).CopyTo(destination);
+            if (b.Z != null && lenb > 0)
+                b.Z.AsSpan(0, lenb).CopyTo(destination[lena..]);
+
+            if (aliasScratch != null)
+                res.SetStringSpan(destination);
+            else
+            {
+                res.N = total;
+                res.Flags = MemFlags.Str | MemFlags.Term |
+                    (res.Flags & MemFlags.Dyn);
+                res.Enc = TextEncoding.Utf8;
+            }
+        }
+        finally
+        {
+            if (aliasScratch != null)
+                ArrayPool<byte>.Shared.Return(aliasScratch);
+            if (releaseA) a.Release();
+            if (releaseB) b.Release();
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

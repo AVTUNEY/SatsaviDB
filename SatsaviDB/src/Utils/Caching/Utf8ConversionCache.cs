@@ -1,25 +1,37 @@
 namespace SatsaviDB.Utils.Caching;
 
+/// <summary>
+/// A small, bounded cache for UTF-8 values used while executing one statement.
+/// Direct mapping keeps lookup allocation-free and an admission filter avoids
+/// retaining values that occur only once in a scan.
+/// </summary>
 public sealed class Utf8ConversionCache
 {
     private const int DefaultCapacity = 32;
-    
+
     private struct CacheEntry
     {
-        public byte[] KeyBytes;
-        public string Value;
+        internal int Hash;
+        internal byte[]? KeyBytes;
+        internal string? Value;
     }
-    
-    private readonly LinkedList<CacheEntry> _lruList;
-    private readonly Dictionary<int, LinkedListNode<CacheEntry>> _cache;
-    private readonly int _capacity;
-    private readonly object _lock = new();
+
+    private readonly CacheEntry[] _entries;
+    private readonly int[] _seenHashes;
+    private readonly byte[] _seenCounts;
+    private readonly object _gate = new();
+    private readonly int _mask;
+    private int _count;
 
     public Utf8ConversionCache(int capacity = DefaultCapacity)
     {
-        _capacity = Math.Max(8, Math.Min(capacity, 128));
-        _lruList = new LinkedList<CacheEntry>();
-        _cache = new Dictionary<int, LinkedListNode<CacheEntry>>(capacity);
+        int actualCapacity = Math.Clamp(capacity, 8, 128);
+        _entries = new CacheEntry[actualCapacity];
+        _seenHashes = new int[actualCapacity];
+        _seenCounts = new byte[actualCapacity];
+        _mask = (actualCapacity & (actualCapacity - 1)) == 0
+            ? actualCapacity - 1
+            : -1;
     }
 
     public bool TryGetValue(byte[] bytes, int offset, int length, out string? result)
@@ -30,15 +42,13 @@ public sealed class Utf8ConversionCache
             return false;
         }
 
-        int key = GetKey(bytes, offset, length);
-
-        lock (_lock)
+        int hash = GetKey(bytes, offset, length);
+        lock (_gate)
         {
-            if (_cache.TryGetValue(key, out var node))
+            ref CacheEntry entry = ref _entries[Slot(hash)];
+            if (EntryMatches(in entry, hash, bytes, offset, length))
             {
-                _lruList.Remove(node);
-                _lruList.AddFirst(node);
-                result = node.Value.Value;
+                result = entry.Value;
                 return true;
             }
         }
@@ -52,69 +62,73 @@ public sealed class Utf8ConversionCache
         if (bytes == null || length == 0)
             return string.Empty;
 
-        int key = GetKey(bytes, offset, length);
-
-        lock (_lock)
+        int hash = GetKey(bytes, offset, length);
+        lock (_gate)
         {
-            if (_cache.TryGetValue(key, out var node))
-            {
-                var cached = node.Value;
-                if (cached.KeyBytes.Length == length &&
-                    bytes.AsSpan(offset, length).SequenceEqual(cached.KeyBytes))
-                {
-                    _lruList.Remove(node);
-                    _lruList.AddFirst(node);
-                    return cached.Value;
-                }
-            }
+            int slot = Slot(hash);
+            ref CacheEntry entry = ref _entries[slot];
+            if (EntryMatches(in entry, hash, bytes, offset, length))
+                return entry.Value!;
 
-            string str = System.Text.Encoding.UTF8.GetString(bytes, offset, length);
-            
-            byte[] keyBytes = new byte[length];
-            Array.Copy(bytes, offset, keyBytes, 0, length);
-            
-            var entry = new CacheEntry { KeyBytes = keyBytes, Value = str };
-            var newNode = _lruList.AddFirst(entry);
-            _cache[key] = newNode;
+            string value = System.Text.Encoding.UTF8.GetString(bytes, offset, length);
+            if (!ShouldAdmit(hash))
+                return value;
 
-            if (_cache.Count > _capacity)
-            {
-                var lruNode = _lruList.Last!;
-                _lruList.RemoveLast();
-                
-                int lruKey = GetKey(lruNode.Value.KeyBytes, 0, lruNode.Value.KeyBytes.Length);
-                _cache.Remove(lruKey);
-            }
-
-            return str;
+            var keyBytes = new byte[length];
+            bytes.AsSpan(offset, length).CopyTo(keyBytes);
+            if (entry.KeyBytes == null)
+                _count++;
+            entry.Hash = hash;
+            entry.KeyBytes = keyBytes;
+            entry.Value = value;
+            return value;
         }
     }
-    
+
     public (int count, int capacity) GetStats()
     {
-        lock (_lock)
-        {
-            return (_cache.Count, _capacity);
-        }
+        lock (_gate)
+            return (_count, _entries.Length);
     }
 
-    /// <summary>
-    /// Clear the cache.
-    /// </summary>
     public void Clear()
     {
-        lock (_lock)
+        lock (_gate)
         {
-            _lruList.Clear();
-            _cache.Clear();
+            Array.Clear(_entries);
+            Array.Clear(_seenHashes);
+            Array.Clear(_seenCounts);
+            _count = 0;
         }
     }
-    
+
+    private bool ShouldAdmit(int hash)
+    {
+        int slot = Slot(unchecked(hash * 31));
+        if (_seenCounts[slot] != 0 && _seenHashes[slot] == hash)
+        {
+            if (_seenCounts[slot] < byte.MaxValue)
+                _seenCounts[slot]++;
+            return _seenCounts[slot] >= 2;
+        }
+
+        _seenHashes[slot] = hash;
+        _seenCounts[slot] = 1;
+        return false;
+    }
+
+    private static bool EntryMatches(in CacheEntry entry, int hash,
+        byte[] bytes, int offset, int length)
+        => entry.Hash == hash &&
+           entry.KeyBytes is { } keyBytes &&
+           keyBytes.Length == length &&
+           bytes.AsSpan(offset, length).SequenceEqual(keyBytes);
+
+    private int Slot(int hash)
+        => _mask >= 0 ? hash & _mask : (int)((uint)hash % (uint)_entries.Length);
+
     private static int GetKey(byte[] bytes, int offset, int length)
     {
-        if (length == 0)
-            return 0;
-
         unchecked
         {
             int hash = 17;
