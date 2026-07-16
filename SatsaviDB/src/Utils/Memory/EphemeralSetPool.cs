@@ -28,7 +28,7 @@ public static class EphemeralSetPool
 
 
 
-    public static void Return(EphemeralStringSet set)
+    public static void Return(EphemeralStringSet? set)
     {
         if (set != null)
         {
@@ -49,4 +49,3 @@ public static class EphemeralSetPool
         _pool.Clear();
     }
 }
-

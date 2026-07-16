@@ -25,8 +25,6 @@ internal sealed class Wal
     private uint _salt1, _salt2;
     private uint _generation;
     private ulong _snapshotSequence;
-    private bool _readLock;
-
     private readonly Dictionary<uint, uint> _index = new();
     // Checkpoint scratch state is protected by _indexLock. Retaining its
     // capacity avoids rebuilding two potentially large collections on every
@@ -740,7 +738,7 @@ internal sealed class Wal
                     if (truncateRc != ResultCode.OK) return truncateRc;
                 }
 
-                syncRc = _fd.Sync(SyncFlags.Full);
+                syncRc = _fd!.Sync(SyncFlags.Full);
                 if (syncRc != ResultCode.OK) return syncRc;
 
                 return ResultCode.OK;

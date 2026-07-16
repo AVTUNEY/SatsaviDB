@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -12,7 +13,22 @@ internal static class JsonFunctions
     [ThreadStatic]
     private static StringBuilder? _jsonSb;
 
+    [ThreadStatic]
+    private static PathStringCacheEntry[]? _pathStringCache;
+
+    [ThreadStatic]
+    private static int _pathStringCacheNext;
+
+    private struct PathStringCacheEntry
+    {
+        internal byte[]? Buffer;
+        internal int Length;
+        internal string? Value;
+    }
+
     private static readonly JsonSerializerOptions s_jsonOpts = new() { WriteIndented = false };
+    private static readonly ConcurrentDictionary<string, (bool isIndex, string? key, int index)[]>
+        s_pathCache = new(StringComparer.Ordinal);
     internal static void RegisterAll()
     {
         R("json", 1, JsonValidate);
@@ -78,6 +94,31 @@ internal static class JsonFunctions
         return null;
     }
 
+    private static string? PathStr(in Mem value)
+    {
+        if ((value.Flags & MemFlags.Str) == 0 || value.Z == null)
+            return MemStr(value);
+
+        const int CacheSize = 8;
+        var cache = _pathStringCache ??= new PathStringCacheEntry[CacheSize];
+        ReadOnlySpan<byte> utf8 = value.Z.AsSpan(0, value.N);
+        for (int i = 0; i < cache.Length; i++)
+        {
+            ref PathStringCacheEntry entry = ref cache[i];
+            if (entry.Length == value.N && entry.Buffer != null &&
+                utf8.SequenceEqual(entry.Buffer))
+                return entry.Value;
+        }
+
+        string decoded = Encoding.UTF8.GetString(utf8);
+        ref PathStringCacheEntry replacement =
+            ref cache[_pathStringCacheNext++ & (CacheSize - 1)];
+        replacement.Buffer = utf8.ToArray();
+        replacement.Length = value.N;
+        replacement.Value = decoded;
+        return decoded;
+    }
+
     private static bool TryParseJson(string? text, out JsonDocument? doc)
     {
         doc = null;
@@ -88,8 +129,8 @@ internal static class JsonFunctions
 
     private static JsonElement? NavigatePath(JsonElement root, string path)
     {
-        if (!path.StartsWith("$")) return null;
-        var parts = ParsePath(path[1..]);
+        if (path.Length == 0 || path[0] != '$') return null;
+        var parts = GetPathParts(path);
         var cur = root;
         foreach (var part in parts)
         {
@@ -107,6 +148,17 @@ internal static class JsonFunctions
             }
         }
         return cur;
+    }
+
+    private static (bool isIndex, string? key, int index)[] GetPathParts(string path)
+    {
+        if (s_pathCache.TryGetValue(path, out var cached))
+            return cached;
+
+        var parsed = ParsePath(path[1..]).ToArray();
+        if (s_pathCache.Count < 256)
+            s_pathCache.TryAdd(path, parsed);
+        return parsed;
     }
 
     private static List<(bool isIndex, string? key, int index)> ParsePath(string path)
@@ -218,7 +270,7 @@ internal static class JsonFunctions
             JsonElement el = doc!.RootElement;
             if (ctx.ArgCount > 1)
             {
-                string? path = MemStr(args[1]);
+                string? path = PathStr(in args[1]);
                 var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
                 if (nav == null) { ctx.SetNull(); return; }
                 el = nav.Value;
@@ -240,13 +292,34 @@ internal static class JsonFunctions
     private static void JsonExtract(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
-        string? text = MemStr(args[0]);
-        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
-        using (doc)
+        JsonDocument? ownedDocument = null;
+        JsonDocument? doc;
+        if (ctx.Db is SatsaviConnection connection &&
+            (args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        {
+            if (!connection.TryGetCachedJsonDocument(
+                    args[0].Z.AsSpan(0, args[0].N), out doc))
+            {
+                ctx.SetNull();
+                return;
+            }
+        }
+        else
+        {
+            string? text = MemStr(args[0]);
+            if (text == null || !TryParseJson(text, out ownedDocument))
+            {
+                ctx.SetNull();
+                return;
+            }
+            doc = ownedDocument;
+        }
+
+        try
         {
             if (ctx.ArgCount == 2)
             {
-                string? path = MemStr(args[1]);
+                string? path = PathStr(in args[1]);
                 var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
                 if (el == null) ctx.SetNull();
                 else SetFromJsonElement(ctx, el.Value);
@@ -260,13 +333,17 @@ internal static class JsonFunctions
                 for (int i = 1; i < ctx.ArgCount; i++)
                 {
                     if (i > 1) sb.Append(',');
-                    string? path = MemStr(args[i]);
+                    string? path = PathStr(in args[i]);
                     var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
                     sb.Append(el.HasValue ? el.Value.GetRawText() : "null");
                 }
                 sb.Append(']');
                 ctx.SetText(sb.ToString());
             }
+        }
+        finally
+        {
+            ownedDocument?.Dispose();
         }
     }
 
@@ -304,20 +381,45 @@ internal static class JsonFunctions
 
     private static void JsonArrayLength(SatsaviContext ctx, Mem[] args)
     {
-        string? text = MemStr(args[0]);
-        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
-        using (doc)
+        JsonDocument? ownedDocument = null;
+        JsonDocument? doc;
+        if (ctx.Db is SatsaviConnection connection &&
+            (args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        {
+            if (!connection.TryGetCachedJsonDocument(
+                    args[0].Z.AsSpan(0, args[0].N), out doc))
+            {
+                ctx.SetNull();
+                return;
+            }
+        }
+        else
+        {
+            string? text = MemStr(args[0]);
+            if (text == null || !TryParseJson(text, out ownedDocument))
+            {
+                ctx.SetNull();
+                return;
+            }
+            doc = ownedDocument;
+        }
+
+        try
         {
             JsonElement el = doc!.RootElement;
             if (ctx.ArgCount > 1)
             {
-                string? path = MemStr(args[1]);
+                string? path = PathStr(in args[1]);
                 var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
                 if (nav == null) { ctx.SetNull(); return; }
                 el = nav.Value;
             }
             if (el.ValueKind != JsonValueKind.Array) { ctx.SetNull(); return; }
             ctx.SetInt64(el.GetArrayLength());
+        }
+        finally
+        {
+            ownedDocument?.Dispose();
         }
     }
 
@@ -330,7 +432,7 @@ internal static class JsonFunctions
             JsonElement el = doc!.RootElement;
             if (ctx.ArgCount > 1)
             {
-                string? path = MemStr(args[1]);
+                string? path = PathStr(in args[1]);
                 var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
                 if (nav == null) { ctx.SetNull(); return; }
                 el = nav.Value;
@@ -566,7 +668,7 @@ internal static class JsonFunctions
         {
             if (ctx.ArgCount == 2)
             {
-                string? path = MemStr(args[1]);
+                string? path = PathStr(in args[1]);
                 var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
                 if (el == null) ctx.SetNull();
                 else SetFromJsonElementAsJson(ctx, el.Value);
@@ -579,7 +681,7 @@ internal static class JsonFunctions
                 for (int i = 1; i < ctx.ArgCount; i++)
                 {
                     if (i > 1) sb.Append(',');
-                    string? path = MemStr(args[i]);
+                    string? path = PathStr(in args[i]);
                     var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
                     sb.Append(el.HasValue ? el.Value.GetRawText() : "null");
                 }
@@ -724,4 +826,3 @@ internal static class JsonFunctions
     private static void JsonbTvfScalarError(SatsaviContext ctx, Mem[] args)
         => ctx.SetError("json_each() and json_tree() must be used as table-valued functions in a FROM clause");
 }
-

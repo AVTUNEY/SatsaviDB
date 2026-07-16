@@ -29,21 +29,25 @@ public sealed class ParserRecordCodecTests
     }
 
     [Fact]
-    public void SerialGet_RepeatedShortText_ReusesCachedStaticBuffer()
+    public void SerialGet_RepeatedShortText_AdmitsOnSecondUseAndReusesStaticBuffer()
     {
-        var payload = Encoding.UTF8.GetBytes("category");
+        var payload = Encoding.UTF8.GetBytes("two-hit-admission-value");
         var serialType = (uint)(payload.Length * 2 + 13);
         var first = new Mem();
         var second = new Mem();
+        var third = new Mem();
 
         VdbeMem.SerialGet(payload, serialType, ref first);
         VdbeMem.SerialGet(payload, serialType, ref second);
+        VdbeMem.SerialGet(payload, serialType, ref third);
 
         Assert.True(VdbeMem.IsStr(first));
         Assert.True(VdbeMem.IsStr(second));
-        Assert.Same(first.Z, second.Z);
+        Assert.NotSame(first.Z, second.Z);
+        Assert.Same(second.Z, third.Z);
         Assert.Equal(payload.Length, first.N);
         Assert.Equal(payload.Length, second.N);
+        Assert.Equal(payload.Length, third.N);
     }
 
     [Theory]

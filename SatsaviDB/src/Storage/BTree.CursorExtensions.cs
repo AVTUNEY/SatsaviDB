@@ -191,8 +191,8 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
-    public static bool Eof(this BtCursor cur)
-        => cur.EState != CursorState.Valid && cur.EState != CursorState.SkipNext;
+    public static bool Eof(this BtCursor? cur)
+        => cur == null || (cur.EState != CursorState.Valid && cur.EState != CursorState.SkipNext);
 
     public static ResultCode TableMoveto(this BtCursor cur, long intKey, int bias, out int pRes)
     {
@@ -623,6 +623,15 @@ internal static class BtCursorExt
         var pager = bt.Pager!;
 
         bool useCurrentPosition = (flags & (int)BtreeInsertFlags.UseCurrentPosition) != 0;
+        if (HasStalePageMetadata(cur.PPage))
+        {
+            var repositionRc = owner.MoveToRootPub(cur);
+            if (repositionRc != ResultCode.OK && repositionRc != ResultCode.Empty)
+                return repositionRc;
+            useCurrentPosition = false;
+            seekResult = 0;
+            cur.HasCachedCellInfo = false;
+        }
         if (!useCurrentPosition && seekResult == 0 && cur.CurIntKey)
         {
             owner.SeekCount++;
@@ -968,6 +977,22 @@ internal static class BtCursorExt
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(hdr + 3), page.NCell);
         cur.EState = CursorState.Valid;
         return ResultCode.OK;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasStalePageMetadata(MemPage? page)
+    {
+        if (page == null)
+            return false;
+        if (page.Data == null || page.DbPage == null)
+            return true;
+        if (!ReferenceEquals(page, page.DbPage.BtPageHelper))
+            return true;
+
+        int hdr = page.Pgno == 1 ? DbHeader.HeaderSize : 0;
+        var flags = (PageTypeFlags)page.Data[hdr];
+        ushort count = BinaryPrimitives.ReadUInt16BigEndian(page.Data.AsSpan(hdr + 3));
+        return page.Flags != flags || page.NCell != count;
     }
 
     private static ResultCode InsertCell(BtCursor cur, MemPage page,

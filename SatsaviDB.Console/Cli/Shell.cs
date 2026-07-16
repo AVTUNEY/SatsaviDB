@@ -579,7 +579,12 @@ public sealed class Shell : IDisposable
         var tables = new List<string>();
         using (var cmd = _conn.CreateCommand(tableQuery))
         using (var rdr = cmd.ExecuteReader())
-            while (rdr.Read()) tables.Add(rdr.GetString(0));
+            while (rdr.Read())
+            {
+                var table = rdr.GetString(0);
+                if (!string.IsNullOrEmpty(table))
+                    tables.Add(table);
+            }
 
         foreach (var tbl in tables)
         {
@@ -842,4 +847,3 @@ Dot commands (start with '.', one per line):
         _conn?.Dispose();
     }
 }
-

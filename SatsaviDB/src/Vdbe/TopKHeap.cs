@@ -3,7 +3,7 @@ using SatsaviDB.Utils.Common;
 
 namespace SatsaviDB.Vdbe;
 
-public sealed class TopKHeap
+public sealed class TopKHeap : IComparer<int>
 {
     private readonly int[] _heap;
     private int _heapCount;
@@ -129,7 +129,14 @@ public sealed class TopKHeap
             return ld.CompareTo(rd);
         }
 
-        return VdbeMem.Compare(lhs, rhs, null);
+        if ((lhs.Flags & MemFlags.Str) != 0 &&
+            (rhs.Flags & MemFlags.Str) != 0 &&
+            lhs.Z != null && rhs.Z != null)
+        {
+            return lhs.Z.AsSpan(0, lhs.N).SequenceCompareTo(rhs.Z.AsSpan(0, rhs.N));
+        }
+
+        return VdbeMem.Compare(in lhs, in rhs, null);
     }
 
     public bool TryAddRow(int rowIndex)
@@ -185,6 +192,24 @@ public sealed class TopKHeap
         return true;
     }
 
+    public void AddOrReplacePrecheckedRow(Mem[] aMem, int srcBase, int nCols)
+    {
+        if (_sorterState == null)
+            throw new InvalidOperationException("TopK row replacement requires a sorter state.");
+        if (_heapCount < _k)
+        {
+            _sorterState.AddRow(aMem, srcBase, nCols);
+            _heap[_heapCount++] = _sorterState.RowCount - 1;
+            if (_heapCount == _k)
+                BuildHeap();
+            return;
+        }
+
+        int worstIdx = _heap[0];
+        _sorterState.CopyRowInto(worstIdx, aMem, srcBase, nCols);
+        SiftDown(0);
+    }
+
     public int[] ExtractSorted()
     {
         if (_heapCount == 0)
@@ -203,7 +228,7 @@ public sealed class TopKHeap
         int count = Math.Min(_heapCount, destination.Length);
         int[] temp = ArrayPool<int>.Shared.Rent(_heapCount);
         _heap.AsSpan(0, _heapCount).CopyTo(temp);
-        Array.Sort(temp, 0, _heapCount, Comparer<int>.Create(CompareRows));
+        Array.Sort(temp, 0, _heapCount, this);
         temp.AsSpan(0, count).CopyTo(destination);
         ArrayPool<int>.Shared.Return(temp);
         return count;
@@ -238,4 +263,6 @@ public sealed class TopKHeap
     }
 
     public int Count => _heapCount;
+
+    int IComparer<int>.Compare(int left, int right) => CompareRows(left, right);
 }

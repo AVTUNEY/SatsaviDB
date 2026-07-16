@@ -164,12 +164,12 @@ public sealed partial class VdbeExecutor
 
     private void CleanupHashTables()
     {
-        foreach (var hashTable in _hashTables.Values)
+        foreach (var hashTable in _frame.HashTables.Values)
         {
             HashTablePool.Return(hashTable);
         }
 
-        _hashTables.Clear();
+        _frame.HashTables.Clear();
     }
 
     private void ExecuteTableAgg(TableAggSpec spec, int cursor, int resultBase)
@@ -214,10 +214,11 @@ public sealed partial class VdbeExecutor
             }
             else if (cur?.IsEphemeral == true && cur.EphRows != null)
             {
-                int rowLimit = Math.Min(cur.EphScanEnd, cur.EphRows.Count);
+                int rowLimit = Math.Min(cur.EphScanEnd, cur.EphRowCount);
                 for (int rowIdx = 0; rowIdx < rowLimit; rowIdx++)
                 {
-                    var rowBytes = cur.EphRows[rowIdx];
+                    cur.LoadEphemeralRow(rowIdx);
+                    var rowBytes = cur.ARow!;
                     cur.EphReadIdx = rowIdx;
                     cur.NullRow = false;
                     cur.ARow = rowBytes;
@@ -1346,18 +1347,9 @@ public sealed partial class VdbeExecutor
         => right > 0 ? left > long.MaxValue - right
            : right < 0 && left < long.MinValue - right;
 
-    private void ExecuteBuildHashTable(HashJoinSpec spec, Mem[] aMem)
-    {
-        if (!_hashTables.TryGetValue(spec.HashTableId, out _))
-        {
-            var hashTable = HashTablePool.Rent(spec.EstimatedRows);
-            _hashTables[spec.HashTableId] = hashTable;
-        }
-    }
-
     private void AddRowToHashTable(int hashTableId, ulong hashKey, Mem[] aMem, int firstValReg, int valueCount)
     {
-        if (!_hashTables.TryGetValue(hashTableId, out var hashTable))
+        if (!_frame.HashTables.TryGetValue(hashTableId, out var hashTable))
             return;
 
         var valuesArr = HashJoinTable.RentValues(valueCount);

@@ -33,4 +33,7 @@ internal static partial class DmlCompiler
 
     private static QueryPlan SelectQueryPlan(List<WhereTerm> terms, string tableName, TableInfo table, DatabaseSchema schema)
         => PhysicalSelectCompiler.SelectQueryPlan(terms, tableName, table, schema);
+
+    private static void MarkUntrackedResidualIfNeeded(Expr? where, QueryPlan plan)
+        => PhysicalSelectCompiler.MarkUntrackedResidualIfNeeded(where, plan);
 }

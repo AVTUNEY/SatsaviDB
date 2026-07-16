@@ -101,4 +101,27 @@ public class PoolingTests : IDisposable
         Assert.NotNull(ctx2);
         Assert.Null(ctx2.UserData);
     }
+
+    [Fact]
+    public void ObjectPool_RepeatedRentAndReturn_DoesNotExhaustCapacityAccounting()
+    {
+        var pool = new ObjectPool<TestPoolable>(maxPoolSize: 2);
+
+        for (int iteration = 0; iteration < 1_000; iteration++)
+        {
+            var item = pool.Rent();
+            item.Value = iteration;
+            pool.Return(item);
+            Assert.Equal(1, pool.PooledCount);
+        }
+
+        Assert.Equal(0, pool.Rent().Value);
+        Assert.Equal(0, pool.PooledCount);
+    }
+
+    private sealed class TestPoolable : IPoolable
+    {
+        public int Value { get; set; }
+        public void Reset() => Value = 0;
+    }
 }

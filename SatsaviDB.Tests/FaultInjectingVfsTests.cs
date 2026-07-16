@@ -273,6 +273,43 @@ public sealed class FaultInjectingVfsTests
         RunAtomicCommitFaultCampaign("wal", Assert.IsType<FaultIoRule>(ruleValue));
     }
 
+    [Theory]
+    [InlineData("delete", (int)FaultIoOperation.Write, (int)FaultFileRole.MainJournal, (int)FaultIoEffect.ReturnError)]
+    [InlineData("delete", (int)FaultIoOperation.Write, (int)FaultFileRole.MainJournal, (int)FaultIoEffect.ShortWrite)]
+    [InlineData("delete", (int)FaultIoOperation.Sync, (int)FaultFileRole.MainJournal, (int)FaultIoEffect.ReturnError)]
+    [InlineData("delete", (int)FaultIoOperation.Write, (int)FaultFileRole.MainDatabase, (int)FaultIoEffect.ReturnError)]
+    [InlineData("delete", (int)FaultIoOperation.Sync, (int)FaultFileRole.MainDatabase, (int)FaultIoEffect.ReturnError)]
+    [InlineData("wal", (int)FaultIoOperation.Write, (int)FaultFileRole.Wal, (int)FaultIoEffect.ReturnError)]
+    [InlineData("wal", (int)FaultIoOperation.Write, (int)FaultFileRole.Wal, (int)FaultIoEffect.ShortWrite)]
+    [InlineData("wal", (int)FaultIoOperation.Write, (int)FaultFileRole.Wal, (int)FaultIoEffect.TornWrite)]
+    [InlineData("wal", (int)FaultIoOperation.Sync, (int)FaultFileRole.Wal, (int)FaultIoEffect.ReturnError)]
+    public void EveryMatchingCommitOccurrence_PreservesAtomicRecovery(
+        string journalMode,
+        int operationValue,
+        int roleValue,
+        int effectValue)
+    {
+        var operation = (FaultIoOperation)operationValue;
+        var role = (FaultFileRole)roleValue;
+        var effect = (FaultIoEffect)effectValue;
+        int occurrences = CountCommitOperations(journalMode, operation, role);
+        Assert.True(occurrences > 0,
+            $"The successful {journalMode} commit did not issue {operation} for {role}.");
+
+        for (int occurrence = 1; occurrence <= occurrences; occurrence++)
+        {
+            RunAtomicCommitFaultCampaign(journalMode, new FaultIoRule(
+                operation,
+                Occurrence: occurrence,
+                FileRole: role,
+                Effect: effect,
+                ResultCode: operation == FaultIoOperation.Write && role == FaultFileRole.MainDatabase
+                    ? ResultCode.Full
+                    : ResultCode.IoErr,
+                PartialBytes: effect == FaultIoEffect.ReturnError ? 0 : 16));
+        }
+    }
+
     [Fact]
     public void WalCreationHeaderWriteFault_IsReportedAndLeavesDatabaseReadable()
     {
@@ -530,6 +567,49 @@ public sealed class FaultInjectingVfsTests
         finally
         {
             vfs.Disarm();
+            SatsaviConnection.VirtualFileSystemFactory = null;
+            connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    private static int CountCommitOperations(
+        string journalMode,
+        FaultIoOperation operation,
+        FaultFileRole role)
+    {
+        string directory = NewDirectory();
+        string path = Path.Combine(directory, $"{journalMode}-count.satsavi");
+        var vfs = new FaultInjectingVfs(new DefaultVfs(), seed: 97,
+            journalMode: journalMode, durabilityMode: "FULL");
+        SatsaviConnection? connection = null;
+        try
+        {
+            SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
+            connection = new SatsaviConnection(path);
+            connection.Open();
+            if (journalMode == "wal")
+            {
+                DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(connection, "PRAGMA wal_autocheckpoint=0");
+            }
+            DbHelper.Exec(connection,
+                "CREATE TABLE durable(id INTEGER PRIMARY KEY, value TEXT)");
+            DbHelper.Exec(connection, "INSERT INTO durable VALUES (1, 'baseline')");
+            if (journalMode == "wal")
+                DbHelper.Query(connection, "PRAGMA wal_checkpoint(TRUNCATE)");
+
+            vfs.ClearLog();
+            DbHelper.Exec(connection, "BEGIN");
+            DbHelper.Exec(connection, "UPDATE durable SET value='changed' WHERE id=1");
+            DbHelper.Exec(connection, "INSERT INTO durable VALUES (2, 'two')");
+            DbHelper.Exec(connection, "INSERT INTO durable VALUES (3, 'three')");
+            DbHelper.Exec(connection, "COMMIT");
+
+            return vfs.Events.Count(e => e.Operation == operation && e.FileRole == role);
+        }
+        finally
+        {
             SatsaviConnection.VirtualFileSystemFactory = null;
             connection?.Dispose();
             DbHelper.DeleteDirectoryRecursive(directory);

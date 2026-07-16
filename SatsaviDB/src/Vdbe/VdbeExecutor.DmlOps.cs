@@ -1,0 +1,373 @@
+using System.Buffers;
+using SatsaviDB.Compiler;
+using SatsaviDB.Storage;
+using SatsaviDB.Utils.Memory;
+
+namespace SatsaviDB.Vdbe;
+
+public sealed partial class VdbeExecutor
+{
+    private bool ExecuteInsert(in VdbeOp op, Mem[] aMem)
+    {
+        do
+        {
+            if (_v.Db is SatsaviConnection qoConn && qoConn.QueryOnly)
+                throw new InvalidOperationException("attempt to write a readonly database");
+            var cur = _v.Cursor(op.P1);
+            if (cur == null) break;
+
+            long rowid = op.Opcode == Opcode.InsertInt
+                ? (long)op.P3
+                : aMem[op.P3].I;
+            ref var recMem = ref aMem[op.P2];
+            byte[]? recDataBuf = recMem.Z;
+            int recDataLen = recMem.N;
+            if (recDataBuf == null)
+            {
+                _v.NChange++;
+                break;
+            }
+
+            if (cur.FtsTable != null)
+            {
+                var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
+                cur.FtsTable.Remove(rowid);
+                cur.FtsTable.Index(rowid, vals);
+                _v.NChange++;
+                if (_v.Db is SatsaviConnection connFts)
+                {
+                    connFts.InvalidateFtsCaches();
+                    connFts.LastInsertRowid = rowid;
+                    connFts.Changes++;
+                    connFts.TotalChanges++;
+                }
+
+                break;
+            }
+
+            if (cur.RTreeTable != null)
+            {
+                var vals = DecodeRecordDoubles(recDataBuf.AsSpan(0, recDataLen));
+                if (vals.Length > 0)
+                {
+                    var coords = vals.Length > 1 ? vals[1..] : vals;
+                    cur.RTreeTable.Entries[rowid] = coords;
+                    if (rowid > cur.RTreeTable.MaxRowid) cur.RTreeTable.MaxRowid = rowid;
+                }
+
+                _v.NChange++;
+                if (_v.Db is SatsaviConnection connRt)
+                {
+                    connRt.LastInsertRowid = rowid;
+                    connRt.Changes++;
+                    connRt.TotalChanges++;
+                }
+
+                break;
+            }
+
+            if (cur.IsEphemeral && cur.EphRows != null)
+            {
+                byte[] recDataEph = ArrayPool<byte>.Shared.Rent(recDataLen);
+                recDataBuf.AsSpan(0, recDataLen).CopyTo(recDataEph);
+                if (cur.EphRows is EphemeralRowList ephRows)
+                    ephRows.AddPooled(recDataEph);
+                else
+                    cur.EphRows.Add(recDataEph);
+                EphemeralRowFingerprintListPool.Return(
+                    cur.EphRowFingerprints as EphemeralRowFingerprintList);
+                cur.EphRowFingerprints = null;
+                EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
+                cur.EphValueSet = null;
+                EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
+                cur.EphFingerprintSet = null;
+                _v.NChange++;
+                break;
+            }
+
+            if (cur.PBtCursor != null)
+            {
+                var payload = new BtreePayload
+                {
+                    NKey = rowid,
+                    PData = recDataBuf,
+                    NData = recDataLen,
+                };
+                int insertFlags = 0;
+                bool replacesCurrentRow = false;
+                if ((op.P5 & VdbeOpFlags.InsertUseCurrentPosition) != 0 &&
+                    cur.PBtCursor.EState == CursorState.Valid &&
+                    cur.PBtCursor.IntegerKey() == rowid)
+                {
+                    insertFlags = (int)BtreeInsertFlags.UseCurrentPosition;
+                    replacesCurrentRow = true;
+                }
+                var irc = cur.PBtCursor.Insert(payload, insertFlags, 0);
+                if (irc != ResultCode.OK)
+                {
+                    _v.Rc = (int)irc;
+                    _v.ZErrMsg = $"Insert failed: {irc}";
+                    return false;
+                }
+
+                if (replacesCurrentRow)
+                {
+                    InvalidateRowidPayloadCache(cur.PgnoRoot, rowid);
+                }
+                else
+                {
+                    if (_v.Db is SatsaviConnection rowidConn)
+                        rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                    ClearRowidExistsCaches(cur.PgnoRoot);
+                }
+            }
+
+            InvalidateCursorRowCache(cur);
+            _v.CacheCtr++;
+            _v.NChange++;
+            if (_v.Db is SatsaviConnection connIns)
+            {
+                connIns.LastInsertRowid = rowid;
+                connIns.Changes++;
+                connIns.TotalChanges++;
+            }
+
+            break;
+
+        } while (false);
+        return true;
+    }
+
+    private bool ExecuteDelete(in VdbeOp op)
+    {
+        do
+        {
+            var cur = _v.Cursor(op.P1);
+            if (cur?.FtsTable != null)
+            {
+                cur.FtsTable.Remove(cur.FtsCurrentRowid);
+                _v.NChange++;
+                if (_v.Db is SatsaviConnection connFtsDel)
+                {
+                    connFtsDel.InvalidateFtsCaches();
+                    connFtsDel.Changes++;
+                    connFtsDel.TotalChanges++;
+                }
+
+                break;
+            }
+
+            if (cur?.RTreeTable != null)
+            {
+                cur.RTreeTable.Entries.Remove(cur.RTreeCurrentRowid);
+                _v.NChange++;
+                if (_v.Db is SatsaviConnection connRtDel)
+                {
+                    connRtDel.Changes++;
+                    connRtDel.TotalChanges++;
+                }
+
+                break;
+            }
+
+            if (cur?.PBtCursor != null)
+            {
+                var drc = cur.PBtCursor.Delete(op.P2);
+                if (drc == ResultCode.OK)
+                {
+                    if (_v.Db is SatsaviConnection rowidConn)
+                        rowidConn.InvalidateRowidCache(cur.PgnoRoot);
+                    ClearRowidExistsCaches(cur.PgnoRoot);
+                    _v.NChange++;
+                    if (_v.Db is SatsaviConnection connDel)
+                    {
+                        connDel.Changes++;
+                        connDel.TotalChanges++;
+                    }
+                }
+                else
+                {
+                    _v.Rc = (int)drc;
+                    _v.ZErrMsg = $"Delete failed: {drc}";
+                    return false;
+                }
+
+                InvalidateCursorRowCache(cur);
+                _v.CacheCtr++;
+            }
+            else
+            {
+                _v.NChange++;
+                if (_v.Db is SatsaviConnection connDel2)
+                {
+                    connDel2.Changes++;
+                    connDel2.TotalChanges++;
+                }
+            }
+
+            break;
+
+        } while (false);
+        return true;
+    }
+
+    private bool ExecuteIndexInsert(in VdbeOp op, Mem[] aMem)
+    {
+        do
+        {
+            var cur = _v.Cursor(op.P1);
+            if (cur?.IndexData == null) break;
+            int nCols = op.P3;
+            long rowid = IntVal(aMem[op.P2 + nCols]);
+            if (UsesNativePersistentIndex(cur))
+            {
+                var nativeKeys = aMem.AsSpan(op.P2, nCols);
+                bool anyNull = false;
+                for (int i = 0; i < nativeKeys.Length; i++)
+                {
+                    if ((nativeKeys[i].Flags & MemFlags.Null) == 0) continue;
+                    anyNull = true;
+                    break;
+                }
+                if (cur.IndexData.Unique && !anyNull)
+                {
+                    var conflictRc = PersistentIndexStore.HasPrefixConflict(
+                        cur.PBtCursor!, cur.IndexData, nativeKeys, rowid,
+                        out bool conflict);
+                    if (conflictRc != ResultCode.OK)
+                    {
+                        _v.ZErrMsg = $"persistent index conflict probe failed: {conflictRc}";
+                        _v.Rc = (int)conflictRc;
+                        _v.EVdbeState = VdbeState.Halt;
+                        return false;
+                    }
+                    if (conflict)
+                    {
+                        string colName = cur.IndexData.Columns.Count > 0
+                            ? cur.IndexData.Columns[0]
+                            : "?";
+                        throw new SatsaviException(
+                            $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
+                    }
+                }
+                var nativeInsertRc = PersistentIndexStore.Upsert(
+                    cur.PBtCursor!, nativeKeys, rowid);
+                if (nativeInsertRc != ResultCode.OK)
+                {
+                    _v.ZErrMsg = $"persistent index insert failed: {nativeInsertRc}";
+                    _v.Rc = (int)nativeInsertRc;
+                    _v.EVdbeState = VdbeState.Halt;
+                    return false;
+                }
+                cur.IndexData.MarkStorageStale();
+                break;
+            }
+            var keys = new global::SatsaviDB.Vdbe.Mem[nCols];
+            for (int i = 0; i < nCols; i++)
+                keys[i] = Mem.CloneMem(aMem[op.P2 + i]);
+
+            if (cur.IndexData.Unique && nCols > 0)
+            {
+                bool anyNull = false;
+                for (int i = 0; i < nCols; i++)
+                    if ((keys[i].Flags & MemFlags.Null) != 0)
+                    {
+                        anyNull = true;
+                        break;
+                    }
+
+                if (!anyNull)
+                {
+                    int chkPos = cur.IndexData.FindFirstGE(keys, nCols);
+                    if (chkPos < cur.IndexData.Entries.Count)
+                    {
+                        var existing = cur.IndexData.Entries[chkPos];
+                        if (SatsaviDB.Compiler.IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0
+                            && existing.Rowid != rowid)
+                        {
+                            string colName = cur.IndexData.Columns.Count > 0
+                                ? cur.IndexData.Columns[0]
+                                : "?";
+                            throw new SatsaviDB.SatsaviException(
+                                $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
+                        }
+                    }
+                }
+            }
+
+            int pos = cur.IndexData.FindInsertPos(keys, rowid, nCols);
+            if (cur.PBtCursor != null)
+            {
+                var persistRc = PersistentIndexStore.Upsert(cur.PBtCursor, keys, rowid);
+                if (persistRc != ResultCode.OK)
+                {
+                    _v.ZErrMsg = $"persistent index insert failed: {persistRc}";
+                    _v.Rc = (int)persistRc;
+                    _v.EVdbeState = VdbeState.Halt;
+                    return false;
+                }
+            }
+            var entry = new IndexEntry(keys, rowid);
+            if (pos == cur.IndexData.Entries.Count)
+                cur.IndexData.Entries.Add(entry);
+            else
+                cur.IndexData.Entries.Insert(pos, entry);
+            if (_v.Db is SatsaviConnection idxInsertConn)
+                idxInsertConn.RecordIndexInsert(cur.IndexData, entry);
+            cur.IndexData.InvalidateExactKeyCache(suppressRebuild: true);
+            break;
+
+        } while (false);
+        return true;
+    }
+
+    private bool ExecuteIndexDelete(in VdbeOp op, Mem[] aMem)
+    {
+        do
+        {
+            var cur = _v.Cursor(op.P1);
+            if (cur?.IndexData == null) break;
+            int nCols = op.P3;
+            long rowid = IntVal(aMem[op.P2 + nCols]);
+            if (UsesNativePersistentIndex(cur))
+            {
+                var nativeDeleteRc = PersistentIndexStore.Delete(
+                    cur.PBtCursor!, aMem.AsSpan(op.P2, nCols), rowid);
+                if (nativeDeleteRc != ResultCode.OK &&
+                    nativeDeleteRc != ResultCode.NotFound)
+                {
+                    _v.ZErrMsg = $"persistent index delete failed: {nativeDeleteRc}";
+                    _v.Rc = (int)nativeDeleteRc;
+                    _v.EVdbeState = VdbeState.Halt;
+                    return false;
+                }
+                cur.IndexData.MarkStorageStale();
+                break;
+            }
+            var keys = FillSearchKeyBuf(aMem, op.P2, nCols);
+            int pos = cur.IndexData.FindExact(keys, rowid, nCols);
+            if (pos >= 0)
+            {
+                var removed = cur.IndexData.Entries[pos];
+                if (cur.PBtCursor != null)
+                {
+                    var persistRc = PersistentIndexStore.Delete(cur.PBtCursor, keys, rowid);
+                    if (persistRc != ResultCode.OK)
+                    {
+                        _v.ZErrMsg = $"persistent index delete failed: {persistRc}";
+                        _v.Rc = (int)persistRc;
+                        _v.EVdbeState = VdbeState.Halt;
+                        return false;
+                    }
+                }
+                cur.IndexData.Entries.RemoveAt(pos);
+                if (_v.Db is SatsaviConnection idxDeleteConn)
+                    idxDeleteConn.RecordIndexDelete(cur.IndexData, removed);
+                cur.IndexData.InvalidateExactKeyCache(suppressRebuild: true);
+            }
+
+            break;
+        } while (false);
+        return true;
+    }
+}

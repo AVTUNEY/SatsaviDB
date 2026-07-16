@@ -21,7 +21,7 @@ Before publishing a release, add an immutable `.satsavi` fixture under `SatsaviD
 - both an empty and populated freelist;
 - the release number and SHA-256 hash in `manifest.json`.
 
-Compatibility tests must open every fixture read-only in intent, run `PRAGMA integrity_check`, verify its manifest queries, back it up, and restore that backup. Fixtures are never regenerated in place. The current repository predates a published immutable fixture; the first release produced from this policy establishes `v1` and must commit its fixture before tagging.
+Compatibility tests must open every fixture read-only in intent, run `PRAGMA integrity_check`, verify its manifest queries, back it up, and restore that backup. Fixtures are never regenerated in place. The repository contains the immutable `v1.0/basic.satsavi` fixture and its SHA-256 manifest. Every release must add a new fixture directory before tagging; an existing fixture or manifest must never be rewritten.
 
 ## Migration protocol
 

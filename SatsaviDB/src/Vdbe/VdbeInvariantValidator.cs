@@ -37,14 +37,17 @@ public static class VdbeInvariantValidator
         for (int pc = 0; pc < nOp; pc++)
         {
             ref readonly var op = ref ops[pc];
-            if (DeclaresCursor(op.Opcode))
+            if (!OpcodeCatalog.TryGet(op.Opcode, out var metadata))
+                throw Fail($"{programName}[{pc}]: unknown opcode value {(int)op.Opcode}");
+            if (metadata.DeclaresCursor)
                 effectiveCursorCount = Math.Max(effectiveCursorCount, op.P1 + 1);
         }
 
         for (int pc = 0; pc < nOp; pc++)
         {
             ref readonly var op = ref ops[pc];
-            if (IsUnsupported(op.Opcode))
+            var metadata = OpcodeCatalog.Get(op.Opcode);
+            if (!metadata.Supported)
                 throw Fail($"{programName}[{pc}]: unsupported opcode {op.Opcode}");
 
             ValidateJumpTargets(op, pc, nOp, programName);
@@ -264,6 +267,9 @@ public static class VdbeInvariantValidator
             case Opcode.NewRowid:
                 CheckReg(op.P2, pc, "P2", nMem, programName);
                 break;
+            case Opcode.FtsScan:
+                CheckReg(op.P2, pc, "P2", nMem, programName);
+                break;
             case Opcode.RowidListAdd:
                 CheckReg(op.P1, pc, "P1", nMem, programName);
                 CheckReg(op.P2, pc, "P2", nMem, programName);
@@ -364,37 +370,12 @@ public static class VdbeInvariantValidator
             case Opcode.EphClear:
             case Opcode.ResetSorter:
             case Opcode.RTreeFilter:
+            case Opcode.FtsScan:
             case Opcode.PatchRecord:
                 CheckCursor(op.P1, pc, "P1", nCursor, programName);
                 break;
         }
     }
-
-    private static bool DeclaresCursor(Opcode opcode) => opcode switch
-    {
-        Opcode.OpenRead or
-        Opcode.OpenWrite or
-        Opcode.OpenDup or
-        Opcode.OpenAutoindex or
-        Opcode.OpenEphemeral or
-        Opcode.OpenPseudo or
-        Opcode.ReopenIdx or
-        Opcode.SorterOpen or
-        Opcode.OpenIndex => true,
-        _ => false,
-    };
-
-    private static bool IsUnsupported(Opcode opcode) => opcode switch
-    {
-        Opcode.FkCheck2 or
-        Opcode.FtsInsert or
-        Opcode.FtsDelete or
-        Opcode.FtsScan or
-        Opcode.RTreeInsert or
-        Opcode.RTreeDelete or
-        Opcode.RTreeScan => true,
-        _ => false
-    };
 
     private static void CheckTarget(int target, int pc, string operand, int nOp, string programName)
     {

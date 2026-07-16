@@ -1628,6 +1628,28 @@ public class QueryOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_CoveringIndex_RefreshesMirrorAfterUnrelatedSchemaChange()
+    {
+        DbHelper.Exec(_conn,
+            "CREATE TABLE bench_stale(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn,
+            "CREATE INDEX idx_bench_stale_category_amount ON bench_stale(category, amount)");
+        DbHelper.Exec(_conn, @"
+            INSERT INTO bench_stale VALUES
+            (1, 1, 10), (2, 1, 20), (3, 2, 7), (4, 2, 8)");
+
+        DbHelper.Exec(_conn, "CREATE TABLE unrelated(id INTEGER PRIMARY KEY, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_unrelated_note ON unrelated(note)");
+
+        var rows = DbHelper.Query(_conn,
+            "SELECT category, COUNT(*), SUM(amount) FROM bench_stale GROUP BY category ORDER BY category");
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(["1", "2", "30"], rows[0]);
+        Assert.Equal(["2", "2", "15"], rows[1]);
+    }
+
+    [Fact]
     public void Simple_Derived_Table_Flattening_Preserves_Join_Result()
     {
         DbHelper.Exec(_conn, "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)");

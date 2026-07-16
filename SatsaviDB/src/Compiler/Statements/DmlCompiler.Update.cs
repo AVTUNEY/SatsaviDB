@@ -368,6 +368,7 @@ internal static partial class DmlCompiler
             var updQPlan = (!hasFrom && upd.Where != null)
                 ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table!, schema)
                 : new QueryPlan();
+            MarkUntrackedResidualIfNeeded(upd.Where, updQPlan);
             bool canUseRowidFastUpdate =
                 updQPlan.Type == QueryPlan.PlanType.RowidEquality &&
                 CanUseRowidUpdateFastPath(upd, table!, schema, allIndexes);
@@ -395,6 +396,7 @@ internal static partial class DmlCompiler
             else if (updQPlan.Type == QueryPlan.PlanType.RowidRange)
             {
                 int exitLU = b.MakeLabel();
+                int rangeUpdateRowidsReg = ctx.AllocTemp();
 
                 if (updQPlan.LowerBound != null)
                 {
@@ -420,27 +422,32 @@ internal static partial class DmlCompiler
                     b.AddOp3(stopOpU, rowidRegU2, exitLU, upperRegU);
                 }
 
-                if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
-                {
-                    int condRegU = ctx.AllocTemp();
-                    ExprCompiler.Compile(upd.Where, condRegU, ctx);
-                    int skipLU = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, condRegU, skipLU);
-                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
-                    EmitUpdateBody();
-                    b.ResolveLabel(skipLU);
-                }
-                else
-                {
-                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
-                    int currentRowidReg = ctx.AllocTemp();
-                    b.AddOp2(Opcode.Rowid, cursor, currentRowidReg);
-                    EmitUpdateBody();
-                    b.AddOp4Int(Opcode.SeekGT, cursor, exitLU, currentRowidReg, 1);
-                    b.AddOp2(Opcode.Goto, 0, loopTopU);
-                }
-
+                int skipCollectLU = b.MakeLabel();
+                int conditionRegU = ctx.AllocTemp();
+                ExprCompiler.Compile(upd.Where!, conditionRegU, ctx);
+                b.AddOp2(Opcode.IfNot, conditionRegU, skipCollectLU);
+                int collectRowidRegU = ctx.AllocTemp();
+                b.AddOp2(Opcode.Rowid, cursor, collectRowidRegU);
+                b.AddOp2(Opcode.RowidListAdd, rangeUpdateRowidsReg, collectRowidRegU);
+                b.ResolveLabel(skipCollectLU);
+                b.AddOp2(Opcode.Next, cursor, loopTopU);
                 b.ResolveLabel(exitLU);
+
+                int drainEndLU = b.MakeLabel();
+                int drainTopLU = b.Vdbe.NOp;
+                int updateRowidReg = ctx.AllocTemp();
+                b.AddOp3(Opcode.RowidListRead, rangeUpdateRowidsReg, drainEndLU, updateRowidReg);
+                int seekSkipLU = b.MakeLabel();
+                b.AddOp3(Opcode.SeekRowid, cursor, seekSkipLU, updateRowidReg);
+                if (limitReg >= 0)
+                {
+                    b.AddOp3(Opcode.Ge, limitCountReg, drainEndLU, limitReg);
+                    b.AddOp2(Opcode.AddImm, limitCountReg, 1);
+                }
+                EmitUpdateBody();
+                b.ResolveLabel(seekSkipLU);
+                b.AddOp2(Opcode.Goto, 0, drainTopLU);
+                b.ResolveLabel(drainEndLU);
             }
             else if ((updQPlan.Type == QueryPlan.PlanType.IndexEquality ||
                       updQPlan.Type == QueryPlan.PlanType.IndexRange) &&

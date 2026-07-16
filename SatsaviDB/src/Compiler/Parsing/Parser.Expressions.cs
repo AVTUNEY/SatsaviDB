@@ -19,8 +19,6 @@ public sealed partial class Parser
 
             _tok.Next();
 
-            bool negated = false;
-
             if (op == "NOT")
             {
 

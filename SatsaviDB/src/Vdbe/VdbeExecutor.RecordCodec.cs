@@ -155,7 +155,7 @@ public sealed partial class VdbeExecutor
                 break;
             }
 
-            v = (v << 7) | (ulong)(b & 0x7f);
+            v = (v << 7) | (byte)(b & 0x7f);
             if ((b & 0x80) == 0) break;
         }
 
@@ -174,7 +174,7 @@ public sealed partial class VdbeExecutor
                 break;
             }
 
-            v = (v << 7) | (ulong)(b & 0x7f);
+            v = (v << 7) | (byte)(b & 0x7f);
             if ((b & 0x80) == 0) break;
         }
 
@@ -1280,80 +1280,45 @@ public sealed partial class VdbeExecutor
         }
     }
 
-    private static Mem[] DeserializeEphRow(byte[] data)
+    private static RowFingerprint MakeSerializedRowFingerprint(byte[] data)
+        => MakeSerializedRowFingerprint(data.AsSpan());
+
+    private static RowFingerprint MakeSerializedRowFingerprint(ReadOnlySpan<byte> data)
     {
         if (!TryReadRecordVarInt(data, 0, data.Length, out uint hdrSize, out int pos) ||
             hdrSize > (uint)data.Length)
-            return Array.Empty<Mem>();
+            return default;
         var headerEnd = (int)hdrSize;
-        const int StackMax = 64;
-        Span<uint> typesSpan = stackalloc uint[StackMax];
-        Span<uint> offsetsSpan = stackalloc uint[StackMax];
-        uint[]? typesHeap = null;
-        uint[]? offsetsHeap = null;
+        uint dataOff = hdrSize;
         int count = 0;
-        uint dataOff = (uint)headerEnd;
+        ulong h1 = 1469598103934665603UL;
+        ulong h2 = 1099511628211UL;
         while (pos < headerEnd)
         {
             if (!TryReadRecordVarInt(data, pos, headerEnd, out uint st, out int nb))
-                return Array.Empty<Mem>();
+                return default;
             pos += nb;
-            if (count < StackMax)
-            {
-                offsetsSpan[count] = dataOff;
-                typesSpan[count] = st;
-            }
-            else
-            {
-                if (typesHeap == null)
-                {
-                    typesHeap = ArrayPool<uint>.Shared.Rent(Math.Max(StackMax * 2, count + 1));
-                    offsetsHeap = ArrayPool<uint>.Shared.Rent(typesHeap.Length);
-                    typesSpan.CopyTo(typesHeap);
-                    offsetsSpan.CopyTo(offsetsHeap);
-                }
-                else if (count == typesHeap.Length)
-                {
-                    uint[] newTypes = ArrayPool<uint>.Shared.Rent(count * 2);
-                    uint[] newOffsets = ArrayPool<uint>.Shared.Rent(count * 2);
-                    typesHeap.AsSpan(0, count).CopyTo(newTypes);
-                    offsetsHeap!.AsSpan(0, count).CopyTo(newOffsets);
-                    ArrayPool<uint>.Shared.Return(typesHeap);
-                    ArrayPool<uint>.Shared.Return(offsetsHeap!);
-                    typesHeap = newTypes;
-                    offsetsHeap = newOffsets;
-                }
+            int valueLength = VdbeMem.SerialTypeLen(st);
+            if (dataOff + valueLength > data.Length)
+                return default;
 
-                typesHeap[count] = st;
-                offsetsHeap![count] = dataOff;
+            var value = new Mem { Flags = MemFlags.Null };
+            try
+            {
+                VdbeMem.SerialGet(data.Slice((int)dataOff, valueLength), st, ref value);
+                AddMemToRowFingerprint(ref h1, ref h2, in value, count);
+            }
+            finally
+            {
+                value.Release();
+                value.ReleaseTransientCollections();
             }
 
-            dataOff += (uint)VdbeMem.SerialTypeLen(st);
+            dataOff += (uint)valueLength;
             count++;
         }
 
-        var mems = new Mem[count];
-        if (typesHeap == null)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                mems[i] = MemValuePool.RentBlob();
-                VdbeMem.SerialGet(data.AsSpan((int)offsetsSpan[i]), typesSpan[i], ref mems[i]);
-            }
-        }
-        else
-        {
-            for (int i = 0; i < count; i++)
-            {
-                mems[i] = MemValuePool.RentBlob();
-                VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], ref mems[i]);
-            }
-
-            ArrayPool<uint>.Shared.Return(typesHeap);
-            ArrayPool<uint>.Shared.Return(offsetsHeap!);
-        }
-
-        return mems;
+        return new RowFingerprint(h1, h2, count);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1384,10 +1349,199 @@ public sealed partial class VdbeExecutor
     private static void AddSerializedEphRow(List<byte[]> rows, ReadOnlySpan<Mem> row)
     {
         var (record, pooled) = SerializeMemRowOwned(row);
+        AddOwnedSerializedEphRow(rows, record, pooled);
+    }
+
+    private static void AddOwnedSerializedEphRow(List<byte[]> rows, byte[] record, bool pooled)
+    {
         if (rows is EphemeralRowList ephRows)
             ephRows.AddTracked(record, pooled);
         else
             rows.Add(record);
+    }
+
+    private static void DiscardSerializedRow(byte[] record, bool pooled)
+    {
+        if (pooled)
+            ArrayPool<byte>.Shared.Return(record);
+    }
+
+    internal static bool SerializedRowsEqual(byte[] left, byte[] right)
+        => SerializedRowsEqual(left.AsSpan(), right.AsSpan());
+
+    internal static bool SerializedRowsEqual(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+    {
+        if (!TryReadRecordVarInt(left, 0, left.Length, out uint leftHeaderSize, out int leftHeaderPos) ||
+            !TryReadRecordVarInt(right, 0, right.Length, out uint rightHeaderSize, out int rightHeaderPos) ||
+            leftHeaderSize > (uint)left.Length || rightHeaderSize > (uint)right.Length)
+            return false;
+
+        int leftHeaderEnd = (int)leftHeaderSize;
+        int rightHeaderEnd = (int)rightHeaderSize;
+        int leftDataPos = leftHeaderEnd;
+        int rightDataPos = rightHeaderEnd;
+
+        while (leftHeaderPos < leftHeaderEnd && rightHeaderPos < rightHeaderEnd)
+        {
+            if (!TryReadRecordVarInt(left, leftHeaderPos, leftHeaderEnd, out uint leftType, out int leftTypeBytes) ||
+                !TryReadRecordVarInt(right, rightHeaderPos, rightHeaderEnd, out uint rightType, out int rightTypeBytes))
+                return false;
+            leftHeaderPos += leftTypeBytes;
+            rightHeaderPos += rightTypeBytes;
+
+            int leftLength = VdbeMem.SerialTypeLen(leftType);
+            int rightLength = VdbeMem.SerialTypeLen(rightType);
+            if (leftDataPos + leftLength > left.Length || rightDataPos + rightLength > right.Length)
+                return false;
+
+            var leftValue = left.Slice(leftDataPos, leftLength);
+            var rightValue = right.Slice(rightDataPos, rightLength);
+            if (!SerializedValuesEqual(leftType, leftValue, rightType, rightValue))
+                return false;
+
+            leftDataPos += leftLength;
+            rightDataPos += rightLength;
+        }
+
+        return leftHeaderPos == leftHeaderEnd && rightHeaderPos == rightHeaderEnd;
+    }
+
+    private static bool SerializedValuesEqual(
+        uint leftType, ReadOnlySpan<byte> left,
+        uint rightType, ReadOnlySpan<byte> right)
+    {
+        if (leftType == 0 || rightType == 0)
+            return leftType == 0 && rightType == 0;
+
+        bool leftNumeric = leftType is >= 1 and <= 9;
+        bool rightNumeric = rightType is >= 1 and <= 9;
+        if (leftNumeric || rightNumeric)
+        {
+            if (!leftNumeric || !rightNumeric)
+                return false;
+            if (leftType != 7 && rightType != 7)
+                return ReadSerializedInteger(leftType, left) == ReadSerializedInteger(rightType, right);
+
+            double leftNumber = leftType == 7
+                ? BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(left))
+                : (double)ReadSerializedInteger(leftType, left);
+            double rightNumber = rightType == 7
+                ? BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(right))
+                : (double)ReadSerializedInteger(rightType, right);
+            return leftNumber == rightNumber ||
+                   (double.IsNaN(leftNumber) && double.IsNaN(rightNumber));
+        }
+
+        bool leftText = leftType >= 13 && (leftType & 1) != 0;
+        bool rightText = rightType >= 13 && (rightType & 1) != 0;
+        if (leftText || rightText)
+            return leftText && rightText && left.SequenceEqual(right);
+
+        bool leftBlob = leftType >= 12 && (leftType & 1) == 0;
+        bool rightBlob = rightType >= 12 && (rightType & 1) == 0;
+        return leftBlob && rightBlob && left.SequenceEqual(right);
+    }
+
+    private static long ReadSerializedInteger(uint serialType, ReadOnlySpan<byte> value)
+    {
+        return serialType switch
+        {
+            1 => (sbyte)value[0],
+            2 => BinaryPrimitives.ReadInt16BigEndian(value),
+            3 => ((sbyte)value[0] << 16) | (value[1] << 8) | value[2],
+            4 => BinaryPrimitives.ReadInt32BigEndian(value),
+            5 => ((long)(sbyte)value[0] << 40) | ((long)value[1] << 32) |
+                 ((long)value[2] << 24) | ((long)value[3] << 16) |
+                 ((long)value[4] << 8) | value[5],
+            6 => BinaryPrimitives.ReadInt64BigEndian(value),
+            8 => 0L,
+            9 => 1L,
+            _ => 0L,
+        };
+    }
+
+    private static bool ContainsExactSerializedRow(
+        List<byte[]> rows,
+        List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        byte[] candidate)
+    {
+        if (!index.TryGetValue(fingerprint, out int firstIndex))
+            return false;
+
+        for (int i = firstIndex; i < rows.Count; i++)
+        {
+            RowFingerprint existing = fingerprints != null && i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows[i]);
+            if (existing.Equals(fingerprint) && SerializedRowsEqual(rows[i], candidate))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsExactSerializedRow(
+        EphemeralRecordArena rows,
+        List<RowFingerprint> fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        ReadOnlySpan<byte> candidate)
+        => ContainsExactSerializedRow(
+            rows, fingerprints, index, fingerprint, candidate, rows.Count);
+
+    private static bool ContainsExactSerializedRow(
+        EphemeralRecordArena rows,
+        List<RowFingerprint> fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        ReadOnlySpan<byte> candidate,
+        int rowCount)
+    {
+        if (!index.TryGetValue(fingerprint, out int firstIndex))
+            return false;
+
+        for (int i = firstIndex; i < rowCount; i++)
+        {
+            RowFingerprint existing = i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows.GetSpan(i));
+            if (existing.Equals(fingerprint) && SerializedRowsEqual(rows.GetSpan(i), candidate))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void BuildSerializedRowIndex(
+        List<byte[]> rows,
+        List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index)
+    {
+        index.Clear();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            RowFingerprint fingerprint = fingerprints != null && i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows[i]);
+            index.TryAdd(fingerprint, i);
+        }
+    }
+
+    private static void BuildSerializedRowIndex(
+        EphemeralRecordArena rows,
+        List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index)
+    {
+        index.Clear();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            RowFingerprint fingerprint = fingerprints != null && i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows.GetSpan(i));
+            index.TryAdd(fingerprint, i);
+        }
     }
 
     private static (byte[] Record, bool Pooled) SerializeMemRowOwned(ReadOnlySpan<Mem> row)
@@ -1429,5 +1583,36 @@ public sealed partial class VdbeExecutor
         for (int i = 0; i < nField; i++) pos += WriteVarint(span.Slice(pos), types[i]);
         for (int i = 0; i < nField; i++) pos += VdbeMem.SerialPut(span.Slice(pos), row[i], types[i]);
         return (record, !aliased);
+    }
+
+    private static EphemeralRecordSlice SerializeMemRowToArena(
+        ReadOnlySpan<Mem> row,
+        EphemeralRecordArena arena)
+    {
+        int nField = row.Length;
+        Span<uint> types = nField <= 64 ? stackalloc uint[64] : new uint[nField];
+        int dataLen = 0;
+        int hdrLen = 0;
+        for (int i = 0; i < nField; i++)
+        {
+            uint type = VdbeMem.SerialType(row[i], 4);
+            types[i] = type;
+            dataLen += VdbeMem.SerialTypeLen(type);
+            hdrLen += VarIntLen(type);
+        }
+
+        int hdrTotal = hdrLen + VarIntLen((ulong)(hdrLen + 1));
+        int hdrSizeVarintLen = VarIntLen((ulong)hdrTotal);
+        if (hdrSizeVarintLen != hdrTotal - hdrLen)
+            hdrTotal = hdrLen + hdrSizeVarintLen;
+
+        var record = arena.Allocate(hdrTotal + dataLen);
+        Span<byte> destination = record.WritableSpan;
+        int pos = WriteVarint(destination, (ulong)hdrTotal);
+        for (int i = 0; i < nField; i++)
+            pos += WriteVarint(destination.Slice(pos), types[i]);
+        for (int i = 0; i < nField; i++)
+            pos += VdbeMem.SerialPut(destination.Slice(pos), row[i], types[i]);
+        return record;
     }
 }

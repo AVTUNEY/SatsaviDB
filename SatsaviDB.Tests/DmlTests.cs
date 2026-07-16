@@ -450,8 +450,34 @@ public sealed class DmlEdgeCaseTests : IDisposable
 
         var explainRows = DbHelper.Query(_conn, "EXPLAIN DELETE FROM pkdel WHERE id > 3");
         Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "SeekGT" || c?.ToString() == "SeekGE"));
-        Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "SorterInsert"));
+        Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "RowidListAdd"));
+        Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "RowidListRead"));
         Assert.Contains(explainRows, row => row.Any(c => c?.ToString() == "SeekRowid"));
+    }
+
+    [Fact]
+    public void DeletePrimaryKeyRange_AppliesUntrackedResidualPredicate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE residual_delete (id INTEGER PRIMARY KEY, value INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO residual_delete VALUES (10000,1),(10001,2),(10002,3)");
+
+        DbHelper.Exec(_conn, "DELETE FROM residual_delete WHERE id >= 10000 AND (id % 7) = 5");
+
+        Assert.Equal(["10000", "10002"],
+            DbHelper.Column(_conn, "SELECT id FROM residual_delete ORDER BY id"));
+    }
+
+    [Fact]
+    public void UpdatePrimaryKeyRange_AppliesUntrackedResidualPredicate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE residual_update (id INTEGER PRIMARY KEY, value INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO residual_update VALUES (10000,1),(10001,2),(10002,3)");
+
+        DbHelper.Exec(_conn,
+            "UPDATE residual_update SET value = value + 100 WHERE id >= 10000 AND (id % 7) = 5");
+
+        Assert.Equal(["1", "102", "3"],
+            DbHelper.Column(_conn, "SELECT value FROM residual_update ORDER BY id"));
     }
 
     [Fact]

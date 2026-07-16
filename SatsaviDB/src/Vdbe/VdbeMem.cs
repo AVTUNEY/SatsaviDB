@@ -31,6 +31,8 @@ public static class VdbeMem
 {
     [ThreadStatic]
     private static Dictionary<ulong, byte[]>? s_shortTextCache;
+    [ThreadStatic]
+    private static ulong[]? s_shortTextSeen;
 
     internal static readonly Action<object?> s_returnByteArrayToPool =
         static _ => { };
@@ -228,7 +230,7 @@ public static class VdbeMem
         }
     }
 
-    public static int Compare(Mem lhs, Mem rhs, string? pColl)
+    public static int Compare(in Mem lhs, in Mem rhs, string? pColl)
     {
 
         bool lNull = (lhs.Flags & MemFlags.Null) != 0;
@@ -467,23 +469,21 @@ public static class VdbeMem
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetDecodedText(ref Mem m, ReadOnlySpan<byte> data)
     {
-        const int MaxCachedBytes = 64;
-        const int MaxCachedValues = 1024;
-
         if (data.Length == 0)
         {
             m.SetString(Array.Empty<byte>(), 0);
             return;
         }
-
+        const int MaxCachedBytes = 64;
+        const int MaxCachedValues = 1024;
         if (data.Length > MaxCachedBytes)
         {
             m.SetStringSpan(data);
             return;
         }
 
-        var cache = s_shortTextCache ??= new Dictionary<ulong, byte[]>(128);
         ulong key = ShortTextKey(data);
+        var cache = s_shortTextCache ??= new Dictionary<ulong, byte[]>(128);
         if (cache.TryGetValue(key, out var cached) && cached.AsSpan().SequenceEqual(data))
         {
             m.Release();
@@ -494,12 +494,19 @@ public static class VdbeMem
             return;
         }
 
+        var seen = s_shortTextSeen ??= new ulong[1024];
+        int seenSlot = (int)key & (seen.Length - 1);
+        if (seen[seenSlot] != key)
+        {
+            seen[seenSlot] = key;
+            m.SetStringSpan(data);
+            return;
+        }
+
         var copy = data.ToArray();
         if (cache.Count >= MaxCachedValues)
             cache.Clear();
-        if (!cache.ContainsKey(key))
-            cache.Add(key, copy);
-
+        cache[key] = copy;
         m.Release();
         m.Z = copy;
         m.N = copy.Length;
@@ -516,6 +523,6 @@ public static class VdbeMem
             hash ^= data[i];
             hash *= 1099511628211UL;
         }
-        return hash;
+        return hash == 0 ? 1UL : hash;
     }
 }

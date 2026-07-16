@@ -55,7 +55,7 @@ public static class QueryResultCache
                 return true;
             }
         }
-        rows = null;
+        rows = null!;
         columnCount = 0;
         return false;
     }

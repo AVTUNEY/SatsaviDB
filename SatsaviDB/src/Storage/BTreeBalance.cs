@@ -98,9 +98,14 @@ internal sealed partial class BTree
             if (i < page.NCell)
             {
                 int co = GetCellOffsetStatic(page, i);
+                var pageData = page.Data!;
+                if (co < page.CellOffset || co >= pageData.Length)
+                    return ResultCode.Corrupt;
                 var ci = ParseCell(page, co);
+                if (ci.NSize > pageData.Length - co)
+                    return ResultCode.Corrupt;
                 var buf = GC.AllocateUninitializedArray<byte>(ci.NSize);
-                page.Data!.AsSpan(co, ci.NSize).CopyTo(buf);
+                pageData.AsSpan(co, ci.NSize).CopyTo(buf);
                 byte[]? blobKey = null;
                 if (!isIntKey)
                 {

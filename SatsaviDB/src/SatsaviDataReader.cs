@@ -29,13 +29,14 @@ public sealed class SatsaviDataReader : IDisposable
 
     internal void Rebind(SatsaviStatement stmt, Action releaseOperation)
     {
+        ClearCachedReferences();
+        ClearNameCache();
         _stmt = stmt;
         _releaseOperation = releaseOperation;
         _fieldCount = stmt.ColumnCount;
         _open = true;
         _hasRow = false;
         _done = false;
-        _nameCache = null;
         Advance();
     }
 
@@ -56,6 +57,7 @@ public sealed class SatsaviDataReader : IDisposable
             return true;
         }
         _done = true;
+        ClearCachedReferences();
         ReleaseOperation();
         return false;
     }
@@ -75,6 +77,7 @@ public sealed class SatsaviDataReader : IDisposable
         if (!_hasRow)
         {
             _done = true;
+            ClearCachedReferences();
             ReleaseOperation();
         }
         else InvalidateRowCaches();
@@ -148,6 +151,11 @@ public sealed class SatsaviDataReader : IDisposable
         return result;
     }
     public byte[]? GetBlob(int ordinal) => _stmt.ColumnBlob(ordinal);
+    public int GetBlobLength(int ordinal) => _stmt.ColumnBytes(ordinal);
+    public int GetBytes(int ordinal, Span<byte> destination)
+        => _stmt.CopyColumnBytes(ordinal, 0, destination);
+    public int GetBytes(int ordinal, int sourceOffset, Span<byte> destination)
+        => _stmt.CopyColumnBytes(ordinal, sourceOffset, destination);
     public bool GetBoolean(int ordinal) => _stmt.ColumnInt64(ordinal) != 0;
     public float GetFloat(int ordinal) => (float)_stmt.ColumnDouble(ordinal);
 
@@ -181,8 +189,15 @@ public sealed class SatsaviDataReader : IDisposable
     {
         if (!_open) return;
         _open = false;
-        _stmt.Reset();
-        ReleaseOperation();
+        try
+        {
+            _stmt.Reset();
+        }
+        finally
+        {
+            ClearCachedReferences();
+            ReleaseOperation();
+        }
     }
 
     private void ReleaseOperation()
@@ -217,6 +232,24 @@ public sealed class SatsaviDataReader : IDisposable
             _valueCache = new object?[_fieldCount];
         if (_valueCacheVersions == null || _valueCacheVersions.Length != _fieldCount)
             _valueCacheVersions = new int[_fieldCount];
+    }
+
+    private void ClearNameCache()
+    {
+        if (_nameCache == null)
+            return;
+        if (_nameCache.Length == _fieldCount)
+            Array.Clear(_nameCache);
+        else
+            _nameCache = null;
+    }
+
+    private void ClearCachedReferences()
+    {
+        if (_stringCache != null)
+            Array.Clear(_stringCache);
+        if (_valueCache != null)
+            Array.Clear(_valueCache);
     }
 
     public DataTable GetSchemaTable()

@@ -57,6 +57,25 @@ jobs:
         # when the script runs on a controlled machine.
         run: ./tools/production-benchmark-gate.ps1 -SkipTiming
 
+  randomized-correctness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - run: dotnet build SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-restore
+      - name: Seeded SQLite differential and transaction-model campaign
+        shell: pwsh
+        run: |
+          $longCampaign = "${{ github.event_name }}" -in @("schedule", "workflow_dispatch")
+          $seeds = if ($longCampaign) { 100 } else { 5 }
+          $iterations = if ($longCampaign) { 10000 } else { 2000 }
+          ./tools/hardening-campaign.ps1 -NoBuild -Seeds $seeds `
+            -DifferentialIterations $iterations -TransactionSteps $iterations
+
   storage-soak:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

@@ -58,6 +58,57 @@ internal static partial class PhysicalSelectCompiler
         return acc;
     }
 
+    private static bool TryExtractFtsMatch(
+        Expr? where,
+        int cursor,
+        CompileContext ctx,
+        out Expr? query,
+        out Expr? residual)
+    {
+        query = null;
+        residual = where;
+        if (where == null || FindTableForCursor(ctx, cursor) is not { IsFts5: true } table)
+            return false;
+
+        var matches = new List<Expr>(1);
+        var remaining = new List<Expr>();
+        SplitAndConjuncts(where, matches, remaining, expr =>
+            matches.Count == 0 && IsFtsMatchForCursor(expr, cursor, table, ctx));
+        if (matches.Count == 0)
+            return false;
+
+        query = matches[0].Args![1];
+        residual = CombineAndConjuncts(remaining);
+        return true;
+    }
+
+    private static bool IsFtsMatchForCursor(
+        Expr expr,
+        int cursor,
+        TableInfo table,
+        CompileContext ctx)
+    {
+        if (expr.Kind != ExprKind.Binary ||
+            !string.Equals(expr.Name, "MATCH", StringComparison.OrdinalIgnoreCase) ||
+            expr.Args?.Count != 2 ||
+            expr.Args[0].Kind != ExprKind.Column)
+        {
+            return false;
+        }
+
+        var lhs = expr.Args[0];
+        foreach (var (alias, candidate, candidateCursor) in ctx.Tables)
+        {
+            if (candidateCursor != cursor || !ReferenceEquals(candidate, table))
+                continue;
+            return string.Equals(candidate.Name, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(alias, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(candidate.Name, lhs.TableName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
     private static Expr? RemovePlannedAccessTerms(Expr? where, QueryPlan plan)
     {
         if (where == null || plan.UsedTerms.Count == 0)

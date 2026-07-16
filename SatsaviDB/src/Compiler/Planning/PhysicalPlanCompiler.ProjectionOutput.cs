@@ -23,7 +23,8 @@ internal static partial class PhysicalPlanCompiler
         for (int i = 0; i < sort.OrderByCount; i++)
             ExprCompiler.Compile(select.OrderBy![i].Expr, sort.SortBase + i, ctx);
 
-        if (CanUseSorterCheck(select))
+        bool prechecked = CanUseSorterCheck(select);
+        if (prechecked)
             b.AddOp3(Opcode.SorterCheck, sort.Cursor, skipRowLabel, sort.SortBase);
 
         int resultBase = sort.SortBase + sort.OrderByCount;
@@ -36,7 +37,9 @@ internal static partial class PhysicalPlanCompiler
                 EmitProjectedColumnValue(select, projectedColumns, i, cursor, resultBase + i, b, ctx);
         }
 
-        b.AddOp3(Opcode.SorterInsert, sort.Cursor, sort.SortBase, sort.OrderByCount + projectedColumns.Count);
+        int insert = b.AddOp3(Opcode.SorterInsert, sort.Cursor, sort.SortBase, sort.OrderByCount + projectedColumns.Count);
+        if (prechecked)
+            b.Vdbe.AOp[insert].P5 = 1;
     }
 
     private static void EmitProjectedColumns(

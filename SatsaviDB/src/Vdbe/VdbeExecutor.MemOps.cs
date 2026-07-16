@@ -15,16 +15,7 @@ public sealed partial class VdbeExecutor
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Mem[] RentArgsBuf(int n)
-    {
-        if ((uint)n < (uint)_funcArgsBySize.Length)
-        {
-            if (_funcArgsBySize[n] == null)
-                _funcArgsBySize[n] = MemArrayPool.Rent(n);
-            return _funcArgsBySize[n]!;
-        }
-
-        return MemArrayPool.Rent(n);
-    }
+        => _frame.RentFunctionArguments(n);
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>
         s_utf8Cache = new(StringComparer.Ordinal);
@@ -258,7 +249,7 @@ public sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ConcatOp(Mem a, Mem b, ref Mem res)
+    internal static void ConcatOp(Mem a, Mem b, ref Mem res)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
         {
@@ -266,19 +257,43 @@ public sealed partial class VdbeExecutor
             return;
         }
 
-        VdbeMem.Stringify(ref a);
-        VdbeMem.Stringify(ref b);
-        int lena = a.N, lenb = b.N;
-        int total = lena + lenb;
+        bool releaseA = (a.Flags & (MemFlags.Str | MemFlags.Blob)) == 0;
+        bool releaseB = (b.Flags & (MemFlags.Str | MemFlags.Blob)) == 0;
+        byte[]? aliasScratch = null;
+        try
+        {
+            VdbeMem.Stringify(ref a);
+            VdbeMem.Stringify(ref b);
+            int lena = a.N, lenb = b.N;
+            int total = checked(lena + lenb);
 
-        byte[] buf = new byte[total];
-        if (a.Z != null && lena > 0) a.Z.AsSpan(0, lena).CopyTo(buf);
-        if (b.Z != null && lenb > 0) b.Z.AsSpan(0, lenb).CopyTo(buf.AsSpan(lena));
-        res.Release();
-        res.Z = buf;
-        res.N = total;
-        res.Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-        res.Enc = 1;
+            bool aliasesInput = res.Z != null &&
+                (ReferenceEquals(res.Z, a.Z) || ReferenceEquals(res.Z, b.Z));
+            Span<byte> destination = aliasesInput
+                ? (aliasScratch = ArrayPool<byte>.Shared.Rent(total)).AsSpan(0, total)
+                : res.PrepareBlobWrite(total);
+            if (a.Z != null && lena > 0)
+                a.Z.AsSpan(0, lena).CopyTo(destination);
+            if (b.Z != null && lenb > 0)
+                b.Z.AsSpan(0, lenb).CopyTo(destination[lena..]);
+
+            if (aliasScratch != null)
+                res.SetStringSpan(destination);
+            else
+            {
+                res.N = total;
+                res.Flags = MemFlags.Str | MemFlags.Term |
+                    (res.Flags & MemFlags.Dyn);
+                res.Enc = TextEncoding.Utf8;
+            }
+        }
+        finally
+        {
+            if (aliasScratch != null)
+                ArrayPool<byte>.Shared.Return(aliasScratch);
+            if (releaseA) a.Release();
+            if (releaseB) b.Release();
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -334,55 +349,8 @@ public sealed partial class VdbeExecutor
         return "\x00N";
     }
 
-    private void AppendMemToSb(in Mem m, StringBuilder sb)
-    {
-        if ((m.Flags & MemFlags.Null) != 0) { sb.Append("\x00N"); return; }
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { sb.Append('I'); sb.Append(m.I); return; }
-        if ((m.Flags & MemFlags.Real) != 0)
-        {
-            sb.Append('R');
-            Span<char> buf = stackalloc char[32];
-            m.R.TryFormat(buf, out int written, "G17", System.Globalization.CultureInfo.InvariantCulture);
-            sb.Append(buf[..written]);
-            return;
-        }
-        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
-        {
-            sb.Append('B');
-            var bytes = m.Z.AsSpan(0, m.N);
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                int b = bytes[i];
-                sb.Append(b < 160 ? (char)('0' + (b >> 4)) : (char)('A' + (b >> 4) - 10));
-                sb.Append((b & 0xF) < 10 ? (char)('0' + (b & 0xF)) : (char)('A' + (b & 0xF) - 10));
-            }
-            return;
-        }
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null) { sb.Append('S'); sb.Append(Utf8Cache.GetOrCreate(m.Z, 0, m.N)); return; }
-        sb.Append("\x00N");
-    }
-
-    [ThreadStatic]
-    private static StringBuilder? _rowHashBuilder;
-
     [ThreadStatic]
     private static StringBuilder? _fkQueryBuilder;
-
-    private string MakeRowHash(Mem[] row)
-    {
-        if (row.Length == 0) return string.Empty;
-        if (row.Length == 1) return MemToString(row[0]);
-
-        var sb = _rowHashBuilder ??= new StringBuilder(256);
-        sb.Clear();
-        for (int i = 0; i < row.Length; i++)
-        {
-            if (i > 0) sb.Append('\x01');
-            AppendMemToSb(row[i], sb);
-        }
-
-        return sb.ToString();
-    }
 
     private static RowFingerprint MakeRowFingerprint(ReadOnlySpan<Mem> row)
     {
@@ -392,16 +360,26 @@ public sealed partial class VdbeExecutor
             ulong h2 = 1099511628211UL;
 
             for (int i = 0; i < row.Length; i++)
-            {
-                h1 ^= (ulong)HashMem(in row[i], (long)(0x9E3779B185EBCA87UL + (uint)i));
-                h1 *= 1099511628211UL;
-
-                h2 ^= (ulong)HashMem(in row[i], (long)(0xC2B2AE3D27D4EB4FUL + (uint)(i * 1315423911)));
-                h2 = (h2 << 13) | (h2 >> 51);
-                h2 *= 0x9E3779B185EBCA87UL;
-            }
+                AddMemToRowFingerprint(ref h1, ref h2, in row[i], i);
 
             return new RowFingerprint(h1, h2, row.Length);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddMemToRowFingerprint(
+        ref ulong h1, ref ulong h2, in Mem value, int index)
+    {
+        unchecked
+        {
+            h1 ^= (ulong)HashMem(in value,
+                (long)(0x9E3779B185EBCA87UL + (uint)index));
+            h1 *= 1099511628211UL;
+
+            h2 ^= (ulong)HashMem(in value,
+                (long)(0xC2B2AE3D27D4EB4FUL + (uint)(index * 1315423911)));
+            h2 = (h2 << 13) | (h2 >> 51);
+            h2 *= 0x9E3779B185EBCA87UL;
         }
     }
 
@@ -416,13 +394,17 @@ public sealed partial class VdbeExecutor
         unchecked
         {
             var h = seed ^ (long)0x9e3779b97f4a7c15;
-            if ((m.Flags & MemFlags.Int) != 0)
+            if ((m.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0)
             {
-                h ^= m.I * 2654435769L;
-            }
-            else if ((m.Flags & MemFlags.Real) != 0)
-            {
-                h ^= BitConverter.DoubleToInt64Bits(m.R) * 2654435769L;
+                double numeric = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0
+                    ? (double)m.I
+                    : m.R;
+                long bits = numeric == 0.0
+                    ? 0L
+                    : double.IsNaN(numeric)
+                        ? BitConverter.DoubleToInt64Bits(double.NaN)
+                        : BitConverter.DoubleToInt64Bits(numeric);
+                h ^= bits * 2654435769L;
             }
             else if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
             {

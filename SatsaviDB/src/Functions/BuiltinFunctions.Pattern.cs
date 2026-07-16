@@ -261,11 +261,25 @@ internal static partial class BuiltinFunctions
     private static void FtsMatch(SatsaviContext ctx, Mem[] args)
     {
         if (args.Length < 3) { ctx.SetInt64(0); return; }
-        var tableName = Str(args[0]);
         var rowid = (args[1].Flags & MemFlags.Int) != 0 ? args[1].I : (long?)null;
-        var query = Str(args[2]);
-        if (tableName == null || rowid == null || query == null) { ctx.SetInt64(0); return; }
+        if (rowid == null) { ctx.SetInt64(0); return; }
         if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetInt64(1); return; }
+
+        if ((args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null &&
+            (args[2].Flags & MemFlags.Str) != 0 && args[2].Z != null &&
+            conn.TryGetCachedFtsMatch(
+                args[0].Z.AsSpan(0, args[0].N),
+                args[2].Z.AsSpan(0, args[2].N),
+                out var cachedMatches))
+        {
+            conn.LastFtsRowid = rowid.Value;
+            ctx.SetInt64(cachedMatches!.Contains(rowid.Value) ? 1 : 0);
+            return;
+        }
+
+        var tableName = Str(args[0]);
+        var query = Str(args[2]);
+        if (tableName == null || query == null) { ctx.SetInt64(0); return; }
         var ti = conn.Schema.FindTable(tableName);
         if (ti?.FtsIndex == null) { ctx.SetInt64(1); return; }
         if (!conn.TryGetCachedFtsMatch(tableName, query, out var matches))
@@ -273,7 +287,7 @@ internal static partial class BuiltinFunctions
             matches = ti.FtsIndex.Match(query);
             conn.CacheFtsMatch(tableName, query, matches);
         }
-        bool matched = matches.Contains(rowid.Value);
+        bool matched = matches!.Contains(rowid.Value);
 
         conn.LastFtsQuery = query;
         conn.LastFtsRowid = rowid.Value;

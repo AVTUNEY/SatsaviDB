@@ -362,13 +362,61 @@ public sealed class VdbeCursor
     internal BtCursor? PBtCursor;
     public SorterState? PSorter;
     public object? PVCur;
-    public List<byte[]>? EphRows;
-    public List<string>? EphRowHashes;
-    public List<RowFingerprint>? EphRowFingerprints;
+    private EphemeralCursorStore? _ephemeralStore;
+    public List<byte[]>? EphRows
+    {
+        get => _ephemeralStore?.Rows;
+        set
+        {
+            if (value == null)
+                throw new InvalidOperationException("Release ephemeral cursor storage through ReleaseEphemeralRows.");
+            if (_ephemeralStore == null)
+                _ephemeralStore = EphemeralCursorStorePool.Rent(value);
+            else
+                _ephemeralStore.Rows = value;
+        }
+    }
+    public List<RowFingerprint>? EphRowFingerprints
+    {
+        get => _ephemeralStore?.RowFingerprints;
+        set
+        {
+            if (_ephemeralStore == null)
+            {
+                if (value == null) return;
+                throw new InvalidOperationException("Ephemeral rows must be initialized before fingerprints.");
+            }
+            _ephemeralStore.RowFingerprints = value;
+        }
+    }
     public int EphReadIdx = -1;
     public int EphScanEnd = int.MaxValue;
-    public HashSet<string>? EphValueSet;
-    public HashSet<RowFingerprint>? EphFingerprintSet;
+    public HashSet<string>? EphValueSet
+    {
+        get => _ephemeralStore?.ValueSet;
+        set
+        {
+            if (_ephemeralStore == null)
+            {
+                if (value == null) return;
+                throw new InvalidOperationException("Ephemeral rows must be initialized before value sets.");
+            }
+            _ephemeralStore.ValueSet = value;
+        }
+    }
+    public HashSet<RowFingerprint>? EphFingerprintSet
+    {
+        get => _ephemeralStore?.FingerprintSet;
+        set
+        {
+            if (_ephemeralStore == null)
+            {
+                if (value == null) return;
+                throw new InvalidOperationException("Ephemeral rows must be initialized before fingerprint sets.");
+            }
+            _ephemeralStore.FingerprintSet = value;
+        }
+    }
     public SatsaviDB.Compiler.IndexInfo? IndexData;
     public SatsaviDB.Compiler.IndexEntry PersistentIndexEntry;
     public bool HasPersistentIndexEntry;
@@ -378,6 +426,7 @@ public sealed class VdbeCursor
     public int IndexReadEnd = -1;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
     public IEnumerator<long>? FtsScanEnum;
+    public HashSet<long>? FtsMatchRows;
     public long FtsCurrentRowid;
     public SatsaviDB.Compiler.RTreeIndex? RTreeTable;
     public IEnumerator<long>? RTreeScanEnum;
@@ -416,19 +465,50 @@ public sealed class VdbeCursor
 
     internal void ReleaseEphemeralRows()
     {
-        if (EphRows != null)
+        if (PVCur is JsonTableCursorState jsonState)
+            jsonState.CloseDocument();
+
+        var store = _ephemeralStore;
+        _ephemeralStore = null;
+        store?.Release();
+    }
+
+    internal void ShareEphemeralRowsFrom(VdbeCursor source)
+    {
+        if (ReferenceEquals(this, source))
+            return;
+        ReleaseEphemeralRows();
+        _ephemeralStore = source._ephemeralStore?.AddReference();
+    }
+
+    internal int EphemeralStoreReferenceCount => _ephemeralStore?.ReferenceCount ?? 0;
+    internal bool HasEphemeralStore => _ephemeralStore != null;
+    internal int EphRowCount => _ephemeralStore?.RowCount ?? 0;
+    internal bool UsesEphemeralArena => _ephemeralStore?.Arena != null;
+    internal EphemeralRecordArena EnableEphemeralArena()
+        => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
+            .EnableArena();
+    internal EphemeralRecordArena? EphemeralArena => _ephemeralStore?.Arena;
+    internal ReadOnlySpan<byte> GetEphemeralRowSpan(int index)
+        => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
+            .GetRowSpan(index);
+    internal void ClearEphemeralRows()
+        => _ephemeralStore?.ClearRows();
+    internal void LoadEphemeralRow(int index)
+    {
+        if (_ephemeralStore == null)
+            throw new InvalidOperationException("Ephemeral cursor is not open.");
+        if (_ephemeralStore.Arena == null)
         {
-            if (EphRows is EphemeralRowList erl) erl.Reset();
-            EphemeralRowListPool.Return(EphRows);
-            EphRows = null;
+            ARow = _ephemeralStore.Rows[index];
+            return;
         }
 
-        EphRowHashes = null;
-        EphRowFingerprints = null;
-        EphemeralSetPool.Return(EphValueSet as EphemeralStringSet);
-        EphValueSet = null;
-        EphemeralRowFingerprintSetPool.Return(EphFingerprintSet as EphemeralRowFingerprintSet);
-        EphFingerprintSet = null;
+        ReadOnlySpan<byte> record = _ephemeralStore.Arena.GetSpan(index);
+        if (ARowBuf == null || ARowBuf.Length < record.Length)
+            ARowBuf = new byte[Math.Max(record.Length, 64)];
+        record.CopyTo(ARowBuf);
+        ARow = ARowBuf;
     }
 
     internal void ReleaseSorter()
@@ -451,6 +531,9 @@ public sealed class VdbeCursor
         FtsScanEnum?.Dispose();
         RTreeScanEnum?.Dispose();
 
+        if (PVCur is IDisposable disposableState)
+            disposableState.Dispose();
+
         ECurType = CursorType.BTree;
         NullRow = true;
         DeferredMoveto = false;
@@ -470,6 +553,7 @@ public sealed class VdbeCursor
         IndexReadEnd = -1;
         FtsTable = null;
         FtsScanEnum = null;
+        FtsMatchRows = null;
         FtsCurrentRowid = 0;
         RTreeTable = null;
         RTreeScanEnum = null;
@@ -644,7 +728,7 @@ public sealed class SorterState
         EnsureCapacity(RowCount + 1, n);
         int dst = RowCount * n;
         for (int k = 0; k < n; k++)
-            SorterCloneInto(ref Buf[dst + k], in aMem[srcBase + k]);
+            SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
         RowCount++;
     }
 
@@ -653,7 +737,7 @@ public sealed class SorterState
         EnsureCapacity(rowIndex + 1, n);
         int dst = rowIndex * n;
         for (int k = 0; k < n; k++)
-            SorterCloneInto(ref Buf[dst + k], in aMem[srcBase + k]);
+            SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
     }
 
     public void RemoveLastRow()
@@ -686,16 +770,52 @@ public sealed class SorterState
             src.Z.AsSpan(0, src.N).CopyTo(buf);
             dst.Z = buf;
             dst.N = src.N;
+            // Sorter buffers use Dyn as an internal ownership bit. Shallow aliases
+            // deliberately omit it so every pooled payload is returned exactly once.
+            dst.Flags |= MemFlags.Dyn;
         }
-        if (prev != null && (prevFlags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        if (prev != null && (prevFlags & MemFlags.Dyn) != 0)
         {
             s_bytePool.Return(prev, clearArray: false);
         }
     }
 
+    private static void SorterCloneOrAliasInto(
+        Mem[] destination,
+        int destinationBase,
+        int column,
+        Mem[] source,
+        int sourceBase)
+    {
+        ref Mem dst = ref destination[destinationBase + column];
+        ref Mem src = ref source[sourceBase + column];
+        if (src.Z != null && src.N > 0)
+        {
+            MemFlags payloadType = src.Flags & (MemFlags.Str | MemFlags.Blob);
+            for (int prior = 0; prior < column; prior++)
+            {
+                ref Mem priorSource = ref source[sourceBase + prior];
+                if (!ReferenceEquals(src.Z, priorSource.Z) ||
+                    src.N != priorSource.N ||
+                    payloadType != (priorSource.Flags & (MemFlags.Str | MemFlags.Blob)))
+                {
+                    continue;
+                }
+
+                SorterReleaseMem(ref dst);
+                Mem owner = destination[destinationBase + prior];
+                dst = owner;
+                dst.Flags &= ~MemFlags.Dyn;
+                return;
+            }
+        }
+
+        SorterCloneInto(ref dst, in src);
+    }
+
     private static void SorterReleaseMem(ref Mem m)
     {
-        if (m.Z != null && (m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        if (m.Z != null && (m.Flags & MemFlags.Dyn) != 0)
         {
             s_bytePool.Return(m.Z, clearArray: false);
         }

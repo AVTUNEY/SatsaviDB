@@ -19,7 +19,6 @@ public sealed class Tokenizer
     private int _pos;
     private Token? _peeked;
     private Token? _peeked2;
-    private int _varCounter;
     private readonly StringInterningPool? _pool;
 
     public Tokenizer(string sql, StringInterningPool? pool = null)
@@ -533,4 +532,3 @@ public sealed class Tokenizer
     private static TokenType MapKeyword(string text)
         => Keywords.TryGetValue(text, out var tt) ? tt : TokenType.Id;
 }
-

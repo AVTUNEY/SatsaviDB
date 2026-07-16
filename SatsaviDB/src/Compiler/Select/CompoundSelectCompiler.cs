@@ -311,8 +311,8 @@ internal static class CompoundSelectCompiler
         VdbeBuilder b,
         CompileContext ctx,
         int nCols,
-        Expr limitExpr,
-        Expr offsetExpr)
+        Expr? limitExpr,
+        Expr? offsetExpr)
     {
         int limitReg = -1, offsetReg = -1;
         if (limitExpr != null)
@@ -529,7 +529,9 @@ internal static class CompoundSelectCompiler
         {
             var plan = plans[i];
             int cursor = i;
-            if (!plan.OutputIsRowid &&
+            bool hasRowidBounds = plan.RowidPlan.LowerValue.HasValue ||
+                                  plan.RowidPlan.UpperValue.HasValue;
+            if (!hasRowidBounds && !plan.OutputIsRowid &&
                 FindLeadingColumnIndex(schema, plan.RowidPlan.Table, plan.OutputColumnIndex) is { } outputIndex)
             {
                 EmitDistinctUnionIndexBranch(b, ctx, plan, outputIndex, cursor, setReg, valueReg, rowidReg);
@@ -831,6 +833,12 @@ internal static class CompoundSelectCompiler
             return false;
         }
 
+        if (leftPlan.RowidPlan.LowerValue.HasValue || leftPlan.RowidPlan.UpperValue.HasValue)
+        {
+            CompileBoundedTableScanExcept(branches, b, ctx, leftPlan, rightPlan);
+            return true;
+        }
+
         var leftIndex = FindLeadingColumnIndex(schema, leftPlan.RowidPlan.Table, leftPlan.OutputColumnIndex);
         if (leftIndex == null)
             return false;
@@ -909,6 +917,81 @@ internal static class CompoundSelectCompiler
         var firstColumn = branches[0].Sel.Columns[0];
         b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
         return true;
+    }
+
+    private static void CompileBoundedTableScanExcept(
+        List<(Select Sel, CompoundOp Op)> branches,
+        VdbeBuilder b,
+        CompileContext ctx,
+        DistinctUnionBranchPlan leftPlan,
+        DistinctUnionBranchPlan rightPlan)
+    {
+        const int leftCursor = 0;
+        const int rightCursor = 1;
+        int seenSetReg = ctx.AllocTemp();
+        int keyReg = ctx.AllocTemp();
+        int leftRowidReg = ctx.AllocTemp();
+
+        b.AllocCursor(2);
+        b.AddOp3(Opcode.OpenRead, leftCursor, leftPlan.RowidPlan.Table.RootPage, 0);
+        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+
+        int endLabel = b.MakeLabel();
+        if (leftPlan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, leftPlan.RowidPlan.LowerValue.Value);
+            b.AddOp4Int(leftPlan.RowidPlan.LowerInclusive ? Opcode.SeekGE : Opcode.SeekGT,
+                leftCursor, endLabel, lowerReg, 1);
+        }
+        else
+        {
+            b.AddOp2(Opcode.Rewind, leftCursor, endLabel);
+        }
+
+        int loopTop = b.Vdbe.NOp;
+        b.AddOp2(Opcode.Rowid, leftCursor, leftRowidReg);
+        if (leftPlan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, leftPlan.RowidPlan.UpperValue.Value);
+            var stopOp = leftPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(stopOp, leftRowidReg, endLabel, upperReg);
+        }
+
+        b.AddOp3(Opcode.FastColumn, leftCursor, leftPlan.OutputColumnIndex, keyReg);
+        int nextLeft = b.MakeLabel();
+        b.AddOp3(Opcode.IntSetTest, seenSetReg, nextLeft, keyReg);
+        int emitLabel = b.MakeLabel();
+
+        if (rightPlan.RowidPlan.LowerValue.HasValue)
+        {
+            int lowerReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, lowerReg, rightPlan.RowidPlan.LowerValue.Value);
+            var outsideLowerOp = rightPlan.RowidPlan.LowerInclusive ? Opcode.Lt : Opcode.Le;
+            b.AddOp3(outsideLowerOp, keyReg, emitLabel, lowerReg);
+        }
+        if (rightPlan.RowidPlan.UpperValue.HasValue)
+        {
+            int upperReg = ctx.AllocTemp();
+            EmitIntegerLiteral(b, upperReg, rightPlan.RowidPlan.UpperValue.Value);
+            var outsideUpperOp = rightPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
+            b.AddOp3(outsideUpperOp, keyReg, emitLabel, upperReg);
+        }
+
+        b.AddOp3(Opcode.NotExists, rightCursor, emitLabel, keyReg);
+        b.AddOp2(Opcode.Goto, 0, nextLeft);
+
+        b.ResolveLabel(emitLabel);
+        b.AddOp2(Opcode.ResultRow, keyReg, 1);
+        b.ResolveLabel(nextLeft);
+        b.AddOp2(Opcode.Next, leftCursor, loopTop);
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(1);
+        var firstColumn = branches[0].Sel.Columns[0];
+        b.SetColName(0, 0,
+            firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
     }
 
     private static IndexInfo? FindLeadingColumnIndex(DatabaseSchema schema, TableInfo table, int columnIndex)

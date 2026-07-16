@@ -269,14 +269,17 @@ internal static partial class PhysicalPlanCompiler
         for (int i = 0; i < sort.OrderByCount; i++)
             ExprCompiler.Compile(select.OrderBy![i].Expr, sort.SortBase + i, ctx);
 
-        if (CanUseSorterCheck(select))
+        bool prechecked = CanUseSorterCheck(select);
+        if (prechecked)
             b.AddOp3(Opcode.SorterCheck, sort.Cursor, skipRowLabel, sort.SortBase);
 
         int resultBase = sort.SortBase + sort.OrderByCount;
         for (int i = 0; i < select.Columns.Count; i++)
             ExprCompiler.Compile(select.Columns[i].Expression!, resultBase + i, ctx);
 
-        b.AddOp3(Opcode.SorterInsert, sort.Cursor, sort.SortBase, sort.OrderByCount + select.Columns.Count);
+        int insert = b.AddOp3(Opcode.SorterInsert, sort.Cursor, sort.SortBase, sort.OrderByCount + select.Columns.Count);
+        if (prechecked)
+            b.Vdbe.AOp[insert].P5 = 1;
     }
 
     private static void SetExpressionColumnNames(Select select, VdbeBuilder b)

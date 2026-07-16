@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Text;
+using BenchmarkDotNet.Running;
 using Microsoft.Data.Sqlite;
 using SatsaviDB;
 using SatsaviDB.Compiler;
@@ -20,6 +21,13 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--benchmarkdotnet", StringComparer.Ordinal))
+        {
+            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(
+                args.Where(static arg => arg != "--benchmarkdotnet").ToArray());
+            return 0;
+        }
+
         var options = BenchmarkOptions.Parse(args);
         string? tempDir = null;
         CountingVfsMetrics? vfsMetrics = options.InstrumentVfs ? new CountingVfsMetrics() : null;
@@ -70,6 +78,9 @@ internal static class Program
             new("sort", "order_by", "SELECT id, amount FROM bench ORDER BY amount"),
             new("sort", "order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
             new("sort", "order_by_text", "SELECT id, name FROM bench ORDER BY name LIMIT 1000"),
+            new("decompose", "order_by_text_prepare", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PrepareOnly: true),
+            new("decompose", "order_by_text_prepared_step", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true, CountOnly: true),
+            new("decompose", "order_by_text_prepared_materialize", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true),
             new("aggregate", "count_all", "SELECT COUNT(*) FROM bench"),
             new("aggregate", "group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
             new("aggregate", "group_by_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING COUNT(*) > 10"),
@@ -107,13 +118,23 @@ internal static class Program
             new("function", "like_prefix", "SELECT id FROM bench WHERE name LIKE 'name-12%' ORDER BY id"),
             new("function", "like_prefix_indexed", "SELECT id FROM bench WHERE name LIKE 'name-12%'", SetupSql: "CREATE INDEX IF NOT EXISTS idx_bench_name ON bench(name)"),
             new("function", "string_function", "SELECT lower(name), length(payload) FROM bench WHERE id < 1000"),
+            new("function", "string_concat", "SELECT name || ':' || category FROM bench WHERE id < 1000"),
             new("function", "string_transform_mix", "SELECT upper(name), substr(payload, 1, 8), replace(name, 'name', 'n') FROM bench WHERE id < 1000"),
             new("function", "coalesce_nullif", "SELECT coalesce(note, 'missing'), nullif(category, 7) FROM nullable_data WHERE id < 1000"),
             new("json", "json_extract", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000"),
+            new("decompose", "json_extract_prepare", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PrepareOnly: true),
+            new("decompose", "json_extract_prepared_step", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PreparedStatement: true, CountOnly: true),
+            new("decompose", "json_extract_prepared_materialize", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PreparedStatement: true),
             new("json", "json_array_length", "SELECT id, json_array_length(doc, '$.tags') FROM json_docs WHERE id < 1000"),
             new("json", "json_each", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 100 ORDER BY d.id, j.key"),
+            new("json", "json_each_limit", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 1000 LIMIT 10"),
+            new("json", "json_tree", "SELECT j.key, j.value, j.type FROM json_docs d, json_tree(d.doc, '$.nested') j WHERE d.id < 100"),
             new("virtual", "fts_match", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000"),
+            new("decompose", "fts_match_prepare", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PrepareOnly: true),
+            new("decompose", "fts_match_prepared_step", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true, CountOnly: true),
+            new("decompose", "fts_match_prepared_materialize", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true),
             new("virtual", "rtree_range", "SELECT id FROM points_idx WHERE minX >= 100 AND maxX <= 900 AND minY >= 50 AND maxY <= 950 ORDER BY id LIMIT 1000"),
+            new("virtual", "generate_series", "SELECT value FROM generate_series(1, 10000)", CompareSqlite: false),
             new("metadata", "pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')"),
             new("parser", "parse_select", "SELECT id, category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 25", CompareSqlite: false, ParserPrepare: true),
             new("parser", "parse_join_aggregate", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 GROUP BY l.label HAVING COUNT(*) > 1", CompareSqlite: false, ParserPrepare: true),
@@ -130,6 +151,19 @@ internal static class Program
             new("compound", "union_distinct", "SELECT category FROM bench WHERE id < 2000 UNION SELECT category FROM lookup"),
             new("compound", "intersect", "SELECT category FROM bench WHERE id < 2000 INTERSECT SELECT category FROM lookup WHERE category < 16"),
             new("compound", "except", "SELECT category FROM bench WHERE id < 2000 EXCEPT SELECT category FROM lookup WHERE category < 16"),
+            new("compound", "union_distinct_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound", "intersect_large_step", "SELECT id, payload FROM bench WHERE id < 8000 INTERSECT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound", "except_large_step", "SELECT id, payload FROM bench WHERE id < 8000 EXCEPT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "compound_left_scan_large_step", "SELECT id, payload FROM bench WHERE id < 8000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "compound_right_scan_large_step", "SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "union_all_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION ALL SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "union_distinct_integer_large_step", "SELECT id FROM bench WHERE id < 8000 UNION SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "intersect_integer_large_step", "SELECT id FROM bench WHERE id < 8000 INTERSECT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "except_integer_large_step", "SELECT id FROM bench WHERE id < 8000 EXCEPT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "union_distinct_large_materialize", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CompareSqlite: false),
+            new("compound-scale", "union_distinct_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 UNION SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-scale", "intersect_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 INTERSECT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-scale", "except_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 EXCEPT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
             new("write", "insert_prepared", "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "update_indexed", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "delete_indexed", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
@@ -758,10 +792,12 @@ internal static class Program
                     ExecuteWalCheckpoint(conn, options);
             }
         }
-        else if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge)
+        else if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge || benchmark.PrepareOnly)
         {
             for (int i = 0; i < options.WarmupIterations; i++)
-                _ = ExecuteIsolatedBenchmark(benchmark);
+                _ = benchmark.PrepareOnly
+                    ? ExecutePrepareOnly(conn, benchmark)
+                    : ExecuteIsolatedBenchmark(benchmark);
         }
         else if (!benchmark.ParameterizedWrite && pageCache == null)
         {
@@ -808,6 +844,8 @@ internal static class Program
                 totalRows += ExecuteTransactionLifecycle(conn, benchmark);
             else if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge)
                 totalRows += ExecuteIsolatedBenchmark(benchmark);
+            else if (benchmark.PrepareOnly)
+                totalRows += ExecutePrepareOnly(conn, benchmark);
             else if (benchmark.StepOnly)
                 totalRows += ExecuteStepOnly(conn, benchmark);
             else if (benchmark.PreparedPointLookup)
@@ -815,7 +853,9 @@ internal static class Program
             else if (benchmark.NonQuery && benchmark.PreparedStatement)
                 totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
             else if (benchmark.PreparedStatement)
-                totalRows += ExecutePreparedOnce(preparedCommand!);
+                totalRows += benchmark.CountOnly
+                    ? ExecutePreparedCountOnce(preparedCommand!)
+                    : ExecutePreparedOnce(preparedCommand!);
             else
                 totalRows += Execute(conn, benchmark, i);
             iterationSw.Stop();
@@ -1162,7 +1202,9 @@ internal static class Program
         if (!benchmark.ParameterizedWrite)
         {
             for (int i = 0; i < options.WarmupIterations; i++)
-                Execute(conn, benchmark, i);
+                _ = benchmark.PrepareOnly
+                    ? ExecutePrepareOnly(conn, benchmark)
+                    : Execute(conn, benchmark, i);
         }
 
         SqliteCommand? preparedCommand = null;
@@ -1191,12 +1233,16 @@ internal static class Program
         for (int i = 0; i < options.Iterations; i++)
         {
             var iterationSw = Stopwatch.StartNew();
-            if (benchmark.PreparedPointLookup)
+            if (benchmark.PrepareOnly)
+                totalRows += ExecutePrepareOnly(conn, benchmark);
+            else if (benchmark.PreparedPointLookup)
                 totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
             else if (benchmark.NonQuery && benchmark.PreparedStatement)
                 totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
             else if (benchmark.PreparedStatement)
-                totalRows += ExecutePreparedOnce(preparedCommand!);
+                totalRows += benchmark.CountOnly
+                    ? ExecutePreparedCountOnce(preparedCommand!)
+                    : ExecutePreparedOnce(preparedCommand!);
             else
                 totalRows += Execute(conn, benchmark, i);
             iterationSw.Stop();
@@ -1399,7 +1445,21 @@ internal static class Program
             return cmd.ExecuteNonQuery();
 
         using var reader = cmd.ExecuteReader();
-        return ConsumeRows(reader);
+        return benchmark.CountOnly ? CountRows(reader) : ConsumeRows(reader);
+    }
+
+    private static long ExecutePrepareOnly(SatsaviConnection conn, BenchmarkCase benchmark)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        cmd.Prepare();
+        return 1;
+    }
+
+    private static long ExecutePreparedCountOnce(SatsaviCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return CountRows(reader);
     }
 
     private static long ExecuteStepOnly(SatsaviConnection conn, BenchmarkCase benchmark)
@@ -1554,6 +1614,20 @@ internal static class Program
         return ConsumeRows(reader);
     }
 
+    private static long ExecutePreparedCountOnce(SqliteCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return CountRows(reader);
+    }
+
+    private static long ExecutePrepareOnly(SqliteConnection conn, BenchmarkCase benchmark)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        cmd.Prepare();
+        return 1;
+    }
+
     private static long ExecutePreparedNonQueryRepeated(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options, int iterations)
     {
         long rows = 0;
@@ -1585,7 +1659,15 @@ internal static class Program
             return cmd.ExecuteNonQuery();
 
         using var reader = cmd.ExecuteReader();
-        return ConsumeRows(reader);
+        return benchmark.CountOnly ? CountRows(reader) : ConsumeRows(reader);
+    }
+
+    private static long CountRows(SqliteDataReader reader)
+    {
+        long rows = 0;
+        while (reader.Read())
+            rows++;
+        return rows;
     }
 
     private static void BindWriteParameters(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
@@ -1698,12 +1780,27 @@ internal static class Program
     private static long ConsumeRows(SqliteDataReader reader)
     {
         long rows = 0;
+        Type[]? fieldTypes = null;
         while (reader.Read())
         {
             rows++;
+            fieldTypes ??= Enumerable.Range(0, reader.FieldCount)
+                .Select(reader.GetFieldType)
+                .ToArray();
             for (int i = 0; i < reader.FieldCount; i++)
             {
-                if (!reader.IsDBNull(i))
+                if (reader.IsDBNull(i))
+                    continue;
+                var type = fieldTypes[i];
+                if (type == typeof(long) || type == typeof(int))
+                    _ = reader.GetInt64(i);
+                else if (type == typeof(double) || type == typeof(float))
+                    _ = reader.GetDouble(i);
+                else if (type == typeof(string))
+                    _ = reader.GetString(i);
+                else if (type == typeof(byte[]))
+                    _ = reader.GetFieldValue<byte[]>(i);
+                else
                     _ = reader.GetValue(i);
             }
         }
@@ -1739,7 +1836,9 @@ internal static class Program
         bool ParserPrepare = false,
         bool RecordDecodeSmall = false,
         bool RecordDecodeLarge = false,
-        bool ConcurrentWrite = false);
+        bool ConcurrentWrite = false,
+        bool CountOnly = false,
+        bool PrepareOnly = false);
 
     private sealed class BenchmarkOptions
     {

@@ -40,7 +40,7 @@ public sealed class VdbeInvariantValidatorTests
     public void Validate_RejectsUnsupportedOpcode()
     {
         var vdbe = NewProgram(nMem: 0, nCursor: 0,
-            new VdbeOp { Opcode = Opcode.FtsScan });
+            new VdbeOp { Opcode = Opcode.FtsInsert });
 
         var ex = Assert.Throws<SatsaviException>(() => VdbeInvariantValidator.Validate(vdbe));
         Assert.Contains("unsupported opcode", ex.Message, StringComparison.OrdinalIgnoreCase);

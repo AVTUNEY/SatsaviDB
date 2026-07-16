@@ -16,7 +16,7 @@ if (-not $NoBuild) {
 $output = & dotnet run --project "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
     -c $Configuration --no-build -- `
     --rows $Rows --iterations $Iterations --warmup 1 --runs 5 `
-    --scenario "indexed_point,batched_commit,checkpoint,concurrent_autocommit" `
+    --scenario "indexed_point,batched_commit,checkpoint,concurrent_autocommit,order_by_text_prepared_step,json_extract_prepared_step,fts_match_prepared_step,union_distinct,except,group_by,group_by_having,update_secondary_indexed,delete_secondary_indexed" `
     --writers "1,2,4,8,16,32" `
     --storage file --journal wal --no-sqlite --instrument-vfs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -35,6 +35,15 @@ $limits = @{
     concurrent_autocommit_w8 = 75.0
     concurrent_autocommit_w16 = 150.0
     concurrent_autocommit_w32 = 300.0
+    order_by_text_prepared_step = 10.0
+    json_extract_prepared_step = 6.0
+    fts_match_prepared_step = 5.0
+    union_distinct = 2.0
+    except = 2.0
+    group_by = 2.0
+    group_by_having = 2.0
+    update_secondary_indexed = 8.0
+    delete_secondary_indexed = 8.0
 }
 $throughputLimits = @{
     concurrent_autocommit_w1 = 300.0
@@ -63,6 +72,19 @@ $readCallLimits = @{
     concurrent_autocommit_w32 = 8.0
 }
 $failures = @()
+$queryAllocationLimits = @{
+    order_by_text_prepared_step = 150000.0
+    json_extract_prepared_step = 6500000.0
+    fts_match_prepared_step = 300000.0
+    union_distinct = 50000.0
+    except = 50000.0
+    group_by = 50000.0
+    group_by_having = 50000.0
+    update_secondary_indexed = 120000.0
+    delete_secondary_indexed = 140000.0
+}
+$queryAllocationsByScenario = @{}
+$writeReadsPerChangedRow = @{}
 $readsPerCommitByScenario = @{}
 $allocationsPerCommitByScenario = @{}
 $p99ByScenario = @{}
@@ -78,6 +100,50 @@ foreach ($row in $rowsData) {
     $maxFile = [long]::Parse($row.vfs_max_file_size, [Globalization.CultureInfo]::InvariantCulture)
     if ($maxFile -gt 67108864) {
         $failures += "$($row.scenario) observed file size $maxFile bytes exceeds 64 MiB"
+    }
+    if ($queryAllocationLimits.ContainsKey($row.scenario)) {
+        $allocated = [long]::Parse($row.allocated_bytes,
+            [Globalization.CultureInfo]::InvariantCulture)
+        if (-not $queryAllocationsByScenario.ContainsKey($row.scenario)) {
+            $queryAllocationsByScenario[$row.scenario] = [System.Collections.Generic.List[double]]::new()
+        }
+        $queryAllocationsByScenario[$row.scenario].Add($allocated)
+
+        $actualRows = [long]::Parse($row.rows, [Globalization.CultureInfo]::InvariantCulture)
+        $expectedRows = switch ($row.scenario) {
+            "order_by_text_prepared_step" { [Math]::Min($Rows, 1000) * $Iterations }
+            "json_extract_prepared_step" { [Math]::Min($Rows, 999) * $Iterations }
+            "fts_match_prepared_step" {
+                $alphaRows = 0
+                for ($i = 1; $i -le $Rows; $i++) {
+                    if (($i % 3) -ne 2) { $alphaRows++ }
+                }
+                [Math]::Min($alphaRows, 1000) * $Iterations
+            }
+            "union_distinct" { 32 * $Iterations }
+            "except" { 16 * $Iterations }
+            "group_by" { 32 * $Iterations }
+            "group_by_having" { 32 * $Iterations }
+            default { -1 }
+        }
+        if ($expectedRows -ge 0 -and $actualRows -ne $expectedRows) {
+            $failures += "$($row.scenario) returned $actualRows rows; expected $expectedRows"
+        }
+
+        if ($row.scenario -in @("update_secondary_indexed", "delete_secondary_indexed")) {
+            $minimumChanged = [Math]::Floor($Rows / 257) * $Iterations
+            $maximumChanged = [Math]::Ceiling($Rows / 257) * $Iterations
+            if ($actualRows -lt $minimumChanged -or $actualRows -gt $maximumChanged) {
+                $failures += "$($row.scenario) changed $actualRows rows; expected $minimumChanged..$maximumChanged"
+            }
+            $reads = [long]::Parse($row.vfs_read_calls,
+                [Globalization.CultureInfo]::InvariantCulture)
+            $readsPerChanged = if ($actualRows -gt 0) { $reads / $actualRows } else { 0 }
+            if (-not $writeReadsPerChangedRow.ContainsKey($row.scenario)) {
+                $writeReadsPerChangedRow[$row.scenario] = [System.Collections.Generic.List[double]]::new()
+            }
+            $writeReadsPerChangedRow[$row.scenario].Add($readsPerChanged)
+        }
     }
     if ($row.scenario -match '^concurrent_autocommit_w(\d+)$') {
         $writers = [int]$Matches[1]
@@ -166,6 +232,21 @@ foreach ($scenario in $syncsPerCommitByScenario.Keys) {
     $median = Get-Median $syncsPerCommitByScenario[$scenario]
     if ($median -ge 1) {
         $failures += "$scenario median used $([Math]::Round($median, 3)) syncs/commit; group commit did not batch"
+    }
+}
+
+foreach ($scenario in $queryAllocationsByScenario.Keys) {
+    $median = Get-Median $queryAllocationsByScenario[$scenario]
+    $limit = $queryAllocationLimits[$scenario]
+    if ($median -gt $limit) {
+        $failures += "$scenario median allocated $([Math]::Round($median)) bytes; limit is $limit"
+    }
+}
+
+foreach ($scenario in $writeReadsPerChangedRow.Keys) {
+    $median = Get-Median $writeReadsPerChangedRow[$scenario]
+    if ($median -gt 3.5) {
+        $failures += "$scenario median used $([Math]::Round($median, 2)) reads/changed row; limit is 3.5"
     }
 }
 

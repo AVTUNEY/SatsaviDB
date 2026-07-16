@@ -25,7 +25,10 @@ internal interface IPagerCache
     void Clear();
     void Move(uint oldPageNo, uint newPageNo);
     object? TakeSnapshot();
+    object? TakeWriteSnapshot(uint originalPageCount);
+    void CaptureSnapshotPage(object? snapshot, PgHdr page);
     void RestoreSnapshot(object? snapshot);
+    void ReleaseSnapshot(object? snapshot);
     (long Hits, long Misses, long Writes) GetStats();
     void ResetStats();
     void IncrementWriteCount();

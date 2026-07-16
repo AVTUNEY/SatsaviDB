@@ -27,6 +27,7 @@ internal sealed partial class BTree
             Pgno = 1,
             HdrOffset = DbHeader.HeaderSize,
         };
+        dbPage!.BtPageHelper = page;
         bt.Page1 = page;
 
         if (page.Data != null && page.Data.Length >= DbHeader.HeaderSize)
@@ -135,6 +136,7 @@ internal sealed partial class BTree
             NCell = 0,
             NFree = (int)(pgsz - bodyOffset - 8),
         };
+        dbPage!.BtPageHelper = page;
         bt.Page1 = page;
         bt.NPage = 1;
         ComputeLocalLimits(bt);
@@ -204,6 +206,7 @@ internal sealed partial class BTree
                     Pgno = pgno,
                     HdrOffset = 0,
                 };
+                reusedDbPage.BtPageHelper = page;
                 return ResultCode.OK;
             }
         }
@@ -225,6 +228,7 @@ internal sealed partial class BTree
             Pgno = pgno,
             HdrOffset = pgno == 1 ? (byte)DbHeader.HeaderSize : (byte)0,
         };
+        dbPage!.BtPageHelper = page;
         return ResultCode.OK;
     }
 

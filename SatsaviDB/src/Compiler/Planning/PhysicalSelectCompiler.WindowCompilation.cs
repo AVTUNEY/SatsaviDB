@@ -136,7 +136,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     int dataColFln = nStoredData + firstLastNthArgExprs.Count;
                     firstLastNthSorterCols[e] = dataColFln;
-                    firstLastNthArgExprs.Add(e.Args[0]);
+                    firstLastNthArgExprs.Add(e.Args![0]);
                 }
             }
         }
@@ -377,11 +377,6 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.Integer, 0, wPartEndReg);
         }
 
-        bool hasRangeFrames = false;
-        foreach (var f in aggWinFuncs)
-            if (!IsDefaultFrame(f.expr.Over) &&
-                (f.expr.Over?.FrameType ?? WindowFrameType.Rows) == WindowFrameType.Range)
-            { hasRangeFrames = true; break; }
         int orderBySorterKeyIdx = nPartitionBy;
 
         int wSortEndLabel = b.MakeLabel();

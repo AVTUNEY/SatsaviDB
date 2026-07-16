@@ -72,15 +72,16 @@ public sealed class SatsaviCommand : IDisposable
     {
         ThrowIfDisposed();
         EnsureConnection();
-        if (!BypassOperationLease) Connection!.YieldWriterOwnership();
-        if (!BypassOperationLease) Connection!.EnterOperation();
+        var connection = Connection!;
+        if (!BypassOperationLease) connection.YieldWriterOwnership();
+        if (!BypassOperationLease) connection.EnterOperation();
         try
         {
             EnsureCompiled();
             BindParameters(_compiled!);
             var releaseOperation = BypassOperationLease
                 ? NoopReleaseOperation
-                : (_exitOperationCallback ??= Connection.ExitOperation);
+                : (_exitOperationCallback ??= connection.ExitOperation);
             if (_cachedReader == null)
                 _cachedReader = new SatsaviDataReader(_compiled!,
                     releaseOperation);
@@ -91,7 +92,7 @@ public sealed class SatsaviCommand : IDisposable
         }
         catch
         {
-            if (!BypassOperationLease) Connection.ExitOperation();
+            if (!BypassOperationLease) connection.ExitOperation();
             throw;
         }
     }
@@ -100,7 +101,8 @@ public sealed class SatsaviCommand : IDisposable
     {
         ThrowIfDisposed();
         EnsureConnection();
-        if (!BypassOperationLease) Connection!.EnterOperation();
+        var connection = Connection!;
+        if (!BypassOperationLease) connection.EnterOperation();
         IDisposable? writerGate = null;
         try
         {
@@ -145,7 +147,7 @@ public sealed class SatsaviCommand : IDisposable
         finally
         {
             writerGate?.Dispose();
-            if (!BypassOperationLease) Connection.ExitOperation();
+            if (!BypassOperationLease) connection.ExitOperation();
         }
     }
 
@@ -386,7 +388,8 @@ public sealed class SatsaviCommand : IDisposable
     {
         ThrowIfDisposed();
         EnsureConnection();
-        if (!BypassOperationLease) Connection!.EnterOperation();
+        var connection = Connection!;
+        if (!BypassOperationLease) connection.EnterOperation();
         try
         {
             EnsureCompiled();
@@ -399,7 +402,7 @@ public sealed class SatsaviCommand : IDisposable
         }
         finally
         {
-            if (!BypassOperationLease) Connection.ExitOperation();
+            if (!BypassOperationLease) connection.ExitOperation();
         }
     }
 

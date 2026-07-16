@@ -90,7 +90,7 @@ internal static partial class PhysicalSelectCompiler
                 ctx.Tables.Add((fromItem.Alias, subTi, cursor));
                 int endLabel = b.MakeLabel();
                 setup.CursorMap.Add((cursor, endLabel));
-                setup.PendingOpens.Add((cursor, -1, fromItem.Alias, subTi));
+                setup.PendingOpens.Add((cursor, -1, fromItem.Alias ?? "__sub", subTi));
                 setup.PendingSubSelects.Add((cursor, fromItem.SubSelect));
             }
             else if (fromItem.FuncName != null)
