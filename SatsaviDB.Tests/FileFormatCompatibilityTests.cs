@@ -18,6 +18,8 @@ public sealed class FileFormatCompatibilityTests
         foreach (string manifestPath in manifests)
         {
             using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            Assert.False(string.IsNullOrWhiteSpace(
+                manifest.RootElement.GetProperty("release").GetString()));
             string fileName = manifest.RootElement.GetProperty("file").GetString()!;
             string path = Path.Combine(Path.GetDirectoryName(manifestPath)!, fileName);
             string expectedHash = manifest.RootElement.GetProperty("sha256").GetString()!;
@@ -25,6 +27,7 @@ public sealed class FileFormatCompatibilityTests
             Assert.Equal(expectedHash, actualHash);
             var format = SatsaviFileFormat.Inspect(path);
 
+            Assert.Equal(manifest.RootElement.GetProperty("magic").GetString(), format.Magic);
             Assert.Equal(manifest.RootElement.GetProperty("schemaFormat").GetInt32(),
                 format.SchemaFormat);
             Assert.InRange(format.SchemaFormat, 1, SatsaviFileFormat.CurrentSchemaFormat);
@@ -32,6 +35,29 @@ public sealed class FileFormatCompatibilityTests
             Assert.Equal("v1-compatible", DbHelper.Scalar(connection,
                 "SELECT value FROM fixture_rows WHERE id=1"));
             Assert.Equal("ok", DbHelper.Scalar(connection, "PRAGMA integrity_check"));
+
+            string temporaryDirectory = Path.Combine(Path.GetTempPath(),
+                $"SatsaviDB_Compatibility_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(temporaryDirectory);
+            try
+            {
+                string backupPath = Path.Combine(temporaryDirectory, "backup.satsavi");
+                string restoredPath = Path.Combine(temporaryDirectory, "restored.satsavi");
+                connection.BackupDatabase(backupPath);
+                SatsaviConnection.RestoreDatabase(backupPath, restoredPath);
+
+                using var restored = new SatsaviConnection(restoredPath)
+                {
+                    VerifyIntegrityOnOpen = true,
+                };
+                restored.Open();
+                Assert.Equal("v1-compatible", DbHelper.Scalar(restored,
+                    "SELECT value FROM fixture_rows WHERE id=1"));
+            }
+            finally
+            {
+                DbHelper.DeleteDirectoryRecursive(temporaryDirectory);
+            }
         }
     }
 
