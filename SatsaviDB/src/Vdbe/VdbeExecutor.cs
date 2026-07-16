@@ -1803,17 +1803,8 @@ public sealed partial class VdbeExecutor
                     }
 
                 case Opcode.Analyze:
-                    {
-                        if (_v.Db is SatsaviConnection analyzeConn)
-                        {
-                            analyzeConn.RefreshIndexStatistics();
-                            analyzeConn.RefreshTableStatistics();
-                            GlobalConfig.Instance.QueryPlanCache.Clear();
-                            analyzeConn.ClearQueryPlanCache();
-                            analyzeConn.InvalidateSchemaKey();
-                        }
-                        break;
-                    }
+                    ExecuteAnalyze();
+                    break;
 
                 case Opcode.SeekScan:
                     break;
@@ -1869,14 +1860,12 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.IncrVacuum:
+                    ExecuteIncrementalVacuumMarker(in op);
                     break;
 
                 case Opcode.Vacuum:
-                    {
-                        if (_v.Db is SatsaviConnection vacConn)
-                            vacConn.PerformVacuum();
-                        break;
-                    }
+                    ExecuteVacuum();
+                    break;
 
                 case Opcode.RowSetAdd:
                     ExecuteRowSetAdd(in op, aMem);
@@ -1930,241 +1919,54 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.ForeignKeyCheck:
-                    {
-                        if (!(_v.Db is global::SatsaviDB.SatsaviConnection fkConn)) break;
-                        var fkTargetTable = op.P4.Z;
-                        var fkSchema = fkConn.Schema;
-                        var fkBase = op.P1;
-                        var fkQueries = _fkQueryBuilder ??= new StringBuilder(512);
-                        fkQueries.Clear();
-                        var first = true;
-                        var fkGlobalId = 0;
-
-                        foreach (var fkTbl in fkSchema.AllTables())
-                        {
-                            if (fkTargetTable != null &&
-                                !string.Equals(fkTbl.Name, fkTargetTable, System.StringComparison.OrdinalIgnoreCase))
-                            {
-                                fkGlobalId += fkTbl.ForeignKeys.Count;
-                                continue;
-                            }
-
-                            for (var fki = 0; fki < fkTbl.ForeignKeys.Count; fki++)
-                            {
-                                var fk = fkTbl.ForeignKeys[fki];
-                                var parentTbl = fkSchema.FindTable(fk.ParentTable);
-                                string parentPkCol;
-                                if (fk.ParentColName != null)
-                                    parentPkCol = fk.ParentColName;
-                                else if (parentTbl != null)
-                                {
-                                    var pkc = parentTbl.PkColumnIndex >= 0
-                                        ? parentTbl.Columns[parentTbl.PkColumnIndex]
-                                        : (parentTbl.Columns.Count > 0 ? parentTbl.Columns[0] : null);
-                                    parentPkCol = pkc?.Name ?? "rowid";
-                                }
-                                else
-                                    parentPkCol = "rowid";
-
-                                var childCol = fkTbl.Columns.Count > fk.LocalColIndex
-                                    ? fkTbl.Columns[fk.LocalColIndex].Name
-                                    : "rowid";
-
-                                if (!first) fkQueries.Append(" UNION ALL ");
-                                fkQueries.Append(
-                                    $"SELECT '{fkTbl.Name.Replace("'", "''")}', child.rowid, '{fk.ParentTable.Replace("'", "''")}', {fkGlobalId + fki} FROM \"{fkTbl.Name}\" AS child WHERE child.\"{childCol}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"{fk.ParentTable}\" AS parent WHERE parent.\"{parentPkCol}\" = child.\"{childCol}\")");
-                                first = false;
-                            }
-
-                            fkGlobalId += fkTbl.ForeignKeys.Count;
-                        }
-
-                        if (first) break;
-
-                        using var fkStmt = fkConn.Prepare(fkQueries.ToString());
-                        fkStmt.Vdbe.NoAutoCommit = true;
-                        while (fkStmt.Step() == StepResult.Row)
-                        {
-                            var fkRow = fkStmt.Vdbe.PResultRow;
-                            if (fkRow == null || fkRow.Length < 4) continue;
-                            for (var ri = 0; ri < 4 && ri < fkRow.Length; ri++)
-                                Copy(fkRow[ri], ref aMem[fkBase + ri]);
-
-                            var fkResultBuf = _frame.EnsureResultRow(4);
-                            ShallowCopy(aMem[fkBase], ref fkResultBuf[0]);
-                            ShallowCopy(aMem[fkBase + 1], ref fkResultBuf[1]);
-                            ShallowCopy(aMem[fkBase + 2], ref fkResultBuf[2]);
-                            ShallowCopy(aMem[fkBase + 3], ref fkResultBuf[3]);
-                            _v.Pc = nextPc;
-                            pc = nextPc;
-                            return StepResult.Row;
-                        }
-
-                        break;
-                    }
+                    if (ExecuteForeignKeyCheck(in op, nextPc, aMem))
+                        return StepResult.Row;
+                    break;
 
                 case Opcode.SetSubtype:
-                    {
-                        ShallowCopy(aMem[op.P1], ref aMem[op.P2]);
-                        aMem[op.P2].ESubtype = (byte)op.P3;
-                        break;
-                    }
+                    ExecuteSetSubtype(in op, aMem);
+                    break;
+
                 case Opcode.GetSubtype:
-                    {
-                        aMem[op.P2].SetInt64(aMem[op.P1].ESubtype);
-                        break;
-                    }
+                    ExecuteGetSubtype(in op, aMem);
+                    break;
+
                 case Opcode.ClrSubtype:
-                    {
-                        aMem[op.P1].ESubtype = 0;
-                        break;
-                    }
+                    ExecuteClearSubtype(in op, aMem);
+                    break;
 
                 case Opcode.FilterAdd:
-                    {
-                        ref Mem fReg = ref aMem[op.P1];
-                        if (fReg.BloomFilter == null) fReg.BloomFilter = new HashSet<long>(16);
-                        long h = 0;
-                        for (int i = 0; i < op.P4.I; i++)
-                            h = HashMem(aMem[op.P3 + i], h);
-                        fReg.BloomFilter.Add(h);
-                        break;
-                    }
-                case Opcode.Filter:
-                    {
-                        ref Mem fReg = ref aMem[op.P1];
-                        if (fReg.BloomFilter == null)
-                        {
-                            nextPc = op.P2;
-                            break;
-                        }
+                    ExecuteFilterAdd(in op, aMem);
+                    break;
 
-                        long h2 = 0;
-                        for (int i = 0; i < op.P4.I; i++)
-                            h2 = HashMem(aMem[op.P3 + i], h2);
-                        if (!fReg.BloomFilter.Contains(h2))
-                            nextPc = op.P2;
-                        break;
-                    }
+                case Opcode.Filter:
+                    if (ShouldJumpFilter(in op, aMem))
+                        nextPc = op.P2;
+                    break;
 
                 case Opcode.SetDbFlag:
-                    {
-                        if (_v.Db is SatsaviConnection flagConn)
-                        {
-                            var flagName = op.P4.Z ?? "";
-                            var flagVal = op.P1 != 0;
-                            switch (flagName)
-                            {
-                                case "vdbe_trace": flagConn.VdbeTrace = flagVal; break;
-                                case "vdbe_listing": flagConn.VdbeListing = flagVal; break;
-                                case "query_only": flagConn.QueryOnly = flagVal; break;
-                                case "parser_trace": flagConn.ParserTrace = flagVal; break;
-                                case "case_sensitive_like": flagConn.CaseSensitiveLike = flagVal; break;
-                                case "writable_schema": flagConn.WritableSchema = flagVal; break;
-                                case "recursive_triggers": flagConn.RecursiveTriggers = flagVal; break;
-                                case "read_uncommitted": flagConn.ReadUncommitted = flagVal; break;
-                                case "defer_foreign_keys": flagConn.DeferForeignKeys = flagVal; break;
-                            }
-                        }
-
-                        break;
-                    }
+                    ExecuteSetDatabaseFlag(in op);
+                    break;
 
                 case Opcode.GetDbFlag:
-                    {
-                        if (_v.Db is SatsaviConnection flagConn2)
-                        {
-                            var flagName2 = op.P4.Z ?? "";
-                            bool flagVal2 = flagName2 switch
-                            {
-                                "vdbe_trace" => flagConn2.VdbeTrace,
-                                "vdbe_listing" => flagConn2.VdbeListing,
-                                "query_only" => flagConn2.QueryOnly,
-                                "parser_trace" => flagConn2.ParserTrace,
-                                "case_sensitive_like" => flagConn2.CaseSensitiveLike,
-                                "writable_schema" => flagConn2.WritableSchema,
-                                "recursive_triggers" => flagConn2.RecursiveTriggers,
-                                "read_uncommitted" => flagConn2.ReadUncommitted,
-                                "defer_foreign_keys" => flagConn2.DeferForeignKeys,
-                                _ => false,
-                            };
-                            aMem[op.P2].SetInt64(flagVal2 ? 1 : 0);
-                        }
-
-                        break;
-                    }
+                    ExecuteGetDatabaseFlag(in op, aMem);
+                    break;
 
                 case Opcode.SetDbInt:
-                    {
-                        if (_v.Db is SatsaviConnection siConn)
-                        {
-                            var siName = op.P4.Z ?? "";
-                            var siVal = op.P1;
-                            switch (siName)
-                            {
-                                case "auto_vacuum": siConn.AutoVacuum = siVal; break;
-                                case "wal_autocheckpoint": siConn.WalAutoCheckpoint = siVal; break;
-                                case "busy_timeout": siConn.BusyTimeout = siVal; break;
-                                case "synchronous": siConn.Synchronous = siVal; break;
-                            }
-                        }
-
-                        break;
-                    }
+                    ExecuteSetDatabaseInteger(in op);
+                    break;
 
                 case Opcode.GetDbInt:
-                    {
-                        if (_v.Db is SatsaviConnection giConn)
-                        {
-                            var giName = op.P4.Z ?? "";
-                            int giVal = giName switch
-                            {
-                                "auto_vacuum" => giConn.AutoVacuum,
-                                "wal_autocheckpoint" => giConn.WalAutoCheckpoint,
-                                "busy_timeout" => giConn.BusyTimeout,
-                                "synchronous" => giConn.Synchronous,
-                                _ => 0,
-                            };
-                            aMem[op.P2].SetInt64(giVal);
-                        }
-
-                        break;
-                    }
+                    ExecuteGetDatabaseInteger(in op, aMem);
+                    break;
 
                 case Opcode.SetDbStr:
-                    {
-                        if (_v.Db is SatsaviConnection ssConn)
-                        {
-                            var sepIdx = (op.P4.Z ?? "").IndexOf("|||", StringComparison.Ordinal);
-                            var ssName = sepIdx >= 0 ? op.P4.Z!.AsSpan(0, sepIdx) : (op.P4.Z ?? "").AsSpan();
-                            var ssVal = sepIdx >= 0 ? op.P4.Z!.AsSpan(sepIdx + 3) : ReadOnlySpan<char>.Empty;
-                            switch (ssName)
-                            {
-                                case "locking_mode": ssConn.LockingMode = ssVal.ToString().ToLowerInvariant(); break;
-                                case "encoding": ssConn.Encoding = ssVal.ToString().ToUpperInvariant(); break;
-                            }
-                        }
-
-                        break;
-                    }
+                    ExecuteSetDatabaseString(in op);
+                    break;
 
                 case Opcode.GetDbStr:
-                    {
-                        if (_v.Db is SatsaviConnection gsConn)
-                        {
-                            var gsName = op.P4.Z ?? "";
-                            string gsVal = gsName switch
-                            {
-                                "locking_mode" => gsConn.LockingMode,
-                                "encoding" => gsConn.Encoding,
-                                _ => "",
-                            };
-                            var gsBytes = System.Text.Encoding.UTF8.GetBytes(gsVal);
-                            aMem[op.P2].SetString(gsBytes, gsBytes.Length);
-                        }
-
-                        break;
-                    }
+                    ExecuteGetDatabaseString(in op, aMem);
+                    break;
 
                 case Opcode.CreateVirtualTable:
                     {
