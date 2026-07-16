@@ -262,16 +262,12 @@ public sealed partial class VdbeExecutor
                             }
                             writeIndex++;
                         }
-                        else if (eph.EphemeralArena != null)
+                        else if (eph.EphemeralArena == null)
                         {
-                        }
-                        else if (eph.EphRows is EphemeralRowList trackedRows)
-                        {
-                            trackedRows.ReturnAt(readIndex);
-                        }
-                        else
-                        {
-                            ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
+                            if (eph.EphRows is EphemeralRowList trackedRows)
+                                trackedRows.ReturnAt(readIndex);
+                            else
+                                ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
                         }
                     }
                     TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);
@@ -356,16 +352,12 @@ public sealed partial class VdbeExecutor
                             }
                             writeIndex++;
                         }
-                        else if (eph.EphemeralArena != null)
+                        else if (eph.EphemeralArena == null)
                         {
-                        }
-                        else if (eph.EphRows is EphemeralRowList trackedRows)
-                        {
-                            trackedRows.ReturnAt(readIndex);
-                        }
-                        else
-                        {
-                            ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
+                            if (eph.EphRows is EphemeralRowList trackedRows)
+                                trackedRows.ReturnAt(readIndex);
+                            else
+                                ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
                         }
                     }
                     TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);

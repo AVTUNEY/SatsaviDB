@@ -23,7 +23,7 @@ internal readonly struct EphemeralRecordSlice
 internal sealed class EphemeralRecordArena : IPoolable
 {
     private const int DefaultChunkSize = 64 * 1024;
-    private const int MaximumRetainedRecordCapacity = 32_768;
+    private const int MaximumRetainedRecordCapacity = 131_072;
     private const int MaximumRetainedChunkCapacity = 64;
 
     private readonly List<byte[]> _chunks = new();
@@ -111,7 +111,7 @@ internal sealed class EphemeralRecordArena : IPoolable
 
 internal static class EphemeralRecordArenaPool
 {
-    private static readonly ObjectPool<EphemeralRecordArena> s_pool = new(maxPoolSize: 64);
+    private static readonly ObjectPool<EphemeralRecordArena> s_pool = new(maxPoolSize: 16);
 
     internal static EphemeralRecordArena Rent() => s_pool.Rent();
 
