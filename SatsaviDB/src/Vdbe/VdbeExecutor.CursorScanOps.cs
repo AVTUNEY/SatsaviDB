@@ -14,6 +14,18 @@ public sealed partial class VdbeExecutor
                 return true;
             }
 
+            if (cur.PVCur is JsonTableCursorState jsonState)
+            {
+                if (!jsonState.Rewind())
+                {
+                    cur.NullRow = true;
+                    return true;
+                }
+                cur.NullRow = false;
+                cur.CacheStatus = uint.MaxValue;
+                break;
+            }
+
             if (cur.FtsTable != null)
             {
                 cur.FtsScanEnum = cur.FtsTable.Docs.Keys.GetEnumerator();
@@ -152,6 +164,19 @@ public sealed partial class VdbeExecutor
         do
         {
             var cur = _v.Cursor(op.P1);
+
+            if (cur?.PVCur is JsonTableCursorState jsonState)
+            {
+                if (jsonState.MoveNext())
+                {
+                    cur.NullRow = false;
+                    cur.CacheStatus = uint.MaxValue;
+                    _v.CacheCtr++;
+                    return true;
+                }
+                cur.NullRow = true;
+                break;
+            }
 
             if (cur?.FtsTable != null)
             {

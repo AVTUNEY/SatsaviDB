@@ -208,6 +208,20 @@ public sealed class SatsaviStatement : IDisposable
         return m.Z?[..m.N];
     }
 
+    public int CopyColumnBytes(int col, int sourceOffset, Span<byte> destination)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(sourceOffset);
+        if (!TryColSlot(col, out int s)) return 0;
+
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Null) != 0 || m.Z == null || sourceOffset >= m.N)
+            return 0;
+
+        int count = Math.Min(destination.Length, m.N - sourceOffset);
+        m.Z.AsSpan(sourceOffset, count).CopyTo(destination);
+        return count;
+    }
+
     public int ColumnBytes(int col)
     {
         if (!TryColSlot(col, out int s)) return 0;

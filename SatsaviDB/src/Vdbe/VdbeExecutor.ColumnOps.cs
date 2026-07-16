@@ -40,6 +40,12 @@ public sealed partial class VdbeExecutor
                 break;
             }
 
+            if (cur.PVCur is JsonTableCursorState jsonState)
+            {
+                ReadJsonTableColumn(jsonState, op.P2, ref aMem[op.P3]);
+                break;
+            }
+
             if (cur.FtsTable != null)
             {
                 if (op.P2 == 0)

@@ -38,7 +38,11 @@ public sealed partial class VdbeExecutor
         long count = 0;
         if (cursor != null)
         {
-            if (cursor.IsEphemeral && cursor.EphRows != null)
+            if (cursor.PVCur is JsonTableCursorState jsonState)
+            {
+                count = jsonState.CountRows();
+            }
+            else if (cursor.IsEphemeral && cursor.EphRows != null)
             {
                 count = cursor.EphRows.Count;
             }

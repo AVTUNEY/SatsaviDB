@@ -127,6 +127,8 @@ internal static class Program
             new("decompose", "json_extract_prepared_materialize", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PreparedStatement: true),
             new("json", "json_array_length", "SELECT id, json_array_length(doc, '$.tags') FROM json_docs WHERE id < 1000"),
             new("json", "json_each", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 100 ORDER BY d.id, j.key"),
+            new("json", "json_each_limit", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 1000 LIMIT 10"),
+            new("json", "json_tree", "SELECT j.key, j.value, j.type FROM json_docs d, json_tree(d.doc, '$.nested') j WHERE d.id < 100"),
             new("virtual", "fts_match", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000"),
             new("decompose", "fts_match_prepare", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PrepareOnly: true),
             new("decompose", "fts_match_prepared_step", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true, CountOnly: true),

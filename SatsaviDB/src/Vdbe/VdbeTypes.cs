@@ -416,6 +416,9 @@ public sealed class VdbeCursor
 
     internal void ReleaseEphemeralRows()
     {
+        if (PVCur is JsonTableCursorState jsonState)
+            jsonState.CloseDocument();
+
         if (EphRows != null)
         {
             if (EphRows is EphemeralRowList erl) erl.Reset();
@@ -450,6 +453,9 @@ public sealed class VdbeCursor
         ReleaseEphemeralRows();
         FtsScanEnum?.Dispose();
         RTreeScanEnum?.Dispose();
+
+        if (PVCur is IDisposable disposableState)
+            disposableState.Dispose();
 
         ECurType = CursorType.BTree;
         NullRow = true;

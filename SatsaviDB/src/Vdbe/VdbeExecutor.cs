@@ -1633,7 +1633,11 @@ public sealed partial class VdbeExecutor
                 case Opcode.EphCount:
                     {
                         var cur = _v.Cursor(op.P1);
-                        int count = (cur?.IsEphemeral == true && cur.EphRows != null) ? cur.EphRows.Count : 0;
+                        long count = cur?.PVCur is JsonTableCursorState jsonState
+                            ? jsonState.CountRows()
+                            : (cur?.IsEphemeral == true && cur.EphRows != null)
+                                ? cur.EphRows.Count
+                                : 0;
                         aMem[op.P2].SetInt64(count);
                         break;
                     }

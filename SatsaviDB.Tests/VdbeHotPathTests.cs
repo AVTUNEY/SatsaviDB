@@ -57,4 +57,66 @@ public sealed class VdbeHotPathTests : IDisposable
         Assert.Equal(2, reader.GetInt64(0));
         Assert.Equal("two", reader.GetString(1));
     }
+
+    [Fact]
+    public void ReaderGetBytes_CopiesBlobIntoCallerOwnedBufferInChunks()
+    {
+        byte[] payload = Enumerable.Range(0, 257).Select(static i => (byte)i).ToArray();
+        DbHelper.Exec(_conn, "CREATE TABLE blobs(id INTEGER PRIMARY KEY, payload BLOB)");
+        using (var insert = _conn.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO blobs VALUES (?1, ?2)";
+            insert.Parameters.AddWithValue("?1", 1);
+            insert.Parameters.AddWithValue("?2", payload);
+            Assert.Equal(1, insert.ExecuteNonQuery());
+        }
+
+        using var command = _conn.CreateCommand();
+        command.CommandText = "SELECT payload FROM blobs WHERE id = 1";
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        Assert.Equal(payload.Length, reader.GetBlobLength(0));
+
+        byte[] actual = new byte[payload.Length];
+        Assert.Equal(100, reader.GetBytes(0, actual.AsSpan(0, 100)));
+        Assert.Equal(157, reader.GetBytes(0, 100, actual.AsSpan(100)));
+        Assert.Equal(0, reader.GetBytes(0, payload.Length, actual));
+        Assert.Equal(payload, actual);
+        Assert.Throws<ArgumentOutOfRangeException>(() => reader.GetBytes(0, -1, actual));
+    }
+
+    [Fact]
+    public void ReaderGetBytes_NullAndEmptyValuesReturnZero()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE blob_edges(id INTEGER PRIMARY KEY, payload BLOB)");
+        using var command = _conn.CreateCommand();
+        command.CommandText = "SELECT payload FROM blob_edges WHERE id = ?1";
+        var id = command.Parameters.AddWithValue("?1", 1);
+
+        DbHelper.Exec(_conn, "INSERT INTO blob_edges VALUES (1, NULL)");
+        using (var reader = command.ExecuteReader())
+        {
+            Assert.True(reader.Read());
+            Assert.True(reader.IsDBNull(0));
+            Assert.Equal(0, reader.GetBlobLength(0));
+            Assert.Equal(0, reader.GetBytes(0, new byte[8]));
+        }
+
+        id.Value = 2;
+        using (var insert = _conn.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO blob_edges VALUES (?1, ?2)";
+            insert.Parameters.AddWithValue("?1", 2);
+            insert.Parameters.AddWithValue("?2", Array.Empty<byte>());
+            insert.ExecuteNonQuery();
+        }
+
+        using (var reader = command.ExecuteReader())
+        {
+            Assert.True(reader.Read());
+            Assert.False(reader.IsDBNull(0));
+            Assert.Equal(0, reader.GetBlobLength(0));
+            Assert.Equal(0, reader.GetBytes(0, new byte[8]));
+        }
+    }
 }
