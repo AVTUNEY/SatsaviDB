@@ -34,6 +34,15 @@ the supported v1 profile until separately qualified.
 6. File-format compatibility against every immutable fixture.
 7. ext4 and XFS device-loss campaigns for every durable journal mode.
 
+Device-loss runs record the source commit and probe hash in each run directory.
+After collecting a matrix, generate and validate its aggregate manifest with:
+
+```powershell
+./tools/new-device-loss-manifest.ps1 -EvidenceDirectory artifacts/powercut/campaign
+./tools/validate-powerloss-evidence.ps1 `
+    -Manifest artifacts/powercut/campaign/manifest.json -MinimumCuts 100
+```
+
 `tools/release-candidate-gate.ps1` composes the build, complete suite,
 durability, randomized correctness, performance, optional soak, and optional
 physical-evidence validation into one release command.

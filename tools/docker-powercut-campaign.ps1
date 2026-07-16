@@ -20,6 +20,10 @@ if ([string]::IsNullOrWhiteSpace($EvidenceDirectory)) {
 }
 $EvidenceDirectory = [IO.Path]::GetFullPath($EvidenceDirectory)
 [IO.Directory]::CreateDirectory($EvidenceDirectory) | Out-Null
+$engineCommit = (& git -C $root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($engineCommit)) {
+    throw "Unable to determine the engine commit for qualification evidence."
+}
 
 if (-not $NoBuild) {
     docker build --file "$root/tools/powercut-docker/Dockerfile" --tag $Image $root
@@ -27,6 +31,7 @@ if (-not $NoBuild) {
 }
 
 docker run --rm --privileged `
+    --env "SATSAVI_ENGINE_COMMIT=$engineCommit" `
     --mount "type=bind,source=$EvidenceDirectory,target=/evidence" `
     $Image $JournalMode $Iterations $Seed $Filesystem `
     $(if ($PreservePassingImages) { "1" } else { "0" })
