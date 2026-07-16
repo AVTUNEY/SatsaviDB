@@ -56,7 +56,6 @@ public sealed partial class VdbeExecutor
                         row[4] = new Mem { Flags = MemFlags.Null };
                         row[5] = new Mem { Flags = MemFlags.Int, I = column.PrimaryKey ? 1 : 0 };
                         AddSerializedEphRow(cursor.EphRows!, row);
-                        (cursor.EphRowHashes ??= new List<string>()).Add(MakeRowHash(row));
                     }
                 }
             }
@@ -145,7 +144,6 @@ public sealed partial class VdbeExecutor
             cursor.EphRows = EphemeralRowListPool.Rent();
         if (cursor.EphRows is EphemeralRowList pooledRows) pooledRows.Reset();
         else cursor.EphRows.Clear();
-        cursor.EphRowHashes?.Clear();
         cursor.EphRowFingerprints?.Clear();
         EphemeralSetPool.Return(cursor.EphValueSet as EphemeralStringSet);
         cursor.EphValueSet = null;
@@ -162,6 +160,5 @@ public sealed partial class VdbeExecutor
     {
         row[0].I = value;
         AddSerializedEphRow(cursor.EphRows!, row);
-        (cursor.EphRowHashes ??= new List<string>()).Add(MakeRowHash(row));
     }
 }

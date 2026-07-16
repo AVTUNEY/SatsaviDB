@@ -349,55 +349,8 @@ public sealed partial class VdbeExecutor
         return "\x00N";
     }
 
-    private void AppendMemToSb(in Mem m, StringBuilder sb)
-    {
-        if ((m.Flags & MemFlags.Null) != 0) { sb.Append("\x00N"); return; }
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) { sb.Append('I'); sb.Append(m.I); return; }
-        if ((m.Flags & MemFlags.Real) != 0)
-        {
-            sb.Append('R');
-            Span<char> buf = stackalloc char[32];
-            m.R.TryFormat(buf, out int written, "G17", System.Globalization.CultureInfo.InvariantCulture);
-            sb.Append(buf[..written]);
-            return;
-        }
-        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
-        {
-            sb.Append('B');
-            var bytes = m.Z.AsSpan(0, m.N);
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                int b = bytes[i];
-                sb.Append(b < 160 ? (char)('0' + (b >> 4)) : (char)('A' + (b >> 4) - 10));
-                sb.Append((b & 0xF) < 10 ? (char)('0' + (b & 0xF)) : (char)('A' + (b & 0xF) - 10));
-            }
-            return;
-        }
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null) { sb.Append('S'); sb.Append(Utf8Cache.GetOrCreate(m.Z, 0, m.N)); return; }
-        sb.Append("\x00N");
-    }
-
-    [ThreadStatic]
-    private static StringBuilder? _rowHashBuilder;
-
     [ThreadStatic]
     private static StringBuilder? _fkQueryBuilder;
-
-    private string MakeRowHash(Mem[] row)
-    {
-        if (row.Length == 0) return string.Empty;
-        if (row.Length == 1) return MemToString(row[0]);
-
-        var sb = _rowHashBuilder ??= new StringBuilder(256);
-        sb.Clear();
-        for (int i = 0; i < row.Length; i++)
-        {
-            if (i > 0) sb.Append('\x01');
-            AppendMemToSb(row[i], sb);
-        }
-
-        return sb.ToString();
-    }
 
     private static RowFingerprint MakeRowFingerprint(ReadOnlySpan<Mem> row)
     {
@@ -441,13 +394,17 @@ public sealed partial class VdbeExecutor
         unchecked
         {
             var h = seed ^ (long)0x9e3779b97f4a7c15;
-            if ((m.Flags & MemFlags.Int) != 0)
+            if ((m.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0)
             {
-                h ^= m.I * 2654435769L;
-            }
-            else if ((m.Flags & MemFlags.Real) != 0)
-            {
-                h ^= BitConverter.DoubleToInt64Bits(m.R) * 2654435769L;
+                double numeric = (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0
+                    ? (double)m.I
+                    : m.R;
+                long bits = numeric == 0.0
+                    ? 0L
+                    : double.IsNaN(numeric)
+                        ? BitConverter.DoubleToInt64Bits(double.NaN)
+                        : BitConverter.DoubleToInt64Bits(numeric);
+                h ^= bits * 2654435769L;
             }
             else if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
             {

@@ -261,7 +261,6 @@ public sealed partial class VdbeExecutor
         destination.PBtCursor = source.PBtCursor;
         destination.IsEphemeral = source.IsEphemeral;
         destination.EphRows = source.EphRows;
-        destination.EphRowHashes = source.EphRowHashes;
         destination.EphRowFingerprints = source.EphRowFingerprints;
         destination.EphFingerprintSet = source.EphFingerprintSet;
         destination.NullRow = source.NullRow;

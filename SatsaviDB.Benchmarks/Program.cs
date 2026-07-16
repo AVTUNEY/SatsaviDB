@@ -134,6 +134,7 @@ internal static class Program
             new("decompose", "fts_match_prepared_step", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true, CountOnly: true),
             new("decompose", "fts_match_prepared_materialize", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true),
             new("virtual", "rtree_range", "SELECT id FROM points_idx WHERE minX >= 100 AND maxX <= 900 AND minY >= 50 AND maxY <= 950 ORDER BY id LIMIT 1000"),
+            new("virtual", "generate_series", "SELECT value FROM generate_series(1, 10000)", CompareSqlite: false),
             new("metadata", "pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')"),
             new("parser", "parse_select", "SELECT id, category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 25", CompareSqlite: false, ParserPrepare: true),
             new("parser", "parse_join_aggregate", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 GROUP BY l.label HAVING COUNT(*) > 1", CompareSqlite: false, ParserPrepare: true),

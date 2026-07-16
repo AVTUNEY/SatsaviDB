@@ -74,7 +74,6 @@ public sealed partial class VdbeExecutor
                     ephRows.AddPooled(recDataEph);
                 else
                     cur.EphRows.Add(recDataEph);
-                cur.EphRowHashes = null;
                 cur.EphRowFingerprints = null;
                 EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
                 cur.EphValueSet = null;

@@ -1346,10 +1346,130 @@ public sealed partial class VdbeExecutor
     private static void AddSerializedEphRow(List<byte[]> rows, ReadOnlySpan<Mem> row)
     {
         var (record, pooled) = SerializeMemRowOwned(row);
+        AddOwnedSerializedEphRow(rows, record, pooled);
+    }
+
+    private static void AddOwnedSerializedEphRow(List<byte[]> rows, byte[] record, bool pooled)
+    {
         if (rows is EphemeralRowList ephRows)
             ephRows.AddTracked(record, pooled);
         else
             rows.Add(record);
+    }
+
+    private static void DiscardSerializedRow(byte[] record, bool pooled)
+    {
+        if (pooled)
+            ArrayPool<byte>.Shared.Return(record);
+    }
+
+    internal static bool SerializedRowsEqual(byte[] left, byte[] right)
+    {
+        if (!TryReadRecordVarInt(left, 0, left.Length, out uint leftHeaderSize, out int leftHeaderPos) ||
+            !TryReadRecordVarInt(right, 0, right.Length, out uint rightHeaderSize, out int rightHeaderPos) ||
+            leftHeaderSize > (uint)left.Length || rightHeaderSize > (uint)right.Length)
+            return false;
+
+        int leftHeaderEnd = (int)leftHeaderSize;
+        int rightHeaderEnd = (int)rightHeaderSize;
+        int leftDataPos = leftHeaderEnd;
+        int rightDataPos = rightHeaderEnd;
+
+        while (leftHeaderPos < leftHeaderEnd && rightHeaderPos < rightHeaderEnd)
+        {
+            if (!TryReadRecordVarInt(left, leftHeaderPos, leftHeaderEnd, out uint leftType, out int leftTypeBytes) ||
+                !TryReadRecordVarInt(right, rightHeaderPos, rightHeaderEnd, out uint rightType, out int rightTypeBytes))
+                return false;
+            leftHeaderPos += leftTypeBytes;
+            rightHeaderPos += rightTypeBytes;
+
+            int leftLength = VdbeMem.SerialTypeLen(leftType);
+            int rightLength = VdbeMem.SerialTypeLen(rightType);
+            if (leftDataPos + leftLength > left.Length || rightDataPos + rightLength > right.Length)
+                return false;
+
+            var leftValue = left.AsSpan(leftDataPos, leftLength);
+            var rightValue = right.AsSpan(rightDataPos, rightLength);
+            if (!SerializedValuesEqual(leftType, leftValue, rightType, rightValue))
+                return false;
+
+            leftDataPos += leftLength;
+            rightDataPos += rightLength;
+        }
+
+        return leftHeaderPos == leftHeaderEnd && rightHeaderPos == rightHeaderEnd;
+    }
+
+    private static bool SerializedValuesEqual(
+        uint leftType, ReadOnlySpan<byte> left,
+        uint rightType, ReadOnlySpan<byte> right)
+    {
+        if (leftType == 0 || rightType == 0)
+            return leftType == 0 && rightType == 0;
+
+        bool leftNumeric = leftType is >= 1 and <= 9;
+        bool rightNumeric = rightType is >= 1 and <= 9;
+        if (leftNumeric || rightNumeric)
+        {
+            if (!leftNumeric || !rightNumeric)
+                return false;
+            if (leftType != 7 && rightType != 7)
+                return ReadSerializedInteger(leftType, left) == ReadSerializedInteger(rightType, right);
+
+            double leftNumber = leftType == 7
+                ? BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(left))
+                : (double)ReadSerializedInteger(leftType, left);
+            double rightNumber = rightType == 7
+                ? BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(right))
+                : (double)ReadSerializedInteger(rightType, right);
+            return leftNumber == rightNumber ||
+                   (double.IsNaN(leftNumber) && double.IsNaN(rightNumber));
+        }
+
+        bool leftText = leftType >= 13 && (leftType & 1) != 0;
+        bool rightText = rightType >= 13 && (rightType & 1) != 0;
+        if (leftText || rightText)
+            return leftText && rightText && left.SequenceEqual(right);
+
+        bool leftBlob = leftType >= 12 && (leftType & 1) == 0;
+        bool rightBlob = rightType >= 12 && (rightType & 1) == 0;
+        return leftBlob && rightBlob && left.SequenceEqual(right);
+    }
+
+    private static long ReadSerializedInteger(uint serialType, ReadOnlySpan<byte> value)
+    {
+        return serialType switch
+        {
+            1 => (sbyte)value[0],
+            2 => BinaryPrimitives.ReadInt16BigEndian(value),
+            3 => ((sbyte)value[0] << 16) | (value[1] << 8) | value[2],
+            4 => BinaryPrimitives.ReadInt32BigEndian(value),
+            5 => ((long)(sbyte)value[0] << 40) | ((long)value[1] << 32) |
+                 ((long)value[2] << 24) | ((long)value[3] << 16) |
+                 ((long)value[4] << 8) | value[5],
+            6 => BinaryPrimitives.ReadInt64BigEndian(value),
+            8 => 0L,
+            9 => 1L,
+            _ => 0L,
+        };
+    }
+
+    private static bool ContainsExactSerializedRow(
+        List<byte[]> rows,
+        List<RowFingerprint>? fingerprints,
+        RowFingerprint fingerprint,
+        byte[] candidate)
+    {
+        for (int i = 0; i < rows.Count; i++)
+        {
+            RowFingerprint existing = fingerprints != null && i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows[i]);
+            if (existing.Equals(fingerprint) && SerializedRowsEqual(rows[i], candidate))
+                return true;
+        }
+
+        return false;
     }
 
     private static (byte[] Record, bool Pooled) SerializeMemRowOwned(ReadOnlySpan<Mem> row)

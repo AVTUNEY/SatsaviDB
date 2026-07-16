@@ -363,7 +363,6 @@ public sealed class VdbeCursor
     public SorterState? PSorter;
     public object? PVCur;
     public List<byte[]>? EphRows;
-    public List<string>? EphRowHashes;
     public List<RowFingerprint>? EphRowFingerprints;
     public int EphReadIdx = -1;
     public int EphScanEnd = int.MaxValue;
@@ -426,7 +425,6 @@ public sealed class VdbeCursor
             EphRows = null;
         }
 
-        EphRowHashes = null;
         EphRowFingerprints = null;
         EphemeralSetPool.Return(EphValueSet as EphemeralStringSet);
         EphValueSet = null;

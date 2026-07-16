@@ -141,6 +141,42 @@ public class CompoundSelectTests : IDisposable
     }
 
     [Fact]
+    public void CompoundSelect_ExactEqualityDistinguishesRowsWithSameNumericFingerprint()
+    {
+        const long first = 9_007_199_254_740_992L;
+        const long second = 9_007_199_254_740_993L;
+
+        Assert.Equal("2", DbHelper.Scalar(_conn,
+            $"SELECT COUNT(*) FROM (SELECT {first} AS v UNION SELECT {second})"));
+        Assert.Equal("0", DbHelper.Scalar(_conn,
+            $"SELECT COUNT(*) FROM (SELECT {first} AS v INTERSECT SELECT {second})"));
+        Assert.Equal(first.ToString(), DbHelper.Scalar(_conn,
+            $"SELECT v FROM (SELECT {first} AS v EXCEPT SELECT {second})"));
+    }
+
+    [Fact]
+    public void CompoundSelect_NumericallyEqualIntegerAndRealDeduplicate()
+    {
+        Assert.Equal("1", DbHelper.Scalar(_conn,
+            "SELECT COUNT(*) FROM (SELECT 1 AS v UNION SELECT 1.0)"));
+    }
+
+    [Fact]
+    public void HashGroupAgg_NumericallyEqualIntegerAndRealShareAGroup()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE mixed_group(id INTEGER PRIMARY KEY, v BLOB)");
+        DbHelper.Exec(_conn, "INSERT INTO mixed_group VALUES (1, 1), (2, 1.0)");
+
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT v, COUNT(*) FROM mixed_group GROUP BY v", col: 1);
+        Assert.Contains("GroupAggStep", opcodes);
+        var groups = DbHelper.Query(_conn,
+            "SELECT v, COUNT(*) AS n FROM mixed_group GROUP BY v");
+        Assert.Single(groups);
+        Assert.Equal("2", groups[0][1]);
+    }
+
+    [Fact]
     public void CompoundSelect_Intersect_UsesIndexedLeftSideWithRowidRange()
     {
         DbHelper.Exec(_conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");

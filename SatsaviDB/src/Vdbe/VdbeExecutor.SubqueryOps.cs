@@ -211,33 +211,55 @@ public sealed partial class VdbeExecutor
                 var eph = _v.Cursor(op.P1);
                 if (eph?.EphRows == null) break;
                 var subSet = EphemeralRowFingerprintSetPool.Rent();
-                while (sub.Step() == StepResult.Row)
+                var subRows = EphemeralRowListPool.Rent();
+                var subFingerprints = new List<RowFingerprint>();
+                try
                 {
-                    var row = sub.Vdbe.PResultRow;
-                    if (row != null && sub.Vdbe.NResColumn > 0)
-                        subSet.Add(MakeRowFingerprint(row.AsSpan(0, sub.Vdbe.NResColumn)));
-                }
-
-                for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
-                {
-                    var r = eph.EphRows[_i];
-                    var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
-                        ? eph.EphRowFingerprints[_i]
-                        : MakeSerializedRowFingerprint(r);
-                    if (!subSet.Contains(fp))
+                    while (sub.Step() == StepResult.Row)
                     {
-                        if (eph.EphRows is EphemeralRowList erl)
-                            erl.ReturnAndRemoveAt(_i);
+                        var row = sub.Vdbe.PResultRow;
+                        if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                        var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
+                        var fp = MakeRowFingerprint(rowSpan);
+                        var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                        if (subSet.Add(fp) ||
+                            !ContainsExactSerializedRow(subRows, subFingerprints, fp, record))
+                        {
+                            AddOwnedSerializedEphRow(subRows, record, pooled);
+                            subFingerprints.Add(fp);
+                        }
                         else
                         {
-                            ArrayPool<byte>.Shared.Return(r);
-                            eph.EphRows.RemoveAt(_i);
+                            DiscardSerializedRow(record, pooled);
                         }
-                        if (eph.EphRowHashes != null && _i < eph.EphRowHashes.Count)
-                            eph.EphRowHashes.RemoveAt(_i);
-                        if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
-                            eph.EphRowFingerprints.RemoveAt(_i);
                     }
+
+                    for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
+                    {
+                        var r = eph.EphRows[_i];
+                        var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
+                            ? eph.EphRowFingerprints[_i]
+                            : MakeSerializedRowFingerprint(r);
+                        bool exactMatch = subSet.Contains(fp) &&
+                            ContainsExactSerializedRow(subRows, subFingerprints, fp, r);
+                        if (!exactMatch)
+                        {
+                            if (eph.EphRows is EphemeralRowList erl)
+                                erl.ReturnAndRemoveAt(_i);
+                            else
+                            {
+                                ArrayPool<byte>.Shared.Return(r);
+                                eph.EphRows.RemoveAt(_i);
+                            }
+                            if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
+                                eph.EphRowFingerprints.RemoveAt(_i);
+                        }
+                    }
+                }
+                finally
+                {
+                    EphemeralRowListPool.Return(subRows);
+                    EphemeralRowFingerprintSetPool.Return(subSet);
                 }
                 var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
                 if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRows.Count)
@@ -255,40 +277,61 @@ public sealed partial class VdbeExecutor
                 eph.EphValueSet = null;
                 EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
                 eph.EphFingerprintSet = ephFingerprintSet;
-                EphemeralRowFingerprintSetPool.Return(subSet);
             }
             else if (mode == 6)
             {
                 var eph = _v.Cursor(op.P1);
                 if (eph?.EphRows == null) break;
                 var subSet = EphemeralRowFingerprintSetPool.Rent();
-                while (sub.Step() == StepResult.Row)
+                var subRows = EphemeralRowListPool.Rent();
+                var subFingerprints = new List<RowFingerprint>();
+                try
                 {
-                    var row = sub.Vdbe.PResultRow;
-                    if (row != null && sub.Vdbe.NResColumn > 0)
-                        subSet.Add(MakeRowFingerprint(row.AsSpan(0, sub.Vdbe.NResColumn)));
-                }
-
-                for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
-                {
-                    var r = eph.EphRows[_i];
-                    var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
-                        ? eph.EphRowFingerprints[_i]
-                        : MakeSerializedRowFingerprint(r);
-                    if (subSet.Contains(fp))
+                    while (sub.Step() == StepResult.Row)
                     {
-                        if (eph.EphRows is EphemeralRowList erl)
-                            erl.ReturnAndRemoveAt(_i);
+                        var row = sub.Vdbe.PResultRow;
+                        if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                        var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
+                        var fp = MakeRowFingerprint(rowSpan);
+                        var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                        if (subSet.Add(fp) ||
+                            !ContainsExactSerializedRow(subRows, subFingerprints, fp, record))
+                        {
+                            AddOwnedSerializedEphRow(subRows, record, pooled);
+                            subFingerprints.Add(fp);
+                        }
                         else
                         {
-                            ArrayPool<byte>.Shared.Return(r);
-                            eph.EphRows.RemoveAt(_i);
+                            DiscardSerializedRow(record, pooled);
                         }
-                        if (eph.EphRowHashes != null && _i < eph.EphRowHashes.Count)
-                            eph.EphRowHashes.RemoveAt(_i);
-                        if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
-                            eph.EphRowFingerprints.RemoveAt(_i);
                     }
+
+                    for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
+                    {
+                        var r = eph.EphRows[_i];
+                        var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
+                            ? eph.EphRowFingerprints[_i]
+                            : MakeSerializedRowFingerprint(r);
+                        bool exactMatch = subSet.Contains(fp) &&
+                            ContainsExactSerializedRow(subRows, subFingerprints, fp, r);
+                        if (exactMatch)
+                        {
+                            if (eph.EphRows is EphemeralRowList erl)
+                                erl.ReturnAndRemoveAt(_i);
+                            else
+                            {
+                                ArrayPool<byte>.Shared.Return(r);
+                                eph.EphRows.RemoveAt(_i);
+                            }
+                            if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
+                                eph.EphRowFingerprints.RemoveAt(_i);
+                        }
+                    }
+                }
+                finally
+                {
+                    EphemeralRowListPool.Return(subRows);
+                    EphemeralRowFingerprintSetPool.Return(subSet);
                 }
                 var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
                 if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRows.Count)
@@ -306,7 +349,6 @@ public sealed partial class VdbeExecutor
                 eph.EphValueSet = null;
                 EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
                 eph.EphFingerprintSet = ephFingerprintSet;
-                EphemeralRowFingerprintSetPool.Return(subSet);
             }
             else if (mode == 7)
             {
@@ -329,7 +371,9 @@ public sealed partial class VdbeExecutor
                         var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
                             ? eph.EphRowFingerprints[i]
                             : MakeSerializedRowFingerprint(existRow);
-                        if (mergeSet.Add(fp))
+                        bool keep = mergeSet.Add(fp) ||
+                            !ContainsExactSerializedRow(dedupedRows, dedupedFingerprints, fp, existRow);
+                        if (keep)
                         {
                             bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);
                             if (dedupedRows is EphemeralRowList destRows)
@@ -354,7 +398,6 @@ public sealed partial class VdbeExecutor
                     if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
                     EphemeralRowListPool.Return(eph.EphRows);
                     eph.EphRows = dedupedRows;
-                    eph.EphRowHashes = null;
                     eph.EphRowFingerprints = dedupedFingerprints;
                     EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
                     eph.EphValueSet = null;
@@ -363,7 +406,6 @@ public sealed partial class VdbeExecutor
                 }
                 else
                 {
-                    eph.EphRowHashes = null;
                     EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
                     eph.EphValueSet = null;
                 }
@@ -377,9 +419,17 @@ public sealed partial class VdbeExecutor
                     if (row == null || sub.Vdbe.NResColumn == 0) continue;
                     var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                     var fp = MakeRowFingerprint(rowSpan);
-                    if (!fingerprintSet.Add(fp)) continue;
-                    AddSerializedEphRow(eph.EphRows, rowSpan);
-                    rowFingerprints.Add(fp);
+                    var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                    if (fingerprintSet.Add(fp) ||
+                        !ContainsExactSerializedRow(eph.EphRows, rowFingerprints, fp, record))
+                    {
+                        AddOwnedSerializedEphRow(eph.EphRows, record, pooled);
+                        rowFingerprints.Add(fp);
+                    }
+                    else
+                    {
+                        DiscardSerializedRow(record, pooled);
+                    }
                 }
             }
             else
@@ -391,7 +441,6 @@ public sealed partial class VdbeExecutor
                 {
                     EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
                     eph.EphValueSet = null;
-                    eph.EphRowHashes = null;
                     eph.EphFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
                 }
 
@@ -404,8 +453,19 @@ public sealed partial class VdbeExecutor
                     if (dedup)
                     {
                         var fp = MakeRowFingerprint(rowSpan);
-                        if (!eph.EphFingerprintSet!.Add(fp)) continue;
-                        (eph.EphRowFingerprints ??= new List<RowFingerprint>()).Add(fp);
+                        var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                        var fingerprints = eph.EphRowFingerprints ??= new List<RowFingerprint>();
+                        if (eph.EphFingerprintSet!.Add(fp) ||
+                            !ContainsExactSerializedRow(eph.EphRows, fingerprints, fp, record))
+                        {
+                            AddOwnedSerializedEphRow(eph.EphRows, record, pooled);
+                            fingerprints.Add(fp);
+                        }
+                        else
+                        {
+                            DiscardSerializedRow(record, pooled);
+                        }
+                        continue;
                     }
 
                     AddSerializedEphRow(eph.EphRows, rowSpan);

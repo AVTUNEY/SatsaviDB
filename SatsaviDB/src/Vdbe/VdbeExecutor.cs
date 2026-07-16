@@ -1649,7 +1649,6 @@ public sealed partial class VdbeExecutor
                         {
                             if (cur.EphRows is EphemeralRowList erl) erl.Reset();
                             else cur.EphRows.Clear();
-                            cur.EphRowHashes?.Clear();
                             cur.EphRowFingerprints?.Clear();
                             EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
                             cur.EphValueSet = null;
