@@ -1457,10 +1457,14 @@ public sealed partial class VdbeExecutor
     private static bool ContainsExactSerializedRow(
         List<byte[]> rows,
         List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index,
         RowFingerprint fingerprint,
         byte[] candidate)
     {
-        for (int i = 0; i < rows.Count; i++)
+        if (!index.TryGetValue(fingerprint, out int firstIndex))
+            return false;
+
+        for (int i = firstIndex; i < rows.Count; i++)
         {
             RowFingerprint existing = fingerprints != null && i < fingerprints.Count
                 ? fingerprints[i]
@@ -1470,6 +1474,21 @@ public sealed partial class VdbeExecutor
         }
 
         return false;
+    }
+
+    private static void BuildSerializedRowIndex(
+        List<byte[]> rows,
+        List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index)
+    {
+        index.Clear();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            RowFingerprint fingerprint = fingerprints != null && i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows[i]);
+            index.TryAdd(fingerprint, i);
+        }
     }
 
     private static (byte[] Record, bool Pooled) SerializeMemRowOwned(ReadOnlySpan<Mem> row)
