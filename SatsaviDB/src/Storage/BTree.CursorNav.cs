@@ -177,4 +177,61 @@ internal sealed partial class BTree
     internal ResultCode MoveToRootPub(BtCursor cur) => MoveToRoot(cur);
     internal ResultCode MoveToChildPub(BtCursor cur, uint pgno) => MoveToChild(cur, pgno);
     internal ResultCode MoveToParentPub(BtCursor cur) => MoveToParent(cur);
+
+    internal ResultCode CountEntries(BtCursor cur, out long count)
+    {
+        count = 0;
+        if (cur.PgnoRoot == 0)
+            return ResultCode.OK;
+
+        return CountEntriesOnPage(cur.PgnoRoot, 0, ref count);
+    }
+
+    private ResultCode CountEntriesOnPage(uint pgno, int depth, ref long count)
+    {
+        if (pgno == 0 || depth >= BTreeConstants.MaxDepth)
+            return ResultCode.Corrupt;
+
+        ResultCode rc = GetPage(pgno, out MemPage? page);
+        if (rc != ResultCode.OK || page == null)
+            return rc;
+
+        try
+        {
+            // This engine keeps interior cells as duplicated separators for
+            // both table and index B-trees. Logical records live on leaves.
+            if (page.Leaf)
+                count = checked(count + page.NCell);
+
+            if (page.Leaf)
+                return ResultCode.OK;
+
+            for (int i = 0; i < page.NCell; i++)
+            {
+                int cellOffset = GetCellOffset(page, i);
+                if (cellOffset < 0 || cellOffset + 4 > page.Data!.Length)
+                    return ResultCode.Corrupt;
+
+                uint child = BinaryPrimitives.ReadUInt32BigEndian(page.Data.AsSpan(cellOffset, 4));
+                rc = CountEntriesOnPage(child, depth + 1, ref count);
+                if (rc != ResultCode.OK)
+                    return rc;
+            }
+
+            int rightOffset = page.HdrOffset + 8;
+            if (rightOffset < 0 || rightOffset + 4 > page.Data!.Length)
+                return ResultCode.Corrupt;
+
+            uint rightChild = BinaryPrimitives.ReadUInt32BigEndian(page.Data.AsSpan(rightOffset, 4));
+            return CountEntriesOnPage(rightChild, depth + 1, ref count);
+        }
+        catch (OverflowException)
+        {
+            return ResultCode.TooBig;
+        }
+        finally
+        {
+            ReleasePage(page);
+        }
+    }
 }

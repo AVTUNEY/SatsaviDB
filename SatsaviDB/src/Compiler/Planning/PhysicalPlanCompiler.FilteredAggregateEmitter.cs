@@ -1,4 +1,5 @@
 using System;
+using SatsaviDB.Functions;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Compiler;
@@ -71,6 +72,22 @@ internal static partial class PhysicalPlanCompiler
             PhysicalPlanNode accessNode,
             AccessKind accessKind)
         {
+            if (accessKind == AccessKind.TableScan &&
+                TryBuildInt64CountSpec(select, table, out var tableSpec))
+            {
+                EmitProgramHeader(Builder);
+                const int filteredTableCursor = 0;
+                _session.OpenReadTable(table, filteredTableCursor);
+                int resultReg = Builder.AllocReg(1);
+                Builder.AddOp4(Opcode.TableAgg, filteredTableCursor, resultReg, 1,
+                    new P4Union { P = tableSpec }, P4Type.TableAggSpec);
+                Builder.AddOp2(Opcode.ResultRow, resultReg, 1);
+                Builder.AddOp0(Opcode.Halt);
+                Builder.SetNumCols(1);
+                Builder.SetColName(0, 0, select.Columns[0].Alias ?? "COUNT(*)");
+                return true;
+            }
+
             if (accessKind is not (AccessKind.IndexSeek or AccessKind.IndexRangeScan) ||
                 accessNode.AccessPath is not { } accessPath ||
                 accessPath.IndexName == null ||
@@ -139,6 +156,55 @@ internal static partial class PhysicalPlanCompiler
             Builder.AddOp0(Opcode.Halt);
             Builder.SetNumCols(1);
             Builder.SetColName(0, 0, select.Columns[0].Alias ?? "COUNT(*)");
+            return true;
+        }
+
+        private static bool TryBuildInt64CountSpec(
+            Select select,
+            TableInfo table,
+            out TableAggSpec spec)
+        {
+            spec = null!;
+            var terms = QueryPlanningHelpers.CollectWhereTerms(select.Where);
+            if (terms.Count != 1 || terms[0].ValueExpr is not { Kind: ExprKind.Lit_Int } literal)
+                return false;
+
+            var term = terms[0];
+            var column = table.FindColumn(term.ColName);
+            if (column == null)
+                return false;
+
+            string op = term.Reversed ? QueryPlanningHelpers.FlipOp(term.Op) : term.Op;
+            TableAggFilterOp filterOp = op switch
+            {
+                "=" => TableAggFilterOp.Equal,
+                "<" => TableAggFilterOp.Less,
+                "<=" => TableAggFilterOp.LessOrEqual,
+                ">" => TableAggFilterOp.Greater,
+                ">=" => TableAggFilterOp.GreaterOrEqual,
+                _ => TableAggFilterOp.None,
+            };
+            if (filterOp == TableAggFilterOp.None)
+                return false;
+
+            spec = new TableAggSpec
+            {
+                Functions =
+                [
+                    new TableAggFuncSpec
+                    {
+                        FastKind = SatsaviAggFastKind.Count,
+                        ArgCount = 0,
+                        ColumnIndex = -1,
+                        ArgSlot = -1,
+                        ResultColumnIndex = 0,
+                    }
+                ],
+                ColumnIndexes = Array.Empty<int>(),
+                FilterColumnIndex = column.Index,
+                FilterOp = filterOp,
+                FilterInt64 = literal.IntVal,
+            };
             return true;
         }
 

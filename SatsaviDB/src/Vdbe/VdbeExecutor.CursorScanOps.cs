@@ -61,19 +61,17 @@ public sealed partial class VdbeExecutor
             {
                 if (cur.RTreeMatchRowids != null)
                 {
-                    cur.RTreeMatchIdx = 0;
-                    if (cur.RTreeMatchRowids.Count == 0)
+                    if (!cur.RTreeMatchRowids.TryRead(out long firstMatch))
                     {
                         cur.NullRow = true;
                         return true;
                     }
 
-                    cur.RTreeCurrentRowid = cur.RTreeMatchRowids[0];
-                    cur.RTreeMatchIdx = 1;
+                    cur.RTreeCurrentRowid = firstMatch;
                 }
                 else
                 {
-                    cur.RTreeScanEnum = cur.RTreeTable.Entries.Keys.GetEnumerator();
+                    cur.RTreeScanEnum ??= cur.RTreeTable.Entries.Keys.GetEnumerator();
                     if (!cur.RTreeScanEnum.MoveNext())
                     {
                         cur.NullRow = true;
@@ -216,9 +214,9 @@ public sealed partial class VdbeExecutor
             {
                 if (cur.RTreeMatchRowids != null)
                 {
-                    if (cur.RTreeMatchIdx < cur.RTreeMatchRowids.Count)
+                    if (cur.RTreeMatchRowids.TryRead(out long nextMatch))
                     {
-                        cur.RTreeCurrentRowid = cur.RTreeMatchRowids[cur.RTreeMatchIdx++];
+                        cur.RTreeCurrentRowid = nextMatch;
                         cur.NullRow = false;
                         _v.CacheCtr++;
                         return true;

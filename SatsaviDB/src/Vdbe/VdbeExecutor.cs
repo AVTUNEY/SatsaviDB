@@ -466,11 +466,18 @@ public sealed partial class VdbeExecutor
                             break;
                         }
 
-                        setReg.BloomFilter ??= new HashSet<long>();
-                        if (!setReg.BloomFilter.Add(key))
+                        if (setReg.Obj is not PooledRowidSet intSet)
                         {
-                            nextPc = op.P2;
+                            ulong smallBits = setReg.SmallIntSetBits;
+                            bool smallValid = setReg.SmallIntSetValid;
+                            setReg.ReleaseTransientCollections();
+                            setReg.SmallIntSetBits = smallBits;
+                            setReg.SmallIntSetValid = smallValid;
+                            intSet = PooledRowidSetPool.Rent();
+                            setReg.Obj = intSet;
                         }
+                        if (!intSet.TryAdd(key))
+                            nextPc = op.P2;
 
                         break;
                     }
@@ -904,8 +911,15 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.PatchRecord:
-                    if (!ExecutePatchRecord(in op, aMem))
+                    var patchOutcome = ExecutePatchRecord(in op, aMem);
+                    if (patchOutcome == RecordPatchOutcome.Error)
                         return StepResult.Error;
+                    if (patchOutcome == RecordPatchOutcome.UpdatedInPlace)
+                    {
+                        if (nextPc >= nOp || aOp[nextPc].Opcode != Opcode.Insert)
+                            return StepResult.Error;
+                        nextPc++;
+                    }
                     break;
 
                 case Opcode.Insert:

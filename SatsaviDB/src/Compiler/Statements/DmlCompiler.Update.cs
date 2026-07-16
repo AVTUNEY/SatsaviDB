@@ -294,7 +294,9 @@ internal static partial class DmlCompiler
                 {
                     b.AddOp2(Opcode.Rowid, cursor, rowidReg);
                     ExprCompiler.Compile(upd.Sets[0].Val, baseReg, ctx);
-                    b.AddOp4Int(Opcode.PatchRecord, cursor, baseReg, recReg, patchColumnIndex);
+                    int patchAddr = b.AddOp4Int(
+                        Opcode.PatchRecord, cursor, baseReg, recReg, patchColumnIndex);
+                    b.Vdbe.AOp[patchAddr].P5 = VdbeOpFlags.PatchInPlaceAndSkipInsert;
                     EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
                     return;
                 }

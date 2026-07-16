@@ -221,6 +221,162 @@ internal static class JsonFunctions
         }
     }
 
+    private static bool TryExtractWithReader(
+        SatsaviContext ctx,
+        ReadOnlySpan<byte> json,
+        (bool isIndex, string? key, int index)[] path)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(json, isFinalBlock: true, state: default);
+            if (!reader.Read() || !TryNavigate(ref reader, json, path, 0, ctx))
+            {
+                ctx.SetNull();
+                return true;
+            }
+            return true;
+        }
+        catch (JsonException)
+        {
+            ctx.SetNull();
+            return true;
+        }
+    }
+
+    private static bool TryNavigate(
+        ref Utf8JsonReader reader,
+        ReadOnlySpan<byte> json,
+        (bool isIndex, string? key, int index)[] path,
+        int depth,
+        SatsaviContext ctx)
+    {
+        if (depth == path.Length)
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.Null:
+                    ctx.SetNull();
+                    return true;
+                case JsonTokenType.True:
+                    ctx.SetInt64(1);
+                    return true;
+                case JsonTokenType.False:
+                    ctx.SetInt64(0);
+                    return true;
+                case JsonTokenType.Number:
+                    if (reader.TryGetInt64(out long integer)) ctx.SetInt64(integer);
+                    else ctx.SetDouble(reader.GetDouble());
+                    return true;
+                case JsonTokenType.String:
+                    ctx.SetText(reader.GetString() ?? string.Empty);
+                    return true;
+                case JsonTokenType.StartObject:
+                case JsonTokenType.StartArray:
+                    int start = checked((int)reader.TokenStartIndex);
+                    reader.Skip();
+                    int end = checked((int)reader.BytesConsumed);
+                    ctx.SetText(Encoding.UTF8.GetString(json.Slice(start, end - start)));
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        var part = path[depth];
+        if (!part.isIndex && reader.TokenType == JsonTokenType.StartObject)
+        {
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    return false;
+                bool matches = reader.ValueTextEquals(part.key!);
+                if (!reader.Read()) return false;
+                if (matches)
+                    return TryNavigate(ref reader, json, path, depth + 1, ctx);
+                reader.Skip();
+            }
+            return false;
+        }
+
+        if (part.isIndex && reader.TokenType == JsonTokenType.StartArray)
+        {
+            int index = 0;
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                if (index++ == part.index)
+                    return TryNavigate(ref reader, json, path, depth + 1, ctx);
+                reader.Skip();
+            }
+        }
+        return false;
+    }
+
+    private static bool TryGetArrayLengthWithReader(
+        ReadOnlySpan<byte> json,
+        (bool isIndex, string? key, int index)[] path,
+        out int length)
+    {
+        length = 0;
+        try
+        {
+            var reader = new Utf8JsonReader(json, isFinalBlock: true, state: default);
+            return reader.Read() && TryNavigateToArray(
+                ref reader, path, 0, out length);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryNavigateToArray(
+        ref Utf8JsonReader reader,
+        (bool isIndex, string? key, int index)[] path,
+        int depth,
+        out int length)
+    {
+        length = 0;
+        if (depth == path.Length)
+        {
+            if (reader.TokenType != JsonTokenType.StartArray)
+                return false;
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                length++;
+                reader.Skip();
+            }
+            return reader.TokenType == JsonTokenType.EndArray;
+        }
+
+        var part = path[depth];
+        if (!part.isIndex && reader.TokenType == JsonTokenType.StartObject)
+        {
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    return false;
+                bool matches = reader.ValueTextEquals(part.key!);
+                if (!reader.Read()) return false;
+                if (matches)
+                    return TryNavigateToArray(ref reader, path, depth + 1, out length);
+                reader.Skip();
+            }
+            return false;
+        }
+
+        if (part.isIndex && reader.TokenType == JsonTokenType.StartArray)
+        {
+            int index = 0;
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                if (index++ == part.index)
+                    return TryNavigateToArray(ref reader, path, depth + 1, out length);
+                reader.Skip();
+            }
+        }
+        return false;
+    }
+
     private static string MemToJsonValue(Mem m)
     {
         if ((m.Flags & MemFlags.Null) != 0) return "null";
@@ -292,6 +448,20 @@ internal static class JsonFunctions
     private static void JsonExtract(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
+        if (ctx.ArgCount == 2 &&
+            (args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        {
+            string? directPath = PathStr(in args[1]);
+            if (directPath != null && directPath.Length > 0 && directPath[0] == '$')
+            {
+                TryExtractWithReader(
+                    ctx,
+                    args[0].Z.AsSpan(0, args[0].N),
+                    GetPathParts(directPath));
+                return;
+            }
+        }
+
         JsonDocument? ownedDocument = null;
         JsonDocument? doc;
         if (ctx.Db is SatsaviConnection connection &&
@@ -381,6 +551,22 @@ internal static class JsonFunctions
 
     private static void JsonArrayLength(SatsaviContext ctx, Mem[] args)
     {
+        if ((args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        {
+            string? directPath = ctx.ArgCount > 1 ? PathStr(in args[1]) : "$";
+            if (directPath != null && directPath.Length > 0 && directPath[0] == '$')
+            {
+                if (TryGetArrayLengthWithReader(
+                    args[0].Z.AsSpan(0, args[0].N),
+                    GetPathParts(directPath),
+                    out int directLength))
+                    ctx.SetInt64(directLength);
+                else
+                    ctx.SetNull();
+                return;
+            }
+        }
+
         JsonDocument? ownedDocument = null;
         JsonDocument? doc;
         if (ctx.Db is SatsaviConnection connection &&

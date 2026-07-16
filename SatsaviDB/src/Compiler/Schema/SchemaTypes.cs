@@ -108,6 +108,7 @@ public class RTreeIndex
         }
         return result;
     }
+
 }
 
 public readonly struct IndexEntry

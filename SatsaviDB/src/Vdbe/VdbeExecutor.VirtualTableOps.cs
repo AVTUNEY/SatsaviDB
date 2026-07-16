@@ -1,3 +1,5 @@
+using SatsaviDB.Utils.Memory;
+
 namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
@@ -28,7 +30,27 @@ public sealed partial class VdbeExecutor
                 : IntVal(maximum);
         }
 
-        cursor.RTreeMatchRowids = cursor.RTreeTable.QueryRange(minimums, maximums);
+        cursor.RTreeScanEnum?.Dispose();
+        cursor.RTreeScanEnum = null;
+        var matches = cursor.RTreeMatchRowids ??= PooledRowidListPool.Rent();
+        matches.Clear();
+        foreach (var entry in cursor.RTreeTable.Entries)
+        {
+            double[] coordinates = entry.Value;
+            bool match = true;
+            for (int i = 0; i + 1 < coordinates.Length; i += 2)
+            {
+                int dimension = i / 2;
+                if (dimension < maximums.Length && maximums[dimension] < coordinates[i] ||
+                    dimension < minimums.Length && minimums[dimension] > coordinates[i + 1])
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match)
+                matches.Add(entry.Key);
+        }
         cursor.RTreeMatchIdx = 0;
     }
 

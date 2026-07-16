@@ -174,6 +174,8 @@ public sealed partial class VdbeExecutor
 
     private void ExecuteTableAgg(TableAggSpec spec, int cursor, int resultBase)
     {
+        if (TryExecuteFilteredInt64Count(spec, cursor, resultBase))
+            return;
         if (TryExecuteFusedInt64TableAgg(spec, cursor, resultBase))
             return;
 
@@ -261,6 +263,66 @@ public sealed partial class VdbeExecutor
             ArrayPool<SatsaviAggContext>.Shared.Return(contexts, clearArray: true);
         }
     }
+
+    private bool TryExecuteFilteredInt64Count(TableAggSpec spec, int cursor, int resultBase)
+    {
+        if (spec.FilterOp == TableAggFilterOp.None ||
+            spec.FilterColumnIndex < 0 ||
+            spec.Functions is not [{ FastKind: SatsaviAggFastKind.Count, ArgCount: 0 }])
+            return false;
+
+        var cur = _v.Cursor(cursor);
+        if (cur?.PBtCursor == null)
+            return false;
+
+        long count = 0;
+        ResultCode rc = cur.PBtCursor.First(out int result);
+        while (rc == ResultCode.OK && result == 0 && !cur.PBtCursor.Eof())
+        {
+            bool read;
+            bool isNull;
+            long value;
+            if (cur.PBtCursor.TryGetLocalPayload(out var payload))
+            {
+                read = TryReadTwoInt64ColumnsLocalNoCache(
+                    payload,
+                    spec.FilterColumnIndex,
+                    spec.FilterColumnIndex,
+                    out isNull,
+                    out value,
+                    out _,
+                    out _);
+            }
+            else
+            {
+                cur.NullRow = false;
+                InvalidateCursorRowCache(cur);
+                read = TryReadInt64ColumnFast(
+                    cur, spec.FilterColumnIndex, _v.CacheCtr, out isNull, out value);
+            }
+
+            if (!read)
+                return false;
+            if (!isNull && MatchesFilter(value, spec.FilterInt64, spec.FilterOp))
+                count++;
+
+            rc = cur.PBtCursor.Next(0);
+        }
+
+        _v.AMem[resultBase].SetInt64(count);
+        return true;
+    }
+
+    private static bool MatchesFilter(long value, long filter, TableAggFilterOp op)
+        => op switch
+        {
+            TableAggFilterOp.Equal => value == filter,
+            TableAggFilterOp.Less => value < filter,
+            TableAggFilterOp.LessOrEqual => value <= filter,
+            TableAggFilterOp.Greater => value > filter,
+            TableAggFilterOp.GreaterOrEqual => value >= filter,
+            _ => false,
+        };
 
     private bool TryExecuteFusedInt64TableAgg(TableAggSpec spec, int cursor, int resultBase)
     {

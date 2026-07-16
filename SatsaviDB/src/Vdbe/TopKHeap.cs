@@ -5,7 +5,8 @@ namespace SatsaviDB.Vdbe;
 
 public sealed class TopKHeap : IComparer<int>
 {
-    private readonly int[] _heap;
+    private int[] _heap;
+    private bool _ownsHeap;
     private int _heapCount;
     private readonly SorterState? _sorterState;
     private readonly Func<Mem[]>? _bufGetter;
@@ -27,7 +28,8 @@ public sealed class TopKHeap : IComparer<int>
         _desc = desc;
         _collations = collations;
         _singleKeyNoCollation = nOrderBy == 1 && (collations == null || collations.Length == 0 || collations[0] == null);
-        _heap = new int[k + 1];
+        _heap = ArrayPool<int>.Shared.Rent(checked(k + 1));
+        _ownsHeap = true;
     }
 
     public TopKHeap(int k, Func<Mem[]> bufGetter, Func<int> strideGetter, int nOrderBy, bool[] desc,
@@ -40,7 +42,8 @@ public sealed class TopKHeap : IComparer<int>
         _desc = desc;
         _collations = collations;
         _singleKeyNoCollation = nOrderBy == 1 && (collations == null || collations.Length == 0 || collations[0] == null);
-        _heap = new int[k + 1];
+        _heap = ArrayPool<int>.Shared.Rent(checked(k + 1));
+        _ownsHeap = true;
     }
 
     private SorterComparer GetComparer()
@@ -263,6 +266,17 @@ public sealed class TopKHeap : IComparer<int>
     }
 
     public int Count => _heapCount;
+
+    public void Release()
+    {
+        if (!_ownsHeap)
+            return;
+
+        ArrayPool<int>.Shared.Return(_heap, clearArray: false);
+        _heap = Array.Empty<int>();
+        _heapCount = 0;
+        _ownsHeap = false;
+    }
 
     int IComparer<int>.Compare(int left, int right) => CompareRows(left, right);
 }

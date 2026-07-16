@@ -66,6 +66,8 @@ internal static class Program
             new("index", "indexed_range", "SELECT id, amount FROM bench WHERE id >= 1000 AND id < 2000"),
             new("index", "covering_index_projection", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100"),
             new("index", "covering_index_projection_desc", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100"),
+            new("decompose", "covering_index_projection_prepared_step", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100", PreparedStatement: true, CountOnly: true),
+            new("decompose", "covering_index_projection_desc_prepared_step", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100", PreparedStatement: true, CountOnly: true),
             new("index", "covering_index_residual_where", "SELECT category, name FROM bench WHERE category = 7 AND name = 'name-999' ORDER BY amount"),
             new("predicate", "between_range", "SELECT id, amount FROM bench WHERE amount BETWEEN 100 AND 199"),
             new("predicate", "between_range_limit", "SELECT id, amount FROM bench WHERE amount BETWEEN 100 AND 199 LIMIT 10"),
