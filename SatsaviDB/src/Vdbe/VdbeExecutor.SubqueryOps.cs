@@ -236,27 +236,40 @@ public sealed partial class VdbeExecutor
                         }
                     }
 
-                    for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
+                    int originalCount = eph.EphRows.Count;
+                    bool fingerprintsAligned = eph.EphRowFingerprints?.Count == originalCount;
+                    int writeIndex = 0;
+                    for (int readIndex = 0; readIndex < originalCount; readIndex++)
                     {
-                        var r = eph.EphRows[_i];
-                        var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
-                            ? eph.EphRowFingerprints[_i]
+                        var r = eph.EphRows[readIndex];
+                        var fp = fingerprintsAligned
+                            ? eph.EphRowFingerprints![readIndex]
                             : MakeSerializedRowFingerprint(r);
                         bool exactMatch = subSet.Contains(fp) &&
                             ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, r);
-                        if (!exactMatch)
+                        if (exactMatch)
                         {
-                            if (eph.EphRows is EphemeralRowList erl)
-                                erl.ReturnAndRemoveAt(_i);
-                            else
+                            if (writeIndex != readIndex)
                             {
-                                ArrayPool<byte>.Shared.Return(r);
-                                eph.EphRows.RemoveAt(_i);
+                                if (eph.EphRows is EphemeralRowList trackedRows)
+                                    trackedRows.MoveTracked(readIndex, writeIndex);
+                                else
+                                    eph.EphRows[writeIndex] = r;
+                                if (fingerprintsAligned)
+                                    eph.EphRowFingerprints![writeIndex] = fp;
                             }
-                            if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
-                                eph.EphRowFingerprints.RemoveAt(_i);
+                            writeIndex++;
+                        }
+                        else if (eph.EphRows is EphemeralRowList trackedRows)
+                        {
+                            trackedRows.ReturnAt(readIndex);
+                        }
+                        else
+                        {
+                            ArrayPool<byte>.Shared.Return(r);
                         }
                     }
+                    TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);
                 }
                 finally
                 {
@@ -312,27 +325,40 @@ public sealed partial class VdbeExecutor
                         }
                     }
 
-                    for (int _i = eph.EphRows.Count - 1; _i >= 0; _i--)
+                    int originalCount = eph.EphRows.Count;
+                    bool fingerprintsAligned = eph.EphRowFingerprints?.Count == originalCount;
+                    int writeIndex = 0;
+                    for (int readIndex = 0; readIndex < originalCount; readIndex++)
                     {
-                        var r = eph.EphRows[_i];
-                        var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
-                            ? eph.EphRowFingerprints[_i]
+                        var r = eph.EphRows[readIndex];
+                        var fp = fingerprintsAligned
+                            ? eph.EphRowFingerprints![readIndex]
                             : MakeSerializedRowFingerprint(r);
                         bool exactMatch = subSet.Contains(fp) &&
                             ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, r);
-                        if (exactMatch)
+                        if (!exactMatch)
                         {
-                            if (eph.EphRows is EphemeralRowList erl)
-                                erl.ReturnAndRemoveAt(_i);
-                            else
+                            if (writeIndex != readIndex)
                             {
-                                ArrayPool<byte>.Shared.Return(r);
-                                eph.EphRows.RemoveAt(_i);
+                                if (eph.EphRows is EphemeralRowList trackedRows)
+                                    trackedRows.MoveTracked(readIndex, writeIndex);
+                                else
+                                    eph.EphRows[writeIndex] = r;
+                                if (fingerprintsAligned)
+                                    eph.EphRowFingerprints![writeIndex] = fp;
                             }
-                            if (eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count)
-                                eph.EphRowFingerprints.RemoveAt(_i);
+                            writeIndex++;
+                        }
+                        else if (eph.EphRows is EphemeralRowList trackedRows)
+                        {
+                            trackedRows.ReturnAt(readIndex);
+                        }
+                        else
+                        {
+                            ArrayPool<byte>.Shared.Return(r);
                         }
                     }
+                    TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);
                 }
                 finally
                 {
@@ -512,5 +538,29 @@ public sealed partial class VdbeExecutor
             break;
 
         } while (false);
+    }
+
+    private static void TruncateCompactedCompoundRows(
+        VdbeCursor cursor,
+        int retainedCount,
+        int originalCount,
+        bool fingerprintsAligned)
+    {
+        int removedCount = originalCount - retainedCount;
+        if (cursor.EphRows is EphemeralRowList trackedRows)
+            trackedRows.RemoveRangeNoReturn(retainedCount, removedCount);
+        else
+            cursor.EphRows!.RemoveRange(retainedCount, removedCount);
+
+        if (fingerprintsAligned)
+        {
+            cursor.EphRowFingerprints!.RemoveRange(retainedCount, removedCount);
+            return;
+        }
+
+        var rebuiltFingerprints = new List<RowFingerprint>(retainedCount);
+        for (int i = 0; i < retainedCount; i++)
+            rebuiltFingerprints.Add(MakeSerializedRowFingerprint(cursor.EphRows![i]));
+        cursor.EphRowFingerprints = rebuiltFingerprints;
     }
 }

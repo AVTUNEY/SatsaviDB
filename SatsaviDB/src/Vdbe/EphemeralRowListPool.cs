@@ -14,8 +14,17 @@ public class EphemeralRowList : List<byte[]>, IPoolable
     public void AddTracked(byte[] row, bool pooled)
     {
         Add(row);
-        if (_pooledRows != null || !pooled)
-            (_pooledRows ??= new List<bool>(Capacity)).Add(pooled);
+        if (_pooledRows != null)
+        {
+            _pooledRows.Add(pooled);
+        }
+        else if (!pooled)
+        {
+            _pooledRows = new List<bool>(Capacity);
+            for (int i = 0; i < Count - 1; i++)
+                _pooledRows.Add(true);
+            _pooledRows.Add(false);
+        }
     }
 
     public bool IsPooled(int index)
@@ -35,6 +44,31 @@ public class EphemeralRowList : List<byte[]>, IPoolable
         RemoveAt(index);
         if (_pooledRows != null && index < _pooledRows.Count)
             _pooledRows.RemoveAt(index);
+    }
+
+    public void ReturnAt(int index)
+    {
+        if (IsPooled(index))
+            ArrayPool<byte>.Shared.Return(this[index]);
+    }
+
+    public void MoveTracked(int sourceIndex, int destinationIndex)
+    {
+        if (sourceIndex == destinationIndex)
+            return;
+
+        this[destinationIndex] = this[sourceIndex];
+        if (_pooledRows != null)
+            _pooledRows[destinationIndex] = _pooledRows[sourceIndex];
+    }
+
+    public void RemoveRangeNoReturn(int index, int count)
+    {
+        if (count == 0)
+            return;
+
+        RemoveRange(index, count);
+        _pooledRows?.RemoveRange(index, count);
     }
 
     public void Reset()

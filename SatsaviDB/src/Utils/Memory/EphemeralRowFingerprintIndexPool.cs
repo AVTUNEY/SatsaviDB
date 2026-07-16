@@ -4,7 +4,14 @@ namespace SatsaviDB.Utils.Memory;
 
 internal sealed class EphemeralRowFingerprintIndex : Dictionary<RowFingerprint, int>, IPoolable
 {
-    public void Reset() => Clear();
+    internal const int MaximumRetainedCapacity = 32_768;
+
+    public void Reset()
+    {
+        Clear();
+        if (EnsureCapacity(0) > MaximumRetainedCapacity)
+            TrimExcess();
+    }
 }
 
 internal static class EphemeralRowFingerprintIndexPool
@@ -22,7 +29,14 @@ internal static class EphemeralRowFingerprintIndexPool
 
 internal sealed class EphemeralRowFingerprintList : List<RowFingerprint>, IPoolable
 {
-    public void Reset() => Clear();
+    internal const int MaximumRetainedCapacity = 32_768;
+
+    public void Reset()
+    {
+        Clear();
+        if (Capacity > MaximumRetainedCapacity)
+            Capacity = 0;
+    }
 }
 
 internal static class EphemeralRowFingerprintListPool
