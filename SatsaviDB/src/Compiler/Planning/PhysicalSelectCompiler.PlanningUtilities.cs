@@ -134,7 +134,7 @@ internal static partial class PhysicalSelectCompiler
                type.StartsWith("DEC", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void MarkUntrackedResidualIfNeeded(Expr? where, QueryPlan plan)
+    internal static void MarkUntrackedResidualIfNeeded(Expr? where, QueryPlan plan)
     {
         var residualWhere = RemovePlannedAccessTerms(where, plan);
         if (residualWhere == null || plan.RemainingTerms.Count > 0)

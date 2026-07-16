@@ -208,6 +208,7 @@ internal static partial class DmlCompiler
             var delQPlan = del.Where != null
                 ? SelectQueryPlan(delTerms2, del.Table, table!, schema)
                 : new QueryPlan();
+            MarkUntrackedResidualIfNeeded(del.Where, delQPlan);
 
             if (delQPlan.Type == QueryPlan.PlanType.RowidEquality)
             {
@@ -232,124 +233,57 @@ internal static partial class DmlCompiler
             else if (delQPlan.Type == QueryPlan.PlanType.RowidRange)
             {
                 int exitLD = b.MakeLabel();
+                int rangeDeleteRowidsReg = ctx.AllocTemp();
 
-                if (delQPlan.RemainingTerms.Count == 0)
+                if (delQPlan.LowerBound != null)
                 {
-                    int rowidSorterCur = 202;
-                    b.AddOp4(Opcode.SorterOpen, rowidSorterCur, 1, 0,
-                        new P4Union { Ai = new[] { 1 } }, P4Type.IntArray);
-
-                    if (delQPlan.LowerBound != null)
-                    {
-                        int rowidRegD = ctx.AllocTemp();
-                        ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, rowidRegD, ctx);
-                        var seekOp = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                        b.AddOp4Int(seekOp, cursor, exitLD, rowidRegD, 1);
-                    }
-                    else
-                    {
-                        b.AddOp2(Opcode.Rewind, cursor, exitLD);
-                    }
-
-                    int loopTopD = b.Vdbe.NOp;
-
-                    if (delQPlan.UpperBound != null)
-                    {
-                        int rowidRegD2 = ctx.AllocTemp();
-                        int upperRegD = ctx.AllocTemp();
-                        b.AddOp2(Opcode.Rowid, cursor, rowidRegD2);
-                        ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, upperRegD, ctx);
-                        var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                        b.AddOp3(stopOpD, rowidRegD2, exitLD, upperRegD);
-                    }
-
-                    int skipCollectLD = b.MakeLabel();
-                    int collectRowidReg = ctx.AllocTemp(2);
-                    b.AddOp2(Opcode.Rowid, cursor, collectRowidReg);
-
-                    if (delQPlan.LowerBound != null)
-                    {
-                        int lowerCheckReg = ctx.AllocTemp();
-                        ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, lowerCheckReg, ctx);
-                        var skipLowerOp = delQPlan.LowerOp == ">=" ? Opcode.Lt : Opcode.Le;
-                        b.AddOp3(skipLowerOp, collectRowidReg, skipCollectLD, lowerCheckReg);
-                    }
-
-                    if (delQPlan.UpperBound != null)
-                    {
-                        int upperCheckReg = ctx.AllocTemp();
-                        ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, upperCheckReg, ctx);
-                        var skipUpperOp = delQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                        b.AddOp3(skipUpperOp, collectRowidReg, skipCollectLD, upperCheckReg);
-                    }
-
-                    b.AddOp2(Opcode.SCopy, collectRowidReg, collectRowidReg + 1);
-                    b.AddOp3(Opcode.SorterInsert, rowidSorterCur, collectRowidReg, 2);
-                    b.ResolveLabel(skipCollectLD);
-                    b.AddOp2(Opcode.Next, cursor, loopTopD);
-
-                    b.ResolveLabel(exitLD);
-                    b.AddOp1(Opcode.SorterSort, rowidSorterCur);
-                    int drainEndLD = b.MakeLabel();
-                    b.AddOp2(Opcode.Rewind, rowidSorterCur, drainEndLD);
-                    int drainTopD = b.Vdbe.NOp;
-
-                    if (delLimitReg >= 0)
-                    {
-                        b.AddOp3(Opcode.Ge, delLimitCountReg, drainEndLD, delLimitReg);
-                        b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
-                    }
-
-                    int deleteRowidReg = ctx.AllocTemp();
-                    int seekSkipLD = b.MakeLabel();
-                    b.AddOp3(Opcode.SorterData, rowidSorterCur, deleteRowidReg, 1);
-                    b.AddOp3(Opcode.SeekRowid, cursor, seekSkipLD, deleteRowidReg);
-                    EmitDeleteRow(cursor);
-                    b.ResolveLabel(seekSkipLD);
-                    b.AddOp2(Opcode.SorterNext, rowidSorterCur, drainTopD);
-                    b.ResolveLabel(drainEndLD);
+                    int rowidRegD = ctx.AllocTemp();
+                    ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, rowidRegD, ctx);
+                    var seekOp = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
+                    b.AddOp4Int(seekOp, cursor, exitLD, rowidRegD, 1);
                 }
                 else
                 {
-                    if (delQPlan.LowerBound != null)
-                    {
-                        int rowidRegD = ctx.AllocTemp();
-                        ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, rowidRegD, ctx);
-                        var seekOp = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                        b.AddOp4Int(seekOp, cursor, exitLD, rowidRegD, 1);
-                    }
-                    else
-                    {
-                        b.AddOp2(Opcode.Rewind, cursor, exitLD);
-                    }
-
-                    int loopTopD = b.Vdbe.NOp;
-
-                    if (delQPlan.UpperBound != null)
-                    {
-                        int rowidRegD2 = ctx.AllocTemp();
-                        int upperRegD = ctx.AllocTemp();
-                        b.AddOp2(Opcode.Rowid, cursor, rowidRegD2);
-                        ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, upperRegD, ctx);
-                        var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                        b.AddOp3(stopOpD, rowidRegD2, exitLD, upperRegD);
-                    }
-
-                    int condRegD = ctx.AllocTemp();
-                    ExprCompiler.Compile(del.Where!, condRegD, ctx);
-                    int skipLD = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, condRegD, skipLD);
-                    if (delLimitReg >= 0)
-                    {
-                        b.AddOp3(Opcode.Ge, delLimitCountReg, exitLD, delLimitReg);
-                        b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
-                    }
-                    EmitDeleteRow(cursor);
-                    b.ResolveLabel(skipLD);
-                    b.AddOp2(Opcode.Next, cursor, loopTopD);
-
-                    b.ResolveLabel(exitLD);
+                    b.AddOp2(Opcode.Rewind, cursor, exitLD);
                 }
+
+                int loopTopD = b.Vdbe.NOp;
+                if (delQPlan.UpperBound != null)
+                {
+                    int rowidRegD = ctx.AllocTemp();
+                    int upperRegD = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Rowid, cursor, rowidRegD);
+                    ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, upperRegD, ctx);
+                    var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
+                    b.AddOp3(stopOpD, rowidRegD, exitLD, upperRegD);
+                }
+
+                int skipCollectLD = b.MakeLabel();
+                int conditionRegD = ctx.AllocTemp();
+                ExprCompiler.Compile(del.Where!, conditionRegD, ctx);
+                b.AddOp2(Opcode.IfNot, conditionRegD, skipCollectLD);
+                int collectRowidRegD = ctx.AllocTemp();
+                b.AddOp2(Opcode.Rowid, cursor, collectRowidRegD);
+                b.AddOp2(Opcode.RowidListAdd, rangeDeleteRowidsReg, collectRowidRegD);
+                b.ResolveLabel(skipCollectLD);
+                b.AddOp2(Opcode.Next, cursor, loopTopD);
+                b.ResolveLabel(exitLD);
+
+                int drainEndLD = b.MakeLabel();
+                int drainTopD = b.Vdbe.NOp;
+                int deleteRowidReg = ctx.AllocTemp();
+                b.AddOp3(Opcode.RowidListRead, rangeDeleteRowidsReg, drainEndLD, deleteRowidReg);
+                int seekSkipLD = b.MakeLabel();
+                b.AddOp3(Opcode.SeekRowid, cursor, seekSkipLD, deleteRowidReg);
+                if (delLimitReg >= 0)
+                {
+                    b.AddOp3(Opcode.Ge, delLimitCountReg, drainEndLD, delLimitReg);
+                    b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
+                }
+                EmitDeleteRow(cursor);
+                b.ResolveLabel(seekSkipLD);
+                b.AddOp2(Opcode.Goto, 0, drainTopD);
+                b.ResolveLabel(drainEndLD);
             }
             else if ((delQPlan.Type == QueryPlan.PlanType.IndexEquality ||
                       delQPlan.Type == QueryPlan.PlanType.IndexRange) &&

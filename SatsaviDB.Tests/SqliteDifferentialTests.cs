@@ -136,6 +136,110 @@ public sealed class SqliteDifferentialTests : IDisposable
         }
     }
 
+    [Fact]
+    public void GeneratedMutationAndQueryCampaign_MatchesSqlite()
+    {
+        int seed = ReadPositiveEnvironmentInt("SATSAVI_DIFFERENTIAL_SEED", 0x5A75A);
+        int iterations = ReadPositiveEnvironmentInt("SATSAVI_DIFFERENTIAL_ITERATIONS", 500);
+        var random = new Random(seed);
+        int nextId = 10_000;
+
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            string sql;
+            bool query;
+            switch (random.Next(8))
+            {
+                case 0:
+                {
+                    int id = nextId++;
+                    int age = random.Next(-100, 151);
+                    int department = random.Next(1, 3);
+                    string note = random.Next(4) == 0 ? "NULL" : $"'note-{random.Next(7)}'";
+                    sql = $"INSERT INTO diff_users VALUES ({id}, 'generated-{id}', {age}, {department}, {note})";
+                    query = false;
+                    break;
+                }
+                case 1:
+                {
+                    int modulus = random.Next(2, 11);
+                    int remainder = random.Next(modulus);
+                    int delta = random.Next(-5, 6);
+                    sql = $"UPDATE diff_users SET age = age + ({delta}) WHERE (id % {modulus}) = {remainder}";
+                    query = false;
+                    break;
+                }
+                case 2:
+                {
+                    int modulus = random.Next(3, 13);
+                    int remainder = random.Next(modulus);
+                    sql = $"DELETE FROM diff_users WHERE id >= 10000 AND (id % {modulus}) = {remainder}";
+                    query = false;
+                    break;
+                }
+                case 3:
+                {
+                    int threshold = random.Next(-100, 151);
+                    sql = $"SELECT id, age, dept_id, note FROM diff_users WHERE age >= {threshold} ORDER BY id";
+                    query = true;
+                    break;
+                }
+                case 4:
+                {
+                    int lower = random.Next(-100, 101);
+                    int upper = random.Next(lower, 151);
+                    sql = $"SELECT dept_id, COUNT(*), MIN(age), MAX(age), SUM(age) FROM diff_users " +
+                          $"WHERE age BETWEEN {lower} AND {upper} GROUP BY dept_id ORDER BY dept_id";
+                    query = true;
+                    break;
+                }
+                case 5:
+                {
+                    int department = random.Next(1, 3);
+                    sql = "WITH filtered AS (SELECT id, age, dept_id FROM diff_users), " +
+                          $"selected AS (SELECT id, age FROM filtered WHERE dept_id = {department}) " +
+                          "SELECT id, age FROM selected ORDER BY age, id LIMIT 25";
+                    query = true;
+                    break;
+                }
+                case 6:
+                {
+                    int threshold = random.Next(-100, 151);
+                    sql = "SELECT u.id, d.label FROM diff_users u " +
+                          "LEFT JOIN diff_depts d ON d.id = u.dept_id " +
+                          $"WHERE u.age < {threshold} ORDER BY u.id LIMIT 50";
+                    query = true;
+                    break;
+                }
+                default:
+                    sql = "SELECT id, age, ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY age, id) " +
+                          "FROM diff_users ORDER BY id LIMIT 50";
+                    query = true;
+                    break;
+            }
+
+            try
+            {
+                if (query)
+                {
+                    AssertSameRows(sql);
+                }
+                else
+                {
+                    DbHelper.Exec(_satsavi, sql);
+                    ExecSqlite(sql);
+                    AssertSameRows("SELECT id, name, age, dept_id, note FROM diff_users ORDER BY id");
+                }
+            }
+            catch (Exception exception)
+            {
+                throw new Xunit.Sdk.XunitException(
+                    $"Differential campaign failed for seed {seed}, iteration {iteration}. SQL: {sql}" +
+                    $"{Environment.NewLine}{exception}");
+            }
+        }
+    }
+
     private void SeedBoth()
     {
         var setup = new List<string>
@@ -224,5 +328,13 @@ public sealed class SqliteDifferentialTests : IDisposable
             !text.Contains('N') && !text.Contains('I'))
             text += ".0";
         return text;
+    }
+
+    private static int ReadPositiveEnvironmentInt(string name, int fallback)
+    {
+        string? text = Environment.GetEnvironmentVariable(name);
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) && value > 0
+            ? value
+            : fallback;
     }
 }
