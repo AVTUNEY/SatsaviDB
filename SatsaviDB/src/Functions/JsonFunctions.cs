@@ -91,7 +91,7 @@ internal static class JsonFunctions
 
     private static JsonElement? NavigatePath(JsonElement root, string path)
     {
-        if (!path.StartsWith("$")) return null;
+        if (path.Length == 0 || path[0] != '$') return null;
         var parts = GetPathParts(path);
         var cur = root;
         foreach (var part in parts)

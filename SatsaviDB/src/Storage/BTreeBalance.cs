@@ -183,21 +183,8 @@ internal sealed partial class BTree
             isIntKey ? null : dividerKeyBytes, rightPgno, isInsertedLeftChild: true);
         if (rcParent != ResultCode.OK) return rcParent;
 
-        InvalidateSiblingCursors(cur);
         cur.EState = CursorState.Invalid;
         return ResultCode.OK;
-    }
-
-    private void InvalidateSiblingCursors(BtCursor changedCursor)
-    {
-        for (var cursor = Bt?.Cursors; cursor != null; cursor = cursor.Next)
-        {
-            if (ReferenceEquals(cursor, changedCursor) ||
-                cursor.PgnoRoot != changedCursor.PgnoRoot)
-                continue;
-            cursor.EState = CursorState.Invalid;
-            cursor.HasCachedCellInfo = false;
-        }
     }
 
     private ResultCode InsertIntoInteriorPage(BtCursor cur, MemPage parent, ushort idxInParent,
