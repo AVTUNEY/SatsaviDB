@@ -32,6 +32,7 @@ public class ObjectPool<T> where T : class, IPoolable, new()
     {
         if (_pool.TryTake(out var item))
         {
+            Interlocked.Decrement(ref _poolCount);
             return item;
         }
         return new T();
@@ -46,17 +47,23 @@ public class ObjectPool<T> where T : class, IPoolable, new()
 
         item.Reset();
 
-        if (_poolCount < _maxPoolSize)
+        while (true)
         {
+            int count = Volatile.Read(ref _poolCount);
+            if (count >= _maxPoolSize)
+                return;
+            if (Interlocked.CompareExchange(ref _poolCount, count + 1, count) != count)
+                continue;
+
             _pool.Add(item);
-            _poolCount++;
+            return;
         }
     }
 
 
 
 
-    public int PooledCount => _pool.Count;
+    public int PooledCount => Volatile.Read(ref _poolCount);
 
 
 
@@ -65,7 +72,7 @@ public class ObjectPool<T> where T : class, IPoolable, new()
     {
         while (_pool.TryTake(out _))
         {
-            _poolCount--;
+            Interlocked.Decrement(ref _poolCount);
         }
     }
 }
@@ -74,10 +81,10 @@ public class ObjectPool<T> where T : class, IPoolable, new()
 public struct PooledObjectRental<T> : IDisposable where T : class, IPoolable, new()
 {
     private readonly ObjectPool<T> _pool;
-    private T _item;
+    private T? _item;
     private bool _disposed;
 
-    public T Item => _item;
+    public T Item => _item ?? throw new ObjectDisposedException(nameof(PooledObjectRental<T>));
 
     public PooledObjectRental(ObjectPool<T> pool)
     {
@@ -96,4 +103,3 @@ public struct PooledObjectRental<T> : IDisposable where T : class, IPoolable, ne
         }
     }
 }
-

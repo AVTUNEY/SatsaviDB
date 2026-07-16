@@ -34,6 +34,10 @@ the supported v1 profile until separately qualified.
 6. File-format compatibility against every immutable fixture.
 7. ext4 and XFS device-loss campaigns for every durable journal mode.
 
+`tools/release-candidate-gate.ps1` composes the build, complete suite,
+durability, randomized correctness, performance, optional soak, and optional
+physical-evidence validation into one release command.
+
 All randomized failures must report a replay seed. Every confirmed defect must
 become a deterministic regression test before the campaign resumes.
 

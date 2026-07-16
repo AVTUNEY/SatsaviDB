@@ -58,7 +58,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
 
         try
         {
-            WaitForFile(readyPath);
+            WaitForFile(readyPath, child);
 
             using var concurrent = DbHelper.OpenFile(_dbPath);
             Assert.Equal("one", DbHelper.Scalar(concurrent, "SELECT value FROM items WHERE id = 1"));
@@ -80,7 +80,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
 
         try
         {
-            WaitForFile(readyPath);
+            WaitForFile(readyPath, child);
             using var concurrent = DbHelper.OpenFile(_dbPath);
 
             Assert.Equal("one", DbHelper.Scalar(concurrent, "SELECT value FROM items WHERE id = 1"));
@@ -134,7 +134,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
         var stopPath = Path.Combine(_tempDir, "stop-terminated.txt");
         using var child = StartProbe("hold", _dbPath, readyPath, stopPath);
 
-        WaitForFile(readyPath);
+        WaitForFile(readyPath, child);
         child.Kill(entireProcessTree: true);
         Assert.True(child.WaitForExit(5000));
 
@@ -152,7 +152,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
     {
         var readyPath = Path.Combine(_tempDir, $"wal-kill-{runMilliseconds}.ready");
         using var child = StartProbe("wal-write-loop", _dbPath, readyPath);
-        WaitForFile(readyPath);
+        WaitForFile(readyPath, child);
         Thread.Sleep(runMilliseconds);
         child.Kill(entireProcessTree: true);
         Assert.True(child.WaitForExit(5000));
@@ -180,7 +180,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
         string stop = Path.Combine(_tempDir, "campaign-reader.stop");
         using var reader = StartProbe(
             "wal-read-checkpoint-loop", _dbPath, ready, stop, seed.ToString());
-        WaitForFile(ready);
+        WaitForFile(ready, reader);
 
         var writers = new Process[writerCount];
         try
@@ -220,7 +220,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
         {
             string ready = Path.Combine(_tempDir, $"seeded-kill-{iteration}.ready");
             using var child = StartProbe("wal-write-loop", _dbPath, ready);
-            WaitForFile(ready);
+            WaitForFile(ready, child);
             Thread.Sleep(random.Next(1, 80));
             child.Kill(entireProcessTree: true);
             Assert.True(child.WaitForExit(5_000));
@@ -258,7 +258,7 @@ public sealed class MultiProcessSafetyTests : IDisposable
                 $"{journalMode}-ack-{iteration}.ready");
             using var child = StartProbe("durability-ack-loop", _dbPath,
                 ready, receiptsPath, journalMode, (71_000 + iteration).ToString());
-            WaitForFile(ready);
+            WaitForFile(ready, child);
             WaitForReceiptCount(receiptsPath, priorReceipts + 1);
             Thread.Sleep(random.Next(0, 12));
             child.Kill(entireProcessTree: true);
@@ -329,17 +329,24 @@ public sealed class MultiProcessSafetyTests : IDisposable
         return path;
     }
 
-    private static void WaitForFile(string path)
+    private static void WaitForFile(string path, Process process)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
         while (DateTime.UtcNow < deadline)
         {
             if (File.Exists(path))
                 return;
+            if (process.HasExited)
+            {
+                throw new Xunit.Sdk.XunitException(
+                    $"Probe exited with code {process.ExitCode} before creating {path}: " +
+                    process.StandardError.ReadToEnd());
+            }
             Thread.Sleep(25);
         }
 
-        throw new TimeoutException($"Timed out waiting for {path}");
+        throw new TimeoutException(
+            $"Timed out waiting for {path}; probe pid={process.Id}, exited={process.HasExited}");
     }
 
     private static void WaitForReceiptCount(string path, int expected)

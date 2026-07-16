@@ -242,19 +242,21 @@ catch (Exception ex) when (ex is SatsaviException or IOException or Unauthorized
 
 static SatsaviConnection DbHelperOpen(string dbPath)
 {
+    var deadline = DateTime.UtcNow.AddSeconds(15);
     for (int attempt = 0; ; attempt++)
     {
-        var conn = new SatsaviConnection(dbPath) { BusyTimeout = 250 };
+        var conn = new SatsaviConnection(dbPath) { BusyTimeout = 1_000 };
         try
         {
             conn.Open();
             return conn;
         }
         catch (SatsaviException ex) when (
-            attempt < 100 && ex.SatsaviErrorCode is (int)ResultCode.Busy or (int)ResultCode.CantOpen)
+            DateTime.UtcNow < deadline &&
+            ex.SatsaviErrorCode is (int)ResultCode.Busy or (int)ResultCode.CantOpen)
         {
             conn.Dispose();
-            Thread.Sleep(5);
+            Thread.Sleep(Math.Min(50, 5 + attempt));
         }
     }
 }
