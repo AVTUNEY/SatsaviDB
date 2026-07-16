@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using SatsaviDB.Storage;
 using SatsaviDB.Utils.Memory;
 
@@ -54,8 +56,7 @@ public sealed partial class VdbeExecutor
 
                 if (op.P2 < docVals.Length)
                 {
-                    var docBytes = Utf8BufferPool.EncodeToHybrid(docVals[op.P2]);
-                    aMem[op.P3].SetString(docBytes, docBytes.Length);
+                    SetUtf8String(ref aMem[op.P3], docVals[op.P2]);
                 }
                 else
                     aMem[op.P3].SetNull();
@@ -188,5 +189,24 @@ public sealed partial class VdbeExecutor
 
         } while (false);
         return false;
+    }
+
+    private static void SetUtf8String(ref Mem destination, string value)
+    {
+        int byteCount = Encoding.UTF8.GetByteCount(value);
+        byte[]? rented = null;
+        Span<byte> buffer = byteCount <= 256
+            ? stackalloc byte[256]
+            : (rented = ArrayPool<byte>.Shared.Rent(byteCount));
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(value.AsSpan(), buffer);
+            destination.SetStringSpan(buffer[..written]);
+        }
+        finally
+        {
+            if (rented != null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 }

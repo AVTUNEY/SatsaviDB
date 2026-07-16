@@ -383,16 +383,26 @@ public sealed partial class VdbeExecutor
             ulong h2 = 1099511628211UL;
 
             for (int i = 0; i < row.Length; i++)
-            {
-                h1 ^= (ulong)HashMem(in row[i], (long)(0x9E3779B185EBCA87UL + (uint)i));
-                h1 *= 1099511628211UL;
-
-                h2 ^= (ulong)HashMem(in row[i], (long)(0xC2B2AE3D27D4EB4FUL + (uint)(i * 1315423911)));
-                h2 = (h2 << 13) | (h2 >> 51);
-                h2 *= 0x9E3779B185EBCA87UL;
-            }
+                AddMemToRowFingerprint(ref h1, ref h2, in row[i], i);
 
             return new RowFingerprint(h1, h2, row.Length);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddMemToRowFingerprint(
+        ref ulong h1, ref ulong h2, in Mem value, int index)
+    {
+        unchecked
+        {
+            h1 ^= (ulong)HashMem(in value,
+                (long)(0x9E3779B185EBCA87UL + (uint)index));
+            h1 *= 1099511628211UL;
+
+            h2 ^= (ulong)HashMem(in value,
+                (long)(0xC2B2AE3D27D4EB4FUL + (uint)(index * 1315423911)));
+            h2 = (h2 << 13) | (h2 >> 51);
+            h2 *= 0x9E3779B185EBCA87UL;
         }
     }
 

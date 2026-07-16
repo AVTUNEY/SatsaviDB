@@ -223,7 +223,7 @@ public sealed partial class VdbeExecutor
                     var r = eph.EphRows[_i];
                     var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
                         ? eph.EphRowFingerprints[_i]
-                        : MakeRowFingerprint(DeserializeEphRow(r));
+                        : MakeSerializedRowFingerprint(r);
                     if (!subSet.Contains(fp))
                     {
                         if (eph.EphRows is EphemeralRowList erl)
@@ -248,7 +248,7 @@ public sealed partial class VdbeExecutor
                 else
                 {
                     foreach (var r in eph.EphRows)
-                        ephFingerprintSet.Add(MakeRowFingerprint(DeserializeEphRow(r)));
+                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(r));
                 }
 
                 EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
@@ -274,7 +274,7 @@ public sealed partial class VdbeExecutor
                     var r = eph.EphRows[_i];
                     var fp = eph.EphRowFingerprints != null && _i < eph.EphRowFingerprints.Count
                         ? eph.EphRowFingerprints[_i]
-                        : MakeRowFingerprint(DeserializeEphRow(r));
+                        : MakeSerializedRowFingerprint(r);
                     if (subSet.Contains(fp))
                     {
                         if (eph.EphRows is EphemeralRowList erl)
@@ -299,7 +299,7 @@ public sealed partial class VdbeExecutor
                 else
                 {
                     foreach (var r in eph.EphRows)
-                        ephFingerprintSet.Add(MakeRowFingerprint(DeserializeEphRow(r)));
+                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(r));
                 }
 
                 EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
@@ -328,7 +328,7 @@ public sealed partial class VdbeExecutor
                         var existRow = eph.EphRows[i];
                         var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
                             ? eph.EphRowFingerprints[i]
-                            : MakeRowFingerprint(DeserializeEphRow(existRow));
+                            : MakeSerializedRowFingerprint(existRow);
                         if (mergeSet.Add(fp))
                         {
                             bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);

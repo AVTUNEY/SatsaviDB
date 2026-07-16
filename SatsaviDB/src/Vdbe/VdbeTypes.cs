@@ -644,7 +644,7 @@ public sealed class SorterState
         EnsureCapacity(RowCount + 1, n);
         int dst = RowCount * n;
         for (int k = 0; k < n; k++)
-            SorterCloneInto(ref Buf[dst + k], in aMem[srcBase + k]);
+            SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
         RowCount++;
     }
 
@@ -653,7 +653,7 @@ public sealed class SorterState
         EnsureCapacity(rowIndex + 1, n);
         int dst = rowIndex * n;
         for (int k = 0; k < n; k++)
-            SorterCloneInto(ref Buf[dst + k], in aMem[srcBase + k]);
+            SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
     }
 
     public void RemoveLastRow()
@@ -686,16 +686,52 @@ public sealed class SorterState
             src.Z.AsSpan(0, src.N).CopyTo(buf);
             dst.Z = buf;
             dst.N = src.N;
+            // Sorter buffers use Dyn as an internal ownership bit. Shallow aliases
+            // deliberately omit it so every pooled payload is returned exactly once.
+            dst.Flags |= MemFlags.Dyn;
         }
-        if (prev != null && (prevFlags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        if (prev != null && (prevFlags & MemFlags.Dyn) != 0)
         {
             s_bytePool.Return(prev, clearArray: false);
         }
     }
 
+    private static void SorterCloneOrAliasInto(
+        Mem[] destination,
+        int destinationBase,
+        int column,
+        Mem[] source,
+        int sourceBase)
+    {
+        ref Mem dst = ref destination[destinationBase + column];
+        ref Mem src = ref source[sourceBase + column];
+        if (src.Z != null && src.N > 0)
+        {
+            MemFlags payloadType = src.Flags & (MemFlags.Str | MemFlags.Blob);
+            for (int prior = 0; prior < column; prior++)
+            {
+                ref Mem priorSource = ref source[sourceBase + prior];
+                if (!ReferenceEquals(src.Z, priorSource.Z) ||
+                    src.N != priorSource.N ||
+                    payloadType != (priorSource.Flags & (MemFlags.Str | MemFlags.Blob)))
+                {
+                    continue;
+                }
+
+                SorterReleaseMem(ref dst);
+                Mem owner = destination[destinationBase + prior];
+                dst = owner;
+                dst.Flags &= ~MemFlags.Dyn;
+                return;
+            }
+        }
+
+        SorterCloneInto(ref dst, in src);
+    }
+
     private static void SorterReleaseMem(ref Mem m)
     {
-        if (m.Z != null && (m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        if (m.Z != null && (m.Flags & MemFlags.Dyn) != 0)
         {
             s_bytePool.Return(m.Z, clearArray: false);
         }

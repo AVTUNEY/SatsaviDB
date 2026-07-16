@@ -57,8 +57,10 @@ public sealed partial class VdbeExecutor
                             bool wrFlag2 = op.Opcode == Opcode.OpenWrite;
                             var rc3 = attachedBtree.OpenCursor(out BtCursor? btc2, cur.PgnoRoot, wrFlag2, null,
                                 _v.CursorPool);
-                            if (rc3 == ResultCode.OK && btc2 != null)
-                                cur.PBtCursor = btc2;
+                            if (rc3 != ResultCode.OK || btc2 == null)
+                                throw new SatsaviException(
+                                    $"Cannot open B-tree cursor for root page {cur.PgnoRoot}.", rc3);
+                            cur.PBtCursor = btc2;
                             break;
                         }
                     }
@@ -111,8 +113,10 @@ public sealed partial class VdbeExecutor
                 {
                     existing?.Close(_v.CursorPool);
                     var rc2 = _v.Btree.OpenCursor(out BtCursor? btc, cur.PgnoRoot, wrFlag, null, _v.CursorPool);
-                    if (rc2 == ResultCode.OK && btc != null)
-                        cur.PBtCursor = btc;
+                    if (rc2 != ResultCode.OK || btc == null)
+                        throw new SatsaviException(
+                            $"Cannot open B-tree cursor for root page {cur.PgnoRoot}.", rc2);
+                    cur.PBtCursor = btc;
                 }
             }
 

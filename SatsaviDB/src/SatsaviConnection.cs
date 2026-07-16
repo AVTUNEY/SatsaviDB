@@ -39,6 +39,8 @@ public sealed class SatsaviConnection : IDisposable
     private int _lastExactSelectSchemaVersion = -1;
     private int _lastExactSelectStatisticsVersion = -1;
     private bool _lastExactSelectCaseSensitiveLike;
+    private string? _lastJsonText;
+    private System.Text.Json.JsonDocument? _lastJsonDocument;
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     private int _busyTimeout;
@@ -107,6 +109,8 @@ public sealed class SatsaviConnection : IDisposable
     public long? LastFtsRowid { get; internal set; }
     internal string? LastFtsMatchTable { get; private set; }
     internal HashSet<long>? LastFtsMatchRows { get; private set; }
+    private byte[]? _lastFtsMatchTableUtf8;
+    private byte[]? _lastFtsQueryUtf8;
 
     public SatsaviConnection(string connectionString)
     {
@@ -274,6 +278,9 @@ public sealed class SatsaviConnection : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        _lastJsonDocument?.Dispose();
+        _lastJsonDocument = null;
+        _lastJsonText = null;
         Close();
         _queryPlanCache.Dispose();
         _disposed = true;
@@ -656,11 +663,28 @@ public sealed class SatsaviConnection : IDisposable
         return false;
     }
 
+    internal bool TryGetCachedFtsMatch(
+        ReadOnlySpan<byte> tableName, ReadOnlySpan<byte> query, out HashSet<long>? matches)
+    {
+        if (_lastFtsMatchTableUtf8 != null && _lastFtsQueryUtf8 != null &&
+            tableName.SequenceEqual(_lastFtsMatchTableUtf8) &&
+            query.SequenceEqual(_lastFtsQueryUtf8))
+        {
+            matches = LastFtsMatchRows;
+            return matches != null;
+        }
+
+        matches = null;
+        return false;
+    }
+
     internal void CacheFtsMatch(string tableName, string query, HashSet<long> matches)
     {
         LastFtsMatchTable = tableName;
         LastFtsQuery = query;
         LastFtsMatchRows = matches;
+        _lastFtsMatchTableUtf8 = System.Text.Encoding.UTF8.GetBytes(tableName);
+        _lastFtsQueryUtf8 = System.Text.Encoding.UTF8.GetBytes(query);
     }
 
     internal void InvalidateFtsCaches()
@@ -669,6 +693,35 @@ public sealed class SatsaviConnection : IDisposable
         LastFtsRowid = null;
         LastFtsMatchTable = null;
         LastFtsMatchRows = null;
+        _lastFtsMatchTableUtf8 = null;
+        _lastFtsQueryUtf8 = null;
+    }
+
+    internal bool TryGetCachedJsonDocument(
+        string text, out System.Text.Json.JsonDocument? document)
+    {
+        if (_lastJsonDocument != null &&
+            string.Equals(_lastJsonText, text, StringComparison.Ordinal))
+        {
+            document = _lastJsonDocument;
+            return true;
+        }
+
+        _lastJsonDocument?.Dispose();
+        _lastJsonDocument = null;
+        _lastJsonText = null;
+        try
+        {
+            document = System.Text.Json.JsonDocument.Parse(text);
+            _lastJsonText = text;
+            _lastJsonDocument = document;
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            document = null;
+            return false;
+        }
     }
 
     public SatsaviCommand CreateCommand()

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -13,6 +14,8 @@ internal static class JsonFunctions
     private static StringBuilder? _jsonSb;
 
     private static readonly JsonSerializerOptions s_jsonOpts = new() { WriteIndented = false };
+    private static readonly ConcurrentDictionary<string, (bool isIndex, string? key, int index)[]>
+        s_pathCache = new(StringComparer.Ordinal);
     internal static void RegisterAll()
     {
         R("json", 1, JsonValidate);
@@ -89,7 +92,7 @@ internal static class JsonFunctions
     private static JsonElement? NavigatePath(JsonElement root, string path)
     {
         if (!path.StartsWith("$")) return null;
-        var parts = ParsePath(path[1..]);
+        var parts = GetPathParts(path);
         var cur = root;
         foreach (var part in parts)
         {
@@ -107,6 +110,17 @@ internal static class JsonFunctions
             }
         }
         return cur;
+    }
+
+    private static (bool isIndex, string? key, int index)[] GetPathParts(string path)
+    {
+        if (s_pathCache.TryGetValue(path, out var cached))
+            return cached;
+
+        var parsed = ParsePath(path[1..]).ToArray();
+        if (s_pathCache.Count < 256)
+            s_pathCache.TryAdd(path, parsed);
+        return parsed;
     }
 
     private static List<(bool isIndex, string? key, int index)> ParsePath(string path)
@@ -241,8 +255,28 @@ internal static class JsonFunctions
     {
         if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
-        if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
-        using (doc)
+        if (text == null) { ctx.SetNull(); return; }
+        JsonDocument? ownedDocument = null;
+        JsonDocument? doc;
+        if (ctx.Db is SatsaviConnection connection)
+        {
+            if (!connection.TryGetCachedJsonDocument(text, out doc))
+            {
+                ctx.SetNull();
+                return;
+            }
+        }
+        else if (!TryParseJson(text, out ownedDocument))
+        {
+            ctx.SetNull();
+            return;
+        }
+        else
+        {
+            doc = ownedDocument;
+        }
+
+        try
         {
             if (ctx.ArgCount == 2)
             {
@@ -267,6 +301,10 @@ internal static class JsonFunctions
                 sb.Append(']');
                 ctx.SetText(sb.ToString());
             }
+        }
+        finally
+        {
+            ownedDocument?.Dispose();
         }
     }
 
@@ -724,4 +762,3 @@ internal static class JsonFunctions
     private static void JsonbTvfScalarError(SatsaviContext ctx, Mem[] args)
         => ctx.SetError("json_each() and json_tree() must be used as table-valued functions in a FROM clause");
 }
-

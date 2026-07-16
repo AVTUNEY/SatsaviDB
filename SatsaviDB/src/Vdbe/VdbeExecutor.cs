@@ -1476,6 +1476,9 @@ public sealed partial class VdbeExecutor
                         var sorterCur = _v.Cursor(op.P2);
                         var index = idxCur?.IndexData;
                         var sorter = sorterCur?.PSorter;
+                        if (index != null && !index.StorageCurrent &&
+                            _v.Db is SatsaviConnection groupConn)
+                            groupConn.EnsurePersistentIndexCurrent(index);
                         if (index == null || sorter == null || index.Entries.Count == 0)
                             break;
 
@@ -1505,6 +1508,9 @@ public sealed partial class VdbeExecutor
                         var sorterCur = _v.Cursor(op.P2);
                         var index = idxCur?.IndexData;
                         var sorter = sorterCur?.PSorter;
+                        if (index != null && !index.StorageCurrent &&
+                            _v.Db is SatsaviConnection groupConn)
+                            groupConn.EnsurePersistentIndexCurrent(index);
                         if (index == null || sorter == null || index.Entries.Count == 0)
                             break;
 

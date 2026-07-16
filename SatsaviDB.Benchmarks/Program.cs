@@ -1698,12 +1698,27 @@ internal static class Program
     private static long ConsumeRows(SqliteDataReader reader)
     {
         long rows = 0;
+        Type[]? fieldTypes = null;
         while (reader.Read())
         {
             rows++;
+            fieldTypes ??= Enumerable.Range(0, reader.FieldCount)
+                .Select(reader.GetFieldType)
+                .ToArray();
             for (int i = 0; i < reader.FieldCount; i++)
             {
-                if (!reader.IsDBNull(i))
+                if (reader.IsDBNull(i))
+                    continue;
+                var type = fieldTypes[i];
+                if (type == typeof(long) || type == typeof(int))
+                    _ = reader.GetInt64(i);
+                else if (type == typeof(double) || type == typeof(float))
+                    _ = reader.GetDouble(i);
+                else if (type == typeof(string))
+                    _ = reader.GetString(i);
+                else if (type == typeof(byte[]))
+                    _ = reader.GetFieldValue<byte[]>(i);
+                else
                     _ = reader.GetValue(i);
             }
         }

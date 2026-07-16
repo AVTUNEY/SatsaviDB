@@ -1280,80 +1280,42 @@ public sealed partial class VdbeExecutor
         }
     }
 
-    private static Mem[] DeserializeEphRow(byte[] data)
+    private static RowFingerprint MakeSerializedRowFingerprint(byte[] data)
     {
         if (!TryReadRecordVarInt(data, 0, data.Length, out uint hdrSize, out int pos) ||
             hdrSize > (uint)data.Length)
-            return Array.Empty<Mem>();
+            return default;
         var headerEnd = (int)hdrSize;
-        const int StackMax = 64;
-        Span<uint> typesSpan = stackalloc uint[StackMax];
-        Span<uint> offsetsSpan = stackalloc uint[StackMax];
-        uint[]? typesHeap = null;
-        uint[]? offsetsHeap = null;
+        uint dataOff = hdrSize;
         int count = 0;
-        uint dataOff = (uint)headerEnd;
+        ulong h1 = 1469598103934665603UL;
+        ulong h2 = 1099511628211UL;
         while (pos < headerEnd)
         {
             if (!TryReadRecordVarInt(data, pos, headerEnd, out uint st, out int nb))
-                return Array.Empty<Mem>();
+                return default;
             pos += nb;
-            if (count < StackMax)
-            {
-                offsetsSpan[count] = dataOff;
-                typesSpan[count] = st;
-            }
-            else
-            {
-                if (typesHeap == null)
-                {
-                    typesHeap = ArrayPool<uint>.Shared.Rent(Math.Max(StackMax * 2, count + 1));
-                    offsetsHeap = ArrayPool<uint>.Shared.Rent(typesHeap.Length);
-                    typesSpan.CopyTo(typesHeap);
-                    offsetsSpan.CopyTo(offsetsHeap);
-                }
-                else if (count == typesHeap.Length)
-                {
-                    uint[] newTypes = ArrayPool<uint>.Shared.Rent(count * 2);
-                    uint[] newOffsets = ArrayPool<uint>.Shared.Rent(count * 2);
-                    typesHeap.AsSpan(0, count).CopyTo(newTypes);
-                    offsetsHeap!.AsSpan(0, count).CopyTo(newOffsets);
-                    ArrayPool<uint>.Shared.Return(typesHeap);
-                    ArrayPool<uint>.Shared.Return(offsetsHeap!);
-                    typesHeap = newTypes;
-                    offsetsHeap = newOffsets;
-                }
+            int valueLength = VdbeMem.SerialTypeLen(st);
+            if (dataOff + valueLength > data.Length)
+                return default;
 
-                typesHeap[count] = st;
-                offsetsHeap![count] = dataOff;
+            var value = new Mem { Flags = MemFlags.Null };
+            try
+            {
+                VdbeMem.SerialGet(data.AsSpan((int)dataOff, valueLength), st, ref value);
+                AddMemToRowFingerprint(ref h1, ref h2, in value, count);
+            }
+            finally
+            {
+                value.Release();
+                value.ReleaseTransientCollections();
             }
 
-            dataOff += (uint)VdbeMem.SerialTypeLen(st);
+            dataOff += (uint)valueLength;
             count++;
         }
 
-        var mems = new Mem[count];
-        if (typesHeap == null)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                mems[i] = MemValuePool.RentBlob();
-                VdbeMem.SerialGet(data.AsSpan((int)offsetsSpan[i]), typesSpan[i], ref mems[i]);
-            }
-        }
-        else
-        {
-            for (int i = 0; i < count; i++)
-            {
-                mems[i] = MemValuePool.RentBlob();
-                VdbeMem.SerialGet(data.AsSpan((int)offsetsHeap![i]), typesHeap[i], ref mems[i]);
-            }
-
-            ArrayPool<uint>.Shared.Return(typesHeap);
-            ArrayPool<uint>.Shared.Return(offsetsHeap!);
-        }
-
-        return mems;
+        return new RowFingerprint(h1, h2, count);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
