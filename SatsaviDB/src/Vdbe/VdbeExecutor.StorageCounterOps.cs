@@ -44,7 +44,7 @@ public sealed partial class VdbeExecutor
             }
             else if (cursor.IsEphemeral && cursor.EphRows != null)
             {
-                count = cursor.EphRows.Count;
+                count = cursor.EphRowCount;
             }
             else if (cursor.PBtCursor != null)
             {

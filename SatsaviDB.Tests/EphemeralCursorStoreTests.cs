@@ -72,4 +72,31 @@ public sealed class EphemeralCursorStoreTests
         source.ReleaseEphemeralRows();
         destination.ReleaseEphemeralRows();
     }
+
+    [Fact]
+    public void SharedArenaUsesCursorLocalDecodeBuffersUntilFinalRelease()
+    {
+        var source = new VdbeCursor();
+        source.EphRows = EphemeralRowListPool.Rent();
+        EphemeralRecordArena arena = source.EnableEphemeralArena();
+        EphemeralRecordSlice record = arena.Allocate(4);
+        record.WritableSpan[0] = 2;
+        record.WritableSpan[1] = 8;
+        record.WritableSpan[2] = 0;
+        record.WritableSpan[3] = 1;
+        arena.Commit(record);
+
+        var duplicate = new VdbeCursor();
+        duplicate.ShareEphemeralRowsFrom(source);
+        source.LoadEphemeralRow(0);
+        duplicate.LoadEphemeralRow(0);
+
+        Assert.NotSame(source.ARow, duplicate.ARow);
+        Assert.Equal(source.ARow!.AsSpan(0, 4).ToArray(), duplicate.ARow!.AsSpan(0, 4).ToArray());
+
+        source.ReleaseEphemeralRows();
+        Assert.Equal((byte)2, duplicate.GetEphemeralRowSpan(0)[0]);
+
+        duplicate.ReleaseEphemeralRows();
+    }
 }

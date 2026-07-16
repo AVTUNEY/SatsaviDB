@@ -1488,11 +1488,21 @@ public sealed partial class VdbeExecutor
         Dictionary<RowFingerprint, int> index,
         RowFingerprint fingerprint,
         ReadOnlySpan<byte> candidate)
+        => ContainsExactSerializedRow(
+            rows, fingerprints, index, fingerprint, candidate, rows.Count);
+
+    private static bool ContainsExactSerializedRow(
+        EphemeralRecordArena rows,
+        List<RowFingerprint> fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        ReadOnlySpan<byte> candidate,
+        int rowCount)
     {
         if (!index.TryGetValue(fingerprint, out int firstIndex))
             return false;
 
-        for (int i = firstIndex; i < rows.Count; i++)
+        for (int i = firstIndex; i < rowCount; i++)
         {
             RowFingerprint existing = i < fingerprints.Count
                 ? fingerprints[i]
@@ -1515,6 +1525,21 @@ public sealed partial class VdbeExecutor
             RowFingerprint fingerprint = fingerprints != null && i < fingerprints.Count
                 ? fingerprints[i]
                 : MakeSerializedRowFingerprint(rows[i]);
+            index.TryAdd(fingerprint, i);
+        }
+    }
+
+    private static void BuildSerializedRowIndex(
+        EphemeralRecordArena rows,
+        List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index)
+    {
+        index.Clear();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            RowFingerprint fingerprint = fingerprints != null && i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows.GetSpan(i));
             index.TryAdd(fingerprint, i);
         }
     }

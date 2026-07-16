@@ -236,12 +236,12 @@ public sealed partial class VdbeExecutor
                         }
                     }
 
-                    int originalCount = eph.EphRows.Count;
+                    int originalCount = eph.EphRowCount;
                     bool fingerprintsAligned = eph.EphRowFingerprints?.Count == originalCount;
                     int writeIndex = 0;
                     for (int readIndex = 0; readIndex < originalCount; readIndex++)
                     {
-                        var r = eph.EphRows[readIndex];
+                        var r = eph.GetEphemeralRowSpan(readIndex);
                         var fp = fingerprintsAligned
                             ? eph.EphRowFingerprints![readIndex]
                             : MakeSerializedRowFingerprint(r);
@@ -251,14 +251,19 @@ public sealed partial class VdbeExecutor
                         {
                             if (writeIndex != readIndex)
                             {
-                                if (eph.EphRows is EphemeralRowList trackedRows)
+                                if (eph.EphemeralArena is { } retainedArena)
+                                    retainedArena.MoveRecord(readIndex, writeIndex);
+                                else if (eph.EphRows is EphemeralRowList trackedRows)
                                     trackedRows.MoveTracked(readIndex, writeIndex);
                                 else
-                                    eph.EphRows[writeIndex] = r;
+                                    eph.EphRows![writeIndex] = eph.EphRows[readIndex];
                                 if (fingerprintsAligned)
                                     eph.EphRowFingerprints![writeIndex] = fp;
                             }
                             writeIndex++;
+                        }
+                        else if (eph.EphemeralArena != null)
+                        {
                         }
                         else if (eph.EphRows is EphemeralRowList trackedRows)
                         {
@@ -266,7 +271,7 @@ public sealed partial class VdbeExecutor
                         }
                         else
                         {
-                            ArrayPool<byte>.Shared.Return(r);
+                            ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
                         }
                     }
                     TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);
@@ -279,15 +284,15 @@ public sealed partial class VdbeExecutor
                     EphemeralRowFingerprintListPool.Return(subFingerprints);
                 }
                 var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
-                if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRows.Count)
+                if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRowCount)
                 {
                     foreach (var fp in eph.EphRowFingerprints)
                         ephFingerprintSet.Add(fp);
                 }
                 else
                 {
-                    foreach (var r in eph.EphRows)
-                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(r));
+                    for (int i = 0; i < eph.EphRowCount; i++)
+                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(eph.GetEphemeralRowSpan(i)));
                 }
 
                 EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
@@ -325,12 +330,12 @@ public sealed partial class VdbeExecutor
                         }
                     }
 
-                    int originalCount = eph.EphRows.Count;
+                    int originalCount = eph.EphRowCount;
                     bool fingerprintsAligned = eph.EphRowFingerprints?.Count == originalCount;
                     int writeIndex = 0;
                     for (int readIndex = 0; readIndex < originalCount; readIndex++)
                     {
-                        var r = eph.EphRows[readIndex];
+                        var r = eph.GetEphemeralRowSpan(readIndex);
                         var fp = fingerprintsAligned
                             ? eph.EphRowFingerprints![readIndex]
                             : MakeSerializedRowFingerprint(r);
@@ -340,14 +345,19 @@ public sealed partial class VdbeExecutor
                         {
                             if (writeIndex != readIndex)
                             {
-                                if (eph.EphRows is EphemeralRowList trackedRows)
+                                if (eph.EphemeralArena is { } retainedArena)
+                                    retainedArena.MoveRecord(readIndex, writeIndex);
+                                else if (eph.EphRows is EphemeralRowList trackedRows)
                                     trackedRows.MoveTracked(readIndex, writeIndex);
                                 else
-                                    eph.EphRows[writeIndex] = r;
+                                    eph.EphRows![writeIndex] = eph.EphRows[readIndex];
                                 if (fingerprintsAligned)
                                     eph.EphRowFingerprints![writeIndex] = fp;
                             }
                             writeIndex++;
+                        }
+                        else if (eph.EphemeralArena != null)
+                        {
                         }
                         else if (eph.EphRows is EphemeralRowList trackedRows)
                         {
@@ -355,7 +365,7 @@ public sealed partial class VdbeExecutor
                         }
                         else
                         {
-                            ArrayPool<byte>.Shared.Return(r);
+                            ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
                         }
                     }
                     TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);
@@ -368,15 +378,15 @@ public sealed partial class VdbeExecutor
                     EphemeralRowFingerprintListPool.Return(subFingerprints);
                 }
                 var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
-                if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRows.Count)
+                if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRowCount)
                 {
                     foreach (var fp in eph.EphRowFingerprints)
                         ephFingerprintSet.Add(fp);
                 }
                 else
                 {
-                    foreach (var r in eph.EphRows)
-                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(r));
+                    for (int i = 0; i < eph.EphRowCount; i++)
+                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(eph.GetEphemeralRowSpan(i)));
                 }
 
                 EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
@@ -395,35 +405,59 @@ public sealed partial class VdbeExecutor
                     bool hasValidFingerprintSet =
                         eph.EphFingerprintSet != null &&
                         eph.EphRowFingerprints != null &&
-                        eph.EphRowFingerprints.Count == eph.EphRows.Count;
+                        eph.EphRowFingerprints.Count == eph.EphRowCount;
 
                     if (!hasValidFingerprintSet)
                     {
                         var mergeSet = EphemeralRowFingerprintSetPool.Rent();
-                        var dedupedRows = EphemeralRowListPool.Rent();
-                        var dedupedFingerprints = new List<RowFingerprint>(eph.EphRows.Count);
-                        for (int i = 0; i < eph.EphRows.Count; i++)
+                        var dedupedFingerprints = new List<RowFingerprint>(eph.EphRowCount);
+                        if (eph.EphemeralArena is { } existingArena)
                         {
-                            var existRow = eph.EphRows[i];
-                            var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
-                                ? eph.EphRowFingerprints[i]
-                                : MakeSerializedRowFingerprint(existRow);
-                            bool keep = mergeSet.Add(fp) ||
-                                !ContainsExactSerializedRow(
-                                    dedupedRows, dedupedFingerprints, rowIndex, fp, existRow);
-                            if (keep)
+                            int originalCount = existingArena.Count;
+                            int writeIndex = 0;
+                            for (int readIndex = 0; readIndex < originalCount; readIndex++)
                             {
-                                rowIndex.TryAdd(fp, dedupedRows.Count);
-                                bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);
-                                if (dedupedRows is EphemeralRowList destRows)
-                                    destRows.AddTracked(existRow, pooled);
-                                else
-                                    dedupedRows.Add(existRow);
+                                ReadOnlySpan<byte> existingRow = existingArena.GetSpan(readIndex);
+                                var fp = eph.EphRowFingerprints != null &&
+                                         readIndex < eph.EphRowFingerprints.Count
+                                    ? eph.EphRowFingerprints[readIndex]
+                                    : MakeSerializedRowFingerprint(existingRow);
+                                bool keep = mergeSet.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        existingArena, dedupedFingerprints, rowIndex, fp,
+                                        existingRow, writeIndex);
+                                if (!keep)
+                                    continue;
+                                existingArena.MoveRecord(readIndex, writeIndex);
+                                rowIndex.TryAdd(fp, writeIndex);
                                 dedupedFingerprints.Add(fp);
+                                writeIndex++;
                             }
-                            else
+                            existingArena.TruncateRecords(writeIndex);
+                        }
+                        else
+                        {
+                            var dedupedRows = EphemeralRowListPool.Rent();
+                            for (int i = 0; i < eph.EphRowCount; i++)
                             {
-                                if (eph.EphRows is EphemeralRowList sourceRows)
+                                var existRow = eph.EphRows![i];
+                                var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
+                                    ? eph.EphRowFingerprints[i]
+                                    : MakeSerializedRowFingerprint(existRow);
+                                bool keep = mergeSet.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        dedupedRows, dedupedFingerprints, rowIndex, fp, existRow);
+                                if (keep)
+                                {
+                                    rowIndex.TryAdd(fp, dedupedRows.Count);
+                                    bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);
+                                    if (dedupedRows is EphemeralRowList destRows)
+                                        destRows.AddTracked(existRow, pooled);
+                                    else
+                                        dedupedRows.Add(existRow);
+                                    dedupedFingerprints.Add(fp);
+                                }
+                                else if (eph.EphRows is EphemeralRowList sourceRows)
                                 {
                                     if (sourceRows.IsPooled(i))
                                         ArrayPool<byte>.Shared.Return(existRow);
@@ -431,12 +465,12 @@ public sealed partial class VdbeExecutor
                                 else
                                     ArrayPool<byte>.Shared.Return(existRow);
                             }
-                        }
 
-                        // Items in dedupedRows were moved out; clear without returning them again.
-                        if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
-                        EphemeralRowListPool.Return(eph.EphRows);
-                        eph.EphRows = dedupedRows;
+                            // Items in dedupedRows were moved out; clear without returning them again.
+                            if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
+                            EphemeralRowListPool.Return(eph.EphRows!);
+                            eph.EphRows = dedupedRows;
+                        }
                         eph.EphRowFingerprints = dedupedFingerprints;
                         EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
                         eph.EphValueSet = null;
@@ -447,7 +481,10 @@ public sealed partial class VdbeExecutor
                     {
                         EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
                         eph.EphValueSet = null;
-                        BuildSerializedRowIndex(eph.EphRows, eph.EphRowFingerprints, rowIndex);
+                        if (eph.EphemeralArena is { } arena)
+                            BuildSerializedRowIndex(arena, eph.EphRowFingerprints, rowIndex);
+                        else
+                            BuildSerializedRowIndex(eph.EphRows!, eph.EphRowFingerprints, rowIndex);
                     }
 
                     var fingerprintSet = eph.EphFingerprintSet!;
@@ -459,18 +496,37 @@ public sealed partial class VdbeExecutor
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
                         var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                         var fp = MakeRowFingerprint(rowSpan);
-                        var (record, pooled) = SerializeMemRowOwned(rowSpan);
-                        if (fingerprintSet.Add(fp) ||
-                            !ContainsExactSerializedRow(
-                                eph.EphRows, rowFingerprints, rowIndex, fp, record))
+                        if (eph.EphemeralArena is { } arena)
                         {
-                            rowIndex.TryAdd(fp, eph.EphRows.Count);
-                            AddOwnedSerializedEphRow(eph.EphRows, record, pooled);
-                            rowFingerprints.Add(fp);
+                            var record = SerializeMemRowToArena(rowSpan, arena);
+                            if (fingerprintSet.Add(fp) ||
+                                !ContainsExactSerializedRow(
+                                    arena, rowFingerprints, rowIndex, fp, record.Span))
+                            {
+                                rowIndex.TryAdd(fp, arena.Count);
+                                arena.Commit(record);
+                                rowFingerprints.Add(fp);
+                            }
+                            else
+                            {
+                                arena.DiscardLast(record);
+                            }
                         }
                         else
                         {
-                            DiscardSerializedRow(record, pooled);
+                            var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                            if (fingerprintSet.Add(fp) ||
+                                !ContainsExactSerializedRow(
+                                    eph.EphRows!, rowFingerprints, rowIndex, fp, record))
+                            {
+                                rowIndex.TryAdd(fp, eph.EphRowCount);
+                                AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
+                                rowFingerprints.Add(fp);
+                            }
+                            else
+                            {
+                                DiscardSerializedRow(record, pooled);
+                            }
                         }
                     }
                 }
@@ -484,6 +540,8 @@ public sealed partial class VdbeExecutor
                 var eph = _v.Cursor(op.P1);
                 if (eph?.EphRows == null) break;
                 bool dedup = mode == 1;
+                if (dedup && eph.EphRowCount == 0)
+                    eph.EnableEphemeralArena();
                 if (dedup && eph.EphFingerprintSet == null)
                 {
                     EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
@@ -494,7 +552,10 @@ public sealed partial class VdbeExecutor
                 if (dedup)
                 {
                     rowIndex = EphemeralRowFingerprintIndexPool.Rent();
-                    BuildSerializedRowIndex(eph.EphRows, eph.EphRowFingerprints, rowIndex);
+                    if (eph.EphemeralArena is { } arena)
+                        BuildSerializedRowIndex(arena, eph.EphRowFingerprints, rowIndex);
+                    else
+                        BuildSerializedRowIndex(eph.EphRows!, eph.EphRowFingerprints, rowIndex);
                 }
 
                 try
@@ -508,24 +569,51 @@ public sealed partial class VdbeExecutor
                         if (dedup)
                         {
                             var fp = MakeRowFingerprint(rowSpan);
-                            var (record, pooled) = SerializeMemRowOwned(rowSpan);
                             var fingerprints = eph.EphRowFingerprints ??= new List<RowFingerprint>();
-                            if (eph.EphFingerprintSet!.Add(fp) ||
-                                !ContainsExactSerializedRow(
-                                    eph.EphRows, fingerprints, rowIndex!, fp, record))
+                            if (eph.EphemeralArena is { } arena)
                             {
-                                rowIndex!.TryAdd(fp, eph.EphRows.Count);
-                                AddOwnedSerializedEphRow(eph.EphRows, record, pooled);
-                                fingerprints.Add(fp);
+                                var record = SerializeMemRowToArena(rowSpan, arena);
+                                if (eph.EphFingerprintSet!.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        arena, fingerprints, rowIndex!, fp, record.Span))
+                                {
+                                    rowIndex!.TryAdd(fp, arena.Count);
+                                    arena.Commit(record);
+                                    fingerprints.Add(fp);
+                                }
+                                else
+                                {
+                                    arena.DiscardLast(record);
+                                }
                             }
                             else
                             {
-                                DiscardSerializedRow(record, pooled);
+                                var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                                if (eph.EphFingerprintSet!.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        eph.EphRows!, fingerprints, rowIndex!, fp, record))
+                                {
+                                    rowIndex!.TryAdd(fp, eph.EphRowCount);
+                                    AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
+                                    fingerprints.Add(fp);
+                                }
+                                else
+                                {
+                                    DiscardSerializedRow(record, pooled);
+                                }
                             }
                             continue;
                         }
 
-                        AddSerializedEphRow(eph.EphRows, rowSpan);
+                        if (eph.EphemeralArena is { } appendArena)
+                        {
+                            var record = SerializeMemRowToArena(rowSpan, appendArena);
+                            appendArena.Commit(record);
+                        }
+                        else
+                        {
+                            AddSerializedEphRow(eph.EphRows!, rowSpan);
+                        }
 
                     }
                 }
@@ -547,7 +635,9 @@ public sealed partial class VdbeExecutor
         bool fingerprintsAligned)
     {
         int removedCount = originalCount - retainedCount;
-        if (cursor.EphRows is EphemeralRowList trackedRows)
+        if (cursor.EphemeralArena is { } arena)
+            arena.TruncateRecords(retainedCount);
+        else if (cursor.EphRows is EphemeralRowList trackedRows)
             trackedRows.RemoveRangeNoReturn(retainedCount, removedCount);
         else
             cursor.EphRows!.RemoveRange(retainedCount, removedCount);
@@ -560,7 +650,7 @@ public sealed partial class VdbeExecutor
 
         var rebuiltFingerprints = new List<RowFingerprint>(retainedCount);
         for (int i = 0; i < retainedCount; i++)
-            rebuiltFingerprints.Add(MakeSerializedRowFingerprint(cursor.EphRows![i]));
+            rebuiltFingerprints.Add(MakeSerializedRowFingerprint(cursor.GetEphemeralRowSpan(i)));
         cursor.EphRowFingerprints = rebuiltFingerprints;
     }
 }

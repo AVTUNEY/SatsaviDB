@@ -1635,8 +1635,8 @@ public sealed partial class VdbeExecutor
                         var cur = _v.Cursor(op.P1);
                         long count = cur?.PVCur is JsonTableCursorState jsonState
                             ? jsonState.CountRows()
-                            : (cur?.IsEphemeral == true && cur.EphRows != null)
-                                ? cur.EphRows.Count
+                            : (cur?.IsEphemeral == true && cur.HasEphemeralStore)
+                                ? cur.EphRowCount
                                 : 0;
                         aMem[op.P2].SetInt64(count);
                         break;
@@ -1645,10 +1645,9 @@ public sealed partial class VdbeExecutor
                 case Opcode.EphClear:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.IsEphemeral == true && cur.EphRows != null)
+                        if (cur?.IsEphemeral == true && cur.HasEphemeralStore)
                         {
-                            if (cur.EphRows is EphemeralRowList erl) erl.Reset();
-                            else cur.EphRows.Clear();
+                            cur.ClearEphemeralRows();
                             cur.EphRowFingerprints?.Clear();
                             EphemeralSetPool.Return(cur.EphValueSet as EphemeralStringSet);
                             cur.EphValueSet = null;
@@ -1667,7 +1666,7 @@ public sealed partial class VdbeExecutor
                 case Opcode.EphSeekFrom:
                     {
                         var cur = _v.Cursor(op.P1);
-                        if (cur?.IsEphemeral != true || cur.EphRows == null)
+                        if (cur?.IsEphemeral != true || !cur.HasEphemeralStore)
                         {
                             pc = op.P3;
                             continue;
@@ -1675,7 +1674,7 @@ public sealed partial class VdbeExecutor
 
                         var startIdx = (int)IntVal(aMem[op.P2]);
                         cur.EphScanEnd = (op.P5 > 0) ? (int)IntVal(aMem[op.P5]) : int.MaxValue;
-                        int limit = Math.Min(cur.EphScanEnd, cur.EphRows.Count);
+                        int limit = Math.Min(cur.EphScanEnd, cur.EphRowCount);
                         if (startIdx >= limit)
                         {
                             cur.NullRow = true;
@@ -1685,7 +1684,7 @@ public sealed partial class VdbeExecutor
 
                         cur.EphReadIdx = startIdx;
                         cur.NullRow = false;
-                        cur.ARow = cur.EphRows[startIdx];
+                        cur.LoadEphemeralRow(startIdx);
                         cur.CacheStatus = 0;
 
                         _v.CacheCtr++;
@@ -1712,9 +1711,9 @@ public sealed partial class VdbeExecutor
                                 sz *= 10;
                             }
                         }
-                        else if (cur?.IsEphemeral == true && cur.EphRows != null)
+                        else if (cur?.IsEphemeral == true && cur.HasEphemeralStore)
                         {
-                            var cnt = (long)cur.EphRows.Count;
+                            var cnt = (long)cur.EphRowCount;
                             if (cnt > 0)
                             {
                                 sz = 0;
@@ -2203,7 +2202,7 @@ public sealed partial class VdbeExecutor
 
                             s.ReadIdx = -1;
                         }
-                        else if (cur?.IsEphemeral == true && cur.EphRows != null && cur.EphRows.Count == 0)
+                        else if (cur?.IsEphemeral == true && cur.HasEphemeralStore && cur.EphRowCount == 0)
                         {
                             pc = op.P2;
                             continue;

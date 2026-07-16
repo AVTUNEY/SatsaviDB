@@ -66,11 +66,11 @@ public sealed partial class VdbeExecutor
         else if (cur?.IsEphemeral == true && cur.EphRows != null)
         {
             int ephemeralIndex = (int)rowid - 1;
-            exists = ephemeralIndex >= 0 && ephemeralIndex < cur.EphRows.Count;
+            exists = ephemeralIndex >= 0 && ephemeralIndex < cur.EphRowCount;
             if (exists)
             {
                 cur.EphReadIdx = ephemeralIndex;
-                cur.ARow = cur.EphRows[ephemeralIndex];
+                cur.LoadEphemeralRow(ephemeralIndex);
                 cur.NullRow = false;
                 cur.CacheStatus = 0;
             }

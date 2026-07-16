@@ -18,10 +18,35 @@ internal sealed class EphemeralCursorStore
     }
 
     internal List<byte[]> Rows { get; set; }
+    internal EphemeralRecordArena? Arena { get; private set; }
     internal List<RowFingerprint>? RowFingerprints { get; set; }
     internal HashSet<string>? ValueSet { get; set; }
     internal HashSet<RowFingerprint>? FingerprintSet { get; set; }
     internal int ReferenceCount => Volatile.Read(ref _referenceCount);
+    internal int RowCount => Arena?.Count ?? Rows.Count;
+
+    internal EphemeralRecordArena EnableArena()
+    {
+        if (Arena != null)
+            return Arena;
+        if (Rows.Count != 0)
+            throw new InvalidOperationException("Cannot enable arena storage after list rows have been added.");
+        Arena = EphemeralRecordArenaPool.Rent();
+        return Arena;
+    }
+
+    internal ReadOnlySpan<byte> GetRowSpan(int index)
+        => Arena != null ? Arena.GetSpan(index) : Rows[index];
+
+    internal void ClearRows()
+    {
+        if (Arena != null)
+            Arena.Reset();
+        else if (Rows is EphemeralRowList pooledRows)
+            pooledRows.Reset();
+        else
+            Rows.Clear();
+    }
 
     internal EphemeralCursorStore AddReference()
     {
@@ -45,6 +70,8 @@ internal sealed class EphemeralCursorStore
 
         EphemeralRowListPool.Return(Rows);
         Rows = null!;
+        EphemeralRecordArenaPool.Return(Arena);
+        Arena = null;
         RowFingerprints = null;
         EphemeralSetPool.Return(ValueSet as EphemeralStringSet);
         ValueSet = null;

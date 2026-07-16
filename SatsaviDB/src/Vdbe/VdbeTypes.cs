@@ -481,6 +481,34 @@ public sealed class VdbeCursor
     }
 
     internal int EphemeralStoreReferenceCount => _ephemeralStore?.ReferenceCount ?? 0;
+    internal bool HasEphemeralStore => _ephemeralStore != null;
+    internal int EphRowCount => _ephemeralStore?.RowCount ?? 0;
+    internal bool UsesEphemeralArena => _ephemeralStore?.Arena != null;
+    internal EphemeralRecordArena EnableEphemeralArena()
+        => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
+            .EnableArena();
+    internal EphemeralRecordArena? EphemeralArena => _ephemeralStore?.Arena;
+    internal ReadOnlySpan<byte> GetEphemeralRowSpan(int index)
+        => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
+            .GetRowSpan(index);
+    internal void ClearEphemeralRows()
+        => _ephemeralStore?.ClearRows();
+    internal void LoadEphemeralRow(int index)
+    {
+        if (_ephemeralStore == null)
+            throw new InvalidOperationException("Ephemeral cursor is not open.");
+        if (_ephemeralStore.Arena == null)
+        {
+            ARow = _ephemeralStore.Rows[index];
+            return;
+        }
+
+        ReadOnlySpan<byte> record = _ephemeralStore.Arena.GetSpan(index);
+        if (ARowBuf == null || ARowBuf.Length < record.Length)
+            ARowBuf = new byte[Math.Max(record.Length, 64)];
+        record.CopyTo(ARowBuf);
+        ARow = ARowBuf;
+    }
 
     internal void ReleaseSorter()
     {

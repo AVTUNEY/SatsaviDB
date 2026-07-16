@@ -214,10 +214,11 @@ public sealed partial class VdbeExecutor
             }
             else if (cur?.IsEphemeral == true && cur.EphRows != null)
             {
-                int rowLimit = Math.Min(cur.EphScanEnd, cur.EphRows.Count);
+                int rowLimit = Math.Min(cur.EphScanEnd, cur.EphRowCount);
                 for (int rowIdx = 0; rowIdx < rowLimit; rowIdx++)
                 {
-                    var rowBytes = cur.EphRows[rowIdx];
+                    cur.LoadEphemeralRow(rowIdx);
+                    var rowBytes = cur.ARow!;
                     cur.EphReadIdx = rowIdx;
                     cur.NullRow = false;
                     cur.ARow = rowBytes;

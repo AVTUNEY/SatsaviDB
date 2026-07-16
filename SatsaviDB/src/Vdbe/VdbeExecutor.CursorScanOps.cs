@@ -125,7 +125,7 @@ public sealed partial class VdbeExecutor
 
             if (cur.IsEphemeral && cur.EphRows != null)
             {
-                if (cur.EphRows.Count == 0)
+                if (cur.EphRowCount == 0)
                 {
                     cur.NullRow = true;
                     return true;
@@ -134,7 +134,7 @@ public sealed partial class VdbeExecutor
                 cur.EphReadIdx = 0;
                 cur.EphScanEnd = int.MaxValue;
                 cur.NullRow = false;
-                cur.ARow = cur.EphRows[0];
+                cur.LoadEphemeralRow(0);
                 cur.CacheStatus = uint.MaxValue;
                 break;
             }
@@ -266,11 +266,11 @@ public sealed partial class VdbeExecutor
             if (cur?.IsEphemeral == true && cur.EphRows != null)
             {
                 cur.EphReadIdx++;
-                int ephLimit = Math.Min(cur.EphScanEnd, cur.EphRows.Count);
+                int ephLimit = Math.Min(cur.EphScanEnd, cur.EphRowCount);
                 if (cur.EphReadIdx < ephLimit)
                 {
                     cur.NullRow = false;
-                    cur.ARow = cur.EphRows[cur.EphReadIdx];
+                    cur.LoadEphemeralRow(cur.EphReadIdx);
                     cur.CacheStatus = uint.MaxValue;
                     _v.CacheCtr++;
                     return true;

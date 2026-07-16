@@ -80,6 +80,19 @@ internal sealed class EphemeralRecordArena : IPoolable
 
     internal ReadOnlySpan<byte> GetSpan(int index) => _records[index].Span;
 
+    internal void MoveRecord(int sourceIndex, int destinationIndex)
+    {
+        if (sourceIndex != destinationIndex)
+            _records[destinationIndex] = _records[sourceIndex];
+    }
+
+    internal void TruncateRecords(int retainedCount)
+    {
+        if ((uint)retainedCount > (uint)_records.Count)
+            throw new ArgumentOutOfRangeException(nameof(retainedCount));
+        _records.RemoveRange(retainedCount, _records.Count - retainedCount);
+    }
+
     public void Reset()
     {
         foreach (byte[] chunk in _chunks)
