@@ -191,8 +191,8 @@ internal static class BtCursorExt
         return ResultCode.OK;
     }
 
-    public static bool Eof(this BtCursor cur)
-        => cur.EState != CursorState.Valid && cur.EState != CursorState.SkipNext;
+    public static bool Eof(this BtCursor? cur)
+        => cur == null || (cur.EState != CursorState.Valid && cur.EState != CursorState.SkipNext);
 
     public static ResultCode TableMoveto(this BtCursor cur, long intKey, int bias, out int pRes)
     {

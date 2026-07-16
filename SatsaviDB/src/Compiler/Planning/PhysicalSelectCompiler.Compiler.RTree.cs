@@ -7,7 +7,7 @@ internal static partial class PhysicalSelectCompiler
 {
     private static void EmitRTreeFilterIfNeeded(
         int cursor,
-        Dictionary<int, (TableInfo ti, string alias)> rTreeCursors,
+        Dictionary<int, (TableInfo ti, string? alias)> rTreeCursors,
         Expr? where,
         CompileContext ctx,
         VdbeBuilder b)
@@ -37,7 +37,7 @@ internal static partial class PhysicalSelectCompiler
     }
 
     private static Dictionary<int, (double? min, double? max)> ExtractRTreeBounds(
-        Expr? where, TableInfo ti, string alias)
+        Expr? where, TableInfo ti, string? alias)
     {
         var result = new Dictionary<int, (double? min, double? max)>();
         if (where == null || ti.Columns.Count < 3) return result;

@@ -19,10 +19,8 @@ internal sealed class Pager : IDisposable
     private IVirtualFileSystem _vfs;
 
     private uint _pageSize = DbHeader.DefaultPageSize;
-    private int _extraBytes = 0;
     private bool _readOnly;
     private bool _memDb;
-    private bool _tempFile;
     private LockingMode _lockingMode = LockingMode.Normal;
     private JournalMode _journalMode = JournalMode.Delete;
     private PagerFlags _flags = PagerFlags.SynchronousFull | PagerFlags.CacheSpill;
@@ -30,8 +28,6 @@ internal sealed class Pager : IDisposable
 
     private PagerState _state = PagerState.Open;
     private LockType _eLock = LockType.None;
-    private bool _changeCountDone;
-    private bool _setMaster;
 
     private uint _dbSize;
     private uint _dbOrigSize;
@@ -39,14 +35,10 @@ internal sealed class Pager : IDisposable
     private object? _memTransactionSnapshot;
 
     private IPagerCache _pcache;
-    private bool _useUnmanagedCache;
-    private UnmanagedMemoryPool? _unmanagedPool;
 
     private long _journalOff;
     private long _journalHdr;
     private uint _nRec;
-    private uint _cksumInit;
-    private bool _journalStarted;
 
     private readonly List<PagerSavepoint> _savepoints = new();
 
@@ -70,7 +62,7 @@ internal sealed class Pager : IDisposable
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
 
-    private Pager() { _filename = ""; _journalPath = ""; _vfs = null!; _useUnmanagedCache = false; _pcache = null!; }
+    private Pager() { _filename = ""; _journalPath = ""; _vfs = null!; _pcache = null!; }
 
     public static ResultCode Open(
         IVirtualFileSystem vfs,
@@ -78,19 +70,15 @@ internal sealed class Pager : IDisposable
         int extraBytes,
         OpenFlags flags,
         Func<PgHdr, bool>? xStress,
-        out Pager? pager,
-        bool useUnmanagedCache = false)
+        out Pager? pager)
     {
         pager = null;
         var p = new Pager
         {
             _vfs = vfs,
             _filename = filename,
-            _extraBytes = extraBytes,
             _memDb = (flags & OpenFlags.Memory) != 0,
             _readOnly = (flags & OpenFlags.ReadOnly) != 0,
-            _tempFile = (flags & OpenFlags.DeleteOnClose) != 0,
-            _useUnmanagedCache = useUnmanagedCache && !((flags & OpenFlags.Memory) != 0),
         };
         p._journalPath = filename + "-journal";
 
@@ -367,7 +355,6 @@ internal sealed class Pager : IDisposable
         _dbOrigSize = _dbSize;
         if (_memDb)
             _memTransactionSnapshot = _pcache.TakeSnapshot();
-        _changeCountDone = false;
         if (_pInJournal == null)
             _pInJournal = new Bitvec(_dbSize);
         else
@@ -986,7 +973,6 @@ internal sealed class Pager : IDisposable
                 _ = _vfs.Delete(_journalPath, true);
                 _journalOff = 0;
                 _nRec = 0;
-                _journalStarted = false;
                 return rc;
             }
         }
@@ -1000,7 +986,7 @@ internal sealed class Pager : IDisposable
         uint cksum = Checksum(pg.Data.AsSpan(0, (int)_pageSize));
         BinaryPrimitives.WriteUInt32BigEndian(rec.AsSpan(4 + (int)_pageSize), cksum);
 
-        var wrc = _jfd.Write(rec, recSize, _journalOff);
+        var wrc = _jfd!.Write(rec, recSize, _journalOff);
         if (wrc != ResultCode.OK) return wrc;
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalRecordWrite);
 
@@ -1021,7 +1007,7 @@ internal sealed class Pager : IDisposable
         Span<byte> hdr = stackalloc byte[JournalHeader.Size];
         JournalHeader.Magic.AsSpan().CopyTo(hdr);
         BinaryPrimitives.WriteInt32BigEndian(hdr[8..], -1);
-        BinaryPrimitives.WriteUInt32BigEndian(hdr[12..], _cksumInit);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[12..], 0);
         BinaryPrimitives.WriteUInt32BigEndian(hdr[16..], _dbSize);
         BinaryPrimitives.WriteUInt32BigEndian(hdr[20..], 512);
         BinaryPrimitives.WriteUInt32BigEndian(hdr[24..], _pageSize);
@@ -1031,7 +1017,6 @@ internal sealed class Pager : IDisposable
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalHeaderWrite);
         _journalHdr = _journalOff;
         _journalOff += JournalHeader.Size;
-        _journalStarted = true;
         return ResultCode.OK;
     }
 
@@ -1105,7 +1090,6 @@ internal sealed class Pager : IDisposable
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterJournalDelete);
         _journalOff = 0;
         _nRec = 0;
-        _journalStarted = false;
         return ResultCode.OK;
     }
 

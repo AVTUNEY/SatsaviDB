@@ -861,9 +861,6 @@ public static class QueryOptimizer
 
     private static Expr OptimizeWhereExpr(Expr expr, Select select, bool caseSensitiveLike)
     {
-        if (expr == null)
-            return expr;
-
         switch (expr.Kind)
         {
             case ExprKind.In_Select:
@@ -973,9 +970,6 @@ public static class QueryOptimizer
         out List<(string Name, Select SubSelect)>? hoisted)
     {
         hoisted = null;
-
-        if (expr == null)
-            return expr;
 
         if (expr.Kind == ExprKind.Subquery && expr.SubSelect != null)
         {

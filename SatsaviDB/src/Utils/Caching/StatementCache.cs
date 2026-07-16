@@ -9,8 +9,6 @@ namespace SatsaviDB.Utils.Caching
     {
         private readonly Dictionary<string, CachedStatement> _cache;
         private readonly int _capacity;
-        private string? _lruKey;
-
         public struct CachedStatement
         {
             public SatsaviStatement Statement;
@@ -78,4 +76,3 @@ namespace SatsaviDB.Utils.Caching
         }
     }
 }
-

@@ -273,7 +273,7 @@ internal static partial class BuiltinFunctions
             matches = ti.FtsIndex.Match(query);
             conn.CacheFtsMatch(tableName, query, matches);
         }
-        bool matched = matches.Contains(rowid.Value);
+        bool matched = matches!.Contains(rowid.Value);
 
         conn.LastFtsQuery = query;
         conn.LastFtsRowid = rowid.Value;

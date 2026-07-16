@@ -14,7 +14,6 @@ public sealed class VdbeBuilder
 
     private int[] _aLabel = new int[8];
     private int _nLabel = 1;
-    private int _labelBase;
 
     public VdbeBuilder(Vdbe v, VdbeRegisterPool? regPool = null)
     {

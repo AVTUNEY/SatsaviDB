@@ -311,8 +311,8 @@ internal static class CompoundSelectCompiler
         VdbeBuilder b,
         CompileContext ctx,
         int nCols,
-        Expr limitExpr,
-        Expr offsetExpr)
+        Expr? limitExpr,
+        Expr? offsetExpr)
     {
         int limitReg = -1, offsetReg = -1;
         if (limitExpr != null)

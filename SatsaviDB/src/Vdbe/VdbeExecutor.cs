@@ -2346,7 +2346,7 @@ public sealed partial class VdbeExecutor
                         for (var ai = 0; ai < nArgs; ai++)
                             invArgsBuf[ai] = aMem[baseArg + ai];
 
-                        agg.ArgCount = nArgs;
+                        agg!.ArgCount = nArgs;
                         func.Inverse(agg, invArgsBuf);
                         break;
                     }
@@ -2385,6 +2385,7 @@ public sealed partial class VdbeExecutor
                     ExecuteAddRowToHashTable(in op, aMem);
                     break;
 
+                default:
                     _v.ZErrMsg = $"Unimplemented opcode: {op.Opcode}";
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = 1;

@@ -155,7 +155,7 @@ public sealed partial class VdbeExecutor
                 break;
             }
 
-            v = (v << 7) | (ulong)(b & 0x7f);
+            v = (v << 7) | (byte)(b & 0x7f);
             if ((b & 0x80) == 0) break;
         }
 
@@ -174,7 +174,7 @@ public sealed partial class VdbeExecutor
                 break;
             }
 
-            v = (v << 7) | (ulong)(b & 0x7f);
+            v = (v << 7) | (byte)(b & 0x7f);
             if ((b & 0x80) == 0) break;
         }
 

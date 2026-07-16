@@ -62,7 +62,7 @@ public sealed partial class VdbeExecutor
         {
             for (var candidate = head; candidate != null; candidate = candidate.CollisionNext)
             {
-                if (GroupAggKeysEqual(candidate.Keys, candidate.KeyCount, keys))
+                if (GroupAggKeysEqual(candidate.Keys!, candidate.KeyCount, keys))
                 {
                     entry = candidate;
                     break;
@@ -431,19 +431,21 @@ public sealed partial class VdbeExecutor
     {
         foreach (var entry in state.Entries)
         {
+            var keys = entry.Keys!;
             for (int i = 0; i < entry.KeyCount; i++)
-                entry.Keys[i].Release();
-            Array.Clear(entry.Keys, 0, entry.KeyCount);
-            MemArrayPool.Return(entry.Keys, clearBuffer: false);
+                keys[i].Release();
+            Array.Clear(keys, 0, entry.KeyCount);
+            MemArrayPool.Return(keys, clearBuffer: false);
 
+            var aggs = entry.Aggs!;
             for (int i = 0; i < entry.AggCount; i++)
             {
-                if (entry.Aggs![i].UserData is GroupAggMinMaxState minMaxState)
+                if (aggs[i].UserData is GroupAggMinMaxState minMaxState)
                     minMaxState.Best.Release();
-                AggregateContextPool.Return(entry.Aggs[i]);
+                AggregateContextPool.Return(aggs[i]);
             }
-            Array.Clear(entry.Aggs!, 0, entry.AggCount);
-            s_groupAggContextArrayPool.Return(entry.Aggs!, clearArray: false);
+            Array.Clear(aggs, 0, entry.AggCount);
+            s_groupAggContextArrayPool.Return(aggs, clearArray: false);
             ReturnGroupAggEntry(entry);
         }
 

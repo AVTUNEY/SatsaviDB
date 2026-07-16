@@ -129,7 +129,7 @@ namespace SatsaviDB.Utils.Memory
                         return;
 
                     _pool.Return(_buffer);
-                    _buffer = null;
+                    _buffer = Array.Empty<byte>();
                     _disposed = true;
                 }
             }
@@ -139,4 +139,3 @@ namespace SatsaviDB.Utils.Memory
         }
     }
 }
-
