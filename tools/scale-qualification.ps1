@@ -8,6 +8,7 @@ param(
     [ValidateRange(1, 1000000)]
     [int]$ReaderCachePages = 500,
     [switch]$ReadersOnly,
+    [switch]$SortOnly,
     [string]$Database,
     [switch]$KeepDatabase,
     [switch]$NoBuild
@@ -32,6 +33,8 @@ $resolvedOutput = [System.IO.Path]::GetFullPath($OutputDirectory)
 $runDirectory = Join-Path $resolvedOutput "$Profile-database"
 $reportPath = Join-Path $resolvedOutput $(if ($ReadersOnly) {
     "$Profile-reader-results.json"
+} elseif ($SortOnly) {
+    "$Profile-sort-results.json"
 } else {
     "$Profile-results.json"
 })
@@ -43,11 +46,15 @@ $scaleArgs = @(
     "--reader-cache-pages", $ReaderCachePages,
     "--output", $reportPath
 )
-if ($ReadersOnly) {
+if ($ReadersOnly -or $SortOnly) {
     if ([string]::IsNullOrWhiteSpace($Database)) {
-        throw "-ReadersOnly requires -Database <existing-path>."
+        throw "-ReadersOnly and -SortOnly require -Database <existing-path>."
     }
-    $scaleArgs += @("--readers-only", "--database", [System.IO.Path]::GetFullPath($Database))
+    if ($ReadersOnly -and $SortOnly) {
+        throw "-ReadersOnly and -SortOnly cannot be combined."
+    }
+    $modeArgument = if ($ReadersOnly) { "--readers-only" } else { "--sort-only" }
+    $scaleArgs += @($modeArgument, "--database", [System.IO.Path]::GetFullPath($Database))
 } else {
     $scaleArgs += @("--directory", $runDirectory)
     if ($KeepDatabase) { $scaleArgs += "--keep-database" }
@@ -59,7 +66,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $report = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
 if ($report.Status -ne "passed") { throw "Scale qualification did not pass." }
 if ([long]$report.Rows -ne $rows) { throw "Scale report row count does not match the selected profile." }
-$minimumMeasurements = if ($ReadersOnly) { 1 } else { 14 }
+$minimumMeasurements = if ($ReadersOnly -or $SortOnly) { 1 } else { 14 }
 if (@($report.Measurements).Count -lt $minimumMeasurements) {
     throw "Scale report is missing required measurements."
 }

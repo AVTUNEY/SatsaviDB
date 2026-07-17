@@ -90,6 +90,10 @@ Accepted changes:
 - Added `PageCacheSizePages`, which can be set before opening a connection, plus a
   non-mutating `--readers-only --database <path>` qualification mode for reusing
   retained scale databases.
+- Streamed ordinary external-sort merges directly from their sorted runs instead
+  of writing and rereading a second merged file. Plans using `SorterRow` retain
+  materialized random access, and `--sort-only --database <path>` reuses retained
+  fixtures without mutation.
 - Reused persistent index cursors instead of leaking one cursor/page path per
   prepared indexed insert, and released decoded comparison values deterministically.
 - Replaced unsafe selective page invalidation for externally published WAL
@@ -107,7 +111,7 @@ Qualification headline (frozen 10M baseline to final):
 | Secondary range count | 168/s; 4.1 MiB allocated | 1,378/s; 2.3 MiB allocated | +721.5%; -44.0% allocation |
 | Narrow warm scan | 0.90M rows/s | 3.56M rows/s | +297.4% |
 | Wide warm scan | 0.68M rows/s | 2.45M rows/s | +261.2% |
-| Unbounded sort | 45.83 s | 25.19 s | -45.0% elapsed |
+| Unbounded sort | 45.83 s | 13.98 s | -69.5% elapsed |
 | High-cardinality join | 2.83M rows/s; 401,904 reads | 5.43M rows/s; 76,259 reads | +92.2%; -81.0% reads |
 | Concurrent readers | 25,966/s; 16,802 reads | 39,352/s; 13,762 reads | +51.6%; -18.1% reads |
 | Concurrent writers | 748/s; P99 36.84 ms | 1,063/s; P99 37.38 ms | +42.1%; P99 within variance |
@@ -135,7 +139,9 @@ At 10M, the 500-page policy reduces allocation 67.2%, keeps reads identical, and
 improves mean throughput 2.6%. Mean P99 increased about 0.010 ms while P95 improved;
 this is recorded rather than hidden. The 100- and 250-page policies were rejected
 because their I/O amplification becomes material at 1M rows. The original 2,000-page
-default remains available and continues to be used by ingest/writer connections.
+default remains available for general connections; scale ingestion uses its measured
+8,000-page writer profile.
+
 Reader-only runs in both orders left the retained database SHA-256 and timestamp
 unchanged.
 
@@ -150,6 +156,14 @@ Reusable reader qualification:
 tools/scale-qualification.ps1 -Profile ten-million -ReadersOnly `
   -Database perf-results/scale/reader-reuse-ten-million/ten-million-database/scale.satsavi `
   -ReaderCachePages 500 -NoBuild
+```
+
+Reusable sort qualification:
+
+```powershell
+tools/scale-qualification.ps1 -Profile ten-million -SortOnly `
+  -Database perf-results/scale/reader-reuse-ten-million/ten-million-database/scale.satsavi `
+  -CachePages 8000 -NoBuild
 ```
 
 ## Program gates
@@ -495,7 +509,7 @@ Result record:
 
 ### OPT-08: Improve external-sort scaling
 
-Status: Deferred  
+Status: Complete
 Priority: P2  
 Severity: Medium  
 Confidence: Confirmed  
@@ -528,12 +542,13 @@ Acceptance:
 
 Result record:
 
-- Dominant phase: external run creation/merge and comparison work; no correctness-safe sort-specific code change was justified by the trace
-- Spill/merge counters before and after: baseline lacked counters; final 10M recorded 264 runs, 1.32 GB spill bytes, 2.64 GB temporary reads, and 2.64 GB temporary writes
-- Allocation before/after: 552.2 MiB and 552.2 MiB; unchanged
-- Runtime before/after: 45.83 s to 25.19 s (-45.0%), attributable to accepted shared cache/hot-path changes
-- Peak memory before/after: no new unbounded retention; sorter diagnostics are disabled outside explicit scale runs
-- Decision: Deferred; instrumentation is complete, but remaining sort-specific work needs a separately measured change
+- Dominant phase: ordinary unbounded sorts wrote each run, read all runs during merge, wrote a second merged file, and reread that file during output
+- Change: sequential plans now keep the bounded merge queue alive and stream its current row directly. Opcode inspection preserves the merged random-access file for window and other `SorterRow` plans
+- 1M before/after: 1.903 s to 1.632 s (-14.2%), 99.82 to 92.13 MiB allocated (-7.7%), and 251.77 to 125.89 MiB for each of temporary reads and writes (-50%); checksum remained 500,010,500,000
+- 10M before/after: 25.19 s to 13.98 s (-44.5%), 552.2 to 505.7 MiB allocated (-8.4%), and 2.52 to 1.26 GiB for each of temporary reads and writes (-50%); 264 runs, 401,900 database reads, and checksum 50,000,105,000,000 remained unchanged
+- Peak memory: the existing explicit sort threshold remains unchanged; streaming retains one decoded row per run during output and removes the 10M-row offset array and second merged-file state
+- Correctness: focused sort/window tests cover stable ordering, nulls, random-access window spills, sequential I/O accounting, early-reader cleanup, and temporary-file deletion. The read-only 10M run left database SHA-256 `360040CED292A37606A220F369D5FA1216232D8FE8D6E0FCC2069CA8C3361EBF` and timestamp unchanged
+- Decision: Complete; retain streaming merge for sequential plans and materialization only for plans that require random row access
 
 ### OPT-09: Reduce scan and projection materialization cost
 
@@ -704,7 +719,7 @@ Copy this section for each attempted optimization:
 
 - [x] All P0 packages are complete or explicitly deferred with evidence.
 - [x] All accepted changes have focused regression tests.
-- [x] Full correctness suite passes (1,542/1,542, Release).
+- [x] Full correctness suite passes (1,544/1,544, Release).
 - [x] Production benchmark gate passes (90/90 measurements; one timing outlier passed on immediate repeat).
 - [x] Smoke qualification passes.
 - [x] 1M qualification passes and improves intended metrics.

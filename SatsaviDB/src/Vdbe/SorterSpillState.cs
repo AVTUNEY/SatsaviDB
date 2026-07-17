@@ -12,6 +12,8 @@ internal sealed class SorterSpillState : IDisposable
     private readonly int _stride;
     private readonly List<SpillRun> _runs = [];
     private FileStream? _merged;
+    private PriorityQueue<SpillRun, SpillRun>? _mergeQueue;
+    private SpillRun? _streamingCurrentRun;
     private long[]? _rowOffsets;
     private Mem[]? _loadedRow;
     private int _loadedRowIndex = -1;
@@ -25,7 +27,7 @@ internal sealed class SorterSpillState : IDisposable
         _stride = stride;
     }
 
-    internal bool IsMerged => _merged != null;
+    internal bool IsMerged => _merged != null || _mergeQueue != null;
 
     internal void AddRun(Mem[] rows, int[] sortedIndices, int rowCount)
     {
@@ -51,11 +53,17 @@ internal sealed class SorterSpillState : IDisposable
         }
     }
 
-    internal void CompleteMerge(int totalRows)
+    internal void CompleteMerge(int totalRows, bool materializeOutput)
     {
         ThrowIfDisposed();
-        if (_merged != null)
+        if (IsMerged)
             return;
+
+        if (!materializeOutput)
+        {
+            BeginStreamingMerge();
+            return;
+        }
 
         FileStream merged = CreateTemporaryStream(randomAccess: true);
         long[] offsets = new long[totalRows];
@@ -105,6 +113,8 @@ internal sealed class SorterSpillState : IDisposable
     internal Span<Mem> ReadRow(int rowIndex)
     {
         ThrowIfDisposed();
+        if (_mergeQueue != null)
+            return ReadStreamingRow(rowIndex);
         if (_merged == null || _rowOffsets == null || _loadedRow == null)
             throw new InvalidOperationException("External sort has not completed its merge.");
         if ((uint)rowIndex >= (uint)_rowOffsets.Length)
@@ -121,6 +131,56 @@ internal sealed class SorterSpillState : IDisposable
         return _loadedRow;
     }
 
+    private void BeginStreamingMerge()
+    {
+        var queue = new PriorityQueue<SpillRun, SpillRun>(
+            _runs.Count,
+            new SpillRunComparer(_owner));
+        try
+        {
+            foreach (SpillRun run in _runs)
+            {
+                if (run.MoveNext())
+                    queue.Enqueue(run, run);
+            }
+            _mergeQueue = queue;
+        }
+        catch
+        {
+            foreach (SpillRun run in _runs)
+                run.Dispose();
+            throw;
+        }
+    }
+
+    private Span<Mem> ReadStreamingRow(int rowIndex)
+    {
+        if (_mergeQueue == null)
+            throw new InvalidOperationException("External streaming merge is not initialized.");
+        if (rowIndex == _loadedRowIndex && _streamingCurrentRun != null)
+            return _streamingCurrentRun.CurrentRow;
+        if (rowIndex < _loadedRowIndex)
+            throw new InvalidOperationException(
+                "Streaming external-sort rows must be read in ascending order.");
+
+        while (_loadedRowIndex < rowIndex)
+        {
+            if (_streamingCurrentRun != null)
+            {
+                if (_streamingCurrentRun.MoveNext())
+                    _mergeQueue.Enqueue(_streamingCurrentRun, _streamingCurrentRun);
+                else
+                    _streamingCurrentRun.Dispose();
+            }
+
+            if (!_mergeQueue.TryDequeue(out SpillRun? run, out _))
+                throw new InvalidDataException("External sorter produced fewer rows than expected.");
+            _streamingCurrentRun = run;
+            _loadedRowIndex++;
+        }
+        return _streamingCurrentRun!.CurrentRow;
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -132,6 +192,8 @@ internal sealed class SorterSpillState : IDisposable
         _runs.Clear();
         _merged?.Dispose();
         _merged = null;
+        _mergeQueue = null;
+        _streamingCurrentRun = null;
         _rowOffsets = null;
         if (_loadedRow != null)
         {
@@ -248,7 +310,7 @@ internal sealed class SorterSpillState : IDisposable
         }
 
         internal FileStream Stream { get; }
-        internal ReadOnlySpan<Mem> CurrentRow => _currentRow;
+        internal Span<Mem> CurrentRow => _currentRow;
 
         internal bool MoveNext()
         {

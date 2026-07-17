@@ -711,6 +711,7 @@ public sealed class SorterState
     public bool UseExternalSort = false;
     public int? ExternalSortLimit = null;
     public bool ProjectFirstKeyAsData = false;
+    public bool MaterializeMergedOutput = true;
 
     public TopKHeap? TopKHeapInstance = null;
 
@@ -863,7 +864,7 @@ public sealed class SorterState
 
         if (RowCount > 0)
             SpillCurrentRun();
-        _spill.CompleteMerge(_spilledRowCount);
+        _spill.CompleteMerge(_spilledRowCount, MaterializeMergedOutput);
         RowCount = _spilledRowCount;
         if (Buf.Length > 0)
         {
