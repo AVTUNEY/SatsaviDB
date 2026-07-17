@@ -100,6 +100,45 @@ public sealed class PageCacheLifecycleTests
     }
 
     [Fact]
+    public void LoweringCacheSize_EvictsUnpinnedPagesImmediately()
+    {
+        var cache = new PCache();
+        cache.Open(1024, 0, purgeable: true, xStress: null);
+        cache.SetCacheSize(4);
+        for (uint pageNumber = 1; pageNumber <= 4; pageNumber++)
+        {
+            PgHdr page = Assert.IsType<PgHdr>(cache.Fetch(pageNumber, create: true));
+            cache.Release(page);
+        }
+
+        cache.SetCacheSize(1);
+
+        Assert.Equal(1, cache.PageCount());
+        Assert.Equal(3, cache.GetOperationalMetrics().Evictions);
+    }
+
+    [Fact]
+    public void LoweringCacheSize_TrimsPinnedPagesAsTheyAreReleased()
+    {
+        var cache = new PCache();
+        cache.Open(1024, 0, purgeable: true, xStress: null);
+        cache.SetCacheSize(3);
+        PgHdr first = Assert.IsType<PgHdr>(cache.Fetch(1, create: true));
+        PgHdr second = Assert.IsType<PgHdr>(cache.Fetch(2, create: true));
+        PgHdr third = Assert.IsType<PgHdr>(cache.Fetch(3, create: true));
+
+        cache.SetCacheSize(1);
+        Assert.Equal(3, cache.PageCount());
+
+        cache.Release(first);
+        cache.Release(second);
+        cache.Release(third);
+
+        Assert.Equal(1, cache.PageCount());
+        Assert.Equal(2, cache.GetOperationalMetrics().Evictions);
+    }
+
+    [Fact]
     public void DirtyList_IncludesPinnedAndUnpinnedDirtyPages()
     {
         var cache = new PCache();

@@ -8,6 +8,8 @@ namespace SatsaviDB.Benchmarks;
 
 internal static class ScaleQualification
 {
+    private const int DefaultConcurrentReaderCachePages = 500;
+
     internal static int Run(string[] args)
     {
         var options = ScaleOptions.Parse(args);
@@ -28,6 +30,10 @@ internal static class ScaleQualification
             IngestLayout = options.IngestLayout,
             KeyOrder = options.RandomKeys ? "random" : "sequential",
             CachePages = options.CachePages > 0 ? options.CachePages : 2_000,
+            ReaderCachePages = options.ReaderCachePages > 0
+                ? options.ReaderCachePages
+                : Math.Min(options.CachePages > 0 ? options.CachePages : 2_000,
+                    DefaultConcurrentReaderCachePages),
         };
         BenchmarkDiagnostics.Reset();
         BenchmarkDiagnostics.Enabled = true;
@@ -37,7 +43,8 @@ internal static class ScaleQualification
             Console.WriteLine(
                 $"SatsaviDB scale qualification | rows={options.Rows:N0} batch={options.BatchSize:N0} " +
                 $"readers={options.ReaderCount} writers={options.WriterCount} " +
-                $"cache_pages={report.CachePages} database={databasePath}");
+                $"cache_pages={report.CachePages} reader_cache_pages={report.ReaderCachePages} " +
+                $"database={databasePath}");
 
             using (var connection = Open(databasePath, options.CachePages))
             {
@@ -420,7 +427,12 @@ internal static class ScaleQualification
         var parameters = new SatsaviParameter[options.ReaderCount];
         for (int i = 0; i < connections.Length; i++)
         {
-            connections[i] = OpenExisting(databasePath, options.CachePages);
+            int readerCachePages = options.ReaderCachePages > 0
+                ? options.ReaderCachePages
+                : Math.Min(options.CachePages > 0 ? options.CachePages : 2_000,
+                    DefaultConcurrentReaderCachePages);
+            connections[i] = OpenExisting(databasePath, readerCachePages);
+            connections[i].ExecuteNonQuery("PRAGMA query_only=1");
             commands[i] = connections[i].CreateCommand();
             commands[i].CommandText = "SELECT amount FROM scale_rows WHERE id = ?1";
             commands[i].Prepare();
@@ -914,6 +926,7 @@ internal static class ScaleQualification
         internal int ReaderCount { get; private init; } = 8;
         internal int WriterCount { get; private init; } = 8;
         internal int CachePages { get; private init; }
+        internal int ReaderCachePages { get; private init; }
         internal string? Directory { get; private init; }
         internal string? OutputPath { get; private init; }
         internal bool KeepDatabase { get; private init; }
@@ -932,6 +945,7 @@ internal static class ScaleQualification
             int readers = 8;
             int writers = 8;
             int cachePages = 0;
+            int readerCachePages = 0;
             string? directory = null;
             string? output = null;
             bool keep = false;
@@ -949,6 +963,7 @@ internal static class ScaleQualification
                 else if (args[i] == "--readers" && i + 1 < args.Length) int.TryParse(args[++i], out readers);
                 else if (args[i] == "--writers" && i + 1 < args.Length) int.TryParse(args[++i], out writers);
                 else if (args[i] == "--cache-pages" && i + 1 < args.Length) int.TryParse(args[++i], out cachePages);
+                else if (args[i] == "--reader-cache-pages" && i + 1 < args.Length) int.TryParse(args[++i], out readerCachePages);
                 else if (args[i] == "--directory" && i + 1 < args.Length) directory = args[++i];
                 else if (args[i] == "--output" && i + 1 < args.Length) output = args[++i];
                 else if (args[i] == "--keep-database") keep = true;
@@ -971,6 +986,9 @@ internal static class ScaleQualification
                 ReaderCount = Math.Clamp(readers, 1, 64),
                 WriterCount = Math.Clamp(writers, 1, 64),
                 CachePages = cachePages <= 0 ? 0 : Math.Clamp(cachePages, 1, 1_000_000),
+                ReaderCachePages = readerCachePages <= 0
+                    ? 0
+                    : Math.Clamp(readerCachePages, 1, 1_000_000),
                 Directory = directory,
                 OutputPath = output,
                 KeepDatabase = keep,
@@ -996,6 +1014,7 @@ internal static class ScaleQualification
         public string IngestLayout { get; set; } = string.Empty;
         public string KeyOrder { get; set; } = string.Empty;
         public int CachePages { get; set; }
+        public int ReaderCachePages { get; set; }
         public long DatabaseBytes { get; set; }
         public long WalBytes { get; set; }
         public List<string> Plans { get; } = [];

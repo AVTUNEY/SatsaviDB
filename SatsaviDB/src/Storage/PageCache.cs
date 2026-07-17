@@ -102,7 +102,14 @@ internal sealed class PCache : IPagerCache
     }
 
     public void SetPageSize(int sz) { _szPage = sz; }
-    public void SetCacheSize(int n) { _nMax = n > 1 ? n : 1; }
+    public void SetCacheSize(int n)
+    {
+        _nMax = n > 1 ? n : 1;
+        if (!_purgeable) return;
+
+        while (_pages.Count > _nMax && _lruHead != null)
+            EvictOldest();
+    }
     public int GetCacheSize() => _nMax;
     public void SetSpillSize(int n) { _nSpill = n; }
 
@@ -138,7 +145,10 @@ internal sealed class PCache : IPagerCache
 
         pg.RefCount--;
         if (pg.RefCount == 0 && (pg.Flags & PageFlags.Dirty) == 0)
+        {
             LruPushTail(pg);
+            TrimReleasedPages();
+        }
     }
 
     public void MakeDirty(PgHdr pg)
@@ -164,7 +174,11 @@ internal sealed class PCache : IPagerCache
         pg.DirtyNext = pg.DirtyPrev = null;
         pg.Flags = (pg.Flags & ~PageFlags.Dirty) | PageFlags.Clean;
         _dirtyPages--;
-        if (pg.RefCount == 0) LruPushTail(pg);
+        if (pg.RefCount == 0)
+        {
+            LruPushTail(pg);
+            TrimReleasedPages();
+        }
     }
 
     public void CleanAll()
@@ -466,7 +480,10 @@ internal sealed class PCache : IPagerCache
         if (pg.RefCount > 0)
             pg.RefCount--;
         if (pg.RefCount == 0 && (pg.Flags & PageFlags.Dirty) == 0)
+        {
             LruPushTail(pg);
+            TrimReleasedPages();
+        }
     }
 
     public (long Hits, long Misses, long Writes) GetStats() => (NHit, NMiss, NWrite);
@@ -501,6 +518,12 @@ internal sealed class PCache : IPagerCache
         if (_lruHead == null) return;
         _evictions++;
         Drop(_lruHead);
+    }
+
+    private void TrimReleasedPages()
+    {
+        if (_purgeable && _pages.Count > _nMax)
+            EvictOldest();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
