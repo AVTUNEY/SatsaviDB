@@ -32,6 +32,60 @@ public sealed class PageCacheLifecycleTests
     }
 
     [Fact]
+    public void CapacityEviction_ReusesPageHeaderBufferAndBtreeHelper()
+    {
+        var cache = new PCache();
+        cache.Open(1024, 0, purgeable: true, xStress: null);
+        cache.SetCacheSize(1);
+
+        PgHdr first = Assert.IsType<PgHdr>(cache.Fetch(1, create: true));
+        byte[] data = first.Data;
+        var helper = new MemPage
+        {
+            IsInit = true,
+            Data = data,
+            DbPage = first,
+        };
+        first.BtPageHelper = helper;
+        cache.Release(first);
+
+        PgHdr second = Assert.IsType<PgHdr>(cache.Fetch(2, create: true));
+
+        Assert.Same(first, second);
+        Assert.Same(data, second.Data);
+        Assert.Same(helper, second.BtPageHelper);
+        Assert.False(helper.IsInit);
+        Assert.Null(helper.Data);
+        Assert.Null(helper.DbPage);
+        Assert.Equal((uint)2, second.Pgno);
+        Assert.Equal(1, second.RefCount);
+    }
+
+    [Fact]
+    public void RepeatedCapacityEviction_HasBoundedAllocations()
+    {
+        var cache = new PCache();
+        cache.Open(1024, 0, purgeable: true, xStress: null);
+        cache.SetCacheSize(1);
+
+        PgHdr warmup = Assert.IsType<PgHdr>(cache.Fetch(1, create: true));
+        warmup.BtPageHelper = new MemPage();
+        cache.Release(warmup);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (uint pageNumber = 2; pageNumber <= 10_001; pageNumber++)
+        {
+            PgHdr page = cache.Fetch(pageNumber, create: true)!;
+            cache.Release(page);
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 4_096, $"Expected bounded allocation, observed {allocated:N0} bytes.");
+        Assert.Equal(10_000, cache.GetOperationalMetrics().Evictions);
+        Assert.Equal(1, cache.PageCount());
+    }
+
+    [Fact]
     public void Release_DoesNotAllowNegativeRefCount()
     {
         var cache = new PCache();

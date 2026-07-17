@@ -94,6 +94,9 @@ Accepted changes:
   of writing and rereading a second merged file. Plans using `SorterRow` retain
   materialized random access, and `--sort-only --database <path>` reuses retained
   fixtures without mutation.
+- Recycled clean, unpinned page-cache entries during capacity replacement instead
+  of allocating a new page header and B-tree helper for every miss. A read-only
+  `--scan-only --database <path>` mode qualifies retained fixtures without mutation.
 - Reused persistent index cursors instead of leaking one cursor/page path per
   prepared indexed insert, and released decoded comparison values deterministically.
 - Replaced unsafe selective page invalidation for externally published WAL
@@ -552,7 +555,7 @@ Result record:
 
 ### OPT-09: Reduce scan and projection materialization cost
 
-Status: Deferred  
+Status: Complete
 Priority: P2  
 Severity: Medium  
 Confidence: Confirmed  
@@ -579,12 +582,15 @@ Acceptance:
 
 Result record:
 
-- Required versus avoidable bytes/row: narrow allocation remained about 11.6 B/row; wide remained about 339.6 B/row, indicating result materialization dominates and no safe borrowed-buffer removal was proven
-- Decoded columns before/after: projection semantics unchanged; no public result-lifetime change
-- Narrow scan result: 0.90M to 3.56M rows/s (+297.4%), allocation and reads unchanged
-- Wide scan result: 0.68M to 2.45M rows/s (+261.2%), allocation and reads unchanged
-- API lifetime proof: callers continue to receive owned values; no pooled/borrowed memory crosses the reader API
-- Decision: Deferred; shared changes improved CPU throughput, but the package's allocation target was not met
+- Attribution: an in-memory 300,000-row numeric step allocated only 736 bytes. The same file-backed scan with a 100-page cache allocated 798,880 bytes for 2,778 reads, about 288 bytes per page miss. The avoidable cost was clean-LRU replacement allocating a new `PgHdr`, `MemPage`, and their small arrays even though the page data buffer was already pooled
+- Change: capacity replacement now transfers one clean, unpinned victim directly to the incoming page and resets its page number, flags, reference count, epoch, ownership links, pager/cache links, and B-tree helper state. Explicit drop, shrink, truncate, and close paths still return buffers, so the configured cache bound and retained-memory policy are unchanged
+- Focused result: the 300,000-row file-backed scan fell from 798,880 to 1,408 allocated bytes (-99.82%) with the same 2,778 reads. A regression test performs 10,000 replacements under a 4 KiB allocation ceiling
+- 1M result: cold narrow allocation fell from 20.14 to 9.92 MiB (-50.7%), warm narrow from 11.03 MiB to 4.6 KiB (>99.9%), and warm wide from 323.89 to 312.86 MiB (-3.4%); reads were unchanged
+- Controlled 10M A/B: cold narrow fell from 140.27 to 32.09 MiB (-77.1%), warm narrow from 110.39 MiB to 4.2 KiB (>99.9%), and warm wide from 3,238.50 to 3,128.11 MiB (-3.4%). With identical reads, elapsed time changed from 3.826 to 3.532 seconds (-7.7%), 3.605 to 3.657 seconds (+1.4%), and 5.650 to 5.614 seconds (-0.6%), respectively
+- API lifetime proof: result values and projection semantics are unchanged; no pooled or borrowed memory crosses the reader API. Only an evicted cache entry whose refcount is zero and whose page is clean is reused
+- Fixture proof: both read-only 10M scan runs left SHA-256 `360040CED292A37606A220F369D5FA1216232D8FE8D6E0FCC2069CA8C3361EBF` and the database timestamp unchanged
+- Rejected experiment: replacing `RandomAccess` calls with serialized or native file I/O left allocation exactly unchanged and was fully reverted
+- Decision: Complete; retain bounded clean-page reuse. Owned wide result strings still dominate the remaining wide-scan allocation and require no public lifetime change
 
 ### OPT-10: Reduce cold-open and schema-loading cost
 
@@ -719,7 +725,7 @@ Copy this section for each attempted optimization:
 
 - [x] All P0 packages are complete or explicitly deferred with evidence.
 - [x] All accepted changes have focused regression tests.
-- [x] Full correctness suite passes (1,544/1,544, Release).
+- [x] Full correctness suite passes (1,546/1,546, Release).
 - [x] Production benchmark gate passes (90/90 measurements; one timing outlier passed on immediate repeat).
 - [x] Smoke qualification passes.
 - [x] 1M qualification passes and improves intended metrics.

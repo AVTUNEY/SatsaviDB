@@ -16,7 +16,7 @@ internal static class ScaleQualification
         var options = ScaleOptions.Parse(args);
         string databasePath;
         string directory;
-        if (options.ReadersOnly || options.SortOnly)
+        if (options.ReadersOnly || options.SortOnly || options.ScanOnly)
         {
             databasePath = Path.GetFullPath(options.DatabasePath!);
             directory = Path.GetDirectoryName(databasePath)!;
@@ -30,7 +30,8 @@ internal static class ScaleQualification
         Directory.CreateDirectory(directory);
         string outputPath = options.OutputPath ?? Path.Combine(directory,
             options.ReadersOnly ? "reader-results.json" :
-            options.SortOnly ? "sort-results.json" : "scale-results.json");
+            options.SortOnly ? "sort-results.json" :
+            options.ScanOnly ? "scan-results.json" : "scale-results.json");
         var report = new ScaleReport
         {
             StartedUtc = DateTimeOffset.UtcNow,
@@ -41,6 +42,7 @@ internal static class ScaleQualification
             DatabasePath = databasePath,
             ReadersOnly = options.ReadersOnly,
             SortOnly = options.SortOnly,
+            ScanOnly = options.ScanOnly,
             IngestOnly = options.IngestOnly,
             IngestLayout = options.IngestLayout,
             KeyOrder = options.RandomKeys ? "random" : "sequential",
@@ -59,7 +61,7 @@ internal static class ScaleQualification
                 $"SatsaviDB scale qualification | rows={options.Rows:N0} batch={options.BatchSize:N0} " +
                 $"readers={options.ReaderCount} writers={options.WriterCount} " +
                 $"cache_pages={report.CachePages} reader_cache_pages={report.ReaderCachePages} " +
-                $"mode={(options.ReadersOnly ? "readers-only" : options.SortOnly ? "sort-only" : "full")} " +
+                $"mode={(options.ReadersOnly ? "readers-only" : options.SortOnly ? "sort-only" : options.ScanOnly ? "scan-only" : "full")} " +
                 $"database={databasePath}");
 
             if (options.ReadersOnly)
@@ -102,6 +104,50 @@ internal static class ScaleQualification
                         "sort-unbounded",
                         "SELECT id, name FROM scale_rows ORDER BY name DESC, id",
                         static reader => reader.GetInt64(0) + (reader.GetString(1)?.Length ?? 0),
+                        options.Rows));
+                }
+                report.DatabaseBytes = FileSize(databasePath);
+                report.WalBytes = FileSize(databasePath + "-wal");
+                report.Status = "passed";
+                report.CompletedUtc = DateTimeOffset.UtcNow;
+                WriteReport(report, outputPath);
+                PrintSummary(report, outputPath);
+                return 0;
+            }
+
+            if (options.ScanOnly)
+            {
+                if (!File.Exists(databasePath))
+                    throw new FileNotFoundException(
+                        "Scan-only qualification database does not exist.", databasePath);
+                using (var connection = OpenExisting(databasePath, report.CachePages))
+                {
+                    connection.ExecuteNonQuery("PRAGMA query_only=1");
+                    ValidateCount(connection, options.Rows);
+                }
+                ForceFullCollection();
+                using (var connection = OpenExisting(databasePath, report.CachePages))
+                {
+                    connection.ExecuteNonQuery("PRAGMA query_only=1");
+                    report.Measurements.Add(MeasureReader(
+                        connection,
+                        "scan-narrow-cold-connection",
+                        "SELECT id, amount FROM scale_rows",
+                        static reader => reader.GetInt64(0) ^ reader.GetInt64(1),
+                        options.Rows));
+                    report.Measurements.Add(MeasureReader(
+                        connection,
+                        "scan-narrow-warm",
+                        "SELECT id, amount FROM scale_rows",
+                        static reader => reader.GetInt64(0) ^ reader.GetInt64(1),
+                        options.Rows));
+                    report.Measurements.Add(MeasureReader(
+                        connection,
+                        "scan-wide-warm",
+                        "SELECT id, name, payload FROM scale_rows",
+                        static reader => reader.GetInt64(0) +
+                            (reader.GetString(1)?.Length ?? 0) +
+                            (reader.GetString(2)?.Length ?? 0),
                         options.Rows));
                 }
                 report.DatabaseBytes = FileSize(databasePath);
@@ -246,7 +292,7 @@ internal static class ScaleQualification
         finally
         {
             BenchmarkDiagnostics.Enabled = false;
-            if (!options.KeepDatabase && !options.ReadersOnly && !options.SortOnly)
+            if (!options.KeepDatabase && !options.ReadersOnly && !options.SortOnly && !options.ScanOnly)
             {
                 try { Directory.Delete(directory, recursive: true); }
                 catch { }
@@ -1002,6 +1048,7 @@ internal static class ScaleQualification
         internal bool IngestOnly { get; private init; }
         internal bool ReadersOnly { get; private init; }
         internal bool SortOnly { get; private init; }
+        internal bool ScanOnly { get; private init; }
         internal string? DatabasePath { get; private init; }
         internal string IngestLayout { get; private init; } = "two-index";
         internal bool RandomKeys { get; private init; }
@@ -1024,6 +1071,7 @@ internal static class ScaleQualification
             bool ingestOnly = false;
             bool readersOnly = false;
             bool sortOnly = false;
+            bool scanOnly = false;
             string? databasePath = null;
             string ingestLayout = "two-index";
             bool randomKeys = false;
@@ -1045,6 +1093,7 @@ internal static class ScaleQualification
                 else if (args[i] == "--ingest-only") ingestOnly = true;
                 else if (args[i] == "--readers-only") readersOnly = true;
                 else if (args[i] == "--sort-only") sortOnly = true;
+                else if (args[i] == "--scan-only") scanOnly = true;
                 else if (args[i] == "--database" && i + 1 < args.Length) databasePath = args[++i];
                 else if (args[i] == "--ingest-layout" && i + 1 < args.Length)
                     ingestLayout = args[++i].ToLowerInvariant();
@@ -1056,15 +1105,21 @@ internal static class ScaleQualification
             if (readersOnly && string.IsNullOrWhiteSpace(databasePath))
                 throw new ArgumentException(
                     "--readers-only requires --database <existing-path>.");
-            if (readersOnly && ingestOnly)
+            if (readersOnly && (ingestOnly || sortOnly || scanOnly))
                 throw new ArgumentException(
-                    "--readers-only and --ingest-only cannot be combined.");
+                    "--readers-only cannot be combined with another qualification mode.");
             if (sortOnly && string.IsNullOrWhiteSpace(databasePath))
                 throw new ArgumentException(
                     "--sort-only requires --database <existing-path>.");
-            if (sortOnly && (readersOnly || ingestOnly))
+            if (sortOnly && (readersOnly || ingestOnly || scanOnly))
                 throw new ArgumentException(
-                    "--sort-only cannot be combined with --readers-only or --ingest-only.");
+                    "--sort-only cannot be combined with another qualification mode.");
+            if (scanOnly && string.IsNullOrWhiteSpace(databasePath))
+                throw new ArgumentException(
+                    "--scan-only requires --database <existing-path>.");
+            if (scanOnly && (readersOnly || sortOnly || ingestOnly))
+                throw new ArgumentException(
+                    "--scan-only cannot be combined with another qualification mode.");
             return new ScaleOptions
             {
                 Rows = Math.Max(1, rows),
@@ -1085,6 +1140,7 @@ internal static class ScaleQualification
                 IngestOnly = ingestOnly,
                 ReadersOnly = readersOnly,
                 SortOnly = sortOnly,
+                ScanOnly = scanOnly,
                 DatabasePath = databasePath,
                 IngestLayout = ingestLayout,
                 RandomKeys = randomKeys,
@@ -1105,6 +1161,7 @@ internal static class ScaleQualification
         public string DatabasePath { get; set; } = string.Empty;
         public bool ReadersOnly { get; set; }
         public bool SortOnly { get; set; }
+        public bool ScanOnly { get; set; }
         public bool IngestOnly { get; set; }
         public string IngestLayout { get; set; } = string.Empty;
         public string KeyOrder { get; set; } = string.Empty;

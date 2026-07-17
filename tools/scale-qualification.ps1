@@ -9,6 +9,7 @@ param(
     [int]$ReaderCachePages = 500,
     [switch]$ReadersOnly,
     [switch]$SortOnly,
+    [switch]$ScanOnly,
     [string]$Database,
     [switch]$KeepDatabase,
     [switch]$NoBuild
@@ -35,6 +36,8 @@ $reportPath = Join-Path $resolvedOutput $(if ($ReadersOnly) {
     "$Profile-reader-results.json"
 } elseif ($SortOnly) {
     "$Profile-sort-results.json"
+} elseif ($ScanOnly) {
+    "$Profile-scan-results.json"
 } else {
     "$Profile-results.json"
 })
@@ -46,14 +49,14 @@ $scaleArgs = @(
     "--reader-cache-pages", $ReaderCachePages,
     "--output", $reportPath
 )
-if ($ReadersOnly -or $SortOnly) {
+if ($ReadersOnly -or $SortOnly -or $ScanOnly) {
     if ([string]::IsNullOrWhiteSpace($Database)) {
-        throw "-ReadersOnly and -SortOnly require -Database <existing-path>."
+        throw "-ReadersOnly, -SortOnly, and -ScanOnly require -Database <existing-path>."
     }
-    if ($ReadersOnly -and $SortOnly) {
-        throw "-ReadersOnly and -SortOnly cannot be combined."
+    if (([int]$ReadersOnly.IsPresent + [int]$SortOnly.IsPresent + [int]$ScanOnly.IsPresent) -gt 1) {
+        throw "-ReadersOnly, -SortOnly, and -ScanOnly cannot be combined."
     }
-    $modeArgument = if ($ReadersOnly) { "--readers-only" } else { "--sort-only" }
+    $modeArgument = if ($ReadersOnly) { "--readers-only" } elseif ($SortOnly) { "--sort-only" } else { "--scan-only" }
     $scaleArgs += @($modeArgument, "--database", [System.IO.Path]::GetFullPath($Database))
 } else {
     $scaleArgs += @("--directory", $runDirectory)
@@ -66,7 +69,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $report = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
 if ($report.Status -ne "passed") { throw "Scale qualification did not pass." }
 if ([long]$report.Rows -ne $rows) { throw "Scale report row count does not match the selected profile." }
-$minimumMeasurements = if ($ReadersOnly -or $SortOnly) { 1 } else { 14 }
+$minimumMeasurements = if ($ScanOnly) { 3 } elseif ($ReadersOnly -or $SortOnly) { 1 } else { 14 }
 if (@($report.Measurements).Count -lt $minimumMeasurements) {
     throw "Scale report is missing required measurements."
 }

@@ -57,6 +57,41 @@ public sealed class PgHdr
         BtPageHelper = null;
         ArrayPool<byte>.Shared.Return(Data, clearArray: false);
     }
+
+    internal void PrepareForReuse(int pageSize, int extraSize)
+    {
+        if (BtPageHelper is MemPage page)
+        {
+            page.IsInit = false;
+            page.Bt = null;
+            page.Data = null;
+            page.DbPage = null;
+            page.NOverflow = 0;
+            Array.Clear(page.ApOvfl);
+        }
+        if (Data.Length < pageSize)
+        {
+            ArrayPool<byte>.Shared.Return(Data, clearArray: false);
+            Data = ArrayPool<byte>.Shared.Rent(pageSize);
+        }
+        if (extraSize <= 0)
+            Extra = null;
+        else if (Extra == null || Extra.Length < extraSize)
+            Extra = new byte[extraSize];
+        else
+            Array.Clear(Extra, 0, extraSize);
+
+        Pgno = 0;
+        Flags = PageFlags.Clean;
+        RefCount = 0;
+        FileReadEpoch = 0;
+        DirtyNext = null;
+        DirtyPrev = null;
+        LruNext = null;
+        LruPrev = null;
+        Cache = null;
+        Pager = null;
+    }
 }
 
 internal sealed class PCache : IPagerCache
@@ -124,16 +159,15 @@ internal sealed class PCache : IPagerCache
         NMiss++;
         if (!create) return null;
 
+        PgHdr? recycled = null;
         if (_purgeable && _pages.Count >= _nMax)
-            Evict();
+            recycled = Evict();
 
-        pg = new PgHdr(_szPage, _szExtra)
-        {
-            Pgno = pgno,
-            Cache = this,
-            Flags = PageFlags.Clean,
-            RefCount = 1,
-        };
+        pg = recycled ?? new PgHdr(_szPage, _szExtra);
+        pg.Pgno = pgno;
+        pg.Cache = this;
+        pg.Flags = PageFlags.Clean;
+        pg.RefCount = 1;
         _pages[pgno] = pg;
         return pg;
     }
@@ -500,17 +534,25 @@ internal sealed class PCache : IPagerCache
 
     public void IncrementWriteCount() => NWrite++;
 
-    private void Evict()
+    private PgHdr? Evict()
     {
         if (_xStress != null && _pDirty != null)
         {
             PgHdr? p = _pDirty;
             while (p != null && p.RefCount > 0) p = p.DirtyNext;
             if (p != null && _xStress(p))
-                return;
+                return null;
         }
 
-        EvictOldest();
+        if (_lruHead == null)
+            return null;
+
+        PgHdr victim = _lruHead;
+        _evictions++;
+        LruRemove(victim);
+        _pages.Remove(victim.Pgno);
+        victim.PrepareForReuse(_szPage, _szExtra);
+        return victim;
     }
 
     private void EvictOldest()
