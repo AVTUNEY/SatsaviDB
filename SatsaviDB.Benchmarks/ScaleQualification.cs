@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using SatsaviDB.Diagnostics;
 
 namespace SatsaviDB.Benchmarks;
 
@@ -23,29 +24,50 @@ internal static class ScaleQualification
             ReaderCount = options.ReaderCount,
             WriterCount = options.WriterCount,
             DatabasePath = databasePath,
+            IngestOnly = options.IngestOnly,
+            IngestLayout = options.IngestLayout,
+            KeyOrder = options.RandomKeys ? "random" : "sequential",
+            CachePages = options.CachePages > 0 ? options.CachePages : 2_000,
         };
+        BenchmarkDiagnostics.Reset();
+        BenchmarkDiagnostics.Enabled = true;
 
         try
         {
             Console.WriteLine(
                 $"SatsaviDB scale qualification | rows={options.Rows:N0} batch={options.BatchSize:N0} " +
-                $"readers={options.ReaderCount} writers={options.WriterCount} database={databasePath}");
+                $"readers={options.ReaderCount} writers={options.WriterCount} " +
+                $"cache_pages={report.CachePages} database={databasePath}");
 
-            using (var connection = Open(databasePath))
+            using (var connection = Open(databasePath, options.CachePages))
             {
-                CreateSchema(connection);
-                report.Measurements.Add(Measure(
+                CreateSchema(connection, options);
+                var batchSamples = new List<ScaleBatchSample>();
+                ScaleMeasurement bulkLoad = Measure(
                     connection,
                     "bulk-load",
                     operations: options.Rows,
-                    () => Seed(connection, options),
-                    expectedRows: options.Rows));
+                    () => Seed(connection, options, batchSamples),
+                    expectedRows: options.Rows);
+                bulkLoad.BatchSamples.AddRange(batchSamples);
+                report.Measurements.Add(bulkLoad);
                 connection.ExecuteNonQuery("ANALYZE");
                 ValidateCount(connection, options.Rows);
             }
 
+            if (options.IngestOnly)
+            {
+                report.DatabaseBytes = FileSize(databasePath);
+                report.WalBytes = FileSize(databasePath + "-wal");
+                report.Status = "passed";
+                report.CompletedUtc = DateTimeOffset.UtcNow;
+                WriteReport(report, outputPath);
+                PrintSummary(report, outputPath);
+                return 0;
+            }
+
             ForceFullCollection();
-            using (var connection = Open(databasePath))
+            using (var connection = Open(databasePath, options.CachePages))
             {
                 CapturePlan(report, connection, "point-hit",
                     "SELECT amount FROM scale_rows WHERE id = 1");
@@ -107,7 +129,7 @@ internal static class ScaleQualification
             report.Measurements.Add(MeasureConcurrentReaders(databasePath, options));
             report.Measurements.Add(MeasureConcurrentWriters(databasePath, options));
 
-            using (var connection = Open(databasePath))
+            using (var connection = Open(databasePath, options.CachePages))
             {
                 report.Measurements.Add(Measure(
                     connection,
@@ -128,7 +150,7 @@ internal static class ScaleQualification
             }
 
             ForceFullCollection();
-            report.Measurements.Add(MeasureReopen(databasePath, options.Rows));
+            report.Measurements.Add(MeasureReopen(databasePath, options));
             report.DatabaseBytes = FileSize(databasePath);
             report.WalBytes = FileSize(databasePath + "-wal");
             report.Status = "passed";
@@ -149,6 +171,7 @@ internal static class ScaleQualification
         }
         finally
         {
+            BenchmarkDiagnostics.Enabled = false;
             if (!options.KeepDatabase)
             {
                 try { Directory.Delete(directory, recursive: true); }
@@ -157,34 +180,43 @@ internal static class ScaleQualification
         }
     }
 
-    private static SatsaviConnection Open(string path)
+    private static SatsaviConnection Open(string path, int cachePages = 0)
     {
         var connection = new SatsaviConnection(path);
         connection.Open();
         connection.ExecuteNonQuery("PRAGMA journal_mode=WAL");
         connection.ExecuteNonQuery("PRAGMA synchronous=FULL");
+        if (cachePages > 0)
+            connection.ExecuteNonQuery($"PRAGMA cache_size={cachePages}");
         connection.BusyTimeout = 30_000;
         return connection;
     }
 
-    private static SatsaviConnection OpenExisting(string path)
+    private static SatsaviConnection OpenExisting(string path, int cachePages = 0)
     {
         var connection = new SatsaviConnection(path);
         connection.Open();
         connection.BusyTimeout = 30_000;
         connection.ExecuteNonQuery("PRAGMA synchronous=FULL");
+        if (cachePages > 0)
+            connection.ExecuteNonQuery($"PRAGMA cache_size={cachePages}");
         return connection;
     }
 
-    private static void CreateSchema(SatsaviConnection connection)
+    private static void CreateSchema(SatsaviConnection connection, ScaleOptions options)
     {
+        string idDefinition = options.IngestLayout == "heap"
+            ? "id INTEGER"
+            : "id INTEGER PRIMARY KEY";
         connection.ExecuteNonQuery(
             "CREATE TABLE scale_rows(" +
-            "id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
-        connection.ExecuteNonQuery(
-            "CREATE INDEX idx_scale_category_amount ON scale_rows(category, amount)");
-        connection.ExecuteNonQuery(
-            "CREATE INDEX idx_scale_name ON scale_rows(name)");
+            idDefinition + ", category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
+        if (options.IngestLayout is "one-index" or "two-index")
+            connection.ExecuteNonQuery(
+                "CREATE INDEX idx_scale_category_amount ON scale_rows(category, amount)");
+        if (options.IngestLayout == "two-index")
+            connection.ExecuteNonQuery(
+                "CREATE INDEX idx_scale_name ON scale_rows(name)");
         connection.ExecuteNonQuery(
             "CREATE TABLE scale_dimension(category INTEGER PRIMARY KEY, label TEXT)");
         connection.ExecuteNonQuery(
@@ -205,7 +237,10 @@ internal static class ScaleQualification
         connection.ExecuteNonQuery("COMMIT");
     }
 
-    private static long Seed(SatsaviConnection connection, ScaleOptions options)
+    private static long Seed(
+        SatsaviConnection connection,
+        ScaleOptions options,
+        List<ScaleBatchSample> samples)
     {
         string[] names = new string[65_536];
         for (int i = 0; i < names.Length; i++)
@@ -225,12 +260,18 @@ internal static class ScaleQualification
         while (inserted < options.Rows)
         {
             int batch = (int)Math.Min(options.BatchSize, options.Rows - inserted);
+            SatsaviStorageMetrics metricsBefore = connection.GetStorageMetrics();
+            long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+            long batchStarted = Stopwatch.GetTimestamp();
             connection.ExecuteNonQuery("BEGIN");
             try
             {
                 for (int offset = 0; offset < batch; offset++)
                 {
-                    long rowId = inserted + offset + 1;
+                    long ordinal = inserted + offset;
+                    long rowId = options.RandomKeys
+                        ? (ordinal * 104_729 % options.Rows) + 1
+                        : ordinal + 1;
                     id.SetInt64(rowId);
                     category.SetInt64(rowId & 255);
                     amount.SetInt64((rowId * 37) % 100_000);
@@ -240,6 +281,26 @@ internal static class ScaleQualification
                 }
                 connection.ExecuteNonQuery("COMMIT");
                 inserted += batch;
+                TimeSpan elapsed = Stopwatch.GetElapsedTime(batchStarted);
+                SatsaviStorageMetrics metrics = Subtract(
+                    connection.GetStorageMetrics(), metricsBefore);
+                samples.Add(new ScaleBatchSample
+                {
+                    CumulativeRows = inserted,
+                    Rows = batch,
+                    ElapsedMilliseconds = elapsed.TotalMilliseconds,
+                    RowsPerSecond = batch / elapsed.TotalSeconds,
+                    AllocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore,
+                    ReadCalls = metrics.ReadCalls,
+                    WriteCalls = metrics.WriteCalls,
+                    BytesRead = metrics.BytesRead,
+                    BytesWritten = metrics.BytesWritten,
+                    WalBytesAppended = metrics.WalBytesAppended,
+                    CacheHits = metrics.CacheHits,
+                    CacheMisses = metrics.CacheMisses,
+                    CacheEvictions = metrics.CacheEvictions,
+                    BTreeSplits = metrics.BTreeSplits,
+                });
                 if (inserted % Math.Max(options.BatchSize, 100_000) == 0 || inserted == options.Rows)
                     Console.WriteLine($"  loaded {inserted:N0}/{options.Rows:N0} rows");
             }
@@ -359,7 +420,7 @@ internal static class ScaleQualification
         var parameters = new SatsaviParameter[options.ReaderCount];
         for (int i = 0; i < connections.Length; i++)
         {
-            connections[i] = OpenExisting(databasePath);
+            connections[i] = OpenExisting(databasePath, options.CachePages);
             commands[i] = connections[i].CreateCommand();
             commands[i].CommandText = "SELECT amount FROM scale_rows WHERE id = ?1";
             commands[i].Prepare();
@@ -437,7 +498,7 @@ internal static class ScaleQualification
         var sequences = new SatsaviParameter[options.WriterCount];
         for (int i = 0; i < connections.Length; i++)
         {
-            connections[i] = OpenExisting(databasePath);
+            connections[i] = OpenExisting(databasePath, options.CachePages);
             commands[i] = connections[i].CreateCommand();
             commands[i].CommandText = "INSERT INTO scale_writes VALUES (?1, ?2, ?3)";
             commands[i].Prepare();
@@ -480,7 +541,7 @@ internal static class ScaleQualification
             long writerVisible = Convert.ToInt64(
                 connections[0].ExecuteScalar("SELECT COUNT(*) FROM scale_writes"),
                 CultureInfo.InvariantCulture);
-            using var verifier = OpenExisting(databasePath);
+            using var verifier = OpenExisting(databasePath, options.CachePages);
             long stored = Convert.ToInt64(
                 verifier.ExecuteScalar("SELECT COUNT(*) FROM scale_writes"),
                 CultureInfo.InvariantCulture);
@@ -547,6 +608,16 @@ internal static class ScaleQualification
         long lockContentions = 0;
         long lockWait = 0;
         long writerQueueWait = 0;
+        long writerQueueWaitMicroseconds = 0;
+        long walBytesAppended = 0;
+        long walLockHoldMicroseconds = 0;
+        long cacheHits = 0;
+        long cacheMisses = 0;
+        long cacheEvictions = 0;
+        int dirtyPages = 0;
+        int cachedPages = 0;
+        long btreeSplits = 0;
+        long checkpointPages = 0;
         foreach (SatsaviConnection connection in connections)
         {
             SatsaviStorageMetrics metrics = connection.GetStorageMetrics();
@@ -559,16 +630,37 @@ internal static class ScaleQualification
             lockContentions += metrics.LockContentions;
             lockWait += metrics.LockWaitMilliseconds;
             writerQueueWait = Math.Max(writerQueueWait, metrics.WriterQueueWaitMilliseconds);
+            writerQueueWaitMicroseconds = Math.Max(
+                writerQueueWaitMicroseconds, metrics.WriterQueueWaitMicroseconds);
+            walBytesAppended += metrics.WalBytesAppended;
+            walLockHoldMicroseconds += metrics.WalLockHoldMicroseconds;
+            cacheHits += metrics.CacheHits;
+            cacheMisses += metrics.CacheMisses;
+            cacheEvictions += metrics.CacheEvictions;
+            dirtyPages += metrics.DirtyPages;
+            cachedPages += metrics.CachedPages;
+            btreeSplits += metrics.BTreeSplits;
+            checkpointPages += metrics.CheckpointPages;
         }
         return new SatsaviStorageMetrics(
             0, walBytes, 0, 0, 0, 0, lockContentions, lockWait,
             readCalls, writeCalls, syncCalls, bytesRead, bytesWritten)
         {
             WriterQueueWaitMilliseconds = writerQueueWait,
+            WriterQueueWaitMicroseconds = writerQueueWaitMicroseconds,
+            WalBytesAppended = walBytesAppended,
+            WalLockHoldMicroseconds = walLockHoldMicroseconds,
+            CacheHits = cacheHits,
+            CacheMisses = cacheMisses,
+            CacheEvictions = cacheEvictions,
+            DirtyPages = dirtyPages,
+            CachedPages = cachedPages,
+            BTreeSplits = btreeSplits,
+            CheckpointPages = checkpointPages,
         };
     }
 
-    private static ScaleMeasurement MeasureReopen(string databasePath, long expectedRows)
+    private static ScaleMeasurement MeasureReopen(string databasePath, ScaleOptions options)
     {
         long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
         int gen0 = GC.CollectionCount(0);
@@ -576,13 +668,13 @@ internal static class ScaleQualification
         int gen2 = GC.CollectionCount(2);
         long workingSet = Process.GetCurrentProcess().WorkingSet64;
         var stopwatch = Stopwatch.StartNew();
-        using var connection = Open(databasePath);
+        using var connection = Open(databasePath, options.CachePages);
         long rows = Convert.ToInt64(
             connection.ExecuteScalar("SELECT COUNT(*) FROM scale_rows"),
             CultureInfo.InvariantCulture);
         stopwatch.Stop();
-        if (rows != expectedRows)
-            throw new InvalidDataException($"Reopen found {rows:N0} rows; expected {expectedRows:N0}.");
+        if (rows != options.Rows)
+            throw new InvalidDataException($"Reopen found {rows:N0} rows; expected {options.Rows:N0}.");
         return CreateMeasurement(
             "reopen-and-count",
             1,
@@ -609,6 +701,7 @@ internal static class ScaleQualification
     {
         ForceFullCollection();
         SatsaviStorageMetrics before = connection.GetStorageMetrics();
+        BenchmarkDiagnosticsSnapshot diagnosticsBefore = BenchmarkDiagnostics.Snapshot();
         long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
         int gen0 = GC.CollectionCount(0);
         int gen1 = GC.CollectionCount(1);
@@ -621,6 +714,8 @@ internal static class ScaleQualification
             throw new InvalidDataException(
                 $"{scenario} processed {rows:N0} rows; expected {expectedRows.Value:N0}.");
         SatsaviStorageMetrics delta = Subtract(connection.GetStorageMetrics(), before);
+        BenchmarkDiagnosticsSnapshot diagnostics =
+            BenchmarkDiagnostics.Snapshot() - diagnosticsBefore;
         return CreateMeasurement(
             scenario,
             operations,
@@ -633,7 +728,8 @@ internal static class ScaleQualification
             GC.CollectionCount(2) - gen2,
             Process.GetCurrentProcess().WorkingSet64 - workingSet,
             delta,
-            checksum?.Invoke() ?? rows);
+            checksum?.Invoke() ?? rows,
+            diagnostics);
     }
 
     private static ScaleMeasurement CreateMeasurement(
@@ -648,7 +744,8 @@ internal static class ScaleQualification
         int gen2,
         long workingSetDelta,
         SatsaviStorageMetrics metrics,
-        long checksum)
+        long checksum,
+        BenchmarkDiagnosticsSnapshot diagnostics = default)
     {
         Array.Sort(latencies);
         return new ScaleMeasurement
@@ -674,9 +771,23 @@ internal static class ScaleQualification
             BytesRead = metrics.BytesRead,
             BytesWritten = metrics.BytesWritten,
             WalBytes = metrics.WalBytes,
+            WalBytesAppended = metrics.WalBytesAppended,
             LockContentions = metrics.LockContentions,
             LockWaitMilliseconds = metrics.LockWaitMilliseconds,
             WriterQueueWaitMilliseconds = metrics.WriterQueueWaitMilliseconds,
+            WriterQueueWaitMicroseconds = metrics.WriterQueueWaitMicroseconds,
+            WalLockHoldMicroseconds = metrics.WalLockHoldMicroseconds,
+            CacheHits = metrics.CacheHits,
+            CacheMisses = metrics.CacheMisses,
+            CacheEvictions = metrics.CacheEvictions,
+            DirtyPages = metrics.DirtyPages,
+            CachedPages = metrics.CachedPages,
+            BTreeSplits = metrics.BTreeSplits,
+            CheckpointPages = metrics.CheckpointPages,
+            SorterSpillBytes = diagnostics.SorterSpillBytes,
+            TemporaryFileBytesRead = diagnostics.TemporaryFileBytesRead,
+            TemporaryFileBytesWritten = diagnostics.TemporaryFileBytesWritten,
+            SorterRuns = diagnostics.SorterRuns,
             Checksum = checksum,
         };
     }
@@ -699,8 +810,20 @@ internal static class ScaleQualification
             after.BytesRead - before.BytesRead,
             after.BytesWritten - before.BytesWritten)
         {
+            WalBytesAppended = after.WalBytesAppended - before.WalBytesAppended,
             WriterQueueWaitMilliseconds =
                 after.WriterQueueWaitMilliseconds - before.WriterQueueWaitMilliseconds,
+            WriterQueueWaitMicroseconds =
+                after.WriterQueueWaitMicroseconds - before.WriterQueueWaitMicroseconds,
+            WalLockHoldMicroseconds =
+                after.WalLockHoldMicroseconds - before.WalLockHoldMicroseconds,
+            CacheHits = after.CacheHits - before.CacheHits,
+            CacheMisses = after.CacheMisses - before.CacheMisses,
+            CacheEvictions = after.CacheEvictions - before.CacheEvictions,
+            DirtyPages = after.DirtyPages,
+            CachedPages = after.CachedPages,
+            BTreeSplits = after.BTreeSplits - before.BTreeSplits,
+            CheckpointPages = after.CheckpointPages - before.CheckpointPages,
         };
 
     private static void ValidateCount(SatsaviConnection connection, long expectedRows)
@@ -761,7 +884,7 @@ internal static class ScaleQualification
         foreach (string plan in report.Plans)
             Console.WriteLine($"  {plan}");
         Console.WriteLine();
-        Console.WriteLine("scenario,rows,elapsed_ms,rows_per_sec,p95_ms,p99_ms,allocated_mb,reads,writes,wal_mb,lock_wait_ms");
+        Console.WriteLine("scenario,rows,elapsed_ms,rows_per_sec,p95_ms,p99_ms,allocated_mb,reads,writes,wal_appended_mb,lock_wait_ms");
         foreach (ScaleMeasurement item in report.Measurements)
         {
             Console.WriteLine(string.Join(',',
@@ -774,7 +897,7 @@ internal static class ScaleQualification
                 (item.AllocatedBytes / 1048576d).ToString("F2", CultureInfo.InvariantCulture),
                 item.ReadCalls,
                 item.WriteCalls,
-                (item.WalBytes / 1048576d).ToString("F2", CultureInfo.InvariantCulture),
+                (item.WalBytesAppended / 1048576d).ToString("F2", CultureInfo.InvariantCulture),
                 item.LockWaitMilliseconds));
         }
         Console.WriteLine($"database_mb={report.DatabaseBytes / 1048576d:F2} report={outputPath}");
@@ -790,9 +913,13 @@ internal static class ScaleQualification
         internal int ConcurrentWriteOperations { get; private init; } = 800;
         internal int ReaderCount { get; private init; } = 8;
         internal int WriterCount { get; private init; } = 8;
+        internal int CachePages { get; private init; }
         internal string? Directory { get; private init; }
         internal string? OutputPath { get; private init; }
         internal bool KeepDatabase { get; private init; }
+        internal bool IngestOnly { get; private init; }
+        internal string IngestLayout { get; private init; } = "two-index";
+        internal bool RandomKeys { get; private init; }
 
         internal static ScaleOptions Parse(string[] args)
         {
@@ -804,9 +931,13 @@ internal static class ScaleQualification
             int concurrentWrites = 800;
             int readers = 8;
             int writers = 8;
+            int cachePages = 0;
             string? directory = null;
             string? output = null;
             bool keep = false;
+            bool ingestOnly = false;
+            string ingestLayout = "two-index";
+            bool randomKeys = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--rows" && i + 1 < args.Length) long.TryParse(args[++i], out rows);
@@ -817,10 +948,18 @@ internal static class ScaleQualification
                 else if (args[i] == "--concurrent-write-operations" && i + 1 < args.Length) int.TryParse(args[++i], out concurrentWrites);
                 else if (args[i] == "--readers" && i + 1 < args.Length) int.TryParse(args[++i], out readers);
                 else if (args[i] == "--writers" && i + 1 < args.Length) int.TryParse(args[++i], out writers);
+                else if (args[i] == "--cache-pages" && i + 1 < args.Length) int.TryParse(args[++i], out cachePages);
                 else if (args[i] == "--directory" && i + 1 < args.Length) directory = args[++i];
                 else if (args[i] == "--output" && i + 1 < args.Length) output = args[++i];
                 else if (args[i] == "--keep-database") keep = true;
+                else if (args[i] == "--ingest-only") ingestOnly = true;
+                else if (args[i] == "--ingest-layout" && i + 1 < args.Length)
+                    ingestLayout = args[++i].ToLowerInvariant();
+                else if (args[i] == "--random-keys") randomKeys = true;
             }
+            if (ingestLayout is not ("heap" or "primary-key" or "one-index" or "two-index"))
+                throw new ArgumentException(
+                    "--ingest-layout must be heap, primary-key, one-index, or two-index.");
             return new ScaleOptions
             {
                 Rows = Math.Max(1, rows),
@@ -831,9 +970,13 @@ internal static class ScaleQualification
                 ConcurrentWriteOperations = Math.Max(1, concurrentWrites),
                 ReaderCount = Math.Clamp(readers, 1, 64),
                 WriterCount = Math.Clamp(writers, 1, 64),
+                CachePages = cachePages <= 0 ? 0 : Math.Clamp(cachePages, 1, 1_000_000),
                 Directory = directory,
                 OutputPath = output,
                 KeepDatabase = keep,
+                IngestOnly = ingestOnly,
+                IngestLayout = ingestLayout,
+                RandomKeys = randomKeys,
             };
         }
     }
@@ -849,6 +992,10 @@ internal static class ScaleQualification
         public int ReaderCount { get; set; }
         public int WriterCount { get; set; }
         public string DatabasePath { get; set; } = string.Empty;
+        public bool IngestOnly { get; set; }
+        public string IngestLayout { get; set; } = string.Empty;
+        public string KeyOrder { get; set; } = string.Empty;
+        public int CachePages { get; set; }
         public long DatabaseBytes { get; set; }
         public long WalBytes { get; set; }
         public List<string> Plans { get; } = [];
@@ -878,9 +1025,42 @@ internal static class ScaleQualification
         public long BytesRead { get; set; }
         public long BytesWritten { get; set; }
         public long WalBytes { get; set; }
+        public long WalBytesAppended { get; set; }
         public long LockContentions { get; set; }
         public long LockWaitMilliseconds { get; set; }
         public long WriterQueueWaitMilliseconds { get; set; }
+        public long WriterQueueWaitMicroseconds { get; set; }
+        public long WalLockHoldMicroseconds { get; set; }
+        public long CacheHits { get; set; }
+        public long CacheMisses { get; set; }
+        public long CacheEvictions { get; set; }
+        public int DirtyPages { get; set; }
+        public int CachedPages { get; set; }
+        public long BTreeSplits { get; set; }
+        public long CheckpointPages { get; set; }
+        public long SorterSpillBytes { get; set; }
+        public long TemporaryFileBytesRead { get; set; }
+        public long TemporaryFileBytesWritten { get; set; }
+        public long SorterRuns { get; set; }
+        public List<ScaleBatchSample> BatchSamples { get; } = [];
         public long Checksum { get; set; }
+    }
+
+    private sealed class ScaleBatchSample
+    {
+        public long CumulativeRows { get; set; }
+        public int Rows { get; set; }
+        public double ElapsedMilliseconds { get; set; }
+        public double RowsPerSecond { get; set; }
+        public long AllocatedBytes { get; set; }
+        public long ReadCalls { get; set; }
+        public long WriteCalls { get; set; }
+        public long BytesRead { get; set; }
+        public long BytesWritten { get; set; }
+        public long WalBytesAppended { get; set; }
+        public long CacheHits { get; set; }
+        public long CacheMisses { get; set; }
+        public long CacheEvictions { get; set; }
+        public long BTreeSplits { get; set; }
     }
 }

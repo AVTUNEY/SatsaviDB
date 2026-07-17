@@ -1,4 +1,5 @@
 using Xunit;
+using SatsaviDB.Diagnostics;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Tests;
@@ -13,6 +14,8 @@ public sealed class SorterAndPatternPerformanceTests
         var row = new Mem[2];
         try
         {
+            BenchmarkDiagnostics.Reset();
+            BenchmarkDiagnostics.Enabled = true;
             GlobalConfig.Instance.ExternalSortThreshold = 2 * 1024;
             for (int i = 199; i >= 0; i--)
             {
@@ -28,9 +31,15 @@ public sealed class SorterAndPatternPerformanceTests
             Assert.Equal(0, sorter.Row(0)[0].I);
             Assert.Equal(1_230, sorter.Row(123)[1].I);
             Assert.Equal(1_990, sorter.Row(199)[1].I);
+            BenchmarkDiagnosticsSnapshot diagnostics = BenchmarkDiagnostics.Snapshot();
+            Assert.True(diagnostics.SorterRuns > 1);
+            Assert.True(diagnostics.SorterSpillBytes > 0);
+            Assert.True(diagnostics.TemporaryFileBytesWritten >= diagnostics.SorterSpillBytes);
+            Assert.True(diagnostics.TemporaryFileBytesRead > 0);
         }
         finally
         {
+            BenchmarkDiagnostics.Enabled = false;
             row[0].Release();
             row[1].Release();
             sorter.ReleaseBuffers();

@@ -143,14 +143,38 @@ public sealed class SatsaviConnection : IDisposable
 
         foreach (var table in Schema.Tables)
         {
-            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
+                table.IsFts5Vocab ||
+                string.Equals(table.Name, SchemaTableNames.Master,
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(table.Name, SchemaTableNames.StatTable1,
+                    StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            long rowCount = 513;
-            if (_btree.OpenCursor(out var cur, (uint)table.RootPage, wrFlag: false, keyInfo: null) == ResultCode.OK && cur != null)
+            var openRc = _btree.OpenCursor(
+                out var cur, (uint)table.RootPage, wrFlag: false, keyInfo: null);
+            if (openRc != ResultCode.OK || cur == null)
+                throw new SatsaviException(
+                    $"Cannot analyze table '{table.Name}'.", openRc);
+
+            long rowCount = 0;
+            try
             {
-                if (cur.PPage?.Leaf == true)
-                    rowCount = BTree.RowCountEst(cur);
+                var rc = cur.First(out int empty);
+                if (rc != ResultCode.OK)
+                    throw new SatsaviException(
+                        $"Cannot position table '{table.Name}' for ANALYZE.", rc);
+                while (empty == 0 && !cur.Eof())
+                {
+                    rowCount++;
+                    rc = cur.Next(0);
+                    if (rc != ResultCode.OK)
+                        throw new SatsaviException(
+                            $"Cannot scan table '{table.Name}' for ANALYZE.", rc);
+                }
+            }
+            finally
+            {
                 cur.Close();
             }
 
@@ -238,6 +262,7 @@ public sealed class SatsaviConnection : IDisposable
         if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
             _observedSchemaCookie = 0;
         LoadSchema();
+        LoadPersistedStatistics();
         if (VerifyIntegrityOnOpen &&
             !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
                 StringComparison.OrdinalIgnoreCase))
@@ -1289,6 +1314,7 @@ public sealed class SatsaviConnection : IDisposable
                 Schema.ResetMainSchema();
                 ClearQueryPlanCache();
                 LoadSchema();
+                LoadPersistedStatistics();
             }
             else
             {
@@ -1325,7 +1351,6 @@ public sealed class SatsaviConnection : IDisposable
     internal void ExitOperation() => Volatile.Write(ref _activeOperation, 0);
     internal bool OwnsWriterRole => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
     internal long StorageCacheClearCount => _btree?.CacheClearCount ?? 0;
-
     internal void YieldWriterOwnership()
     {
         if (InExplicitTransaction)
@@ -1463,6 +1488,118 @@ public sealed class SatsaviConnection : IDisposable
         foreach (var index in Schema.AllIndexes())
             EnsurePersistentIndexCurrent(index);
         Schema.RefreshStatistics();
+    }
+
+    internal void PersistStatistics()
+    {
+        var records = new List<(string Key, long Rows, string Distinct)>();
+        foreach (var table in Schema.Tables)
+        {
+            if (table.Statistics == null ||
+                string.Equals(table.Name, SchemaTableNames.Master,
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(table.Name, SchemaTableNames.StatTable1,
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+            records.Add(("table:" + table.Name, table.Statistics.RowCount, string.Empty));
+        }
+        foreach (var index in Schema.AllIndexes())
+        {
+            if (index.Statistics == null)
+                continue;
+            records.Add((
+                "index:" + index.Name,
+                index.Statistics.RowCount,
+                string.Join(',', index.Statistics.DistinctPrefixCounts)));
+        }
+
+        ExecuteStatisticsNonQuery(
+            $"CREATE TABLE IF NOT EXISTS {SchemaTableNames.StatTable1}(" +
+            "id INTEGER PRIMARY KEY, stat_key TEXT, row_count INTEGER, distinct_counts TEXT)");
+        ExecuteStatisticsNonQuery($"DELETE FROM {SchemaTableNames.StatTable1}");
+
+        using var insert = CreateCommand();
+        insert.BypassOperationLease = true;
+        insert.CommandText =
+            $"INSERT INTO {SchemaTableNames.StatTable1} VALUES (?1, ?2, ?3, ?4)";
+        insert.Prepare();
+        var id = insert.Parameters.AddWithValue("?1", 0L);
+        var key = insert.Parameters.AddWithValue("?2", string.Empty);
+        var rowCount = insert.Parameters.AddWithValue("?3", 0L);
+        var distinct = insert.Parameters.AddWithValue("?4", string.Empty);
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            var record = records[i];
+            id.SetInt64(i + 1);
+            key.SetText(record.Key);
+            rowCount.SetInt64(record.Rows);
+            distinct.SetText(record.Distinct);
+            insert.ExecuteNonQuery();
+        }
+
+        LoadPersistedStatistics();
+    }
+
+    private void ExecuteStatisticsNonQuery(string sql)
+    {
+        using var command = new SatsaviCommand
+        {
+            Connection = this,
+            CommandText = sql,
+            BypassOperationLease = true,
+        };
+        command.ExecuteNonQuery();
+    }
+
+    private void LoadPersistedStatistics()
+    {
+        if (Schema.FindTable(SchemaTableNames.StatTable1) == null)
+            return;
+
+        bool loaded = false;
+        using var command = CreateCommand();
+        command.BypassOperationLease = true;
+        command.CommandText =
+            $"SELECT stat_key, row_count, distinct_counts FROM {SchemaTableNames.StatTable1}";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            string statKey = reader.GetString(0) ?? string.Empty;
+            long rows = reader.GetInt64(1);
+            string distinctText = reader.IsDBNull(2)
+                ? string.Empty
+                : reader.GetString(2) ?? string.Empty;
+            if (statKey.StartsWith("table:", StringComparison.Ordinal))
+            {
+                var table = Schema.FindTable(statKey[6..]);
+                if (table == null)
+                    continue;
+                table.Statistics = new TableStatistics(table.Name) { RowCount = rows };
+                loaded = true;
+            }
+            else if (statKey.StartsWith("index:", StringComparison.Ordinal))
+            {
+                var index = Schema.FindIndex(statKey[6..]);
+                if (index == null)
+                    continue;
+                long[] distinctCounts = distinctText.Length == 0
+                    ? Array.Empty<long>()
+                    : distinctText.Split(',')
+                        .Select(static value => long.Parse(
+                            value, System.Globalization.CultureInfo.InvariantCulture))
+                        .ToArray();
+                index.Statistics = new IndexStatistics
+                {
+                    RowCount = rows,
+                    DistinctPrefixCounts = distinctCounts,
+                };
+                loaded = true;
+            }
+        }
+
+        if (loaded)
+            Schema.MarkStatisticsLoaded();
     }
 
     internal void ReloadIndexesAfterStorageRollback()
@@ -1963,11 +2100,13 @@ public sealed class SatsaviConnection : IDisposable
             io.ReadCalls, io.WriteCalls, io.SyncCalls,
             io.BytesRead, io.BytesWritten)
         {
+            WalBytesAppended = storage.WalBytesAppended,
             ActiveConnections = environment.ActiveConnections,
             WaitingWriters = environment.WaitingWriters,
             PeakWaitingWriters = environment.PeakWaitingWriters,
             WriterAdmissions = environment.WriterAdmissions,
             WriterQueueWaitMilliseconds = environment.WriterQueueWaitMilliseconds,
+            WriterQueueWaitMicroseconds = environment.WriterQueueWaitMicroseconds,
             BackgroundCheckpointRequests = environment.BackgroundCheckpointRequests,
             BackgroundCheckpointRuns = environment.BackgroundCheckpointRuns,
             BackgroundCheckpointCompletions = environment.BackgroundCheckpointCompletions,
@@ -1985,6 +2124,14 @@ public sealed class SatsaviConnection : IDisposable
             WalStageMicroseconds = storage.WalStageMicroseconds,
             WalPublishMicroseconds = storage.WalPublishMicroseconds,
             SnapshotRefreshMicroseconds = storage.SnapshotRefreshMicroseconds,
+            WalLockHoldMicroseconds = storage.WalLockHoldMicroseconds,
+            CacheHits = storage.CacheHits,
+            CacheMisses = storage.CacheMisses,
+            CacheEvictions = storage.CacheEvictions,
+            DirtyPages = storage.DirtyPages,
+            CachedPages = storage.CachedPages,
+            BTreeSplits = Interlocked.Read(ref _btree!.Bt!.SplitCount),
+            CheckpointPages = storage.CheckpointPages,
             WalBackpressureEvents = environment.WalBackpressureEvents,
             WalBackpressureWaitMilliseconds = environment.WalBackpressureWaitMilliseconds,
             WalBackpressureTimeouts = environment.WalBackpressureTimeouts,

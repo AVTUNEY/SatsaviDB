@@ -119,4 +119,49 @@ public sealed class VdbeHotPathTests : IDisposable
             Assert.Equal(0, reader.GetBytes(0, new byte[8]));
         }
     }
+
+    [Fact]
+    public void PreparedIndexedInsert_ReusesPersistentBtreeCursors()
+    {
+        DbHelper.Exec(_conn, "CREATE INDEX ix_items_category ON items(category)");
+        DbHelper.Exec(_conn, "BEGIN IMMEDIATE");
+
+        using var insert = _conn.CreateCommand();
+        insert.CommandText = "INSERT INTO items VALUES (?1, ?2, ?3)";
+        insert.Prepare();
+        var id = insert.Parameters.AddWithValue("?1", 0L);
+        var category = insert.Parameters.AddWithValue("?2", 0L);
+        var name = insert.Parameters.AddWithValue("?3", string.Empty);
+
+        int cursorCountAfterFirstInsert = 0;
+        for (int i = 4; i <= 253; i++)
+        {
+            id.SetInt64(i);
+            category.SetInt64(i % 17);
+            name.SetText($"item-{i:D3}");
+            Assert.Equal(1, insert.ExecuteNonQuery());
+
+            if (i == 4)
+                cursorCountAfterFirstInsert = CountActiveCursors();
+        }
+
+        Assert.Equal(cursorCountAfterFirstInsert, CountActiveCursors());
+        DbHelper.Exec(_conn, "COMMIT");
+        Assert.Equal("253", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM items"));
+        Assert.Equal("16", DbHelper.Scalar(_conn,
+            "SELECT COUNT(*) FROM items WHERE category = 10"));
+    }
+
+    private int CountActiveCursors()
+    {
+        int count = 0;
+        var cursor = _conn.Btree!.Bt!.Cursors;
+        while (cursor != null)
+        {
+            count++;
+            cursor = cursor.Next;
+        }
+
+        return count;
+    }
 }

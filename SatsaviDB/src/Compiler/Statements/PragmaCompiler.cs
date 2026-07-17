@@ -250,7 +250,7 @@ internal static class PragmaCompiler
                 {
                     if (pr.Value != null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
                     int r = b.AllocReg();
-                    b.AddOp2(Opcode.Integer, -2000, r);
+                    b.AddOp4Str(Opcode.GetDbInt, 0, r, 0, "cache_size");
                     b.AddOp2(Opcode.ResultRow, r, 1);
                     b.AddOp0(Opcode.Halt);
                     b.SetNumCols(1);

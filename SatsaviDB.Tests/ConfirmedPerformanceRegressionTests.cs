@@ -157,4 +157,110 @@ public sealed class ConfirmedPerformanceRegressionTests
         Assert.Equal(1, first.Schema.FindTable("shared_name")?.Statistics?.RowCount);
         Assert.Equal(5, second.Schema.FindTable("shared_name")?.Statistics?.RowCount);
     }
+
+    [Fact]
+    public void Analyze_RecordsExactMultiLevelTableCardinalityAndRefreshesStaleStatistics()
+    {
+        using var connection = DbHelper.OpenTemporaryFile();
+        connection.ExecuteNonQuery(
+            "CREATE TABLE analyzed_rows(id INTEGER PRIMARY KEY, value TEXT)");
+        connection.ExecuteNonQuery(
+            "CREATE TABLE analyzed_empty(id INTEGER PRIMARY KEY, value TEXT)");
+
+        connection.ExecuteNonQuery("BEGIN");
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO analyzed_rows VALUES (?1, ?2)";
+            insert.Prepare();
+            var id = insert.Parameters.AddWithValue("?1", 0L);
+            var value = insert.Parameters.AddWithValue("?2", string.Empty);
+            for (int i = 1; i <= 5_000; i++)
+            {
+                id.SetInt64(i);
+                value.SetText($"value-{i:D5}");
+                insert.ExecuteNonQuery();
+            }
+        }
+        connection.ExecuteNonQuery("COMMIT");
+
+        connection.ExecuteNonQuery("ANALYZE");
+        Assert.Equal(5_000,
+            connection.Schema.FindTable("analyzed_rows")?.Statistics?.RowCount);
+        Assert.Equal(0,
+            connection.Schema.FindTable("analyzed_empty")?.Statistics?.RowCount);
+        Assert.Contains(
+            connection.ExecuteQuery("EXPLAIN QUERY PLAN SELECT * FROM analyzed_rows"),
+            row => (Convert.ToString(row.Values.ElementAt(3)) ?? string.Empty)
+                .Contains("rows=5000", StringComparison.OrdinalIgnoreCase));
+
+        connection.ExecuteNonQuery(
+            "INSERT INTO analyzed_rows VALUES (5001, 'new-row')");
+        Assert.Equal(5_000,
+            connection.Schema.FindTable("analyzed_rows")?.Statistics?.RowCount);
+
+        connection.ExecuteNonQuery("ANALYZE");
+        Assert.Equal(5_001,
+            connection.Schema.FindTable("analyzed_rows")?.Statistics?.RowCount);
+    }
+
+    [Fact]
+    public void Analyze_PersistsDatabaseScopedTableAndIndexStatisticsAcrossReopen()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(), $"satsavidb-stats-reopen-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "statistics.satsavi");
+        try
+        {
+            using (var connection = new SatsaviConnection(path))
+            {
+                connection.Open();
+                connection.ExecuteNonQuery(
+                    "CREATE TABLE measured(id INTEGER PRIMARY KEY, category INTEGER)");
+                connection.ExecuteNonQuery(
+                    "CREATE INDEX ix_measured_category ON measured(category)");
+                connection.ExecuteNonQuery("BEGIN");
+                using var insert = connection.CreateCommand();
+                insert.CommandText = "INSERT INTO measured VALUES (?1, ?2)";
+                insert.Prepare();
+                var id = insert.Parameters.AddWithValue("?1", 0L);
+                var category = insert.Parameters.AddWithValue("?2", 0L);
+                for (int i = 1; i <= 1_000; i++)
+                {
+                    id.SetInt64(i);
+                    category.SetInt64(i % 10);
+                    insert.ExecuteNonQuery();
+                }
+                connection.ExecuteNonQuery("COMMIT");
+                connection.ExecuteNonQuery("ANALYZE");
+                Assert.NotNull(connection.Schema.FindTable(SchemaTableNames.StatTable1));
+                Assert.Equal(
+                    ["index:ix_measured_category", "table:measured"],
+                    connection.ExecuteQuery(
+                            $"SELECT stat_key FROM {SchemaTableNames.StatTable1} ORDER BY stat_key")
+                        .Select(row => Convert.ToString(row.Values.First()))
+                        .Select(static value => value ?? string.Empty)
+                        .ToArray());
+            }
+
+            using var reopened = new SatsaviConnection(path);
+            reopened.Open();
+            Assert.Equal(1_000,
+                reopened.Schema.FindTable("measured")?.Statistics?.RowCount);
+            var indexStats = reopened.Schema.FindIndex("ix_measured_category")?.Statistics;
+            Assert.NotNull(indexStats);
+            Assert.Equal(1_000, indexStats.RowCount);
+            Assert.Equal(10, indexStats.DistinctPrefixCounts[0]);
+            Assert.Contains(
+                reopened.ExecuteQuery(
+                    "EXPLAIN QUERY PLAN SELECT id FROM measured WHERE category = 3"),
+                row => (Convert.ToString(row.Values.ElementAt(3)) ?? string.Empty)
+                    .Contains("rows=100", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); }
+            catch { }
+        }
+    }
 }

@@ -6,6 +6,32 @@ namespace SatsaviDB.Tests;
 public sealed class PageCacheLifecycleTests
 {
     [Fact]
+    public void OperationalMetrics_ReportHitsMissesEvictionsAndDirtyPages()
+    {
+        var cache = new PCache();
+        cache.Open(1024, 0, purgeable: true, xStress: null);
+        cache.SetCacheSize(1);
+
+        PgHdr first = Assert.IsType<PgHdr>(cache.Fetch(1, create: true));
+        cache.MakeDirty(first);
+        Assert.Equal(1, cache.GetOperationalMetrics().DirtyPages);
+        cache.MakeClean(first);
+        cache.Release(first);
+
+        PgHdr second = Assert.IsType<PgHdr>(cache.Fetch(2, create: true));
+        cache.Release(second);
+        PgHdr hit = Assert.IsType<PgHdr>(cache.Fetch(2, create: false));
+        cache.Release(hit);
+
+        PagerCacheMetrics metrics = cache.GetOperationalMetrics();
+        Assert.Equal(1, metrics.Hits);
+        Assert.Equal(2, metrics.Misses);
+        Assert.Equal(1, metrics.Evictions);
+        Assert.Equal(0, metrics.DirtyPages);
+        Assert.Equal(1, metrics.CachedPages);
+    }
+
+    [Fact]
     public void Release_DoesNotAllowNegativeRefCount()
     {
         var cache = new PCache();

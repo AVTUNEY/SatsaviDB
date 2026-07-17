@@ -105,6 +105,7 @@ internal sealed partial class BTree
     public int GetReserveNoMutex() => 0;
 
     public void SetCacheSize(int n) => Bt?.Pager?.SetCacheSize(n);
+    public int GetCacheSize() => Bt?.Pager?.GetCacheSize() ?? 0;
     public int SetSpillSize(int n) => Bt?.Pager?.SetSpillSize(n) ?? 0;
     public void SetSynchronous(int level) => Bt?.Pager?.SetSynchronous(level);
     internal void ConfigureWalGroupCommit(Func<Wal, IO.SyncFlags, ResultCode>? coordinator)

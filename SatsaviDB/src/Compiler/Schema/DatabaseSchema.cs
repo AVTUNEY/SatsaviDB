@@ -125,6 +125,8 @@ public class DatabaseSchema
         StatisticsVersion++;
     }
 
+    internal void MarkStatisticsLoaded() => StatisticsVersion++;
+
     private static void RefreshIndexStatistics(IndexInfo idx)
     {
         int keyColumns = idx.Columns.Count;

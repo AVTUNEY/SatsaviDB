@@ -168,20 +168,33 @@ public sealed partial class VdbeExecutor
                     cur.IsTable = false;
                     bool writeCursor = _v.Btree.TxnState() ==
                         (int)TransactionStatePublic.Write;
-                    var openRc = _v.Btree.OpenCursor(
-                        out BtCursor? persistentCursor,
-                        cur.PgnoRoot,
-                        writeCursor,
-                        keyInfo: PersistentIndexStore.CreateKeyInfo(idxInfo),
-                        _v.CursorPool);
-                    if (openRc != ResultCode.OK || persistentCursor == null)
+                    var keyInfo = PersistentIndexStore.CreateKeyInfo(idxInfo);
+                    var existing = cur.PBtCursor;
+                    if (existing != null && existing.PgnoRoot == cur.PgnoRoot
+                                         && (((existing.CurFlags & CursorFlags.Write) != 0) == writeCursor)
+                                         && existing.EState != CursorState.Fault
+                                         && ReferenceEquals(existing.PKeyInfo, keyInfo))
                     {
-                        _v.ZErrMsg = $"cannot open persistent index '{idxInfo.Name}': {openRc}";
-                        _v.Rc = (int)openRc;
-                        _v.EVdbeState = VdbeState.Halt;
-                        return false;
+                        _v.Btree.MoveToRootPub(existing);
                     }
-                    cur.PBtCursor = persistentCursor;
+                    else
+                    {
+                        existing?.Close(_v.CursorPool);
+                        var openRc = _v.Btree.OpenCursor(
+                            out BtCursor? persistentCursor,
+                            cur.PgnoRoot,
+                            writeCursor,
+                            keyInfo,
+                            _v.CursorPool);
+                        if (openRc != ResultCode.OK || persistentCursor == null)
+                        {
+                            _v.ZErrMsg = $"cannot open persistent index '{idxInfo.Name}': {openRc}";
+                            _v.Rc = (int)openRc;
+                            _v.EVdbeState = VdbeState.Halt;
+                            return false;
+                        }
+                        cur.PBtCursor = persistentCursor;
+                    }
                 }
             }
 

@@ -76,7 +76,7 @@ internal sealed class PCache : IPagerCache
     private bool _purgeable;
     private Func<PgHdr, bool>? _xStress;
 
-    private int _nMax = 100;
+    private int _nMax = 2_000;
     private int _nSpill;
 
     private readonly Dictionary<uint, PgHdr> _pages = new();
@@ -89,6 +89,8 @@ internal sealed class PCache : IPagerCache
     public long NHit;
     public long NMiss;
     public long NWrite;
+    private long _evictions;
+    private int _dirtyPages;
 
     public void Open(int szPage, int szExtra, bool purgeable,
                      Func<PgHdr, bool>? xStress)
@@ -143,6 +145,7 @@ internal sealed class PCache : IPagerCache
     {
         if ((pg.Flags & PageFlags.Dirty) != 0) return;
         pg.Flags = (pg.Flags & ~PageFlags.Clean) | PageFlags.Dirty;
+        _dirtyPages++;
         LruRemove(pg);
 
         pg.DirtyNext = _pDirty;
@@ -160,6 +163,7 @@ internal sealed class PCache : IPagerCache
         if (pg.DirtyNext != null) pg.DirtyNext.DirtyPrev = pg.DirtyPrev;
         pg.DirtyNext = pg.DirtyPrev = null;
         pg.Flags = (pg.Flags & ~PageFlags.Dirty) | PageFlags.Clean;
+        _dirtyPages--;
         if (pg.RefCount == 0) LruPushTail(pg);
     }
 
@@ -260,6 +264,7 @@ internal sealed class PCache : IPagerCache
         _lruHead = null;
         _lruTail = null;
         _pDirty = null;
+        _dirtyPages = 0;
     }
 
     public void Close() => Clear();
@@ -466,6 +471,9 @@ internal sealed class PCache : IPagerCache
 
     public (long Hits, long Misses, long Writes) GetStats() => (NHit, NMiss, NWrite);
 
+    public PagerCacheMetrics GetOperationalMetrics()
+        => new(NHit, NMiss, NWrite, _evictions, _dirtyPages, _pages.Count);
+
     public void ResetStats()
     {
         NHit = 0;
@@ -491,6 +499,7 @@ internal sealed class PCache : IPagerCache
     private void EvictOldest()
     {
         if (_lruHead == null) return;
+        _evictions++;
         Drop(_lruHead);
     }
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using SatsaviDB.Diagnostics;
 
 namespace SatsaviDB.Vdbe;
 
@@ -38,6 +39,7 @@ internal sealed class SorterSpillState : IDisposable
                 WriteRow(run.Stream, rows.AsSpan(rowIndex * _stride, _stride));
             }
             run.Stream.Flush();
+            BenchmarkDiagnostics.RecordSorterRun(run.Stream.Length);
             run.Stream.Position = 0;
             _runs.Add(run);
             TotalRunCount++;
@@ -183,14 +185,19 @@ internal sealed class SorterSpillState : IDisposable
             BitConverter.DoubleToInt64Bits(value.R));
         BinaryPrimitives.WriteInt32LittleEndian(header[24..], payloadLength);
         stream.Write(header);
+        BenchmarkDiagnostics.RecordTemporaryWrite(MemHeaderSize);
         if (payloadLength > 0)
+        {
             stream.Write(value.Z!.AsSpan(0, payloadLength));
+            BenchmarkDiagnostics.RecordTemporaryWrite(payloadLength);
+        }
     }
 
     private static void ReadMem(FileStream stream, ref Mem value)
     {
         Span<byte> header = stackalloc byte[MemHeaderSize];
         stream.ReadExactly(header);
+        BenchmarkDiagnostics.RecordTemporaryRead(MemHeaderSize);
         MemFlags flags = (MemFlags)BinaryPrimitives.ReadUInt16LittleEndian(header);
         byte encoding = header[2];
         byte subtype = header[3];
@@ -206,6 +213,7 @@ internal sealed class SorterSpillState : IDisposable
         {
             Span<byte> destination = value.PrepareBlobWrite(payloadLength);
             stream.ReadExactly(destination);
+            BenchmarkDiagnostics.RecordTemporaryRead(payloadLength);
             value.Flags = flags | MemFlags.Dyn;
         }
         else

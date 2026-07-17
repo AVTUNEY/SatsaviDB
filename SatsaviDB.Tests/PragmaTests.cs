@@ -81,9 +81,10 @@ public sealed class PragmaExtrasTests : IDisposable
     [Fact]
     public void Pragma_CacheSize_SetGet()
     {
+        Assert.Equal("2000", DbHelper.Scalar(_conn, "PRAGMA cache_size"));
         DbHelper.Exec(_conn, "PRAGMA cache_size = 200");
         var r = DbHelper.Scalar(_conn, "PRAGMA cache_size");
-        Assert.NotNull(r);
+        Assert.Equal("200", r);
     }
 
     [Fact]

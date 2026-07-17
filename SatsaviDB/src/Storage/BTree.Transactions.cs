@@ -125,21 +125,12 @@ internal sealed partial class BTree
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
             TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-            // A publication-only advance can keep the same local frame count
-            // after group-commit staging. With no new frame range, the WAL
-            // cannot provide a safe changed-page set, so clear conservatively.
-            if (versionChanged &&
-                bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
-            {
-                if (pageOneChanged)
-                {
-                    bt.Page1?.DbPage?.Let(bt.Pager.Unref);
-                    bt.Page1 = null;
-                    bt.Pager.InvalidateCachedPage(1);
-                }
-                _snapshotCacheRefreshRequired = false;
-                return ResultCode.OK;
-            }
+            // A changed leaf can depend on a separator or sibling image from
+            // an earlier publication. Invalidating only the pages in the most
+            // recent WAL delta can retain a stale traversal path after
+            // sustained concurrent commits. A new published reader snapshot
+            // therefore discards the complete B-tree page cache. Same-writer
+            // transactions still use the cache-safe begin path.
         }
 
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
