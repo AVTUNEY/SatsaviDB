@@ -31,6 +31,7 @@ public sealed class SatsaviConnection : IDisposable
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
     private long _observedWalVersion;
+    private ulong _observedWalSequence;
     private uint _observedSchemaCookie;
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
@@ -674,9 +675,6 @@ public sealed class SatsaviConnection : IDisposable
     {
         try
         {
-            if (TryParseSimpleCreateTable(sql, name, rootPage, out var simpleTable))
-                return simpleTable;
-
             var stmt = new Parser(sql, _stringPool).ParseOne();
             if (stmt is not CreateTableStmt ct) return null;
 
@@ -685,6 +683,12 @@ public sealed class SatsaviConnection : IDisposable
                 Name = ct.Table.Length > 0 ? ct.Table : name,
                 Schema = ct.Schema ?? "main",
                 RootPage = rootPage,
+                IsView = ct.IsView,
+                ViewSql = ct.IsView && ct.AsSelect != null
+                    ? StatementSerializer.SelectToSql(ct.AsSelect)
+                    : null,
+                WithoutRowid = ct.WithoutRowId,
+                IsStrict = ct.Strict,
             };
             for (int i = 0; i < ct.Columns.Count; i++)
             {
@@ -694,7 +698,65 @@ public sealed class SatsaviConnection : IDisposable
                     Name = col.Name,
                     TypeName = col.TypeName ?? "TEXT",
                     Index = i,
+                    NotNull = col.NotNull,
+                    PrimaryKey = col.PrimaryKey,
+                    Collation = col.Collation,
+                    GeneratedExpr = col.GeneratedExpr,
+                    IsStored = col.IsStored,
+                    IsGenerated = col.IsGenerated,
+                    DefaultExpr = col.DefaultExpr,
                 });
+                if (col.PrimaryKey && ti.PkColumnIndex < 0)
+                    ti.PkColumnIndex = i;
+                if (col.CheckExpr != null)
+                    ti.CheckExprs.Add(col.CheckExpr);
+                if (col.FkTable != null)
+                {
+                    ti.ForeignKeys.Add(new ForeignKeyInfo
+                    {
+                        LocalColIndex = i,
+                        ParentTable = col.FkTable,
+                        ParentColName = col.FkColumn,
+                        OnDelete = col.FkOnDelete,
+                        OnUpdate = col.FkOnUpdate,
+                        Deferrable = col.FkDeferrable,
+                        InitiallyDeferred = col.FkInitiallyDeferred,
+                    });
+                }
+            }
+
+            foreach (var constraint in ct.Constraints)
+            {
+                if (constraint.Type == TableConstraint.Kind.PrimaryKey &&
+                    ti.PkColumnIndex < 0 && constraint.Columns.Count > 0)
+                {
+                    ti.PkColumnIndex = ti.ColumnIndex(constraint.Columns[0]);
+                }
+                else if (constraint.Type == TableConstraint.Kind.Check &&
+                    constraint.CheckExpr != null)
+                {
+                    ti.CheckExprs.Add(constraint.CheckExpr);
+                }
+                else if (constraint.Type == TableConstraint.Kind.ForeignKey &&
+                    constraint.FkTable != null)
+                {
+                    for (int i = 0; i < constraint.Columns.Count; i++)
+                    {
+                        ti.ForeignKeys.Add(new ForeignKeyInfo
+                        {
+                            LocalColIndex = ti.ColumnIndex(constraint.Columns[i]),
+                            ParentTable = constraint.FkTable,
+                            ParentColName = constraint.FkColumns != null &&
+                                i < constraint.FkColumns.Count
+                                    ? constraint.FkColumns[i]
+                                    : null,
+                            OnDelete = constraint.FkOnDelete,
+                            OnUpdate = constraint.FkOnUpdate,
+                            Deferrable = constraint.FkDeferrable,
+                            InitiallyDeferred = constraint.FkInitiallyDeferred,
+                        });
+                    }
+                }
             }
             return ti;
         }
@@ -1210,8 +1272,11 @@ public sealed class SatsaviConnection : IDisposable
         var rc = _btree.AcquireStatementSnapshot();
         if (rc != ResultCode.OK) return rc;
         var version = _btree.WalSnapshotVersion;
-        bool changed = version != _observedWalVersion;
+        var sequence = _btree.WalSnapshotSequence;
+        bool changed = version != _observedWalVersion ||
+            sequence != _observedWalSequence;
         _observedWalVersion = version;
+        _observedWalSequence = sequence;
         if (changed)
         {
             QueryResultCache.Invalidate();
@@ -1360,6 +1425,7 @@ public sealed class SatsaviConnection : IDisposable
                 throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
         }
         _observedWalVersion = _btree.WalSnapshotVersion;
+        _observedWalSequence = _btree.WalSnapshotSequence;
         if (!rebaseLogicalState)
             return;
         RebaseLogicalStorageState();
@@ -1569,9 +1635,13 @@ public sealed class SatsaviConnection : IDisposable
             collectionWindowMilliseconds: collectionDelay,
             maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096),
             adaptiveCollectionWindowMicroseconds: adaptiveDelayMicroseconds);
-        return rc == ResultCode.OK
-            ? wal.ObservePromotedBatch(requiredFrame)
-            : rc;
+        if (rc != ResultCode.OK)
+            return rc;
+
+        rc = wal.ObservePromotedBatch(requiredFrame, out bool includesLaterFrames);
+        if (rc == ResultCode.OK && includesLaterFrames)
+            _btree?.RequireSnapshotCacheRefresh();
+        return rc;
     }
 
     private void ReleaseWriterForGroupCommit()

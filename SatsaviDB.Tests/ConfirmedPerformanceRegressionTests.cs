@@ -6,6 +6,47 @@ namespace SatsaviDB.Tests;
 public sealed class ConfirmedPerformanceRegressionTests
 {
     [Fact]
+    public void Reopen_PreservesColumnMetadataAndRowidSeekPlan()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(), $"satsavidb-schema-reopen-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "reopen.satsavi");
+        try
+        {
+            using (var connection = new SatsaviConnection(path))
+            {
+                connection.Open();
+                connection.ExecuteNonQuery(
+                    "CREATE TABLE reopen_rows(" +
+                    "id INTEGER PRIMARY KEY, value TEXT NOT NULL, amount INTEGER DEFAULT 7)");
+                connection.ExecuteNonQuery("INSERT INTO reopen_rows(id, value) VALUES (1, 'one')");
+            }
+
+            using var reopened = new SatsaviConnection(path);
+            reopened.Open();
+            var table = reopened.Schema.FindTable("reopen_rows");
+            Assert.NotNull(table);
+            Assert.True(table.Columns[0].PrimaryKey);
+            Assert.True(table.Columns[1].NotNull);
+            Assert.NotNull(table.Columns[2].DefaultExpr);
+
+            var details = reopened.ExecuteQuery(
+                    "EXPLAIN QUERY PLAN SELECT value FROM reopen_rows WHERE id = 1")
+                .Select(row => Convert.ToString(row.Values.ElementAt(3)) ?? string.Empty)
+                .ToArray();
+            Assert.Contains(details, detail =>
+                detail.Contains("ROWID", StringComparison.OrdinalIgnoreCase) ||
+                detail.Contains("INTEGER PRIMARY KEY", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); }
+            catch { }
+        }
+    }
+
+    [Fact]
     public void ExecuteQuery_ReturnsEveryRow()
     {
         using var connection = new SatsaviConnection(":memory:");

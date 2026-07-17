@@ -89,6 +89,25 @@ public class BTreeSeekTests : IDisposable
     }
 
     [Fact]
+    public void SparseInterleavedRowids_PreserveBTreeOrder()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE sparse(id INTEGER PRIMARY KEY, v INTEGER)");
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int row = 0; row < 100; row++)
+        {
+            for (int writer = 0; writer < 8; writer++)
+            {
+                long id = writer * 1_000_000_000L + row + 1;
+                DbHelper.Exec(_conn, $"INSERT INTO sparse VALUES({id}, {writer})");
+            }
+        }
+        DbHelper.Exec(_conn, "COMMIT");
+
+        Assert.Equal("800", DbHelper.Scalar(_conn, "SELECT COUNT(*) FROM sparse"));
+        Assert.Equal("ok", DbHelper.Scalar(_conn, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
     public void Seek_PreviouslyMissingRowids_Found()
     {
         DbHelper.Exec(_conn, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);");

@@ -263,15 +263,22 @@ internal sealed class Wal
         finally { RecordTicks(ref _publishTicks, publishStarted); }
     }
 
-    internal ResultCode ObservePromotedBatch(uint requiredFrame)
+    internal ResultCode ObservePromotedBatch(
+        uint requiredFrame,
+        out bool includesLaterFrames)
     {
-        var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
-        if (published.Generation != _generation || published.Salt1 != _salt1 ||
-            published.Salt2 != _salt2 || published.CommittedFrame < requiredFrame)
-            return ResultCode.Busy;
-        _stagedSequence = 0;
+        includesLaterFrames = false;
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { return RefreshSnapshot(); }
+        try
+        {
+            var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+            if (published.Generation != _generation || published.Salt1 != _salt1 ||
+                published.Salt2 != _salt2 || published.CommittedFrame < requiredFrame)
+                return ResultCode.Busy;
+            includesLaterFrames = published.CommittedFrame > requiredFrame;
+            _stagedSequence = 0;
+            return RefreshSnapshot();
+        }
         finally { RecordTicks(ref _snapshotRefreshTicks, started); }
     }
 

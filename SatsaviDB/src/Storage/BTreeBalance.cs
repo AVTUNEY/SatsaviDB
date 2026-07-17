@@ -348,13 +348,13 @@ internal sealed partial class BTree
             {
                 var (_, nb1) = ReadVarInt(cell, pos);
                 pos += nb1;
-                var (key, _) = ReadVarInt(cell, pos);
-                return key;
+                var (key, _) = ReadVarInt64(cell, pos);
+                return unchecked((long)key);
             }
             else
             {
-                var (key, _) = ReadVarInt(cell, pos);
-                return key;
+                var (key, _) = ReadVarInt64(cell, pos);
+                return unchecked((long)key);
             }
         }
         return 0;
