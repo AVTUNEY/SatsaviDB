@@ -211,116 +211,145 @@ public static class SatsaviUtil
     }
 
     public static bool Glob(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> str)
-        => GlobImpl(pattern, 0, str, 0, caseSensitive: true);
+        => GlobImpl(pattern, str);
 
     public static bool Like(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> str,
                             byte escape = 0, bool caseSensitive = false)
-        => LikeImpl(pattern, 0, str, 0, escape, caseSensitive);
+        => LikeImpl(pattern, str, escape, caseSensitive);
 
-    private static bool GlobImpl(ReadOnlySpan<byte> pat, int pi,
-                                  ReadOnlySpan<byte> str, int si,
-                                  bool caseSensitive)
+    private static bool GlobImpl(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> text)
     {
-        while (pi < pat.Length)
+        int patternIndex = 0;
+        int textIndex = 0;
+        int starPattern = -1;
+        int starText = -1;
+
+        while (textIndex < text.Length)
         {
-            byte p = pat[pi];
-            if (p == (byte)'*')
+            if (patternIndex < pattern.Length)
             {
-
-                while (pi < pat.Length && pat[pi] == (byte)'*') pi++;
-                if (pi == pat.Length) return true;
-                while (si < str.Length)
+                byte current = pattern[patternIndex];
+                if (current == (byte)'*')
                 {
-                    if (GlobImpl(pat, pi, str, si, caseSensitive)) return true;
-                    si++;
+                    do { patternIndex++; }
+                    while (patternIndex < pattern.Length && pattern[patternIndex] == (byte)'*');
+                    starPattern = patternIndex;
+                    starText = textIndex;
+                    if (patternIndex == pattern.Length) return true;
+                    continue;
                 }
+                if (current == (byte)'?')
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
+                if (current == (byte)'[')
+                {
+                    int classIndex = patternIndex + 1;
+                    bool negate = classIndex < pattern.Length && pattern[classIndex] == (byte)'^';
+                    if (negate) classIndex++;
+                    bool matched = false;
+                    while (classIndex < pattern.Length && pattern[classIndex] != (byte)']')
+                    {
+                        if (classIndex + 2 < pattern.Length && pattern[classIndex + 1] == (byte)'-')
+                        {
+                            if (text[textIndex] >= pattern[classIndex] && text[textIndex] <= pattern[classIndex + 2])
+                                matched = true;
+                            classIndex += 3;
+                        }
+                        else
+                        {
+                            if (pattern[classIndex] == text[textIndex]) matched = true;
+                            classIndex++;
+                        }
+                    }
+                    if (matched != negate)
+                    {
+                        patternIndex = classIndex < pattern.Length ? classIndex + 1 : classIndex;
+                        textIndex++;
+                        continue;
+                    }
+                }
+                else if (current == text[textIndex])
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
+            }
+
+            if (starPattern < 0)
                 return false;
-            }
-            if (si >= str.Length) return false;
-            byte s = str[si];
-            if (p == (byte)'?')
-            {
-                pi++; si++;
-                continue;
-            }
-            if (p == (byte)'[')
-            {
-                pi++;
-                bool negate = pi < pat.Length && pat[pi] == (byte)'^';
-                if (negate) pi++;
-                bool matched = false;
-                while (pi < pat.Length && pat[pi] != (byte)']')
-                {
-                    if (pi + 2 < pat.Length && pat[pi + 1] == (byte)'-')
-                    {
-                        byte lo = pat[pi], hi = pat[pi + 2];
-                        if (s >= lo && s <= hi) matched = true;
-                        pi += 3;
-                    }
-                    else
-                    {
-                        if (pat[pi] == s) matched = true;
-                        pi++;
-                    }
-                }
-                if (pi < pat.Length) pi++;
-                if (matched == negate) return false;
-                si++;
-                continue;
-            }
-
-            byte pc = caseSensitive ? p : ToLower(p);
-            byte sc = caseSensitive ? s : ToLower(s);
-            if (pc != sc) return false;
-            pi++; si++;
+            patternIndex = starPattern;
+            textIndex = ++starText;
         }
-        return si == str.Length;
+
+        while (patternIndex < pattern.Length && pattern[patternIndex] == (byte)'*')
+            patternIndex++;
+        return patternIndex == pattern.Length;
     }
 
-    private static bool LikeImpl(ReadOnlySpan<byte> pat, int pi,
-                                   ReadOnlySpan<byte> str, int si,
+    private static bool LikeImpl(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> text,
                                    byte escape, bool caseSensitive)
     {
-        while (pi < pat.Length)
+        int patternIndex = 0;
+        int textIndex = 0;
+        int starPattern = -1;
+        int starText = -1;
+
+        while (textIndex < text.Length)
         {
-            byte p = pat[pi];
-            if (escape != 0 && p == escape)
+            if (patternIndex < pattern.Length)
             {
-                pi++;
-                if (pi >= pat.Length) return false;
-                p = pat[pi];
-                if (si >= str.Length) return false;
-                byte sc2 = caseSensitive ? str[si] : ToLower(str[si]);
-                byte pc2 = caseSensitive ? p : ToLower(p);
-                if (pc2 != sc2) return false;
-                pi++; si++;
-                continue;
-            }
-            if (p == (byte)'%')
-            {
-                while (pi < pat.Length && pat[pi] == (byte)'%') pi++;
-                if (pi == pat.Length) return true;
-                while (si < str.Length)
+                byte current = pattern[patternIndex];
+                if (escape != 0 && current == escape)
                 {
-                    if (LikeImpl(pat, pi, str, si, escape, caseSensitive)) return true;
-                    si++;
+                    if (patternIndex + 1 < pattern.Length &&
+                        BytesEqual(pattern[patternIndex + 1], text[textIndex], caseSensitive))
+                    {
+                        patternIndex += 2;
+                        textIndex++;
+                        continue;
+                    }
                 }
+                else if (current == (byte)'_')
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
+                else if (current == (byte)'%')
+                {
+                    do { patternIndex++; }
+                    while (patternIndex < pattern.Length && pattern[patternIndex] == (byte)'%');
+                    starPattern = patternIndex;
+                    starText = textIndex;
+                    if (patternIndex == pattern.Length) return true;
+                    continue;
+                }
+                else if (BytesEqual(current, text[textIndex], caseSensitive))
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
+            }
+
+            if (starPattern < 0)
                 return false;
-            }
-            if (p == (byte)'_')
-            {
-                if (si >= str.Length) return false;
-                pi++; si++;
-                continue;
-            }
-            if (si >= str.Length) return false;
-            byte pc = caseSensitive ? p : ToLower(p);
-            byte sc = caseSensitive ? str[si] : ToLower(str[si]);
-            if (pc != sc) return false;
-            pi++; si++;
+            patternIndex = starPattern;
+            textIndex = ++starText;
         }
-        return si == str.Length;
+
+        while (patternIndex < pattern.Length && pattern[patternIndex] == (byte)'%')
+            patternIndex++;
+        return patternIndex == pattern.Length;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool BytesEqual(byte left, byte right, bool caseSensitive)
+        => caseSensitive ? left == right : ToLower(left) == ToLower(right);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int HexToInt(byte c) => c switch

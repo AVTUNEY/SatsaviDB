@@ -126,16 +126,14 @@ public sealed partial class VdbeExecutor
         var sorter = _v.Cursor(op.P1)?.PSorter;
         if (sorter == null) return;
 
-        sorter.EnsureSortedIdx();
         if (sorter.UseExternalSort && sorter.TopKHeapInstance != null)
         {
+            sorter.EnsureSortedIdx();
             sorter.TopKHeapInstance.ExtractSortedInto(sorter.SortedIdx);
         }
         else
         {
-            var comparer = new SorterComparer(
-                sorter.Buf, sorter.Stride, sorter.NOrderBy, sorter.Desc, sorter.Collations);
-            Array.Sort(sorter.SortedIdx, 0, sorter.RowCount, comparer);
+            sorter.CompleteSort();
         }
         sorter.ReadIdx = -1;
     }
@@ -274,11 +272,18 @@ public sealed partial class VdbeExecutor
             int dataPosition = headerSize;
             for (int i = 0; i < keyColumnCount && i < row.Length && i < serialTypeCount; i++)
             {
-                var decoded = MemValuePool.RentBlob();
-                dataPosition += VdbeMem.SerialGet(
-                    key.Z.AsSpan(dataPosition), serialTypes[i], ref decoded);
-                int comparison = VdbeMem.Compare(row[i], decoded, null);
-                MemValuePool.ReturnBlob(decoded);
+                var decoded = new Mem();
+                int comparison;
+                try
+                {
+                    dataPosition += VdbeMem.SerialGet(
+                        key.Z.AsSpan(dataPosition), serialTypes[i], ref decoded);
+                    comparison = VdbeMem.Compare(row[i], decoded, null);
+                }
+                finally
+                {
+                    decoded.Release();
+                }
                 if (comparison != 0) return true;
             }
             return false;

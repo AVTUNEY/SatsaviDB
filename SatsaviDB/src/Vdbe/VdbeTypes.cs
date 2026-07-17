@@ -684,12 +684,19 @@ public readonly struct RowFingerprint : IEquatable<RowFingerprint>
 
 public sealed class SorterState
 {
+    private const int MaxRetainedMemElements = 131_072;
+    private const int MaxRetainedIntElements = 262_144;
+    private const int MaxRetainedPayloadBytes = 256 * 1024;
     private static readonly System.Buffers.ArrayPool<Mem> s_memPool =
-        System.Buffers.ArrayPool<Mem>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 32);
+        System.Buffers.ArrayPool<Mem>.Create(maxArrayLength: MaxRetainedMemElements, maxArraysPerBucket: 8);
     private static readonly System.Buffers.ArrayPool<int> s_intPool =
-        System.Buffers.ArrayPool<int>.Create(maxArrayLength: 2_097_152, maxArraysPerBucket: 32);
+        System.Buffers.ArrayPool<int>.Create(maxArrayLength: MaxRetainedIntElements, maxArraysPerBucket: 8);
     private static readonly System.Buffers.ArrayPool<byte> s_bytePool =
-        System.Buffers.ArrayPool<byte>.Create(maxArrayLength: 1 << 20, maxArraysPerBucket: 65536);
+        System.Buffers.ArrayPool<byte>.Create(maxArrayLength: MaxRetainedPayloadBytes, maxArraysPerBucket: 4_096);
+
+    private SorterSpillState? _spill;
+    private long _estimatedBufferBytes;
+    private int _spilledRowCount;
 
     public Mem[] Buf = Array.Empty<Mem>();
     public int[] SortedIdx = Array.Empty<int>();
@@ -724,7 +731,7 @@ public sealed class SorterState
             if (fresh.Length > copyLen)
                 Array.Clear(fresh, copyLen, fresh.Length - copyLen);
             if (Buf.Length > 0)
-                s_memPool.Return(Buf, clearArray: false);
+                ReturnMemArray(Buf);
             Buf = fresh;
         }
     }
@@ -736,6 +743,13 @@ public sealed class SorterState
         for (int k = 0; k < n; k++)
             SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
         RowCount++;
+        _estimatedBufferBytes += EstimateRowBytes(aMem, srcBase, n);
+        if (!ExternalSortLimit.HasValue &&
+            GlobalConfig.Instance.ExternalSortThreshold > 0 &&
+            _estimatedBufferBytes >= GlobalConfig.Instance.ExternalSortThreshold)
+        {
+            SpillCurrentRun();
+        }
     }
 
     public void CopyRowInto(int rowIndex, Mem[] aMem, int srcBase, int n)
@@ -782,7 +796,7 @@ public sealed class SorterState
         }
         if (prev != null && (prevFlags & MemFlags.Dyn) != 0)
         {
-            s_bytePool.Return(prev, clearArray: false);
+            ReturnPayload(prev);
         }
     }
 
@@ -823,17 +837,58 @@ public sealed class SorterState
     {
         if (m.Z != null && (m.Flags & MemFlags.Dyn) != 0)
         {
-            s_bytePool.Return(m.Z, clearArray: false);
+            ReturnPayload(m.Z);
         }
         m = default;
     }
 
-    public Span<Mem> Row(int idx) => Buf.AsSpan(idx * Stride, Stride);
+    public Span<Mem> Row(int idx)
+        => _spill?.IsMerged == true
+            ? _spill.ReadRow(idx)
+            : Buf.AsSpan(idx * Stride, Stride);
+
+    internal int SpillRunCount => _spill?.TotalRunCount ?? 0;
+
+    public void CompleteSort()
+    {
+        if (_spill == null)
+        {
+            EnsureSortedIdx();
+            var comparer = new Utils.Common.SorterComparer(
+                Buf, Stride, NOrderBy, Desc, Collations);
+            Array.Sort(SortedIdx, 0, RowCount, comparer);
+            ReadIdx = -1;
+            return;
+        }
+
+        if (RowCount > 0)
+            SpillCurrentRun();
+        _spill.CompleteMerge(_spilledRowCount);
+        RowCount = _spilledRowCount;
+        if (Buf.Length > 0)
+        {
+            ReturnMemArray(Buf);
+            Buf = Array.Empty<Mem>();
+        }
+        if (SortedIdx.Length > 0)
+        {
+            ReturnIntArray(SortedIdx);
+            SortedIdx = Array.Empty<int>();
+        }
+        ReadIdx = -1;
+    }
 
     public void Reset()
     {
-        int n = RowCount * Stride;
-        for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
+        if (_spill != null)
+        {
+            ReleaseSpill();
+        }
+        else
+        {
+            int n = RowCount * Stride;
+            for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
+        }
         RowCount = 0;
         ReadIdx = -1;
         TopKHeapInstance?.Release();
@@ -848,7 +903,7 @@ public sealed class SorterState
         if (SortedIdx.Length < RowCount)
         {
             if (SortedIdx.Length > 0)
-                s_intPool.Return(SortedIdx);
+                ReturnIntArray(SortedIdx);
             SortedIdx = s_intPool.Rent(Math.Max(RowCount, 16));
         }
         for (int i = 0; i < RowCount; i++) SortedIdx[i] = i;
@@ -860,7 +915,7 @@ public sealed class SorterState
         {
             int n = RowCount * Stride;
             for (int i = 0; i < n; i++) SorterReleaseMem(ref Buf[i]);
-            s_memPool.Return(Buf, clearArray: false);
+            ReturnMemArray(Buf);
             Buf = Array.Empty<Mem>();
         }
         RowCount = 0;
@@ -870,10 +925,11 @@ public sealed class SorterState
     {
         TopKHeapInstance?.Release();
         TopKHeapInstance = null;
+        ReleaseSpill();
         ReturnBuf();
         if (SortedIdx.Length > 0)
         {
-            s_intPool.Return(SortedIdx);
+            ReturnIntArray(SortedIdx);
             SortedIdx = Array.Empty<int>();
         }
         if (Desc.Length > 0 && _ownDesc)
@@ -883,6 +939,75 @@ public sealed class SorterState
             _ownDesc = false;
         }
         Stride = 0;
+    }
+
+    internal int CompareRows(ReadOnlySpan<Mem> left, ReadOnlySpan<Mem> right)
+    {
+        for (int column = 0; column < NOrderBy && column < left.Length && column < right.Length; column++)
+        {
+            string? collation = Collations != null && column < Collations.Length
+                ? Collations[column]
+                : null;
+            int comparison = VdbeMem.Compare(left[column], right[column], collation);
+            if (comparison != 0)
+                return Desc.Length > column && Desc[column] ? -comparison : comparison;
+        }
+        return 0;
+    }
+
+    private void SpillCurrentRun()
+    {
+        if (RowCount == 0)
+            return;
+
+        EnsureSortedIdx();
+        var comparer = new Utils.Common.SorterComparer(
+            Buf, Stride, NOrderBy, Desc, Collations);
+        Array.Sort(SortedIdx, 0, RowCount, comparer);
+        _spill ??= new SorterSpillState(this, Stride);
+        _spill.AddRun(Buf, SortedIdx, RowCount);
+        _spilledRowCount = checked(_spilledRowCount + RowCount);
+
+        int used = RowCount * Stride;
+        for (int i = 0; i < used; i++)
+            SorterReleaseMem(ref Buf[i]);
+        RowCount = 0;
+        _estimatedBufferBytes = 0;
+    }
+
+    private void ReleaseSpill()
+    {
+        _spill?.Dispose();
+        _spill = null;
+        RowCount = 0;
+        _spilledRowCount = 0;
+        _estimatedBufferBytes = 0;
+    }
+
+    private static long EstimateRowBytes(Mem[] values, int start, int count)
+    {
+        long bytes = (long)count * 64;
+        for (int i = 0; i < count; i++)
+            bytes += Math.Max(values[start + i].N, 0);
+        return bytes;
+    }
+
+    private static void ReturnMemArray(Mem[] array)
+    {
+        if (array.Length <= MaxRetainedMemElements)
+            s_memPool.Return(array, clearArray: false);
+    }
+
+    private static void ReturnIntArray(int[] array)
+    {
+        if (array.Length <= MaxRetainedIntElements)
+            s_intPool.Return(array, clearArray: false);
+    }
+
+    private static void ReturnPayload(byte[] array)
+    {
+        if (array.Length <= MaxRetainedPayloadBytes)
+            s_bytePool.Return(array, clearArray: false);
     }
 
     public void SetPooledDesc(bool[] pooledDesc)

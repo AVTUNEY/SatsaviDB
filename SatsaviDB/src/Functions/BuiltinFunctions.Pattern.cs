@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -21,33 +22,24 @@ internal static partial class BuiltinFunctions
     {
         var pa = args[0];
         var sa = args[1];
-
-        string pattern = Str(pa) ?? "";
-        string str = Str(sa) ?? "";
-
-
-        if (PatternMatchCache.TryGetGlob(pattern, str, out var cached))
-        {
-            ctx.SetInt64(cached ? 1 : 0);
-            return;
-        }
-
-        bool result;
         if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
             && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null)
         {
             var pSpan = pa.Z.AsSpan(0, pa.N);
             var sSpan = sa.Z.AsSpan(0, sa.N);
+            EnsurePatternLength(ctx, pSpan.Length);
+            bool spanResult;
             if (IsAscii(pSpan) && IsAscii(sSpan))
-            {
-                result = SatsaviUtil.Glob(pSpan, sSpan);
-                ctx.SetInt64(result ? 1 : 0);
-                PatternMatchCache.CacheGlob(pattern, str, result);
-                return;
-            }
+                spanResult = SatsaviUtil.Glob(pSpan, sSpan);
+            else
+                spanResult = MatchUtf8(pSpan, sSpan, glob: true, escape: null, caseSensitive: true);
+            ctx.SetInt64(spanResult ? 1 : 0);
+            return;
         }
 
-        result = GlobMatch(pattern, str);
+        string pattern = Str(pa) ?? "";
+        EnsurePatternLength(ctx, pattern.Length);
+        bool result = GlobMatch(pattern, Str(sa) ?? "");
         ctx.SetInt64(result ? 1 : 0);
     }
 
@@ -62,27 +54,7 @@ internal static partial class BuiltinFunctions
     }
 
     private static bool GlobMatchImpl(string pattern, string text)
-        => GlobMatchCore(pattern, 0, text, 0);
-
-    private static bool GlobMatchCore(string pat, int pi, string txt, int ti)
-    {
-        while (pi < pat.Length && ti < txt.Length)
-        {
-            char pc = pat[pi];
-            if (pc == '*')
-            {
-                while (pi < pat.Length && pat[pi] == '*') pi++;
-                if (pi == pat.Length) return true;
-                for (int k = ti; k <= txt.Length; k++)
-                    if (GlobMatchCore(pat, pi, txt, k)) return true;
-                return false;
-            }
-            if (pc == '?' || pc == txt[ti]) { pi++; ti++; }
-            else return false;
-        }
-        while (pi < pat.Length && pat[pi] == '*') pi++;
-        return pi == pat.Length && ti == txt.Length;
-    }
+        => GlobMatchCore(pattern.AsSpan(), text.AsSpan());
 
     private static void LikeFunc(SatsaviContext ctx, Mem[] args)
     {
@@ -95,8 +67,15 @@ internal static partial class BuiltinFunctions
         char? esc = null;
         if (hasEsc)
         {
-            var es = Str(args[2]) ?? " ";
-            esc = es.Length > 0 ? es[0] : (char?)null;
+            if (TryGetFirstUtf16CodeUnit(args[2], out char escapeCharacter))
+            {
+                esc = escapeCharacter;
+            }
+            else
+            {
+                var es = Str(args[2]) ?? " ";
+                esc = es.Length > 0 ? es[0] : (char?)null;
+            }
             if (esc.HasValue && esc.Value < 0x80) escByte = (byte)esc.Value;
         }
 
@@ -113,39 +92,22 @@ internal static partial class BuiltinFunctions
                 return;
             }
         }
-
-        string pattern = Str(pa) ?? "";
-        string str = Str(sa) ?? "";
-
-        if (!hasEsc && !caseSensitive)
-        {
-            if (PatternMatchCache.TryGetLike(pattern, str, out var cached))
-            {
-                ctx.SetInt64(cached ? 1 : 0);
-                return;
-            }
-        }
-
-        bool result;
         if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
-            && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null
-            && (!hasEsc || escByte != 0))
+            && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null)
         {
             var pSpan = pa.Z.AsSpan(0, pa.N);
             var sSpan = sa.Z.AsSpan(0, sa.N);
-            if (caseSensitive || (IsAscii(pSpan) && IsAscii(sSpan)))
-            {
-                result = SatsaviUtil.Like(pSpan, sSpan, escByte, caseSensitive);
-                ctx.SetInt64(result ? 1 : 0);
-
-                if (!hasEsc && !caseSensitive)
-                    PatternMatchCache.CacheLike(pattern, str, result);
-
-                return;
-            }
+            EnsurePatternLength(ctx, pSpan.Length);
+            bool spanResult = IsAscii(pSpan) && IsAscii(sSpan) && (!hasEsc || escByte != 0)
+                ? SatsaviUtil.Like(pSpan, sSpan, escByte, caseSensitive)
+                : MatchUtf8(pSpan, sSpan, glob: false, esc, caseSensitive);
+            ctx.SetInt64(spanResult ? 1 : 0);
+            return;
         }
 
-        result = LikeMatch(pattern, str, esc, caseSensitive);
+        string pattern = Str(pa) ?? "";
+        EnsurePatternLength(ctx, pattern.Length);
+        bool result = LikeMatch(pattern, Str(sa) ?? "", esc, caseSensitive);
         ctx.SetInt64(result ? 1 : 0);
     }
 
@@ -214,48 +176,222 @@ internal static partial class BuiltinFunctions
     }
 
     private static bool LikeMatchImpl(string pattern, string text, char? escape, bool caseSensitive = false)
+        => LikeMatchCore(pattern.AsSpan(), text.AsSpan(), escape, caseSensitive);
+
+    private static bool MatchUtf8(
+        ReadOnlySpan<byte> pattern,
+        ReadOnlySpan<byte> text,
+        bool glob,
+        char? escape,
+        bool caseSensitive)
     {
-        if (!caseSensitive)
+        int patternChars = Encoding.UTF8.GetCharCount(pattern);
+        int textChars = Encoding.UTF8.GetCharCount(text);
+        char[]? patternArray = null;
+        char[]? textArray = null;
+        Span<char> decodedPattern = patternChars <= 256
+            ? stackalloc char[patternChars]
+            : (patternArray = ArrayPool<char>.Shared.Rent(patternChars)).AsSpan(0, patternChars);
+        Span<char> decodedText = textChars <= 256
+            ? stackalloc char[textChars]
+            : (textArray = ArrayPool<char>.Shared.Rent(textChars)).AsSpan(0, textChars);
+        try
         {
-            var upperEsc = escape.HasValue ? char.ToUpperInvariant(escape.Value) : (char?)null;
-            return LikeMatchCore(pattern.ToUpperInvariant(), 0, text.ToUpperInvariant(), 0, upperEsc, true);
+            Encoding.UTF8.GetChars(pattern, decodedPattern);
+            Encoding.UTF8.GetChars(text, decodedText);
+            return glob
+                ? GlobMatchCore(decodedPattern, decodedText)
+                : LikeMatchCore(decodedPattern, decodedText, escape, caseSensitive);
         }
-        return LikeMatchCore(pattern, 0, text, 0, escape, caseSensitive);
+        finally
+        {
+            if (patternArray != null)
+                ArrayPool<char>.Shared.Return(patternArray, clearArray: true);
+            if (textArray != null)
+                ArrayPool<char>.Shared.Return(textArray, clearArray: true);
+        }
     }
 
-    private static bool LikeMatchCore(string pat, int pi, string txt, int ti, char? escape, bool caseSensitive)
+    private static bool LikeMatchCore(
+        ReadOnlySpan<char> pattern,
+        ReadOnlySpan<char> text,
+        char? escape,
+        bool caseSensitive)
     {
-        while (pi < pat.Length)
+        int patternIndex = 0;
+        int textIndex = 0;
+        int starPattern = -1;
+        int starText = -1;
+
+        while (textIndex < text.Length)
         {
-            char pc = pat[pi];
-            if (escape.HasValue && pc == escape.Value)
+            if (patternIndex < pattern.Length)
             {
-                pi++;
-                if (pi >= pat.Length) return false;
-                char ep = pat[pi];
-                char et = ti < txt.Length ? txt[ti] : '\0';
-                if (caseSensitive ? ep == et : char.ToUpperInvariant(ep) == char.ToUpperInvariant(et))
-                { pi++; ti++; }
-                else return false;
-                continue;
+                char current = pattern[patternIndex];
+                if (escape.HasValue && current == escape.Value)
+                {
+                    if (patternIndex + 1 < pattern.Length &&
+                        CharsEqual(pattern[patternIndex + 1], text[textIndex], caseSensitive))
+                    {
+                        patternIndex += 2;
+                        textIndex++;
+                        continue;
+                    }
+                }
+                else if (current == '_')
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
+                else if (current == '%')
+                {
+                    do { patternIndex++; }
+                    while (patternIndex < pattern.Length && pattern[patternIndex] == '%');
+                    starPattern = patternIndex;
+                    starText = textIndex;
+                    if (patternIndex == pattern.Length) return true;
+                    continue;
+                }
+                else if (CharsEqual(current, text[textIndex], caseSensitive))
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
             }
-            if (pc == '%')
-            {
-                while (pi < pat.Length && pat[pi] == '%') pi++;
-                if (pi == pat.Length) return true;
-                for (int k = ti; k <= txt.Length; k++)
-                    if (LikeMatchCore(pat, pi, txt, k, escape, caseSensitive)) return true;
+
+            if (starPattern < 0)
                 return false;
-            }
-            if (pc == '_') { pi++; if (ti < txt.Length) ti++; else return false; continue; }
-            if (ti >= txt.Length) return false;
-            bool charsMatch = caseSensitive
-                ? pc == txt[ti]
-                : char.ToUpperInvariant(pc) == char.ToUpperInvariant(txt[ti]);
-            if (!charsMatch) return false;
-            pi++; ti++;
+            patternIndex = starPattern;
+            textIndex = ++starText;
         }
-        return ti == txt.Length;
+
+        while (patternIndex < pattern.Length && pattern[patternIndex] == '%')
+            patternIndex++;
+        return patternIndex == pattern.Length;
+    }
+
+    private static bool GlobMatchCore(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
+    {
+        int patternIndex = 0;
+        int textIndex = 0;
+        int starPattern = -1;
+        int starText = -1;
+
+        while (textIndex < text.Length)
+        {
+            if (patternIndex < pattern.Length)
+            {
+                char current = pattern[patternIndex];
+                if (current == '*')
+                {
+                    do { patternIndex++; }
+                    while (patternIndex < pattern.Length && pattern[patternIndex] == '*');
+                    starPattern = patternIndex;
+                    starText = textIndex;
+                    if (patternIndex == pattern.Length) return true;
+                    continue;
+                }
+                if (current == '?')
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
+                if (current == '[' &&
+                    TryMatchGlobClass(pattern, patternIndex, text[textIndex], out int nextPattern, out bool matched))
+                {
+                    if (matched)
+                    {
+                        patternIndex = nextPattern;
+                        textIndex++;
+                        continue;
+                    }
+                }
+                else if (current == text[textIndex])
+                {
+                    patternIndex++;
+                    textIndex++;
+                    continue;
+                }
+            }
+
+            if (starPattern < 0)
+                return false;
+            patternIndex = starPattern;
+            textIndex = ++starText;
+        }
+
+        while (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+            patternIndex++;
+        return patternIndex == pattern.Length;
+    }
+
+    private static bool TryMatchGlobClass(
+        ReadOnlySpan<char> pattern,
+        int openIndex,
+        char value,
+        out int nextPattern,
+        out bool matched)
+    {
+        int index = openIndex + 1;
+        bool negate = index < pattern.Length && pattern[index] == '^';
+        if (negate) index++;
+        bool found = false;
+        while (index < pattern.Length && pattern[index] != ']')
+        {
+            if (index + 2 < pattern.Length && pattern[index + 1] == '-')
+            {
+                if (value >= pattern[index] && value <= pattern[index + 2]) found = true;
+                index += 3;
+            }
+            else
+            {
+                if (pattern[index] == value) found = true;
+                index++;
+            }
+        }
+        nextPattern = index < pattern.Length ? index + 1 : index;
+        matched = found != negate;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CharsEqual(char left, char right, bool caseSensitive)
+        => caseSensitive
+            ? left == right
+            : char.ToUpperInvariant(left) == char.ToUpperInvariant(right);
+
+    private static void EnsurePatternLength(SatsaviContext context, int length)
+    {
+        if (length > SatsaviLimits.MaxLikePatternLength)
+            context.SetError("LIKE or GLOB pattern too complex");
+    }
+
+    private static bool TryGetFirstUtf16CodeUnit(in Mem value, out char character)
+    {
+        if ((value.Flags & MemFlags.Str) == 0 || value.Z == null || value.N == 0)
+        {
+            character = default;
+            return false;
+        }
+
+        OperationStatus status = Rune.DecodeFromUtf8(
+            value.Z.AsSpan(0, value.N),
+            out Rune rune,
+            out _);
+        if (status != OperationStatus.Done)
+        {
+            character = '\uFFFD';
+            return true;
+        }
+
+        int scalar = rune.Value;
+        character = scalar <= char.MaxValue
+            ? (char)scalar
+            : (char)(((scalar - 0x10000) >> 10) + 0xD800);
+        return true;
     }
 
     private static void FtsMatch(SatsaviContext ctx, Mem[] args)

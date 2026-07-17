@@ -1,0 +1,276 @@
+using System.Buffers.Binary;
+
+namespace SatsaviDB.Vdbe;
+
+internal sealed class SorterSpillState : IDisposable
+{
+    private const int MemHeaderSize = 28;
+    private const MemFlags OwnershipFlags = MemFlags.Dyn | MemFlags.Static | MemFlags.Ephem;
+
+    private readonly SorterState _owner;
+    private readonly int _stride;
+    private readonly List<SpillRun> _runs = [];
+    private FileStream? _merged;
+    private long[]? _rowOffsets;
+    private Mem[]? _loadedRow;
+    private int _loadedRowIndex = -1;
+    private bool _disposed;
+
+    internal int TotalRunCount { get; private set; }
+
+    internal SorterSpillState(SorterState owner, int stride)
+    {
+        _owner = owner;
+        _stride = stride;
+    }
+
+    internal bool IsMerged => _merged != null;
+
+    internal void AddRun(Mem[] rows, int[] sortedIndices, int rowCount)
+    {
+        ThrowIfDisposed();
+        var run = new SpillRun(CreateTemporaryStream(randomAccess: false), rowCount, _stride);
+        try
+        {
+            for (int i = 0; i < rowCount; i++)
+            {
+                int rowIndex = sortedIndices[i];
+                WriteRow(run.Stream, rows.AsSpan(rowIndex * _stride, _stride));
+            }
+            run.Stream.Flush();
+            run.Stream.Position = 0;
+            _runs.Add(run);
+            TotalRunCount++;
+        }
+        catch
+        {
+            run.Dispose();
+            throw;
+        }
+    }
+
+    internal void CompleteMerge(int totalRows)
+    {
+        ThrowIfDisposed();
+        if (_merged != null)
+            return;
+
+        FileStream merged = CreateTemporaryStream(randomAccess: true);
+        long[] offsets = new long[totalRows];
+        var queue = new PriorityQueue<SpillRun, SpillRun>(
+            _runs.Count,
+            new SpillRunComparer(_owner));
+        try
+        {
+            foreach (SpillRun run in _runs)
+            {
+                if (run.MoveNext())
+                    queue.Enqueue(run, run);
+            }
+
+            int outputRow = 0;
+            while (queue.TryDequeue(out SpillRun? run, out _))
+            {
+                offsets[outputRow++] = merged.Position;
+                WriteRow(merged, run.CurrentRow);
+                if (run.MoveNext())
+                    queue.Enqueue(run, run);
+            }
+
+            if (outputRow != totalRows)
+                throw new InvalidDataException(
+                    $"External sorter merged {outputRow} rows; expected {totalRows}.");
+
+            merged.Flush();
+            merged.Position = 0;
+            _merged = merged;
+            _rowOffsets = offsets;
+            _loadedRow = new Mem[_stride];
+        }
+        catch
+        {
+            merged.Dispose();
+            throw;
+        }
+        finally
+        {
+            foreach (SpillRun run in _runs)
+                run.Dispose();
+            _runs.Clear();
+        }
+    }
+
+    internal Span<Mem> ReadRow(int rowIndex)
+    {
+        ThrowIfDisposed();
+        if (_merged == null || _rowOffsets == null || _loadedRow == null)
+            throw new InvalidOperationException("External sort has not completed its merge.");
+        if ((uint)rowIndex >= (uint)_rowOffsets.Length)
+            throw new ArgumentOutOfRangeException(nameof(rowIndex));
+
+        if (_loadedRowIndex != rowIndex)
+        {
+            long offset = _rowOffsets[rowIndex];
+            if (_merged.Position != offset)
+                _merged.Position = offset;
+            ReadRow(_merged, _loadedRow);
+            _loadedRowIndex = rowIndex;
+        }
+        return _loadedRow;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        foreach (SpillRun run in _runs)
+            run.Dispose();
+        _runs.Clear();
+        _merged?.Dispose();
+        _merged = null;
+        _rowOffsets = null;
+        if (_loadedRow != null)
+        {
+            for (int i = 0; i < _loadedRow.Length; i++)
+                _loadedRow[i].Release();
+            _loadedRow = null;
+        }
+    }
+
+    private static FileStream CreateTemporaryStream(bool randomAccess)
+    {
+        string path = Path.Combine(
+            Path.GetTempPath(),
+            $"satsavidb-sort-{Guid.NewGuid():N}.tmp");
+        FileOptions options = FileOptions.DeleteOnClose |
+            (randomAccess ? FileOptions.RandomAccess : FileOptions.SequentialScan);
+        return new FileStream(
+            path,
+            FileMode.CreateNew,
+            FileAccess.ReadWrite,
+            FileShare.Read | FileShare.Delete,
+            64 * 1024,
+            options);
+    }
+
+    private static void WriteRow(FileStream stream, ReadOnlySpan<Mem> row)
+    {
+        for (int i = 0; i < row.Length; i++)
+            WriteMem(stream, in row[i]);
+    }
+
+    private static void ReadRow(FileStream stream, Mem[] row)
+    {
+        for (int i = 0; i < row.Length; i++)
+            ReadMem(stream, ref row[i]);
+    }
+
+    private static void WriteMem(FileStream stream, in Mem value)
+    {
+        int payloadLength = value.Z == null ? 0 : Math.Max(value.N, 0);
+        Span<byte> header = stackalloc byte[MemHeaderSize];
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            header,
+            (ushort)(value.Flags & ~OwnershipFlags));
+        header[2] = value.Enc;
+        header[3] = value.ESubtype;
+        BinaryPrimitives.WriteInt32LittleEndian(header[4..], value.NZero);
+        BinaryPrimitives.WriteInt64LittleEndian(header[8..], value.I);
+        BinaryPrimitives.WriteInt64LittleEndian(
+            header[16..],
+            BitConverter.DoubleToInt64Bits(value.R));
+        BinaryPrimitives.WriteInt32LittleEndian(header[24..], payloadLength);
+        stream.Write(header);
+        if (payloadLength > 0)
+            stream.Write(value.Z!.AsSpan(0, payloadLength));
+    }
+
+    private static void ReadMem(FileStream stream, ref Mem value)
+    {
+        Span<byte> header = stackalloc byte[MemHeaderSize];
+        stream.ReadExactly(header);
+        MemFlags flags = (MemFlags)BinaryPrimitives.ReadUInt16LittleEndian(header);
+        byte encoding = header[2];
+        byte subtype = header[3];
+        int zeroCount = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
+        long integer = BinaryPrimitives.ReadInt64LittleEndian(header[8..]);
+        double real = BitConverter.Int64BitsToDouble(
+            BinaryPrimitives.ReadInt64LittleEndian(header[16..]));
+        int payloadLength = BinaryPrimitives.ReadInt32LittleEndian(header[24..]);
+        if (payloadLength < 0)
+            throw new InvalidDataException("External sorter encountered a negative payload length.");
+
+        if (payloadLength > 0)
+        {
+            Span<byte> destination = value.PrepareBlobWrite(payloadLength);
+            stream.ReadExactly(destination);
+            value.Flags = flags | MemFlags.Dyn;
+        }
+        else
+        {
+            value.Release();
+            value.Flags = flags;
+            value.Z = null;
+            value.N = 0;
+        }
+        value.I = integer;
+        value.R = real;
+        value.NZero = zeroCount;
+        value.Enc = encoding;
+        value.ESubtype = subtype;
+    }
+
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    private sealed class SpillRun : IDisposable
+    {
+        private readonly Mem[] _currentRow;
+        private int _remaining;
+
+        internal SpillRun(FileStream stream, int rowCount, int stride)
+        {
+            Stream = stream;
+            _remaining = rowCount;
+            _currentRow = new Mem[stride];
+        }
+
+        internal FileStream Stream { get; }
+        internal ReadOnlySpan<Mem> CurrentRow => _currentRow;
+
+        internal bool MoveNext()
+        {
+            if (_remaining == 0)
+                return false;
+            ReadRow(Stream, _currentRow);
+            _remaining--;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _currentRow.Length; i++)
+                _currentRow[i].Release();
+            Stream.Dispose();
+        }
+    }
+
+    private sealed class SpillRunComparer : IComparer<SpillRun>
+    {
+        private readonly SorterState _owner;
+
+        internal SpillRunComparer(SorterState owner) => _owner = owner;
+
+        public int Compare(SpillRun? left, SpillRun? right)
+        {
+            if (ReferenceEquals(left, right)) return 0;
+            if (left == null) return -1;
+            if (right == null) return 1;
+            return _owner.CompareRows(left.CurrentRow, right.CurrentRow);
+        }
+    }
+}
