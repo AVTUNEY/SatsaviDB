@@ -212,7 +212,7 @@ public sealed class SatsaviCommand : IDisposable
         if (pages > int.MaxValue)
             throw new SatsaviException("PRAGMA cache_size value is too large.");
 
-        Connection!.Btree?.SetCacheSize((int)pages);
+        Connection!.PageCacheSizePages = Math.Max(1, (int)pages);
         InvalidateCachesAfterExecution(planAffecting: false, dataAffecting: false);
         return true;
     }

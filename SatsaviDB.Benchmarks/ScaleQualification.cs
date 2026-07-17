@@ -13,11 +13,22 @@ internal static class ScaleQualification
     internal static int Run(string[] args)
     {
         var options = ScaleOptions.Parse(args);
-        string directory = options.Directory ?? Path.Combine(
-            Path.GetTempPath(), $"satsavidb-scale-{Guid.NewGuid():N}");
+        string databasePath;
+        string directory;
+        if (options.ReadersOnly)
+        {
+            databasePath = Path.GetFullPath(options.DatabasePath!);
+            directory = Path.GetDirectoryName(databasePath)!;
+        }
+        else
+        {
+            directory = options.Directory ?? Path.Combine(
+                Path.GetTempPath(), $"satsavidb-scale-{Guid.NewGuid():N}");
+            databasePath = Path.Combine(directory, "scale.satsavi");
+        }
         Directory.CreateDirectory(directory);
-        string databasePath = Path.Combine(directory, "scale.satsavi");
-        string outputPath = options.OutputPath ?? Path.Combine(directory, "scale-results.json");
+        string outputPath = options.OutputPath ?? Path.Combine(directory,
+            options.ReadersOnly ? "reader-results.json" : "scale-results.json");
         var report = new ScaleReport
         {
             StartedUtc = DateTimeOffset.UtcNow,
@@ -26,6 +37,7 @@ internal static class ScaleQualification
             ReaderCount = options.ReaderCount,
             WriterCount = options.WriterCount,
             DatabasePath = databasePath,
+            ReadersOnly = options.ReadersOnly,
             IngestOnly = options.IngestOnly,
             IngestLayout = options.IngestLayout,
             KeyOrder = options.RandomKeys ? "random" : "sequential",
@@ -44,7 +56,28 @@ internal static class ScaleQualification
                 $"SatsaviDB scale qualification | rows={options.Rows:N0} batch={options.BatchSize:N0} " +
                 $"readers={options.ReaderCount} writers={options.WriterCount} " +
                 $"cache_pages={report.CachePages} reader_cache_pages={report.ReaderCachePages} " +
-                $"database={databasePath}");
+                $"mode={(options.ReadersOnly ? "readers-only" : "full")} database={databasePath}");
+
+            if (options.ReadersOnly)
+            {
+                if (!File.Exists(databasePath))
+                    throw new FileNotFoundException(
+                        "Reader-only qualification database does not exist.", databasePath);
+                using (var connection = OpenExisting(databasePath, report.ReaderCachePages))
+                {
+                    connection.ExecuteNonQuery("PRAGMA query_only=1");
+                    ValidateCount(connection, options.Rows);
+                }
+                ForceFullCollection();
+                report.Measurements.Add(MeasureConcurrentReaders(databasePath, options));
+                report.DatabaseBytes = FileSize(databasePath);
+                report.WalBytes = FileSize(databasePath + "-wal");
+                report.Status = "passed";
+                report.CompletedUtc = DateTimeOffset.UtcNow;
+                WriteReport(report, outputPath);
+                PrintSummary(report, outputPath);
+                return 0;
+            }
 
             using (var connection = Open(databasePath, options.CachePages))
             {
@@ -179,7 +212,7 @@ internal static class ScaleQualification
         finally
         {
             BenchmarkDiagnostics.Enabled = false;
-            if (!options.KeepDatabase)
+            if (!options.KeepDatabase && !options.ReadersOnly)
             {
                 try { Directory.Delete(directory, recursive: true); }
                 catch { }
@@ -189,24 +222,26 @@ internal static class ScaleQualification
 
     private static SatsaviConnection Open(string path, int cachePages = 0)
     {
-        var connection = new SatsaviConnection(path);
+        var connection = new SatsaviConnection(path)
+        {
+            PageCacheSizePages = cachePages > 0 ? cachePages : 2_000,
+        };
         connection.Open();
         connection.ExecuteNonQuery("PRAGMA journal_mode=WAL");
         connection.ExecuteNonQuery("PRAGMA synchronous=FULL");
-        if (cachePages > 0)
-            connection.ExecuteNonQuery($"PRAGMA cache_size={cachePages}");
         connection.BusyTimeout = 30_000;
         return connection;
     }
 
     private static SatsaviConnection OpenExisting(string path, int cachePages = 0)
     {
-        var connection = new SatsaviConnection(path);
+        var connection = new SatsaviConnection(path)
+        {
+            PageCacheSizePages = cachePages > 0 ? cachePages : 2_000,
+        };
         connection.Open();
         connection.BusyTimeout = 30_000;
         connection.ExecuteNonQuery("PRAGMA synchronous=FULL");
-        if (cachePages > 0)
-            connection.ExecuteNonQuery($"PRAGMA cache_size={cachePages}");
         return connection;
     }
 
@@ -931,6 +966,8 @@ internal static class ScaleQualification
         internal string? OutputPath { get; private init; }
         internal bool KeepDatabase { get; private init; }
         internal bool IngestOnly { get; private init; }
+        internal bool ReadersOnly { get; private init; }
+        internal string? DatabasePath { get; private init; }
         internal string IngestLayout { get; private init; } = "two-index";
         internal bool RandomKeys { get; private init; }
 
@@ -950,6 +987,8 @@ internal static class ScaleQualification
             string? output = null;
             bool keep = false;
             bool ingestOnly = false;
+            bool readersOnly = false;
+            string? databasePath = null;
             string ingestLayout = "two-index";
             bool randomKeys = false;
             for (int i = 0; i < args.Length; i++)
@@ -968,6 +1007,8 @@ internal static class ScaleQualification
                 else if (args[i] == "--output" && i + 1 < args.Length) output = args[++i];
                 else if (args[i] == "--keep-database") keep = true;
                 else if (args[i] == "--ingest-only") ingestOnly = true;
+                else if (args[i] == "--readers-only") readersOnly = true;
+                else if (args[i] == "--database" && i + 1 < args.Length) databasePath = args[++i];
                 else if (args[i] == "--ingest-layout" && i + 1 < args.Length)
                     ingestLayout = args[++i].ToLowerInvariant();
                 else if (args[i] == "--random-keys") randomKeys = true;
@@ -975,6 +1016,12 @@ internal static class ScaleQualification
             if (ingestLayout is not ("heap" or "primary-key" or "one-index" or "two-index"))
                 throw new ArgumentException(
                     "--ingest-layout must be heap, primary-key, one-index, or two-index.");
+            if (readersOnly && string.IsNullOrWhiteSpace(databasePath))
+                throw new ArgumentException(
+                    "--readers-only requires --database <existing-path>.");
+            if (readersOnly && ingestOnly)
+                throw new ArgumentException(
+                    "--readers-only and --ingest-only cannot be combined.");
             return new ScaleOptions
             {
                 Rows = Math.Max(1, rows),
@@ -993,6 +1040,8 @@ internal static class ScaleQualification
                 OutputPath = output,
                 KeepDatabase = keep,
                 IngestOnly = ingestOnly,
+                ReadersOnly = readersOnly,
+                DatabasePath = databasePath,
                 IngestLayout = ingestLayout,
                 RandomKeys = randomKeys,
             };
@@ -1010,6 +1059,7 @@ internal static class ScaleQualification
         public int ReaderCount { get; set; }
         public int WriterCount { get; set; }
         public string DatabasePath { get; set; } = string.Empty;
+        public bool ReadersOnly { get; set; }
         public bool IngestOnly { get; set; }
         public string IngestLayout { get; set; } = string.Empty;
         public string KeyOrder { get; set; } = string.Empty;

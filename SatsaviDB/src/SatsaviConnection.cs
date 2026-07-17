@@ -11,6 +11,7 @@ namespace SatsaviDB;
 
 public sealed class SatsaviConnection : IDisposable
 {
+    private const int DefaultPageCacheSizePages = 2_000;
     private static readonly StringInterningPool _stringPool = new();
     public static Func<string, IVirtualFileSystem>? VirtualFileSystemFactory { get; set; }
 
@@ -47,6 +48,7 @@ public sealed class SatsaviConnection : IDisposable
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     private int _busyTimeout;
+    private int _pageCacheSizePages = DefaultPageCacheSizePages;
     public bool EnableQueryPlanCache { get; set; } = true;
     public QueryPlanCache QueryPlanCache => _queryPlanCache;
     public int BusyTimeout
@@ -56,6 +58,24 @@ public sealed class SatsaviConnection : IDisposable
         {
             _busyTimeout = Math.Max(0, value);
             _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the maximum number of database pages retained by this
+    /// connection's page cache. The setting may be applied before or after
+    /// <see cref="Open"/>. Lowering it releases eligible cached pages.
+    /// </summary>
+    public int PageCacheSizePages
+    {
+        get => _btree?.GetCacheSize() ?? _pageCacheSizePages;
+        set
+        {
+            if (value < 1)
+                throw new ArgumentOutOfRangeException(nameof(PageCacheSizePages), value,
+                    "Page cache size must be at least one page.");
+            _pageCacheSizePages = value;
+            _btree?.SetCacheSize(value);
         }
     }
 
@@ -232,6 +252,7 @@ public sealed class SatsaviConnection : IDisposable
                 throw new SatsaviException($"Cannot open database '{dataSource}'.", rc);
         }
 
+        _btree?.SetCacheSize(_pageCacheSizePages);
         _open = true;
         if (dataSource != ":memory:")
         {

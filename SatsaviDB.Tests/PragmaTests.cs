@@ -85,6 +85,23 @@ public sealed class PragmaExtrasTests : IDisposable
         DbHelper.Exec(_conn, "PRAGMA cache_size = 200");
         var r = DbHelper.Scalar(_conn, "PRAGMA cache_size");
         Assert.Equal("200", r);
+        Assert.Equal(200, _conn.PageCacheSizePages);
+    }
+
+    [Fact]
+    public void PageCacheSizePages_AppliesBeforeOpenAndAgreesWithPragma()
+    {
+        using var connection = new SatsaviConnection(":memory:")
+        {
+            PageCacheSizePages = 500,
+        };
+
+        connection.Open();
+
+        Assert.Equal(500, connection.PageCacheSizePages);
+        Assert.Equal(500L, connection.ExecuteScalar("PRAGMA cache_size"));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            connection.PageCacheSizePages = 0);
     }
 
     [Fact]
