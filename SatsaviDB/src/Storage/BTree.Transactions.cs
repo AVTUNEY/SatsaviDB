@@ -182,6 +182,12 @@ internal sealed partial class BTree
         return rc;
     }
 
+    internal void ReleaseIdleReadSnapshot()
+    {
+        if (InTrans == TransactionState.None)
+            Bt?.Pager?.ReleaseIdleReadSnapshot();
+    }
+
     internal ResultCode ReadSchemaCookie(out uint cookie)
     {
         cookie = 0;
@@ -275,6 +281,14 @@ internal sealed partial class BTree
     {
         nLog = nCkpt = 0;
         if (Bt?.Pager == null) return ResultCode.OK;
+        if (InTrans == TransactionState.Read &&
+            Db is not SatsaviConnection { InExplicitTransaction: true })
+        {
+            var endReadRc = Commit();
+            if (endReadRc != ResultCode.OK)
+                return endReadRc;
+        }
+        ReleaseIdleReadSnapshot();
         var rc = Bt.Pager.Checkpoint(mode, out nLog, out nCkpt, ownsWalWriter);
         if (rc != ResultCode.OK) return rc;
 

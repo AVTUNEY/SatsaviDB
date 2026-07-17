@@ -70,4 +70,31 @@ public sealed class SavepointTests : IDisposable
         var rows = DbHelper.Column(_conn, "SELECT id FROM t ORDER BY id");
         Assert.Equal(new[] { "1" }, rows);
     }
+
+    [Fact]
+    public void Savepoint_OpenDoesNotCopyTheEntireFileBackedPageCache()
+    {
+        var payload = new string('x', 1000);
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 400; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO t VALUES({i},'{payload}')");
+        DbHelper.Exec(_conn, "COMMIT");
+
+        using (var scan = _conn.CreateCommand())
+        {
+            scan.CommandText = "SELECT v FROM t";
+            using var reader = scan.ExecuteReader();
+            while (reader.Read())
+                _ = reader.GetBlobLength(0);
+        }
+
+        DbHelper.Exec(_conn, "BEGIN");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        DbHelper.Exec(_conn, "SAVEPOINT allocation_probe");
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        DbHelper.Exec(_conn, "ROLLBACK");
+
+        Assert.True(allocated < 32 * 1024,
+            $"Opening the savepoint allocated {allocated:N0} bytes.");
+    }
 }

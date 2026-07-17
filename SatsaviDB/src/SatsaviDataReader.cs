@@ -56,6 +56,18 @@ public sealed class SatsaviDataReader : IDisposable
             InvalidateRowCaches();
             return true;
         }
+
+        if (result == StepResult.Error)
+        {
+            _done = true;
+            ClearCachedReferences();
+            ReleaseOperation();
+            throw new SatsaviException(
+                _stmt.ErrMsg ?? "Error executing statement.",
+                _stmt.ErrorCode,
+                _stmt.ExtendedErrorCode);
+        }
+
         _done = true;
         ClearCachedReferences();
         ReleaseOperation();
@@ -174,15 +186,13 @@ public sealed class SatsaviDataReader : IDisposable
 
     public IEnumerable<Dictionary<string, object?>> Rows()
     {
-        do
+        while (Read())
         {
-            if (!_hasRow) yield break;
             var row = new Dictionary<string, object?>(_fieldCount, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < _fieldCount; i++)
                 row[GetName(i)] = GetValue(i);
             yield return row;
         }
-        while (Read());
     }
 
     public void Dispose()

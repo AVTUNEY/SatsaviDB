@@ -12,12 +12,8 @@ public sealed partial class VdbeExecutor
             var encoded = op.P4.Z;
             if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
             {
-                int sep1 = encoded.IndexOf('\x01');
-                string tableName = sep1 >= 0 ? encoded[..sep1] : "";
-                string rest = sep1 >= 0 ? encoded[(sep1 + 1)..] : encoded;
-                int sep2 = rest.IndexOf('\x02');
-                string whenSql = sep2 >= 0 ? rest[..sep2] : "";
-                string sql = sep2 >= 0 ? rest[(sep2 + 1)..] : rest;
+                var commands = GetOrCreateTriggerCommands(trigConn, encoded);
+                string tableName = commands.TableName;
 
                 int newBase = op.P1;
                 int nCols2 = op.P2;
@@ -61,12 +57,9 @@ public sealed partial class VdbeExecutor
                         }
 
                         bool shouldFire = true;
-                        if (!string.IsNullOrEmpty(whenSql))
+                        if (commands.WhenCommand != null)
                         {
-                            using var whenCmd = trigConn.CreateCommand();
-                            whenCmd.BypassOperationLease = true;
-                            whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
-                            var whenResult = whenCmd.ExecuteScalar();
+                            var whenResult = commands.WhenCommand.ExecuteScalar();
                             shouldFire = whenResult switch
                             {
                                 null => false,
@@ -79,13 +72,8 @@ public sealed partial class VdbeExecutor
 
                         try
                         {
-                            if (shouldFire && !string.IsNullOrEmpty(sql))
-                            {
-                                using var trigCmd = trigConn.CreateCommand();
-                                trigCmd.BypassOperationLease = true;
-                                trigCmd.CommandText = sql;
-                                trigCmd.ExecuteNonQuery();
-                            }
+                            if (shouldFire && commands.BodyCommand != null)
+                                commands.BodyCommand.ExecuteNonQuery();
                         }
                         finally
                         {
@@ -98,12 +86,9 @@ public sealed partial class VdbeExecutor
                 else
                 {
                     bool shouldFire = true;
-                    if (!string.IsNullOrEmpty(whenSql))
+                    if (commands.WhenCommand != null)
                     {
-                        using var whenCmd = trigConn.CreateCommand();
-                        whenCmd.BypassOperationLease = true;
-                        whenCmd.CommandText = $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
-                        var whenResult = whenCmd.ExecuteScalar();
+                        var whenResult = commands.WhenCommand.ExecuteScalar();
                         shouldFire = whenResult switch
                         {
                             null => false,
@@ -114,19 +99,62 @@ public sealed partial class VdbeExecutor
                         };
                     }
 
-                    if (shouldFire && !string.IsNullOrEmpty(sql))
-                    {
-                        using var trigCmd = trigConn.CreateCommand();
-                        trigCmd.BypassOperationLease = true;
-                        trigCmd.CommandText = sql;
-                        trigCmd.ExecuteNonQuery();
-                    }
+                    if (shouldFire && commands.BodyCommand != null)
+                        commands.BodyCommand.ExecuteNonQuery();
                 }
             }
 
             break;
 
         } while (false);
+    }
+
+    private TriggerCommandSet GetOrCreateTriggerCommands(
+        global::SatsaviDB.SatsaviConnection connection, string encoded)
+    {
+        if (_frame.TriggerCommands.TryGetValue(encoded, out var cached))
+            return cached;
+
+        int sep1 = encoded.IndexOf('\x01');
+        string tableName = sep1 >= 0 ? encoded[..sep1] : string.Empty;
+        string rest = sep1 >= 0 ? encoded[(sep1 + 1)..] : encoded;
+        int sep2 = rest.IndexOf('\x02');
+        string whenSql = sep2 >= 0 ? rest[..sep2] : string.Empty;
+        string sql = sep2 >= 0 ? rest[(sep2 + 1)..] : rest;
+
+        SatsaviCommand? whenCommand = null;
+        SatsaviCommand? bodyCommand = null;
+        try
+        {
+            if (!string.IsNullOrEmpty(whenSql))
+            {
+                whenCommand = connection.CreateCommand();
+                whenCommand.BypassOperationLease = true;
+                whenCommand.CommandText =
+                    $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
+            }
+            if (!string.IsNullOrEmpty(sql))
+            {
+                bodyCommand = connection.CreateCommand();
+                bodyCommand.BypassOperationLease = true;
+                bodyCommand.CommandText = sql;
+            }
+
+            var commands = new TriggerCommandSet
+            {
+                TableName = tableName,
+                WhenCommand = whenCommand,
+                BodyCommand = bodyCommand,
+            };
+            _frame.TriggerCommands.Add(encoded, commands);
+            return commands;
+        }
+        catch
+        {
+            whenCommand?.Dispose();
+            bodyCommand?.Dispose();
+            throw;
+        }
     }
 
     private void ExecuteSubquery(in VdbeOp op, Mem[] aMem)

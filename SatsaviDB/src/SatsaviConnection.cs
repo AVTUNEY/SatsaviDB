@@ -153,10 +153,12 @@ public sealed class SatsaviConnection : IDisposable
                 cur.Close();
             }
 
-            GlobalConfig.Instance.Statistics.RecordTableStatistics(new TableStatistics(table.Name)
+            var statistics = new TableStatistics(table.Name)
             {
                 RowCount = rowCount
-            });
+            };
+            table.Statistics = statistics;
+            GlobalConfig.Instance.Statistics.RecordTableStatistics(statistics);
         }
     }
 

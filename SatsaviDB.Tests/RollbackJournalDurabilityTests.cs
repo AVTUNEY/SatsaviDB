@@ -8,6 +8,64 @@ namespace SatsaviDB.Tests;
 public sealed class RollbackJournalDurabilityTests
 {
     [Fact]
+    public void RollbackJournalCommit_WritesDirtyPagesInsteadOfEntireCache()
+    {
+        var metrics = new CountingVfsMetrics();
+        SatsaviConnection.VirtualFileSystemFactory = _ =>
+            new CountingVfs(new DefaultVfs(), metrics);
+        var tempDir = Path.Combine(
+            Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid()}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "dirty-pages.satsavi");
+        SatsaviConnection? conn = null;
+
+        try
+        {
+            conn = DbHelper.OpenFile(dbPath);
+            DbHelper.Exec(conn, "PRAGMA cache_size=100");
+            DbHelper.Exec(conn,
+                "CREATE TABLE dirty_page_probe(id INTEGER PRIMARY KEY, payload TEXT)");
+
+            using (var transaction = conn.BeginTransaction())
+            {
+                for (int i = 1; i <= 400; i++)
+                    DbHelper.Exec(conn,
+                        $"INSERT INTO dirty_page_probe VALUES ({i}, '{new string('x', 1000)}')");
+                transaction.Commit();
+            }
+
+            Assert.Equal("400", DbHelper.Scalar(conn,
+                "SELECT COUNT(*) FROM dirty_page_probe"));
+            Assert.Equal(new string('x', 1000), DbHelper.Scalar(conn,
+                "SELECT payload FROM dirty_page_probe WHERE id=200"));
+
+            using (var scan = conn.CreateCommand())
+            {
+                scan.CommandText = "SELECT payload FROM dirty_page_probe";
+                using var reader = scan.ExecuteReader();
+                while (reader.Read())
+                    _ = reader.GetBlobLength(0);
+            }
+
+            var before = metrics.Snapshot();
+            DbHelper.Exec(conn,
+                "UPDATE dirty_page_probe SET payload='changed' WHERE id=200");
+            var delta = metrics.Snapshot() - before;
+
+            Assert.True(delta.WriteCalls <= 20,
+                $"One-row update issued {delta.WriteCalls} writes.");
+            Assert.Equal("changed", DbHelper.Scalar(conn,
+                "SELECT payload FROM dirty_page_probe WHERE id=200"));
+        }
+        finally
+        {
+            SatsaviConnection.VirtualFileSystemFactory = null;
+            conn?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void RollbackJournalCommit_UsesFullSyncForJournalAndDatabase()
     {
         var metrics = new CountingVfsMetrics();

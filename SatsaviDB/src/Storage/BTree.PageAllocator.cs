@@ -211,10 +211,20 @@ internal sealed partial class BTree
             }
         }
 
+        if (bt.Page1?.DbPage == null)
+            return ResultCode.Corrupt;
+
+        if (!bt.Pager!.UsesWal)
+        {
+            var headerWriteRc = bt.Pager.Write(bt.Page1.DbPage);
+            if (headerWriteRc != ResultCode.OK)
+                return headerWriteRc;
+        }
+
         bt.NPage++;
         pgno = bt.NPage;
 
-        var rc = bt.Pager!.Get(pgno, out var dbPage, PagerGetFlags.NoContent);
+        var rc = bt.Pager.Get(pgno, out var dbPage, PagerGetFlags.NoContent);
         if (rc != ResultCode.OK) { bt.NPage--; return rc; }
 
         rc = bt.Pager.Write(dbPage!);

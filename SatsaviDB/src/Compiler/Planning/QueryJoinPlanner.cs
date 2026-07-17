@@ -168,7 +168,7 @@ public class QueryJoinPlanner
             return DEFAULT_CARDINALITY;
 
 
-        var stats = GlobalConfig.Instance.Statistics.GetTableStatistics(ti.Name);
+        var stats = ti.Statistics;
         if (stats != null && stats.RowCount > 0)
         {
             return stats.RowCount;

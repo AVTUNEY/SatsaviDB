@@ -14,7 +14,9 @@ public sealed class SatsaviCommand : IDisposable
     private bool _disposed;
     private bool _isDdlStatement;
     private bool _isDmlStatement;
-    private Action? _exitOperationCallback;
+    private Action? _releaseReaderOperationCallback;
+    private IDisposable? _readerWriterGate;
+    private SatsaviConnection? _readerConnection;
     private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
@@ -75,13 +77,27 @@ public sealed class SatsaviCommand : IDisposable
         var connection = Connection!;
         if (!BypassOperationLease) connection.YieldWriterOwnership();
         if (!BypassOperationLease) connection.EnterOperation();
+        IDisposable? writerGate = null;
         try
         {
+            if (!BypassOperationLease && RequiresWriterOwnership())
+                writerGate = connection.EnterWriterGate(
+                    retainForConnection: !_isDmlStatement,
+                    attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
-            var releaseOperation = BypassOperationLease
-                ? NoopReleaseOperation
-                : (_exitOperationCallback ??= connection.ExitOperation);
+            Action releaseOperation;
+            if (BypassOperationLease)
+            {
+                releaseOperation = NoopReleaseOperation;
+            }
+            else
+            {
+                _readerWriterGate = writerGate;
+                _readerConnection = connection;
+                writerGate = null;
+                releaseOperation = _releaseReaderOperationCallback ??= ReleaseReaderOperation;
+            }
             if (_cachedReader == null)
                 _cachedReader = new SatsaviDataReader(_compiled!,
                     releaseOperation);
@@ -92,6 +108,7 @@ public sealed class SatsaviCommand : IDisposable
         }
         catch
         {
+            writerGate?.Dispose();
             if (!BypassOperationLease) connection.ExitOperation();
             throw;
         }
@@ -352,17 +369,19 @@ public sealed class SatsaviCommand : IDisposable
             || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase);
     }
 
-    private void InvalidateCachesAfterExecution(bool planAffecting, bool dataAffecting)
+    private void InvalidateCachesAfterExecution(bool planAffecting, bool dataAffecting,
+        SatsaviConnection? executionConnection = null)
     {
         if (!planAffecting && !dataAffecting)
             return;
 
         if (dataAffecting)
         {
-            Connection?.InvalidateFtsCaches();
+            var connection = executionConnection ?? Connection;
+            connection?.InvalidateFtsCaches();
             QueryResultCache.Invalidate();
             GlobalConfig.Instance.QueryPlanCache.Clear();
-            Connection?.ClearQueryPlanCache();
+            connection?.ClearQueryPlanCache();
         }
 
         if (planAffecting)
@@ -370,10 +389,11 @@ public sealed class SatsaviCommand : IDisposable
             // The compiler has already applied this connection's DDL to its
             // in-memory schema. Mark the committed cookie as observed so the
             // next statement does not discard and reload that same schema.
-            Connection?.ObserveOwnSchemaCookie();
+            var connection = executionConnection ?? Connection;
+            connection?.ObserveOwnSchemaCookie();
             GlobalConfig.Instance.QueryPlanCache.Clear();
-            Connection?.ClearQueryPlanCache();
-            Connection?.InvalidateSchemaKey();
+            connection?.ClearQueryPlanCache();
+            connection?.InvalidateSchemaKey();
         }
     }
 
@@ -390,18 +410,44 @@ public sealed class SatsaviCommand : IDisposable
         EnsureConnection();
         var connection = Connection!;
         if (!BypassOperationLease) connection.EnterOperation();
+        IDisposable? writerGate = null;
         try
         {
+            if (!BypassOperationLease && RequiresWriterOwnership())
+                writerGate = connection.EnterWriterGate(
+                    retainForConnection: !_isDmlStatement,
+                    attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
             object? value = null;
-            if (_compiled!.Step() == StepResult.Row)
+            StepResult result = _compiled!.Step();
+            if (result == StepResult.Row)
+            {
                 value = _compiled.ColumnValue(0);
+                if (_isDmlStatement)
+                {
+                    do
+                    {
+                        result = _compiled.Step();
+                    } while (result == StepResult.Row);
+                }
+            }
+            string? errMsg = _compiled.ErrMsg;
+            int errorCode = _compiled.ErrorCode;
+            int extendedErrorCode = _compiled.ExtendedErrorCode;
             _compiled.Reset();
+
+            if (result == StepResult.Error)
+                throw new SatsaviException(
+                    errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
+
+            InvalidateCachesAfterExecution(
+                _isDdlStatement, _isDmlStatement, connection);
             return value;
         }
         finally
         {
+            writerGate?.Dispose();
             if (!BypassOperationLease) connection.ExitOperation();
         }
     }
@@ -498,7 +544,10 @@ public sealed class SatsaviCommand : IDisposable
         _isDdlStatement = false;
         _isDmlStatement = false;
         BypassOperationLease = false;
-        _exitOperationCallback = null;
+        _releaseReaderOperationCallback = null;
+        _readerWriterGate?.Dispose();
+        _readerWriterGate = null;
+        _readerConnection = null;
         Connection = null;
         Transaction = null;
         Parameters.Clear();
@@ -529,6 +578,20 @@ public sealed class SatsaviCommand : IDisposable
         _cachedReader?.Dispose();
         if (!preserveReader)
             _cachedReader = null;
+    }
+
+    private void ReleaseReaderOperation()
+    {
+        var connection = Interlocked.Exchange(ref _readerConnection, null);
+        try
+        {
+            InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _readerWriterGate, null)?.Dispose();
+            connection?.ExitOperation();
+        }
     }
 
     private void ReleaseCompiled()
