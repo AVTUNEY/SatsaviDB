@@ -6,6 +6,44 @@ namespace SatsaviDB.Tests;
 public sealed class ConfirmedPerformanceRegressionTests
 {
     [Fact]
+    public void Reopen_SimpleSchemaFastPathPreservesColumnConstraints()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(), $"satsavidb-simple-schema-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "simple.satsavi");
+        try
+        {
+            using (var connection = new SatsaviConnection(path))
+            {
+                connection.Open();
+                connection.ExecuteNonQuery(
+                    "CREATE TABLE simple_rows(" +
+                    "id INTEGER PRIMARY KEY, code TEXT NOT NULL, amount INTEGER)");
+                connection.ExecuteNonQuery(
+                    "INSERT INTO simple_rows VALUES (1, 'one', 7)");
+            }
+
+            using var reopened = new SatsaviConnection(path);
+            reopened.Open();
+            var table = reopened.Schema.FindTable("simple_rows");
+            Assert.NotNull(table);
+            Assert.Equal(0, table.PkColumnIndex);
+            Assert.True(table.Columns[0].PrimaryKey);
+            Assert.True(table.Columns[1].NotNull);
+            Assert.Equal("one", reopened.ExecuteScalar(
+                "SELECT code FROM simple_rows WHERE id = 1"));
+            Assert.Throws<SatsaviException>(() => reopened.ExecuteNonQuery(
+                "INSERT INTO simple_rows VALUES (2, NULL, 8)"));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); }
+            catch { }
+        }
+    }
+
+    [Fact]
     public void Reopen_PreservesColumnMetadataAndRowidSeekPlan()
     {
         string directory = Path.Combine(

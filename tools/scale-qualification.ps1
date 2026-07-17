@@ -10,6 +10,9 @@ param(
     [switch]$ReadersOnly,
     [switch]$SortOnly,
     [switch]$ScanOnly,
+    [switch]$OpenOnly,
+    [ValidateRange(1, 10000)]
+    [int]$OpenOperations = 100,
     [string]$Database,
     [switch]$KeepDatabase,
     [switch]$NoBuild
@@ -38,6 +41,8 @@ $reportPath = Join-Path $resolvedOutput $(if ($ReadersOnly) {
     "$Profile-sort-results.json"
 } elseif ($ScanOnly) {
     "$Profile-scan-results.json"
+} elseif ($OpenOnly) {
+    "$Profile-open-results.json"
 } else {
     "$Profile-results.json"
 })
@@ -47,16 +52,17 @@ $scaleArgs = @(
     "-c", $Configuration, "--no-build", "--", "--scale",
     "--rows", $rows, "--cache-pages", $CachePages,
     "--reader-cache-pages", $ReaderCachePages,
+    "--open-operations", $OpenOperations,
     "--output", $reportPath
 )
-if ($ReadersOnly -or $SortOnly -or $ScanOnly) {
+if ($ReadersOnly -or $SortOnly -or $ScanOnly -or $OpenOnly) {
     if ([string]::IsNullOrWhiteSpace($Database)) {
-        throw "-ReadersOnly, -SortOnly, and -ScanOnly require -Database <existing-path>."
+        throw "Read-only qualification modes require -Database <existing-path>."
     }
-    if (([int]$ReadersOnly.IsPresent + [int]$SortOnly.IsPresent + [int]$ScanOnly.IsPresent) -gt 1) {
-        throw "-ReadersOnly, -SortOnly, and -ScanOnly cannot be combined."
+    if (([int]$ReadersOnly.IsPresent + [int]$SortOnly.IsPresent + [int]$ScanOnly.IsPresent + [int]$OpenOnly.IsPresent) -gt 1) {
+        throw "Read-only qualification modes cannot be combined."
     }
-    $modeArgument = if ($ReadersOnly) { "--readers-only" } elseif ($SortOnly) { "--sort-only" } else { "--scan-only" }
+    $modeArgument = if ($ReadersOnly) { "--readers-only" } elseif ($SortOnly) { "--sort-only" } elseif ($ScanOnly) { "--scan-only" } else { "--open-only" }
     $scaleArgs += @($modeArgument, "--database", [System.IO.Path]::GetFullPath($Database))
 } else {
     $scaleArgs += @("--directory", $runDirectory)
@@ -69,7 +75,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $report = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
 if ($report.Status -ne "passed") { throw "Scale qualification did not pass." }
 if ([long]$report.Rows -ne $rows) { throw "Scale report row count does not match the selected profile." }
-$minimumMeasurements = if ($ScanOnly) { 3 } elseif ($ReadersOnly -or $SortOnly) { 1 } else { 14 }
+$minimumMeasurements = if ($ScanOnly) { 3 } elseif ($ReadersOnly -or $SortOnly -or $OpenOnly) { 1 } else { 14 }
 if (@($report.Measurements).Count -lt $minimumMeasurements) {
     throw "Scale report is missing required measurements."
 }

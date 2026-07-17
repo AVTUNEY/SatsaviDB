@@ -396,7 +396,9 @@ public sealed class SatsaviConnection : IDisposable
                     if (Schema.FindTable(name) != null)
                         throw new SatsaviException($"Malformed schema: duplicate table '{name}'.", ResultCode.Corrupt);
 
-                    var ti = ParseCreateTable(sql, name, (int)rootPage);
+                    TableInfo? ti;
+                    if (!TryParseSimpleCreateTable(sql, name, (int)rootPage, out ti))
+                        ti = ParseCreateTable(sql, name, (int)rootPage);
                     if (ti == null)
                         throw new SatsaviException($"Malformed schema row for table '{name}'.", ResultCode.Corrupt);
                     Schema.AddTable(ti);
@@ -857,17 +859,25 @@ public sealed class SatsaviConnection : IDisposable
                 !TryReadSimpleToken(ref definition, out var typeName) ||
                 !IsSimpleIdentifier(columnName) ||
                 !IsSimpleIdentifier(typeName) ||
-                !IsSupportedSimpleColumnTail(definition))
+                !TryParseSimpleColumnTail(
+                    definition,
+                    out bool notNull,
+                    out bool primaryKey))
             {
                 return false;
             }
 
-            parsed.Columns.Add(new ColumnInfo
+            var column = new ColumnInfo
             {
                 Name = columnName.ToString(),
                 TypeName = typeName.ToString(),
                 Index = columnIndex++,
-            });
+                NotNull = notNull,
+                PrimaryKey = primaryKey,
+            };
+            parsed.Columns.Add(column);
+            if (primaryKey && parsed.PkColumnIndex < 0)
+                parsed.PkColumnIndex = column.Index;
         }
 
         if (parsed.Columns.Count == 0)
@@ -899,15 +909,26 @@ public sealed class SatsaviConnection : IDisposable
         return true;
     }
 
-    private static bool IsSupportedSimpleColumnTail(ReadOnlySpan<char> tail)
+    private static bool TryParseSimpleColumnTail(
+        ReadOnlySpan<char> tail,
+        out bool notNull,
+        out bool primaryKey)
     {
+        notNull = false;
+        primaryKey = false;
         tail = tail.Trim();
         while (!tail.IsEmpty)
         {
             if (tail.StartsWith("PRIMARY KEY", StringComparison.OrdinalIgnoreCase))
+            {
+                primaryKey = true;
                 tail = tail["PRIMARY KEY".Length..].TrimStart();
+            }
             else if (tail.StartsWith("NOT NULL", StringComparison.OrdinalIgnoreCase))
+            {
+                notNull = true;
                 tail = tail["NOT NULL".Length..].TrimStart();
+            }
             else if (tail.StartsWith("UNIQUE", StringComparison.OrdinalIgnoreCase))
                 tail = tail["UNIQUE".Length..].TrimStart();
             else

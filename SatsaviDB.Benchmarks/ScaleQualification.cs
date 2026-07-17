@@ -16,7 +16,7 @@ internal static class ScaleQualification
         var options = ScaleOptions.Parse(args);
         string databasePath;
         string directory;
-        if (options.ReadersOnly || options.SortOnly || options.ScanOnly)
+        if (options.ReadersOnly || options.SortOnly || options.ScanOnly || options.OpenOnly)
         {
             databasePath = Path.GetFullPath(options.DatabasePath!);
             directory = Path.GetDirectoryName(databasePath)!;
@@ -31,7 +31,8 @@ internal static class ScaleQualification
         string outputPath = options.OutputPath ?? Path.Combine(directory,
             options.ReadersOnly ? "reader-results.json" :
             options.SortOnly ? "sort-results.json" :
-            options.ScanOnly ? "scan-results.json" : "scale-results.json");
+            options.ScanOnly ? "scan-results.json" :
+            options.OpenOnly ? "open-results.json" : "scale-results.json");
         var report = new ScaleReport
         {
             StartedUtc = DateTimeOffset.UtcNow,
@@ -43,6 +44,7 @@ internal static class ScaleQualification
             ReadersOnly = options.ReadersOnly,
             SortOnly = options.SortOnly,
             ScanOnly = options.ScanOnly,
+            OpenOnly = options.OpenOnly,
             IngestOnly = options.IngestOnly,
             IngestLayout = options.IngestLayout,
             KeyOrder = options.RandomKeys ? "random" : "sequential",
@@ -61,7 +63,7 @@ internal static class ScaleQualification
                 $"SatsaviDB scale qualification | rows={options.Rows:N0} batch={options.BatchSize:N0} " +
                 $"readers={options.ReaderCount} writers={options.WriterCount} " +
                 $"cache_pages={report.CachePages} reader_cache_pages={report.ReaderCachePages} " +
-                $"mode={(options.ReadersOnly ? "readers-only" : options.SortOnly ? "sort-only" : options.ScanOnly ? "scan-only" : "full")} " +
+                $"mode={(options.ReadersOnly ? "readers-only" : options.SortOnly ? "sort-only" : options.ScanOnly ? "scan-only" : options.OpenOnly ? "open-only" : "full")} " +
                 $"database={databasePath}");
 
             if (options.ReadersOnly)
@@ -150,6 +152,28 @@ internal static class ScaleQualification
                             (reader.GetString(2)?.Length ?? 0),
                         options.Rows));
                 }
+                report.DatabaseBytes = FileSize(databasePath);
+                report.WalBytes = FileSize(databasePath + "-wal");
+                report.Status = "passed";
+                report.CompletedUtc = DateTimeOffset.UtcNow;
+                WriteReport(report, outputPath);
+                PrintSummary(report, outputPath);
+                return 0;
+            }
+
+            if (options.OpenOnly)
+            {
+                if (!File.Exists(databasePath))
+                    throw new FileNotFoundException(
+                        "Open-only qualification database does not exist.", databasePath);
+                using (var connection = OpenExisting(databasePath, report.CachePages))
+                {
+                    connection.ExecuteNonQuery("PRAGMA query_only=1");
+                    ValidateCount(connection, options.Rows);
+                }
+                ForceFullCollection();
+                report.Measurements.Add(MeasureColdOpens(databasePath, options, executeLookup: false));
+                report.Measurements.Add(MeasureColdOpens(databasePath, options, executeLookup: true));
                 report.DatabaseBytes = FileSize(databasePath);
                 report.WalBytes = FileSize(databasePath + "-wal");
                 report.Status = "passed";
@@ -292,7 +316,7 @@ internal static class ScaleQualification
         finally
         {
             BenchmarkDiagnostics.Enabled = false;
-            if (!options.KeepDatabase && !options.ReadersOnly && !options.SortOnly && !options.ScanOnly)
+            if (!options.KeepDatabase && !options.ReadersOnly && !options.SortOnly && !options.ScanOnly && !options.OpenOnly)
             {
                 try { Directory.Delete(directory, recursive: true); }
                 catch { }
@@ -472,6 +496,84 @@ internal static class ScaleQualification
             }
             return hits ? options.PointOperations : 0;
         }, latencies: latencies, checksum: () => checksum);
+    }
+
+    private static ScaleMeasurement MeasureColdOpens(
+        string databasePath,
+        ScaleOptions options,
+        bool executeLookup)
+    {
+        var latencies = new double[options.OpenOperations];
+        long readCalls = 0;
+        long writeCalls = 0;
+        long syncCalls = 0;
+        long bytesRead = 0;
+        long bytesWritten = 0;
+        long checksum = 0;
+        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        int gen0 = GC.CollectionCount(0);
+        int gen1 = GC.CollectionCount(1);
+        int gen2 = GC.CollectionCount(2);
+        long workingSet = Process.GetCurrentProcess().WorkingSet64;
+        var stopwatch = Stopwatch.StartNew();
+        for (int i = 0; i < options.OpenOperations; i++)
+        {
+            long key = 1 + ((long)i * 104_729 % options.Rows);
+            long started = Stopwatch.GetTimestamp();
+            using var connection = new SatsaviConnection(databasePath)
+            {
+                PageCacheSizePages = options.CachePages > 0
+                    ? options.CachePages
+                    : DefaultWriterCachePages,
+                BusyTimeout = 30_000,
+            };
+            connection.Open();
+            if (connection.Schema.FindTable("scale_rows") == null)
+                throw new InvalidDataException("Cold open did not load scale_rows metadata.");
+            if (executeLookup)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT amount FROM scale_rows WHERE id = ?1";
+                command.Parameters.AddWithValue("?1", key);
+                object? value = command.ExecuteScalar();
+                if (value == null)
+                    throw new InvalidDataException($"Cold-open lookup missed row {key}.");
+                long amount = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+                long expected = (key * 37) % 100_000;
+                if (amount != expected)
+                    throw new InvalidDataException(
+                        $"Cold-open lookup returned {amount} for row {key}; expected {expected}.");
+                checksum += amount;
+            }
+            else
+            {
+                checksum += connection.Schema.AllTables().Count();
+            }
+            SatsaviStorageMetrics metrics = connection.GetStorageMetrics();
+            readCalls += metrics.ReadCalls;
+            writeCalls += metrics.WriteCalls;
+            syncCalls += metrics.SyncCalls;
+            bytesRead += metrics.BytesRead;
+            bytesWritten += metrics.BytesWritten;
+            latencies[i] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
+        stopwatch.Stop();
+        var aggregate = new SatsaviStorageMetrics(
+            0, 0, 0, 0, 0, 0, 0, 0,
+            readCalls, writeCalls, syncCalls, bytesRead, bytesWritten);
+        return CreateMeasurement(
+            executeLookup ? "cold-open-point-lookup" : "cold-connection-open",
+            options.OpenOperations,
+            options.OpenOperations,
+            stopwatch.Elapsed,
+            latencies,
+            GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore,
+            GC.CollectionCount(0) - gen0,
+            GC.CollectionCount(1) - gen1,
+            GC.CollectionCount(2) - gen2,
+            Process.GetCurrentProcess().WorkingSet64 - workingSet,
+            aggregate,
+            checksum);
     }
 
     private static ScaleMeasurement MeasureSecondaryRanges(
@@ -1036,6 +1138,7 @@ internal static class ScaleQualification
         internal int BatchSize { get; private init; } = 10_000;
         internal int PayloadBytes { get; private init; } = 128;
         internal int PointOperations { get; private init; } = 5_000;
+        internal int OpenOperations { get; private init; } = 100;
         internal int ConcurrentReadOperations { get; private init; } = 8_000;
         internal int ConcurrentWriteOperations { get; private init; } = 800;
         internal int ReaderCount { get; private init; } = 8;
@@ -1049,6 +1152,7 @@ internal static class ScaleQualification
         internal bool ReadersOnly { get; private init; }
         internal bool SortOnly { get; private init; }
         internal bool ScanOnly { get; private init; }
+        internal bool OpenOnly { get; private init; }
         internal string? DatabasePath { get; private init; }
         internal string IngestLayout { get; private init; } = "two-index";
         internal bool RandomKeys { get; private init; }
@@ -1059,6 +1163,7 @@ internal static class ScaleQualification
             int batch = 10_000;
             int payload = 128;
             int pointOperations = 5_000;
+            int openOperations = 100;
             int concurrentReads = 8_000;
             int concurrentWrites = 800;
             int readers = 8;
@@ -1072,6 +1177,7 @@ internal static class ScaleQualification
             bool readersOnly = false;
             bool sortOnly = false;
             bool scanOnly = false;
+            bool openOnly = false;
             string? databasePath = null;
             string ingestLayout = "two-index";
             bool randomKeys = false;
@@ -1081,6 +1187,7 @@ internal static class ScaleQualification
                 else if (args[i] == "--batch-size" && i + 1 < args.Length) int.TryParse(args[++i], out batch);
                 else if (args[i] == "--payload-bytes" && i + 1 < args.Length) int.TryParse(args[++i], out payload);
                 else if (args[i] == "--point-operations" && i + 1 < args.Length) int.TryParse(args[++i], out pointOperations);
+                else if (args[i] == "--open-operations" && i + 1 < args.Length) int.TryParse(args[++i], out openOperations);
                 else if (args[i] == "--concurrent-read-operations" && i + 1 < args.Length) int.TryParse(args[++i], out concurrentReads);
                 else if (args[i] == "--concurrent-write-operations" && i + 1 < args.Length) int.TryParse(args[++i], out concurrentWrites);
                 else if (args[i] == "--readers" && i + 1 < args.Length) int.TryParse(args[++i], out readers);
@@ -1094,6 +1201,7 @@ internal static class ScaleQualification
                 else if (args[i] == "--readers-only") readersOnly = true;
                 else if (args[i] == "--sort-only") sortOnly = true;
                 else if (args[i] == "--scan-only") scanOnly = true;
+                else if (args[i] == "--open-only") openOnly = true;
                 else if (args[i] == "--database" && i + 1 < args.Length) databasePath = args[++i];
                 else if (args[i] == "--ingest-layout" && i + 1 < args.Length)
                     ingestLayout = args[++i].ToLowerInvariant();
@@ -1105,27 +1213,34 @@ internal static class ScaleQualification
             if (readersOnly && string.IsNullOrWhiteSpace(databasePath))
                 throw new ArgumentException(
                     "--readers-only requires --database <existing-path>.");
-            if (readersOnly && (ingestOnly || sortOnly || scanOnly))
+            if (readersOnly && (ingestOnly || sortOnly || scanOnly || openOnly))
                 throw new ArgumentException(
                     "--readers-only cannot be combined with another qualification mode.");
             if (sortOnly && string.IsNullOrWhiteSpace(databasePath))
                 throw new ArgumentException(
                     "--sort-only requires --database <existing-path>.");
-            if (sortOnly && (readersOnly || ingestOnly || scanOnly))
+            if (sortOnly && (readersOnly || ingestOnly || scanOnly || openOnly))
                 throw new ArgumentException(
                     "--sort-only cannot be combined with another qualification mode.");
             if (scanOnly && string.IsNullOrWhiteSpace(databasePath))
                 throw new ArgumentException(
                     "--scan-only requires --database <existing-path>.");
-            if (scanOnly && (readersOnly || sortOnly || ingestOnly))
+            if (scanOnly && (readersOnly || sortOnly || ingestOnly || openOnly))
                 throw new ArgumentException(
                     "--scan-only cannot be combined with another qualification mode.");
+            if (openOnly && string.IsNullOrWhiteSpace(databasePath))
+                throw new ArgumentException(
+                    "--open-only requires --database <existing-path>.");
+            if (openOnly && (readersOnly || sortOnly || scanOnly || ingestOnly))
+                throw new ArgumentException(
+                    "--open-only cannot be combined with another qualification mode.");
             return new ScaleOptions
             {
                 Rows = Math.Max(1, rows),
                 BatchSize = Math.Max(1, batch),
                 PayloadBytes = Math.Clamp(payload, 0, 1_048_576),
                 PointOperations = Math.Max(1, pointOperations),
+                OpenOperations = Math.Clamp(openOperations, 1, 10_000),
                 ConcurrentReadOperations = Math.Max(1, concurrentReads),
                 ConcurrentWriteOperations = Math.Max(1, concurrentWrites),
                 ReaderCount = Math.Clamp(readers, 1, 64),
@@ -1141,6 +1256,7 @@ internal static class ScaleQualification
                 ReadersOnly = readersOnly,
                 SortOnly = sortOnly,
                 ScanOnly = scanOnly,
+                OpenOnly = openOnly,
                 DatabasePath = databasePath,
                 IngestLayout = ingestLayout,
                 RandomKeys = randomKeys,
@@ -1162,6 +1278,7 @@ internal static class ScaleQualification
         public bool ReadersOnly { get; set; }
         public bool SortOnly { get; set; }
         public bool ScanOnly { get; set; }
+        public bool OpenOnly { get; set; }
         public bool IngestOnly { get; set; }
         public string IngestLayout { get; set; } = string.Empty;
         public string KeyOrder { get; set; } = string.Empty;

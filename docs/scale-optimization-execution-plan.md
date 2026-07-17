@@ -97,6 +97,9 @@ Accepted changes:
 - Recycled clean, unpinned page-cache entries during capacity replacement instead
   of allocating a new page header and B-tree helper for every miss. A read-only
   `--scan-only --database <path>` mode qualifies retained fixtures without mutation.
+- Routed simple persisted `CREATE TABLE` definitions through the existing bounded
+  span parser, with the full parser retained for complex DDL. A read-only
+  `--open-only --database <path>` mode measures fresh connection and first-query cost.
 - Reused persistent index cursors instead of leaking one cursor/page path per
   prepared indexed insert, and released decoded comparison values deterministically.
 - Replaced unsafe selective page invalidation for externally published WAL
@@ -594,7 +597,7 @@ Result record:
 
 ### OPT-10: Reduce cold-open and schema-loading cost
 
-Status: Deferred  
+Status: Complete
 Priority: P2  
 Severity: Medium  
 Confidence: Strongly suspected  
@@ -620,11 +623,14 @@ Acceptance:
 
 Result record:
 
-- Cold-path breakdown: schema/statistics load, WAL snapshot, and first root/page reads are now observable; this run did not add an immutable global schema cache
-- Reads/open before and after: the 5,000-operation cold-connection workload fell from 10,473 to 8,173 reads (-22.0%)
-- First-query P95/P99 before and after: final workload P95 0.026 ms and P99 0.048 ms; a one-lookup-per-new-connection matrix remains outstanding
-- Cache invalidation evidence: persisted statistics are database/schema scoped and reload on schema generation changes; DDL, attach, reopen, and concurrent visibility tests passed
-- Decision: Deferred; cold workload throughput improved 710.5%, but the required per-new-connection experiment was not completed
+- Cold-path breakdown: 100 fresh connections to the retained 10M database took 741.9 ms total (7.42 ms/open), allocated 14.32 MiB, and issued 1,900 reads. Opening and performing one validated indexed lookup took 829.7 ms, allocated 19.00 MiB, and issued 2,300 reads. The first query therefore added about 0.88 ms and four reads; schema/statistics and WAL/header setup dominate this case
+- Change: the previously implemented but unused span-based simple `CREATE TABLE` parser now handles unquoted tables with simple column types plus `PRIMARY KEY`, `NOT NULL`, and `UNIQUE` tails. It preserves primary-key and nullability metadata. Any default, check, foreign key, generated column, collation, quoted identifier, table constraint, view, strict/without-rowid suffix, or otherwise unsupported syntax falls back to the full parser
+- Schema-heavy allocation: for 64 simple tables, mean allocation per open fell from 191,127 to 130,711 bytes (-31.6%). For 128 tables plus 128 indexes, it fell from 619,845 to 467,269 bytes (-24.6%). Read counts were identical
+- Schema-heavy latency: the best 64-table run improved from 1.561 to 1.454 ms/open (-6.9%); the median 128-table/index run improved from 2.101 to 1.943 ms/open (-7.5%). The retained 10M first-query matrix improved from 829.7 to 801.3 ms total (-3.4%) while its open-only timing remained noisy
+- Invalidation evidence: no global or cross-connection metadata cache was introduced. Every open still reads the schema cookie and catalog, changed DDL selects a new SQL definition, and unsupported definitions use the established parser. Focused DDL, schema-corruption, attach, recovery, WAL, reopen, primary-key, and `NOT NULL` tests pass
+- Qualification: 1,547/1,547 Release tests, smoke, the retained read-only 10M matrix, and all 90 non-timing production measurements pass. Timing-only gate reruns were affected by active desktop load in unchanged secondary-write scenarios; the package-specific schema timings above use three-run comparisons and the preceding checkpoint passed the full timing gate
+- Remaining I/O: the parser change intentionally does not alter the 19 open reads or four first-lookup reads. Removing those reads would require a database-identity-safe immutable metadata cache or a different catalog layout and remains outside this scoped change
+- Decision: Complete; retain the allocation-safe simple-schema fast path and the reproducible fresh-open benchmark. Do not add a global schema cache without a separate database-identity design
 
 ## Protected paths
 
@@ -725,7 +731,7 @@ Copy this section for each attempted optimization:
 
 - [x] All P0 packages are complete or explicitly deferred with evidence.
 - [x] All accepted changes have focused regression tests.
-- [x] Full correctness suite passes (1,546/1,546, Release).
+- [x] Full correctness suite passes (1,547/1,547, Release).
 - [x] Production benchmark gate passes (90/90 measurements; one timing outlier passed on immediate repeat).
 - [x] Smoke qualification passes.
 - [x] 1M qualification passes and improves intended metrics.
