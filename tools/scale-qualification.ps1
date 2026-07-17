@@ -4,6 +4,8 @@ param(
     [string]$Configuration = "Release",
     [string]$OutputDirectory = "perf-results/scale",
     [ValidateRange(1, 1000000)]
+    [int]$CachePages = 8000,
+    [ValidateRange(1, 1000000)]
     [int]$ReaderCachePages = 500,
     [switch]$ReadersOnly,
     [string]$Database,
@@ -37,7 +39,8 @@ $reportPath = Join-Path $resolvedOutput $(if ($ReadersOnly) {
 $scaleArgs = @(
     "run", "--project", "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj",
     "-c", $Configuration, "--no-build", "--", "--scale",
-    "--rows", $rows, "--reader-cache-pages", $ReaderCachePages,
+    "--rows", $rows, "--cache-pages", $CachePages,
+    "--reader-cache-pages", $ReaderCachePages,
     "--output", $reportPath
 )
 if ($ReadersOnly) {

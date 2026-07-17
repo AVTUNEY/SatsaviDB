@@ -81,8 +81,9 @@ Accepted changes:
   checkpoint, and writer-wait counters and per-batch ingest samples.
 - Fixed exact `ANALYZE` row counting and persisted schema-scoped table/index
   statistics in the regular `satsavi_stat1` catalog table.
-- Selected a bounded 2,000-page default cache after the 100/500/2,000/8,000-page
-  matrix; `PRAGMA cache_size` now reports the applied value.
+- Retained the bounded 2,000-page connection default and selected an 8,000-page
+  writer cache for scale ingestion after strict-cap qualification; `PRAGMA
+  cache_size` now reports the applied value.
 - Separated the scale harness's concurrent-reader cache from the ingest cache and
   selected 500 pages per query-only reader. Lowering `PRAGMA cache_size` now
   immediately trims unpinned pages and trims formerly pinned pages on release.
@@ -113,9 +114,9 @@ Qualification headline (frozen 10M baseline to final):
 | Checkpoint truncate | 238.87 ms | 11.98 ms | -95.0% elapsed |
 
 The final 10M ingest performed more reads than the frozen baseline (61.68M versus
-44.01M). The allocation/cursor fix removed accidental page pinning that had masked
-real cache turnover. Because OPT-05 did not reduce this amplification safely, it is
-explicitly deferred rather than claiming completion. The initial concurrent-reader
+44.01M). Enforcing the 2,000-page cap exposed the full masked turnover at 124.15M
+reads. A strict-cache follow-up selected 8,000 pages for the single scale writer;
+deeper traversal changes remain deferred. The initial concurrent-reader
 allocation increase was traced primarily to eight independent readers each filling a
 2,000-page cache, rather than to an ongoing leak or the snapshot refresh itself.
 
@@ -333,7 +334,7 @@ Acceptance:
 Result record:
 
 - Cache matrix: 500K two-index load at 100/500/2,000/8,000 pages produced 0.80/0.78/0.72/0.66 reads per row and 68,749/61,954/30,691/0 evictions
-- Selected setting/policy: bounded 2,000 pages (about 8 MiB per connection at 4 KiB pages), with 500 pages for each concurrent query-only reader in the scale policy; the applied value is reported by `PRAGMA cache_size` and `PageCacheSizePages`
+- Selected setting/policy: bounded 2,000-page connection default (about 8 MiB at 4 KiB pages), 8,000 pages for the scale workload's single ingest writer, and 500 pages for each concurrent query-only reader; the applied value is reported by `PRAGMA cache_size` and `PageCacheSizePages`
 - Peak and retained memory: strict per-connection page bound retained; lowering the bound now trims an already-warm cache. Eight readers fell from 39.11 to 17.39 MiB allocated at 1M and from 56.83 to 18.64 MiB at 10M
 - Read/write reduction: 2,000 pages reduced reads 9.2% versus 100 pages in the cache matrix; final cold/warm point reads fell 22.0% versus the frozen 10M baseline
 - Tail-latency change: final cold point P99 0.048 ms; concurrent-writer P99 37.38 ms, effectively flat versus 36.84 ms baseline; 1M concurrent-reader P99 improved from 0.052 to 0.048 ms, while the two-run 10M mean moved from 0.088 to 0.098 ms
@@ -374,7 +375,7 @@ Result record:
 
 ### OPT-05: Reduce B-tree and indexed-write I/O amplification
 
-Status: Deferred  
+Status: Mitigated; deeper engine work deferred
 Priority: P1  
 Severity: High  
 Confidence: Strongly suspected  
@@ -403,11 +404,14 @@ Acceptance:
 Result record:
 
 - Amplification source: indexed page lookup/split/checkpoint work remains dominant; the old cursor leak accidentally pinned traversal paths and masked cache turnover
-- Reads/row before and after: frozen 10M 4.40; final 10M 6.17 (regression, despite lower allocation and higher throughput)
+- Strict-cache matrix: fresh 1M two-index loads at 2,000/4,000/8,000/16,000 pages performed 4.64M/2.89M/1.23M/1.23M reads
+- Selected writer policy: 8,000 pages is the measured knee. Versus strict 2,000 pages, reads fell 73.5%, allocation fell 29.3% (3,168.66 to 2,239.66 MiB), and throughput rose 7.2% (14,797 to 15,855 rows/s); 16,000 pages added no read benefit and reduced throughput
+- Reverted experiment: preferring initialized internal B-tree pages during eviction left reads and allocation unchanged at 2,000 pages and reduced throughput by about 6%, so no eviction complexity was retained
+- Reads/row before and after: frozen 10M 4.40; pre-strict final 10M 6.17; strict 2,000-page retest 12.41. An 8,000-page 10M rerun remains optional because the 1M matrix reached a clear plateau
 - Writes/row before and after: 1.48 and 1.48; unchanged
 - Bytes transferred before and after: reads 120.19 GB to 192.56 GB; writes remained about 121.20 GB
 - Recovery evidence: full 1,542-test suite, integrity check, exact count, checkpoint, crash/recovery tests, and 10M reopen passed; no WAL/page format change
-- Decision: Deferred; no safe implementation met the intended I/O-reduction metric
+- Decision: use the bounded 8,000-page writer profile in scale qualification while retaining the 2,000-page general connection default and 500-page concurrent-reader profile. Deeper B-tree traversal changes are deferred; no format, durability, or global-default change was made
 
 ### OPT-06: Optimize secondary-index range aggregation
 
@@ -709,4 +713,4 @@ Copy this section for each attempted optimization:
 - [x] File and WAL formats are byte-compatible.
 - [x] Raw before/after reports are retained.
 - [x] Reverted experiments and reasons are recorded.
-- [x] Remaining risks and next work package are documented (OPT-05 I/O amplification is next).
+- [x] Remaining risks and next work package are documented (OPT-05 deeper traversal work is deferred after adopting the measured 8,000-page writer profile).

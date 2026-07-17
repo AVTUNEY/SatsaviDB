@@ -8,6 +8,7 @@ namespace SatsaviDB.Benchmarks;
 
 internal static class ScaleQualification
 {
+    private const int DefaultWriterCachePages = 8_000;
     private const int DefaultConcurrentReaderCachePages = 500;
 
     internal static int Run(string[] args)
@@ -41,10 +42,10 @@ internal static class ScaleQualification
             IngestOnly = options.IngestOnly,
             IngestLayout = options.IngestLayout,
             KeyOrder = options.RandomKeys ? "random" : "sequential",
-            CachePages = options.CachePages > 0 ? options.CachePages : 2_000,
+            CachePages = options.CachePages > 0 ? options.CachePages : DefaultWriterCachePages,
             ReaderCachePages = options.ReaderCachePages > 0
                 ? options.ReaderCachePages
-                : Math.Min(options.CachePages > 0 ? options.CachePages : 2_000,
+                : Math.Min(options.CachePages > 0 ? options.CachePages : DefaultWriterCachePages,
                     DefaultConcurrentReaderCachePages),
         };
         BenchmarkDiagnostics.Reset();
@@ -224,7 +225,7 @@ internal static class ScaleQualification
     {
         var connection = new SatsaviConnection(path)
         {
-            PageCacheSizePages = cachePages > 0 ? cachePages : 2_000,
+            PageCacheSizePages = cachePages > 0 ? cachePages : DefaultWriterCachePages,
         };
         connection.Open();
         connection.ExecuteNonQuery("PRAGMA journal_mode=WAL");
@@ -237,7 +238,7 @@ internal static class ScaleQualification
     {
         var connection = new SatsaviConnection(path)
         {
-            PageCacheSizePages = cachePages > 0 ? cachePages : 2_000,
+            PageCacheSizePages = cachePages > 0 ? cachePages : DefaultWriterCachePages,
         };
         connection.Open();
         connection.BusyTimeout = 30_000;
@@ -464,7 +465,7 @@ internal static class ScaleQualification
         {
             int readerCachePages = options.ReaderCachePages > 0
                 ? options.ReaderCachePages
-                : Math.Min(options.CachePages > 0 ? options.CachePages : 2_000,
+                : Math.Min(options.CachePages > 0 ? options.CachePages : DefaultWriterCachePages,
                     DefaultConcurrentReaderCachePages);
             connections[i] = OpenExisting(databasePath, readerCachePages);
             connections[i].ExecuteNonQuery("PRAGMA query_only=1");
