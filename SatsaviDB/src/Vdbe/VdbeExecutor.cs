@@ -209,6 +209,9 @@ public sealed partial class VdbeExecutor
         foreach (var stmt in _frame.PreparedStatements.Values)
             stmt.Dispose();
         _frame.PreparedStatements.Clear();
+        foreach (var commands in _frame.TriggerCommands.Values)
+            commands.Dispose();
+        _frame.TriggerCommands.Clear();
         _frame.BeginExecution();
     }
 

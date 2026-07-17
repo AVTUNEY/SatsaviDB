@@ -216,7 +216,7 @@ public static class PlanCostEstimator
         if (table == null)
             return DefaultTableRows;
 
-        var stats = SatsaviDB.GlobalConfig.Instance.Statistics.GetTableStatistics(table.Name);
+        var stats = table.Statistics;
         if (stats != null && stats.RowCount > 0)
             return stats.RowCount;
 

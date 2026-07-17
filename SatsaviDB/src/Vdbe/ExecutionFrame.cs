@@ -16,6 +16,7 @@ internal sealed class ExecutionFrame
     internal readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)>
         SubqueryCache = new();
     internal readonly Dictionary<string, SatsaviStatement> PreparedStatements = new();
+    internal readonly Dictionary<string, TriggerCommandSet> TriggerCommands = new();
     internal Utf8ConversionCache? Utf8Cache;
     internal Mem[]? SearchKeyBuffer;
     internal byte[]? OnceFlags;
@@ -155,5 +156,18 @@ internal sealed class ExecutionFrame
         Permutation = null;
         LastCompare = 0;
         HasRowidPayloadCaches = false;
+    }
+}
+
+internal sealed class TriggerCommandSet : IDisposable
+{
+    internal required string TableName { get; init; }
+    internal SatsaviCommand? WhenCommand { get; init; }
+    internal SatsaviCommand? BodyCommand { get; init; }
+
+    public void Dispose()
+    {
+        WhenCommand?.Dispose();
+        BodyCommand?.Dispose();
     }
 }

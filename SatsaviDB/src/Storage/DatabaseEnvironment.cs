@@ -189,6 +189,7 @@ internal sealed class DatabaseEnvironment
     private async Task RunBackgroundCheckpointWorker(int busyTimeoutMilliseconds)
     {
         long observedRequests = 0;
+        int busyRetriesRemaining = Math.Max(1, busyTimeoutMilliseconds / 25);
         try
         {
             while (true)
@@ -196,8 +197,12 @@ internal sealed class DatabaseEnvironment
                 // A short window coalesces commit bursts without delaying the
                 // committing thread or holding the database writer role.
                 await Task.Delay(5).ConfigureAwait(false);
-                observedRequests = Volatile.Read(ref _backgroundCheckpointRequests);
+                long currentRequests = Volatile.Read(ref _backgroundCheckpointRequests);
+                if (currentRequests != observedRequests)
+                    busyRetriesRemaining = Math.Max(1, busyTimeoutMilliseconds / 25);
+                observedRequests = currentRequests;
                 Interlocked.Increment(ref _backgroundCheckpointRuns);
+                bool checkpointBusy = false;
                 try
                 {
                     using var connection = new global::SatsaviDB.SatsaviConnection(Path)
@@ -207,18 +212,32 @@ internal sealed class DatabaseEnvironment
                     };
                     connection.WalAutoCheckpoint = 0;
                     connection.Open();
-                    connection.ExecuteQuery("PRAGMA wal_checkpoint");
-                    Interlocked.Increment(ref _backgroundCheckpointCompletions);
+                    var result = connection.Checkpoint(
+                        global::SatsaviDB.SatsaviCheckpointMode.Truncate);
+                    if (result.Busy)
+                    {
+                        Interlocked.Increment(ref _backgroundCheckpointBusy);
+                        checkpointBusy = true;
+                    }
+                    else
+                        Interlocked.Increment(ref _backgroundCheckpointCompletions);
                 }
                 catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
                 {
                     Interlocked.Increment(ref _backgroundCheckpointBusy);
+                    checkpointBusy = true;
                 }
                 catch
                 {
                     Interlocked.Increment(ref _backgroundCheckpointFailures);
                     // Checkpoint work is best-effort and must never turn an
                     // already committed transaction into an application error.
+                }
+
+                if (checkpointBusy && busyRetriesRemaining-- > 0)
+                {
+                    await Task.Delay(20).ConfigureAwait(false);
+                    continue;
                 }
 
                 if (observedRequests == Volatile.Read(ref _backgroundCheckpointRequests))

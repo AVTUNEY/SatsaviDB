@@ -226,7 +226,7 @@ internal static partial class PhysicalSelectCompiler
 
     private static bool ShouldUseRowidPayloadCache(TableInfo? innerTable)
         => innerTable != null &&
-           GlobalConfig.Instance.Statistics.GetTableStatistics(innerTable.Name)?.RowCount is > 0 and <= 512;
+           innerTable.Statistics?.RowCount is > 0 and <= 512;
 
     private static ushort RowidPayloadCacheMode(TableInfo? innerTable, IndexInfo? innerIndex = null)
         => ShouldUseRowidPayloadCache(innerTable) || ShouldUseRowidPayloadCache(innerIndex)

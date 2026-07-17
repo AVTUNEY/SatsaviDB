@@ -1,5 +1,7 @@
 namespace SatsaviDB.Compiler;
 
+using SatsaviDB.Utils.Statistics;
+
 public class ColumnInfo
 {
     public string Name = "";
@@ -46,6 +48,7 @@ public class TableInfo
     public string? Fts5VocabSource;
     public FtsIndex? FtsIndex;
     public RTreeIndex? RTreeIndex;
+    internal TableStatistics? Statistics;
 
     private Dictionary<string, int>? _colIndexCache;
     private int _colCacheVersion = -1;

@@ -370,7 +370,7 @@ public static class JoinOrderPlanner
 
     private static long EstimateTableRows(TableInfo table)
     {
-        var stats = SatsaviDB.GlobalConfig.Instance.Statistics.GetTableStatistics(table.Name);
+        var stats = table.Statistics;
         if (stats != null && stats.RowCount > 0)
             return stats.RowCount;
         return DefaultRows;

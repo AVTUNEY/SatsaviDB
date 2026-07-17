@@ -316,10 +316,19 @@ public sealed class WalPrototypeTests
                 foreach (var connection in connections)
                     connection.Dispose();
             }
-            Assert.True(SpinWait.SpinUntil(() =>
+            bool checkpointCompleted = SpinWait.SpinUntil(() =>
                 new FileInfo(dbPath + "-wal").Length == 32 &&
                 owner.GetStorageMetrics().BackgroundCheckpointCompletions > 0,
-                TimeSpan.FromSeconds(5)));
+                TimeSpan.FromSeconds(5));
+            var checkpointMetrics = owner.GetStorageMetrics();
+            Assert.True(checkpointCompleted,
+                $"WAL bytes={new FileInfo(dbPath + "-wal").Length}, " +
+                $"requests={checkpointMetrics.BackgroundCheckpointRequests}, " +
+                $"runs={checkpointMetrics.BackgroundCheckpointRuns}, " +
+                $"completed={checkpointMetrics.BackgroundCheckpointCompletions}, " +
+                $"busy={checkpointMetrics.BackgroundCheckpointBusy}, " +
+                $"failures={checkpointMetrics.BackgroundCheckpointFailures}, " +
+                $"ownerTxn={owner.Btree?.TxnState()}");
 
             Assert.Equal("80", DbHelper.Scalar(owner, "SELECT COUNT(*) FROM background_writers"));
             Assert.Equal("80", DbHelper.Scalar(owner, "SELECT COUNT(DISTINCT id) FROM background_writers"));

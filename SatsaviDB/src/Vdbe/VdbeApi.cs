@@ -66,11 +66,11 @@ public sealed class SatsaviStatement : IDisposable
 
     private void EndReadTransactionIfNeeded()
     {
-        if (_v.Btree?.TxnState() != (int)TransactionStatePublic.Read)
-            return;
         if (_v.Db is SatsaviConnection { InExplicitTransaction: true })
             return;
-        _v.Btree.Commit();
+        if (_v.Btree?.TxnState() == (int)TransactionStatePublic.Read)
+            _v.Btree.Commit();
+        _v.Btree?.ReleaseIdleReadSnapshot();
     }
 
     public void BindNull(int index)

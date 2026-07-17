@@ -160,6 +160,7 @@ internal sealed class Pager : IDisposable
     public uint PageSize => _pageSize;
     public bool IsReadonly => _readOnly;
     public bool IsMemdb => _memDb;
+    internal bool UsesWal => _journalMode == JournalMode.Wal;
     public string Filename => _filename;
     public string Journalname => _journalPath;
 
@@ -539,7 +540,7 @@ internal sealed class Pager : IDisposable
         while (_savepoints.Count < n)
         {
             var sp = new PagerSavepoint(_dbSize, _journalOff);
-            sp.PageSnapshot = _memDb ? _pcache.TakeWriteSnapshot(_dbSize) : _pcache.TakeSnapshot();
+            sp.PageSnapshot = _pcache.TakeWriteSnapshot(_dbSize);
             sp.MemSize = _dbSize;
             _savepoints.Add(sp);
         }
@@ -551,7 +552,7 @@ internal sealed class Pager : IDisposable
 
         int idx = _savepoints.FindIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         var sp = new PagerSavepoint(_dbSize, _journalOff) { Name = name };
-        sp.PageSnapshot = _memDb ? _pcache.TakeWriteSnapshot(_dbSize) : _pcache.TakeSnapshot();
+        sp.PageSnapshot = _pcache.TakeWriteSnapshot(_dbSize);
         sp.MemSize = _dbSize;
         if (idx >= 0)
         {
@@ -611,7 +612,7 @@ internal sealed class Pager : IDisposable
 
     public void TruncateImage(uint pages)
     {
-        if (_memDb)
+        if (_memDb || _savepoints.Count != 0)
         {
             foreach (var page in _pcache.AllPages())
             {
@@ -777,6 +778,15 @@ internal sealed class Pager : IDisposable
         }
     }
 
+    internal void ReleaseIdleReadSnapshot()
+    {
+        if (_state != PagerState.Reader)
+            return;
+
+        UnlockDb(LockType.None);
+        _state = PagerState.Open;
+    }
+
     public ResultCode BackupTo(
         string destinationPath,
         IProgress<SatsaviBackupProgress>? progress = null,
@@ -931,7 +941,7 @@ internal sealed class Pager : IDisposable
 
     public ResultCode MovePage(PgHdr pg, uint newPgno, bool isCommit)
     {
-        if (_memDb)
+        if (_memDb || _savepoints.Count != 0)
         {
             CaptureWriteSnapshots(pg);
             var destination = _pcache.Fetch(newPgno, create: false);
@@ -947,9 +957,8 @@ internal sealed class Pager : IDisposable
 
     private void CaptureWriteSnapshots(PgHdr page)
     {
-        if (!_memDb) return;
-
-        _pcache.CaptureSnapshotPage(_memTransactionSnapshot, page);
+        if (_memDb)
+            _pcache.CaptureSnapshotPage(_memTransactionSnapshot, page);
         foreach (var savepoint in _savepoints)
             _pcache.CaptureSnapshotPage(savepoint.PageSnapshot, page);
     }
@@ -1074,8 +1083,7 @@ internal sealed class Pager : IDisposable
 
     private ResultCode WriteDirtyPages()
     {
-        _ = _pcache.DirtyList();
-        foreach (var pg in _pcache.AllPages())
+        for (var pg = _pcache.DirtyList(); pg != null; pg = pg.DirtyNext)
         {
             if ((pg.Flags & PageFlags.DontWrite) != 0) continue;
             if (pg.Pgno == 0 || pg.Pgno > _dbSize) continue;
