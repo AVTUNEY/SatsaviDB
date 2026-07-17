@@ -13,6 +13,7 @@ internal sealed partial class BTree
 {
     private bool _statementSnapshotReady;
     private bool _writerCacheSafeForBegin;
+    private bool _snapshotCacheRefreshRequired;
 
     public long WalSnapshotVersion => Bt?.Pager?.WalSnapshotVersion ?? 0;
     internal ulong WalSnapshotSequence => Bt?.Pager?.WalSnapshotSequence ?? 0;
@@ -103,10 +104,15 @@ internal sealed partial class BTree
         if (bt.Pager!.IsMemdb)
             return ResultCode.OK;
 
+        forceCacheReload |= _snapshotCacheRefreshRequired;
+
         long priorWalVersion = bt.Pager!.WalSnapshotVersion;
+        ulong priorWalSequence = bt.Pager.WalSnapshotSequence;
         var rc = bt.Pager.RefreshWalSnapshot();
         if (rc != ResultCode.OK) return rc;
-        if (bt.Pager.WalSnapshotVersion == priorWalVersion)
+        bool versionChanged = bt.Pager.WalSnapshotVersion != priorWalVersion;
+        bool sequenceChanged = bt.Pager.WalSnapshotSequence != priorWalSequence;
+        if (!versionChanged && !sequenceChanged)
         {
             if (!forceCacheReload) return ResultCode.OK;
         }
@@ -119,24 +125,24 @@ internal sealed partial class BTree
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
             TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-            if (bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
-            {
-                if (pageOneChanged)
-                {
-                    bt.Page1?.DbPage?.Let(bt.Pager.Unref);
-                    bt.Page1 = null;
-                    bt.Pager.InvalidateCachedPage(1);
-                }
-                return ResultCode.OK;
-            }
+            // A changed leaf can depend on a separator or sibling image from
+            // an earlier publication. Invalidating only the pages in the most
+            // recent WAL delta can retain a stale traversal path after
+            // sustained concurrent commits. A new published reader snapshot
+            // therefore discards the complete B-tree page cache. Same-writer
+            // transactions still use the cache-safe begin path.
         }
 
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
         bt.Page1?.DbPage?.Let(bt.Pager.Unref);
         bt.Page1 = null;
         bt.Pager.ClearCache();
+        _snapshotCacheRefreshRequired = false;
         return ResultCode.OK;
     }
+
+    internal void RequireSnapshotCacheRefresh()
+        => _snapshotCacheRefreshRequired = true;
 
     public ResultCode RefreshWriterSnapshot()
     {

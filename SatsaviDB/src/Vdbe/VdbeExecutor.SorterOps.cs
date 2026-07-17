@@ -28,10 +28,22 @@ public sealed partial class VdbeExecutor
         }
 
         cursor.PSorter?.ReleaseBuffers();
+        bool requiresRandomAccess = false;
+        for (int i = 0; i < _v.NOp; i++)
+        {
+            VdbeOp candidate = _v.AOp[i];
+            if (candidate.Opcode == Opcode.SorterRow && candidate.P1 == cursorIndex)
+            {
+                requiresRandomAccess = true;
+                break;
+            }
+        }
+
         var sorter = new SorterState
         {
             NOrderBy = orderByCount,
             Collations = op.P4.P as string?[],
+            MaterializeMergedOutput = requiresRandomAccess,
         };
         sorter.SetPooledDesc(descending);
 

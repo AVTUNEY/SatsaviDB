@@ -671,14 +671,31 @@ internal static class PersistentIndexStore
                rightHeaderPosition < rightHeaderLength)
         {
             if (!TryReadVarint(left, ref leftHeaderPosition, out uint leftType) ||
-                !TryReadVarint(right, ref rightHeaderPosition, out uint rightType) ||
-                !TryDecodeField(left, leftType, ref leftOffset, out Mem leftValue) ||
-                !TryDecodeField(right, rightType, ref rightOffset, out Mem rightValue))
+                !TryReadVarint(right, ref rightHeaderPosition, out uint rightType))
             {
                 return left.SequenceCompareTo(right);
             }
 
-            int comparison = IndexInfo.CompareMemVal(in leftValue, in rightValue);
+            Mem leftValue = default;
+            Mem rightValue = default;
+            if (!TryDecodeField(left, leftType, ref leftOffset, out leftValue) ||
+                !TryDecodeField(right, rightType, ref rightOffset, out rightValue))
+            {
+                leftValue.Release();
+                rightValue.Release();
+                return left.SequenceCompareTo(right);
+            }
+
+            int comparison;
+            try
+            {
+                comparison = IndexInfo.CompareMemVal(in leftValue, in rightValue);
+            }
+            finally
+            {
+                leftValue.Release();
+                rightValue.Release();
+            }
             if (comparison != 0)
                 return comparedFields < index.Descending.Count && index.Descending[comparedFields]
                     ? -comparison

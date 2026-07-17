@@ -217,8 +217,8 @@ public static class PlanCostEstimator
             return DefaultTableRows;
 
         var stats = table.Statistics;
-        if (stats != null && stats.RowCount > 0)
-            return stats.RowCount;
+        if (stats != null)
+            return Math.Max(1, stats.RowCount);
 
         return DefaultTableRows;
     }

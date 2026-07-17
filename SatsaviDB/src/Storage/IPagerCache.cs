@@ -1,5 +1,13 @@
 namespace SatsaviDB.Storage;
 
+internal readonly record struct PagerCacheMetrics(
+    long Hits,
+    long Misses,
+    long Writes,
+    long Evictions,
+    int DirtyPages,
+    int CachedPages);
+
 internal interface IPagerCache
 {
     void Open(int szPage, int szExtra, bool purgeable, Func<PgHdr, bool>? xStress);
@@ -30,6 +38,7 @@ internal interface IPagerCache
     void RestoreSnapshot(object? snapshot);
     void ReleaseSnapshot(object? snapshot);
     (long Hits, long Misses, long Writes) GetStats();
+    PagerCacheMetrics GetOperationalMetrics();
     void ResetStats();
     void IncrementWriteCount();
 }

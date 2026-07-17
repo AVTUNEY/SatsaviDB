@@ -15,11 +15,13 @@ public readonly record struct SatsaviStorageMetrics(
     long BytesRead,
     long BytesWritten)
 {
+    internal long WalBytesAppended { get; init; }
     public int ActiveConnections { get; init; }
     public int WaitingWriters { get; init; }
     public int PeakWaitingWriters { get; init; }
     public long WriterAdmissions { get; init; }
     public long WriterQueueWaitMilliseconds { get; init; }
+    internal long WriterQueueWaitMicroseconds { get; init; }
     public long BackgroundCheckpointRequests { get; init; }
     public long BackgroundCheckpointRuns { get; init; }
     public long BackgroundCheckpointCompletions { get; init; }
@@ -37,6 +39,14 @@ public readonly record struct SatsaviStorageMetrics(
     public long WalStageMicroseconds { get; init; }
     public long WalPublishMicroseconds { get; init; }
     public long SnapshotRefreshMicroseconds { get; init; }
+    internal long WalLockHoldMicroseconds { get; init; }
+    internal long CacheHits { get; init; }
+    internal long CacheMisses { get; init; }
+    internal long CacheEvictions { get; init; }
+    internal int DirtyPages { get; init; }
+    internal int CachedPages { get; init; }
+    internal long BTreeSplits { get; init; }
+    internal long CheckpointPages { get; init; }
     public long WalBackpressureEvents { get; init; }
     public long WalBackpressureWaitMilliseconds { get; init; }
     public long WalBackpressureTimeouts { get; init; }

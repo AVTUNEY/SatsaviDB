@@ -81,6 +81,7 @@ internal sealed partial class BTree
 
     private ResultCode SplitAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx, byte[]? newBlobKey)
     {
+        Interlocked.Increment(ref Bt!.SplitCount);
         var page = cur.PPage!;
         var oldFlags = page.Flags;
         bool isLeaf = page.Leaf;
@@ -236,6 +237,7 @@ internal sealed partial class BTree
     private ResultCode SplitAndInsertInterior(BtCursor cur, byte[] dividerCell, byte[]? dividerBlobKey,
         ushort newCellIdx, uint newRightSiblingPgno)
     {
+        Interlocked.Increment(ref Bt!.SplitCount);
         var page = cur.PPage!;
 
         if (cur.IPage == 0)
@@ -348,13 +350,13 @@ internal sealed partial class BTree
             {
                 var (_, nb1) = ReadVarInt(cell, pos);
                 pos += nb1;
-                var (key, _) = ReadVarInt(cell, pos);
-                return key;
+                var (key, _) = ReadVarInt64(cell, pos);
+                return unchecked((long)key);
             }
             else
             {
-                var (key, _) = ReadVarInt(cell, pos);
-                return key;
+                var (key, _) = ReadVarInt64(cell, pos);
+                return unchecked((long)key);
             }
         }
         return 0;

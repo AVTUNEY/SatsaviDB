@@ -21,6 +21,9 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--scale", StringComparer.Ordinal))
+            return ScaleQualification.Run(args);
+
         if (args.Contains("--benchmarkdotnet", StringComparer.Ordinal))
         {
             BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(

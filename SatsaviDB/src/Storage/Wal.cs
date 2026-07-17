@@ -45,6 +45,8 @@ internal sealed class Wal
     private long _stageTicks;
     private long _publishTicks;
     private long _snapshotRefreshTicks;
+    private long _writeLockTicks;
+    private long _bytesAppended;
     private byte[]? _frameWriteBuffer;
     private byte[]? _batchWriteBuffer;
 
@@ -263,15 +265,23 @@ internal sealed class Wal
         finally { RecordTicks(ref _publishTicks, publishStarted); }
     }
 
-    internal ResultCode ObservePromotedBatch(uint requiredFrame)
+    internal ResultCode ObservePromotedBatch(
+        uint requiredFrame,
+        out bool includesLaterFrames)
     {
-        var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
-        if (published.Generation != _generation || published.Salt1 != _salt1 ||
-            published.Salt2 != _salt2 || published.CommittedFrame < requiredFrame)
-            return ResultCode.Busy;
-        _stagedSequence = 0;
+        includesLaterFrames = false;
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { return RefreshSnapshot(); }
+        try
+        {
+            var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+            if (published.Generation != _generation || published.Salt1 != _salt1 ||
+                published.Salt2 != _salt2 || published.CommittedFrame < requiredFrame)
+                return ResultCode.Busy;
+            includesLaterFrames = published.CommittedFrame > requiredFrame;
+
+            _stagedSequence = 0;
+            return RefreshSnapshot();
+        }
         finally { RecordTicks(ref _snapshotRefreshTicks, started); }
     }
 
@@ -400,6 +410,7 @@ internal sealed class Wal
 
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         _indexLock.EnterWriteLock();
+        long lockHeldStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             _nFrames++;
@@ -427,9 +438,11 @@ internal sealed class Wal
                 // fault campaigns. Production writes use one contiguous call.
                 rc = _fd.Write(hdr, FrameHeaderSize, offset);
                 if (rc != ResultCode.OK) { _nFrames--; return rc; }
+                Interlocked.Add(ref _bytesAppended, FrameHeaderSize);
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameHeaderWrite);
                 rc = _fd.Write(data, _pageSize, offset + FrameHeaderSize);
                 if (rc != ResultCode.OK) { _nFrames--; return rc; }
+                Interlocked.Add(ref _bytesAppended, _pageSize);
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalFrameDataWrite);
             }
             else
@@ -437,6 +450,7 @@ internal sealed class Wal
                 data.CopyTo(frame[FrameHeaderSize..]);
                 rc = _fd.Write(frame, frame.Length, offset);
                 if (rc != ResultCode.OK) { _nFrames--; return rc; }
+                Interlocked.Add(ref _bytesAppended, frame.Length);
             }
 
             _index[pgno] = frameNo;
@@ -448,6 +462,7 @@ internal sealed class Wal
         finally
         {
             _indexLock.ExitWriteLock();
+            RecordTicks(ref _writeLockTicks, lockHeldStarted);
             RecordTicks(ref _frameWriteTicks, started);
         }
     }
@@ -489,6 +504,7 @@ internal sealed class Wal
 
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         _indexLock.EnterWriteLock();
+        long lockHeldStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             uint firstFrame = _nFrames + 1;
@@ -517,6 +533,7 @@ internal sealed class Wal
             var writeRc = _fd.Write(_batchWriteBuffer.AsSpan(0, writeSize),
                 writeSize, FrameOffset(firstFrame));
             if (writeRc != ResultCode.OK) return writeRc;
+            Interlocked.Add(ref _bytesAppended, writeSize);
 
             frameNo = firstFrame;
             for (var pg = dirty; pg != null; pg = pg.DirtyNext)
@@ -533,18 +550,22 @@ internal sealed class Wal
         finally
         {
             _indexLock.ExitWriteLock();
+            RecordTicks(ref _writeLockTicks, lockHeldStarted);
             RecordTicks(ref _frameWriteTicks, started);
         }
     }
 
     internal (long FrameWriteMicroseconds, long SyncMicroseconds,
         long StageMicroseconds, long PublishMicroseconds,
-        long SnapshotRefreshMicroseconds) CommitTimingMetrics()
+        long SnapshotRefreshMicroseconds, long WriteLockMicroseconds,
+        long BytesAppended) CommitTimingMetrics()
         => (ToMicroseconds(Volatile.Read(ref _frameWriteTicks)),
             ToMicroseconds(Volatile.Read(ref _syncTicks)),
             ToMicroseconds(Volatile.Read(ref _stageTicks)),
             ToMicroseconds(Volatile.Read(ref _publishTicks)),
-            ToMicroseconds(Volatile.Read(ref _snapshotRefreshTicks)));
+            ToMicroseconds(Volatile.Read(ref _snapshotRefreshTicks)),
+            ToMicroseconds(Volatile.Read(ref _writeLockTicks)),
+            Interlocked.Read(ref _bytesAppended));
 
     private static void RecordTicks(ref long target, long started)
         => Interlocked.Add(ref target,
@@ -646,6 +667,7 @@ internal sealed class Wal
         }
 
         _indexLock.EnterWriteLock();
+        long lockHeldStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             bool hasReaders = TryGetOldestReaderFrame(out uint oldestReaderFrame);
@@ -751,6 +773,7 @@ internal sealed class Wal
         finally
         {
             _indexLock.ExitWriteLock();
+            RecordTicks(ref _writeLockTicks, lockHeldStarted);
             checkpointWriter?.Dispose();
         }
     }
@@ -838,6 +861,7 @@ internal sealed class Wal
         BinaryPrimitives.WriteUInt32BigEndian(hdr[28..], c2);
         var rc = _fd?.Write(hdr, WalHeaderSize, 0) ?? ResultCode.IoErr;
         if (rc != ResultCode.OK) return rc;
+        Interlocked.Add(ref _bytesAppended, WalHeaderSize);
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalHeaderWrite);
         return ResultCode.OK;
     }

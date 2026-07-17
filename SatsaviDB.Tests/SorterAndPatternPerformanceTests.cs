@@ -1,4 +1,5 @@
 using Xunit;
+using SatsaviDB.Diagnostics;
 using SatsaviDB.Vdbe;
 
 namespace SatsaviDB.Tests;
@@ -13,6 +14,8 @@ public sealed class SorterAndPatternPerformanceTests
         var row = new Mem[2];
         try
         {
+            BenchmarkDiagnostics.Reset();
+            BenchmarkDiagnostics.Enabled = true;
             GlobalConfig.Instance.ExternalSortThreshold = 2 * 1024;
             for (int i = 199; i >= 0; i--)
             {
@@ -28,9 +31,60 @@ public sealed class SorterAndPatternPerformanceTests
             Assert.Equal(0, sorter.Row(0)[0].I);
             Assert.Equal(1_230, sorter.Row(123)[1].I);
             Assert.Equal(1_990, sorter.Row(199)[1].I);
+            BenchmarkDiagnosticsSnapshot diagnostics = BenchmarkDiagnostics.Snapshot();
+            Assert.True(diagnostics.SorterRuns > 1);
+            Assert.True(diagnostics.SorterSpillBytes > 0);
+            Assert.True(diagnostics.TemporaryFileBytesWritten >= diagnostics.SorterSpillBytes);
+            Assert.True(diagnostics.TemporaryFileBytesRead > 0);
         }
         finally
         {
+            BenchmarkDiagnostics.Enabled = false;
+            row[0].Release();
+            row[1].Release();
+            sorter.ReleaseBuffers();
+            GlobalConfig.Instance.ExternalSortThreshold = originalThreshold;
+        }
+    }
+
+    [Fact]
+    public void SorterState_SequentialSpillMergeAvoidsMergedFileRoundTrip()
+    {
+        long originalThreshold = GlobalConfig.Instance.ExternalSortThreshold;
+        var sorter = new SorterState
+        {
+            NOrderBy = 1,
+            Desc = [false],
+            MaterializeMergedOutput = false,
+        };
+        var row = new Mem[2];
+        try
+        {
+            BenchmarkDiagnostics.Reset();
+            BenchmarkDiagnostics.Enabled = true;
+            GlobalConfig.Instance.ExternalSortThreshold = 2 * 1024;
+            for (int i = 199; i >= 0; i--)
+            {
+                row[0].SetInt64(i);
+                row[1].SetInt64(i * 10L);
+                sorter.AddRow(row, 0, 2);
+            }
+
+            sorter.CompleteSort();
+
+            Assert.True(sorter.SpillRunCount > 1);
+            foreach (int i in new[] { 0, 123, 199 })
+            {
+                Assert.Equal(i, sorter.Row(i)[0].I);
+                Assert.Equal(i * 10L, sorter.Row(i)[1].I);
+            }
+            BenchmarkDiagnosticsSnapshot diagnostics = BenchmarkDiagnostics.Snapshot();
+            Assert.Equal(diagnostics.SorterSpillBytes, diagnostics.TemporaryFileBytesWritten);
+            Assert.Equal(diagnostics.SorterSpillBytes, diagnostics.TemporaryFileBytesRead);
+        }
+        finally
+        {
+            BenchmarkDiagnostics.Enabled = false;
             row[0].Release();
             row[1].Release();
             sorter.ReleaseBuffers();
@@ -73,6 +127,42 @@ public sealed class SorterAndPatternPerformanceTests
                 .ThenBy(static row => long.Parse(row[0]))
                 .ToArray();
             Assert.Equal(expected, rows);
+
+            var offsetIds = DbHelper.Column(connection,
+                "SELECT id FROM spill_sort ORDER BY key_value DESC, id ASC LIMIT 1000000 OFFSET 123");
+            Assert.Equal(expected.Skip(123).Select(static row => row[0]), offsetIds);
+        }
+        finally
+        {
+            GlobalConfig.Instance.ExternalSortThreshold = originalThreshold;
+        }
+
+        Assert.Equal(filesBefore.Order(),
+            Directory.GetFiles(Path.GetTempPath(), "satsavidb-sort-*.tmp").Order());
+    }
+
+    [Fact]
+    public void UnboundedSort_EarlyReaderDisposeDeletesStreamingRuns()
+    {
+        long originalThreshold = GlobalConfig.Instance.ExternalSortThreshold;
+        string[] filesBefore = Directory.GetFiles(Path.GetTempPath(), "satsavidb-sort-*.tmp");
+        try
+        {
+            GlobalConfig.Instance.ExternalSortThreshold = 4 * 1024;
+            using var connection = new SatsaviConnection(":memory:");
+            connection.Open();
+            connection.ExecuteNonQuery("CREATE TABLE spill_cleanup(id INTEGER PRIMARY KEY, value TEXT)");
+            connection.ExecuteNonQuery("BEGIN");
+            for (int i = 0; i < 500; i++)
+                connection.ExecuteNonQuery($"INSERT INTO spill_cleanup VALUES ({i}, 'value-{500 - i:D4}')");
+            connection.ExecuteNonQuery("COMMIT");
+
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT id, value FROM spill_cleanup ORDER BY value, id";
+                using var reader = command.ExecuteReader();
+                Assert.True(reader.Read());
+            }
         }
         finally
         {

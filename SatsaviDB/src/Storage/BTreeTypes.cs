@@ -82,6 +82,7 @@ internal sealed class BtShared
     public uint PageSize;
     public uint UsableSize;
     public int NTransaction;
+    public long SplitCount;
 
     public uint NPage;
 

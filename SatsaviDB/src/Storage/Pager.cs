@@ -10,6 +10,29 @@ using static SatsaviDB.ExtendedResultCode;
 
 namespace SatsaviDB.Storage;
 
+internal readonly record struct PagerOperationalMetrics(
+    int WalFrames,
+    long WalBytes,
+    long WalBytesAppended,
+    long CheckpointAttempts,
+    long CheckpointCompletions,
+    long CheckpointBusy,
+    long CheckpointPages,
+    long Recoveries,
+    long LockContentions,
+    long LockWaitMilliseconds,
+    long WalFrameWriteMicroseconds,
+    long WalSyncMicroseconds,
+    long WalStageMicroseconds,
+    long WalPublishMicroseconds,
+    long SnapshotRefreshMicroseconds,
+    long WalLockHoldMicroseconds,
+    long CacheHits,
+    long CacheMisses,
+    long CacheEvictions,
+    int DirtyPages,
+    int CachedPages);
+
 internal sealed class Pager : IDisposable
 {
     private string _filename;
@@ -53,6 +76,7 @@ internal sealed class Pager : IDisposable
     private long _checkpointAttempts;
     private long _checkpointCompletions;
     private long _checkpointBusy;
+    private long _checkpointPages;
     private long _recoveries;
     private long _lockContentions;
     private long _lockWaitMilliseconds;
@@ -631,6 +655,7 @@ internal sealed class Pager : IDisposable
     }
 
     public void SetCacheSize(int n) => _pcache.SetCacheSize(n);
+    public int GetCacheSize() => _pcache.GetCacheSize();
     public void SetSynchronous(int level)
     {
         var mode = level switch
@@ -761,7 +786,11 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
             var walDbSize = _wal.DbSize;
             rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt, ownsWalWriter);
-            if (rc == ResultCode.OK) Interlocked.Increment(ref _checkpointCompletions);
+            if (rc == ResultCode.OK)
+            {
+                Interlocked.Increment(ref _checkpointCompletions);
+                Interlocked.Add(ref _checkpointPages, nCkpt);
+            }
             if (rc == ResultCode.OK && walDbSize > _dbSize)
                 _dbSize = walDbSize;
             if (rc == ResultCode.OK && _fd!.FileSize(out var fileSize) == ResultCode.OK)
@@ -910,27 +939,28 @@ internal sealed class Pager : IDisposable
     public long WalSnapshotVersion => _wal?.SnapshotVersion ?? 0;
     internal ulong WalSnapshotSequence => _wal?.SnapshotSequence ?? 0;
     internal ulong WalPublishedSequence => _wal?.PublishedSequence ?? 0;
-
     public int WalCallback() => _wal?.Callback() ?? 0;
 
-    public (int WalFrames, long WalBytes, long CheckpointAttempts,
-        long CheckpointCompletions, long CheckpointBusy, long Recoveries,
-        long LockContentions, long LockWaitMilliseconds,
-        long WalFrameWriteMicroseconds, long WalSyncMicroseconds,
-        long WalStageMicroseconds, long WalPublishMicroseconds,
-        long SnapshotRefreshMicroseconds) OperationalMetrics()
+    public PagerOperationalMetrics OperationalMetrics()
     {
         var timing = _wal?.CommitTimingMetrics() ?? default;
-        return (_wal?.Callback() ?? 0, _wal?.FileSize ?? 0,
+        PagerCacheMetrics cache = _pcache.GetOperationalMetrics();
+        return new PagerOperationalMetrics(
+            _wal?.Callback() ?? 0, _wal?.FileSize ?? 0,
+            timing.BytesAppended,
             Interlocked.Read(ref _checkpointAttempts),
             Interlocked.Read(ref _checkpointCompletions),
             Interlocked.Read(ref _checkpointBusy),
+            Interlocked.Read(ref _checkpointPages),
             Interlocked.Read(ref _recoveries),
             Interlocked.Read(ref _lockContentions),
             Interlocked.Read(ref _lockWaitMilliseconds),
             timing.FrameWriteMicroseconds, timing.SyncMicroseconds,
             timing.StageMicroseconds, timing.PublishMicroseconds,
-            timing.SnapshotRefreshMicroseconds);
+            timing.SnapshotRefreshMicroseconds,
+            timing.WriteLockMicroseconds,
+            cache.Hits, cache.Misses, cache.Evictions,
+            cache.DirtyPages, cache.CachedPages);
     }
 
     internal void RecordExternalLockContention(long waitMilliseconds)

@@ -11,6 +11,7 @@ namespace SatsaviDB;
 
 public sealed class SatsaviConnection : IDisposable
 {
+    private const int DefaultPageCacheSizePages = 2_000;
     private static readonly StringInterningPool _stringPool = new();
     public static Func<string, IVirtualFileSystem>? VirtualFileSystemFactory { get; set; }
 
@@ -31,6 +32,7 @@ public sealed class SatsaviConnection : IDisposable
     private string? _cachedSchemaKey;
     private int _cachedSchemaVersion = -1;
     private long _observedWalVersion;
+    private ulong _observedWalSequence;
     private uint _observedSchemaCookie;
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
@@ -46,6 +48,7 @@ public sealed class SatsaviConnection : IDisposable
     private readonly Dictionary<uint, long> _nextRowidCache = new();
     private readonly QueryPlanCache _queryPlanCache = new(256);
     private int _busyTimeout;
+    private int _pageCacheSizePages = DefaultPageCacheSizePages;
     public bool EnableQueryPlanCache { get; set; } = true;
     public QueryPlanCache QueryPlanCache => _queryPlanCache;
     public int BusyTimeout
@@ -55,6 +58,24 @@ public sealed class SatsaviConnection : IDisposable
         {
             _busyTimeout = Math.Max(0, value);
             _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the maximum number of database pages retained by this
+    /// connection's page cache. The setting may be applied before or after
+    /// <see cref="Open"/>. Lowering it releases eligible cached pages.
+    /// </summary>
+    public int PageCacheSizePages
+    {
+        get => _btree?.GetCacheSize() ?? _pageCacheSizePages;
+        set
+        {
+            if (value < 1)
+                throw new ArgumentOutOfRangeException(nameof(PageCacheSizePages), value,
+                    "Page cache size must be at least one page.");
+            _pageCacheSizePages = value;
+            _btree?.SetCacheSize(value);
         }
     }
 
@@ -142,14 +163,38 @@ public sealed class SatsaviConnection : IDisposable
 
         foreach (var table in Schema.Tables)
         {
-            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
+                table.IsFts5Vocab ||
+                string.Equals(table.Name, SchemaTableNames.Master,
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(table.Name, SchemaTableNames.StatTable1,
+                    StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            long rowCount = 513;
-            if (_btree.OpenCursor(out var cur, (uint)table.RootPage, wrFlag: false, keyInfo: null) == ResultCode.OK && cur != null)
+            var openRc = _btree.OpenCursor(
+                out var cur, (uint)table.RootPage, wrFlag: false, keyInfo: null);
+            if (openRc != ResultCode.OK || cur == null)
+                throw new SatsaviException(
+                    $"Cannot analyze table '{table.Name}'.", openRc);
+
+            long rowCount = 0;
+            try
             {
-                if (cur.PPage?.Leaf == true)
-                    rowCount = BTree.RowCountEst(cur);
+                var rc = cur.First(out int empty);
+                if (rc != ResultCode.OK)
+                    throw new SatsaviException(
+                        $"Cannot position table '{table.Name}' for ANALYZE.", rc);
+                while (empty == 0 && !cur.Eof())
+                {
+                    rowCount++;
+                    rc = cur.Next(0);
+                    if (rc != ResultCode.OK)
+                        throw new SatsaviException(
+                            $"Cannot scan table '{table.Name}' for ANALYZE.", rc);
+                }
+            }
+            finally
+            {
                 cur.Close();
             }
 
@@ -207,6 +252,7 @@ public sealed class SatsaviConnection : IDisposable
                 throw new SatsaviException($"Cannot open database '{dataSource}'.", rc);
         }
 
+        _btree?.SetCacheSize(_pageCacheSizePages);
         _open = true;
         if (dataSource != ":memory:")
         {
@@ -237,6 +283,7 @@ public sealed class SatsaviConnection : IDisposable
         if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
             _observedSchemaCookie = 0;
         LoadSchema();
+        LoadPersistedStatistics();
         if (VerifyIntegrityOnOpen &&
             !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
                 StringComparison.OrdinalIgnoreCase))
@@ -349,7 +396,9 @@ public sealed class SatsaviConnection : IDisposable
                     if (Schema.FindTable(name) != null)
                         throw new SatsaviException($"Malformed schema: duplicate table '{name}'.", ResultCode.Corrupt);
 
-                    var ti = ParseCreateTable(sql, name, (int)rootPage);
+                    TableInfo? ti;
+                    if (!TryParseSimpleCreateTable(sql, name, (int)rootPage, out ti))
+                        ti = ParseCreateTable(sql, name, (int)rootPage);
                     if (ti == null)
                         throw new SatsaviException($"Malformed schema row for table '{name}'.", ResultCode.Corrupt);
                     Schema.AddTable(ti);
@@ -674,9 +723,6 @@ public sealed class SatsaviConnection : IDisposable
     {
         try
         {
-            if (TryParseSimpleCreateTable(sql, name, rootPage, out var simpleTable))
-                return simpleTable;
-
             var stmt = new Parser(sql, _stringPool).ParseOne();
             if (stmt is not CreateTableStmt ct) return null;
 
@@ -685,6 +731,12 @@ public sealed class SatsaviConnection : IDisposable
                 Name = ct.Table.Length > 0 ? ct.Table : name,
                 Schema = ct.Schema ?? "main",
                 RootPage = rootPage,
+                IsView = ct.IsView,
+                ViewSql = ct.IsView && ct.AsSelect != null
+                    ? StatementSerializer.SelectToSql(ct.AsSelect)
+                    : null,
+                WithoutRowid = ct.WithoutRowId,
+                IsStrict = ct.Strict,
             };
             for (int i = 0; i < ct.Columns.Count; i++)
             {
@@ -694,7 +746,65 @@ public sealed class SatsaviConnection : IDisposable
                     Name = col.Name,
                     TypeName = col.TypeName ?? "TEXT",
                     Index = i,
+                    NotNull = col.NotNull,
+                    PrimaryKey = col.PrimaryKey,
+                    Collation = col.Collation,
+                    GeneratedExpr = col.GeneratedExpr,
+                    IsStored = col.IsStored,
+                    IsGenerated = col.IsGenerated,
+                    DefaultExpr = col.DefaultExpr,
                 });
+                if (col.PrimaryKey && ti.PkColumnIndex < 0)
+                    ti.PkColumnIndex = i;
+                if (col.CheckExpr != null)
+                    ti.CheckExprs.Add(col.CheckExpr);
+                if (col.FkTable != null)
+                {
+                    ti.ForeignKeys.Add(new ForeignKeyInfo
+                    {
+                        LocalColIndex = i,
+                        ParentTable = col.FkTable,
+                        ParentColName = col.FkColumn,
+                        OnDelete = col.FkOnDelete,
+                        OnUpdate = col.FkOnUpdate,
+                        Deferrable = col.FkDeferrable,
+                        InitiallyDeferred = col.FkInitiallyDeferred,
+                    });
+                }
+            }
+
+            foreach (var constraint in ct.Constraints)
+            {
+                if (constraint.Type == TableConstraint.Kind.PrimaryKey &&
+                    ti.PkColumnIndex < 0 && constraint.Columns.Count > 0)
+                {
+                    ti.PkColumnIndex = ti.ColumnIndex(constraint.Columns[0]);
+                }
+                else if (constraint.Type == TableConstraint.Kind.Check &&
+                    constraint.CheckExpr != null)
+                {
+                    ti.CheckExprs.Add(constraint.CheckExpr);
+                }
+                else if (constraint.Type == TableConstraint.Kind.ForeignKey &&
+                    constraint.FkTable != null)
+                {
+                    for (int i = 0; i < constraint.Columns.Count; i++)
+                    {
+                        ti.ForeignKeys.Add(new ForeignKeyInfo
+                        {
+                            LocalColIndex = ti.ColumnIndex(constraint.Columns[i]),
+                            ParentTable = constraint.FkTable,
+                            ParentColName = constraint.FkColumns != null &&
+                                i < constraint.FkColumns.Count
+                                    ? constraint.FkColumns[i]
+                                    : null,
+                            OnDelete = constraint.FkOnDelete,
+                            OnUpdate = constraint.FkOnUpdate,
+                            Deferrable = constraint.FkDeferrable,
+                            InitiallyDeferred = constraint.FkInitiallyDeferred,
+                        });
+                    }
+                }
             }
             return ti;
         }
@@ -749,17 +859,25 @@ public sealed class SatsaviConnection : IDisposable
                 !TryReadSimpleToken(ref definition, out var typeName) ||
                 !IsSimpleIdentifier(columnName) ||
                 !IsSimpleIdentifier(typeName) ||
-                !IsSupportedSimpleColumnTail(definition))
+                !TryParseSimpleColumnTail(
+                    definition,
+                    out bool notNull,
+                    out bool primaryKey))
             {
                 return false;
             }
 
-            parsed.Columns.Add(new ColumnInfo
+            var column = new ColumnInfo
             {
                 Name = columnName.ToString(),
                 TypeName = typeName.ToString(),
                 Index = columnIndex++,
-            });
+                NotNull = notNull,
+                PrimaryKey = primaryKey,
+            };
+            parsed.Columns.Add(column);
+            if (primaryKey && parsed.PkColumnIndex < 0)
+                parsed.PkColumnIndex = column.Index;
         }
 
         if (parsed.Columns.Count == 0)
@@ -791,15 +909,26 @@ public sealed class SatsaviConnection : IDisposable
         return true;
     }
 
-    private static bool IsSupportedSimpleColumnTail(ReadOnlySpan<char> tail)
+    private static bool TryParseSimpleColumnTail(
+        ReadOnlySpan<char> tail,
+        out bool notNull,
+        out bool primaryKey)
     {
+        notNull = false;
+        primaryKey = false;
         tail = tail.Trim();
         while (!tail.IsEmpty)
         {
             if (tail.StartsWith("PRIMARY KEY", StringComparison.OrdinalIgnoreCase))
+            {
+                primaryKey = true;
                 tail = tail["PRIMARY KEY".Length..].TrimStart();
+            }
             else if (tail.StartsWith("NOT NULL", StringComparison.OrdinalIgnoreCase))
+            {
+                notNull = true;
                 tail = tail["NOT NULL".Length..].TrimStart();
+            }
             else if (tail.StartsWith("UNIQUE", StringComparison.OrdinalIgnoreCase))
                 tail = tail["UNIQUE".Length..].TrimStart();
             else
@@ -1210,8 +1339,11 @@ public sealed class SatsaviConnection : IDisposable
         var rc = _btree.AcquireStatementSnapshot();
         if (rc != ResultCode.OK) return rc;
         var version = _btree.WalSnapshotVersion;
-        bool changed = version != _observedWalVersion;
+        var sequence = _btree.WalSnapshotSequence;
+        bool changed = version != _observedWalVersion ||
+            sequence != _observedWalSequence;
         _observedWalVersion = version;
+        _observedWalSequence = sequence;
         if (changed)
         {
             QueryResultCache.Invalidate();
@@ -1224,6 +1356,7 @@ public sealed class SatsaviConnection : IDisposable
                 Schema.ResetMainSchema();
                 ClearQueryPlanCache();
                 LoadSchema();
+                LoadPersistedStatistics();
             }
             else
             {
@@ -1260,7 +1393,6 @@ public sealed class SatsaviConnection : IDisposable
     internal void ExitOperation() => Volatile.Write(ref _activeOperation, 0);
     internal bool OwnsWriterRole => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
     internal long StorageCacheClearCount => _btree?.CacheClearCount ?? 0;
-
     internal void YieldWriterOwnership()
     {
         if (InExplicitTransaction)
@@ -1360,6 +1492,7 @@ public sealed class SatsaviConnection : IDisposable
                 throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
         }
         _observedWalVersion = _btree.WalSnapshotVersion;
+        _observedWalSequence = _btree.WalSnapshotSequence;
         if (!rebaseLogicalState)
             return;
         RebaseLogicalStorageState();
@@ -1397,6 +1530,118 @@ public sealed class SatsaviConnection : IDisposable
         foreach (var index in Schema.AllIndexes())
             EnsurePersistentIndexCurrent(index);
         Schema.RefreshStatistics();
+    }
+
+    internal void PersistStatistics()
+    {
+        var records = new List<(string Key, long Rows, string Distinct)>();
+        foreach (var table in Schema.Tables)
+        {
+            if (table.Statistics == null ||
+                string.Equals(table.Name, SchemaTableNames.Master,
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(table.Name, SchemaTableNames.StatTable1,
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+            records.Add(("table:" + table.Name, table.Statistics.RowCount, string.Empty));
+        }
+        foreach (var index in Schema.AllIndexes())
+        {
+            if (index.Statistics == null)
+                continue;
+            records.Add((
+                "index:" + index.Name,
+                index.Statistics.RowCount,
+                string.Join(',', index.Statistics.DistinctPrefixCounts)));
+        }
+
+        ExecuteStatisticsNonQuery(
+            $"CREATE TABLE IF NOT EXISTS {SchemaTableNames.StatTable1}(" +
+            "id INTEGER PRIMARY KEY, stat_key TEXT, row_count INTEGER, distinct_counts TEXT)");
+        ExecuteStatisticsNonQuery($"DELETE FROM {SchemaTableNames.StatTable1}");
+
+        using var insert = CreateCommand();
+        insert.BypassOperationLease = true;
+        insert.CommandText =
+            $"INSERT INTO {SchemaTableNames.StatTable1} VALUES (?1, ?2, ?3, ?4)";
+        insert.Prepare();
+        var id = insert.Parameters.AddWithValue("?1", 0L);
+        var key = insert.Parameters.AddWithValue("?2", string.Empty);
+        var rowCount = insert.Parameters.AddWithValue("?3", 0L);
+        var distinct = insert.Parameters.AddWithValue("?4", string.Empty);
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            var record = records[i];
+            id.SetInt64(i + 1);
+            key.SetText(record.Key);
+            rowCount.SetInt64(record.Rows);
+            distinct.SetText(record.Distinct);
+            insert.ExecuteNonQuery();
+        }
+
+        LoadPersistedStatistics();
+    }
+
+    private void ExecuteStatisticsNonQuery(string sql)
+    {
+        using var command = new SatsaviCommand
+        {
+            Connection = this,
+            CommandText = sql,
+            BypassOperationLease = true,
+        };
+        command.ExecuteNonQuery();
+    }
+
+    private void LoadPersistedStatistics()
+    {
+        if (Schema.FindTable(SchemaTableNames.StatTable1) == null)
+            return;
+
+        bool loaded = false;
+        using var command = CreateCommand();
+        command.BypassOperationLease = true;
+        command.CommandText =
+            $"SELECT stat_key, row_count, distinct_counts FROM {SchemaTableNames.StatTable1}";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            string statKey = reader.GetString(0) ?? string.Empty;
+            long rows = reader.GetInt64(1);
+            string distinctText = reader.IsDBNull(2)
+                ? string.Empty
+                : reader.GetString(2) ?? string.Empty;
+            if (statKey.StartsWith("table:", StringComparison.Ordinal))
+            {
+                var table = Schema.FindTable(statKey[6..]);
+                if (table == null)
+                    continue;
+                table.Statistics = new TableStatistics(table.Name) { RowCount = rows };
+                loaded = true;
+            }
+            else if (statKey.StartsWith("index:", StringComparison.Ordinal))
+            {
+                var index = Schema.FindIndex(statKey[6..]);
+                if (index == null)
+                    continue;
+                long[] distinctCounts = distinctText.Length == 0
+                    ? Array.Empty<long>()
+                    : distinctText.Split(',')
+                        .Select(static value => long.Parse(
+                            value, System.Globalization.CultureInfo.InvariantCulture))
+                        .ToArray();
+                index.Statistics = new IndexStatistics
+                {
+                    RowCount = rows,
+                    DistinctPrefixCounts = distinctCounts,
+                };
+                loaded = true;
+            }
+        }
+
+        if (loaded)
+            Schema.MarkStatisticsLoaded();
     }
 
     internal void ReloadIndexesAfterStorageRollback()
@@ -1569,9 +1814,13 @@ public sealed class SatsaviConnection : IDisposable
             collectionWindowMilliseconds: collectionDelay,
             maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096),
             adaptiveCollectionWindowMicroseconds: adaptiveDelayMicroseconds);
-        return rc == ResultCode.OK
-            ? wal.ObservePromotedBatch(requiredFrame)
-            : rc;
+        if (rc != ResultCode.OK)
+            return rc;
+
+        rc = wal.ObservePromotedBatch(requiredFrame, out bool includesLaterFrames);
+        if (rc == ResultCode.OK && includesLaterFrames)
+            _btree?.RequireSnapshotCacheRefresh();
+        return rc;
     }
 
     private void ReleaseWriterForGroupCommit()
@@ -1893,11 +2142,13 @@ public sealed class SatsaviConnection : IDisposable
             io.ReadCalls, io.WriteCalls, io.SyncCalls,
             io.BytesRead, io.BytesWritten)
         {
+            WalBytesAppended = storage.WalBytesAppended,
             ActiveConnections = environment.ActiveConnections,
             WaitingWriters = environment.WaitingWriters,
             PeakWaitingWriters = environment.PeakWaitingWriters,
             WriterAdmissions = environment.WriterAdmissions,
             WriterQueueWaitMilliseconds = environment.WriterQueueWaitMilliseconds,
+            WriterQueueWaitMicroseconds = environment.WriterQueueWaitMicroseconds,
             BackgroundCheckpointRequests = environment.BackgroundCheckpointRequests,
             BackgroundCheckpointRuns = environment.BackgroundCheckpointRuns,
             BackgroundCheckpointCompletions = environment.BackgroundCheckpointCompletions,
@@ -1915,6 +2166,14 @@ public sealed class SatsaviConnection : IDisposable
             WalStageMicroseconds = storage.WalStageMicroseconds,
             WalPublishMicroseconds = storage.WalPublishMicroseconds,
             SnapshotRefreshMicroseconds = storage.SnapshotRefreshMicroseconds,
+            WalLockHoldMicroseconds = storage.WalLockHoldMicroseconds,
+            CacheHits = storage.CacheHits,
+            CacheMisses = storage.CacheMisses,
+            CacheEvictions = storage.CacheEvictions,
+            DirtyPages = storage.DirtyPages,
+            CachedPages = storage.CachedPages,
+            BTreeSplits = Interlocked.Read(ref _btree!.Bt!.SplitCount),
+            CheckpointPages = storage.CheckpointPages,
             WalBackpressureEvents = environment.WalBackpressureEvents,
             WalBackpressureWaitMilliseconds = environment.WalBackpressureWaitMilliseconds,
             WalBackpressureTimeouts = environment.WalBackpressureTimeouts,

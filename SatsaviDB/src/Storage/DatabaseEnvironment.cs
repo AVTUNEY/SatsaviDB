@@ -153,6 +153,7 @@ internal sealed class DatabaseEnvironment
             queue.PeakWaitingWriters,
             queue.Admissions,
             queue.WaitMilliseconds,
+            queue.WaitMicroseconds,
             Volatile.Read(ref _backgroundCheckpointRequests),
             Volatile.Read(ref _backgroundCheckpointRuns),
             Volatile.Read(ref _backgroundCheckpointCompletions),
@@ -296,7 +297,7 @@ internal sealed class DatabaseEnvironment
         private int _waitingWriters;
         private int _peakWaitingWriters;
         private long _admissions;
-        private long _waitMilliseconds;
+        private long _waitTicks;
 
         internal long Acquire(int timeoutMilliseconds)
         {
@@ -326,7 +327,7 @@ internal sealed class DatabaseEnvironment
                         if (waitMilliseconds <= 0)
                         {
                             _waitingWriters--;
-                            _waitMilliseconds += ElapsedMilliseconds(waitStarted);
+                            _waitTicks += ElapsedTicks(waitStarted);
                             Abandon(ticket);
                             throw new SatsaviException(
                                 "another connection owns this database's writer role",
@@ -338,7 +339,7 @@ internal sealed class DatabaseEnvironment
                 }
                 _waitingWriters--;
                 _admissions++;
-                _waitMilliseconds += ElapsedMilliseconds(waitStarted);
+                _waitTicks += ElapsedTicks(waitStarted);
                 return ticket;
             }
         }
@@ -347,14 +348,22 @@ internal sealed class DatabaseEnvironment
             => (long)System.Diagnostics.Stopwatch
                 .GetElapsedTime(startedTimestamp).TotalMilliseconds;
 
+        private static long ElapsedTicks(long startedTimestamp)
+            => System.Diagnostics.Stopwatch.GetTimestamp() - startedTimestamp;
+
         internal WriterQueueMetrics Metrics()
         {
             lock (_gate)
+            {
+                long waitMicroseconds = (long)(_waitTicks * 1_000_000d /
+                    System.Diagnostics.Stopwatch.Frequency);
                 return new WriterQueueMetrics(
                     _waitingWriters,
                     _peakWaitingWriters,
                     _admissions,
-                    _waitMilliseconds);
+                    waitMicroseconds / 1000,
+                    waitMicroseconds);
+            }
         }
 
         private void Abandon(long ticket)
@@ -609,6 +618,7 @@ internal sealed class DatabaseEnvironment
         int PeakWaitingWriters,
         long WriterAdmissions,
         long WriterQueueWaitMilliseconds,
+        long WriterQueueWaitMicroseconds,
         long BackgroundCheckpointRequests,
         long BackgroundCheckpointRuns,
         long BackgroundCheckpointCompletions,
@@ -628,5 +638,6 @@ internal sealed class DatabaseEnvironment
         int WaitingWriters,
         int PeakWaitingWriters,
         long Admissions,
-        long WaitMilliseconds);
+        long WaitMilliseconds,
+        long WaitMicroseconds);
 }

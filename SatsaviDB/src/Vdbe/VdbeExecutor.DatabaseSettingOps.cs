@@ -70,6 +70,7 @@ public sealed partial class VdbeExecutor
             "wal_autocheckpoint" => connection.WalAutoCheckpoint,
             "busy_timeout" => connection.BusyTimeout,
             "synchronous" => connection.Synchronous,
+            "cache_size" => connection.Btree?.GetCacheSize() ?? 0,
             _ => 0,
         };
         registers[op.P2].SetInt64(value);

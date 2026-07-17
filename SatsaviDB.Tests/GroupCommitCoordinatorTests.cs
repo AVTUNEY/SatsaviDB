@@ -260,6 +260,71 @@ public sealed class GroupCommitCoordinatorTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(64)]
+    public async Task ExistingWriterObservesEveryPublishedConcurrentCommit(
+        int groupCommitMaxBatchSize)
+    {
+        string directory = Path.Combine(Path.GetTempPath(),
+            $"SatsaviDB_GroupCommitVisibility_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "visibility.satsavi");
+        const int writerCount = 8;
+        const int rowsPerWriter = 100;
+        var connections = new SatsaviConnection[writerCount];
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "PRAGMA synchronous=FULL");
+                DbHelper.Exec(setup,
+                    "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER)");
+            }
+
+            for (int writer = 0; writer < connections.Length; writer++)
+            {
+                connections[writer] = new SatsaviConnection(path) { BusyTimeout = 30_000 };
+                connections[writer].Open();
+                connections[writer].Synchronous = 2;
+                connections[writer].GroupCommitMaxBatchSize = groupCommitMaxBatchSize;
+            }
+
+            using (var ready = new CountdownEvent(writerCount))
+            using (var start = new ManualResetEventSlim())
+            {
+                var tasks = Enumerable.Range(0, writerCount).Select(writer => StartLongRunning(() =>
+                {
+                    ready.Signal();
+                    start.Wait();
+                    for (int row = 0; row < rowsPerWriter; row++)
+                    {
+                        long id = writer * 1_000_000_000L + row + 1;
+                        DbHelper.Exec(connections[writer],
+                            $"INSERT INTO commits VALUES ({id}, {writer})");
+                    }
+                })).ToArray();
+                Assert.True(ready.Wait(TimeSpan.FromSeconds(5)));
+                start.Set();
+                await Task.WhenAll(tasks);
+            }
+
+            long expected = writerCount * rowsPerWriter;
+            Assert.Equal(expected.ToString(),
+                DbHelper.Scalar(connections[0], "SELECT COUNT(*) FROM commits"));
+            using var verifier = DbHelper.OpenFile(path);
+            Assert.Equal(expected.ToString(),
+                DbHelper.Scalar(verifier, "SELECT COUNT(*) FROM commits"));
+            Assert.Equal("ok", DbHelper.Scalar(verifier, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            foreach (var connection in connections) connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
     private static Task StartLongRunning(Action action)
         => Task.Factory.StartNew(action, CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);

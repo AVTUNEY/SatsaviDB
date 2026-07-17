@@ -74,8 +74,28 @@ internal sealed partial class BTree
 
     private static (long value, int bytesConsumed) ReadVarIntSigned(byte[] data, int pos)
     {
-        var (uv, n) = ReadVarInt(data, pos);
-        return ((long)uv, n);
+        var (uv, n) = ReadVarInt64(data, pos);
+        return (unchecked((long)uv), n);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static (ulong value, int bytesConsumed) ReadVarInt64(byte[] data, int pos)
+    {
+        byte b0 = data[pos];
+        if (b0 < 0x80) return (b0, 1);
+
+        ulong value = 0;
+        for (int i = 0; i < 9; i++)
+        {
+            byte current = data[pos + i];
+            if (i == 8)
+                return ((value << 8) | current, 9);
+
+            value = (value << 7) | (byte)(current & 0x7f);
+            if ((current & 0x80) == 0)
+                return (value, i + 1);
+        }
+        return (value, 9);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -92,8 +112,8 @@ internal sealed partial class BTree
         }
         byte k0 = data[pos];
         if (k0 < 0x80) return k0;
-        var (uv, n) = ReadVarIntSlow(data, pos);
-        return (long)uv;
+        var (uv, _) = ReadVarInt64(data, pos);
+        return unchecked((long)uv);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

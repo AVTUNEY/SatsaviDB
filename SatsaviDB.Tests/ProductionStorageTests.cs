@@ -356,6 +356,7 @@ public sealed class ProductionStorageTests
             var beforeCheckpoint = owner.GetStorageMetrics();
             Assert.True(beforeCheckpoint.WalFrames > 0);
             Assert.True(beforeCheckpoint.WalBytes > 32);
+            Assert.True(beforeCheckpoint.WalBytesAppended > 32);
             Assert.True(beforeCheckpoint.WriteCalls > 0);
             Assert.True(beforeCheckpoint.BytesWritten > 0);
             Assert.True(beforeCheckpoint.FullSyncCalls > 0);
@@ -364,13 +365,16 @@ public sealed class ProductionStorageTests
             Assert.True(beforeCheckpoint.WalSyncMicroseconds > 0);
             Assert.True(beforeCheckpoint.WalStageMicroseconds > 0);
             Assert.True(beforeCheckpoint.WalPublishMicroseconds > 0);
+            Assert.True(beforeCheckpoint.WalLockHoldMicroseconds > 0);
 
             DbHelper.Query(owner, "PRAGMA wal_checkpoint");
             var afterCheckpoint = owner.GetStorageMetrics();
             Assert.Equal(0, afterCheckpoint.WalFrames);
             Assert.Equal(32, afterCheckpoint.WalBytes);
+            Assert.True(afterCheckpoint.WalBytesAppended > beforeCheckpoint.WalBytesAppended);
             Assert.True(afterCheckpoint.CheckpointAttempts > beforeCheckpoint.CheckpointAttempts);
             Assert.True(afterCheckpoint.CheckpointCompletions > beforeCheckpoint.CheckpointCompletions);
+            Assert.True(afterCheckpoint.CheckpointPages > beforeCheckpoint.CheckpointPages);
 
             using var contender = DbHelper.OpenFile(path);
             contender.BusyTimeout = 20;
@@ -383,12 +387,46 @@ public sealed class ProductionStorageTests
             Assert.True(contention.WriterAdmissions > 0);
             Assert.True(contention.PeakWaitingWriters > 0);
             Assert.True(contention.WriterQueueWaitMilliseconds > 0);
+            Assert.True(contention.WriterQueueWaitMicroseconds >=
+                contention.WriterQueueWaitMilliseconds * 1000);
         }
         finally
         {
             owner.Dispose();
             DbHelper.DeleteDirectoryRecursive(tempDir);
         }
+    }
+
+    [Fact]
+    public void StorageMetrics_ReportCacheActivityAndBTreeSplits()
+    {
+        using var connection = DbHelper.OpenTemporaryFile();
+        DbHelper.Exec(connection, "PRAGMA journal_mode=WAL");
+        DbHelper.Exec(connection,
+            "CREATE TABLE split_metrics(id INTEGER PRIMARY KEY, value TEXT)");
+        SatsaviStorageMetrics before = connection.GetStorageMetrics();
+
+        DbHelper.Exec(connection, "BEGIN");
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO split_metrics VALUES (?1, ?2)";
+            insert.Prepare();
+            var id = insert.Parameters.AddWithValue("?1", 0L);
+            var value = insert.Parameters.AddWithValue("?2", string.Empty);
+            for (int i = 1; i <= 1_000; i++)
+            {
+                id.SetInt64(i);
+                value.SetText($"value-{i:D4}");
+                insert.ExecuteNonQuery();
+            }
+        }
+        DbHelper.Exec(connection, "COMMIT");
+
+        SatsaviStorageMetrics after = connection.GetStorageMetrics();
+        Assert.True(after.CacheHits > before.CacheHits);
+        Assert.True(after.CacheMisses >= before.CacheMisses);
+        Assert.True(after.CachedPages > 0);
+        Assert.True(after.BTreeSplits > before.BTreeSplits);
     }
 
     [Fact]

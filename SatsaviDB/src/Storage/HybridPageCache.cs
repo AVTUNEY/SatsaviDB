@@ -92,6 +92,8 @@ public sealed class HybridPageCache : IPagerCache
 
     public (long Hits, long Misses, long Writes) GetStats() => _managed.GetStats();
 
+    PagerCacheMetrics IPagerCache.GetOperationalMetrics() => _managed.GetOperationalMetrics();
+
     public void ResetStats() => _managed.ResetStats();
 
     public void IncrementWriteCount() => _managed.IncrementWriteCount();
