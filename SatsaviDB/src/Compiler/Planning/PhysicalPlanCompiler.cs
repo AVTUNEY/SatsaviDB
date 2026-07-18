@@ -108,8 +108,10 @@ internal static partial class PhysicalPlanCompiler
         var session = new PhysicalCompileSession(b, schema);
         try
         {
-            bound = new Binder(schema).BindSelect(planningSelect);
-            physical = LogicalPhysicalPlanBuilder.Build(bound, schema, caseSensitiveLike);
+            SelectPlanningResult planning = SelectPlanningPipeline.Plan(
+                planningSelect, schema, caseSensitiveLike);
+            bound = planning.BoundSelect;
+            physical = planning.PhysicalPlan;
         }
         catch (SatsaviException ex)
         {

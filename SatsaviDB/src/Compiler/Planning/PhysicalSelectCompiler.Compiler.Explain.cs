@@ -88,8 +88,9 @@ internal static partial class PhysicalSelectCompiler
 
         try
         {
-            var bound = new Binder(schema).BindSelect(select);
-            rows = LogicalPhysicalPlanBuilder.Explain(bound, schema);
+            SelectPlanningTraceResult planning =
+                SelectPlanningPipeline.PlanWithTrace(select, schema);
+            rows = LogicalPhysicalPlanBuilder.Explain(planning.Planning);
             return true;
         }
         catch (SatsaviException)

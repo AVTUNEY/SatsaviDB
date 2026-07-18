@@ -19,8 +19,9 @@ internal static partial class PhysicalSelectCompiler
 
         try
         {
-            var bound = new Binder(schema).BindSelect(sel);
-            var physical = LogicalPhysicalPlanBuilder.Build(bound, schema);
+            SelectPlanningResult planning =
+                SelectPlanningPipeline.Plan(sel, schema);
+            var physical = planning.PhysicalPlan;
             var accessPath = FindSingleTableAccessPath(physical);
             if (accessPath == null)
                 return null;

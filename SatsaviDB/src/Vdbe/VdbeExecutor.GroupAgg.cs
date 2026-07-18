@@ -43,7 +43,7 @@ public sealed partial class VdbeExecutor
         if (_groupAggStates.TryGetValue(spec.StateId, out var existing))
         {
             ClearGroupAggState(existing);
-            existing.MemoryBudget = (_v.Db as SatsaviConnection)?.ExecutionMemory;
+            existing.MemoryBudget = ExecutionMemory;
             return;
         }
 
@@ -186,7 +186,7 @@ public sealed partial class VdbeExecutor
 
     private GroupAggState NewGroupAggState() => new()
     {
-        MemoryBudget = (_v.Db as SatsaviConnection)?.ExecutionMemory,
+        MemoryBudget = ExecutionMemory,
     };
 
     private static long EstimateGroupEntryBytes(ReadOnlySpan<Mem> keys, int aggregateCount)

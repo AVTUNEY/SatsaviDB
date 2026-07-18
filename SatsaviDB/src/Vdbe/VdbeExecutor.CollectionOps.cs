@@ -4,6 +4,51 @@ namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
+    private bool ShouldJumpEphemeralSetContains(in VdbeOp op, Mem[] registers)
+    {
+        ref Mem setRegister = ref registers[op.P1];
+        setRegister.Obj ??= EphemeralSetPool.Rent();
+        var set = (HashSet<string>)setRegister.Obj;
+        return set.Contains(MemToString(registers[op.P3]));
+    }
+
+    private void ExecuteEphemeralSetAdd(in VdbeOp op, Mem[] registers)
+    {
+        ref Mem setRegister = ref registers[op.P1];
+        setRegister.Obj ??= EphemeralSetPool.Rent();
+        var set = (HashSet<string>)setRegister.Obj;
+        set.Add(MemToString(registers[op.P3]));
+    }
+
+    private static bool ShouldJumpIntegerSetTest(in VdbeOp op, Mem[] registers)
+    {
+        ref Mem setRegister = ref registers[op.P1];
+        long key = IntVal(registers[op.P3]);
+        if ((ulong)key < 64)
+        {
+            ulong mask = 1UL << (int)key;
+            if ((setRegister.SmallIntSetBits & mask) != 0)
+                return true;
+
+            setRegister.SmallIntSetBits |= mask;
+            setRegister.SmallIntSetValid = true;
+            return false;
+        }
+
+        if (setRegister.Obj is not PooledRowidSet set)
+        {
+            ulong smallBits = setRegister.SmallIntSetBits;
+            bool smallValid = setRegister.SmallIntSetValid;
+            setRegister.ReleaseTransientCollections();
+            setRegister.SmallIntSetBits = smallBits;
+            setRegister.SmallIntSetValid = smallValid;
+            set = PooledRowidSetPool.Rent();
+            setRegister.Obj = set;
+        }
+
+        return !set.TryAdd(key);
+    }
+
     private bool ShouldJumpSequenceTest(in VdbeOp op)
     {
         var cursor = _v.Cursor(op.P1);

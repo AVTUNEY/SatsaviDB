@@ -1,13 +1,9 @@
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Buffers.Text;
-using System.Runtime.CompilerServices;
 using System.Text;
 using SatsaviDB.Compiler;
 using SatsaviDB.Functions;
 using SatsaviDB.Storage;
 using SatsaviDB.Utils;
-using SatsaviDB.Utils.Caching;
 using SatsaviDB.Utils.Common;
 using SatsaviDB.Utils.Memory;
 using SatsaviDB.Utils.Statistics;
@@ -39,310 +35,6 @@ public sealed partial class VdbeExecutor
     private int _aggCount = 0;
     private Dictionary<int, int>? _aggSlotIndex;
 
-
-    private static readonly HashJoinTablePool s_hashTablePool = new(50);
-
-    private static bool TryFastUnaryStringFunction(string? name, in Mem arg, ref Mem result)
-    {
-        if (name == null)
-            return false;
-
-        if (string.Equals(name, "length", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(name, "char_length", StringComparison.OrdinalIgnoreCase))
-        {
-            FastLength(in arg, ref result);
-            return true;
-        }
-
-        if (string.Equals(name, "lower", StringComparison.OrdinalIgnoreCase))
-        {
-            FastLower(in arg, ref result);
-            return true;
-        }
-
-        return false;
-    }
-
-    private static void FastLength(in Mem arg, ref Mem result)
-    {
-        if ((arg.Flags & MemFlags.Null) != 0)
-        {
-            result.SetNull();
-            return;
-        }
-
-        if ((arg.Flags & MemFlags.Blob) != 0)
-        {
-            result.SetInt64(arg.N);
-            return;
-        }
-
-        if ((arg.Flags & MemFlags.Str) != 0 && arg.Z != null)
-        {
-            result.SetInt64(CountUtf8CodePoints(arg.Z.AsSpan(0, arg.N)));
-            return;
-        }
-
-        result.SetInt64(CountUtf16CodePoints(MemToInvariantString(in arg)));
-    }
-
-    private static void FastLower(in Mem arg, ref Mem result)
-    {
-        if ((arg.Flags & MemFlags.Null) != 0)
-        {
-            result.SetNull();
-            return;
-        }
-
-        if ((arg.Flags & MemFlags.Str) != 0 && arg.Z != null)
-        {
-            ReadOnlySpan<byte> source = arg.Z.AsSpan(0, arg.N);
-            bool changed = false;
-            for (int i = 0; i < source.Length; i++)
-            {
-                byte b = source[i];
-                if (b >= 0x80)
-                {
-                    result.SetStringSpan(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(source).ToLowerInvariant()));
-                    return;
-                }
-                changed |= b >= (byte)'A' && b <= (byte)'Z';
-            }
-
-            if (!changed)
-            {
-                result.SetStringSpan(source);
-                return;
-            }
-
-            byte[]? rented = null;
-            Span<byte> dest = source.Length <= 256
-                ? stackalloc byte[source.Length]
-                : (rented = ArrayPool<byte>.Shared.Rent(source.Length)).AsSpan(0, source.Length);
-            try
-            {
-                for (int i = 0; i < source.Length; i++)
-                {
-                    byte b = source[i];
-                    dest[i] = b >= (byte)'A' && b <= (byte)'Z' ? (byte)(b + 32) : b;
-                }
-                result.SetStringSpan(dest);
-            }
-            finally
-            {
-                if (rented != null)
-                    ArrayPool<byte>.Shared.Return(rented);
-            }
-            return;
-        }
-
-        result.SetStringSpan(Encoding.UTF8.GetBytes(MemToInvariantString(in arg).ToLowerInvariant()));
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CountUtf8CodePoints(ReadOnlySpan<byte> utf8)
-    {
-        int count = 0, i = 0;
-        while (i < utf8.Length)
-        {
-            byte b = utf8[i];
-            if (b < 0x80) i++;
-            else if ((b & 0xE0) == 0xC0) i += 2;
-            else if ((b & 0xF0) == 0xE0) i += 3;
-            else i += 4;
-            count++;
-        }
-        return count;
-    }
-
-    private static int CountUtf16CodePoints(string text)
-    {
-        int count = 0;
-        for (int i = 0; i < text.Length;)
-        {
-            i += char.IsSurrogatePair(text, i) ? 2 : 1;
-            count++;
-        }
-        return count;
-    }
-
-    private static string MemToInvariantString(in Mem m)
-    {
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-            return Encoding.UTF8.GetString(m.Z, 0, m.N);
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-            return m.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if ((m.Flags & MemFlags.Real) != 0)
-            return m.R.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
-        if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
-            return Encoding.UTF8.GetString(m.Z, 0, m.N);
-        return string.Empty;
-    }
-
-
-    public VdbeExecutor(Vdbe v)
-    {
-        _v = v;
-        _frame = new ExecutionFrame(v);
-    }
-
-    internal void Rebind(Vdbe v)
-    {
-        CleanupForReuse();
-        _v = v;
-        _frame.Rebind(v);
-    }
-
-    internal void CleanupForReuse()
-    {
-        ClearAggState();
-        CleanupHashTables();
-        CleanupGroupAggStates();
-        CleanupRowidJoinGroupResultStates();
-        foreach (var entry in _frame.SubqueryCache.Values)
-        {
-            if (entry.inSet is EphemeralStringSet set)
-                EphemeralSetPool.Return(set);
-        }
-
-        _frame.SubqueryCache.Clear();
-        foreach (var stmt in _frame.PreparedStatements.Values)
-            stmt.Dispose();
-        _frame.PreparedStatements.Clear();
-        foreach (var commands in _frame.TriggerCommands.Values)
-            commands.Dispose();
-        _frame.TriggerCommands.Clear();
-        _frame.BeginExecution();
-    }
-
-    internal void ResetExecution() => _frame.ResetProgram();
-
-    internal void ReleaseStatementResources()
-    {
-        CleanupForReuse();
-        _frame.ReleaseProgramResources();
-    }
-
-    private Utf8ConversionCache Utf8Cache =>
-        _frame.Utf8Cache ??= new Utf8ConversionCache(capacity: 128);
-    private static HashJoinTablePool HashTablePool => s_hashTablePool;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void InvalidateCursorRowCache(VdbeCursor cur)
-    {
-        cur.ARow = null;
-        cur.CacheStatus = uint.MaxValue;
-        cur.HasCachedPayloadRowid = false;
-        cur.HasPersistentIndexEntry = false;
-        cur.HasPersistentIndexRowid = false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool UsesNativePersistentIndex(VdbeCursor? cur)
-        => cur != null && PersistentIndexStore.CanUseNativeCursor(cur.PBtCursor, cur.IndexData);
-
-    private static bool TryGetPersistentIndexEntry(VdbeCursor cur, out IndexEntry entry)
-    {
-        entry = default;
-        if (cur.HasPersistentIndexEntry)
-        {
-            entry = cur.PersistentIndexEntry;
-            return true;
-        }
-        var reusableKeys = cur.PersistentIndexEntry.Keys;
-        if (cur.PBtCursor == null || cur.IndexData == null || cur.NullRow ||
-            PersistentIndexStore.ReadCurrent(cur.PBtCursor, cur.IndexData, out entry,
-                reusableKeys) != ResultCode.OK)
-            return false;
-        cur.PersistentIndexEntry = entry;
-        cur.HasPersistentIndexEntry = true;
-        return true;
-    }
-
-    private bool AdvancePersistentIndex(VdbeCursor cur)
-    {
-        if (cur.PBtCursor == null || cur.NullRow) return false;
-        var rc = cur.PBtCursor.Next(0);
-        if (rc != ResultCode.OK || cur.PBtCursor.Eof())
-        {
-            cur.NullRow = true;
-            cur.HasPersistentIndexEntry = false;
-            return false;
-        }
-        cur.NullRow = false;
-        InvalidateCursorRowCache(cur);
-        _v.CacheCtr++;
-        return true;
-    }
-
-    private bool EnsureCurrentRowPayload(VdbeCursor cur)
-    {
-        if (cur.ARow != null && cur.CacheStatus == _v.CacheCtr)
-            return true;
-        if (cur.PBtCursor == null)
-            return false;
-        uint payloadSize = cur.PBtCursor.PayloadSize();
-        if (payloadSize == 0 || payloadSize > int.MaxValue)
-            return false;
-        int needed = (int)payloadSize;
-        if (cur.ARowBuf == null || cur.ARowBuf.Length < needed)
-            cur.ARowBuf = new byte[Math.Max(needed, 64)];
-        if (cur.PBtCursor.Payload(0, payloadSize, cur.ARowBuf.AsSpan(0, needed)) != ResultCode.OK)
-            return false;
-        ParseRowHeader(cur, cur.ARowBuf);
-        cur.CacheStatus = _v.CacheCtr;
-        return true;
-    }
-
-
-    public StepResult Step()
-    {
-        if (_v.EVdbeState == VdbeState.Halt)
-            return (StepResult)_v.Rc;
-
-        if (_v.EVdbeState == VdbeState.Init)
-        {
-            _v.Pc = 0;
-            _v.EVdbeState = VdbeState.Run;
-
-            _aggCount = 0;
-            _frame.BeginExecution();
-
-            if (_v.Db is SatsaviConnection listingConn && listingConn.VdbeListing)
-            {
-                Console.Error.WriteLine("VDBE Program Listing:");
-                for (var li = 0; li < _v.NOp; li++)
-                {
-                    var lop = _v.AOp[li];
-                    Console.Error.WriteLine(
-                        $"  [{li:D3}] {lop.Opcode,-20} P1={lop.P1,4} P2={lop.P2,4} P3={lop.P3,4} P4={lop.P4.Z ?? lop.P4.I.ToString()}");
-                }
-            }
-        }
-
-        try
-        {
-            return ExecuteLoop();
-        }
-        catch (SatsaviException exception) when (
-            exception.SatsaviErrorCode == (int)ResultCode.NoMem)
-        {
-            // Budget failures must halt the program so temporary operators are
-            // released before the connection starts its next operation. Other
-            // exception behavior remains unchanged for compatibility.
-            _v.EVdbeState = VdbeState.Halt;
-            throw;
-        }
-        finally
-        {
-            if (_v.EVdbeState == VdbeState.Halt)
-            {
-                ClearAggState();
-                CleanupHashTables();
-                CleanupGroupAggStates();
-            }
-        }
-    }
 
     private StepResult ExecuteLoop()
     {
@@ -435,64 +127,21 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.EphHas:
+                    if (ShouldJumpEphemeralSetContains(in op, aMem))
                     {
-                        if (aMem[op.P1].Obj == null)
-                            aMem[op.P1].Obj = EphemeralSetPool.Rent();
-                        var setObj = (System.Collections.Generic.HashSet<string>)aMem[op.P1].Obj!;
-                        string key = MemToString(aMem[op.P3]);
-                        if (setObj.Contains(key))
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.EphAdd:
-                    {
-                        if (aMem[op.P1].Obj == null)
-                            aMem[op.P1].Obj = EphemeralSetPool.Rent();
-                        var addSet = (System.Collections.Generic.HashSet<string>)aMem[op.P1].Obj!;
-                        addSet.Add(MemToString(aMem[op.P3]));
-                        break;
-                    }
+                    ExecuteEphemeralSetAdd(in op, aMem);
+                    break;
 
                 case Opcode.IntSetTest:
-                    {
-                        ref Mem setReg = ref aMem[op.P1];
-                        long key = IntVal(aMem[op.P3]);
-                        if ((ulong)key < 64)
-                        {
-                            ulong mask = 1UL << (int)key;
-                            if ((setReg.SmallIntSetBits & mask) != 0)
-                            {
-                                nextPc = op.P2;
-                            }
-                            else
-                            {
-                                setReg.SmallIntSetBits |= mask;
-                                setReg.SmallIntSetValid = true;
-                            }
-
-                            break;
-                        }
-
-                        if (setReg.Obj is not PooledRowidSet intSet)
-                        {
-                            ulong smallBits = setReg.SmallIntSetBits;
-                            bool smallValid = setReg.SmallIntSetValid;
-                            setReg.ReleaseTransientCollections();
-                            setReg.SmallIntSetBits = smallBits;
-                            setReg.SmallIntSetValid = smallValid;
-                            intSet = PooledRowidSetPool.Rent();
-                            setReg.Obj = intSet;
-                        }
-                        if (!intSet.TryAdd(key))
-                            nextPc = op.P2;
-
-                        break;
-                    }
+                    if (ShouldJumpIntegerSetTest(in op, aMem))
+                        nextPc = op.P2;
+                    break;
 
                 case Opcode.Integer:
                     aMem[op.P2].SetInt64(op.P1);
@@ -1234,116 +883,18 @@ public sealed partial class VdbeExecutor
                 case Opcode.Function0:
                 case Opcode.PureFunc:
                 case Opcode.PureFunc0:
-                    {
-                        int nArgs = op.P1;
-                        int baseArg = op.P2;
-                        int resReg = op.P3;
-
-                        var func = op.P4.FuncCache;
-                        if (func == null)
-                        {
-                            func = FunctionRegistry.Lookup(op.P4.Z);
-                            op.P4.FuncCache = func;
-                        }
-
-                        if (func?.Scalar == null)
-                        {
-                            aMem[resReg].SetNull();
-                            break;
-                        }
-
-                        if (nArgs == 1 && TryFastUnaryStringFunction(op.P4.Z, in aMem[baseArg], ref aMem[resReg]))
-                            break;
-
-                        var argsBuf = RentArgsBuf(nArgs);
-                        for (int ai = 0; ai < nArgs; ai++)
-                            argsBuf[ai] = aMem[baseArg + ai];
-
-                        _frame.FunctionContext.Reset(aMem, resReg, nArgs, _v.Db);
-                        func.Scalar(_frame.FunctionContext, argsBuf);
-                        break;
-                    }
+                    ExecuteScalarFunction(ref op, aMem);
+                    break;
 
                 case Opcode.AggStep:
                 case Opcode.AggStep1:
-                    {
-                        int nArgs = op.P1;
-                        int baseArg = op.P2;
-                        int accReg = op.P3;
-
-                        var func = op.P4.FuncCache;
-                        if (func == null)
-                        {
-                            func = FunctionRegistry.Lookup(op.P4.Z);
-                            op.P4.FuncCache = func;
-                        }
-
-                        if (!TryGetAgg(accReg, out var agg))
-                        {
-                            agg = AggregateContextPool.Rent();
-                            SetAgg(accReg, agg);
-                        }
-                        var aggContext = agg!;
-
-                        if (TryStepAggFast(func?.AggFastKind ?? SatsaviAggFastKind.None, nArgs, aMem, baseArg, aggContext))
-                            break;
-
-                        if (func?.Step == null) break;
-
-                        var stepArgsBuf = RentArgsBuf(nArgs);
-                        for (int ai = 0; ai < nArgs; ai++)
-                            stepArgsBuf[ai] = aMem[baseArg + ai];
-
-                        aggContext.ArgCount = nArgs;
-                        func.Step(aggContext, stepArgsBuf);
-                        break;
-                    }
+                    ExecuteAggregateStep(ref op, aMem);
+                    break;
 
                 case Opcode.AggFinal:
                 case Opcode.AggValue:
-                    {
-                        int accReg = op.P1;
-                        int resReg = op.P2 != 0 ? op.P2 : op.P1;
-
-                        var func = op.P4.FuncCache;
-                        if (func == null)
-                        {
-                            func = FunctionRegistry.Lookup(op.P4.Z);
-                            op.P4.FuncCache = func;
-                        }
-
-                        if (func?.Final == null)
-                        {
-                            aMem[resReg].SetNull();
-                            break;
-                        }
-
-                        var rentedForFinalOnly = false;
-                        if (!TryGetAgg(accReg, out var agg))
-                        {
-                            agg = AggregateContextPool.Rent();
-                            rentedForFinalOnly = true;
-                        }
-                        var aggContext = agg!;
-
-                        if (TryFinalAggFast(func.AggFastKind, aggContext, ref aMem[resReg]))
-                        {
-                            if (rentedForFinalOnly)
-                                AggregateContextPool.Return(aggContext);
-                            else
-                                RemoveAgg(accReg);
-                            break;
-                        }
-
-                        _frame.FunctionContext.Reset(aMem, resReg, 0);
-                        func.Final(aggContext, _frame.FunctionContext);
-
-                        if (rentedForFinalOnly)
-                            AggregateContextPool.Return(aggContext);
-                        else
-                            RemoveAgg(accReg);
-                        break;
-                    }
+                    ExecuteAggregateFinal(ref op, aMem);
+                    break;
 
                 case Opcode.Once:
                     {
@@ -2003,75 +1554,8 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.CreateVirtualTable:
-                    {
-                        if (!(_v.Db is SatsaviConnection vtConn)) break;
-                        var parts = (op.P4.Z ?? "").Split("|||");
-                        if (parts.Length < 2) break;
-                        var vtName = parts[0];
-                        var moduleName = parts[1];
-                        var moduleArgs = new List<string>(parts.Length - 2);
-                        for (int _mi = 2; _mi < parts.Length; _mi++)
-                            if (parts[_mi].Length > 0) moduleArgs.Add(parts[_mi]);
-                        var vtSchema = vtConn.Schema;
-
-                        if (vtSchema.FindTable(vtName) != null) break;
-
-                        switch (moduleName)
-                        {
-                            case "fts5":
-                                {
-                                    var cols = new List<string>(moduleArgs.Count);
-                                    foreach (var a in moduleArgs)
-                                    {
-                                        if (a.Contains('=')) continue;
-                                        var trimmed = a.Trim().Trim('\'', '"');
-                                        if (trimmed.Length > 0) cols.Add(trimmed);
-                                    }
-                                    var ti = new TableInfo { Name = vtName, IsFts5 = true };
-                                    ti.Columns.Add(new ColumnInfo { Name = vtName, TypeName = "TEXT" });
-                                    foreach (var col in cols)
-                                        ti.Columns.Add(new ColumnInfo { Name = col, TypeName = "TEXT" });
-                                    ti.FtsIndex = new FtsIndex { ContentColumns = cols };
-                                    vtSchema.AddTable(ti);
-                                    break;
-                                }
-                            case "fts5vocab":
-                                {
-                                    var src = moduleArgs.Count > 0 ? moduleArgs[0].Trim().Trim('\'', '"') : "";
-                                    var ti = new TableInfo { Name = vtName, IsFts5Vocab = true, Fts5VocabSource = src };
-                                    ti.Columns.Add(new ColumnInfo { Name = "term", TypeName = "TEXT" });
-                                    ti.Columns.Add(new ColumnInfo { Name = "doc", TypeName = "INTEGER" });
-                                    ti.Columns.Add(new ColumnInfo { Name = "cnt", TypeName = "INTEGER" });
-                                    vtSchema.AddTable(ti);
-                                    break;
-                                }
-                            case "rtree":
-                            case "rtree_i32":
-                                {
-                                    var colNames = new List<string>(moduleArgs.Count);
-                                    foreach (var a in moduleArgs)
-                                        colNames.Add(a.Trim().Trim('\'', '"'));
-                                    var ti = new TableInfo { Name = vtName, IsRTree = true };
-                                    for (var ci = 0; ci < colNames.Count; ci++)
-                                    {
-                                        var colType = ci == 0 ? "INTEGER" : "REAL";
-                                        var isPk = ci == 0;
-                                        ti.Columns.Add(new ColumnInfo
-                                        { Name = colNames[ci], TypeName = colType, PrimaryKey = isPk });
-                                    }
-
-                                    var rtIdx = new RTreeIndex();
-                                    if (colNames.Count > 0) rtIdx.IdColumn = colNames[0];
-                                    rtIdx.CoordColumns = colNames.Count > 1 ? colNames.GetRange(1, colNames.Count - 1) : new List<string>();
-                                    ti.RTreeIndex = rtIdx;
-                                    ti.PkColumnIndex = 0;
-                                    vtSchema.AddTable(ti);
-                                    break;
-                                }
-                        }
-
-                        break;
-                    }
+                    ExecuteCreateVirtualTable(in op);
+                    break;
 
                 case Opcode.Yield:
                     {
@@ -2269,51 +1753,12 @@ public sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.IFindKey:
+                    if (ShouldJumpIndexFindKey(in op, aMem))
                     {
-                        var cur = _v.Cursor(op.P1);
-                        if (cur == null)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        ref var keyMem = ref aMem[op.P3];
-                        var found = false;
-                        if (cur.PBtCursor != null)
-                        {
-                            cur.PBtCursor.TableMoveto(IntVal(keyMem), 0, out var res);
-                            found = res == 0;
-                            if (found)
-                            {
-                                cur.NullRow = false;
-                                InvalidateCursorRowCache(cur);
-                            }
-                        }
-                        else if (cur.IndexData != null)
-                        {
-
-                            if (_frame.SearchKeyBuffer == null)
-                                _frame.SearchKeyBuffer = MemArrayPool.Rent(16);
-
-                            _frame.SearchKeyBuffer[0] = keyMem;
-                            var pos = cur.IndexData.FindFirstGE(_frame.SearchKeyBuffer, 1);
-                            if (pos < cur.IndexData.Entries.Count &&
-                                IndexInfo.CompareKeys(cur.IndexData.Entries[pos].Keys, _frame.SearchKeyBuffer, 1) == 0)
-                            {
-                                cur.IndexReadIdx = pos;
-                                cur.NullRow = false;
-                                found = true;
-                            }
-                        }
-
-                        if (!found)
-                        {
-                            pc = op.P2;
-                            continue;
-                        }
-
-                        break;
+                        pc = op.P2;
+                        continue;
                     }
+                    break;
 
                 case Opcode.Clear:
                     ExecuteClear(in op, aMem);

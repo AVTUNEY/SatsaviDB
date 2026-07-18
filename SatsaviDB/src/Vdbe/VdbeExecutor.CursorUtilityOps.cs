@@ -1,9 +1,88 @@
+using System.Runtime.CompilerServices;
+using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
 
 namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void InvalidateCursorRowCache(VdbeCursor cursor)
+    {
+        cursor.ARow = null;
+        cursor.CacheStatus = uint.MaxValue;
+        cursor.HasCachedPayloadRowid = false;
+        cursor.HasPersistentIndexEntry = false;
+        cursor.HasPersistentIndexRowid = false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool UsesNativePersistentIndex(VdbeCursor? cursor)
+        => cursor != null && PersistentIndexStore.CanUseNativeCursor(cursor.PBtCursor, cursor.IndexData);
+
+    private static bool TryGetPersistentIndexEntry(VdbeCursor cursor, out IndexEntry entry)
+    {
+        entry = default;
+        if (cursor.HasPersistentIndexEntry)
+        {
+            entry = cursor.PersistentIndexEntry;
+            return true;
+        }
+
+        var reusableKeys = cursor.PersistentIndexEntry.Keys;
+        if (cursor.PBtCursor == null || cursor.IndexData == null || cursor.NullRow ||
+            PersistentIndexStore.ReadCurrent(cursor.PBtCursor, cursor.IndexData, out entry,
+                reusableKeys) != ResultCode.OK)
+        {
+            return false;
+        }
+
+        cursor.PersistentIndexEntry = entry;
+        cursor.HasPersistentIndexEntry = true;
+        return true;
+    }
+
+    private bool AdvancePersistentIndex(VdbeCursor cursor)
+    {
+        if (cursor.PBtCursor == null || cursor.NullRow)
+            return false;
+
+        var resultCode = cursor.PBtCursor.Next(0);
+        if (resultCode != ResultCode.OK || cursor.PBtCursor.Eof())
+        {
+            cursor.NullRow = true;
+            cursor.HasPersistentIndexEntry = false;
+            return false;
+        }
+
+        cursor.NullRow = false;
+        InvalidateCursorRowCache(cursor);
+        _v.CacheCtr++;
+        return true;
+    }
+
+    private bool EnsureCurrentRowPayload(VdbeCursor cursor)
+    {
+        if (cursor.ARow != null && cursor.CacheStatus == _v.CacheCtr)
+            return true;
+        if (cursor.PBtCursor == null)
+            return false;
+
+        uint payloadSize = cursor.PBtCursor.PayloadSize();
+        if (payloadSize == 0 || payloadSize > int.MaxValue)
+            return false;
+
+        int requiredSize = (int)payloadSize;
+        if (cursor.ARowBuf == null || cursor.ARowBuf.Length < requiredSize)
+            cursor.ARowBuf = new byte[Math.Max(requiredSize, 64)];
+        if (cursor.PBtCursor.Payload(0, payloadSize, cursor.ARowBuf.AsSpan(0, requiredSize)) != ResultCode.OK)
+            return false;
+
+        ParseRowHeader(cursor, cursor.ARowBuf);
+        cursor.CacheStatus = _v.CacheCtr;
+        return true;
+    }
+
     private void ExecuteSeekHit(in VdbeOp op)
     {
         var cursor = _v.Cursor(op.P1);

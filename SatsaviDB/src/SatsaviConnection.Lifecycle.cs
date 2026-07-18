@@ -1,0 +1,193 @@
+using SatsaviDB.IO;
+using SatsaviDB.Storage;
+using SatsaviDB.Utils.Memory;
+
+namespace SatsaviDB;
+
+public sealed partial class SatsaviConnection
+{
+    public SatsaviConnection(string connectionString)
+    {
+        ConnectionString = connectionString;
+        ResourceLimits = new SatsaviResourceLimits(ClearQueryPlanCache);
+        _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
+    }
+
+    private string ConnectionString { get; set; } = string.Empty;
+
+    public bool IsOpen => _open && !_disposed;
+    internal BTree? Btree => _btree;
+
+    public void Open()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_open) return;
+
+        string dataSource = ParseDataSource();
+        _openedDataSource = dataSource;
+        OpenStorage(dataSource);
+
+        _btree?.SetCacheSize(_pageCacheSizePages);
+        _open = true;
+        if (dataSource != ":memory:")
+        {
+            _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
+            _btree?.ConfigureWalGroupCommit(CommitWalGroup);
+        }
+        _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
+        ValidateAndInitializeStorage(dataSource);
+        if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
+            _observedSchemaCookie = 0;
+        LoadSchema();
+        LoadPersistedStatistics();
+        if (VerifyIntegrityOnOpen &&
+            !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            Close();
+            throw new SatsaviException(
+                "Database integrity check failed while opening.", ResultCode.Corrupt);
+        }
+    }
+
+    private void OpenStorage(string dataSource)
+    {
+        if (dataSource == ":memory:")
+        {
+            var memoryVfs = VirtualFileSystemFactory?.Invoke(":memory:") ?? MemoryVfs.Instance;
+            _openedVfs = memoryVfs;
+            VfsRegistry.Register(memoryVfs, makeDefault: true);
+            var rc = BTree.Open(memoryVfs, ":memory:", this, out _btree,
+                flags: BTreeConstants.Memory,
+                vfsFlags: (int)(OpenFlags.Memory | OpenFlags.ReadWrite | OpenFlags.Create));
+            if (rc != ResultCode.OK)
+                throw new SatsaviException("Cannot create in-memory database.", rc);
+            return;
+        }
+
+        var configuredVfs = VirtualFileSystemFactory?.Invoke(dataSource);
+        IVirtualFileSystem fileVfs;
+        if (configuredVfs == null)
+        {
+            _storageIoMetrics = new CountingVfsMetrics();
+            fileVfs = new CountingVfs(new DefaultVfs(), _storageIoMetrics);
+        }
+        else
+        {
+            fileVfs = configuredVfs;
+        }
+        VfsRegistry.Register(fileVfs, makeDefault: true);
+        _openedVfs = fileVfs;
+        var openRc = BTree.Open(fileVfs, dataSource, this, out _btree,
+            flags: 0,
+            vfsFlags: (int)(OpenFlags.ReadWrite | OpenFlags.Create));
+        if (openRc != ResultCode.OK)
+            throw new SatsaviException($"Cannot open database '{dataSource}'.", openRc);
+    }
+
+    private void ValidateAndInitializeStorage(string dataSource)
+    {
+        var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
+        if (headerRc != ResultCode.OK)
+        {
+            Close();
+            throw new SatsaviException(
+                $"Cannot validate database '{dataSource}': {headerRc}.", headerRc);
+        }
+        int openedPageCount = 0;
+        _btree?.Bt?.Pager?.PageCount(out openedPageCount);
+        if (openedPageCount != 0 || _btree == null)
+            return;
+
+        var initializeRc = _btree.BeginTrans(1, out _);
+        if (initializeRc == ResultCode.OK)
+            initializeRc = _btree.Commit();
+        if (initializeRc != ResultCode.OK)
+        {
+            Close();
+            throw new SatsaviException(
+                $"Cannot initialize database '{dataSource}'.", initializeRc);
+        }
+    }
+
+    private string ParseDataSource()
+    {
+        var dataSource = ConnectionString.Trim();
+        if (dataSource.StartsWith("Data Source=", StringComparison.OrdinalIgnoreCase))
+            dataSource = dataSource["Data Source=".Length..].Trim();
+        if (dataSource.StartsWith("DataSource=", StringComparison.OrdinalIgnoreCase))
+            dataSource = dataSource["DataSource=".Length..].Trim();
+        if (dataSource.Length >= 2 && dataSource[0] == '"' && dataSource[^1] == '"')
+            dataSource = dataSource[1..^1];
+        return string.IsNullOrWhiteSpace(dataSource) ? "database.satsavi" : dataSource;
+    }
+
+    private void Close()
+    {
+        if (!_open) return;
+        InvalidateFtsCaches();
+        _currentTransaction?.Rollback();
+        _writerOwnership?.Dispose();
+        _writerOwnership = null;
+        _btree?.Close();
+        _btree = null;
+        _openedVfs = null;
+        _open = false;
+        _databaseEnvironment?.Release();
+        _databaseEnvironment = null;
+    }
+
+    internal void SimulateCrashCloseForTests()
+    {
+        if (!_open) return;
+        InvalidateFtsCaches();
+        _databaseEnvironment?.SimulateCrashClose();
+        _writerOwnership?.Dispose();
+        _writerOwnership = null;
+        _btree?.SimulateCrashCloseForTests();
+        _btree = null;
+        _currentTransaction = null;
+        InExplicitTransaction = false;
+        _open = false;
+        _databaseEnvironment?.Release();
+        _databaseEnvironment = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        DisposeJsonCache();
+        Close();
+        _queryPlanCache.Dispose();
+        _disposed = true;
+        if (DeleteFilesOnDispose && _openedDataSource is { } path && path != ":memory:")
+            DeleteDatabaseArtifacts(path);
+    }
+
+    private void DisposeJsonCache()
+    {
+        _lastJsonDocument?.Dispose();
+        _lastJsonDocument = null;
+        _lastJsonText = null;
+        if (_lastJsonUtf8 == null) return;
+        System.Buffers.ArrayPool<byte>.Shared.Return(_lastJsonUtf8);
+        _lastJsonUtf8 = null;
+        _lastJsonUtf8Length = 0;
+    }
+
+    private static void DeleteDatabaseArtifacts(string path)
+    {
+        foreach (var suffix in new[]
+                 { "", "-journal", "-wal", ".lock", ".lock.writer", ".lock.pending", ".writer-owner" })
+        {
+            try { File.Delete(path + suffix); }
+            catch { }
+        }
+        try
+        {
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory)) Directory.Delete(directory);
+        }
+        catch { }
+    }
+}

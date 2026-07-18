@@ -1,10 +1,47 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
+using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
+    private bool ShouldJumpIndexFindKey(in VdbeOp op, Mem[] registers)
+    {
+        var cursor = _v.Cursor(op.P1);
+        if (cursor == null)
+            return true;
+
+        ref Mem key = ref registers[op.P3];
+        bool found = false;
+        if (cursor.PBtCursor != null)
+        {
+            cursor.PBtCursor.TableMoveto(IntVal(key), 0, out int result);
+            found = result == 0;
+            if (found)
+            {
+                cursor.NullRow = false;
+                InvalidateCursorRowCache(cursor);
+            }
+        }
+        else if (cursor.IndexData != null)
+        {
+            _frame.SearchKeyBuffer ??= MemArrayPool.Rent(16);
+            _frame.SearchKeyBuffer[0] = key;
+            int position = cursor.IndexData.FindFirstGE(_frame.SearchKeyBuffer, 1);
+            if (position < cursor.IndexData.Entries.Count &&
+                IndexInfo.CompareKeys(cursor.IndexData.Entries[position].Keys,
+                    _frame.SearchKeyBuffer, 1) == 0)
+            {
+                cursor.IndexReadIdx = position;
+                cursor.NullRow = false;
+                found = true;
+            }
+        }
+
+        return !found;
+    }
+
     private bool ExecuteSeekGreaterOrEqual(in VdbeOp op, Mem[] aMem)
     {
         do

@@ -1,9 +1,115 @@
+using SatsaviDB.Compiler;
 using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
 public sealed partial class VdbeExecutor
 {
+    private void ExecuteCreateVirtualTable(in VdbeOp op)
+    {
+        if (_v.Db is not SatsaviConnection connection)
+            return;
+
+        string[] parts = (op.P4.Z ?? string.Empty).Split("|||");
+        if (parts.Length < 2)
+            return;
+
+        string tableName = parts[0];
+        string moduleName = parts[1];
+        var moduleArguments = new List<string>(parts.Length - 2);
+        for (int i = 2; i < parts.Length; i++)
+        {
+            if (parts[i].Length > 0)
+                moduleArguments.Add(parts[i]);
+        }
+
+        var schema = connection.Schema;
+        if (schema.FindTable(tableName) != null)
+            return;
+
+        switch (moduleName)
+        {
+            case "fts5":
+                CreateFtsTable(schema, tableName, moduleArguments);
+                break;
+            case "fts5vocab":
+                CreateFtsVocabularyTable(schema, tableName, moduleArguments);
+                break;
+            case "rtree":
+            case "rtree_i32":
+                CreateRTreeTable(schema, tableName, moduleArguments);
+                break;
+        }
+    }
+
+    private static void CreateFtsTable(DatabaseSchema schema, string tableName, List<string> moduleArguments)
+    {
+        var columns = new List<string>(moduleArguments.Count);
+        foreach (string argument in moduleArguments)
+        {
+            if (argument.Contains('='))
+                continue;
+            string column = argument.Trim().Trim('\'', '"');
+            if (column.Length > 0)
+                columns.Add(column);
+        }
+
+        var table = new TableInfo { Name = tableName, IsFts5 = true };
+        table.Columns.Add(new ColumnInfo { Name = tableName, TypeName = "TEXT" });
+        foreach (string column in columns)
+            table.Columns.Add(new ColumnInfo { Name = column, TypeName = "TEXT" });
+        table.FtsIndex = new FtsIndex { ContentColumns = columns };
+        schema.AddTable(table);
+    }
+
+    private static void CreateFtsVocabularyTable(
+        DatabaseSchema schema,
+        string tableName,
+        List<string> moduleArguments)
+    {
+        string source = moduleArguments.Count > 0
+            ? moduleArguments[0].Trim().Trim('\'', '"')
+            : string.Empty;
+        var table = new TableInfo
+        {
+            Name = tableName,
+            IsFts5Vocab = true,
+            Fts5VocabSource = source,
+        };
+        table.Columns.Add(new ColumnInfo { Name = "term", TypeName = "TEXT" });
+        table.Columns.Add(new ColumnInfo { Name = "doc", TypeName = "INTEGER" });
+        table.Columns.Add(new ColumnInfo { Name = "cnt", TypeName = "INTEGER" });
+        schema.AddTable(table);
+    }
+
+    private static void CreateRTreeTable(DatabaseSchema schema, string tableName, List<string> moduleArguments)
+    {
+        var columnNames = new List<string>(moduleArguments.Count);
+        foreach (string argument in moduleArguments)
+            columnNames.Add(argument.Trim().Trim('\'', '"'));
+
+        var table = new TableInfo { Name = tableName, IsRTree = true };
+        for (int i = 0; i < columnNames.Count; i++)
+        {
+            table.Columns.Add(new ColumnInfo
+            {
+                Name = columnNames[i],
+                TypeName = i == 0 ? "INTEGER" : "REAL",
+                PrimaryKey = i == 0,
+            });
+        }
+
+        var index = new RTreeIndex();
+        if (columnNames.Count > 0)
+            index.IdColumn = columnNames[0];
+        index.CoordColumns = columnNames.Count > 1
+            ? columnNames.GetRange(1, columnNames.Count - 1)
+            : new List<string>();
+        table.RTreeIndex = index;
+        table.PkColumnIndex = 0;
+        schema.AddTable(table);
+    }
+
     private static void ExecuteVirtualTableMarker(in VdbeOp op)
     {
     }

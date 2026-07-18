@@ -240,7 +240,7 @@ public sealed partial class VdbeExecutor
                 if (eph?.EphRows == null) break;
                 var subSet = EphemeralRowFingerprintSetPool.Rent();
                 var subRows = EphemeralRecordArenaPool.Rent();
-                subRows.AttachMemoryBudget((_v.Db as SatsaviConnection)?.ExecutionMemory);
+                subRows.AttachMemoryBudget(ExecutionMemory);
                 var subFingerprints = EphemeralRowFingerprintListPool.Rent();
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
@@ -331,7 +331,7 @@ public sealed partial class VdbeExecutor
                 if (eph?.EphRows == null) break;
                 var subSet = EphemeralRowFingerprintSetPool.Rent();
                 var subRows = EphemeralRecordArenaPool.Rent();
-                subRows.AttachMemoryBudget((_v.Db as SatsaviConnection)?.ExecutionMemory);
+                subRows.AttachMemoryBudget(ExecutionMemory);
                 var subFingerprints = EphemeralRowFingerprintListPool.Rent();
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
