@@ -1,0 +1,164 @@
+using SatsaviDB.Infrastructure.Memory;
+
+namespace SatsaviDB.Execution;
+
+internal sealed partial class VdbeExecutor
+{
+    private void ExecuteJsonEachOpen(in VdbeOp op)
+    {
+        int cursorIndex = op.P1;
+        EnsureCursor(cursorIndex);
+        OpenJsonTableCursor(_v.ApCsr[cursorIndex], op.P2, op.P3,
+            op.P4.Z?.EndsWith("_tree", StringComparison.OrdinalIgnoreCase) == true);
+    }
+
+    private void ExecuteTableFunctionOpen(in VdbeOp op)
+    {
+        int cursorIndex = op.P1;
+        int argumentRegister = op.P2;
+        int argumentCount = op.P3;
+        string functionName = op.P4.Z ?? "";
+
+        EnsureCursor(cursorIndex);
+        VdbeCursor cursor = _v.ApCsr[cursorIndex];
+        if (IsJsonTableFunction(functionName))
+        {
+            OpenJsonTableCursor(cursor, argumentRegister, argumentCount,
+                functionName.EndsWith("_tree", StringComparison.OrdinalIgnoreCase));
+            return;
+        }
+
+        if (cursor.PVCur is IDisposable disposableState)
+            disposableState.Dispose();
+        cursor.PVCur = null;
+        ResetMaterializedTableCursor(cursor);
+
+        if (string.Equals(functionName, "pragma_table_info", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(functionName, "pragma_table_xinfo", StringComparison.OrdinalIgnoreCase))
+        {
+            string? tableName = null;
+            Mem argument = _v.AMem[argumentRegister];
+            if ((argument.Flags & MemFlags.Str) != 0 && argument.Z != null)
+                tableName = Utf8Cache.GetOrCreate(argument.Z, 0, argument.N);
+            if (tableName != null && _v.Db is SatsaviConnection connection)
+            {
+                var table = connection.Schema.FindTable(tableName, "main");
+                if (table != null)
+                {
+                    var row = new Mem[6];
+                    for (int columnIndex = 0; columnIndex < table.Columns.Count; columnIndex++)
+                    {
+                        var column = table.Columns[columnIndex];
+                        row[0] = new Mem { Flags = MemFlags.Int, I = columnIndex };
+                        row[1] = StringMem(column.Name);
+                        row[2] = StringMem(column.TypeName ?? "");
+                        row[3] = new Mem { Flags = MemFlags.Int, I = column.NotNull ? 1 : 0 };
+                        row[4] = new Mem { Flags = MemFlags.Null };
+                        row[5] = new Mem { Flags = MemFlags.Int, I = column.PrimaryKey ? 1 : 0 };
+                        AddSerializedEphRow(cursor.EphRows!, row);
+                    }
+                }
+            }
+        }
+        else if (string.Equals(functionName, "generate_series", StringComparison.OrdinalIgnoreCase))
+        {
+            long start = 0, stop = 0, step = 1;
+            if (argumentCount >= 1) start = IntVal(_v.AMem[argumentRegister]);
+            if (argumentCount >= 2) stop = IntVal(_v.AMem[argumentRegister + 1]);
+            if (argumentCount >= 3)
+            {
+                step = IntVal(_v.AMem[argumentRegister + 2]);
+                if (step == 0) step = 1;
+            }
+
+            var row = new Mem[1];
+            row[0].Flags = MemFlags.Int;
+            if (step > 0)
+            {
+                for (long value = start; value <= stop; value += step)
+                    AddSeriesRow(cursor, row, value);
+            }
+            else
+            {
+                for (long value = start; value >= stop; value += step)
+                    AddSeriesRow(cursor, row, value);
+            }
+        }
+    }
+
+    private void OpenJsonTableCursor(VdbeCursor cursor, int argumentRegister,
+        int argumentCount, bool isTree)
+    {
+        cursor.ReleaseEphemeralRows();
+        var state = cursor.PVCur as JsonTableCursorState;
+        if (state == null)
+        {
+            if (cursor.PVCur is IDisposable disposableState)
+                disposableState.Dispose();
+            state = new JsonTableCursorState();
+            cursor.PVCur = state;
+        }
+
+        cursor.IsEphemeral = true;
+        cursor.NullRow = false;
+        cursor.EphReadIdx = -1;
+        cursor.EphScanEnd = int.MaxValue;
+        cursor.ARow = null;
+        cursor.CacheStatus = uint.MaxValue;
+
+        string? json = MemAsJsonText(_v.AMem[argumentRegister]);
+        string basePath = "$";
+        if (argumentCount >= 2)
+        {
+            Mem path = _v.AMem[argumentRegister + 1];
+            if ((path.Flags & MemFlags.Str) != 0 && path.Z != null)
+                basePath = Utf8Cache.GetOrCreate(path.Z, 0, path.N);
+        }
+
+        if (json == null || !state.TryOpen(json, basePath, isTree))
+            cursor.NullRow = true;
+    }
+
+    private string? MemAsJsonText(in Mem value)
+    {
+        if ((value.Flags & MemFlags.Str) != 0 && value.Z != null)
+            return Utf8Cache.GetOrCreate(value.Z, 0, value.N);
+        if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return value.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if ((value.Flags & MemFlags.Real) != 0)
+            return value.R.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return null;
+    }
+
+    private static bool IsJsonTableFunction(string name)
+        => string.Equals(name, "json_each", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "json_tree", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "jsonb_each", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "jsonb_tree", StringComparison.OrdinalIgnoreCase);
+
+    private static void ResetMaterializedTableCursor(VdbeCursor cursor)
+    {
+        cursor.IsEphemeral = true;
+        cursor.NullRow = false;
+        if (cursor.EphRows == null)
+            cursor.EphRows = EphemeralRowListPool.Rent();
+        if (cursor.EphRows is EphemeralRowList pooledRows) pooledRows.Reset();
+        else cursor.EphRows.Clear();
+        cursor.EphRowFingerprints?.Clear();
+        EphemeralSetPool.Return(cursor.EphValueSet as EphemeralStringSet);
+        cursor.EphValueSet = null;
+        EphemeralRowFingerprintSetPool.Return(
+            cursor.EphFingerprintSet as EphemeralRowFingerprintSet);
+        cursor.EphFingerprintSet = null;
+        cursor.EphReadIdx = -1;
+        cursor.EphScanEnd = int.MaxValue;
+        cursor.ARow = null;
+        cursor.CacheStatus = uint.MaxValue;
+    }
+
+    private void AddSeriesRow(VdbeCursor cursor, Mem[] row, long value)
+    {
+        row[0].I = value;
+        AddSerializedEphRow(cursor.EphRows!, row);
+    }
+}

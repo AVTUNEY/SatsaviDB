@@ -1,0 +1,709 @@
+using System.Buffers;
+using SatsaviDB.Infrastructure.Memory;
+
+namespace SatsaviDB.Execution;
+
+internal sealed partial class VdbeExecutor
+{
+    private void ExecuteTriggerStatement(in VdbeOp op, Mem[] aMem)
+    {
+        do
+        {
+            var encoded = op.P4.Z;
+            if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
+            {
+                var commands = GetOrCreateTriggerCommands(trigConn, encoded);
+                string tableName = commands.TableName;
+
+                int newBase = op.P1;
+                int nCols2 = op.P2;
+                int oldBase = op.P3;
+
+                if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
+                {
+                    var trigTable = trigConn.Schema.FindTable(tableName, "main");
+                    if (trigTable != null)
+                    {
+                        trigConn.Schema.TriggerTableInfo = trigTable;
+                        using var newRowRented = newBase > 0 ? MemArrayPool.RentRaii(nCols2) : default;
+                        using var oldRowRented = oldBase > 0 ? MemArrayPool.RentRaii(nCols2) : default;
+
+                        if (newBase > 0)
+                        {
+                            var newRow = newRowRented.Array;
+                            for (int ni = 0; ni < nCols2; ni++)
+                            {
+                                int ri = newBase + ni;
+                                if (ri < aMem.Length)
+                                    ShallowCopy(aMem[ri], ref newRow[ni]);
+                                else
+                                    newRow[ni].SetNull();
+                            }
+                            trigConn.Schema.TriggerNewRow = newRow;
+                        }
+
+                        if (oldBase > 0)
+                        {
+                            var oldRow = oldRowRented.Array;
+                            for (int oi = 0; oi < nCols2; oi++)
+                            {
+                                int ri = oldBase + oi;
+                                if (ri < aMem.Length)
+                                    ShallowCopy(aMem[ri], ref oldRow[oi]);
+                                else
+                                    oldRow[oi].SetNull();
+                            }
+                            trigConn.Schema.TriggerOldRow = oldRow;
+                        }
+
+                        bool shouldFire = true;
+                        if (commands.WhenCommand != null)
+                        {
+                            var whenResult = commands.WhenCommand.ExecuteScalar();
+                            shouldFire = whenResult switch
+                            {
+                                null => false,
+                                long l => l != 0,
+                                int iv => iv != 0,
+                                double d => d != 0.0,
+                                _ => whenResult.ToString() != "0"
+                            };
+                        }
+
+                        try
+                        {
+                            if (shouldFire && commands.BodyCommand != null)
+                                commands.BodyCommand.ExecuteNonQuery();
+                        }
+                        finally
+                        {
+                            trigConn.Schema.TriggerNewRow = null;
+                            trigConn.Schema.TriggerOldRow = null;
+                            trigConn.Schema.TriggerTableInfo = null;
+                        }
+                    }
+                }
+                else
+                {
+                    bool shouldFire = true;
+                    if (commands.WhenCommand != null)
+                    {
+                        var whenResult = commands.WhenCommand.ExecuteScalar();
+                        shouldFire = whenResult switch
+                        {
+                            null => false,
+                            long l => l != 0,
+                            int iv => iv != 0,
+                            double d => d != 0.0,
+                            _ => whenResult.ToString() != "0"
+                        };
+                    }
+
+                    if (shouldFire && commands.BodyCommand != null)
+                        commands.BodyCommand.ExecuteNonQuery();
+                }
+            }
+
+            break;
+
+        } while (false);
+    }
+
+    private TriggerCommandSet GetOrCreateTriggerCommands(
+        global::SatsaviDB.SatsaviConnection connection, string encoded)
+    {
+        if (_frame.TriggerCommands.TryGetValue(encoded, out var cached))
+            return cached;
+
+        int sep1 = encoded.IndexOf('\x01');
+        string tableName = sep1 >= 0 ? encoded[..sep1] : string.Empty;
+        string rest = sep1 >= 0 ? encoded[(sep1 + 1)..] : encoded;
+        int sep2 = rest.IndexOf('\x02');
+        string whenSql = sep2 >= 0 ? rest[..sep2] : string.Empty;
+        string sql = sep2 >= 0 ? rest[(sep2 + 1)..] : rest;
+
+        SatsaviCommand? whenCommand = null;
+        SatsaviCommand? bodyCommand = null;
+        try
+        {
+            if (!string.IsNullOrEmpty(whenSql))
+            {
+                whenCommand = connection.CreateCommand();
+                whenCommand.BypassOperationLease = true;
+                whenCommand.CommandText =
+                    $"SELECT CASE WHEN ({whenSql}) THEN 1 ELSE 0 END";
+            }
+            if (!string.IsNullOrEmpty(sql))
+            {
+                bodyCommand = connection.CreateCommand();
+                bodyCommand.BypassOperationLease = true;
+                bodyCommand.CommandText = sql;
+            }
+
+            var commands = new TriggerCommandSet
+            {
+                TableName = tableName,
+                WhenCommand = whenCommand,
+                BodyCommand = bodyCommand,
+            };
+            _frame.TriggerCommands.Add(encoded, commands);
+            return commands;
+        }
+        catch
+        {
+            whenCommand?.Dispose();
+            bodyCommand?.Dispose();
+            throw;
+        }
+    }
+
+    private void ExecuteSubquery(in VdbeOp op, Mem[] aMem)
+    {
+        do
+        {
+            string? sqSql = op.P4.Z;
+            if (string.IsNullOrEmpty(sqSql)) break;
+            if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
+
+            int mode = op.P2;
+            var cacheKey = sqSql;
+
+            if (mode == 4)
+            {
+                if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
+                {
+                    aMem[op.P1].Obj = cached.inSet;
+                    break;
+                }
+
+                if (aMem[op.P1].Obj != null) break;
+                var inSet = EphemeralSetPool.Rent();
+                var inSub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                inSub.Vdbe.NoAutoCommit = true;
+                while (inSub.Step() == StepResult.Row)
+                {
+                    var inRow = inSub.Vdbe.PResultRow;
+                    if (inRow != null && inSub.Vdbe.NResColumn > 0)
+                        inSet.Add(MemToString(inRow[0]));
+                }
+
+                aMem[op.P1].Obj = inSet;
+                _frame.SubqueryCache[cacheKey] = (inSet, null, true);
+                break;
+            }
+
+            if (mode == 2)
+            {
+                if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached2) && cached2.cached)
+                {
+                    if (cached2.scalarValue.HasValue)
+                        Copy(cached2.scalarValue.Value, ref aMem[op.P1]);
+                    else
+                        aMem[op.P1].SetNull();
+                    break;
+                }
+
+                var sub2 = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                sub2.Vdbe.NoAutoCommit = true;
+                if (sub2.Step() == StepResult.Row)
+                {
+                    var row = sub2.Vdbe.PResultRow;
+                    if (row != null && sub2.Vdbe.NResColumn > 0)
+                    {
+                        Copy(row[0], ref aMem[op.P1]);
+                        _frame.SubqueryCache[cacheKey] = (null, row[0], true);
+                    }
+                    else
+                    {
+                        aMem[op.P1].SetNull();
+                        _frame.SubqueryCache[cacheKey] = (null, null, true);
+                    }
+                }
+                else
+                {
+                    aMem[op.P1].SetNull();
+                    _frame.SubqueryCache[cacheKey] = (null, null, true);
+                }
+                break;
+            }
+
+            var sub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+            sub.Vdbe.NoAutoCommit = true;
+
+            if (mode == 3)
+            {
+                aMem[op.P1].SetInt64(sub.Step() == StepResult.Row ? 1L : 0L);
+            }
+            else if (mode == 5)
+            {
+                var eph = _v.Cursor(op.P1);
+                if (eph?.EphRows == null) break;
+                var subSet = EphemeralRowFingerprintSetPool.Rent();
+                var subRows = EphemeralRecordArenaPool.Rent();
+                subRows.AttachMemoryBudget(ExecutionMemory);
+                var subFingerprints = EphemeralRowFingerprintListPool.Rent();
+                var subIndex = EphemeralRowFingerprintIndexPool.Rent();
+                try
+                {
+                    while (sub.Step() == StepResult.Row)
+                    {
+                        var row = sub.Vdbe.PResultRow;
+                        if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                        var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
+                        var fp = MakeRowFingerprint(rowSpan);
+                        var record = SerializeMemRowToArena(rowSpan, subRows);
+                        if (subSet.Add(fp) ||
+                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span))
+                        {
+                            subIndex.TryAdd(fp, subRows.Count);
+                            subRows.Commit(record);
+                            subFingerprints.Add(fp);
+                        }
+                        else
+                        {
+                            subRows.DiscardLast(record);
+                        }
+                    }
+
+                    int originalCount = eph.EphRowCount;
+                    bool fingerprintsAligned = eph.EphRowFingerprints?.Count == originalCount;
+                    int writeIndex = 0;
+                    for (int readIndex = 0; readIndex < originalCount; readIndex++)
+                    {
+                        var r = eph.GetEphemeralRowSpan(readIndex);
+                        var fp = fingerprintsAligned
+                            ? eph.EphRowFingerprints![readIndex]
+                            : MakeSerializedRowFingerprint(r);
+                        bool exactMatch = subSet.Contains(fp) &&
+                            ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, r);
+                        if (exactMatch)
+                        {
+                            if (writeIndex != readIndex)
+                            {
+                                if (eph.EphemeralArena is { } retainedArena)
+                                    retainedArena.MoveRecord(readIndex, writeIndex);
+                                else if (eph.EphRows is EphemeralRowList trackedRows)
+                                    trackedRows.MoveTracked(readIndex, writeIndex);
+                                else
+                                    eph.EphRows![writeIndex] = eph.EphRows[readIndex];
+                                if (fingerprintsAligned)
+                                    eph.EphRowFingerprints![writeIndex] = fp;
+                            }
+                            writeIndex++;
+                        }
+                        else if (eph.EphemeralArena == null)
+                        {
+                            if (eph.EphRows is EphemeralRowList trackedRows)
+                                trackedRows.ReturnAt(readIndex);
+                            else
+                                ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
+                        }
+                    }
+                    TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);
+                }
+                finally
+                {
+                    EphemeralRecordArenaPool.Return(subRows);
+                    EphemeralRowFingerprintSetPool.Return(subSet);
+                    EphemeralRowFingerprintIndexPool.Return(subIndex);
+                    EphemeralRowFingerprintListPool.Return(subFingerprints);
+                }
+                var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
+                if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRowCount)
+                {
+                    foreach (var fp in eph.EphRowFingerprints)
+                        ephFingerprintSet.Add(fp);
+                }
+                else
+                {
+                    for (int i = 0; i < eph.EphRowCount; i++)
+                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(eph.GetEphemeralRowSpan(i)));
+                }
+
+                EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                eph.EphValueSet = null;
+                EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                eph.EphFingerprintSet = ephFingerprintSet;
+            }
+            else if (mode == 6)
+            {
+                var eph = _v.Cursor(op.P1);
+                if (eph?.EphRows == null) break;
+                var subSet = EphemeralRowFingerprintSetPool.Rent();
+                var subRows = EphemeralRecordArenaPool.Rent();
+                subRows.AttachMemoryBudget(ExecutionMemory);
+                var subFingerprints = EphemeralRowFingerprintListPool.Rent();
+                var subIndex = EphemeralRowFingerprintIndexPool.Rent();
+                try
+                {
+                    while (sub.Step() == StepResult.Row)
+                    {
+                        var row = sub.Vdbe.PResultRow;
+                        if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                        var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
+                        var fp = MakeRowFingerprint(rowSpan);
+                        var record = SerializeMemRowToArena(rowSpan, subRows);
+                        if (subSet.Add(fp) ||
+                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span))
+                        {
+                            subIndex.TryAdd(fp, subRows.Count);
+                            subRows.Commit(record);
+                            subFingerprints.Add(fp);
+                        }
+                        else
+                        {
+                            subRows.DiscardLast(record);
+                        }
+                    }
+
+                    int originalCount = eph.EphRowCount;
+                    bool fingerprintsAligned = eph.EphRowFingerprints?.Count == originalCount;
+                    int writeIndex = 0;
+                    for (int readIndex = 0; readIndex < originalCount; readIndex++)
+                    {
+                        var r = eph.GetEphemeralRowSpan(readIndex);
+                        var fp = fingerprintsAligned
+                            ? eph.EphRowFingerprints![readIndex]
+                            : MakeSerializedRowFingerprint(r);
+                        bool exactMatch = subSet.Contains(fp) &&
+                            ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, r);
+                        if (!exactMatch)
+                        {
+                            if (writeIndex != readIndex)
+                            {
+                                if (eph.EphemeralArena is { } retainedArena)
+                                    retainedArena.MoveRecord(readIndex, writeIndex);
+                                else if (eph.EphRows is EphemeralRowList trackedRows)
+                                    trackedRows.MoveTracked(readIndex, writeIndex);
+                                else
+                                    eph.EphRows![writeIndex] = eph.EphRows[readIndex];
+                                if (fingerprintsAligned)
+                                    eph.EphRowFingerprints![writeIndex] = fp;
+                            }
+                            writeIndex++;
+                        }
+                        else if (eph.EphemeralArena == null)
+                        {
+                            if (eph.EphRows is EphemeralRowList trackedRows)
+                                trackedRows.ReturnAt(readIndex);
+                            else
+                                ArrayPool<byte>.Shared.Return(eph.EphRows![readIndex]);
+                        }
+                    }
+                    TruncateCompactedCompoundRows(eph, writeIndex, originalCount, fingerprintsAligned);
+                }
+                finally
+                {
+                    EphemeralRecordArenaPool.Return(subRows);
+                    EphemeralRowFingerprintSetPool.Return(subSet);
+                    EphemeralRowFingerprintIndexPool.Return(subIndex);
+                    EphemeralRowFingerprintListPool.Return(subFingerprints);
+                }
+                var ephFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
+                if (eph.EphRowFingerprints != null && eph.EphRowFingerprints.Count == eph.EphRowCount)
+                {
+                    foreach (var fp in eph.EphRowFingerprints)
+                        ephFingerprintSet.Add(fp);
+                }
+                else
+                {
+                    for (int i = 0; i < eph.EphRowCount; i++)
+                        ephFingerprintSet.Add(MakeSerializedRowFingerprint(eph.GetEphemeralRowSpan(i)));
+                }
+
+                EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                eph.EphValueSet = null;
+                EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                eph.EphFingerprintSet = ephFingerprintSet;
+            }
+            else if (mode == 7)
+            {
+                var eph = _v.Cursor(op.P1);
+                if (eph?.EphRows == null) break;
+                var rowIndex = EphemeralRowFingerprintIndexPool.Rent();
+
+                try
+                {
+                    bool hasValidFingerprintSet =
+                        eph.EphFingerprintSet != null &&
+                        eph.EphRowFingerprints != null &&
+                        eph.EphRowFingerprints.Count == eph.EphRowCount;
+
+                    if (!hasValidFingerprintSet)
+                    {
+                        var mergeSet = EphemeralRowFingerprintSetPool.Rent();
+                        var dedupedFingerprints = EphemeralRowFingerprintListPool.Rent();
+                        bool transferredWorkspaces = false;
+                        try
+                        {
+                        if (eph.EphemeralArena is { } existingArena)
+                        {
+                            int originalCount = existingArena.Count;
+                            int writeIndex = 0;
+                            for (int readIndex = 0; readIndex < originalCount; readIndex++)
+                            {
+                                ReadOnlySpan<byte> existingRow = existingArena.GetSpan(readIndex);
+                                var fp = eph.EphRowFingerprints != null &&
+                                         readIndex < eph.EphRowFingerprints.Count
+                                    ? eph.EphRowFingerprints[readIndex]
+                                    : MakeSerializedRowFingerprint(existingRow);
+                                bool keep = mergeSet.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        existingArena, dedupedFingerprints, rowIndex, fp,
+                                        existingRow, writeIndex);
+                                if (!keep)
+                                    continue;
+                                existingArena.MoveRecord(readIndex, writeIndex);
+                                rowIndex.TryAdd(fp, writeIndex);
+                                dedupedFingerprints.Add(fp);
+                                writeIndex++;
+                            }
+                            existingArena.TruncateRecords(writeIndex);
+                        }
+                        else
+                        {
+                            var dedupedRows = EphemeralRowListPool.Rent();
+                            for (int i = 0; i < eph.EphRowCount; i++)
+                            {
+                                var existRow = eph.EphRows![i];
+                                var fp = eph.EphRowFingerprints != null && i < eph.EphRowFingerprints.Count
+                                    ? eph.EphRowFingerprints[i]
+                                    : MakeSerializedRowFingerprint(existRow);
+                                bool keep = mergeSet.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        dedupedRows, dedupedFingerprints, rowIndex, fp, existRow);
+                                if (keep)
+                                {
+                                    rowIndex.TryAdd(fp, dedupedRows.Count);
+                                    bool pooled = eph.EphRows is EphemeralRowList sourceRows && sourceRows.IsPooled(i);
+                                    if (dedupedRows is EphemeralRowList destRows)
+                                        destRows.AddTracked(existRow, pooled);
+                                    else
+                                        dedupedRows.Add(existRow);
+                                    dedupedFingerprints.Add(fp);
+                                }
+                                else if (eph.EphRows is EphemeralRowList sourceRows)
+                                {
+                                    if (sourceRows.IsPooled(i))
+                                        ArrayPool<byte>.Shared.Return(existRow);
+                                }
+                                else
+                                    ArrayPool<byte>.Shared.Return(existRow);
+                            }
+
+                            // Items in dedupedRows were moved out; clear without returning them again.
+                            if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
+                            EphemeralRowListPool.Return(eph.EphRows!);
+                            eph.EphRows = dedupedRows;
+                        }
+                            var oldFingerprints = eph.EphRowFingerprints as EphemeralRowFingerprintList;
+                            eph.EphRowFingerprints = dedupedFingerprints;
+                            EphemeralRowFingerprintListPool.Return(oldFingerprints);
+                            EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                            eph.EphValueSet = null;
+                            EphemeralRowFingerprintSetPool.Return(eph.EphFingerprintSet as EphemeralRowFingerprintSet);
+                            eph.EphFingerprintSet = mergeSet;
+                            transferredWorkspaces = true;
+                        }
+                        finally
+                        {
+                            if (!transferredWorkspaces)
+                            {
+                                EphemeralRowFingerprintListPool.Return(dedupedFingerprints);
+                                EphemeralRowFingerprintSetPool.Return(mergeSet);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                        eph.EphValueSet = null;
+                        if (eph.EphemeralArena is { } arena)
+                            BuildSerializedRowIndex(arena, eph.EphRowFingerprints, rowIndex);
+                        else
+                            BuildSerializedRowIndex(eph.EphRows!, eph.EphRowFingerprints, rowIndex);
+                    }
+
+                    var fingerprintSet = eph.EphFingerprintSet!;
+                    var rowFingerprints = eph.EphRowFingerprints!;
+
+                    while (sub.Step() == StepResult.Row)
+                    {
+                        var row = sub.Vdbe.PResultRow;
+                        if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                        var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
+                        var fp = MakeRowFingerprint(rowSpan);
+                        if (eph.EphemeralArena is { } arena)
+                        {
+                            var record = SerializeMemRowToArena(rowSpan, arena);
+                            if (fingerprintSet.Add(fp) ||
+                                !ContainsExactSerializedRow(
+                                    arena, rowFingerprints, rowIndex, fp, record.Span))
+                            {
+                                rowIndex.TryAdd(fp, arena.Count);
+                                arena.Commit(record);
+                                rowFingerprints.Add(fp);
+                            }
+                            else
+                            {
+                                arena.DiscardLast(record);
+                            }
+                        }
+                        else
+                        {
+                            var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                            if (fingerprintSet.Add(fp) ||
+                                !ContainsExactSerializedRow(
+                                    eph.EphRows!, rowFingerprints, rowIndex, fp, record))
+                            {
+                                rowIndex.TryAdd(fp, eph.EphRowCount);
+                                AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
+                                rowFingerprints.Add(fp);
+                            }
+                            else
+                            {
+                                DiscardSerializedRow(record, pooled);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    EphemeralRowFingerprintIndexPool.Return(rowIndex);
+                }
+            }
+            else
+            {
+                var eph = _v.Cursor(op.P1);
+                if (eph?.EphRows == null) break;
+                bool dedup = mode == 1;
+                if (dedup && eph.EphRowCount == 0)
+                    eph.EnableEphemeralArena();
+                if (dedup && eph.EphFingerprintSet == null)
+                {
+                    EphemeralSetPool.Return(eph.EphValueSet as EphemeralStringSet);
+                    eph.EphValueSet = null;
+                    eph.EphFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
+                }
+                EphemeralRowFingerprintIndex? rowIndex = null;
+                if (dedup)
+                {
+                    rowIndex = EphemeralRowFingerprintIndexPool.Rent();
+                    if (eph.EphemeralArena is { } arena)
+                        BuildSerializedRowIndex(arena, eph.EphRowFingerprints, rowIndex);
+                    else
+                        BuildSerializedRowIndex(eph.EphRows!, eph.EphRowFingerprints, rowIndex);
+                }
+
+                try
+                {
+                    while (sub.Step() == StepResult.Row)
+                    {
+                        var row = sub.Vdbe.PResultRow;
+                        if (row == null || sub.Vdbe.NResColumn == 0) continue;
+                        var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
+
+                        if (dedup)
+                        {
+                            var fp = MakeRowFingerprint(rowSpan);
+                            var fingerprints = eph.EphRowFingerprints;
+                            if (fingerprints == null)
+                            {
+                                fingerprints = EphemeralRowFingerprintListPool.Rent();
+                                eph.EphRowFingerprints = fingerprints;
+                            }
+                            if (eph.EphemeralArena is { } arena)
+                            {
+                                var record = SerializeMemRowToArena(rowSpan, arena);
+                                if (eph.EphFingerprintSet!.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        arena, fingerprints, rowIndex!, fp, record.Span))
+                                {
+                                    rowIndex!.TryAdd(fp, arena.Count);
+                                    arena.Commit(record);
+                                    fingerprints.Add(fp);
+                                }
+                                else
+                                {
+                                    arena.DiscardLast(record);
+                                }
+                            }
+                            else
+                            {
+                                var (record, pooled) = SerializeMemRowOwned(rowSpan);
+                                if (eph.EphFingerprintSet!.Add(fp) ||
+                                    !ContainsExactSerializedRow(
+                                        eph.EphRows!, fingerprints, rowIndex!, fp, record))
+                                {
+                                    rowIndex!.TryAdd(fp, eph.EphRowCount);
+                                    AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
+                                    fingerprints.Add(fp);
+                                }
+                                else
+                                {
+                                    DiscardSerializedRow(record, pooled);
+                                }
+                            }
+                            continue;
+                        }
+
+                        if (eph.EphemeralArena is { } appendArena)
+                        {
+                            var record = SerializeMemRowToArena(rowSpan, appendArena);
+                            appendArena.Commit(record);
+                        }
+                        else
+                        {
+                            AddSerializedEphRow(eph.EphRows!, rowSpan);
+                        }
+
+                    }
+                }
+                finally
+                {
+                    EphemeralRowFingerprintIndexPool.Return(rowIndex);
+                }
+            }
+
+            break;
+
+        } while (false);
+    }
+
+    private static void TruncateCompactedCompoundRows(
+        VdbeCursor cursor,
+        int retainedCount,
+        int originalCount,
+        bool fingerprintsAligned)
+    {
+        int removedCount = originalCount - retainedCount;
+        if (cursor.EphemeralArena is { } arena)
+            arena.TruncateRecords(retainedCount);
+        else if (cursor.EphRows is EphemeralRowList trackedRows)
+            trackedRows.RemoveRangeNoReturn(retainedCount, removedCount);
+        else
+            cursor.EphRows!.RemoveRange(retainedCount, removedCount);
+
+        if (fingerprintsAligned)
+        {
+            cursor.EphRowFingerprints!.RemoveRange(retainedCount, removedCount);
+            return;
+        }
+
+        var rebuiltFingerprints = EphemeralRowFingerprintListPool.Rent();
+        try
+        {
+            for (int i = 0; i < retainedCount; i++)
+                rebuiltFingerprints.Add(MakeSerializedRowFingerprint(cursor.GetEphemeralRowSpan(i)));
+        }
+        catch
+        {
+            EphemeralRowFingerprintListPool.Return(rebuiltFingerprints);
+            throw;
+        }
+
+        var oldFingerprints = cursor.EphRowFingerprints as EphemeralRowFingerprintList;
+        cursor.EphRowFingerprints = rebuiltFingerprints;
+        EphemeralRowFingerprintListPool.Return(oldFingerprints);
+    }
+}

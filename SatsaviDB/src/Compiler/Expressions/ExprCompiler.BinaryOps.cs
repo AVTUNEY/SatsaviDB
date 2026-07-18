@@ -1,8 +1,8 @@
-﻿using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-public static partial class ExprCompiler
+internal static partial class ExprCompiler
 {
     private static void CompileBinary(Expr expr, int targetReg, CompileContext ctx)
     {
@@ -773,7 +773,7 @@ public static partial class ExprCompiler
 
 }
 
-public partial class CompileContext
+internal partial class CompileContext
 {
     public HashJoinCompilationState? HashJoinState { get; set; }
 
@@ -814,14 +814,14 @@ public partial class CompileContext
 }
 
 
-public class HashJoinCompilationState
+internal class HashJoinCompilationState
 {
     public Dictionary<int, HashJoinInfo> HashJoins { get; } = new();
 
     public HashJoinTablePool? TablePool { get; set; }
 }
 
-public class HashJoinInfo
+internal class HashJoinInfo
 {
     public int JoinIndex { get; set; }
     public int InnerCursor { get; set; }

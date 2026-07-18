@@ -1,13 +1,13 @@
 namespace SatsaviDB.Compiler;
 
-public abstract class Statement
+internal abstract class Statement
 {
     public string? OriginalSql;
 }
 
-public enum ConflictClause { None, Rollback, Abort, Fail, Ignore, Replace }
+internal enum ConflictClause { None, Rollback, Abort, Fail, Ignore, Replace }
 
-public class ExplainStmt : Statement
+internal class ExplainStmt : Statement
 {
     public Statement Inner = null!;
     public bool QueryPlan;

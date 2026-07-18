@@ -1,8 +1,8 @@
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-public static partial class ExprCompiler
+internal static partial class ExprCompiler
 {
     internal static void EmitMemLiteral(Mem m, int targetReg, VdbeBuilder b)
     {

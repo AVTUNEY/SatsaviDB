@@ -1,8 +1,8 @@
 namespace SatsaviDB.Compiler;
 
-using SatsaviDB.Utils.Statistics;
+using SatsaviDB.Infrastructure.Statistics;
 
-public class ColumnInfo
+internal class ColumnInfo
 {
     public string Name = "";
     public string? TypeName;
@@ -17,7 +17,7 @@ public class ColumnInfo
     public string? DefaultValue;
 }
 
-public class ForeignKeyInfo
+internal class ForeignKeyInfo
 {
     public int LocalColIndex;
     public string ParentTable = "";
@@ -29,7 +29,7 @@ public class ForeignKeyInfo
     public bool InitiallyDeferred;
 }
 
-public class TableInfo
+internal class TableInfo
 {
     public string Name = "";
     public string Schema = "main";
@@ -84,7 +84,7 @@ public class TableInfo
     }
 }
 
-public class RTreeIndex
+internal class RTreeIndex
 {
     public string IdColumn = "id";
     public List<string> CoordColumns = new();
@@ -114,14 +114,14 @@ public class RTreeIndex
 
 }
 
-public readonly struct IndexEntry
+internal readonly struct IndexEntry
 {
-    public readonly SatsaviDB.Vdbe.Mem[] Keys;
+    public readonly SatsaviDB.Execution.Mem[] Keys;
     public readonly long Rowid;
-    public IndexEntry(SatsaviDB.Vdbe.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
+    public IndexEntry(SatsaviDB.Execution.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
 }
 
-public class TriggerInfo
+internal class TriggerInfo
 {
     public string Name = "";
     public string Schema = "main";

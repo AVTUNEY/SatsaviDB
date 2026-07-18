@@ -1,10 +1,10 @@
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Vdbe;
-using VdbeType = SatsaviDB.Vdbe.Vdbe;
+using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Execution;
+using VdbeType = SatsaviDB.Execution.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
-public static class SqlStatementCompiler
+internal static class SqlStatementCompiler
 {
     public static SatsaviStatement Compile(
         Statement stmt,

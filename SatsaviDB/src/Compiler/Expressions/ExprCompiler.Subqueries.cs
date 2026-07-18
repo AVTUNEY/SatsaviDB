@@ -1,8 +1,8 @@
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-public static partial class ExprCompiler
+internal static partial class ExprCompiler
 {
     private const ushort NotExistsExistsOnly = 0x01;
 

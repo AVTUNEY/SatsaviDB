@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public class InsertStmt : Statement
+internal class InsertStmt : Statement
 {
     public string Table = "";
     public string? Schema;
@@ -22,7 +22,7 @@ public class InsertStmt : Statement
     public List<CteDefinition>? Ctes;
 }
 
-public class UpdateStmt : Statement
+internal class UpdateStmt : Statement
 {
     public string Table = "";
     public string? Schema;
@@ -38,7 +38,7 @@ public class UpdateStmt : Statement
     public List<CteDefinition>? Ctes;
 }
 
-public class DeleteStmt : Statement
+internal class DeleteStmt : Statement
 {
     public string Table = "";
     public string? Schema;

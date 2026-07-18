@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Compiler;
 
-public class IndexInfo
+internal class IndexInfo
 {
     public string Name = "";
     public string TableName = "";
@@ -36,7 +36,7 @@ public class IndexInfo
 
     internal void MarkStorageCurrent() => StorageCurrent = true;
 
-    public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
+    public int FindFirstGE(SatsaviDB.Execution.Mem[] searchKeys, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
@@ -50,7 +50,7 @@ public class IndexInfo
         return lo;
     }
 
-    public bool TryFindExactIntKeyPosition(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch, out int position)
+    public bool TryFindExactIntKeyPosition(SatsaviDB.Execution.Mem[] searchKeys, int keyBase, int nSearch, out int position)
     {
         position = -1;
         if ((uint)(nSearch - 1) > 1u || searchKeys.Length - keyBase < nSearch)
@@ -69,10 +69,10 @@ public class IndexInfo
         return false;
     }
 
-    public bool TryFindExactIntKeyPosition(in SatsaviDB.Vdbe.Mem searchKey, out int position)
+    public bool TryFindExactIntKeyPosition(in SatsaviDB.Execution.Mem searchKey, out int position)
     {
         position = -1;
-        if ((searchKey.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+        if ((searchKey.Flags & SatsaviDB.Execution.MemFlags.Int) == 0)
             return false;
 
         EnsureExactIntKeyPositions(1);
@@ -109,11 +109,11 @@ public class IndexInfo
         return false;
     }
 
-    public bool TryFindExactIntKeyRange(in SatsaviDB.Vdbe.Mem searchKey, out int start, out int end)
+    public bool TryFindExactIntKeyRange(in SatsaviDB.Execution.Mem searchKey, out int start, out int end)
     {
         start = -1;
         end = -1;
-        if ((searchKey.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+        if ((searchKey.Flags & SatsaviDB.Execution.MemFlags.Int) == 0)
             return false;
 
         EnsureExactIntKeyPositions(1);
@@ -196,7 +196,7 @@ public class IndexInfo
         _suppressExactIntKeyCache = false;
     }
 
-    public int FindFirstGE(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch)
+    public int FindFirstGE(SatsaviDB.Execution.Mem[] searchKeys, int keyBase, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
@@ -210,7 +210,7 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindFirstGE(in SatsaviDB.Vdbe.Mem searchKey)
+    public int FindFirstGE(in SatsaviDB.Execution.Mem searchKey)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
@@ -224,7 +224,7 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindFirstGT(SatsaviDB.Vdbe.Mem[] searchKeys, int nSearch)
+    public int FindFirstGT(SatsaviDB.Execution.Mem[] searchKeys, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
@@ -238,7 +238,7 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindFirstGT(SatsaviDB.Vdbe.Mem[] searchKeys, int keyBase, int nSearch)
+    public int FindFirstGT(SatsaviDB.Execution.Mem[] searchKeys, int keyBase, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
@@ -252,7 +252,7 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindFirstGT(in SatsaviDB.Vdbe.Mem searchKey)
+    public int FindFirstGT(in SatsaviDB.Execution.Mem searchKey)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
@@ -266,7 +266,7 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindInsertPos(SatsaviDB.Vdbe.Mem[] keys, long rowid, int nSearch)
+    public int FindInsertPos(SatsaviDB.Execution.Mem[] keys, long rowid, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         if (hi == 0) return 0;
@@ -293,7 +293,7 @@ public class IndexInfo
         return lo;
     }
 
-    public int FindExact(SatsaviDB.Vdbe.Mem[] keys, long rowid, int nSearch)
+    public int FindExact(SatsaviDB.Execution.Mem[] keys, long rowid, int nSearch)
     {
         int lo = 0, hi = Entries.Count;
         while (lo < hi)
@@ -321,7 +321,7 @@ public class IndexInfo
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
+    public static int CompareKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int nCols)
     {
         if (nCols == 2 && a.Length >= 2 && b.Length >= 2)
             return CompareTwoKeys(a, b);
@@ -338,7 +338,7 @@ public class IndexInfo
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int bBase, int nCols)
+    public static int CompareKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int bBase, int nCols)
     {
         if (nCols == 2 && a.Length >= 2 && b.Length - bBase >= 2)
             return CompareTwoKeys(a, b, bBase);
@@ -356,18 +356,18 @@ public class IndexInfo
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareFirstKey(SatsaviDB.Vdbe.Mem[] a, in SatsaviDB.Vdbe.Mem b)
+    public static int CompareFirstKey(SatsaviDB.Execution.Mem[] a, in SatsaviDB.Execution.Mem b)
         => a.Length == 0 ? 0 : CompareMemVal(in a[0], in b);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareTwoKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b)
+    private static int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b)
     {
         int cmp = CompareMemValFast(in a[0], in b[0]);
         return cmp != 0 ? cmp : CompareMemValFast(in a[1], in b[1]);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareTwoKeys(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int bBase)
+    private static int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int bBase)
     {
         int cmp = CompareMemValFast(in a[0], in b[bBase]);
         return cmp != 0 ? cmp : CompareMemValFast(in a[1], in b[bBase + 1]);
@@ -428,8 +428,8 @@ public class IndexInfo
         {
             var keys = Entries[i].Keys;
             if (keys.Length < 2 ||
-                (keys[0].Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0 ||
-                (keys[1].Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+                (keys[0].Flags & SatsaviDB.Execution.MemFlags.Int) == 0 ||
+                (keys[1].Flags & SatsaviDB.Execution.MemFlags.Int) == 0)
                 return false;
 
             long first = keys[0].I;
@@ -497,7 +497,7 @@ public class IndexInfo
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryCreateExactIntKey(
-        SatsaviDB.Vdbe.Mem[] keys,
+        SatsaviDB.Execution.Mem[] keys,
         int keyBase,
         int nSearch,
         out ExactIntKey key)
@@ -507,14 +507,14 @@ public class IndexInfo
             return false;
 
         ref readonly var first = ref keys[keyBase];
-        if ((first.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+        if ((first.Flags & SatsaviDB.Execution.MemFlags.Int) == 0)
             return false;
 
         long second = 0;
         if (nSearch == 2)
         {
             ref readonly var secondMem = ref keys[keyBase + 1];
-            if ((secondMem.Flags & SatsaviDB.Vdbe.MemFlags.Int) == 0)
+            if ((secondMem.Flags & SatsaviDB.Execution.MemFlags.Int) == 0)
                 return false;
             second = secondMem.I;
         }
@@ -565,16 +565,16 @@ public class IndexInfo
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareMemValFast(in SatsaviDB.Vdbe.Mem a, in SatsaviDB.Vdbe.Mem b)
+    private static int CompareMemValFast(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b)
     {
-        if ((a.Flags | b.Flags) == SatsaviDB.Vdbe.MemFlags.Int)
+        if ((a.Flags | b.Flags) == SatsaviDB.Execution.MemFlags.Int)
             return a.I < b.I ? -1 : (a.I > b.I ? 1 : 0);
         return CompareMemVal(in a, in b);
     }
 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int[] CompareKeysBatch(SatsaviDB.Vdbe.Mem[] a, SatsaviDB.Vdbe.Mem[] b, int nCols)
+    public static int[] CompareKeysBatch(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int nCols)
     {
         int minLen = Math.Min(a.Length, b.Length);
         if (minLen > nCols) minLen = nCols;
@@ -583,66 +583,66 @@ public class IndexInfo
         return results;
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareMemVal(in SatsaviDB.Vdbe.Mem a, in SatsaviDB.Vdbe.Mem b)
+    public static int CompareMemVal(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b)
     {
         var fa = a.Flags;
         var fb = b.Flags;
 
-        bool aNull = (fa & SatsaviDB.Vdbe.MemFlags.Null) != 0;
-        bool bNull = (fb & SatsaviDB.Vdbe.MemFlags.Null) != 0;
+        bool aNull = (fa & SatsaviDB.Execution.MemFlags.Null) != 0;
+        bool bNull = (fb & SatsaviDB.Execution.MemFlags.Null) != 0;
         if (aNull | bNull)
         {
             if (aNull && bNull) return 0;
             return aNull ? -1 : 1;
         }
 
-        const SatsaviDB.Vdbe.MemFlags numMask = SatsaviDB.Vdbe.MemFlags.Int | SatsaviDB.Vdbe.MemFlags.Real;
+        const SatsaviDB.Execution.MemFlags numMask = SatsaviDB.Execution.MemFlags.Int | SatsaviDB.Execution.MemFlags.Real;
         bool aNum = (fa & numMask) != 0;
         bool bNum = (fb & numMask) != 0;
 
         if (aNum & bNum)
         {
-            if ((fa & SatsaviDB.Vdbe.MemFlags.Int) != 0 && (fb & SatsaviDB.Vdbe.MemFlags.Int) != 0)
+            if ((fa & SatsaviDB.Execution.MemFlags.Int) != 0 && (fb & SatsaviDB.Execution.MemFlags.Int) != 0)
                 return a.I < b.I ? -1 : (a.I > b.I ? 1 : 0);
             return CompareNumeric(in a, in b);
         }
         if (aNum) return -1;
         if (bNum) return 1;
 
-        bool aStr = (fa & SatsaviDB.Vdbe.MemFlags.Str) != 0;
-        bool bStr = (fb & SatsaviDB.Vdbe.MemFlags.Str) != 0;
+        bool aStr = (fa & SatsaviDB.Execution.MemFlags.Str) != 0;
+        bool bStr = (fb & SatsaviDB.Execution.MemFlags.Str) != 0;
         if (aStr & bStr) return CompareText(in a, in b);
         if (aStr) return -1;
         if (bStr) return 1;
 
-        bool aBlob = (fa & SatsaviDB.Vdbe.MemFlags.Blob) != 0;
-        bool bBlob = (fb & SatsaviDB.Vdbe.MemFlags.Blob) != 0;
+        bool aBlob = (fa & SatsaviDB.Execution.MemFlags.Blob) != 0;
+        bool bBlob = (fb & SatsaviDB.Execution.MemFlags.Blob) != 0;
         if (aBlob & bBlob) return CompareBlob(in a, in b);
         return 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int MemTypeOrder(in SatsaviDB.Vdbe.Mem m)
+    private static int MemTypeOrder(in SatsaviDB.Execution.Mem m)
     {
         var f = m.Flags;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Null) != 0) return 0;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Int) != 0) return 1;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Real) != 0) return 1;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Str) != 0) return 2;
-        if ((f & SatsaviDB.Vdbe.MemFlags.Blob) != 0) return 3;
+        if ((f & SatsaviDB.Execution.MemFlags.Null) != 0) return 0;
+        if ((f & SatsaviDB.Execution.MemFlags.Int) != 0) return 1;
+        if ((f & SatsaviDB.Execution.MemFlags.Real) != 0) return 1;
+        if ((f & SatsaviDB.Execution.MemFlags.Str) != 0) return 2;
+        if ((f & SatsaviDB.Execution.MemFlags.Blob) != 0) return 3;
         return 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareNumeric(in SatsaviDB.Vdbe.Mem a, in SatsaviDB.Vdbe.Mem b)
+    private static int CompareNumeric(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b)
     {
-        double da = (a.Flags & SatsaviDB.Vdbe.MemFlags.Int) != 0 ? (double)a.I : a.R;
-        double db = (b.Flags & SatsaviDB.Vdbe.MemFlags.Int) != 0 ? (double)b.I : b.R;
+        double da = (a.Flags & SatsaviDB.Execution.MemFlags.Int) != 0 ? (double)a.I : a.R;
+        double db = (b.Flags & SatsaviDB.Execution.MemFlags.Int) != 0 ? (double)b.I : b.R;
         return da.CompareTo(db);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareText(in SatsaviDB.Vdbe.Mem a, in SatsaviDB.Vdbe.Mem b)
+    private static int CompareText(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b)
     {
         int an = a.Z != null ? a.N : 0;
         int bn = b.Z != null ? b.N : 0;
@@ -652,7 +652,7 @@ public class IndexInfo
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareBlob(in SatsaviDB.Vdbe.Mem a, in SatsaviDB.Vdbe.Mem b)
+    private static int CompareBlob(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b)
     {
         int na = a.Z != null ? a.N : 0;
         int nb = b.Z != null ? b.N : 0;
@@ -662,7 +662,7 @@ public class IndexInfo
     }
 }
 
-public sealed class IndexStatistics
+internal sealed class IndexStatistics
 {
     public long RowCount;
     public long[] DistinctPrefixCounts = Array.Empty<long>();

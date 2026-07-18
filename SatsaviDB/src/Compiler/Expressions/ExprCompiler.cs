@@ -1,8 +1,8 @@
-﻿using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-public partial class CompileContext
+internal partial class CompileContext
 {
     public readonly record struct ColumnReadOverride(int Cursor, int Column, bool IsRowid);
 
@@ -117,7 +117,7 @@ public partial class CompileContext
     }
 }
 
-public static partial class ExprCompiler
+internal static partial class ExprCompiler
 {
     private static bool TryCompileColumnReadOverride(
         CompileContext ctx,
@@ -139,7 +139,7 @@ public static partial class ExprCompiler
     }
 }
 
-public static partial class ExprCompiler
+internal static partial class ExprCompiler
 {
 
     private static bool IsCompileTimeConst(Expr e)

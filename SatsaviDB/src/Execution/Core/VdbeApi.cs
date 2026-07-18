@@ -1,0 +1,316 @@
+using System.Globalization;
+using System.Text;
+using SatsaviDB.Storage;
+
+namespace SatsaviDB.Execution;
+
+internal sealed class SatsaviStatement : IDisposable
+{
+    private Vdbe _v;
+    private readonly VdbeExecutor _exec;
+    private TextDecodeCache? _textDecodeCache;
+    private bool _disposed;
+
+    internal Vdbe InternalVdbe => _v;
+
+    public SatsaviStatement(Vdbe v)
+    {
+        _v = v;
+        _exec = new VdbeExecutor(v);
+    }
+
+    internal void Rebind(Vdbe v)
+    {
+        if (!_disposed)
+            ReleaseResources();
+        _v = v;
+        _exec.Rebind(v);
+        _disposed = false;
+    }
+
+    public StepResult Step()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _exec.Step();
+    }
+
+    public void Reset()
+    {
+        EndReadTransactionIfNeeded();
+        _exec.ResetExecution();
+
+        if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
+    }
+
+    public void FinalizeStatement() => Dispose();
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        ReleaseResources();
+    }
+
+    internal void PrepareForPoolStorage()
+    {
+        if (!_disposed)
+            ReleaseResources();
+        _disposed = true;
+    }
+
+    private void ReleaseResources()
+    {
+        EndReadTransactionIfNeeded();
+        _exec.ReleaseStatementResources();
+    }
+
+    private void EndReadTransactionIfNeeded()
+    {
+        if (_v.Db is SatsaviConnection { InExplicitTransaction: true })
+            return;
+        if (_v.Btree?.TxnState() == (int)TransactionStatePublic.Read)
+            _v.Btree.Commit();
+        _v.Btree?.ReleaseIdleReadSnapshot();
+    }
+
+    public void BindNull(int index)
+    {
+        if (TryVarSlot(index, out int s)) _v.AVar[s].SetNull();
+    }
+
+    public void BindInt64(int index, long value)
+    {
+        if (TryVarSlot(index, out int s)) _v.AVar[s].SetInt64(value);
+    }
+
+    public void BindInt(int index, int value) => BindInt64(index, value);
+
+    public void BindDouble(int index, double value)
+    {
+        if (TryVarSlot(index, out int s)) _v.AVar[s].SetDouble(value);
+    }
+
+    public void BindText(int index, string? value)
+    {
+        if (!TryVarSlot(index, out int s)) return;
+        if (value == null) { _v.AVar[s].SetNull(); return; }
+        ref var mem = ref _v.AVar[s];
+        int exactBytes = Encoding.UTF8.GetByteCount(value);
+        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
+        if (mem.Z == null || mem.Z.Length < exactBytes || (mem.Flags & NotOwnedMask) != 0)
+        {
+            mem.Release();
+            mem.Z = new byte[Math.Max(exactBytes, 16)];
+        }
+        int n = Encoding.UTF8.GetBytes(value, 0, value.Length, mem.Z, 0);
+        mem.N = n;
+        mem.Flags = MemFlags.Str | MemFlags.Term;
+        mem.Enc = 1;
+    }
+
+    public void BindBlob(int index, byte[]? value)
+    {
+        if (!TryVarSlot(index, out int s)) return;
+        if (value == null) { _v.AVar[s].SetNull(); return; }
+        _v.AVar[s].SetBlob(value, value.Length);
+    }
+
+    internal void BindLiteralValue(int index, object? value)
+    {
+        switch (value)
+        {
+            case null:    BindNull(index);          break;
+            case long l:  BindInt64(index, l);      break;
+            case double d: BindDouble(index, d);    break;
+            case string s: BindText(index, s);      break;
+            case byte[] b: BindBlob(index, b);      break;
+        }
+    }
+
+    private bool TryVarSlot(int index, out int slot)
+    {
+        int i = index - 1;
+        if (i >= 0 && i < _v.AVar.Length) { slot = i; return true; }
+        slot = -1; return false;
+    }
+
+    public int ColumnCount => _v.NResColumn;
+
+    public string? ColumnName(int col)
+    {
+        if (_v.AColName == null || col < 0 || col >= _v.NResColumn) return null;
+        var m = _v.AColName[col];
+        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
+            return Encoding.UTF8.GetString(m.Z, 0, m.N);
+        return null;
+    }
+
+    private bool TryColSlot(int col, out int slot)
+    {
+        var row = _v.PResultRow;
+        if (row != null && col >= 0 && col < row.Length) { slot = col; return true; }
+        slot = -1; return false;
+    }
+
+    public object? ColumnValue(int col) => TryColSlot(col, out int s) ? _v.PResultRow![s].ToObject() : null;
+
+    public long ColumnInt64(int col)
+    {
+        if (!TryColSlot(col, out int s)) return 0;
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
+        if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
+        if (VdbeMem.ToInteger(m, out long v)) return v;
+        return 0;
+    }
+
+    public int ColumnInt(int col) => (int)ColumnInt64(col);
+
+    public double ColumnDouble(int col)
+    {
+        if (!TryColSlot(col, out int s)) return 0.0;
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Real) != 0) return m.R;
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
+        if (VdbeMem.ToReal(m, out double v)) return v;
+        return 0.0;
+    }
+
+    public string? ColumnText(int col)
+    {
+        if (!TryColSlot(col, out int s)) return null;
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Null) != 0) return null;
+        if ((m.Flags & MemFlags.IntReal) != 0)
+            return ((double)m.I).ToString("0.0##############", CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Int) != 0)
+            return m.I.ToString(CultureInfo.InvariantCulture);
+        if ((m.Flags & MemFlags.Real) != 0)
+            return VdbeMem.FormatDouble(m.R);
+        VdbeMem.Stringify(ref m);
+        return m.Z != null ? DecodeColumnText(in m) : string.Empty;
+    }
+
+    private string DecodeColumnText(in Mem m)
+    {
+        var bytes = m.Z!;
+        if (m.N > 64)
+            return Encoding.UTF8.GetString(bytes, 0, m.N);
+
+        return (_textDecodeCache ??= new TextDecodeCache()).GetOrCreate(bytes, m.N);
+    }
+
+    public byte[]? ColumnBlob(int col)
+    {
+        if (!TryColSlot(col, out int s)) return null;
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Null) != 0) return null;
+        return m.Z?[..m.N];
+    }
+
+    public int CopyColumnBytes(int col, int sourceOffset, Span<byte> destination)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(sourceOffset);
+        if (!TryColSlot(col, out int s)) return 0;
+
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Null) != 0 || m.Z == null || sourceOffset >= m.N)
+            return 0;
+
+        int count = Math.Min(destination.Length, m.N - sourceOffset);
+        m.Z.AsSpan(sourceOffset, count).CopyTo(destination);
+        return count;
+    }
+
+    public int ColumnBytes(int col)
+    {
+        if (!TryColSlot(col, out int s)) return 0;
+        return _v.PResultRow![s].N;
+    }
+
+    public ColumnType GetColumnType(int col)
+    {
+        if (!TryColSlot(col, out int s)) return ColumnType.Null;
+        ref var m = ref _v.PResultRow![s];
+        if ((m.Flags & MemFlags.Null) != 0) return ColumnType.Null;
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return ColumnType.Integer;
+        if ((m.Flags & MemFlags.Real) != 0) return ColumnType.Float;
+        if ((m.Flags & MemFlags.Str) != 0) return ColumnType.Text;
+        if ((m.Flags & MemFlags.Blob) != 0) return ColumnType.Blob;
+        return ColumnType.Null;
+    }
+
+    public Vdbe Vdbe => _v;
+    public string? Sql => _v.ZSql;
+    public string? ErrMsg => _v.ZErrMsg;
+    public int ErrorCode => _v.Rc & 0xFF;
+    public int ExtendedErrorCode => _v.Rc;
+    public int LastInsertRowid => (int)_v.NChange;
+    public long Changes => _v.NChange;
+    public bool ReadOnly => _v.ReadOnly;
+}
+
+internal sealed class TextDecodeCache
+{
+    private const int Capacity = 512;
+    private readonly int[] _seenHashes = new int[Capacity];
+    private readonly byte[] _seenCounts = new byte[Capacity];
+    private readonly int[] _hashes = new int[Capacity];
+    private readonly int[] _lengths = new int[Capacity];
+    private readonly byte[][] _keys = new byte[Capacity][];
+    private readonly string[] _values = new string[Capacity];
+
+    public string GetOrCreate(byte[] bytes, int length)
+    {
+        int hash = Hash(bytes, length);
+        int slot = hash & (Capacity - 1);
+
+        var key = _keys[slot];
+        if (key != null &&
+            _hashes[slot] == hash &&
+            _lengths[slot] == length &&
+            key.AsSpan().SequenceEqual(bytes.AsSpan(0, length)))
+        {
+            return _values[slot];
+        }
+
+        string value = Encoding.UTF8.GetString(bytes, 0, length);
+        if (ShouldAdmit(hash))
+        {
+            var keyCopy = new byte[length];
+            bytes.AsSpan(0, length).CopyTo(keyCopy);
+            _hashes[slot] = hash;
+            _lengths[slot] = length;
+            _keys[slot] = keyCopy;
+            _values[slot] = value;
+        }
+
+        return value;
+    }
+
+    private bool ShouldAdmit(int hash)
+    {
+        int slot = (hash * 31) & (Capacity - 1);
+        if (_seenHashes[slot] == hash)
+        {
+            if (_seenCounts[slot] < byte.MaxValue)
+                _seenCounts[slot]++;
+            return _seenCounts[slot] >= 2;
+        }
+
+        _seenHashes[slot] = hash;
+        _seenCounts[slot] = 1;
+        return false;
+    }
+
+    private static int Hash(byte[] bytes, int length)
+    {
+        unchecked
+        {
+            int hash = 17;
+            for (int i = 0; i < length; i++)
+                hash = hash * 31 + bytes[i];
+            return hash;
+        }
+    }
+}

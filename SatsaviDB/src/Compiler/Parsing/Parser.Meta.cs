@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using SatsaviDB.Utils.Caching;
+using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Compiler;
 
-public sealed partial class Parser
+internal sealed partial class Parser
 {
     private BeginStmt ParseBegin()
     {

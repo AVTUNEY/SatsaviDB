@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public static class LogicalPredicatePushdown
+internal static class LogicalPredicatePushdown
 {
     public static LogicalPlan PushDown(LogicalPlan plan)
     {

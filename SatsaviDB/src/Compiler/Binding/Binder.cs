@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public sealed class Binder
+internal sealed class Binder
 {
     private readonly DatabaseSchema _schema;
 

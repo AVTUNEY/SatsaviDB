@@ -1,0 +1,1978 @@
+using System.Diagnostics;
+using System.Collections.Concurrent;
+using System.Text;
+using BenchmarkDotNet.Running;
+using Microsoft.Data.Sqlite;
+using SatsaviDB;
+using SatsaviDB.Compiler;
+using SatsaviDB.IO;
+using SatsaviDB.Storage;
+using SatsaviDB.Execution;
+
+namespace SatsaviDB.Benchmarks;
+
+internal static class Program
+{
+    private static long s_writeSequence;
+    private static readonly ConcurrentDictionary<string, CountingVfsMetrics> s_vfsMetricsByDatabase =
+        new(StringComparer.Ordinal);
+    private static readonly byte[] s_recordCodecSmallText = Encoding.UTF8.GetBytes("category");
+    private static readonly byte[] s_recordCodecLargeText = Encoding.UTF8.GetBytes(LargePayload(20_000, 17));
+
+    private static int Main(string[] args)
+    {
+        if (args.Contains("--scale", StringComparer.Ordinal))
+            return ScaleQualification.Run(args);
+
+        if (args.Contains("--benchmarkdotnet", StringComparer.Ordinal))
+        {
+            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(
+                args.Where(static arg => arg != "--benchmarkdotnet").ToArray());
+            return 0;
+        }
+
+        var options = BenchmarkOptions.Parse(args);
+        string? tempDir = null;
+        CountingVfsMetrics? vfsMetrics = options.InstrumentVfs ? new CountingVfsMetrics() : null;
+        string dataSource = ":memory:";
+        if (options.StorageMode == "file")
+        {
+            tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-bench-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            dataSource = Path.Combine(tempDir, "bench.sdb");
+        }
+
+        if (vfsMetrics != null)
+        {
+            s_vfsMetricsByDatabase[NormalizeDatabasePath(dataSource)] = vfsMetrics;
+            SatsaviConnection.VirtualFileSystemFactory = path =>
+                new CountingVfs(path == ":memory:" ? MemoryVfs.Instance : new DefaultVfs(),
+                    s_vfsMetricsByDatabase.TryGetValue(NormalizeDatabasePath(path), out var metrics)
+                        ? metrics
+                        : vfsMetrics);
+        }
+
+        using var conn = new SatsaviConnection(dataSource);
+        conn.Open();
+        if (options.JournalMode == "wal")
+            Exec(conn, "PRAGMA journal_mode=WAL");
+        Exec(conn, $"PRAGMA synchronous={options.SynchronousMode}");
+
+        var benchmarks = new BenchmarkCase[]
+        {
+            new("scan", "full_scan", "SELECT id, category, amount, name FROM bench"),
+            new("scan", "wide_projection", "SELECT id, category, amount, name, payload FROM bench"),
+            new("scan", "text_projection", "SELECT name, payload FROM bench"),
+            new("point", "indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777"),
+            new("point", "prepared_repeated", "SELECT amount FROM bench WHERE id = ?1", PreparedPointLookup: true),
+            new("index", "where_selective", "SELECT id, amount FROM bench WHERE category = 7"),
+            new("index", "indexed_range", "SELECT id, amount FROM bench WHERE id >= 1000 AND id < 2000"),
+            new("index", "covering_index_projection", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100"),
+            new("index", "covering_index_projection_desc", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100"),
+            new("decompose", "covering_index_projection_prepared_step", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100", PreparedStatement: true, CountOnly: true),
+            new("decompose", "covering_index_projection_desc_prepared_step", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100", PreparedStatement: true, CountOnly: true),
+            new("index", "covering_index_residual_where", "SELECT category, name FROM bench WHERE category = 7 AND name = 'name-999' ORDER BY amount"),
+            new("predicate", "between_range", "SELECT id, amount FROM bench WHERE amount BETWEEN 100 AND 199"),
+            new("predicate", "between_range_limit", "SELECT id, amount FROM bench WHERE amount BETWEEN 100 AND 199 LIMIT 10"),
+            new("predicate", "in_list", "SELECT id FROM bench WHERE category IN (3, 7, 11, 19)"),
+            new("predicate", "or_predicate", "SELECT id FROM bench WHERE category = 3 OR amount = 777"),
+            new("predicate", "is_null", "SELECT id FROM nullable_data WHERE note IS NULL ORDER BY id"),
+            new("predicate", "is_null_indexed", "SELECT id FROM nullable_data WHERE note IS NULL ORDER BY id", SetupSql: "CREATE INDEX IF NOT EXISTS idx_nullable_note ON nullable_data(note)"),
+            new("predicate", "is_null_indexed_limit", "SELECT id FROM nullable_data WHERE note IS NULL ORDER BY id LIMIT 10", SetupSql: "CREATE INDEX IF NOT EXISTS idx_nullable_note ON nullable_data(note)"),
+            new("predicate", "case_expression", "SELECT CASE WHEN amount < 250 THEN 'low' WHEN amount < 750 THEN 'mid' ELSE 'high' END, COUNT(*) FROM bench GROUP BY 1 ORDER BY 1"),
+            new("sort", "order_by", "SELECT id, amount FROM bench ORDER BY amount"),
+            new("sort", "order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
+            new("sort", "order_by_text", "SELECT id, name FROM bench ORDER BY name LIMIT 1000"),
+            new("decompose", "order_by_text_prepare", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PrepareOnly: true),
+            new("decompose", "order_by_text_prepared_step", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true, CountOnly: true),
+            new("decompose", "order_by_text_prepared_materialize", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true),
+            new("aggregate", "count_all", "SELECT COUNT(*) FROM bench"),
+            new("aggregate", "group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
+            new("aggregate", "group_by_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING COUNT(*) > 10"),
+            new("aggregate", "aggregate_mix", "SELECT COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench"),
+            new("aggregate", "distinct_aggregate", "SELECT COUNT(DISTINCT category), COUNT(DISTINCT amount) FROM bench"),
+            new("join", "join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
+            new("join", "rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
+            new("join", "aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
+            new("join", "grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label"),
+            new("join", "composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("join", "join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777"),
+            new("join", "prepared_aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
+            new("join", "prepared_grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label", PreparedStatement: true),
+            new("join", "prepared_composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000", PreparedStatement: true),
+            new("join", "composite_index_join_covering_inner", "SELECT p.category, p.bucket, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("join", "composite_index_join_noncovering_inner", "SELECT p.category, p.bucket, p.notes FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
+            new("join", "selective_outer_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 110"),
+            new("join", "selective_inner_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE l.category = 7"),
+            new("join", "left_join_misses", "SELECT n.id, l.label FROM nullable_data n LEFT JOIN lookup l ON l.category = n.category WHERE n.id < 1000 ORDER BY n.id"),
+            new("join", "self_join", "SELECT a.id, b.id FROM bench a JOIN bench b ON b.id = a.id + 1 WHERE a.id < 1000"),
+            new("subquery", "subquery_in", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
+            new("subquery", "subquery_exists", "SELECT id FROM bench b WHERE EXISTS (SELECT 1 FROM lookup l WHERE l.category = b.category AND l.category < 5)"),
+            new("subquery", "scalar_subquery", "SELECT id, (SELECT label FROM lookup l WHERE l.category = b.category) FROM bench b WHERE id < 1000"),
+            new("subquery", "not_exists", "SELECT id FROM nullable_data n WHERE NOT EXISTS (SELECT 1 FROM lookup l WHERE l.category = n.category)"),
+            new("cte", "cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
+            new("cte", "recursive_cte", "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<1000) SELECT MAX(n) FROM cnt"),
+            new("cte", "recursive_cte_aggregate", "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1000) SELECT SUM(n*n) FROM numbers"),
+            new("cte", "recursive_cte_chain", "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1000), squares AS (SELECT n, n*n AS square FROM numbers) SELECT SUM(square) FROM squares"),
+            new("cte", "recursive_cte_chain_rows", "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1000), squares AS (SELECT n, n*n AS square FROM numbers) SELECT n, square FROM squares"),
+            new("window", "window", "SELECT id, ROW_NUMBER() OVER (ORDER BY amount) FROM bench LIMIT 1000"),
+            new("window", "window_partition", "SELECT category, amount, ROW_NUMBER() OVER (PARTITION BY category ORDER BY amount) FROM bench LIMIT 1000"),
+            new("window", "rank_dense_rank", "SELECT id, RANK() OVER (ORDER BY amount DESC), DENSE_RANK() OVER (ORDER BY amount DESC) FROM bench LIMIT 1000"),
+            new("window", "lag_lead", "SELECT id, amount - LAG(amount, 1, amount) OVER (ORDER BY id), LEAD(amount, 1, amount) OVER (ORDER BY id) - amount FROM bench LIMIT 1000"),
+            new("window", "moving_sum_rows", "SELECT id, SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM bench LIMIT 1000"),
+            new("function", "like_prefix", "SELECT id FROM bench WHERE name LIKE 'name-12%' ORDER BY id"),
+            new("function", "like_prefix_indexed", "SELECT id FROM bench WHERE name LIKE 'name-12%'", SetupSql: "CREATE INDEX IF NOT EXISTS idx_bench_name ON bench(name)"),
+            new("function", "string_function", "SELECT lower(name), length(payload) FROM bench WHERE id < 1000"),
+            new("function", "string_concat", "SELECT name || ':' || category FROM bench WHERE id < 1000"),
+            new("function", "string_transform_mix", "SELECT upper(name), substr(payload, 1, 8), replace(name, 'name', 'n') FROM bench WHERE id < 1000"),
+            new("function", "coalesce_nullif", "SELECT coalesce(note, 'missing'), nullif(category, 7) FROM nullable_data WHERE id < 1000"),
+            new("json", "json_extract", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000"),
+            new("decompose", "json_extract_prepare", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PrepareOnly: true),
+            new("decompose", "json_extract_prepared_step", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PreparedStatement: true, CountOnly: true),
+            new("decompose", "json_extract_prepared_materialize", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PreparedStatement: true),
+            new("json", "json_array_length", "SELECT id, json_array_length(doc, '$.tags') FROM json_docs WHERE id < 1000"),
+            new("json", "json_each", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 100 ORDER BY d.id, j.key"),
+            new("json", "json_each_limit", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 1000 LIMIT 10"),
+            new("json", "json_tree", "SELECT j.key, j.value, j.type FROM json_docs d, json_tree(d.doc, '$.nested') j WHERE d.id < 100"),
+            new("virtual", "fts_match", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000"),
+            new("decompose", "fts_match_prepare", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PrepareOnly: true),
+            new("decompose", "fts_match_prepared_step", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true, CountOnly: true),
+            new("decompose", "fts_match_prepared_materialize", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true),
+            new("virtual", "rtree_range", "SELECT id FROM points_idx WHERE minX >= 100 AND maxX <= 900 AND minY >= 50 AND maxY <= 950 ORDER BY id LIMIT 1000"),
+            new("virtual", "generate_series", "SELECT value FROM generate_series(1, 10000)", CompareSqlite: false),
+            new("metadata", "pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')"),
+            new("parser", "parse_select", "SELECT id, category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 25", CompareSqlite: false, ParserPrepare: true),
+            new("parser", "parse_join_aggregate", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 GROUP BY l.label HAVING COUNT(*) > 1", CompareSqlite: false, ParserPrepare: true),
+            new("record-codec", "decode_small_text", "", CompareSqlite: false, RecordDecodeSmall: true),
+            new("record-codec", "decode_large_text", "", CompareSqlite: false, RecordDecodeLarge: true),
+            new("btree", "point_seek", "SELECT amount FROM bench WHERE id = 777"),
+            new("btree", "sequential_scan", "SELECT id FROM bench ORDER BY id"),
+            new("btree", "split_insert", "INSERT INTO btree_split_target(id, payload) VALUES (?1, ?2)", PreparedStatement: true, CompareSqlite: false, NonQuery: true, ParameterizedWrite: true),
+            new("btree", "integrity_check", "PRAGMA integrity_check", CompareSqlite: false),
+            new("vdbe", "step_full_scan", "SELECT id, category, amount FROM bench", CompareSqlite: false, StepOnly: true),
+            new("vdbe", "step_text_scan", "SELECT name, payload FROM bench", CompareSqlite: false, StepOnly: true),
+            new("vdbe", "step_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000", CompareSqlite: false, StepOnly: true),
+            new("compound", "union_all", "SELECT id FROM bench WHERE id < 500 UNION ALL SELECT id FROM bench WHERE id >= 500 AND id < 1000"),
+            new("compound", "union_distinct", "SELECT category FROM bench WHERE id < 2000 UNION SELECT category FROM lookup"),
+            new("compound", "intersect", "SELECT category FROM bench WHERE id < 2000 INTERSECT SELECT category FROM lookup WHERE category < 16"),
+            new("compound", "except", "SELECT category FROM bench WHERE id < 2000 EXCEPT SELECT category FROM lookup WHERE category < 16"),
+            new("compound", "union_distinct_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound", "intersect_large_step", "SELECT id, payload FROM bench WHERE id < 8000 INTERSECT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound", "except_large_step", "SELECT id, payload FROM bench WHERE id < 8000 EXCEPT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "compound_left_scan_large_step", "SELECT id, payload FROM bench WHERE id < 8000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "compound_right_scan_large_step", "SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "union_all_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION ALL SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "union_distinct_integer_large_step", "SELECT id FROM bench WHERE id < 8000 UNION SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "intersect_integer_large_step", "SELECT id FROM bench WHERE id < 8000 INTERSECT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "except_integer_large_step", "SELECT id FROM bench WHERE id < 8000 EXCEPT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-attribution", "union_distinct_large_materialize", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CompareSqlite: false),
+            new("compound-scale", "union_distinct_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 UNION SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-scale", "intersect_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 INTERSECT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound-scale", "except_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 EXCEPT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("write", "insert_prepared", "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "update_indexed", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "delete_indexed", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "update_rowid_pk", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "delete_rowid_pk", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "update_secondary_indexed", "UPDATE write_secondary_update SET amount = amount + 1 WHERE category = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "delete_secondary_indexed", "DELETE FROM write_secondary_delete WHERE category = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("transaction", "deferred_begin_commit", "", CompareSqlite: false, TransactionLifecycle: true),
+            new("transaction", "deferred_begin_rollback", "", CompareSqlite: false, TransactionLifecycle: true),
+            new("transaction", "immediate_begin_commit", "", CompareSqlite: false, TransactionLifecycle: true),
+            new("wal", "batched_commit", "", CompareSqlite: false, WalBatchedCommit: true),
+            new("concurrency", "concurrent_autocommit", "", ConcurrentWrite: true),
+            new("wal", "checkpoint", "", CompareSqlite: false, WalCheckpoint: true),
+            new("recovery", "wal_open_with_pending_frames", "", CompareSqlite: false, WalRecoveryOpen: true),
+            new("large-record", "large_text_read", "SELECT id, payload FROM large_records", CompareSqlite: false),
+            new("large-record", "large_text_insert_prepared", "INSERT INTO large_records(id, payload) VALUES (?1, ?2)", PreparedStatement: true, CompareSqlite: false, NonQuery: true, ParameterizedWrite: true),
+            new("free-space", "payload_replace_churn", "INSERT OR REPLACE INTO churn_target(id, payload) VALUES (?1, ?2)", PreparedStatement: true, CompareSqlite: false, NonQuery: true, ParameterizedWrite: true),
+            new("pagecache", "page_cache_hit", "", CompareSqlite: false, PageCacheHit: true),
+            new("pagecache", "page_cache_miss", "", CompareSqlite: false, PageCacheMiss: true),
+            new("schema", "schema_open", "", CompareSqlite: false, SchemaOpen: true),
+            new("schema", "schema_index_open", "", CompareSqlite: false, SchemaOpen: true),
+            new("constraint", "unique_insert", "INSERT INTO unique_target(id, name) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("constraint", "foreign_key_insert", "INSERT INTO child_target(id, parent_id) VALUES (?1, ?2)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+        };
+
+        if (options.ListOnly)
+        {
+            Console.WriteLine("category,scenario,sqlite,prepared,sql");
+            foreach (var benchmark in benchmarks)
+            {
+                if (options.ShouldRun(benchmark))
+                    Console.WriteLine($"{benchmark.Category},{benchmark.Name},{benchmark.CompareSqlite},{benchmark.PreparedPointLookup || benchmark.PreparedStatement},\"{benchmark.Sql.Replace("\"", "\"\"")}\"");
+            }
+
+            return 0;
+        }
+
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} writers={string.Join(',', options.ConcurrentWriterCounts)} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size");
+
+        Seed(conn, options.Rows);
+        if (options.CacheSize.HasValue)
+            Exec(conn, $"PRAGMA cache_size = {options.CacheSize.Value}");
+
+        foreach (var benchmark in benchmarks)
+        {
+            if (!options.ShouldRun(benchmark))
+                continue;
+            for (int run = 1; run <= options.Runs; run++)
+            {
+                if (benchmark.ConcurrentWrite)
+                {
+                    foreach (int writerCount in options.ConcurrentWriterCounts)
+                        RunSatsaviConcurrentWriteBenchmark(dataSource, benchmark, options,
+                            run, writerCount, vfsMetrics);
+                }
+                else
+                    RunSatsaviBenchmark(conn, benchmark, options, run, vfsMetrics);
+            }
+        }
+
+        if (options.CompareSqlite)
+        {
+            string sqliteDataSource = options.StorageMode == "file"
+                ? $"Data Source={Path.Combine(tempDir!, "sqlite-bench.db")};Pooling=False"
+                : "Data Source=:memory:";
+            using var sqlite = new SqliteConnection(sqliteDataSource);
+            sqlite.Open();
+            if (options.JournalMode == "wal" && options.StorageMode == "file")
+            {
+                using var journalCmd = sqlite.CreateCommand();
+                journalCmd.CommandText = "PRAGMA journal_mode=WAL";
+                journalCmd.ExecuteNonQuery();
+            }
+            Exec(sqlite, $"PRAGMA synchronous={options.SynchronousMode}");
+            using (var verify = sqlite.CreateCommand())
+            {
+                verify.CommandText = "PRAGMA synchronous";
+                int actualSync = Convert.ToInt32(verify.ExecuteScalar());
+                int expectedSync = options.SynchronousMode switch
+                {
+                    "OFF" => 0,
+                    "NORMAL" => 1,
+                    "FULL" => 2,
+                    "EXTRA" => 3,
+                    _ => 2,
+                };
+                if (actualSync != expectedSync)
+                    throw new InvalidOperationException(
+                        $"SQLite synchronous mode mismatch: expected {expectedSync}, got {actualSync}.");
+                if (options.JournalMode == "wal" && options.StorageMode == "file")
+                {
+                    verify.CommandText = "PRAGMA journal_mode";
+                    string actualJournal = Convert.ToString(verify.ExecuteScalar()) ?? "";
+                    if (!string.Equals(actualJournal, "wal", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException(
+                            $"SQLite journal mode mismatch: expected WAL, got {actualJournal}.");
+                }
+            }
+            Seed(sqlite, options.Rows);
+
+            foreach (var benchmark in benchmarks)
+            {
+                if (!benchmark.CompareSqlite || !options.ShouldRun(benchmark))
+                    continue;
+                for (int run = 1; run <= options.Runs; run++)
+                {
+                    if (benchmark.ConcurrentWrite)
+                    {
+                        foreach (int writerCount in options.ConcurrentWriterCounts)
+                            RunSqliteConcurrentWriteBenchmark(sqliteDataSource, benchmark,
+                                options, run, writerCount);
+                    }
+                    else
+                        RunSqliteBenchmark(sqlite, benchmark, options, run);
+                }
+            }
+        }
+
+        SatsaviConnection.VirtualFileSystemFactory = null;
+        if (tempDir != null)
+        {
+            try { Directory.Delete(tempDir, recursive: true); }
+            catch { }
+        }
+
+        return 0;
+    }
+
+    private static void Seed(SatsaviConnection conn, int rows)
+    {
+        Exec(conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
+        Exec(conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY, label TEXT)");
+        Exec(conn, "CREATE TABLE lookup_pair(category INTEGER, bucket INTEGER, label TEXT, notes TEXT)");
+        Exec(conn, "CREATE TABLE nullable_data(id INTEGER PRIMARY KEY, category INTEGER, note TEXT, value INTEGER)");
+        Exec(conn, "CREATE TABLE json_docs(id INTEGER PRIMARY KEY, doc TEXT)");
+        Exec(conn, "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)");
+        Exec(conn, "CREATE VIRTUAL TABLE points_idx USING rtree(id, minX, maxX, minY, maxY)");
+        Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+        Exec(conn, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+        Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_update(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_delete(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        Exec(conn, "CREATE TABLE unique_target(id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+        Exec(conn, "CREATE TABLE parent_target(id INTEGER PRIMARY KEY)");
+        Exec(conn, "CREATE TABLE child_target(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent_target(id))");
+        Exec(conn, "CREATE TABLE large_records(id INTEGER PRIMARY KEY, payload TEXT)");
+        Exec(conn, "CREATE TABLE churn_target(id INTEGER PRIMARY KEY, payload TEXT)");
+        Exec(conn, "CREATE TABLE btree_split_target(id INTEGER PRIMARY KEY, payload TEXT)");
+        Exec(conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
+        Exec(conn, "CREATE INDEX idx_bench_category_amount_name ON bench(category, amount, name)");
+        Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
+        Exec(conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
+        Exec(conn, "CREATE INDEX idx_nullable_category ON nullable_data(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_update_category ON write_secondary_update(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_delete_category ON write_secondary_delete(category)");
+
+        Exec(conn, "BEGIN");
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO lookup(category, label) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 0; i < 32; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", "label-" + i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO lookup_pair(category, bucket, label, notes) VALUES (?1, ?2, ?3, ?4)";
+            cmd.Prepare();
+            for (int category = 0; category < 32; category++)
+            {
+                for (int bucket = 0; bucket < 10; bucket++)
+                {
+                    cmd.Parameters.Clear();
+                    cmd.Parameters.AddWithValue("?1", category);
+                    cmd.Parameters.AddWithValue("?2", bucket);
+                    cmd.Parameters.AddWithValue("?3", "pair-" + category + "-" + bucket);
+                    cmd.Parameters.AddWithValue("?4", "notes-" + category + "-" + bucket);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO bench(id, category, amount, name, payload) VALUES (?1, ?2, ?3, ?4, ?5)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i & 31);
+                cmd.Parameters.AddWithValue("?3", (i * 37) % 1000);
+                cmd.Parameters.AddWithValue("?4", "name-" + i);
+                cmd.Parameters.AddWithValue("?5", "payload-" + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO nullable_data(id, category, note, value) VALUES (?1, ?2, ?3, ?4)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 11 == 0 ? DBNull.Value : i & 31);
+                cmd.Parameters.AddWithValue("?3", i % 5 == 0 ? DBNull.Value : "note-" + (i % 64));
+                cmd.Parameters.AddWithValue("?4", i % 7 == 0 ? DBNull.Value : (i * 13) % 1000);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO json_docs(id, doc) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                string doc = "{\"id\":" + i +
+                    ",\"category\":" + (i & 31) +
+                    ",\"tags\":[\"tag" + (i % 5) + "\",\"tag" + ((i + 1) % 5) +
+                    "\"],\"nested\":{\"score\":" + ((i * 37) % 1000) + "}}";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", doc);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO docs_fts(rowid, title, body) VALUES (?1, ?2, ?3)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                string token = i % 3 == 0 ? "alpha beta" : i % 3 == 1 ? "alpha gamma" : "delta beta";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", "doc-" + i);
+                cmd.Parameters.AddWithValue("?3", token + " payload " + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO points_idx(id, minX, maxX, minY, maxY) VALUES (?1, ?2, ?3, ?4, ?5)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                double x = (i * 17) % 1000;
+                double y = (i * 29) % 1000;
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", x);
+                cmd.Parameters.AddWithValue("?3", x + 0.5);
+                cmd.Parameters.AddWithValue("?4", y);
+                cmd.Parameters.AddWithValue("?5", y + 0.5);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_update(id, amount) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_delete(id, amount) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO parent_target(id) VALUES (?1)";
+            cmd.Prepare();
+            for (int i = 1; i <= 32; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_update(id, category, amount) VALUES (?1, ?2, ?3)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_delete(id, category, amount) VALUES (?1, ?2, ?3)";
+            cmd.Prepare();
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO large_records(id, payload) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= 16; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", LargePayload(20_000, i));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO churn_target(id, payload) VALUES (?1, ?2)";
+            cmd.Prepare();
+            for (int i = 1; i <= 64; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", LargePayload(1_200, i));
+                cmd.ExecuteNonQuery();
+            }
+        }
+        Exec(conn, "COMMIT");
+        Exec(conn, "ANALYZE");
+    }
+
+    private static void Seed(SqliteConnection conn, int rows)
+    {
+        Exec(conn, "CREATE TABLE bench(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
+        Exec(conn, "CREATE TABLE lookup(category INTEGER PRIMARY KEY, label TEXT)");
+        Exec(conn, "CREATE TABLE lookup_pair(category INTEGER, bucket INTEGER, label TEXT, notes TEXT)");
+        Exec(conn, "CREATE TABLE nullable_data(id INTEGER PRIMARY KEY, category INTEGER, note TEXT, value INTEGER)");
+        Exec(conn, "CREATE TABLE json_docs(id INTEGER PRIMARY KEY, doc TEXT)");
+        Exec(conn, "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)");
+        Exec(conn, "CREATE VIRTUAL TABLE points_idx USING rtree(id, minX, maxX, minY, maxY)");
+        Exec(conn, "CREATE TABLE write_target(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT)");
+        Exec(conn, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+        Exec(conn, "CREATE TABLE write_update(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_delete(id INTEGER PRIMARY KEY, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_update(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        Exec(conn, "CREATE TABLE write_secondary_delete(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        Exec(conn, "CREATE TABLE unique_target(id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+        Exec(conn, "CREATE TABLE parent_target(id INTEGER PRIMARY KEY)");
+        Exec(conn, "CREATE TABLE child_target(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent_target(id))");
+        Exec(conn, "CREATE TABLE large_records(id INTEGER PRIMARY KEY, payload TEXT)");
+        Exec(conn, "CREATE TABLE churn_target(id INTEGER PRIMARY KEY, payload TEXT)");
+        Exec(conn, "CREATE INDEX idx_bench_category_amount ON bench(category, amount)");
+        Exec(conn, "CREATE INDEX idx_bench_category_amount_name ON bench(category, amount, name)");
+        Exec(conn, "CREATE INDEX idx_bench_amount ON bench(amount)");
+        Exec(conn, "CREATE INDEX idx_lookup_pair_category_bucket_label ON lookup_pair(category, bucket, label)");
+        Exec(conn, "CREATE INDEX idx_nullable_category ON nullable_data(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_update_category ON write_secondary_update(category)");
+        Exec(conn, "CREATE INDEX idx_write_secondary_delete_category ON write_secondary_delete(category)");
+
+        Exec(conn, "BEGIN");
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO lookup(category, label) VALUES (?1, ?2)";
+            for (int i = 0; i < 32; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", "label-" + i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO lookup_pair(category, bucket, label, notes) VALUES (?1, ?2, ?3, ?4)";
+            for (int category = 0; category < 32; category++)
+            {
+                for (int bucket = 0; bucket < 10; bucket++)
+                {
+                    cmd.Parameters.Clear();
+                    cmd.Parameters.AddWithValue("?1", category);
+                    cmd.Parameters.AddWithValue("?2", bucket);
+                    cmd.Parameters.AddWithValue("?3", "pair-" + category + "-" + bucket);
+                    cmd.Parameters.AddWithValue("?4", "notes-" + category + "-" + bucket);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO bench(id, category, amount, name, payload) VALUES (?1, ?2, ?3, ?4, ?5)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i & 31);
+                cmd.Parameters.AddWithValue("?3", (i * 37) % 1000);
+                cmd.Parameters.AddWithValue("?4", "name-" + i);
+                cmd.Parameters.AddWithValue("?5", "payload-" + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO nullable_data(id, category, note, value) VALUES (?1, ?2, ?3, ?4)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 11 == 0 ? DBNull.Value : i & 31);
+                cmd.Parameters.AddWithValue("?3", i % 5 == 0 ? DBNull.Value : "note-" + (i % 64));
+                cmd.Parameters.AddWithValue("?4", i % 7 == 0 ? DBNull.Value : (i * 13) % 1000);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO json_docs(id, doc) VALUES (?1, ?2)";
+            for (int i = 1; i <= rows; i++)
+            {
+                string doc = "{\"id\":" + i +
+                    ",\"category\":" + (i & 31) +
+                    ",\"tags\":[\"tag" + (i % 5) + "\",\"tag" + ((i + 1) % 5) +
+                    "\"],\"nested\":{\"score\":" + ((i * 37) % 1000) + "}}";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", doc);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO docs_fts(rowid, title, body) VALUES (?1, ?2, ?3)";
+            for (int i = 1; i <= rows; i++)
+            {
+                string token = i % 3 == 0 ? "alpha beta" : i % 3 == 1 ? "alpha gamma" : "delta beta";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", "doc-" + i);
+                cmd.Parameters.AddWithValue("?3", token + " payload " + (i % 128));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO points_idx(id, minX, maxX, minY, maxY) VALUES (?1, ?2, ?3, ?4, ?5)";
+            for (int i = 1; i <= rows; i++)
+            {
+                double x = (i * 17) % 1000;
+                double y = (i * 29) % 1000;
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", x);
+                cmd.Parameters.AddWithValue("?3", x + 0.5);
+                cmd.Parameters.AddWithValue("?4", y);
+                cmd.Parameters.AddWithValue("?5", y + 0.5);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_update(id, amount) VALUES (?1, ?2)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_delete(id, amount) VALUES (?1, ?2)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO parent_target(id) VALUES (?1)";
+            for (int i = 1; i <= 32; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_update(id, category, amount) VALUES (?1, ?2, ?3)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_secondary_delete(id, category, amount) VALUES (?1, ?2, ?3)";
+            for (int i = 1; i <= rows; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", i % 257);
+                cmd.Parameters.AddWithValue("?3", i);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO large_records(id, payload) VALUES (?1, ?2)";
+            for (int i = 1; i <= 16; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", LargePayload(20_000, i));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO churn_target(id, payload) VALUES (?1, ?2)";
+            for (int i = 1; i <= 64; i++)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", i);
+                cmd.Parameters.AddWithValue("?2", LargePayload(1_200, i));
+                cmd.ExecuteNonQuery();
+            }
+        }
+        Exec(conn, "COMMIT");
+        Exec(conn, "ANALYZE");
+    }
+
+    private static void RunSatsaviBenchmark(SatsaviConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
+    {
+        if (benchmark.SchemaOpen)
+        {
+            RunSatsaviSchemaOpenBenchmark(benchmark, options, run, vfsMetrics);
+            return;
+        }
+
+        if (benchmark.WalRecoveryOpen)
+        {
+            RunSatsaviWalRecoveryOpenBenchmark(benchmark, options, run, vfsMetrics);
+            return;
+        }
+
+        if (benchmark.SetupSql != null)
+            Exec(conn, benchmark.SetupSql);
+
+        PCache? pageCache = null;
+        if (benchmark.PageCacheHit || benchmark.PageCacheMiss)
+        {
+            pageCache = new PCache();
+            pageCache.Open(4096, 0, purgeable: true, xStress: null);
+            pageCache.SetCacheSize(Math.Max(16, options.Rows + 16));
+            var page = pageCache.Fetch(1, create: true);
+            if (page != null)
+                pageCache.Release(page);
+        }
+
+        if (benchmark.WalBatchedCommit || benchmark.WalCheckpoint || benchmark.TransactionLifecycle)
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+            {
+                if (benchmark.WalBatchedCommit)
+                    ExecuteWalBatchedCommit(conn, options);
+                else if (benchmark.TransactionLifecycle)
+                    ExecuteTransactionLifecycle(conn, benchmark);
+                else
+                    ExecuteWalCheckpoint(conn, options);
+            }
+        }
+        else if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge || benchmark.PrepareOnly)
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+                _ = benchmark.PrepareOnly
+                    ? ExecutePrepareOnly(conn, benchmark)
+                    : ExecuteIsolatedBenchmark(benchmark);
+        }
+        else if (!benchmark.ParameterizedWrite && pageCache == null)
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+                Execute(conn, benchmark, i);
+        }
+
+        SatsaviCommand? preparedCommand = null;
+        SatsaviParameter? preparedParameter = null;
+        if (benchmark.PreparedPointLookup || benchmark.PreparedStatement)
+        {
+            preparedCommand = conn.CreateCommand();
+            preparedCommand.CommandText = benchmark.Sql;
+            preparedCommand.Prepare();
+            if (benchmark.PreparedPointLookup)
+                preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        var vfsBefore = vfsMetrics?.Snapshot() ?? default;
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
+        int gen2Before = GC.CollectionCount(2);
+        long totalRows = 0;
+
+        var iterationMs = new double[options.Iterations];
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < options.Iterations; i++)
+        {
+            var iterationSw = Stopwatch.StartNew();
+            if (benchmark.PageCacheHit)
+                totalRows += ExecutePageCacheHit(pageCache!);
+            else if (benchmark.PageCacheMiss)
+                totalRows += ExecutePageCacheMiss(pageCache!, options, i);
+            else if (benchmark.WalBatchedCommit)
+                totalRows += ExecuteWalBatchedCommit(conn, options);
+            else if (benchmark.WalCheckpoint)
+                totalRows += ExecuteWalCheckpoint(conn, options);
+            else if (benchmark.TransactionLifecycle)
+                totalRows += ExecuteTransactionLifecycle(conn, benchmark);
+            else if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge)
+                totalRows += ExecuteIsolatedBenchmark(benchmark);
+            else if (benchmark.PrepareOnly)
+                totalRows += ExecutePrepareOnly(conn, benchmark);
+            else if (benchmark.StepOnly)
+                totalRows += ExecuteStepOnly(conn, benchmark);
+            else if (benchmark.PreparedPointLookup)
+                totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
+            else if (benchmark.NonQuery && benchmark.PreparedStatement)
+                totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
+            else if (benchmark.PreparedStatement)
+                totalRows += benchmark.CountOnly
+                    ? ExecutePreparedCountOnce(preparedCommand!)
+                    : ExecutePreparedOnce(preparedCommand!);
+            else
+                totalRows += Execute(conn, benchmark, i);
+            iterationSw.Stop();
+            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+        }
+        sw.Stop();
+
+        preparedCommand?.Dispose();
+        pageCache?.Close();
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
+        double totalMs = sw.Elapsed.TotalMilliseconds;
+        double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+        Array.Sort(iterationMs);
+        double p95Ms = Percentile(iterationMs, 0.95);
+        double p99Ms = Percentile(iterationMs, 0.99);
+        Console.WriteLine(
+            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+    }
+
+    private static void RunSatsaviConcurrentWriteBenchmark(string dataSource,
+        BenchmarkCase benchmark, BenchmarkOptions options, int run, int writerCount,
+        CountingVfsMetrics? vfsMetrics)
+    {
+        string concurrentDataSource = Path.Combine(
+            Path.GetDirectoryName(dataSource)!,
+            $"satsavi-concurrent-{writerCount}-{run}.satsavi");
+        var benchmarkVfsMetrics = vfsMetrics is null ? null : new CountingVfsMetrics();
+        if (benchmarkVfsMetrics != null)
+            s_vfsMetricsByDatabase[NormalizeDatabasePath(concurrentDataSource)] = benchmarkVfsMetrics;
+        using (var setup = new SatsaviConnection(concurrentDataSource))
+        {
+            setup.Open();
+            Exec(setup, "PRAGMA journal_mode=WAL");
+            Exec(setup, $"PRAGMA synchronous={options.SynchronousMode}");
+            Exec(setup, "PRAGMA wal_autocheckpoint=0");
+            Exec(setup, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+        }
+        CreateSatsaviConcurrentWorkers(concurrentDataSource, options, writerCount,
+            out var connections, out var commands);
+        try
+        {
+        if (options.WarmupIterations > 0)
+            ExecuteSatsaviConcurrentWrites(commands, options.WarmupIterations, null);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var vfsBefore = benchmarkVfsMetrics?.Snapshot() ?? default;
+        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
+        int gen2Before = GC.CollectionCount(2);
+        var latencies = new double[writerCount * options.Iterations];
+
+        var sw = Stopwatch.StartNew();
+        long totalRows = ExecuteSatsaviConcurrentWrites(commands,
+            options.Iterations, latencies);
+        sw.Stop();
+
+        long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        var vfsDelta = benchmarkVfsMetrics is null
+            ? default
+            : benchmarkVfsMetrics.Snapshot() - vfsBefore;
+        Array.Sort(latencies);
+        double totalMs = sw.Elapsed.TotalMilliseconds;
+        Console.WriteLine(
+            $"satsavi,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+        }
+        finally
+        {
+            foreach (var command in commands) command.Dispose();
+            foreach (var connection in connections) connection.Dispose();
+            if (benchmarkVfsMetrics != null)
+                s_vfsMetricsByDatabase.TryRemove(
+                    NormalizeDatabasePath(concurrentDataSource), out _);
+        }
+    }
+
+    private static string NormalizeDatabasePath(string? path)
+        => path == ":memory:" || string.IsNullOrEmpty(path)
+            ? path ?? string.Empty
+            : Path.GetFullPath(path);
+
+    private static void CreateSatsaviConcurrentWorkers(string dataSource,
+        BenchmarkOptions options, int writerCount, out SatsaviConnection[] connections,
+        out SatsaviCommand[] commands)
+    {
+        connections = new SatsaviConnection[writerCount];
+        commands = new SatsaviCommand[writerCount];
+        for (int writerId = 0; writerId < writerCount; writerId++)
+        {
+            var connection = connections[writerId] = new SatsaviConnection(dataSource)
+                { BusyTimeout = 10_000 };
+            connection.Open();
+            Exec(connection, "PRAGMA journal_mode=WAL");
+            Exec(connection, $"PRAGMA synchronous={options.SynchronousMode}");
+            var command = commands[writerId] = connection.CreateCommand();
+            command.CommandText = "INSERT INTO concurrent_target(id, writer, sequence) VALUES (?1, ?2, ?3)";
+            command.Parameters.AddWithValue("?1", 0L);
+            command.Parameters.AddWithValue("?2", writerId);
+            command.Parameters.AddWithValue("?3", 0);
+            command.Prepare();
+        }
+    }
+
+    private static long ExecuteSatsaviConcurrentWrites(SatsaviCommand[] commands,
+        int writesPerWriter, double[]? latencies)
+    {
+        using var start = new ManualResetEventSlim();
+        var tasks = Enumerable.Range(0, commands.Length).Select(writerId => Task.Run(() =>
+            {
+                var command = commands[writerId];
+                start.Wait();
+                long changes = 0;
+                for (int sequence = 0; sequence < writesPerWriter; sequence++)
+                {
+                    long id = 10_000_000 + Interlocked.Increment(ref s_writeSequence);
+                    command.Parameters[0].Value = id;
+                    command.Parameters[1].Value = writerId;
+                    command.Parameters[2].Value = sequence;
+                    long started = Stopwatch.GetTimestamp();
+                    changes += command.ExecuteNonQuery();
+                    if (latencies != null)
+                        latencies[writerId * writesPerWriter + sequence] =
+                            Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                }
+                return changes;
+            })).ToArray();
+        start.Set();
+        Task.WaitAll(tasks);
+        return tasks.Sum(static task => task.Result);
+    }
+
+    private static void RunSatsaviSchemaOpenBenchmark(BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-schema-bench-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "schema.sdb");
+
+        try
+        {
+            CreateSchemaOpenDatabase(dbPath, benchmark, options);
+
+            for (int i = 0; i < options.WarmupIterations; i++)
+                _ = ExecuteSchemaOpen(dbPath, benchmark);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var vfsBefore = vfsMetrics?.Snapshot() ?? default;
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            int gen0Before = GC.CollectionCount(0);
+            int gen1Before = GC.CollectionCount(1);
+            int gen2Before = GC.CollectionCount(2);
+            long totalRows = 0;
+
+            var iterationMs = new double[options.Iterations];
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < options.Iterations; i++)
+            {
+                var iterationSw = Stopwatch.StartNew();
+                totalRows += ExecuteSchemaOpen(dbPath, benchmark);
+                iterationSw.Stop();
+                iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+            }
+            sw.Stop();
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
+            double totalMs = sw.Elapsed.TotalMilliseconds;
+            double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+            Array.Sort(iterationMs);
+            double p95Ms = Percentile(iterationMs, 0.95);
+            double p99Ms = Percentile(iterationMs, 0.99);
+            Console.WriteLine(
+                $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); }
+            catch { }
+        }
+    }
+
+    private static void CreateSchemaOpenDatabase(string dbPath, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        using var conn = new SatsaviConnection(dbPath);
+        conn.Open();
+        if (options.JournalMode == "wal")
+            Exec(conn, "PRAGMA journal_mode=WAL");
+
+        if (benchmark.Name == "schema_index_open")
+        {
+            int tableCount = Math.Max(1, Math.Min(options.Rows, 128));
+            int rowsPerTable = Math.Max(1, options.Rows / tableCount);
+            for (int i = 0; i < tableCount; i++)
+            {
+                Exec(conn, $"CREATE TABLE schema_idx_t_{i}(id INTEGER PRIMARY KEY, value INTEGER, name TEXT)");
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"INSERT INTO schema_idx_t_{i}(id, value, name) VALUES (?1, ?2, ?3)";
+                for (int r = 1; r <= rowsPerTable; r++)
+                {
+                    cmd.Parameters.Clear();
+                    cmd.Parameters.AddWithValue("?1", r);
+                    cmd.Parameters.AddWithValue("?2", r % 32);
+                    cmd.Parameters.AddWithValue("?3", "name-" + r);
+                    cmd.ExecuteNonQuery();
+                }
+                Exec(conn, $"CREATE INDEX idx_schema_idx_t_{i}_value ON schema_idx_t_{i}(value)");
+            }
+        }
+        else
+        {
+            for (int i = 0; i < options.Rows; i++)
+                Exec(conn, $"CREATE TABLE schema_t_{i}(id INTEGER PRIMARY KEY, value TEXT)");
+        }
+    }
+
+    private static long ExecuteSchemaOpen(string dbPath, BenchmarkCase benchmark)
+    {
+        using var conn = new SatsaviConnection(dbPath);
+        conn.Open();
+
+        long count = 0;
+        if (benchmark.Name == "schema_index_open")
+        {
+            foreach (var index in conn.Schema.AllIndexes())
+            {
+                if (index.Name.StartsWith("idx_schema_idx_t_", StringComparison.Ordinal))
+                    count += index.Entries.Count;
+            }
+        }
+        else
+        {
+            foreach (var table in conn.Schema.AllTables())
+            {
+                if (table.Name.StartsWith("schema_t_", StringComparison.Ordinal))
+                    count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static void RunSatsaviWalRecoveryOpenBenchmark(BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-recovery-bench-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+            {
+                var warmupPath = Path.Combine(tempDir, $"warmup-{i}.sdb");
+                CreateWalRecoveryOpenDatabase(warmupPath, options);
+                _ = ExecuteWalRecoveryOpen(warmupPath);
+            }
+
+            var dbPaths = new string[options.Iterations];
+            for (int i = 0; i < dbPaths.Length; i++)
+            {
+                dbPaths[i] = Path.Combine(tempDir, $"recovery-{i}.sdb");
+                CreateWalRecoveryOpenDatabase(dbPaths[i], options);
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var vfsBefore = vfsMetrics?.Snapshot() ?? default;
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            int gen0Before = GC.CollectionCount(0);
+            int gen1Before = GC.CollectionCount(1);
+            int gen2Before = GC.CollectionCount(2);
+            long totalRows = 0;
+
+            var iterationMs = new double[options.Iterations];
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < dbPaths.Length; i++)
+            {
+                var iterationSw = Stopwatch.StartNew();
+                totalRows += ExecuteWalRecoveryOpen(dbPaths[i]);
+                iterationSw.Stop();
+                iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+            }
+            sw.Stop();
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
+            double totalMs = sw.Elapsed.TotalMilliseconds;
+            double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+            Array.Sort(iterationMs);
+            double p95Ms = Percentile(iterationMs, 0.95);
+            double p99Ms = Percentile(iterationMs, 0.99);
+            Console.WriteLine(
+                $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); }
+            catch { }
+        }
+    }
+
+    private static void CreateWalRecoveryOpenDatabase(string dbPath, BenchmarkOptions options)
+    {
+        using var conn = new SatsaviConnection(dbPath);
+        conn.Open();
+        Exec(conn, "PRAGMA journal_mode=WAL");
+        Exec(conn, "CREATE TABLE recovery_target(id INTEGER PRIMARY KEY, amount INTEGER, name TEXT)");
+        Exec(conn, "BEGIN");
+        using var insert = conn.CreateCommand();
+        insert.CommandText = "INSERT INTO recovery_target(id, amount, name) VALUES (?1, ?2, ?3)";
+        insert.Prepare();
+        for (int i = 1; i <= options.Rows; i++)
+        {
+            insert.Parameters.Clear();
+            insert.Parameters.AddWithValue("?1", i);
+            insert.Parameters.AddWithValue("?2", i * 3);
+            insert.Parameters.AddWithValue("?3", "recovery-" + i);
+            insert.ExecuteNonQuery();
+        }
+        Exec(conn, "COMMIT");
+    }
+
+    private static long ExecuteWalRecoveryOpen(string dbPath)
+    {
+        using var conn = new SatsaviConnection(dbPath);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, amount, name FROM recovery_target";
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
+    private static void RunSqliteBenchmark(SqliteConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run)
+    {
+        if (benchmark.SetupSql != null)
+            Exec(conn, benchmark.SetupSql);
+
+        if (!benchmark.ParameterizedWrite)
+        {
+            for (int i = 0; i < options.WarmupIterations; i++)
+                _ = benchmark.PrepareOnly
+                    ? ExecutePrepareOnly(conn, benchmark)
+                    : Execute(conn, benchmark, i);
+        }
+
+        SqliteCommand? preparedCommand = null;
+        SqliteParameter? preparedParameter = null;
+        if (benchmark.PreparedPointLookup || benchmark.PreparedStatement)
+        {
+            preparedCommand = conn.CreateCommand();
+            preparedCommand.CommandText = benchmark.Sql;
+            if (benchmark.PreparedPointLookup)
+                preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
+            preparedCommand.Prepare();
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
+        int gen2Before = GC.CollectionCount(2);
+        long totalRows = 0;
+
+        var iterationMs = new double[options.Iterations];
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < options.Iterations; i++)
+        {
+            var iterationSw = Stopwatch.StartNew();
+            if (benchmark.PrepareOnly)
+                totalRows += ExecutePrepareOnly(conn, benchmark);
+            else if (benchmark.PreparedPointLookup)
+                totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
+            else if (benchmark.NonQuery && benchmark.PreparedStatement)
+                totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
+            else if (benchmark.PreparedStatement)
+                totalRows += benchmark.CountOnly
+                    ? ExecutePreparedCountOnce(preparedCommand!)
+                    : ExecutePreparedOnce(preparedCommand!);
+            else
+                totalRows += Execute(conn, benchmark, i);
+            iterationSw.Stop();
+            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+        }
+        sw.Stop();
+
+        preparedCommand?.Dispose();
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        double totalMs = sw.Elapsed.TotalMilliseconds;
+        double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
+        Array.Sort(iterationMs);
+        double p95Ms = Percentile(iterationMs, 0.95);
+        double p99Ms = Percentile(iterationMs, 0.99);
+        Console.WriteLine(
+            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+    }
+
+    private static void RunSqliteConcurrentWriteBenchmark(string connectionString,
+        BenchmarkCase benchmark, BenchmarkOptions options, int run, int writerCount)
+    {
+        var original = new SqliteConnectionStringBuilder(connectionString);
+        string concurrentPath = Path.Combine(Path.GetDirectoryName(original.DataSource)!,
+            $"sqlite-concurrent-{writerCount}-{run}.db");
+        var concurrentBuilder = new SqliteConnectionStringBuilder(connectionString)
+        {
+            DataSource = concurrentPath,
+            Pooling = false,
+        };
+        string concurrentConnectionString = concurrentBuilder.ToString();
+        using (var setup = new SqliteConnection(concurrentConnectionString))
+        {
+            setup.Open();
+            Exec(setup, "PRAGMA journal_mode=WAL");
+            Exec(setup, $"PRAGMA synchronous={options.SynchronousMode}");
+            Exec(setup, "PRAGMA wal_autocheckpoint=0");
+            Exec(setup, "CREATE TABLE concurrent_target(id INTEGER PRIMARY KEY, writer INTEGER, sequence INTEGER)");
+        }
+        CreateSqliteConcurrentWorkers(concurrentConnectionString, options, writerCount,
+            out var connections, out var commands);
+        try
+        {
+        if (options.WarmupIterations > 0)
+            ExecuteSqliteConcurrentWrites(commands, options.WarmupIterations, null);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
+        int gen2Before = GC.CollectionCount(2);
+        var latencies = new double[writerCount * options.Iterations];
+
+        var sw = Stopwatch.StartNew();
+        long totalRows = ExecuteSqliteConcurrentWrites(commands,
+            options.Iterations, latencies);
+        sw.Stop();
+
+        long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        Array.Sort(latencies);
+        double totalMs = sw.Elapsed.TotalMilliseconds;
+        Console.WriteLine(
+            $"sqlite,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+        }
+        finally
+        {
+            foreach (var command in commands) command.Dispose();
+            foreach (var connection in connections) connection.Dispose();
+        }
+    }
+
+    private static void CreateSqliteConcurrentWorkers(string connectionString,
+        BenchmarkOptions options, int writerCount, out SqliteConnection[] connections,
+        out SqliteCommand[] commands)
+    {
+        connections = new SqliteConnection[writerCount];
+        commands = new SqliteCommand[writerCount];
+        for (int writerId = 0; writerId < writerCount; writerId++)
+        {
+            var connection = connections[writerId] = new SqliteConnection(connectionString);
+            connection.Open();
+            Exec(connection, "PRAGMA busy_timeout=10000");
+            Exec(connection, "PRAGMA journal_mode=WAL");
+            Exec(connection, $"PRAGMA synchronous={options.SynchronousMode}");
+            var command = commands[writerId] = connection.CreateCommand();
+            command.CommandText = "INSERT INTO concurrent_target(id, writer, sequence) VALUES (?1, ?2, ?3)";
+            command.Parameters.AddWithValue("?1", 0L);
+            command.Parameters.AddWithValue("?2", writerId);
+            command.Parameters.AddWithValue("?3", 0);
+            command.Prepare();
+        }
+    }
+
+    private static long ExecuteSqliteConcurrentWrites(SqliteCommand[] commands,
+        int writesPerWriter, double[]? latencies)
+    {
+        using var start = new ManualResetEventSlim();
+        var tasks = Enumerable.Range(0, commands.Length).Select(writerId => Task.Run(() =>
+            {
+                var command = commands[writerId];
+                start.Wait();
+                long changes = 0;
+                for (int sequence = 0; sequence < writesPerWriter; sequence++)
+                {
+                    long id = 20_000_000 + Interlocked.Increment(ref s_writeSequence);
+                    command.Parameters[0].Value = id;
+                    command.Parameters[1].Value = writerId;
+                    command.Parameters[2].Value = sequence;
+                    long started = Stopwatch.GetTimestamp();
+                    changes += command.ExecuteNonQuery();
+                    if (latencies != null)
+                        latencies[writerId * writesPerWriter + sequence] =
+                            Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                }
+                return changes;
+            })).ToArray();
+        start.Set();
+        Task.WaitAll(tasks);
+        return tasks.Sum(static task => task.Result);
+    }
+
+    private static double Percentile(double[] sortedValues, double percentile)
+    {
+        if (sortedValues.Length == 0)
+            return 0;
+
+        int index = (int)Math.Ceiling(percentile * sortedValues.Length) - 1;
+        index = Math.Clamp(index, 0, sortedValues.Length - 1);
+        return sortedValues[index];
+    }
+
+    private static long ExecutePreparedRepeated(SatsaviCommand cmd, SatsaviParameter idParam, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            idParam.SetInt64(1 + (iteration % 1000));
+            using var reader = cmd.ExecuteReader();
+            rows += ConsumeRows(reader);
+        }
+
+        return rows;
+    }
+
+    private static long ExecutePreparedOnce(SatsaviCommand cmd, SatsaviParameter idParam, int iteration)
+    {
+        idParam.SetInt64(1 + (iteration % 1000));
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
+    private static long ExecutePreparedRepeated(SatsaviCommand cmd, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            using var reader = cmd.ExecuteReader();
+            rows += ConsumeRows(reader);
+        }
+
+        return rows;
+    }
+
+    private static long ExecutePreparedOnce(SatsaviCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
+    private static long ExecutePreparedNonQueryRepeated(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            BindWriteParameters(cmd, benchmark, options);
+            rows += cmd.ExecuteNonQuery();
+        }
+
+        return rows;
+    }
+
+    private static long ExecutePreparedNonQueryOnce(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        BindWriteParameters(cmd, benchmark, options);
+        return cmd.ExecuteNonQuery();
+    }
+
+    private static long Execute(SatsaviConnection conn, BenchmarkCase benchmark, int iteration)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        if (benchmark.PreparedPointLookup)
+        {
+            cmd.Prepare();
+            cmd.Parameters.AddWithValue("?1", 1 + (iteration % 1000));
+        }
+        if (benchmark.NonQuery)
+            return cmd.ExecuteNonQuery();
+
+        using var reader = cmd.ExecuteReader();
+        return benchmark.CountOnly ? CountRows(reader) : ConsumeRows(reader);
+    }
+
+    private static long ExecutePrepareOnly(SatsaviConnection conn, BenchmarkCase benchmark)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        cmd.Prepare();
+        return 1;
+    }
+
+    private static long ExecutePreparedCountOnce(SatsaviCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return CountRows(reader);
+    }
+
+    private static long ExecuteStepOnly(SatsaviConnection conn, BenchmarkCase benchmark)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        using var reader = cmd.ExecuteReader();
+        return CountRows(reader);
+    }
+
+    private static long ExecuteIsolatedBenchmark(BenchmarkCase benchmark)
+    {
+        if (benchmark.ParserPrepare)
+        {
+            _ = new Parser(benchmark.Sql).ParseOne();
+            return 1;
+        }
+
+        if (benchmark.RecordDecodeSmall)
+        {
+            var mem = new Mem();
+            uint serialType = (uint)(s_recordCodecSmallText.Length * 2 + 13);
+            VdbeMem.SerialGet(s_recordCodecSmallText, serialType, ref mem);
+            return VdbeMem.IsStr(mem) ? 1 : 0;
+        }
+
+        if (benchmark.RecordDecodeLarge)
+        {
+            var mem = new Mem();
+            uint serialType = (uint)(s_recordCodecLargeText.Length * 2 + 13);
+            VdbeMem.SerialGet(s_recordCodecLargeText, serialType, ref mem);
+            return VdbeMem.IsStr(mem) ? 1 : 0;
+        }
+
+        return 0;
+    }
+
+    private static long CountRows(SatsaviDataReader reader)
+    {
+        long rows = 0;
+        while (reader.Read())
+            rows++;
+        return rows;
+    }
+
+    private static long ExecutePreparedRepeated(SqliteCommand cmd, SqliteParameter idParam, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            idParam.Value = 1 + (iteration % 1000);
+            using var reader = cmd.ExecuteReader();
+            rows += ConsumeRows(reader);
+        }
+
+        return rows;
+    }
+
+    private static long ExecutePreparedOnce(SqliteCommand cmd, SqliteParameter idParam, int iteration)
+    {
+        idParam.Value = 1 + (iteration % 1000);
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
+    private static long ExecuteWalBatchedCommit(SatsaviConnection conn, BenchmarkOptions options)
+    {
+        int batchSize = Math.Min(100, Math.Max(1, options.Rows));
+        long rows = 0;
+        Exec(conn, "BEGIN");
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)";
+            cmd.Prepare();
+            for (int i = 0; i < batchSize; i++)
+            {
+                long sequence = ++s_writeSequence;
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("?1", options.Rows + sequence);
+                cmd.Parameters.AddWithValue("?2", sequence & 31);
+                cmd.Parameters.AddWithValue("?3", sequence % 1000);
+                cmd.Parameters.AddWithValue("?4", "wal-batch-" + sequence);
+                rows += cmd.ExecuteNonQuery();
+            }
+        }
+        Exec(conn, "COMMIT");
+        return rows;
+    }
+
+    private static long ExecuteWalCheckpoint(SatsaviConnection conn, BenchmarkOptions options)
+    {
+        long rows = ExecuteWalBatchedCommit(conn, options);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA wal_checkpoint";
+        using var reader = cmd.ExecuteReader();
+        _ = ConsumeRows(reader);
+        return rows;
+    }
+
+    private static long ExecuteTransactionLifecycle(SatsaviConnection conn, BenchmarkCase benchmark)
+    {
+        switch (benchmark.Name)
+        {
+            case "deferred_begin_commit":
+                Exec(conn, "BEGIN");
+                Exec(conn, "COMMIT");
+                return 1;
+            case "deferred_begin_rollback":
+                Exec(conn, "BEGIN");
+                Exec(conn, "ROLLBACK");
+                return 1;
+            case "immediate_begin_commit":
+                Exec(conn, "BEGIN IMMEDIATE");
+                Exec(conn, "COMMIT");
+                return 1;
+            default:
+                throw new InvalidOperationException($"Unknown transaction lifecycle benchmark: {benchmark.Name}");
+        }
+    }
+
+    private static long ExecutePageCacheHit(PCache cache)
+    {
+        var page = cache.Fetch(1, create: false);
+        if (page == null)
+            return 0;
+
+        cache.Release(page);
+        return 1;
+    }
+
+    private static long ExecutePageCacheMiss(PCache cache, BenchmarkOptions options, int iteration)
+    {
+        uint pgno = (uint)(options.Rows + 1024 + iteration);
+        return cache.Fetch(pgno, create: false) == null ? 1 : 0;
+    }
+
+    private static long ExecutePreparedRepeated(SqliteCommand cmd, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            using var reader = cmd.ExecuteReader();
+            rows += ConsumeRows(reader);
+        }
+
+        return rows;
+    }
+
+    private static long ExecutePreparedOnce(SqliteCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return ConsumeRows(reader);
+    }
+
+    private static long ExecutePreparedCountOnce(SqliteCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
+        return CountRows(reader);
+    }
+
+    private static long ExecutePrepareOnly(SqliteConnection conn, BenchmarkCase benchmark)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        cmd.Prepare();
+        return 1;
+    }
+
+    private static long ExecutePreparedNonQueryRepeated(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options, int iterations)
+    {
+        long rows = 0;
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            BindWriteParameters(cmd, benchmark, options);
+            rows += cmd.ExecuteNonQuery();
+        }
+
+        return rows;
+    }
+
+    private static long ExecutePreparedNonQueryOnce(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        BindWriteParameters(cmd, benchmark, options);
+        return cmd.ExecuteNonQuery();
+    }
+
+    private static long Execute(SqliteConnection conn, BenchmarkCase benchmark, int iteration)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = benchmark.Sql;
+        if (benchmark.PreparedPointLookup)
+        {
+            cmd.Parameters.AddWithValue("?1", 1 + (iteration % 1000));
+            cmd.Prepare();
+        }
+        if (benchmark.NonQuery)
+            return cmd.ExecuteNonQuery();
+
+        using var reader = cmd.ExecuteReader();
+        return benchmark.CountOnly ? CountRows(reader) : ConsumeRows(reader);
+    }
+
+    private static long CountRows(SqliteDataReader reader)
+    {
+        long rows = 0;
+        while (reader.Read())
+            rows++;
+        return rows;
+    }
+
+    private static void BindWriteParameters(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        long sequence = ++s_writeSequence;
+        cmd.Parameters.Clear();
+        AddWriteParameters((name, value) => cmd.Parameters.AddWithValue(name, value), benchmark, options, sequence);
+    }
+
+    private static void BindWriteParameters(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
+    {
+        long sequence = ++s_writeSequence;
+        cmd.Parameters.Clear();
+        AddWriteParameters((name, value) => cmd.Parameters.AddWithValue(name, value), benchmark, options, sequence);
+    }
+
+    private static void AddWriteParameters(Action<string, object?> add, BenchmarkCase benchmark, BenchmarkOptions options, long sequence)
+    {
+        long rowId = 1_000_000 + sequence;
+        int existingId = 1 + (int)(sequence % Math.Max(1, options.Rows));
+        int parentId = 1 + (int)(sequence % 32);
+
+        switch (benchmark.Name)
+        {
+            case "insert_prepared":
+                add("?1", rowId);
+                add("?2", (int)(sequence & 31));
+                add("?3", (int)((sequence * 37) % 1000));
+                add("?4", "write-" + sequence);
+                break;
+            case "update_indexed":
+            case "delete_indexed":
+            case "update_rowid_pk":
+            case "delete_rowid_pk":
+                add("?1", existingId);
+                break;
+            case "update_secondary_indexed":
+            case "delete_secondary_indexed":
+                add("?1", (int)(sequence % 257));
+                break;
+            case "unique_insert":
+                add("?1", rowId);
+                add("?2", "unique-" + sequence);
+                break;
+            case "foreign_key_insert":
+                add("?1", rowId);
+                add("?2", parentId);
+                break;
+            case "large_text_insert_prepared":
+                add("?1", rowId);
+                add("?2", LargePayload(20_000, (int)sequence));
+                break;
+            case "payload_replace_churn":
+                add("?1", existingId);
+                add("?2", LargePayload(sequence % 2 == 0 ? 1_300 : 700, (int)sequence));
+                break;
+            case "split_insert":
+                add("?1", rowId);
+                add("?2", LargePayload(900, (int)sequence));
+                break;
+        }
+    }
+
+    private static string LargePayload(int length, int seed)
+    {
+        var marker = (char)('a' + (seed % 26));
+        var chars = new char[length];
+        Array.Fill(chars, marker);
+        chars[0] = 'S';
+        chars[^1] = 'E';
+        return new string(chars);
+    }
+
+    private static long ConsumeRows(SatsaviDataReader reader)
+    {
+        long rows = 0;
+        while (reader.Read())
+        {
+            rows++;
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                switch (reader.GetColumnType(i))
+                {
+                    case ColumnType.Integer:
+                        _ = reader.GetInt64(i);
+                        break;
+                    case ColumnType.Float:
+                        _ = reader.GetDouble(i);
+                        break;
+                    case ColumnType.Text:
+                        _ = reader.GetString(i);
+                        break;
+                    case ColumnType.Blob:
+                        _ = reader.GetBlob(i);
+                        break;
+                }
+            }
+        }
+
+        return rows;
+    }
+
+    private static void Exec(SatsaviConnection conn, string sql)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static long ConsumeRows(SqliteDataReader reader)
+    {
+        long rows = 0;
+        Type[]? fieldTypes = null;
+        while (reader.Read())
+        {
+            rows++;
+            fieldTypes ??= Enumerable.Range(0, reader.FieldCount)
+                .Select(reader.GetFieldType)
+                .ToArray();
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                if (reader.IsDBNull(i))
+                    continue;
+                var type = fieldTypes[i];
+                if (type == typeof(long) || type == typeof(int))
+                    _ = reader.GetInt64(i);
+                else if (type == typeof(double) || type == typeof(float))
+                    _ = reader.GetDouble(i);
+                else if (type == typeof(string))
+                    _ = reader.GetString(i);
+                else if (type == typeof(byte[]))
+                    _ = reader.GetFieldValue<byte[]>(i);
+                else
+                    _ = reader.GetValue(i);
+            }
+        }
+
+        return rows;
+    }
+
+    private static void Exec(SqliteConnection conn, string sql)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private readonly record struct BenchmarkCase(
+        string Category,
+        string Name,
+        string Sql,
+        bool PreparedPointLookup = false,
+        bool PreparedStatement = false,
+        bool CompareSqlite = true,
+        string? SetupSql = null,
+        bool NonQuery = false,
+        bool ParameterizedWrite = false,
+        bool WalBatchedCommit = false,
+        bool WalCheckpoint = false,
+        bool PageCacheHit = false,
+        bool PageCacheMiss = false,
+        bool SchemaOpen = false,
+        bool WalRecoveryOpen = false,
+        bool TransactionLifecycle = false,
+        bool StepOnly = false,
+        bool ParserPrepare = false,
+        bool RecordDecodeSmall = false,
+        bool RecordDecodeLarge = false,
+        bool ConcurrentWrite = false,
+        bool CountOnly = false,
+        bool PrepareOnly = false);
+
+    private sealed class BenchmarkOptions
+    {
+        public int Rows { get; private init; } = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
+        public int Iterations { get; private init; } = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
+        public int WarmupIterations { get; private init; } = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+        public int Runs { get; private init; } = ReadInt("SATSAVI_BENCH_RUNS", 1);
+        public bool CompareSqlite { get; private init; } = ReadBool("SATSAVI_BENCH_SQLITE");
+        public bool ListOnly { get; private init; }
+        public string? ScenarioFilter { get; private init; }
+        public string StorageMode { get; private init; } = "memory";
+        public string JournalMode { get; private init; } = "rollback";
+        public string SynchronousMode { get; private init; } = "FULL";
+        public int? CacheSize { get; private init; }
+        public bool InstrumentVfs { get; private init; }
+        public int[] ConcurrentWriterCounts { get; private init; } = [4];
+
+        public static BenchmarkOptions Parse(string[] args)
+        {
+            int rows = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
+            int iterations = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
+            int warmup = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+            int runs = ReadInt("SATSAVI_BENCH_RUNS", 1);
+            bool sqlite = ReadBool("SATSAVI_BENCH_SQLITE");
+            bool listOnly = false;
+            string? scenario = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SCENARIO");
+            string storageMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_STORAGE") ?? "memory";
+            string journalMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_JOURNAL") ?? "rollback";
+            string synchronousMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SYNCHRONOUS") ?? "FULL";
+            int? cacheSize = ReadNullableInt("SATSAVI_BENCH_CACHE_SIZE");
+            bool instrumentVfs = ReadBool("SATSAVI_BENCH_INSTRUMENT_VFS");
+            int[] writerCounts = ReadWriterCounts(
+                Environment.GetEnvironmentVariable("SATSAVI_BENCH_WRITERS"));
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--rows" && i + 1 < args.Length && int.TryParse(args[++i], out var r)) rows = r;
+                else if (args[i] == "--iterations" && i + 1 < args.Length && int.TryParse(args[++i], out var it)) iterations = it;
+                else if (args[i] == "--warmup" && i + 1 < args.Length && int.TryParse(args[++i], out var w)) warmup = w;
+                else if (args[i] == "--runs" && i + 1 < args.Length && int.TryParse(args[++i], out var runCount)) runs = runCount;
+                else if (args[i] == "--scenario" && i + 1 < args.Length) scenario = args[++i];
+                else if (args[i] == "--category" && i + 1 < args.Length) scenario = args[++i];
+                else if (args[i] == "--list") listOnly = true;
+                else if (args[i] == "--sqlite") sqlite = true;
+                else if (args[i] == "--no-sqlite") sqlite = false;
+                else if (args[i] == "--storage" && i + 1 < args.Length) storageMode = args[++i];
+                else if (args[i] == "--journal" && i + 1 < args.Length) journalMode = args[++i];
+                else if (args[i] == "--synchronous" && i + 1 < args.Length) synchronousMode = args[++i];
+                else if (args[i] == "--cache-size" && i + 1 < args.Length && int.TryParse(args[++i], out var cs)) cacheSize = cs;
+                else if (args[i] == "--instrument-vfs") instrumentVfs = true;
+                else if (args[i] == "--no-instrument-vfs") instrumentVfs = false;
+                else if (args[i] == "--writers" && i + 1 < args.Length)
+                    writerCounts = ReadWriterCounts(args[++i]);
+            }
+
+            storageMode = string.Equals(storageMode, "file", StringComparison.OrdinalIgnoreCase) ? "file" : "memory";
+            journalMode = string.Equals(journalMode, "wal", StringComparison.OrdinalIgnoreCase) ? "wal" : "rollback";
+            synchronousMode = synchronousMode.Trim().ToUpperInvariant();
+            if (synchronousMode is not ("OFF" or "NORMAL" or "FULL" or "EXTRA"))
+                synchronousMode = "FULL";
+
+            return new BenchmarkOptions
+            {
+                Rows = Math.Max(1, rows),
+                Iterations = Math.Max(1, iterations),
+                WarmupIterations = Math.Max(0, warmup),
+                Runs = Math.Max(1, runs),
+                CompareSqlite = sqlite,
+                ListOnly = listOnly,
+                ScenarioFilter = string.IsNullOrWhiteSpace(scenario) ? null : scenario.Trim(),
+                StorageMode = storageMode,
+                JournalMode = journalMode,
+                SynchronousMode = synchronousMode,
+                CacheSize = cacheSize.HasValue ? Math.Max(1, cacheSize.Value) : null,
+                InstrumentVfs = instrumentVfs,
+                ConcurrentWriterCounts = writerCounts,
+            };
+        }
+
+        private static int[] ReadWriterCounts(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return [4];
+            var counts = value.Split(',', StringSplitOptions.RemoveEmptyEntries |
+                    StringSplitOptions.TrimEntries)
+                .Select(static item => int.TryParse(item, out int count)
+                    ? Math.Clamp(count, 1, 256)
+                    : 0)
+                .Where(static count => count > 0)
+                .Distinct()
+                .ToArray();
+            return counts.Length == 0 ? [4] : counts;
+        }
+
+        public bool ShouldRun(BenchmarkCase benchmark)
+        {
+            if ((benchmark.WalBatchedCommit || benchmark.WalCheckpoint || benchmark.WalRecoveryOpen || benchmark.ConcurrentWrite)
+                && !(StorageMode == "file" && JournalMode == "wal"))
+            {
+                return false;
+            }
+
+            if (ScenarioFilter == null)
+                return true;
+
+            var filters = ScenarioFilter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var filter in filters)
+            {
+                if (filter == "*"
+                    || string.Equals(filter, "all", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(filter, benchmark.Category, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(filter, benchmark.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int ReadInt(string name, int fallback)
+            => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : fallback;
+
+        private static int? ReadNullableInt(string name)
+            => int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : null;
+
+        private static bool ReadBool(string name)
+        {
+            var value = Environment.GetEnvironmentVariable(name);
+            return value is "1" or "true" or "TRUE" or "yes" or "YES";
+        }
+    }
+}
