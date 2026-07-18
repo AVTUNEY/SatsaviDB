@@ -1442,7 +1442,15 @@ public sealed partial class VdbeExecutor
                 rowData.EstimatedMemoryUsage += bytes.Length;
         }
 
-        hashTable.Insert(hashKey, rowData);
+        try
+        {
+            hashTable.Insert(hashKey, rowData);
+        }
+        catch
+        {
+            HashJoinTable.ReturnValues(valuesArr);
+            throw;
+        }
     }
 
     private static bool TryStepAggFast(SatsaviAggFastKind kind, int argCount, Mem[] aMem, int argBase, SatsaviAggContext agg)

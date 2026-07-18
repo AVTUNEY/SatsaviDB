@@ -20,6 +20,7 @@ public sealed partial class Parser
                 cte.ColumnNames = new List<string>();
                 do { cte.ColumnNames.Add(ExpectName()); }
                 while (_tok.TryConsume(TokenType.Comma));
+                CheckColumnCount(cte.ColumnNames.Count);
                 _tok.Expect(TokenType.RParen);
             }
             _tok.Expect(TokenType.As);
@@ -89,6 +90,7 @@ public sealed partial class Parser
             stmt.Columns = new List<string>();
             do { stmt.Columns.Add(ExpectName()); }
             while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(stmt.Columns.Count);
             _tok.Expect(TokenType.RParen);
         }
 
@@ -110,6 +112,7 @@ public sealed partial class Parser
             {
                 _tok.Expect(TokenType.LParen);
                 stmt.Values.Add(ParseExprList());
+                CheckColumnCount(stmt.Values[^1].Count);
                 _tok.Expect(TokenType.RParen);
             } while (_tok.TryConsume(TokenType.Comma));
         }
@@ -127,6 +130,7 @@ public sealed partial class Parser
                     stmt.UpsertConflictCols = new List<string>();
                     do { stmt.UpsertConflictCols.Add(ExpectName()); }
                     while (_tok.TryConsume(TokenType.Comma));
+                    CheckColumnCount(stmt.UpsertConflictCols.Count);
                     _tok.Expect(TokenType.RParen);
                     if (_tok.TryConsume(TokenType.Where))
                         stmt.UpsertConflictWhere = ParseExpr();
@@ -150,6 +154,7 @@ public sealed partial class Parser
                         _tok.Expect(TokenType.Eq);
                         var val = ParseExpr();
                         stmt.UpsertSetClauses.Add((col, val));
+                        CheckColumnCount(stmt.UpsertSetClauses.Count);
                     } while (_tok.TryConsume(TokenType.Comma));
                     if (_tok.TryConsume(TokenType.Where))
                         stmt.UpsertDoUpdateWhere = ParseExpr();
@@ -194,6 +199,7 @@ public sealed partial class Parser
             _tok.Expect(TokenType.Eq);
             var val = ParseExpr();
             stmt.Sets.Add((col, val));
+            CheckColumnCount(stmt.Sets.Count);
         } while (_tok.TryConsume(TokenType.Comma));
 
         if (_tok.TryConsume(TokenType.From))
@@ -207,6 +213,7 @@ public sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.By);
             stmt.OrderBy = ParseOrderByList();
+            CheckColumnCount(stmt.OrderBy.Count);
         }
 
         if (_tok.TryConsume(TokenType.Limit))
@@ -248,6 +255,7 @@ public sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.By);
             stmt.OrderBy = ParseOrderByList();
+            CheckColumnCount(stmt.OrderBy.Count);
         }
 
         if (_tok.TryConsume(TokenType.Limit))

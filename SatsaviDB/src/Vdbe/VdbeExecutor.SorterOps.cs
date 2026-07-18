@@ -45,6 +45,7 @@ public sealed partial class VdbeExecutor
             Collations = op.P4.P as string?[],
             MaterializeMergedOutput = requiresRandomAccess,
         };
+        sorter.AttachMemoryBudget((_v.Db as SatsaviConnection)?.ExecutionMemory);
         sorter.SetPooledDesc(descending);
 
         if (_v.SortMetadata != null && _v.SortMetadata.TryGetValue(cursorIndex, out var metadata))

@@ -6,10 +6,49 @@ namespace SatsaviDB.Compiler;
 
 public sealed partial class Parser
 {
+    private static readonly SatsaviResourceLimits s_defaultLimits = new();
     private readonly Tokenizer _tok;
+    private readonly SatsaviResourceLimits _limits;
     private int _varCounter;
+    private int _parseDepth;
 
-    public Parser(string sql, StringInterningPool? pool = null) => _tok = new Tokenizer(sql, pool);
+    public Parser(string sql, StringInterningPool? pool = null,
+        SatsaviResourceLimits? limits = null)
+    {
+        _limits = limits ?? s_defaultLimits;
+        _limits.Validate();
+        sql ??= string.Empty;
+        if (sql.Length > _limits.MaxSqlLength)
+            throw LimitExceeded($"SQL text exceeds the maximum length of {_limits.MaxSqlLength} characters.");
+        _tok = new Tokenizer(sql, pool);
+    }
+
+    private SatsaviParseException LimitExceeded(string message, int position = 0)
+        => new(message, position, ResultCode.TooBig);
+
+    private void EnterParseDepth(int position = 0)
+    {
+        int depth = ++_parseDepth;
+        if (depth > _limits.MaxParserDepth || depth > _limits.MaxExprDepth)
+        {
+            _parseDepth--;
+            throw LimitExceeded("SQL expression or parser depth limit exceeded.", position);
+        }
+    }
+
+    private void ExitParseDepth() => _parseDepth--;
+
+    private void CheckColumnCount(int count, int position = 0)
+    {
+        if (count > _limits.MaxColumn)
+            throw LimitExceeded($"SQL statement exceeds the maximum of {_limits.MaxColumn} columns.", position);
+    }
+
+    private void CheckFunctionArgCount(int count, int position = 0)
+    {
+        if (count > _limits.MaxFunctionArg)
+            throw LimitExceeded($"SQL function exceeds the maximum of {_limits.MaxFunctionArg} arguments.", position);
+    }
 
     public Statement ParseOne()
     {

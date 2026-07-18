@@ -116,6 +116,7 @@ public sealed partial class Parser
             else
             {
                 stmt.Columns.Add(ParseColumnDef());
+                CheckColumnCount(stmt.Columns.Count, pk.Pos);
             }
         } while (_tok.TryConsume(TokenType.Comma) && !_tok.Check(TokenType.RParen));
 
@@ -193,6 +194,7 @@ public sealed partial class Parser
             if (_tok.TryConsume(TokenType.Desc)) ic.Desc = true;
             else _tok.TryConsume(TokenType.Asc);
             stmt.Columns.Add(ic);
+            CheckColumnCount(stmt.Columns.Count);
         } while (_tok.TryConsume(TokenType.Comma));
         _tok.Expect(TokenType.RParen);
 
@@ -230,6 +232,7 @@ public sealed partial class Parser
             {
                 stmt.UpdateCols = new List<string>();
                 do { stmt.UpdateCols.Add(ExpectName()); } while (_tok.TryConsume(TokenType.Comma));
+                CheckColumnCount(stmt.UpdateCols.Count);
             }
         }
         else throw new SatsaviParseException("Expected INSERT/DELETE/UPDATE in trigger", _tok.Peek().Pos);
@@ -687,6 +690,7 @@ public sealed partial class Parser
             _tok.Expect(TokenType.LParen);
             do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
             while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
         }
         else if (pk.Type == TokenType.Unique)
@@ -696,6 +700,7 @@ public sealed partial class Parser
             _tok.Expect(TokenType.LParen);
             do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
             while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
         }
         else if (pk.Type == TokenType.Check)
@@ -712,6 +717,7 @@ public sealed partial class Parser
             tc.Type = TableConstraint.Kind.ForeignKey;
             _tok.Expect(TokenType.LParen);
             do { tc.Columns.Add(ExpectName()); } while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
             _tok.Expect(TokenType.References);
             tc.FkTable = ExpectName();
@@ -719,6 +725,7 @@ public sealed partial class Parser
             {
                 tc.FkColumns = new List<string>();
                 do { tc.FkColumns.Add(ExpectName()); } while (_tok.TryConsume(TokenType.Comma));
+                CheckColumnCount(tc.FkColumns.Count);
                 _tok.Expect(TokenType.RParen);
             }
             while (_tok.Check(TokenType.On))

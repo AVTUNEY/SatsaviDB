@@ -13,6 +13,7 @@ public sealed partial class VdbeExecutor
         }
 
         var hashTable = HashTablePool.Rent(specification.EstimatedRows);
+        hashTable.AttachMemoryBudget((_v.Db as SatsaviConnection)?.ExecutionMemory);
         _frame.HashTables[specification.HashTableId] = hashTable;
     }
 

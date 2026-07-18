@@ -10,6 +10,9 @@ public sealed partial class Parser
 
     private Expr ParseBinaryExpr(int minPrec)
     {
+        EnterParseDepth(_tok.Peek().Pos);
+        try
+        {
         var lhs = ParseUnary();
 
         while (true)
@@ -136,6 +139,11 @@ public sealed partial class Parser
         }
 
         return lhs;
+        }
+        finally
+        {
+            ExitParseDepth();
+        }
     }
 
     private static (string? op, int prec, bool ra) GetBinaryOp(Token t)
@@ -285,11 +293,20 @@ public sealed partial class Parser
             _tok.Next();
             if (t.Value.StartsWith('?'))
             {
-                _varCounter++;
-                int num = t.Value.Length > 1 && int.TryParse(t.Value[1..], out int n) ? n : _varCounter;
+                int num;
+                if (t.Value.Length > 1 && int.TryParse(t.Value[1..], out int explicitNumber))
+                    num = explicitNumber;
+                else
+                    num = ++_varCounter;
+                if (num < 1 || num > _limits.MaxVariableNumber)
+                    throw LimitExceeded($"SQL variable number exceeds the maximum of {_limits.MaxVariableNumber}.", t.Pos);
+                _varCounter = Math.Max(_varCounter, num);
                 return new Expr { Kind = ExprKind.Variable, VarNumber = num };
             }
-            return new Expr { Kind = ExprKind.Variable, VarName = t.Value, VarNumber = ++_varCounter };
+            int namedNumber = ++_varCounter;
+            if (namedNumber > _limits.MaxVariableNumber)
+                throw LimitExceeded($"SQL variable count exceeds the maximum of {_limits.MaxVariableNumber}.", t.Pos);
+            return new Expr { Kind = ExprKind.Variable, VarName = t.Value, VarNumber = namedNumber };
         }
 
         if (t.Type == TokenType.Cast)
@@ -409,6 +426,7 @@ public sealed partial class Parser
                         args = ParseExprList();
                     }
                 }
+                CheckFunctionArgCount(args.Count, t.Pos);
                 _tok.Expect(TokenType.RParen);
 
                 Expr? filterExpr = null;

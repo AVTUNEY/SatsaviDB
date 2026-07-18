@@ -49,6 +49,12 @@ public sealed class SatsaviConnection : IDisposable
     private readonly QueryPlanCache _queryPlanCache = new(256);
     private int _busyTimeout;
     private int _pageCacheSizePages = DefaultPageCacheSizePages;
+    private readonly ExecutionMemoryBudget _executionMemory;
+    public SatsaviResourceLimits ResourceLimits { get; } = new();
+    public long TemporaryMemoryBytes => _executionMemory.ConnectionBytes;
+    public long PeakTemporaryMemoryBytes => _executionMemory.ConnectionPeakBytes;
+    public long CurrentQueryMemoryBytes => _executionMemory.QueryBytes;
+    public long CurrentQueryPeakMemoryBytes => _executionMemory.QueryPeakBytes;
     public bool EnableQueryPlanCache { get; set; } = true;
     public QueryPlanCache QueryPlanCache => _queryPlanCache;
     public int BusyTimeout
@@ -138,6 +144,7 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviConnection(string connectionString)
     {
         ConnectionString = connectionString;
+        _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
     }
 
     private string ConnectionString { get; set; } = string.Empty;
@@ -454,7 +461,7 @@ public sealed class SatsaviConnection : IDisposable
     {
         try
         {
-            var stmt = new Parser(sql, _stringPool).ParseOne();
+            var stmt = new Parser(sql, _stringPool, ResourceLimits).ParseOne();
             if (stmt is not CreateIndexStmt ci) return null;
 
             var table = Schema.FindTable(ci.Table, ci.Schema ?? "main");
@@ -723,7 +730,7 @@ public sealed class SatsaviConnection : IDisposable
     {
         try
         {
-            var stmt = new Parser(sql, _stringPool).ParseOne();
+            var stmt = new Parser(sql, _stringPool, ResourceLimits).ParseOne();
             if (stmt is not CreateTableStmt ct) return null;
 
             var ti = new TableInfo
@@ -1216,17 +1223,28 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviStatement Prepare(string sql)
     {
         EnsureOpen();
+        ResourceLimits.Validate();
+        if (sql == null)
+            throw new ArgumentNullException(nameof(sql));
+        if (sql.Length > ResourceLimits.MaxSqlLength)
+            throw new SatsaviException(
+                $"SQL text exceeds the maximum length of {ResourceLimits.MaxSqlLength} characters.",
+                ResultCode.TooBig);
 
         if (EnableQueryPlanCache && Schema.TriggerNewRow == null && Schema.TriggerOldRow == null && !IsMutationSql(sql))
         {
             string normalized;
+            string cacheKey;
             List<object?>? extractedLiterals;
             int explicitCount;
             bool exactSelectCacheable = IsSelectLikeSql(sql);
-            if (exactSelectCacheable && TryGetLastExactSelectCacheKey(sql, out normalized, out var cacheKey))
+            if (exactSelectCacheable && TryGetLastExactSelectCacheKey(sql, out normalized, out var cachedExactKey))
             {
                 extractedLiterals = null;
                 explicitCount = 0;
+                cacheKey = BuildPlanCacheKey(normalized);
+                if (!string.Equals(cacheKey, cachedExactKey, StringComparison.Ordinal))
+                    ClearLastExactSelectCache();
             }
             else if (!Schema.HasTriggers && CanExtractInsertLiterals(sql))
             {
@@ -1268,12 +1286,12 @@ public sealed class SatsaviConnection : IDisposable
                 Statement ast;
                 try
                 {
-                    var parser = new Parser(normalized, _stringPool);
+                    var parser = new Parser(normalized, _stringPool, ResourceLimits);
                     ast = parser.ParseOne();
                 }
                 catch (SatsaviParseException ex)
                 {
-                    throw new SatsaviException($"Parse error: {ex.Message}");
+                    throw new SatsaviException($"Parse error: {ex.Message}", ex.ResultCode);
                 }
 
                 ast.OriginalSql = sql;
@@ -1298,12 +1316,12 @@ public sealed class SatsaviConnection : IDisposable
         Statement ast2;
         try
         {
-            var parser = new Parser(sql, _stringPool);
+            var parser = new Parser(sql, _stringPool, ResourceLimits);
             ast2 = parser.ParseOne();
         }
         catch (SatsaviParseException ex)
         {
-            throw new SatsaviException($"Parse error: {ex.Message}");
+            throw new SatsaviException($"Parse error: {ex.Message}", ex.ResultCode);
         }
 
         ast2.OriginalSql = sql;
@@ -1388,9 +1406,24 @@ public sealed class SatsaviConnection : IDisposable
         if (Interlocked.CompareExchange(ref _activeOperation, 1, 0) != 0)
             throw new InvalidOperationException(
                 "Concurrent operations on one SatsaviConnection are not supported. Use a separate connection per concurrent operation.");
+        try
+        {
+            ResourceLimits.Validate();
+            _executionMemory.BeginQuery();
+        }
+        catch
+        {
+            Volatile.Write(ref _activeOperation, 0);
+            throw;
+        }
     }
 
-    internal void ExitOperation() => Volatile.Write(ref _activeOperation, 0);
+    internal void ExitOperation()
+    {
+        _executionMemory.EndQuery();
+        Volatile.Write(ref _activeOperation, 0);
+    }
+    internal ExecutionMemoryBudget ExecutionMemory => _executionMemory;
     internal bool OwnsWriterRole => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
     internal long StorageCacheClearCount => _btree?.CacheClearCount ?? 0;
     internal void YieldWriterOwnership()
@@ -1924,7 +1957,9 @@ public sealed class SatsaviConnection : IDisposable
     private string BuildPlanCacheKey(string normalizedSql)
     {
         string schemaKey = GetSchemaKey();
-        return $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:{normalizedSql}";
+        return $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:" +
+            $"limits={ResourceLimits.Version}:" +
+            normalizedSql;
     }
 
     private bool TryGetLastExactSelectCacheKey(string sql, out string normalizedSql, out string cacheKey)
@@ -2053,12 +2088,12 @@ public sealed class SatsaviConnection : IDisposable
         Statement ast;
         try
         {
-            var parser = new Parser(sql, _stringPool);
+            var parser = new Parser(sql, _stringPool, ResourceLimits);
             ast = parser.ParseOne();
         }
         catch (SatsaviParseException ex)
         {
-            throw new SatsaviException($"Parse error: {ex.Message}");
+            throw new SatsaviException($"Parse error: {ex.Message}", ex.ResultCode);
         }
 
         ast.OriginalSql = sql;
@@ -2391,6 +2426,9 @@ public sealed class SatsaviConnection : IDisposable
     {
         if (_attached.ContainsKey(schemaName))
             throw new InvalidOperationException($"Schema '{schemaName}' is already attached.");
+        if (_attached.Count >= ResourceLimits.MaxAttached)
+            throw new SatsaviException(
+                $"Cannot attach more than {ResourceLimits.MaxAttached} databases.", ResultCode.TooBig);
 
         var attached = new SatsaviConnection(
             string.IsNullOrEmpty(filename) || filename == ":memory:"
