@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace SatsaviDB.Utils;
+namespace SatsaviDB.Infrastructure;
 
 public sealed class ResultSetCache : IDisposable
 {

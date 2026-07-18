@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 /// <summary>
 /// Statement-cursor-owned traversal state for json_each/json_tree. The current

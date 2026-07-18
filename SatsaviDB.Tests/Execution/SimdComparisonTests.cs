@@ -1,6 +1,6 @@
 using System;
 using Xunit;
-using SatsaviDB.Utils.Simd;
+using SatsaviDB.Infrastructure.Simd;
 
 namespace SatsaviDB.Tests
 {

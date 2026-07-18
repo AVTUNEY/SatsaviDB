@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 
-namespace SatsaviDB.Utils.Common;
+namespace SatsaviDB.Infrastructure.Common;
 
 public static class SatsaviUtil
 {

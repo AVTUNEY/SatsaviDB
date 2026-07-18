@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Text;
 using SatsaviDB.Functions;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed partial class VdbeExecutor
 {

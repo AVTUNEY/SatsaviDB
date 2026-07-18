@@ -1,7 +1,7 @@
 using System.Buffers;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed partial class VdbeExecutor
 {

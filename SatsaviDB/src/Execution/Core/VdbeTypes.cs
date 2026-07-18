@@ -1,9 +1,9 @@
 using SatsaviDB.Storage;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 [Flags]
 public enum MemFlags : ushort
@@ -232,7 +232,7 @@ public struct Mem
     {
         if (RowSet != null && _rowSetFromPool)
         {
-            Utils.Memory.RowSetPool.Return(RowSet);
+            RowSetPool.Return(RowSet);
             RowSet = null;
             _rowSetFromPool = false;
         }
@@ -491,7 +491,7 @@ public sealed class VdbeCursor
         => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
             .EnableArena();
     internal EphemeralRecordArena? EphemeralArena => _ephemeralStore?.Arena;
-    internal void AttachEphemeralMemoryBudget(Utils.Memory.ExecutionMemoryBudget? budget)
+    internal void AttachEphemeralMemoryBudget(ExecutionMemoryBudget? budget)
         => _ephemeralStore?.AttachMemoryBudget(budget);
     internal ReadOnlySpan<byte> GetEphemeralRowSpan(int index)
         => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
@@ -699,7 +699,7 @@ public sealed class SorterState
     private SorterSpillState? _spill;
     private long _estimatedBufferBytes;
     private int _spilledRowCount;
-    private Utils.Memory.ExecutionMemoryBudget? _memoryBudget;
+    private ExecutionMemoryBudget? _memoryBudget;
     private long _reservedRowBytes;
 
     public Mem[] Buf = Array.Empty<Mem>();
@@ -891,7 +891,7 @@ public sealed class SorterState
         if (_spill == null)
         {
             EnsureSortedIdx();
-            var comparer = new Utils.Common.SorterComparer(
+            var comparer = new Infrastructure.Common.SorterComparer(
                 Buf, Stride, NOrderBy, Desc, Collations);
             Array.Sort(SortedIdx, 0, RowCount, comparer);
             ReadIdx = -1;
@@ -972,7 +972,7 @@ public sealed class SorterState
         }
         if (Desc.Length > 0 && _ownDesc)
         {
-            Utils.Memory.SortComparisonBufferPool.ReturnBoolArray(Desc);
+            SortComparisonBufferPool.ReturnBoolArray(Desc);
             Desc = Array.Empty<bool>();
             _ownDesc = false;
         }
@@ -1000,7 +1000,7 @@ public sealed class SorterState
             return;
 
         EnsureSortedIdx();
-        var comparer = new Utils.Common.SorterComparer(
+        var comparer = new Infrastructure.Common.SorterComparer(
             Buf, Stride, NOrderBy, Desc, Collations);
         Array.Sort(SortedIdx, 0, RowCount, comparer);
         _spill ??= new SorterSpillState(this, Stride);
@@ -1054,13 +1054,13 @@ public sealed class SorterState
     {
         if (Desc.Length > 0 && _ownDesc)
         {
-            Utils.Memory.SortComparisonBufferPool.ReturnBoolArray(Desc);
+            SortComparisonBufferPool.ReturnBoolArray(Desc);
         }
         Desc = pooledDesc;
         _ownDesc = true;
     }
 
-    internal void AttachMemoryBudget(Utils.Memory.ExecutionMemoryBudget? budget)
+    internal void AttachMemoryBudget(ExecutionMemoryBudget? budget)
     {
         if (_reservedRowBytes != 0)
             throw new InvalidOperationException("Cannot replace a sorter memory budget while rows are retained.");

@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 public unsafe class UnmanagedPageCache : IDisposable
 {

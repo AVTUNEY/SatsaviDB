@@ -1,8 +1,10 @@
 # Runtime source architecture
 
-The runtime source tree is organized by ownership. Physical directories do not
-define public namespaces; namespaces were intentionally preserved during the
-layout migration.
+The runtime source tree is organized by ownership. The root database API remains
+in `SatsaviDB`, VFS extension contracts remain in `SatsaviDB.IO`, and core
+contracts remain in `SatsaviDB.Types`. Implementation namespaces follow their
+major ownership boundaries: `SatsaviDB.Compiler`, `SatsaviDB.Execution`,
+`SatsaviDB.Storage`, and `SatsaviDB.Infrastructure`.
 
 | Directory | Ownership |
 | --- | --- |
@@ -21,5 +23,5 @@ joins, sorting, sources, windows, core plan models, and code generation. Within
 own.
 
 New files should be placed with the component that owns their state and
-lifecycle. Avoid recreating generic root-level buckets or adding new files to a
-directory solely because its namespace happens to match.
+lifecycle. Use a narrower child namespace when it represents a stable ownership
+boundary; avoid recreating generic root-level buckets.

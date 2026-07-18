@@ -1,7 +1,7 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB;
 
@@ -112,7 +112,7 @@ public sealed partial class SatsaviConnection
         ClearLastExactSelectCache();
     }
 
-    private SatsaviStatement RentCachedStatement(Vdbe.Vdbe cachedVdbe)
+    private SatsaviStatement RentCachedStatement(Vdbe cachedVdbe)
     {
         cachedVdbe.Btree = _btree;
         cachedVdbe.Db = this;
@@ -171,7 +171,7 @@ public sealed partial class SatsaviConnection
         return false;
     }
 
-    private bool TryGetLastExactSelectTemplate(string sql, out Vdbe.Vdbe? template)
+    private bool TryGetLastExactSelectTemplate(string sql, out Vdbe? template)
     {
         template = null;
         if (TryGetLastExactSelectCacheKey(sql, out _, out _) &&
@@ -184,7 +184,7 @@ public sealed partial class SatsaviConnection
     }
 
     private void StoreLastExactSelectCacheEntry(
-        string sql, string normalizedSql, string cacheKey, Vdbe.Vdbe templateSource)
+        string sql, string normalizedSql, string cacheKey, Vdbe templateSource)
     {
         _lastExactSelectSql = sql;
         _lastExactSelectNormalizedSql = normalizedSql;

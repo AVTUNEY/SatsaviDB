@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Compiler;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Compiler;
 

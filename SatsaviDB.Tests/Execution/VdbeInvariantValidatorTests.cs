@@ -1,5 +1,5 @@
 using SatsaviDB;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -94,9 +94,9 @@ public sealed class VdbeInvariantValidatorTests
         Assert.Contains("recursive subprogram", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static global::SatsaviDB.Vdbe.Vdbe NewProgram(int nMem, int nCursor, params VdbeOp[] ops)
+    private static global::SatsaviDB.Execution.Vdbe NewProgram(int nMem, int nCursor, params VdbeOp[] ops)
     {
-        return new global::SatsaviDB.Vdbe.Vdbe
+        return new global::SatsaviDB.Execution.Vdbe
         {
             AOp = ops,
             NOp = ops.Length,

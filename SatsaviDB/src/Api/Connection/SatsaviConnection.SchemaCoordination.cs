@@ -1,7 +1,7 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Utils.Statistics;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Statistics;
 
 namespace SatsaviDB;
 

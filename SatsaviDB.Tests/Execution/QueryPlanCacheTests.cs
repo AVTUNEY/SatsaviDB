@@ -1,5 +1,5 @@
 using System;
-using SatsaviDB.Utils;
+using SatsaviDB.Infrastructure;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -102,10 +102,10 @@ public sealed class QueryPlanCacheTests : IDisposable
         var cache = new QueryPlanCache(maxSize: 3);
 
 
-        var vdbe1 = new global::SatsaviDB.Vdbe.Vdbe();
-        var vdbe2 = new global::SatsaviDB.Vdbe.Vdbe();
-        var vdbe3 = new global::SatsaviDB.Vdbe.Vdbe();
-        var vdbe4 = new global::SatsaviDB.Vdbe.Vdbe();
+        var vdbe1 = new global::SatsaviDB.Execution.Vdbe();
+        var vdbe2 = new global::SatsaviDB.Execution.Vdbe();
+        var vdbe3 = new global::SatsaviDB.Execution.Vdbe();
+        var vdbe4 = new global::SatsaviDB.Execution.Vdbe();
 
 
         cache.CachePlan("sql1", vdbe1);

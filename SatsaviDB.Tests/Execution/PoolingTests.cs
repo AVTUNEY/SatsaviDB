@@ -3,8 +3,8 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using SatsaviDB;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Execution;
 using Xunit;
 using static SatsaviDB.Tests.DbHelper;
 

@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using SatsaviDB.Vdbe;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Caching;
+using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Caching;
 
-namespace SatsaviDB.Utils.Common
+namespace SatsaviDB.Infrastructure.Common
 {
     public sealed class SorterComparer : IComparer<int>
     {

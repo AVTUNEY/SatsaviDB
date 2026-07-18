@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using SatsaviDB.Utils.Caching;
+using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Compiler;
 

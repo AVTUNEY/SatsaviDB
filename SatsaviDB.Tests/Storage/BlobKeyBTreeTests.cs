@@ -2,7 +2,7 @@ using System.Text;
 using SatsaviDB.IO;
 using SatsaviDB.Storage;
 using SatsaviDB.Compiler;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;

@@ -1,7 +1,7 @@
 using System;
 using System.Buffers;
 
-namespace SatsaviDB.Utils.Memory
+namespace SatsaviDB.Infrastructure.Memory
 {
     public sealed class ByteArrayPoolHelper : IDisposable
     {

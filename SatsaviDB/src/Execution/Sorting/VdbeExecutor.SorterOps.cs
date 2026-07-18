@@ -1,8 +1,8 @@
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Utils.Common;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
+using SatsaviDB.Infrastructure.Memory;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed partial class VdbeExecutor
 {

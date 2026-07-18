@@ -17,8 +17,8 @@ public class DatabaseSchema
     public int SchemaVersion { get; private set; }
     public int StatisticsVersion { get; private set; }
 
-    public SatsaviDB.Vdbe.Mem[]? TriggerNewRow { get; set; }
-    public SatsaviDB.Vdbe.Mem[]? TriggerOldRow { get; set; }
+    public SatsaviDB.Execution.Mem[]? TriggerNewRow { get; set; }
+    public SatsaviDB.Execution.Mem[]? TriggerOldRow { get; set; }
     public TableInfo? TriggerTableInfo { get; set; }
 
     public TableInfo? FindTable(string name, string schema = "main")

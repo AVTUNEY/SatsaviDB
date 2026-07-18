@@ -1,6 +1,6 @@
 using System.Buffers;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 internal readonly struct EphemeralRecordSlice
 {

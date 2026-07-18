@@ -1,7 +1,7 @@
 using System.Collections.Generic;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 public sealed class EphemeralRowFingerprintSet : HashSet<RowFingerprint>, IPoolable
 {

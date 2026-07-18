@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using SatsaviDB.Functions;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public static class AggregateContextPool
 {

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 public static class PatternMatchCache
 {

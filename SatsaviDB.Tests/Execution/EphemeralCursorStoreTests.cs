@@ -1,6 +1,6 @@
 using System.Buffers;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;

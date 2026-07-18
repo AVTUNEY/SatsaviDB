@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed partial class VdbeExecutor
 {

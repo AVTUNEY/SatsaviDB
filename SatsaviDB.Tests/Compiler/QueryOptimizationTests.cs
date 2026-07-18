@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Xunit;
 using SatsaviDB.Compiler;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 using Xunit.Abstractions;
 
 namespace SatsaviDB.Tests;

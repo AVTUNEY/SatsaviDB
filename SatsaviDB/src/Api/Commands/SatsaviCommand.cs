@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Compiler;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB;
 

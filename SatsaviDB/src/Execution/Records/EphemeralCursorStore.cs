@@ -1,6 +1,6 @@
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 internal sealed class EphemeralCursorStore
 {

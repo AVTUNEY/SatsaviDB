@@ -1,5 +1,5 @@
 using System.Text;
-using SatsaviDB.Utils.Caching;
+using SatsaviDB.Infrastructure.Caching;
 using Xunit;
 
 namespace SatsaviDB.Tests;

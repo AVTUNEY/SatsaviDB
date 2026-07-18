@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB;
 using SatsaviDB.Compiler;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -1056,7 +1057,7 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         Assert.Equal(2, sortMeta.Limit);
         Assert.Equal(1, sortMeta.SortColumnCount);
         Assert.True(sortMeta.SortDescending);
-        Assert.Contains(compiled.Vdbe.AOp, op => op.Opcode == Vdbe.Opcode.Noop && op.P4.Z == "physical-plan compiler");
+        Assert.Contains(compiled.Vdbe.AOp, op => op.Opcode == Opcode.Noop && op.P4.Z == "physical-plan compiler");
     }
 
     [Fact]

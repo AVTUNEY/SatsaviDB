@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed partial class VdbeExecutor
 {

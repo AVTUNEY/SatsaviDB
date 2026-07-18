@@ -3,8 +3,8 @@ using System.IO;
 using System.Threading.Tasks;
 using Xunit;
 using SatsaviDB;
-using SatsaviDB.Utils.Memory;
-using VdbeProgram = SatsaviDB.Vdbe.Vdbe;
+using SatsaviDB.Infrastructure.Memory;
+using VdbeProgram = SatsaviDB.Execution.Vdbe;
 
 namespace SatsaviDB.Tests;
 

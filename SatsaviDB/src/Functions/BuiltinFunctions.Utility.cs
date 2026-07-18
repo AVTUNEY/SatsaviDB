@@ -4,11 +4,11 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Common;
-using SatsaviDB.Utils.Codecs;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Common;
+using SatsaviDB.Infrastructure.Codecs;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Execution;
 using SatsaviDB.Compiler;
 
 namespace SatsaviDB.Functions;

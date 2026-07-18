@@ -2,7 +2,7 @@ namespace SatsaviDB.Tests;
 
 using System;
 using Xunit;
-using SatsaviDB.Utils.Statistics;
+using SatsaviDB.Infrastructure.Statistics;
 using SatsaviDB;
 
 public class AnalyzeCommandTests

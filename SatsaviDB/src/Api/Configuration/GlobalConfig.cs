@@ -1,8 +1,8 @@
 using SatsaviDB.IO;
-using SatsaviDB.Threading;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Common;
-using SatsaviDB.Utils.Statistics;
+using SatsaviDB.Infrastructure.Threading;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Common;
+using SatsaviDB.Infrastructure.Statistics;
 
 namespace SatsaviDB;
 

@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using SatsaviDB.IO;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 using static SatsaviDB.ExtendedResultCode;
 
 namespace SatsaviDB.Storage;

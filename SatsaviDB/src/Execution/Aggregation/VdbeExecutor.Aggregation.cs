@@ -6,13 +6,13 @@ using System.Text;
 using SatsaviDB.Compiler;
 using SatsaviDB.Functions;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Utils.Common;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Utils.Statistics;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Statistics;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed partial class VdbeExecutor
 {

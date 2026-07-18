@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Xunit;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Tests;
 

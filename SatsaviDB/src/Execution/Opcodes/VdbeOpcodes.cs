@@ -1,4 +1,4 @@
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 internal static class VdbeOpFlags
 {

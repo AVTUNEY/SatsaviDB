@@ -1,9 +1,9 @@
 using System.Buffers;
 using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed partial class VdbeExecutor
 {
@@ -262,7 +262,7 @@ public sealed partial class VdbeExecutor
                 cur.IndexData.MarkStorageStale();
                 break;
             }
-            var keys = new global::SatsaviDB.Vdbe.Mem[nCols];
+            var keys = new global::SatsaviDB.Execution.Mem[nCols];
             for (int i = 0; i < nCols; i++)
                 keys[i] = Mem.CloneMem(aMem[op.P2 + i]);
 

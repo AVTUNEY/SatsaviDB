@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using SatsaviDB.Compiler;
 
-namespace SatsaviDB.Utils;
+namespace SatsaviDB.Infrastructure;
 
 public sealed class QueryPlanCache : IDisposable
 {
@@ -16,7 +16,7 @@ public sealed class QueryPlanCache : IDisposable
 
     private sealed class CachedPlan
     {
-        public global::SatsaviDB.Vdbe.Vdbe Vdbe { get; set; } = null!;
+        public global::SatsaviDB.Execution.Vdbe Vdbe { get; set; } = null!;
         public LinkedListNode<string>? LruNode { get; set; }
         public int HitCount { get; set; }
         public long CreatedAt { get; set; }
@@ -29,7 +29,7 @@ public sealed class QueryPlanCache : IDisposable
         _lruOrder = new LinkedList<string>();
     }
 
-    public bool TryGetPlan(string normalizedSql, out global::SatsaviDB.Vdbe.Vdbe? vdbe)
+    public bool TryGetPlan(string normalizedSql, out global::SatsaviDB.Execution.Vdbe? vdbe)
     {
         lock (_lock)
         {
@@ -70,7 +70,7 @@ public sealed class QueryPlanCache : IDisposable
         }
     }
 
-    public void CachePlan(string normalizedSql, global::SatsaviDB.Vdbe.Vdbe vdbe)
+    public void CachePlan(string normalizedSql, global::SatsaviDB.Execution.Vdbe vdbe)
     {
         lock (_lock)
         {

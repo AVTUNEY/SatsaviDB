@@ -1,4 +1,4 @@
-namespace SatsaviDB.Utils.Statistics;
+namespace SatsaviDB.Infrastructure.Statistics;
 
 
 public class TableStatistics

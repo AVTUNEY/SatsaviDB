@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using Xunit;
 using SatsaviDB;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;
@@ -171,7 +171,7 @@ public class RowSetMemIntegrationTests
         var rs = RowSetPool.Rent();
         rs.Add(42);
 
-        var mem = new SatsaviDB.Vdbe.Mem();
+        var mem = new SatsaviDB.Execution.Mem();
         mem.SetPooledRowSet(rs);
 
         Assert.NotNull(mem.RowSet);
@@ -188,7 +188,7 @@ public class RowSetMemIntegrationTests
         rs1.Add(1);
         rs1.Add(2);
 
-        var mem = new SatsaviDB.Vdbe.Mem();
+        var mem = new SatsaviDB.Execution.Mem();
         mem.SetPooledRowSet(rs1);
         Assert.Equal(2, mem.RowSet.Count);
 
@@ -206,7 +206,7 @@ public class RowSetMemIntegrationTests
         var rs = RowSetPool.Rent();
         rs.Add(99);
 
-        var mem = new SatsaviDB.Vdbe.Mem();
+        var mem = new SatsaviDB.Execution.Mem();
         mem.SetPooledRowSet(rs);
 
         mem.ReleaseRowSet();

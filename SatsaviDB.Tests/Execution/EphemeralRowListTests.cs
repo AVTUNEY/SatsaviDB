@@ -1,5 +1,5 @@
 using System.Buffers;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;

@@ -1,6 +1,6 @@
 using System.Text;
 using SatsaviDB.Compiler;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;

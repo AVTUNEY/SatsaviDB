@@ -1,7 +1,7 @@
 using System.Globalization;
 using SatsaviDB;
 using SatsaviDB.Compiler;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -60,7 +60,7 @@ public sealed class CompilerConsistencyTests : IDisposable
     private List<string[]> ExecuteFallback(string sql)
     {
         var parsed = Assert.IsType<Select>(new Parser(sql).ParseOne());
-        var vdbe = new Vdbe.Vdbe { ZSql = sql, Btree = _connection.Btree, Db = _connection };
+        var vdbe = new Vdbe { ZSql = sql, Btree = _connection.Btree, Db = _connection };
         var builder = new VdbeBuilder(vdbe);
         PhysicalPlanCompiler.CompileFallback(parsed, builder, _connection.Schema, caseSensitiveLike: _connection.CaseSensitiveLike);
         builder.AddOp0(Opcode.Halt);

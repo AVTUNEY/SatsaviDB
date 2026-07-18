@@ -1,4 +1,4 @@
-namespace SatsaviDB.Utils.Caching;
+namespace SatsaviDB.Infrastructure.Caching;
 
 /// <summary>
 /// A small, bounded cache for UTF-8 values used while executing one statement.

@@ -2,8 +2,8 @@ using System;
 using System.IO;
 using Xunit;
 using SatsaviDB;
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Execution;
 using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;

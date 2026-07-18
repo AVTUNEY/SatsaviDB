@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 
 public interface IPoolable

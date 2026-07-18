@@ -1,7 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using SatsaviDB.Compiler;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Storage;
 

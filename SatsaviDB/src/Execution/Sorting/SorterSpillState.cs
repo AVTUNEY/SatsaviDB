@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using SatsaviDB.Diagnostics;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 internal sealed class SorterSpillState : IDisposable
 {

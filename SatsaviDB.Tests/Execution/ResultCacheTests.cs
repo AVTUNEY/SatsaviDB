@@ -1,7 +1,7 @@
 using System;
 using Xunit;
 using SatsaviDB;
-using SatsaviDB.Utils;
+using SatsaviDB.Infrastructure;
 
 namespace SatsaviDB.Tests;
 

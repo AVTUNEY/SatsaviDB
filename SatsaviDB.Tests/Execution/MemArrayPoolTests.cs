@@ -2,9 +2,9 @@ using System;
 using System.IO;
 using Xunit;
 using SatsaviDB;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Execution;
 using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using Xunit;
 using SatsaviDB;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;

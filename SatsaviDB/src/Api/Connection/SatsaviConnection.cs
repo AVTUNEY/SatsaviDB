@@ -1,11 +1,11 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.IO;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Utils.Statistics;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Statistics;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB;
 
@@ -37,7 +37,7 @@ public sealed partial class SatsaviConnection : IDisposable
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;
-    private Vdbe.Vdbe? _lastExactSelectTemplate;
+    private Vdbe? _lastExactSelectTemplate;
     private int _lastExactSelectSchemaVersion = -1;
     private int _lastExactSelectStatisticsVersion = -1;
     private bool _lastExactSelectCaseSensitiveLike;

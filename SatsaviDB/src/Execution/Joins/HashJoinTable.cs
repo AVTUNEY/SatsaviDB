@@ -1,9 +1,9 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public class HashJoinTable
 {

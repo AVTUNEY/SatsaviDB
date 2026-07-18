@@ -1,5 +1,5 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Utils;
+using SatsaviDB.Infrastructure;
 
 namespace SatsaviDB;
 

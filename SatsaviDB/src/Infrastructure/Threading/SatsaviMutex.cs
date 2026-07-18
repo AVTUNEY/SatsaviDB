@@ -1,4 +1,4 @@
-namespace SatsaviDB.Threading;
+namespace SatsaviDB.Infrastructure.Threading;
 
 public abstract class SatsaviMutex : IDisposable
 {

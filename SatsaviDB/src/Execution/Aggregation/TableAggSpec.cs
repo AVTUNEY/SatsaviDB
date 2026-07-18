@@ -1,6 +1,6 @@
 using SatsaviDB.Functions;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed class TableAggFuncSpec
 {

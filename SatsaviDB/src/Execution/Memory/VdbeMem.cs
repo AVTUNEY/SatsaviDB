@@ -4,10 +4,10 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Memory;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public static class TextEncoding
 {

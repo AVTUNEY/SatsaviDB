@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-using SatsaviDB.Utils.Statistics;
+using SatsaviDB.Infrastructure.Statistics;
 
 public class ColumnInfo
 {
@@ -116,9 +116,9 @@ public class RTreeIndex
 
 public readonly struct IndexEntry
 {
-    public readonly SatsaviDB.Vdbe.Mem[] Keys;
+    public readonly SatsaviDB.Execution.Mem[] Keys;
     public readonly long Rowid;
-    public IndexEntry(SatsaviDB.Vdbe.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
+    public IndexEntry(SatsaviDB.Execution.Mem[] keys, long rowid) { Keys = keys; Rowid = rowid; }
 }
 
 public class TriggerInfo

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace SatsaviDB.Utils.Caching
+namespace SatsaviDB.Infrastructure.Caching
 {
     public sealed class CollationCache
     {

@@ -1,5 +1,5 @@
-using SatsaviDB.Utils;
-using SatsaviDB.Utils.Common;
+using SatsaviDB.Infrastructure;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Types;
 

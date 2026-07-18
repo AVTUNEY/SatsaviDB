@@ -1,6 +1,6 @@
 using System.Text;
 using BenchmarkDotNet.Attributes;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Benchmarks;
 
@@ -65,6 +65,6 @@ public class ConcatBenchmarks
         result.Z = buffer;
         result.N = buffer.Length;
         result.Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-        result.Enc = SatsaviDB.Vdbe.TextEncoding.Utf8;
+        result.Enc = SatsaviDB.Execution.TextEncoding.Utf8;
     }
 }

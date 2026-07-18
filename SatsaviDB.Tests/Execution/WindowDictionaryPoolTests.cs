@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB;
 using SatsaviDB.Compiler;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 using Xunit;
 
 namespace SatsaviDB.Tests;

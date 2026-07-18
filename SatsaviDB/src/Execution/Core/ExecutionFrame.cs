@@ -1,8 +1,8 @@
 using SatsaviDB.Functions;
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Memory;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 internal sealed class ExecutionFrame
 {

@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils.Simd;
+using SatsaviDB.Infrastructure.Simd;
 
-namespace SatsaviDB.Vdbe
+namespace SatsaviDB.Execution
 {
     public class BatchOperations
     {

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 public static class RowSetPool
 {

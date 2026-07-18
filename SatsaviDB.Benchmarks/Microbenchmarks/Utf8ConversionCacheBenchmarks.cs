@@ -1,6 +1,6 @@
 using System.Text;
 using BenchmarkDotNet.Attributes;
-using SatsaviDB.Utils.Caching;
+using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Benchmarks;
 

@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SatsaviDB.Utils.Caching;
+using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Compiler;
 

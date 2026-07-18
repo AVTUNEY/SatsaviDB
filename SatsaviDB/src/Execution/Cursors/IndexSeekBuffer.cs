@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 
 public sealed class IndexSeekBuffer

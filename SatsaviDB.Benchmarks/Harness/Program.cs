@@ -7,7 +7,7 @@ using SatsaviDB;
 using SatsaviDB.Compiler;
 using SatsaviDB.IO;
 using SatsaviDB.Storage;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Benchmarks;
 

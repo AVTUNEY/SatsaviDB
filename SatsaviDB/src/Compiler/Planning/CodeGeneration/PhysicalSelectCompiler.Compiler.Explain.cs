@@ -1,7 +1,7 @@
-﻿using System;
-using SatsaviDB.Utils.Caching;
-using SatsaviDB.Vdbe;
-using VdbeType = SatsaviDB.Vdbe.Vdbe;
+using System;
+using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Execution;
+using VdbeType = SatsaviDB.Execution.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
@@ -20,7 +20,7 @@ internal static partial class PhysicalSelectCompiler
             var planBuilder = new VdbeBuilder(vdbePlan);
             EmitRelationalExplainQueryPlan(select, schema, planBuilder, caseSensitiveLike);
             planBuilder.FinalizeProgram();
-            return new SatsaviDB.Vdbe.SatsaviStatement(vdbePlan);
+            return new SatsaviDB.Execution.SatsaviStatement(vdbePlan);
         }
 
         var innerStmt = SqlStatementCompiler.Compile(ex.Inner, schema, pool, caseSensitiveLike);
@@ -35,7 +35,7 @@ internal static partial class PhysicalSelectCompiler
             EmitExplainOpcodes(innerVdbe, b);
 
         b.FinalizeProgram();
-        return new SatsaviDB.Vdbe.SatsaviStatement(vdbe);
+        return new SatsaviDB.Execution.SatsaviStatement(vdbe);
     }
 
     private static void EmitRelationalExplainQueryPlan(

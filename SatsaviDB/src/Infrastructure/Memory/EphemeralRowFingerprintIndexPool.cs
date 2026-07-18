@@ -1,6 +1,6 @@
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 internal sealed class EphemeralRowFingerprintIndex : Dictionary<RowFingerprint, int>, IPoolable
 {

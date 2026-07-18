@@ -1,4 +1,4 @@
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 using Xunit;
 
 namespace SatsaviDB.Tests;

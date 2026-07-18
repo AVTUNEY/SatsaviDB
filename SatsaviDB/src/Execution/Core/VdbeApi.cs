@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text;
 using SatsaviDB.Storage;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed class SatsaviStatement : IDisposable
 {

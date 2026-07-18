@@ -1,4 +1,4 @@
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 /// <summary>
 /// Accounts estimated temporary execution memory owned by one connection.

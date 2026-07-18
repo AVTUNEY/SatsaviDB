@@ -1,8 +1,8 @@
 using System;
 using System.Buffers;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
-namespace SatsaviDB.Utils.Memory
+namespace SatsaviDB.Infrastructure.Memory
 {
     public static class MemArrayPool
     {

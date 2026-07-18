@@ -1,7 +1,7 @@
 using System.Buffers;
 using BenchmarkDotNet.Attributes;
-using SatsaviDB.Utils.Memory;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Execution;
 
 namespace SatsaviDB.Benchmarks;
 

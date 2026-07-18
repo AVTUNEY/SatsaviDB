@@ -4,7 +4,7 @@ using System.IO;
 using Xunit;
 using SatsaviDB;
 using SatsaviDB.Compiler;
-using SatsaviDB.Utils.Caching;
+using SatsaviDB.Infrastructure.Caching;
 using static SatsaviDB.Tests.DbHelper;
 
 namespace SatsaviDB.Tests;

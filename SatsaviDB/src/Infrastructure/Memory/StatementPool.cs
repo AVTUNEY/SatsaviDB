@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 
-namespace SatsaviDB.Utils.Memory;
+namespace SatsaviDB.Infrastructure.Memory;
 
 public static class StatementPool
 {
@@ -14,7 +14,7 @@ public static class StatementPool
     private static int _returnCount = 0;
     private static int _reusedCount = 0;
 
-    public static SatsaviStatement Rent(SatsaviDB.Vdbe.Vdbe vdbe)
+    public static SatsaviStatement Rent(SatsaviDB.Execution.Vdbe vdbe)
     {
         if (vdbe == null)
             throw new ArgumentNullException(nameof(vdbe));

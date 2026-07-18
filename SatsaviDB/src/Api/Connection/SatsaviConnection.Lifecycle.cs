@@ -1,6 +1,6 @@
 using SatsaviDB.IO;
 using SatsaviDB.Storage;
-using SatsaviDB.Utils.Memory;
+using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB;
 

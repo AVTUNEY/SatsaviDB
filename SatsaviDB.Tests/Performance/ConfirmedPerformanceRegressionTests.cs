@@ -1,4 +1,4 @@
-using SatsaviDB.Vdbe;
+using SatsaviDB.Execution;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -104,7 +104,7 @@ public sealed class ConfirmedPerformanceRegressionTests
     [Fact]
     public void Reader_ThrowsWhenExecutionFailsAfterReturningARow()
     {
-        var vdbe = new SatsaviDB.Vdbe.Vdbe();
+        var vdbe = new SatsaviDB.Execution.Vdbe();
         var builder = new VdbeBuilder(vdbe);
         int resultRegister = builder.AllocReg();
         builder.AddOp2(Opcode.Integer, 1, resultRegister);
@@ -147,7 +147,7 @@ public sealed class ConfirmedPerformanceRegressionTests
         connection.Open();
         connection.ExecuteNonQuery("CREATE TABLE trigger_audit(value INTEGER)");
 
-        var vdbe = new SatsaviDB.Vdbe.Vdbe
+        var vdbe = new SatsaviDB.Execution.Vdbe
         {
             Db = connection,
             Btree = connection.Btree,

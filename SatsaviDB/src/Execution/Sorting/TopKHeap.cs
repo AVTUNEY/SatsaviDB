@@ -1,7 +1,7 @@
 using System.Buffers;
-using SatsaviDB.Utils.Common;
+using SatsaviDB.Infrastructure.Common;
 
-namespace SatsaviDB.Vdbe;
+namespace SatsaviDB.Execution;
 
 public sealed class TopKHeap : IComparer<int>
 {

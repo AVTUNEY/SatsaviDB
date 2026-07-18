@@ -1,4 +1,4 @@
-namespace SatsaviDB.Utils.Simd;
+namespace SatsaviDB.Infrastructure.Simd;
 
 public static class SimdComparisons
 {
