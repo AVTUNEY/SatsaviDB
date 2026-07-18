@@ -5,7 +5,7 @@ using System.Threading;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public static class PatternMatchCache
+internal static class PatternMatchCache
 {
     private const int MaxCacheSize = 256;
     private static readonly object _lock = new object();

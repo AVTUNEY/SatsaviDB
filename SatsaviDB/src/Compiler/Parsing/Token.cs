@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-public enum TokenType
+internal enum TokenType
 {
     Integer, Float, String, Blob, Null,
     Id,
@@ -54,7 +54,7 @@ public enum TokenType
     Eof, Illegal,
 }
 
-public struct Token
+internal struct Token
 {
     public TokenType Type;
     public string Value;

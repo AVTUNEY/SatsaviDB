@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Infrastructure
 {
-    public sealed class SatsaviCommandPool : IDisposable
+    internal sealed class SatsaviCommandPool : IDisposable
     {
         private static readonly SatsaviCommandPool _instance = new(16, 32);
 

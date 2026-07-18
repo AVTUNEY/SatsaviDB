@@ -1,6 +1,6 @@
 namespace SatsaviDB.Execution;
 
-public sealed class PresortedInputDetector
+internal sealed class PresortedInputDetector
 {
     private long? _lastRowid = null;
     private bool _isSequential = true;
@@ -34,7 +34,7 @@ public sealed class PresortedInputDetector
     }
 }
 
-public sealed class CursorOrderingInfo
+internal sealed class CursorOrderingInfo
 {
     public int CursorId { get; set; }
 

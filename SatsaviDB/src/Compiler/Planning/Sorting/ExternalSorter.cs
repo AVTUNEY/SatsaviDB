@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public static class ExternalSorter
+internal static class ExternalSorter
 {
     public static bool ShouldUseExternalSort(int estimatedRows, int? limit, int avgRowSize = 240)
     {

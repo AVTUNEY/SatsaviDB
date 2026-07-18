@@ -4,7 +4,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Infrastructure.Caching;
 
-public static class MemValuePool
+internal static class MemValuePool
 {
     private static readonly Stack<Mem> IntPool = new(64);
     private static readonly Stack<Mem> RealPool = new(64);

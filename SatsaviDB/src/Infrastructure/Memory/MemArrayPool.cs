@@ -4,7 +4,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Infrastructure.Memory
 {
-    public static class MemArrayPool
+    internal static class MemArrayPool
     {
         private static readonly ArrayPool<Mem> _pool = ArrayPool<Mem>.Shared;
 

@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
-public static class SelectPlanBuilder
+internal static class SelectPlanBuilder
 {
     public static SelectPlan Build(Select select, DatabaseSchema schema, bool caseSensitiveLike = false)
         => Build(select, schema, caseSensitiveLike, out _);

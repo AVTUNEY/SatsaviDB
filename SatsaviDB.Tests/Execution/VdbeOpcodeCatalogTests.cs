@@ -23,17 +23,17 @@ public sealed class VdbeOpcodeCatalogTests
     }
 
     [Theory]
-    [InlineData(Opcode.OpenRead)]
-    [InlineData(Opcode.OpenWrite)]
-    [InlineData(Opcode.SorterOpen)]
-    [InlineData(Opcode.OpenIndex)]
-    public void CursorDeclarationMetadataIsCentralized(Opcode opcode)
-        => Assert.True(OpcodeCatalog.Get(opcode).DeclaresCursor);
+    [InlineData((int)Opcode.OpenRead)]
+    [InlineData((int)Opcode.OpenWrite)]
+    [InlineData((int)Opcode.SorterOpen)]
+    [InlineData((int)Opcode.OpenIndex)]
+    public void CursorDeclarationMetadataIsCentralized(int opcode)
+        => Assert.True(OpcodeCatalog.Get((Opcode)opcode).DeclaresCursor);
 
     [Theory]
-    [InlineData(Opcode.FtsInsert)]
-    [InlineData(Opcode.RTreeScan)]
-    [InlineData(Opcode.FkCheck2)]
-    public void UnsupportedMetadataIsCentralized(Opcode opcode)
-        => Assert.False(OpcodeCatalog.Get(opcode).Supported);
+    [InlineData((int)Opcode.FtsInsert)]
+    [InlineData((int)Opcode.RTreeScan)]
+    [InlineData((int)Opcode.FkCheck2)]
+    public void UnsupportedMetadataIsCentralized(int opcode)
+        => Assert.False(OpcodeCatalog.Get((Opcode)opcode).Supported);
 }

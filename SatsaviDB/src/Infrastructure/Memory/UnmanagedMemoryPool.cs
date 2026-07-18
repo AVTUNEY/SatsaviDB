@@ -4,7 +4,7 @@ using System.Threading;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public unsafe class UnmanagedMemoryPool : IDisposable
+internal unsafe class UnmanagedMemoryPool : IDisposable
 {
     private struct AllocationHeader
     {

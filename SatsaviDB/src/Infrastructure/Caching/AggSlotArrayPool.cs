@@ -4,7 +4,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Infrastructure.Caching;
 
-public static class AggSlotArrayPool
+internal static class AggSlotArrayPool
 {
     private static readonly Stack<AggSlot[]>[] _pools;
     private static readonly object[] _locks;

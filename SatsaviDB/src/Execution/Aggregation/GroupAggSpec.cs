@@ -1,6 +1,6 @@
 namespace SatsaviDB.Execution;
 
-public enum GroupAggFastKind : byte
+internal enum GroupAggFastKind : byte
 {
     Unresolved = 0,
     None = 1,
@@ -12,7 +12,7 @@ public enum GroupAggFastKind : byte
     Max = 7,
 }
 
-public sealed class GroupAggFuncSpec
+internal sealed class GroupAggFuncSpec
 {
     public required string FunctionName { get; init; }
     public required int ArgCount { get; init; }
@@ -22,7 +22,7 @@ public sealed class GroupAggFuncSpec
     public GroupAggFastKind FastKind { get; set; }
 }
 
-public sealed class GroupAggSpec
+internal sealed class GroupAggSpec
 {
     public required int StateId { get; init; }
     public required int KeyCount { get; init; }

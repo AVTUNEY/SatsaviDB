@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-public class FtsIndex
+internal class FtsIndex
 {
     public List<string> ContentColumns = new();
     public Dictionary<string, SortedSet<long>> Inverted =

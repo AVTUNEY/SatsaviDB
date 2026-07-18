@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace SatsaviDB.Execution;
 
 
-public sealed class IndexSeekBuffer
+internal sealed class IndexSeekBuffer
 {
     private class CachedEntry
     {

@@ -5,7 +5,7 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Execution;
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     private bool ExecuteInsert(in VdbeOp op, Mem[] aMem)
     {

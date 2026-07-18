@@ -56,7 +56,7 @@ public sealed partial class SatsaviConnection : IDisposable
     public long CurrentQueryMemoryBytes => _executionMemory.QueryBytes;
     public long CurrentQueryPeakMemoryBytes => _executionMemory.QueryPeakBytes;
     public bool EnableQueryPlanCache { get; set; } = true;
-    public QueryPlanCache QueryPlanCache => _queryPlanCache;
+    internal QueryPlanCache QueryPlanCache => _queryPlanCache;
     public int BusyTimeout
     {
         get => _busyTimeout;
@@ -85,7 +85,7 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
 
-    public DatabaseSchema Schema { get; } = new();
+    internal DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
 
     public long LastInsertRowid { get; internal set; }

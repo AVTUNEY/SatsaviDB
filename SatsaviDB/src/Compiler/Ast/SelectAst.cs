@@ -2,9 +2,9 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public enum WindowFrameType { Rows, Range, Groups }
+internal enum WindowFrameType { Rows, Range, Groups }
 
-public enum WindowFrameBound
+internal enum WindowFrameBound
 {
     UnboundedPreceding,
     Preceding,
@@ -13,7 +13,7 @@ public enum WindowFrameBound
     UnboundedFollowing,
 }
 
-public class WindowSpec
+internal class WindowSpec
 {
     public string? WindowName;
     public List<Expr>? PartitionBy;
@@ -25,7 +25,7 @@ public class WindowSpec
     public Expr? FrameEndOffset;
 }
 
-public class ResultColumn
+internal class ResultColumn
 {
     public Expr? Expression;
     public string? Alias;
@@ -33,7 +33,7 @@ public class ResultColumn
     public string? TableStar;
 }
 
-public class FromItem
+internal class FromItem
 {
     public string? TableName;
     public string? SchemaName;
@@ -49,7 +49,7 @@ public class FromItem
 }
 
 [System.Flags]
-public enum JoinType
+internal enum JoinType
 {
     None = 0,
     Inner = 1,
@@ -61,14 +61,14 @@ public enum JoinType
     Full = 64,
 }
 
-public class OrderByItem
+internal class OrderByItem
 {
     public Expr Expr = null!;
     public bool Desc;
     public bool NullsLast;
 }
 
-public class Select : Statement
+internal class Select : Statement
 {
     public bool Distinct;
     public bool All;
@@ -88,9 +88,9 @@ public class Select : Statement
     public List<(string Name, WindowSpec Spec)>? WindowDefs;
 }
 
-public enum CompoundOp { None, Union, UnionAll, Intersect, Except }
+internal enum CompoundOp { None, Union, UnionAll, Intersect, Except }
 
-public class CteDefinition
+internal class CteDefinition
 {
     public string Name = "";
     public List<string>? ColumnNames;

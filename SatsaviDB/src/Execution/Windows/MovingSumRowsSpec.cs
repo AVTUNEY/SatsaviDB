@@ -1,6 +1,6 @@
 namespace SatsaviDB.Execution;
 
-public sealed class MovingSumRowsSpec
+internal sealed class MovingSumRowsSpec
 {
     public required int LeadCursor;
     public required int TrailCursor;

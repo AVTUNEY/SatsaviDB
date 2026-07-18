@@ -1,7 +1,7 @@
 namespace SatsaviDB.Infrastructure.Statistics;
 
 
-public class TableStatistics
+internal class TableStatistics
 {
     public string TableName { get; set; }
     public long RowCount { get; set; }
@@ -15,7 +15,7 @@ public class TableStatistics
 }
 
 
-public class ColumnStatistics
+internal class ColumnStatistics
 {
     public string ColumnName { get; set; }
     public long? DistinctCount { get; set; }
@@ -30,7 +30,7 @@ public class ColumnStatistics
 }
 
 
-public sealed class StatisticsRegistry
+internal sealed class StatisticsRegistry
 {
     private readonly Dictionary<string, TableStatistics> _stats = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();

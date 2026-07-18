@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-public static class SqlCompilerUtilities
+internal static class SqlCompilerUtilities
 {
     public static readonly HashSet<string> AggNames =
         new(StringComparer.OrdinalIgnoreCase)

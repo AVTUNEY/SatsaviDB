@@ -5,7 +5,7 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Execution;
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     private static readonly ArrayPool<SatsaviAggContext> s_groupAggContextArrayPool = ArrayPool<SatsaviAggContext>.Shared;
     private const int MaxGroupAggEntryPoolSize = 2048;

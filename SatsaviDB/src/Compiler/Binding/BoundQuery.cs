@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public enum BoundExpressionKind
+internal enum BoundExpressionKind
 {
     Literal,
     Column,
@@ -14,7 +14,7 @@ public enum BoundExpressionKind
     Unsupported,
 }
 
-public sealed class BoundSelect
+internal sealed class BoundSelect
 {
     public bool Distinct { get; set; }
     public List<BoundTable> From { get; } = new();
@@ -28,7 +28,7 @@ public sealed class BoundSelect
     public BoundExpression? Offset { get; set; }
 }
 
-public sealed class BoundTable
+internal sealed class BoundTable
 {
     public required TableInfo Table { get; init; }
     public required string TableName { get; init; }
@@ -41,21 +41,21 @@ public sealed class BoundTable
     public string BindingName => Alias ?? TableName;
 }
 
-public sealed class BoundProjection
+internal sealed class BoundProjection
 {
     public required BoundExpression Expression { get; init; }
     public string? Alias { get; init; }
     public string OutputName { get; init; } = "";
 }
 
-public sealed class BoundOrderBy
+internal sealed class BoundOrderBy
 {
     public required BoundExpression Expression { get; init; }
     public bool Descending { get; init; }
     public bool NullsLast { get; init; }
 }
 
-public sealed class BoundColumn
+internal sealed class BoundColumn
 {
     public required BoundTable Table { get; init; }
     public required ColumnInfo Column { get; init; }
@@ -68,7 +68,7 @@ public sealed class BoundColumn
                                  string.Equals(ColumnName, "rowid", StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed class BoundExpression
+internal sealed class BoundExpression
 {
     public BoundExpressionKind Kind { get; init; }
     public ExprKind SourceKind { get; init; }
@@ -79,7 +79,7 @@ public sealed class BoundExpression
     public Expr Source { get; init; } = new();
 }
 
-public sealed class BindingScope
+internal sealed class BindingScope
 {
     private readonly List<BoundTable> _tables = new();
     private readonly Dictionary<string, BoundTable> _tablesByBindingName =
@@ -238,7 +238,7 @@ public sealed class BindingScope
     }
 }
 
-public static class BoundQueryValidator
+internal static class BoundQueryValidator
 {
     public static void Validate(BoundSelect select)
     {

@@ -6,7 +6,7 @@ using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Infrastructure.Common
 {
-    public sealed class SorterComparer : IComparer<int>
+    internal sealed class SorterComparer : IComparer<int>
     {
         private Mem[] _buf;
         private int _stride;

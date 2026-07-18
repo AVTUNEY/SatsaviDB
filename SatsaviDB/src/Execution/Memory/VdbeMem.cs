@@ -9,14 +9,14 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Execution;
 
-public static class TextEncoding
+internal static class TextEncoding
 {
     public const byte Utf8 = 1;
     public const byte Utf16Le = 2;
     public const byte Utf16Be = 3;
 }
 
-public enum Affinity : byte
+internal enum Affinity : byte
 {
     Blob = (byte)'A',
     Text = (byte)'B',
@@ -27,7 +27,7 @@ public enum Affinity : byte
     None = 0,
 }
 
-public static class VdbeMem
+internal static class VdbeMem
 {
     [ThreadStatic]
     private static Dictionary<ulong, byte[]>? s_shortTextCache;

@@ -2,7 +2,7 @@ using System.Text;
 
 namespace SatsaviDB.Execution;
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     private void ExecuteSetDatabaseFlag(in VdbeOp op)
     {

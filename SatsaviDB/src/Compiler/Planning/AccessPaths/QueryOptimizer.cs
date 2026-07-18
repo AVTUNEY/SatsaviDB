@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
-public static class QueryOptimizer
+internal static class QueryOptimizer
 {
     public static Select Optimize(Select select, bool caseSensitiveLike = false, DatabaseSchema? schema = null)
     {

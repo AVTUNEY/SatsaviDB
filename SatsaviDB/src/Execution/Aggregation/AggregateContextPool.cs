@@ -3,7 +3,7 @@ using SatsaviDB.Functions;
 
 namespace SatsaviDB.Execution;
 
-public static class AggregateContextPool
+internal static class AggregateContextPool
 {
     private const int MaxPoolSize = 512;
     private static readonly ConcurrentStack<SatsaviAggContext> Pool = new();

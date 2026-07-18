@@ -73,15 +73,15 @@ public sealed class SatsaviParameter
         }
     }
 
-    public int ParameterIndex { get; set; }
+    internal int ParameterIndex { get; set; }
 
-    public enum TypeKind : byte { None, Null, Int64, Double, Text, Blob }
-    public TypeKind TypedKind;
-    public long TypedI64;
-    public double TypedR8;
-    public string? TypedStr;
-    public byte[]? TypedBlob;
-    public bool HasTypedValue;
+    internal enum TypeKind : byte { None, Null, Int64, Double, Text, Blob }
+    internal TypeKind TypedKind;
+    internal long TypedI64;
+    internal double TypedR8;
+    internal string? TypedStr;
+    internal byte[]? TypedBlob;
+    internal bool HasTypedValue;
 
     public void SetInt64(long v) { _value = null; TypedKind = TypeKind.Int64; TypedI64 = v; HasTypedValue = true; }
     public void SetInt32(int v) => SetInt64(v);

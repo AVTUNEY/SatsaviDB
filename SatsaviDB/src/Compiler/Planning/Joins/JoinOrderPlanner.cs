@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
-public static class JoinOrderPlanner
+internal static class JoinOrderPlanner
 {
     private const long DefaultRows = 10_000;
 

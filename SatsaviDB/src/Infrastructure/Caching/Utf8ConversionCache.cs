@@ -5,7 +5,7 @@ namespace SatsaviDB.Infrastructure.Caching;
 /// Direct mapping keeps lookup allocation-free and an admission filter avoids
 /// retaining values that occur only once in a scan.
 /// </summary>
-public sealed class Utf8ConversionCache
+internal sealed class Utf8ConversionCache
 {
     private const int DefaultCapacity = 32;
 

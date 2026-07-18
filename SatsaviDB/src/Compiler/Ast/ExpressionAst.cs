@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public enum ExprKind
+internal enum ExprKind
 {
     Lit_Int, Lit_Float, Lit_String, Lit_Blob, Lit_Null,
     Column, Star,
@@ -22,7 +22,7 @@ public enum ExprKind
     Raise,
 }
 
-public class Expr
+internal class Expr
 {
     public ExprKind Kind;
     public string? Name;
@@ -45,4 +45,4 @@ public class Expr
     public string? Alias;
 }
 
-public enum RaiseType { Abort, Fail, Ignore, Rollback }
+internal enum RaiseType { Abort, Fail, Ignore, Rollback }

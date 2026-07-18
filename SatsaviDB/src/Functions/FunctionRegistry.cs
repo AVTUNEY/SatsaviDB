@@ -7,7 +7,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Functions;
 
-public sealed class SatsaviContext
+internal sealed class SatsaviContext
 {
     private Mem[]? _arr;
     private int _idx;
@@ -46,7 +46,7 @@ public sealed class SatsaviContext
     public void SetError(string msg) => throw new SatsaviDB.SatsaviException(msg);
 }
 
-public sealed class SatsaviAggContext
+internal sealed class SatsaviAggContext
 {
     public object? UserData;
     public int ArgCount { get; set; }
@@ -71,7 +71,7 @@ public sealed class SatsaviAggContext
     }
 }
 
-public enum SatsaviAggFastKind : byte
+internal enum SatsaviAggFastKind : byte
 {
     None = 0,
     Count,
@@ -82,15 +82,15 @@ public enum SatsaviAggFastKind : byte
     Max
 }
 
-public delegate void SatsaviScalarFunc(SatsaviContext ctx, Mem[] args);
+internal delegate void SatsaviScalarFunc(SatsaviContext ctx, Mem[] args);
 
-public delegate void SatsaviAggStepFunc(SatsaviAggContext agg, Mem[] args);
+internal delegate void SatsaviAggStepFunc(SatsaviAggContext agg, Mem[] args);
 
-public delegate void SatsaviAggFinalFunc(SatsaviAggContext agg, SatsaviContext result);
+internal delegate void SatsaviAggFinalFunc(SatsaviAggContext agg, SatsaviContext result);
 
-public delegate void SatsaviAggInverseFunc(SatsaviAggContext agg, Mem[] args);
+internal delegate void SatsaviAggInverseFunc(SatsaviAggContext agg, Mem[] args);
 
-public sealed class FuncDef
+internal sealed class FuncDef
 {
     public string Name;
 
@@ -121,7 +121,7 @@ public sealed class FuncDef
     }
 }
 
-public static class FunctionRegistry
+internal static class FunctionRegistry
 {
     private static readonly ConcurrentDictionary<string, FuncDef> _funcs =
         new(StringComparer.OrdinalIgnoreCase);

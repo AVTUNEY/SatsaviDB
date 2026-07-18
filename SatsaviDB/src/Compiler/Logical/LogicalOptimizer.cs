@@ -4,7 +4,7 @@ using System.Text;
 
 namespace SatsaviDB.Compiler;
 
-public sealed class LogicalOptimizer
+internal sealed class LogicalOptimizer
 {
     public LogicalPlan Optimize(BoundSelect select)
         => Optimize(LogicalPlanBuilder.Build(select));
@@ -99,7 +99,7 @@ public sealed class LogicalOptimizer
     }
 }
 
-public sealed class LogicalOptimizationResult
+internal sealed class LogicalOptimizationResult
 {
     public LogicalPlan InitialPlan { get; }
     public LogicalPlan OptimizedPlan { get; }
@@ -116,7 +116,7 @@ public sealed class LogicalOptimizationResult
     }
 }
 
-public sealed class LogicalOptimizationStep
+internal sealed class LogicalOptimizationStep
 {
     public string RuleName { get; }
     public string BeforeFingerprint { get; }

@@ -5,7 +5,7 @@ using System.Threading;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public static class QueryResultCache
+internal static class QueryResultCache
 {
     private class CachedResult
     {

@@ -5,7 +5,7 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Compiler;
 
-public class WindowSpecDictionary : Dictionary<string, WindowSpec>, IPoolable
+internal class WindowSpecDictionary : Dictionary<string, WindowSpec>, IPoolable
 {
     public void Reset()
     {
@@ -13,7 +13,7 @@ public class WindowSpecDictionary : Dictionary<string, WindowSpec>, IPoolable
     }
 }
 
-public static class WindowDictionaryPool
+internal static class WindowDictionaryPool
 {
     private static readonly ObjectPool<WindowSpecDictionary> _pool = new(maxPoolSize: 128);
 

@@ -4,7 +4,7 @@ using SatsaviDB.Infrastructure.Codecs;
 
 namespace SatsaviDB.Infrastructure.Memory
 {
-    public static class Utf8BufferPool
+    internal static class Utf8BufferPool
     {
         private static readonly ArrayPool<byte> _pool = ArrayPool<byte>.Shared;
 

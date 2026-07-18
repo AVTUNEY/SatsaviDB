@@ -5,7 +5,7 @@ using SatsaviDB.Compiler;
 
 namespace SatsaviDB.Infrastructure;
 
-public sealed class QueryPlanCache : IDisposable
+internal sealed class QueryPlanCache : IDisposable
 {
     private readonly Dictionary<string, CachedPlan> _cache;
     private readonly LinkedList<string> _lruOrder;
@@ -127,7 +127,7 @@ public sealed class QueryPlanCache : IDisposable
     }
 }
 
-public static class SqlNormalizer
+internal static class SqlNormalizer
 {
     [ThreadStatic]
     private static StringBuilder? _normSb;

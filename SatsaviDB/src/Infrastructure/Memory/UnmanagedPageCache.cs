@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public unsafe class UnmanagedPageCache : IDisposable
+internal unsafe class UnmanagedPageCache : IDisposable
 {
     private const int BUCKET_COUNT = 1024;
     private const int MAX_PAGES = 8192;

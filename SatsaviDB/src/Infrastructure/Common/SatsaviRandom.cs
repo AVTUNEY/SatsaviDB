@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Infrastructure.Common;
 
-public sealed class SatsaviRandom
+internal sealed class SatsaviRandom
 {
 
     private static readonly SatsaviRandom _instance = new();

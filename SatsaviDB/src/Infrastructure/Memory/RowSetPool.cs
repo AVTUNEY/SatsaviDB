@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public static class RowSetPool
+internal static class RowSetPool
 {
     private static readonly Stack<SortedSet<long>> _pool = new(capacity: 16);
     private static readonly object _syncLock = new object();

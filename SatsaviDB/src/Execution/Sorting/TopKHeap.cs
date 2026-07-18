@@ -3,7 +3,7 @@ using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
-public sealed class TopKHeap : IComparer<int>
+internal sealed class TopKHeap : IComparer<int>
 {
     private int[] _heap;
     private bool _ownsHeap;

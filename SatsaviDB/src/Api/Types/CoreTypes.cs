@@ -3,7 +3,7 @@ using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Types;
 
-public readonly struct LogEst : IEquatable<LogEst>, IComparable<LogEst>
+internal readonly struct LogEst : IEquatable<LogEst>, IComparable<LogEst>
 {
     private readonly short Value;
     public LogEst(short v) => Value = v;
@@ -21,7 +21,7 @@ public readonly struct LogEst : IEquatable<LogEst>, IComparable<LogEst>
     public override string ToString() => $"LogEst({Value})";
 }
 
-public struct Token
+internal struct Token
 {
     public int Offset;
     public int Length;
@@ -35,7 +35,7 @@ public struct Token
     public override string ToString() => $"Token(off={Offset}, len={Length})";
 }
 
-public sealed class Schema
+internal sealed class Schema
 {
 
     public int SchemaVersion;
@@ -56,7 +56,7 @@ public sealed class Schema
 }
 
 [Flags]
-public enum SchemaFlags : ushort
+internal enum SchemaFlags : ushort
 {
     None = 0,
     SchemaLoaded = 0x0001,
@@ -64,7 +64,7 @@ public enum SchemaFlags : ushort
     Empty = 0x0004,
 }
 
-public sealed class Db
+internal sealed class Db
 {
 
     public string Name = string.Empty;
@@ -82,7 +82,7 @@ internal sealed class LookasideSlot
     public byte[]? Buffer = null;
 }
 
-public sealed class Lookaside
+internal sealed class Lookaside
 {
     public bool Enabled;
     public bool MallocOnly;
@@ -95,7 +95,7 @@ public sealed class Lookaside
     internal LookasideSlot? Free = null;
 }
 
-public sealed class BusyHandler
+internal sealed class BusyHandler
 {
     public Func<object?, int, bool>? Callback;
     public object? Arg;
@@ -106,7 +106,7 @@ public sealed class BusyHandler
         Callback is null || Callback(Arg, nTry);
 }
 
-public sealed class VarNameList
+internal sealed class VarNameList
 {
     private int[] _data = Array.Empty<int>();
     private int _used;
@@ -162,7 +162,7 @@ public sealed class VarNameList
     }
 }
 
-public sealed class FuncDefHash
+internal sealed class FuncDefHash
 {
     private const int Size = 23;
     private readonly object?[] _buckets = new object?[Size];

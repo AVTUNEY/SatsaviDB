@@ -2,7 +2,7 @@ using SatsaviDB.Functions;
 
 namespace SatsaviDB.Execution;
 
-public sealed class TableAggFuncSpec
+internal sealed class TableAggFuncSpec
 {
     public required SatsaviAggFastKind FastKind { get; init; }
     public required int ArgCount { get; init; }
@@ -11,7 +11,7 @@ public sealed class TableAggFuncSpec
     public required int ResultColumnIndex { get; init; }
 }
 
-public sealed class TableAggSpec
+internal sealed class TableAggSpec
 {
     public required TableAggFuncSpec[] Functions { get; init; }
     public required int[] ColumnIndexes { get; init; }
@@ -20,7 +20,7 @@ public sealed class TableAggSpec
     public long FilterInt64 { get; init; }
 }
 
-public enum TableAggFilterOp : byte
+internal enum TableAggFilterOp : byte
 {
     None,
     Equal,

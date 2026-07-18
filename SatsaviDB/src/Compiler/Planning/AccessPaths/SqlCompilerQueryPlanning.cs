@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public struct WhereTerm
+internal struct WhereTerm
 {
     public string ColName = "";
     public string TableAlias = "";
@@ -15,7 +15,7 @@ public struct WhereTerm
     public WhereTerm() { }
 }
 
-public sealed class QueryPlan
+internal sealed class QueryPlan
 {
     public enum PlanType { FullScan, RowidEquality, RowidRange, IndexEquality, IndexRange, IndexIsNull, IndexMultiPoint, IndexLikePrefixRange }
     public PlanType Type = PlanType.FullScan;
@@ -32,7 +32,7 @@ public sealed class QueryPlan
     public List<string>? LikePrefixes;
 }
 
-public struct IndexJoinProbe
+internal struct IndexJoinProbe
 {
     public string IndexName = "";
     public Expr OuterKeyExpr = null!;
@@ -43,7 +43,7 @@ public struct IndexJoinProbe
     public IndexJoinProbe() { }
 }
 
-public static class QueryPlanningHelpers
+internal static class QueryPlanningHelpers
 {
     public static string FlipOp(string op) => op switch
     {

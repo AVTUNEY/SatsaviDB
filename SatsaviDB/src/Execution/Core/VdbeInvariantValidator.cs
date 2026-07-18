@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Execution;
 
-public static class VdbeInvariantValidator
+internal static class VdbeInvariantValidator
 {
     public static void Validate(Vdbe v)
     {

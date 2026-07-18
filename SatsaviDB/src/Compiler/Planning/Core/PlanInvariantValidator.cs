@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public static class PlanInvariantValidator
+internal static class PlanInvariantValidator
 {
     public static void Validate(Select select, SelectPlan plan, DatabaseSchema schema)
     {

@@ -10,7 +10,7 @@ using SatsaviDB.Infrastructure.Statistics;
 
 namespace SatsaviDB.Execution;
 
-public enum StepResult
+internal enum StepResult
 {
     Row = 100,
     Done = 101,
@@ -19,7 +19,7 @@ public enum StepResult
     Misuse = 21,
 }
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     private const ushort NotExistsExistsOnly = 0x01;
     private const ushort NotExistsPayloadCache = 0x02;

@@ -5,7 +5,7 @@ using SatsaviDB.Infrastructure.Simd;
 
 namespace SatsaviDB.Execution
 {
-    public class BatchOperations
+    internal class BatchOperations
     {
         private const int DefaultBatchSize = 16;
         

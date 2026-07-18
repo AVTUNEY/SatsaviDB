@@ -4,7 +4,7 @@ using VdbeType = SatsaviDB.Execution.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
-public static class SqlStatementCompiler
+internal static class SqlStatementCompiler
 {
     public static SatsaviStatement Compile(
         Statement stmt,

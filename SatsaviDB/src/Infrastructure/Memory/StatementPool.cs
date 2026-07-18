@@ -5,7 +5,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public static class StatementPool
+internal static class StatementPool
 {
     private const int MaxPoolSize = 32;
     private static readonly Stack<SatsaviStatement> _pool = new();

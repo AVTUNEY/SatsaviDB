@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Infrastructure.Caching;
 
-public sealed class StringInterningPool
+internal sealed class StringInterningPool
 {
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly object _lock = new();

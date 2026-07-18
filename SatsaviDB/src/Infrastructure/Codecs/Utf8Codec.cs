@@ -4,7 +4,7 @@ using System.Text;
 
 namespace SatsaviDB.Infrastructure.Codecs;
 
-public static class Utf8Codec
+internal static class Utf8Codec
 {
 
     public static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);

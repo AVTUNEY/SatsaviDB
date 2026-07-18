@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
-public class HashJoinBuilder
+internal class HashJoinBuilder
 {
     public class HashJoinKey
     {
@@ -86,7 +86,7 @@ public class HashJoinBuilder
                outerCardinality >= MIN_OUTER_CARDINALITY;
     }
 }
-public class JoinStrategy
+internal class JoinStrategy
 {
     public enum JoinType
     {

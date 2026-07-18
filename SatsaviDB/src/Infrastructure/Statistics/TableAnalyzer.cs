@@ -1,7 +1,7 @@
 namespace SatsaviDB.Infrastructure.Statistics;
 
 
-public sealed class TableAnalyzer
+internal sealed class TableAnalyzer
 {
 
 

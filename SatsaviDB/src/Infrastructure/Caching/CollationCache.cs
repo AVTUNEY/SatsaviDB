@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Infrastructure.Caching
 {
-    public sealed class CollationCache
+    internal sealed class CollationCache
     {
         private static readonly Dictionary<string, string> s_cache = new(StringComparer.Ordinal);
         private static readonly object s_lock = new();

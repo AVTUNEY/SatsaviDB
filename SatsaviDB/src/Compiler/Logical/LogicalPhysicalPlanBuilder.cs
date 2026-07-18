@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public static class LogicalPhysicalPlanBuilder
+internal static class LogicalPhysicalPlanBuilder
 {
     public static PhysicalPlanNode Build(BoundSelect select, DatabaseSchema? schema = null, bool caseSensitiveLike = false)
         => Build(new LogicalOptimizer().Optimize(select), schema, caseSensitiveLike);
@@ -1617,7 +1617,7 @@ public static class LogicalPhysicalPlanBuilder
         long EstimatedRows);
 }
 
-public sealed class LogicalPhysicalPlanningResult
+internal sealed class LogicalPhysicalPlanningResult
 {
     public LogicalOptimizationResult Optimization { get; }
     public PhysicalPlanNode PhysicalPlan { get; }
@@ -1629,7 +1629,7 @@ public sealed class LogicalPhysicalPlanningResult
     }
 }
 
-public static class LogicalPhysicalPlanValidator
+internal static class LogicalPhysicalPlanValidator
 {
     public static void Validate(PhysicalPlanNode root)
     {

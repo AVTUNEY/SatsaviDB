@@ -3,7 +3,7 @@ using System.Buffers;
 
 namespace SatsaviDB.Infrastructure.Memory
 {
-    public sealed class ByteArrayPoolHelper : IDisposable
+    internal sealed class ByteArrayPoolHelper : IDisposable
     {
         private byte[]? _buffer;
         private int _length;

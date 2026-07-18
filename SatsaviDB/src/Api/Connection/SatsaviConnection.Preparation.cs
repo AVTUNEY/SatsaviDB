@@ -7,7 +7,7 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
-    public SatsaviStatement Prepare(string sql)
+    internal SatsaviStatement Prepare(string sql)
     {
         EnsureOpen();
         ResourceLimits.Validate();

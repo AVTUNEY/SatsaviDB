@@ -1,6 +1,6 @@
 namespace SatsaviDB.Infrastructure.Simd;
 
-public static class SimdComparisons
+internal static class SimdComparisons
 {
     public static int CompareInt32Arrays(ReadOnlySpan<int> array1, ReadOnlySpan<int> array2)
     {

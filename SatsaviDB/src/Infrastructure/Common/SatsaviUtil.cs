@@ -3,7 +3,7 @@ using System.Text;
 
 namespace SatsaviDB.Infrastructure.Common;
 
-public static class SatsaviUtil
+internal static class SatsaviUtil
 {
     private static readonly byte[] UpperToLower = BuildUpperToLower();
 

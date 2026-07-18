@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace SatsaviDB.Infrastructure.Memory;
 
 
-public class EphemeralStringSet : HashSet<string>, IPoolable
+internal class EphemeralStringSet : HashSet<string>, IPoolable
 {
     public void Reset()
     {
@@ -13,7 +13,7 @@ public class EphemeralStringSet : HashSet<string>, IPoolable
 }
 
 
-public static class EphemeralSetPool
+internal static class EphemeralSetPool
 {
     private static readonly ObjectPool<EphemeralStringSet> _pool = new(maxPoolSize: 512);
 

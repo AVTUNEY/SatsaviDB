@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public enum RelationalPlanKind
+internal enum RelationalPlanKind
 {
     Scan,
     Values,
@@ -19,7 +19,7 @@ public enum RelationalPlanKind
     Compound,
 }
 
-public sealed class RelationalPlanNode
+internal sealed class RelationalPlanNode
 {
     public RelationalPlanKind Kind { get; }
     public string Detail { get; }
@@ -42,7 +42,7 @@ public sealed class RelationalPlanNode
     }
 }
 
-public enum PhysicalPlanKind
+internal enum PhysicalPlanKind
 {
     TableScan,
     RowidSeek,
@@ -68,7 +68,7 @@ public enum PhysicalPlanKind
     Compound,
 }
 
-public enum PhysicalAggregateStrategy
+internal enum PhysicalAggregateStrategy
 {
     None,
     Scalar,
@@ -76,7 +76,7 @@ public enum PhysicalAggregateStrategy
     Hash,
 }
 
-public sealed class PhysicalPlanNode
+internal sealed class PhysicalPlanNode
 {
     public PhysicalPlanKind Kind { get; }
     public string Detail { get; }
@@ -102,7 +102,7 @@ public sealed class PhysicalPlanNode
     }
 }
 
-public sealed class PhysicalPlanProperties
+internal sealed class PhysicalPlanProperties
 {
     public List<PhysicalOrdering> ProvidedOrdering { get; } = new();
     public List<PhysicalColumnReference> CoveredColumns { get; } = new();
@@ -110,20 +110,20 @@ public sealed class PhysicalPlanProperties
     public bool ReadsFromIndex { get; set; }
 }
 
-public sealed class PhysicalOrdering
+internal sealed class PhysicalOrdering
 {
     public required PhysicalColumnReference Column { get; init; }
     public bool Descending { get; init; }
 }
 
-public readonly record struct PhysicalColumnReference(
+internal readonly record struct PhysicalColumnReference(
     string TableName,
     string ColumnName,
     int ColumnIndex);
 
-public readonly record struct ExplainPlanRow(int Id, int Parent, string Detail);
+internal readonly record struct ExplainPlanRow(int Id, int Parent, string Detail);
 
-public sealed class JoinOrderPlan
+internal sealed class JoinOrderPlan
 {
     public IReadOnlyList<int> OriginalIndexes { get; }
     public double EstimatedCost { get; }
@@ -139,7 +139,7 @@ public sealed class JoinOrderPlan
     }
 }
 
-public sealed class SelectPlan
+internal sealed class SelectPlan
 {
     public RelationalPlanNode Logical { get; }
     public PhysicalPlanNode Physical { get; }

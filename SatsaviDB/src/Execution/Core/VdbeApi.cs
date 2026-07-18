@@ -4,7 +4,7 @@ using SatsaviDB.Storage;
 
 namespace SatsaviDB.Execution;
 
-public sealed class SatsaviStatement : IDisposable
+internal sealed class SatsaviStatement : IDisposable
 {
     private Vdbe _v;
     private readonly VdbeExecutor _exec;
@@ -248,15 +248,6 @@ public sealed class SatsaviStatement : IDisposable
     public int LastInsertRowid => (int)_v.NChange;
     public long Changes => _v.NChange;
     public bool ReadOnly => _v.ReadOnly;
-}
-
-public enum ColumnType : int
-{
-    Integer = 1,
-    Float = 2,
-    Text = 3,
-    Blob = 4,
-    Null = 5,
 }
 
 internal sealed class TextDecodeCache

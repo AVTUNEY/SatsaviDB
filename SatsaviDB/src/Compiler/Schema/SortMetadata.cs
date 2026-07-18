@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-public class SortMetadata
+internal class SortMetadata
 {
     public int SorterCursor { get; set; }
 

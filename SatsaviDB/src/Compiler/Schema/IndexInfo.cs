@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Compiler;
 
-public class IndexInfo
+internal class IndexInfo
 {
     public string Name = "";
     public string TableName = "";
@@ -662,7 +662,7 @@ public class IndexInfo
     }
 }
 
-public sealed class IndexStatistics
+internal sealed class IndexStatistics
 {
     public long RowCount;
     public long[] DistinctPrefixCounts = Array.Empty<long>();

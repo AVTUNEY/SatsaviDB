@@ -12,7 +12,7 @@ public sealed class GlobalConfig
     private static readonly GlobalConfig _instance = new();
     public static GlobalConfig Instance => _instance;
 
-    public StatisticsRegistry Statistics { get; } = new();
+    internal StatisticsRegistry Statistics { get; } = new();
 
     private GlobalConfig() { }
 
@@ -46,10 +46,10 @@ public sealed class GlobalConfig
     public bool EnableIndexSeekBatching { get; set; } = true;
     public int IndexSeekBufferSize { get; set; } = 64;
 
-    public QueryPlanCache QueryPlanCache { get; } = new QueryPlanCache(256);
+    internal QueryPlanCache QueryPlanCache { get; } = new QueryPlanCache(256);
     public bool EnableQueryPlanCache { get; set; } = true;
 
-    public ResultSetCache ResultSetCache { get; } = new ResultSetCache(128);
+    internal ResultSetCache ResultSetCache { get; } = new ResultSetCache(128);
     public bool EnableResultCache { get; set; } = true;
 
     private volatile bool _initialized;

@@ -27,7 +27,7 @@ public enum OpenFlags : int
     ExResCode = 0x02000000,
 }
 
-public enum TextEncoding : byte
+internal enum TextEncoding : byte
 {
     Utf8 = 1,
     Utf16LE = 2,
@@ -37,7 +37,7 @@ public enum TextEncoding : byte
     Utf16Aligned = 8,
 }
 
-public enum JournalMode : int
+internal enum JournalMode : int
 {
     Delete = 0,
     Persist = 1,
@@ -57,7 +57,7 @@ public enum LockType : int
     Unknown = 255,
 }
 
-public enum TransactionType : int
+internal enum TransactionType : int
 {
     None = 0,
     Deferred = 1,
@@ -65,7 +65,7 @@ public enum TransactionType : int
     Exclusive = 3,
 }
 
-public enum AuthorizerAction : int
+internal enum AuthorizerAction : int
 {
     CreateIndex = 1,
     CreateTable = 2,
@@ -103,7 +103,7 @@ public enum AuthorizerAction : int
     Recursive = 33,
 }
 
-public enum AuthorizerReturn : int
+internal enum AuthorizerReturn : int
 {
     Ok = 0,
     Deny = 1,
@@ -111,7 +111,7 @@ public enum AuthorizerReturn : int
 }
 
 [Flags]
-public enum DbFlags : uint
+internal enum DbFlags : uint
 {
     None = 0,
     WriteSchema = 0x00000001,
@@ -144,7 +144,7 @@ public enum DbFlags : uint
     Trigger = 0x08000000,
 }
 
-public static class SchemaTableNames
+internal static class SchemaTableNames
 {
     public const string Master = "satsavi_master";
     public const string TempMaster = "satsavi_temp_master";
@@ -157,21 +157,21 @@ public static class SchemaTableNames
     public const string StatTable4 = "satsavi_stat4";
 }
 
-public static class InternalColumnNames
+internal static class InternalColumnNames
 {
     public const string Rowid = "rowid";
     public const string Oid = "oid";
     public const string Docid = "docid";
 }
 
-public static class FileFormatVersion
+internal static class FileFormatVersion
 {
     public const int LegacyMax = 4;
     public const int Current = 4;
     public const int WithoutRowid = 4;
 }
 
-public static class PageType
+internal static class PageType
 {
     public const byte InteriorIndex = 2;
     public const byte InteriorTable = 5;

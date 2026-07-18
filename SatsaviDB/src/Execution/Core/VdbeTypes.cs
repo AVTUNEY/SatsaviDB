@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 namespace SatsaviDB.Execution;
 
 [Flags]
-public enum MemFlags : ushort
+internal enum MemFlags : ushort
 {
     Undefined = 0x0000,
     Null = 0x0001,
@@ -28,7 +28,7 @@ public enum MemFlags : ushort
     Agg = 0x8000,
 }
 
-public struct Mem
+internal struct Mem
 {
     public long I;
     public double R;
@@ -316,7 +316,7 @@ public struct Mem
     public Mem Clone() => CloneMem(this);
 }
 
-public struct VdbeOp
+internal struct VdbeOp
 {
     public Opcode Opcode;
     public P4Type P4Type;
@@ -327,7 +327,7 @@ public struct VdbeOp
     public P4Union P4;
 }
 
-public struct P4Union
+internal struct P4Union
 {
     public int I;
     public long I64;
@@ -341,7 +341,7 @@ public struct P4Union
     public SatsaviDB.Functions.FuncDef? FuncCache;
 }
 
-public enum CursorType : byte
+internal enum CursorType : byte
 {
     BTree = 0,
     Sorter = 1,
@@ -349,7 +349,7 @@ public enum CursorType : byte
     Pseudo = 3,
 }
 
-public sealed class VdbeCursor
+internal sealed class VdbeCursor
 {
     public CursorType ECurType;
     public sbyte IDb;
@@ -656,7 +656,7 @@ internal sealed class VdbeCursorArrayPool
     }
 }
 
-public readonly struct RowFingerprint : IEquatable<RowFingerprint>
+internal readonly struct RowFingerprint : IEquatable<RowFingerprint>
 {
     public readonly ulong A;
     public readonly ulong B;
@@ -684,7 +684,7 @@ public readonly struct RowFingerprint : IEquatable<RowFingerprint>
     }
 }
 
-public sealed class SorterState
+internal sealed class SorterState
 {
     private const int MaxRetainedMemElements = 131_072;
     private const int MaxRetainedIntElements = 262_144;
@@ -1074,7 +1074,7 @@ public sealed class SorterState
     }
 }
 
-public sealed class VdbeFrame
+internal sealed class VdbeFrame
 {
     public Vdbe? V;
     public VdbeFrame? PParent;
@@ -1094,7 +1094,7 @@ public sealed class VdbeFrame
     public long NDbChange;
 }
 
-public sealed class SubProgram
+internal sealed class SubProgram
 {
     public VdbeOp[] AOp = Array.Empty<VdbeOp>();
     public int NOp;
@@ -1105,7 +1105,7 @@ public sealed class SubProgram
     public SubProgram? PNext;
 }
 
-public enum VdbeState : byte
+internal enum VdbeState : byte
 {
     Init = 0,
     Ready = 1,
@@ -1151,7 +1151,7 @@ internal sealed class VdbeObjectPool
     }
 }
 
-public sealed class Vdbe
+internal sealed class Vdbe
 {
     public object? Db;
     internal BTree? Btree;

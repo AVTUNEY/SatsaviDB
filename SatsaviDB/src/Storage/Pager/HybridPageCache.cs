@@ -2,7 +2,7 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Storage;
 
-public sealed class HybridPageCache : IPagerCache
+internal sealed class HybridPageCache : IPagerCache
 {
     private readonly PCache _managed;
     private UnmanagedMemoryPool? _pool;

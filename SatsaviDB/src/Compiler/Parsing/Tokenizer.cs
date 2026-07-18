@@ -6,7 +6,7 @@ using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Compiler;
 
-public sealed class SatsaviParseException : Exception
+internal sealed class SatsaviParseException : Exception
 {
     public int Position { get; }
     public ResultCode ResultCode { get; }
@@ -19,7 +19,7 @@ public sealed class SatsaviParseException : Exception
     }
 }
 
-public sealed class Tokenizer
+internal sealed class Tokenizer
 {
     private readonly string _sql;
     private int _pos;

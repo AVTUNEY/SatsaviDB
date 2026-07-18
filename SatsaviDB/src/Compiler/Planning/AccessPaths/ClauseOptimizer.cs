@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-public static class ClauseOptimizer
+internal static class ClauseOptimizer
 {
     public static bool IsSimpleCountStar(Select sel)
     {

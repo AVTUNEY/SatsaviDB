@@ -4,7 +4,7 @@ using SatsaviDB.Storage;
 
 namespace SatsaviDB.Execution;
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void InvalidateCursorRowCache(VdbeCursor cursor)

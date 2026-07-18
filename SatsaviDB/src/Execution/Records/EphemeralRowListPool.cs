@@ -3,7 +3,7 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Execution;
 
-public class EphemeralRowList : List<byte[]>, IPoolable
+internal class EphemeralRowList : List<byte[]>, IPoolable
 {
     private List<bool>? _pooledRows;
 
@@ -89,7 +89,7 @@ public class EphemeralRowList : List<byte[]>, IPoolable
     }
 }
 
-public static class EphemeralRowListPool
+internal static class EphemeralRowListPool
 {
     private static readonly ObjectPool<EphemeralRowList> _pool = new(maxPoolSize: 256);
     

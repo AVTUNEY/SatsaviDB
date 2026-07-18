@@ -4,7 +4,7 @@ using System.Collections.Concurrent;
 namespace SatsaviDB.Infrastructure.Memory;
 
 
-public interface IPoolable
+internal interface IPoolable
 {
 
 
@@ -13,7 +13,7 @@ public interface IPoolable
 }
 
 
-public class ObjectPool<T> where T : class, IPoolable, new()
+internal class ObjectPool<T> where T : class, IPoolable, new()
 {
     private readonly ConcurrentBag<T> _pool = new();
     private readonly int _maxPoolSize;
@@ -78,7 +78,7 @@ public class ObjectPool<T> where T : class, IPoolable, new()
 }
 
 
-public struct PooledObjectRental<T> : IDisposable where T : class, IPoolable, new()
+internal struct PooledObjectRental<T> : IDisposable where T : class, IPoolable, new()
 {
     private readonly ObjectPool<T> _pool;
     private T? _item;

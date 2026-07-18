@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace SatsaviDB.Infrastructure.Memory;
 
 
-public static class ComparerCache
+internal static class ComparerCache
 {
 
 

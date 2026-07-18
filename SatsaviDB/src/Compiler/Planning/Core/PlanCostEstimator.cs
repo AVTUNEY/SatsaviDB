@@ -3,7 +3,7 @@ using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
-public static class PlanCostEstimator
+internal static class PlanCostEstimator
 {
     private const long DefaultTableRows = 10_000;
 

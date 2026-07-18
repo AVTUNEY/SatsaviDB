@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-public class DatabaseSchema
+internal class DatabaseSchema
 {
     private readonly Dictionary<string, TableInfo> _tables =
         new(StringComparer.OrdinalIgnoreCase);

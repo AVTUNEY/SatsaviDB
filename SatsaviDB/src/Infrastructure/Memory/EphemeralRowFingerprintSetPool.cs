@@ -3,7 +3,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public sealed class EphemeralRowFingerprintSet : HashSet<RowFingerprint>, IPoolable
+internal sealed class EphemeralRowFingerprintSet : HashSet<RowFingerprint>, IPoolable
 {
     // HashSet capacity is prime-rounded; 100k entries currently require
     // roughly 156k slots, so retain that common workspace but not larger ones.
@@ -17,7 +17,7 @@ public sealed class EphemeralRowFingerprintSet : HashSet<RowFingerprint>, IPoola
     }
 }
 
-public static class EphemeralRowFingerprintSetPool
+internal static class EphemeralRowFingerprintSetPool
 {
     private static readonly ObjectPool<EphemeralRowFingerprintSet> _pool = new(maxPoolSize: 2);
 

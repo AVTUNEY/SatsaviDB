@@ -3,7 +3,7 @@ using System.Buffers;
 
 namespace SatsaviDB.Infrastructure.Memory;
 
-public static class SortComparisonBufferPool
+internal static class SortComparisonBufferPool
 {
     private static readonly ArrayPool<bool> BoolPool = ArrayPool<bool>.Shared;
     private static readonly ArrayPool<int> IntPool = ArrayPool<int>.Shared;

@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Infrastructure.Common;
 
-public sealed class SatsaviHash
+internal sealed class SatsaviHash
 {
     private HashElem?[] _table = Array.Empty<HashElem?>();
     private HashElem? _first;

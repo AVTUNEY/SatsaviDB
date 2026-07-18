@@ -4,7 +4,7 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Execution;
 
-public sealed class VdbeBuilder
+internal sealed class VdbeBuilder
 {
     private readonly Vdbe _v;
     private readonly VdbeRegisterPool _regPool;

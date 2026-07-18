@@ -2,7 +2,7 @@ using System.Text;
 
 namespace SatsaviDB.Infrastructure;
 
-public sealed class ResultSetCache : IDisposable
+internal sealed class ResultSetCache : IDisposable
 {
     private sealed class CachedResult
     {
@@ -174,7 +174,7 @@ public sealed class ResultSetCache : IDisposable
     }
 }
 
-public sealed class SatsaviParameterHasher
+internal sealed class SatsaviParameterHasher
 {
     [ThreadStatic]
     private static StringBuilder? _hashSb;

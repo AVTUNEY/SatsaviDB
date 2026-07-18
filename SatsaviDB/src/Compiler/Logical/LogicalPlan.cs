@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public enum LogicalPlanKind
+internal enum LogicalPlanKind
 {
     Scan,
     Filter,
@@ -14,7 +14,7 @@ public enum LogicalPlanKind
     Distinct,
 }
 
-public sealed class LogicalPlanNode
+internal sealed class LogicalPlanNode
 {
     public LogicalPlanKind Kind { get; }
     public List<LogicalPlanNode> Children { get; } = new();
@@ -43,12 +43,12 @@ public sealed class LogicalPlanNode
     }
 }
 
-public sealed class LogicalPlan
+internal sealed class LogicalPlan
 {
     public required LogicalPlanNode Root { get; init; }
 }
 
-public sealed class LogicalPlanProperties
+internal sealed class LogicalPlanProperties
 {
     public List<BoundColumn> OutputSchema { get; } = new();
     public List<BoundColumn> ReferencedColumns { get; } = new();
@@ -57,18 +57,18 @@ public sealed class LogicalPlanProperties
     public List<LogicalUniqueKey> UniqueKeys { get; } = new();
 }
 
-public sealed class LogicalOrdering
+internal sealed class LogicalOrdering
 {
     public required BoundColumn Column { get; init; }
     public bool Descending { get; init; }
 }
 
-public sealed class LogicalUniqueKey
+internal sealed class LogicalUniqueKey
 {
     public List<BoundColumn> Columns { get; } = new();
 }
 
-public static class LogicalPlanBuilder
+internal static class LogicalPlanBuilder
 {
     public static LogicalPlan Build(BoundSelect select)
     {
@@ -362,7 +362,7 @@ public static class LogicalPlanBuilder
            string.Equals(left.Table.BindingName, right.Table.BindingName, System.StringComparison.OrdinalIgnoreCase);
 }
 
-public static class LogicalPlanValidator
+internal static class LogicalPlanValidator
 {
     public static void Validate(LogicalPlan plan)
     {
@@ -449,7 +449,7 @@ public static class LogicalPlanValidator
     }
 }
 
-public static class LogicalProjectionPruner
+internal static class LogicalProjectionPruner
 {
     public static LogicalPlan Prune(LogicalPlan plan)
     {

@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB.Execution;
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool ShouldJumpComparison(in VdbeOp op, Mem[] registers)

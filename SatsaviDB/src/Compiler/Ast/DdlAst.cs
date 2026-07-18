@@ -2,9 +2,9 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-public enum FkAction { NoAction, Cascade, SetNull, SetDefault, Restrict }
+internal enum FkAction { NoAction, Cascade, SetNull, SetDefault, Restrict }
 
-public class ColumnDef
+internal class ColumnDef
 {
     public string Name = "";
     public string? TypeName;
@@ -27,7 +27,7 @@ public class ColumnDef
     public bool IsGenerated;
 }
 
-public class TableConstraint
+internal class TableConstraint
 {
     public enum Kind { PrimaryKey, Unique, Check, ForeignKey }
     public Kind Type;
@@ -41,7 +41,7 @@ public class TableConstraint
     public bool FkInitiallyDeferred;
 }
 
-public class CreateTableStmt : Statement
+internal class CreateTableStmt : Statement
 {
     public string Table = "";
     public string? Schema;
@@ -55,7 +55,7 @@ public class CreateTableStmt : Statement
     public Select? AsSelect;
 }
 
-public class DropTableStmt : Statement
+internal class DropTableStmt : Statement
 {
     public string Table = "";
     public string? Schema;
@@ -63,7 +63,7 @@ public class DropTableStmt : Statement
     public bool IsView;
 }
 
-public class CreateIndexStmt : Statement
+internal class CreateIndexStmt : Statement
 {
     public string Index = "";
     public string Table = "";
@@ -74,21 +74,21 @@ public class CreateIndexStmt : Statement
     public Expr? Where;
 }
 
-public class IndexedColumn
+internal class IndexedColumn
 {
     public Expr Expr = null!;
     public string? Collation;
     public bool Desc;
 }
 
-public class DropIndexStmt : Statement
+internal class DropIndexStmt : Statement
 {
     public string Index = "";
     public string? Schema;
     public bool IfExists;
 }
 
-public enum AlterAction
+internal enum AlterAction
 {
     Rename,
     RenameColumn,
@@ -100,7 +100,7 @@ public enum AlterAction
     AddConstraintCheck,
 }
 
-public class AlterTableStmt : Statement
+internal class AlterTableStmt : Statement
 {
     public string Table = "";
     public string? Schema;
@@ -115,7 +115,7 @@ public class AlterTableStmt : Statement
     public Expr? AddCheckExpr;
 }
 
-public class CreateVirtualTableStmt : Statement
+internal class CreateVirtualTableStmt : Statement
 {
     public string Name = "";
     public string? Schema;

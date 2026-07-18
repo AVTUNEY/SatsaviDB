@@ -1,6 +1,6 @@
 namespace SatsaviDB.Infrastructure.Threading;
 
-public abstract class SatsaviMutex : IDisposable
+internal abstract class SatsaviMutex : IDisposable
 {
     private bool _disposed;
 
@@ -34,7 +34,7 @@ public abstract class SatsaviMutex : IDisposable
     }
 }
 
-public sealed class NoMutex : SatsaviMutex
+internal sealed class NoMutex : SatsaviMutex
 {
     public static readonly NoMutex Instance = new();
     public override void Enter() { }
@@ -42,7 +42,7 @@ public sealed class NoMutex : SatsaviMutex
     public override void Leave() { }
 }
 
-public sealed class ObjectMutex : SatsaviMutex
+internal sealed class ObjectMutex : SatsaviMutex
 {
     private readonly object _gate = new();
 
@@ -51,7 +51,7 @@ public sealed class ObjectMutex : SatsaviMutex
     public override void Leave() => Monitor.Exit(_gate);
 }
 
-public sealed class SlimMutex : SatsaviMutex
+internal sealed class SlimMutex : SatsaviMutex
 {
     private readonly SemaphoreSlim _sem = new(1, 1);
 
@@ -65,7 +65,7 @@ public sealed class SlimMutex : SatsaviMutex
     }
 }
 
-public static class MutexFactory
+internal static class MutexFactory
 {
     private static volatile bool _isMultiThreaded = true;
 

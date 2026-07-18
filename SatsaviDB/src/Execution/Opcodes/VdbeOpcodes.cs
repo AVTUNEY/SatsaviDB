@@ -6,7 +6,7 @@ internal static class VdbeOpFlags
     internal const ushort PatchInPlaceAndSkipInsert = 0x02;
 }
 
-public enum Opcode
+internal enum Opcode
 {
     Noop = 0,
 
@@ -312,7 +312,7 @@ public enum Opcode
     PatchRecord = 379,
 }
 
-public enum P4Type : sbyte
+internal enum P4Type : sbyte
 {
     NotUsed = 0,
     Static = -1,

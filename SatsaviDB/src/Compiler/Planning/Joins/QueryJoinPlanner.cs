@@ -1,6 +1,6 @@
 namespace SatsaviDB.Compiler;
 
-public class QueryJoinPlanner
+internal class QueryJoinPlanner
 {
     private const long DEFAULT_CARDINALITY = 10_000;
     private const long MIN_HASH_CARDINALITY = 1_000;

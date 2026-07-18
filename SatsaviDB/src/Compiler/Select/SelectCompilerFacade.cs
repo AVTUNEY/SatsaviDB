@@ -7,7 +7,7 @@ namespace SatsaviDB.Compiler;
 /// Compatibility facade for compiling a parsed SQL statement.
 /// SELECT code generation is owned by the physical compiler pipeline.
 /// </summary>
-public static class SelectCompiler
+internal static class SelectCompiler
 {
     public static SatsaviStatement Compile(
         Statement statement,

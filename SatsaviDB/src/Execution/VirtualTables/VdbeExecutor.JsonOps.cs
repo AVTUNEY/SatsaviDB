@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace SatsaviDB.Execution;
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     private static void ReadJsonTableColumn(JsonTableCursorState state,
         int column, ref Mem destination)

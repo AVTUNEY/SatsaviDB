@@ -1,6 +1,6 @@
 namespace SatsaviDB.Execution;
 
-public sealed class VdbeRegisterPool
+internal sealed class VdbeRegisterPool
 {
     private class RegisterArrayPool
     {

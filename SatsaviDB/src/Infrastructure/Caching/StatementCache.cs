@@ -5,7 +5,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Infrastructure.Caching
 {
-    public sealed class StatementCache
+    internal sealed class StatementCache
     {
         private readonly Dictionary<string, CachedStatement> _cache;
         private readonly int _capacity;

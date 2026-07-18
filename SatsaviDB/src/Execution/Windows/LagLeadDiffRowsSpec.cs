@@ -1,6 +1,6 @@
 namespace SatsaviDB.Execution;
 
-public sealed class LagLeadDiffRowsSpec
+internal sealed class LagLeadDiffRowsSpec
 {
     public required int AmountColumn;
     public required int LimitReg;

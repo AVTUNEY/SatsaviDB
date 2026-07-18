@@ -4,7 +4,7 @@ using SatsaviDB.Functions;
 
 namespace SatsaviDB.Execution;
 
-public sealed partial class VdbeExecutor
+internal sealed partial class VdbeExecutor
 {
     private static bool TryFastUnaryStringFunction(string? name, in Mem arg, ref Mem result)
     {

@@ -5,7 +5,7 @@ using SatsaviDB.Infrastructure.Memory;
 
 namespace SatsaviDB.Execution;
 
-public class HashJoinTable
+internal class HashJoinTable
 {
     private static readonly ArrayPool<object?> s_valuesPool = ArrayPool<object?>.Shared;
     private static readonly ArrayPool<RowData> s_rowPool = ArrayPool<RowData>.Shared;
@@ -404,7 +404,7 @@ public class HashJoinTable
     }
 }
 
-public struct RowData
+internal struct RowData
 {
     public int Cursor { get; set; }
     public long RowId { get; set; }
@@ -420,7 +420,7 @@ public struct RowData
     }
 }
 
-public class HashJoinTablePool
+internal class HashJoinTablePool
 {
     private readonly Stack<HashJoinTable> _available;
     private readonly int _maxPoolSize;

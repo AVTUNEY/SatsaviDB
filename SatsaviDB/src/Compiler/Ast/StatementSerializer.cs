@@ -4,7 +4,7 @@ using System.Text;
 
 namespace SatsaviDB.Compiler;
 
-public static class StatementSerializer
+internal static class StatementSerializer
 {
     public static string ToSql(Statement stmt) => stmt switch
     {
