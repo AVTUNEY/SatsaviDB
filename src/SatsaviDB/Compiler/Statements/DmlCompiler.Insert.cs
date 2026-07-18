@@ -303,7 +303,9 @@ internal static partial class DmlCompiler
                         b.AddOp2(Opcode.IfNot, cwReg, afterLabel);
                     }
 
-                    var colList = table?.Columns ?? new System.Collections.Generic.List<ColumnInfo>();
+                    IReadOnlyList<ColumnInfo> colList = table?.Columns is null
+                        ? Array.Empty<ColumnInfo>()
+                        : table.Columns;
                     int nAllCols = colList.Count > 0 ? colList.Count : nFullCols;
                     int updBase = ctx.AllocTemp(nAllCols);
                     int updRowid = ctx.AllocTemp();

@@ -61,6 +61,34 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
     }
 
     [Fact]
+    public void Reopen_WideCompositeIndexDecodesEveryKey()
+    {
+        const int keyCount = 40;
+        var dbPath = Path.Combine(_tempDir, "wide_index_entries.db");
+        string columns = string.Join(", ",
+            Enumerable.Range(0, keyCount).Select(static i => $"c{i} INTEGER"));
+        string columnNames = string.Join(", ",
+            Enumerable.Range(0, keyCount).Select(static i => $"c{i}"));
+        string values = string.Join(", ", Enumerable.Range(0, keyCount));
+
+        using (var conn = DbHelper.OpenFile(dbPath))
+        {
+            DbHelper.Exec(conn, $"CREATE TABLE wide_items(id INTEGER PRIMARY KEY, {columns})");
+            DbHelper.Exec(conn, $"INSERT INTO wide_items VALUES(1, {values})");
+            DbHelper.Exec(conn, $"CREATE INDEX idx_wide_items ON wide_items({columnNames})");
+        }
+
+        using var reopened = DbHelper.OpenFile(dbPath);
+        var index = Materialize(reopened, "idx_wide_items");
+        var entry = Assert.Single(index.Entries);
+        Assert.Equal(keyCount, entry.Keys.Length);
+        for (int i = 0; i < keyCount; i++)
+            Assert.Equal(i, entry.Keys[i].I);
+        Assert.Equal(1, entry.Rowid);
+        Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
     public void Reopen_AfterIndexedUpdateAndDelete_DurableIndexContainsOnlyLiveRows()
     {
         var dbPath = Path.Combine(_tempDir, "index_update_delete.db");

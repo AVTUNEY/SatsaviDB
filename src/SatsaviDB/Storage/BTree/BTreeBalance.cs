@@ -128,25 +128,25 @@ internal sealed partial class BTree
         if (splitAt < 1) splitAt = 1;
         if (splitAt >= total) splitAt = total - 1;
 
-        var leftCells = allCells.GetRange(0, splitAt);
-        var rightCells = allCells.GetRange(splitAt, total - splitAt);
-
         long dividerKey;
         byte[] dividerKeyBytes;
         uint promotedRightChild = 0;
+        int leftCount = splitAt;
+        int rightStart = splitAt;
 
         if (isLeaf)
         {
-            dividerKey = ParseCellKey(rightCells[0].Cell, isLeaf: true, isIntKey);
-            dividerKeyBytes = isIntKey ? Array.Empty<byte>() : rightCells[0].BlobKey!;
+            BalanceCell firstRightCell = allCells[rightStart];
+            dividerKey = ParseCellKey(firstRightCell.Cell, isLeaf: true, isIntKey);
+            dividerKeyBytes = isIntKey ? Array.Empty<byte>() : firstRightCell.BlobKey!;
         }
         else
         {
-            var lastLeftCell = leftCells[leftCells.Count - 1];
+            var lastLeftCell = allCells[leftCount - 1];
             dividerKey = ParseCellKey(lastLeftCell.Cell, isLeaf: false, isIntKey);
             dividerKeyBytes = isIntKey ? Array.Empty<byte>() : lastLeftCell.BlobKey!;
             promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(lastLeftCell.Cell.AsSpan(0, 4));
-            leftCells.RemoveAt(leftCells.Count - 1);
+            leftCount--;
         }
 
         var rcAlloc = AllocatePage(out var rightSibling, out uint rightPgno);
@@ -158,10 +158,10 @@ internal sealed partial class BTree
 
         InitPage(page, (byte)oldFlags);
 
-        var rcLeft = WriteCellsToPage(page, leftCells);
+        var rcLeft = WriteCellsToPage(page, allCells, 0, leftCount);
         if (rcLeft != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcLeft; }
 
-        var rcRight = WriteCellsToPage(rightSibling!, rightCells);
+        var rcRight = WriteCellsToPage(rightSibling!, allCells, rightStart, total - rightStart);
         if (rcRight != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcRight; }
 
         if (!isLeaf)
@@ -297,12 +297,8 @@ internal sealed partial class BTree
         if (splitAt < 1) splitAt = 1;
         if (splitAt >= total) splitAt = total - 1;
 
-        var leftCells = allCells.GetRange(0, splitAt);
-        var rightCells = allCells.GetRange(splitAt, total - splitAt);
-
-        var promotedDivider = rightCells[0];
+        var promotedDivider = allCells[splitAt];
         uint promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(promotedDivider.Cell.AsSpan(0, 4));
-        rightCells.RemoveAt(0);
 
         var rcAlloc = AllocatePage(out var rightSibling, out uint rightPgno);
         if (rcAlloc != ResultCode.OK) return rcAlloc;
@@ -313,12 +309,12 @@ internal sealed partial class BTree
 
         InitPage(page, (byte)oldFlags);
 
-        var rcLeft = WriteCellsToPage(page, leftCells);
+        var rcLeft = WriteCellsToPage(page, allCells, 0, splitAt);
         if (rcLeft != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcLeft; }
 
         BinaryPrimitives.WriteUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8), promotedRightChild);
 
-        var rcRight = WriteCellsToPage(rightSibling!, rightCells);
+        var rcRight = WriteCellsToPage(rightSibling!, allCells, splitAt + 1, total - splitAt - 1);
         if (rcRight != ResultCode.OK) { Bt.Pager.Unref(rightSibling!.DbPage!); return rcRight; }
 
         BinaryPrimitives.WriteUInt32BigEndian(rightSibling!.Data!.AsSpan(rightSibling.HdrOffset + 8), postInsertRightPtr);
@@ -403,16 +399,19 @@ internal sealed partial class BTree
         }
     }
 
-    private static ResultCode WriteCellsToPage(MemPage page, List<BalanceCell> cells)
+    private static ResultCode WriteCellsToPage(
+        MemPage page,
+        List<BalanceCell> cells,
+        int start,
+        int count)
     {
         var data = page.Data!;
         int hdr = page.HdrOffset;
         uint usable = page.Bt!.UsableSize;
-        int count = cells.Count;
         int ptrAreaEnd = page.CellOffset + count * 2;
 
         int totalContent = 0;
-        for (int i = 0; i < count; i++) totalContent += cells[i].Cell.Length;
+        for (int i = 0; i < count; i++) totalContent += cells[start + i].Cell.Length;
 
         int contentStart = (int)usable - totalContent;
         if (contentStart < ptrAreaEnd)
@@ -423,7 +422,7 @@ internal sealed partial class BTree
         int cur = (int)usable;
         for (int i = count - 1; i >= 0; i--)
         {
-            var cell = cells[i].Cell;
+            var cell = cells[start + i].Cell;
             cur -= cell.Length;
             cell.AsSpan().CopyTo(data.AsSpan(cur));
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(page.CellOffset + i * 2), (ushort)cur);
@@ -477,7 +476,7 @@ internal sealed partial class BTree
             rc = Bt.Pager!.Write(root.DbPage!);
             if (rc != ResultCode.OK) return rc;
             InitPage(root, (byte)child.Flags);
-            rc = WriteCellsToPage(root, cells);
+            rc = WriteCellsToPage(root, cells, 0, cells.Count);
             if (rc != ResultCode.OK) return rc;
             if (!root.Leaf)
                 BinaryPrimitives.WriteUInt32BigEndian(

@@ -717,7 +717,7 @@ internal static class JsonFunctions
 
     private static List<object?> CloneJsonArray(JsonElement el)
     {
-        var list = new List<object?>();
+        var list = new List<object?>(el.GetArrayLength());
         foreach (var x in el.EnumerateArray())
             list.Add(CloneElement(x));
         return list;
@@ -731,31 +731,39 @@ internal static class JsonFunctions
         return dict;
     }
 
-    private static object? RemoveAtPath(object? root, List<(bool isIndex, string? key, int index)> parts)
+    private static object? RemoveAtPath(
+        object? root,
+        List<(bool isIndex, string? key, int index)> parts,
+        int partIndex = 0)
     {
-        if (parts.Count == 0) return null;
-        if (parts.Count == 1)
+        if (partIndex >= parts.Count) return null;
+        if (partIndex == parts.Count - 1)
         {
-            var p = parts[0];
+            var p = parts[partIndex];
             if (!p.isIndex && root is Dictionary<string, object?> obj)
                 obj.Remove(p.key!);
             else if (p.isIndex && root is List<object?> arr && p.index < arr.Count)
                 arr.RemoveAt(p.index);
             return root;
         }
-        var head = parts[0];
+        var head = parts[partIndex];
         if (!head.isIndex && root is Dictionary<string, object?> obj2 && obj2.TryGetValue(head.key!, out var child))
-            obj2[head.key!] = RemoveAtPath(child, parts.GetRange(1, parts.Count - 1));
+            obj2[head.key!] = RemoveAtPath(child, parts, partIndex + 1);
         else if (head.isIndex && root is List<object?> arr2 && head.index < arr2.Count)
-            arr2[head.index] = RemoveAtPath(arr2[head.index], parts.GetRange(1, parts.Count - 1));
+            arr2[head.index] = RemoveAtPath(arr2[head.index], parts, partIndex + 1);
         return root;
     }
 
-    private static object? SetAtPath(object? root, List<(bool isIndex, string? key, int index)> parts, object? value, JsonSetMode mode = JsonSetMode.Set)
+    private static object? SetAtPath(
+        object? root,
+        List<(bool isIndex, string? key, int index)> parts,
+        object? value,
+        JsonSetMode mode = JsonSetMode.Set,
+        int partIndex = 0)
     {
-        if (parts.Count == 0) return value;
-        var head = parts[0];
-        if (parts.Count == 1)
+        if (partIndex >= parts.Count) return value;
+        var head = parts[partIndex];
+        if (partIndex == parts.Count - 1)
         {
             if (!head.isIndex)
             {
@@ -781,14 +789,14 @@ internal static class JsonFunctions
         {
             if (root is not Dictionary<string, object?> obj2) obj2 = new Dictionary<string, object?>();
             obj2.TryGetValue(head.key!, out var child);
-            obj2[head.key!] = SetAtPath(child, parts.GetRange(1, parts.Count - 1), value, mode);
+            obj2[head.key!] = SetAtPath(child, parts, value, mode, partIndex + 1);
             return obj2;
         }
         else
         {
             if (root is not List<object?> arr2) arr2 = new List<object?>();
             while (arr2.Count <= head.index) arr2.Add(null);
-            arr2[head.index] = SetAtPath(arr2[head.index], parts.GetRange(1, parts.Count - 1), value, mode);
+            arr2[head.index] = SetAtPath(arr2[head.index], parts, value, mode, partIndex + 1);
             return arr2;
         }
     }
@@ -989,11 +997,13 @@ internal static class JsonFunctions
     }
 
     private static object? ArrayInsertAtPath(object? root,
-        List<(bool isIndex, string? key, int index)> parts, object? value)
+        List<(bool isIndex, string? key, int index)> parts,
+        object? value,
+        int partIndex = 0)
     {
-        if (parts.Count == 0) return root;
-        var head = parts[0];
-        if (parts.Count == 1)
+        if (partIndex >= parts.Count) return root;
+        var head = parts[partIndex];
+        if (partIndex == parts.Count - 1)
         {
             if (head.isIndex && root is List<object?> arr)
             {
@@ -1003,9 +1013,9 @@ internal static class JsonFunctions
             return root;
         }
         if (!head.isIndex && root is Dictionary<string, object?> obj && obj.TryGetValue(head.key!, out var child))
-            obj[head.key!] = ArrayInsertAtPath(child, parts.GetRange(1, parts.Count - 1), value);
+            obj[head.key!] = ArrayInsertAtPath(child, parts, value, partIndex + 1);
         else if (head.isIndex && root is List<object?> arr2 && head.index < arr2.Count)
-            arr2[head.index] = ArrayInsertAtPath(arr2[head.index], parts.GetRange(1, parts.Count - 1), value);
+            arr2[head.index] = ArrayInsertAtPath(arr2[head.index], parts, value, partIndex + 1);
         return root;
     }
 

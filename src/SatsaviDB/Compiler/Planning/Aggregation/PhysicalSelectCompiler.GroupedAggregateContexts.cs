@@ -153,7 +153,7 @@ internal static partial class PhysicalSelectCompiler
         public int[] HashJoinHtId = [];
         public int[] HashJoinMatchReg = [];
         public int[] HashJoinNoMatchLabel = [];
-        public Dictionary<int, (string funcName, List<Expr> args, int argReg)> TvfJoinInfo = [];
+        public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
     }
 
     private sealed class GroupedAggregateRowQualificationContext

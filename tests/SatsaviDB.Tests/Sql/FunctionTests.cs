@@ -304,6 +304,37 @@ public class JsonFunctionTests : IDisposable
             DbHelper.Scalar(_conn, "SELECT jsonb_patch('{\"a\":1}','{\"b\":2}')"));
 
     [Fact]
+    public void JsonSetAndRemove_DeepPathsPreserveNestedBehavior()
+    {
+        Assert.Equal("7", DbHelper.Scalar(_conn,
+            "SELECT json_extract(json_set('{}','$.a.b.c.d.e',7),'$.a.b.c.d.e')"));
+        Assert.Equal("2", DbHelper.Scalar(_conn,
+            "SELECT json_extract(json_remove('{\"a\":{\"b\":{\"drop\":1,\"keep\":2}}}'," +
+            "'$.a.b.drop'),'$.a.b.keep')"));
+        Assert.Null(DbHelper.Scalar(_conn,
+            "SELECT json_extract(json_remove('{\"a\":{\"b\":{\"drop\":1}}}'," +
+            "'$.a.b.drop'),'$.a.b.drop')"));
+    }
+
+    [Fact]
+    public void JsonPatch_LargeArrayPreservesEveryElement()
+    {
+        string array = "[" + string.Join(',', Enumerable.Range(0, 64)) + "]";
+
+        Assert.Equal("64", DbHelper.Scalar(_conn,
+            $"SELECT json_array_length(json_patch('[]','{array}'))"));
+        Assert.Equal("63", DbHelper.Scalar(_conn,
+            $"SELECT json_extract(json_patch('[]','{array}'),'$[63]')"));
+    }
+
+    [Fact]
+    public void JsonArrayInsert_DeepPathPreservesNestedBehavior()
+        => Assert.Equal("9", DbHelper.Scalar(_conn,
+            "SELECT json_extract(json_array_insert(" +
+            "'{\"a\":{\"b\":{\"items\":[1,2]}}}', '$.a.b.items[1]', 9)," +
+            "'$.a.b.items[1]')"));
+
+    [Fact]
     public void JsonValid_TwoArgs()
         => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));
 }

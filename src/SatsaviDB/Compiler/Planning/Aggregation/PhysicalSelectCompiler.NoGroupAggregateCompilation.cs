@@ -196,7 +196,7 @@ internal static partial class PhysicalSelectCompiler
         public int[] IdxProbeCursor = [];
         public int[] IdxProbeKeyReg = [];
         public int[] IdxProbeKeyCols = [];
-        public Dictionary<int, (string funcName, List<Expr> args, int argReg)> TvfJoinInfo = [];
+        public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
     }
 
     private sealed class NoGroupAggregateExecutionContext
@@ -221,7 +221,7 @@ internal static partial class PhysicalSelectCompiler
         public int[] IdxProbeKeyCols = [];
         public TableInfo?[] InnerTableInfo = [];
         public IndexInfo?[] InnerIndexInfo = [];
-        public Dictionary<int, (string funcName, List<Expr> args, int argReg)> TvfJoinInfo = [];
+        public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
         public int AggOutSorterCur;
         public int NAggOrderBy;
         public int AggOutSortBase;
@@ -269,7 +269,7 @@ internal static partial class PhysicalSelectCompiler
         CompileContext ctx,
         VdbeBuilder b,
         List<(int cursor, int endLabel)> cursorMap,
-        Dictionary<int, (string funcName, List<Expr> args, int argReg)> tvfJoinInfo,
+        Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> tvfJoinInfo,
         List<ResultColumn> resultExprs,
         int nCols,
         int resultBase,

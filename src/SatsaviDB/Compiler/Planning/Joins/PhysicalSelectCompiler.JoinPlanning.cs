@@ -83,7 +83,7 @@ internal static partial class PhysicalSelectCompiler
         Select sel,
         List<(int cursor, int endLabel)> cursorMap,
         IReadOnlyList<PhysicalPlanKind> physicalJoinStrategies,
-        Dictionary<int, (string funcName, List<Expr> args, int argReg)> tvfJoinInfo,
+        Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> tvfJoinInfo,
         Dictionary<int, (TableInfo ti, string? alias)> rTreeCursors,
         CompileContext ctx,
         DatabaseSchema schema)

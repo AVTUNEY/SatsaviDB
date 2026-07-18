@@ -43,7 +43,7 @@ internal static partial class PhysicalSelectCompiler
         if (colName == null || values.Count < 2) return null;
 
         var colRef = new Expr { Kind = ExprKind.Column, Name = colName, TableName = tableAlias == "" ? null : tableAlias };
-        var inArgs = new List<Expr> { colRef };
+        var inArgs = new List<Expr>(values.Count + 1) { colRef };
         inArgs.AddRange(values);
         var inExpr = new Expr { Kind = ExprKind.In_List, Args = inArgs };
         return new WhereTerm { ColName = colName, TableAlias = tableAlias, Op = "IN", ValueExpr = inExpr };

@@ -101,7 +101,7 @@ internal static class StatementSerializer
     {
         var sb = new StringBuilder("CASE");
         if (e.LeftExpr != null) sb.Append(' ').Append(ExprToSql(e.LeftExpr));
-        var args = e.Args ?? new List<Expr>();
+        IReadOnlyList<Expr> args = e.Args is null ? Array.Empty<Expr>() : e.Args;
         bool hasElse = args.Count % 2 == 1;
         int nPairs = hasElse ? args.Count - 1 : args.Count;
         for (int i = 0; i < nPairs; i += 2)
