@@ -17,6 +17,7 @@ publish/
 
 # Test results
 TestResults/
+*.trx
 
 # NuGet
 *.nupkg
@@ -25,6 +26,24 @@ packages/
 # Temp / scratch DB files
 *.satsavi
 !SatsaviDB.Tests/Fixtures/**/*.satsavi
-/traces
-/perf-results
-/artifacts
+/traces/
+/perf-results/
+/artifacts/
+*.nettrace
+*.nettrace.etlx
+*.speedscope.json
+*.etl
+
+# Local tooling and dependency caches
+/.codex_bin/
+/.codex_tmp/
+/.dotnet_cli_home/
+/.nuget_http_cache/
+/.nuget_packages/
+/.tmp/
+**/.codex_bin/
+
+# Retired local benchmark scratch directories
+/MiniBench/
+/QuickPerf/
+/SatsaviDB.Bench/
