@@ -14,7 +14,7 @@ internal static partial class PhysicalSelectCompiler
         CompileContext ctx,
         VdbeBuilder b,
         List<(int cursor, int endLabel)> cursorMap,
-        Dictionary<int, (string funcName, List<Expr> args, int argReg)> tvfJoinInfo,
+        Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> tvfJoinInfo,
         List<ResultColumn> resultExprs,
         int nCols,
         int resultBase,

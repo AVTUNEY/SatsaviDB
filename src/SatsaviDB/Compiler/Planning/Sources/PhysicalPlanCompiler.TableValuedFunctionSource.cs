@@ -210,9 +210,12 @@ internal static partial class PhysicalPlanCompiler
         if (!IsSupportedPhysicalTableValuedFunction(from.FuncName))
             return false;
 
-        foreach (var arg in from.FuncArgs ?? new List<Expr>())
-            if (!CanCompileValuesSourceExpression(arg, schema))
-                return false;
+        if (from.FuncArgs is { } functionArguments)
+        {
+            foreach (var arg in functionArguments)
+                if (!CanCompileValuesSourceExpression(arg, schema))
+                    return false;
+        }
 
         table = MetadataCompiler.MakeTvfTableInfo(from.FuncName, from.Alias ?? from.FuncName);
         return true;
@@ -258,7 +261,9 @@ internal static partial class PhysicalPlanCompiler
         VdbeBuilder b,
         CompileContext ctx)
     {
-        var args = from.FuncArgs ?? new List<Expr>();
+        IReadOnlyList<Expr> args = from.FuncArgs is null
+            ? Array.Empty<Expr>()
+            : from.FuncArgs;
         int argBase = ctx.AllocTemp(System.Math.Max(args.Count, 1));
         for (int i = 0; i < args.Count; i++)
             ExprCompiler.Compile(args[i], argBase + i, ctx);

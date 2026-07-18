@@ -52,7 +52,7 @@ internal static partial class PhysicalSelectCompiler
         CompileContext ctx,
         List<(int cursor, int endLabel)> cursorMap,
         Dictionary<int, (TableInfo ti, string? alias)> rTreeCursors,
-        Dictionary<int, (string funcName, List<Expr> args, int argReg)> tvfJoinInfo,
+        Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> tvfJoinInfo,
         List<ResultColumn> resultExprs,
         List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
         List<(int ci, int slot)> nonAggInfoList)

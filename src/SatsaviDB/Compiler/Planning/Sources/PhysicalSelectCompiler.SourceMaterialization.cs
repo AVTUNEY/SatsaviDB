@@ -10,7 +10,7 @@ internal static partial class PhysicalSelectCompiler
     private sealed class PhysicalMaterializedSources
     {
         public Dictionary<int, (TableInfo ti, string? alias)> RTreeCursors { get; } = new();
-        public Dictionary<int, (string funcName, List<Expr> args, int argReg)> TvfJoinInfo { get; } = new();
+        public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo { get; } = new();
     }
 
     private static PhysicalMaterializedSources MaterializePhysicalSources(

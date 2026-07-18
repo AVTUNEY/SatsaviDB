@@ -13,7 +13,7 @@ internal static partial class PhysicalSelectCompiler
         public List<(int cursor, int endLabel)> CursorMap { get; } = new();
         public List<(int cursor, int rootPage, string alias, TableInfo ti)> PendingOpens { get; } = new();
         public List<(int cursor, List<List<Expr>> rows, int nCols)> PendingValues { get; } = new();
-        public List<(int cursor, string funcName, List<Expr> args, string alias, TableInfo ti)> PendingTvfs { get; } = new();
+        public List<(int cursor, string funcName, IReadOnlyList<Expr> args, string alias, TableInfo ti)> PendingTvfs { get; } = new();
         public List<(int cursor, Select subSel)> PendingSubSelects { get; } = new();
     }
 
@@ -102,7 +102,10 @@ internal static partial class PhysicalSelectCompiler
                 int endLabel = b.MakeLabel();
                 setup.CursorMap.Add((cursor, endLabel));
 
-                setup.PendingTvfs.Add((cursor, fromItem.FuncName, fromItem.FuncArgs ?? new List<Expr>(), tvfAlias, tvfTi));
+                IReadOnlyList<Expr> functionArguments = fromItem.FuncArgs is null
+                    ? Array.Empty<Expr>()
+                    : fromItem.FuncArgs;
+                setup.PendingTvfs.Add((cursor, fromItem.FuncName, functionArguments, tvfAlias, tvfTi));
             }
         }
 

@@ -681,7 +681,7 @@ internal static partial class ExprCompiler
     private static void CompileCase(Expr expr, int targetReg, CompileContext ctx)
     {
         var b = ctx.Builder;
-        var args = expr.Args ?? new List<Expr>();
+        IReadOnlyList<Expr> args = expr.Args is null ? Array.Empty<Expr>() : expr.Args;
         int doneL = b.MakeLabel();
 
 

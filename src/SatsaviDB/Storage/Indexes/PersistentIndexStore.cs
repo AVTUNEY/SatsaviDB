@@ -587,25 +587,38 @@ internal static class PersistentIndexStore
             headerLength > record.Length || position > headerLength)
             return Array.Empty<Mem>();
 
-        var types = new List<uint>();
-        while (position < headerLength)
+        int maximumTypeCount = (int)headerLength - position;
+        uint[]? rentedTypes = null;
+        Span<uint> types = maximumTypeCount <= 32
+            ? stackalloc uint[maximumTypeCount]
+            : (rentedTypes = ArrayPool<uint>.Shared.Rent(maximumTypeCount));
+        int typeCount = 0;
+        try
         {
-            if (!TryReadVarint(record, ref position, out uint type))
-                return Array.Empty<Mem>();
-            types.Add(type);
-        }
+            while (position < headerLength)
+            {
+                if (!TryReadVarint(record, ref position, out uint type))
+                    return Array.Empty<Mem>();
+                types[typeCount++] = type;
+            }
 
-        int dataOffset = (int)headerLength;
-        var fields = new Mem[types.Count];
-        for (int i = 0; i < types.Count; i++)
-        {
-            int length = VdbeMem.SerialTypeLen(types[i]);
-            if (dataOffset > record.Length - length)
-                return Array.Empty<Mem>();
-            VdbeMem.SerialGet(record.Slice(dataOffset, length), types[i], ref fields[i]);
-            dataOffset += length;
+            int dataOffset = (int)headerLength;
+            var fields = new Mem[typeCount];
+            for (int i = 0; i < typeCount; i++)
+            {
+                int length = VdbeMem.SerialTypeLen(types[i]);
+                if (dataOffset > record.Length - length)
+                    return Array.Empty<Mem>();
+                VdbeMem.SerialGet(record.Slice(dataOffset, length), types[i], ref fields[i]);
+                dataOffset += length;
+            }
+            return fields;
         }
-        return fields;
+        finally
+        {
+            if (rentedTypes != null)
+                ArrayPool<uint>.Shared.Return(rentedTypes, clearArray: false);
+        }
     }
 
     private static bool TryDecodeIndexEntry(ReadOnlySpan<byte> record,
