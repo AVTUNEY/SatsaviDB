@@ -50,7 +50,7 @@ public sealed class SatsaviConnection : IDisposable
     private int _busyTimeout;
     private int _pageCacheSizePages = DefaultPageCacheSizePages;
     private readonly ExecutionMemoryBudget _executionMemory;
-    public SatsaviResourceLimits ResourceLimits { get; } = new();
+    public SatsaviResourceLimits ResourceLimits { get; }
     public long TemporaryMemoryBytes => _executionMemory.ConnectionBytes;
     public long PeakTemporaryMemoryBytes => _executionMemory.ConnectionPeakBytes;
     public long CurrentQueryMemoryBytes => _executionMemory.QueryBytes;
@@ -144,6 +144,7 @@ public sealed class SatsaviConnection : IDisposable
     public SatsaviConnection(string connectionString)
     {
         ConnectionString = connectionString;
+        ResourceLimits = new SatsaviResourceLimits(ClearQueryPlanCache);
         _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
     }
 
@@ -1957,9 +1958,7 @@ public sealed class SatsaviConnection : IDisposable
     private string BuildPlanCacheKey(string normalizedSql)
     {
         string schemaKey = GetSchemaKey();
-        return $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:" +
-            $"limits={ResourceLimits.Version}:" +
-            normalizedSql;
+        return $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:{normalizedSql}";
     }
 
     private bool TryGetLastExactSelectCacheKey(string sql, out string normalizedSql, out string cacheKey)

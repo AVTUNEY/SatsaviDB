@@ -7,6 +7,7 @@ namespace SatsaviDB;
 /// </summary>
 public sealed class SatsaviResourceLimits
 {
+    private readonly Action? _sqlLimitsChanged;
     private long _queryMemoryLimitBytes;
     private long _connectionMemoryLimitBytes;
     private int _maxSqlLength = SatsaviLimits.MaxSqlLength;
@@ -17,9 +18,14 @@ public sealed class SatsaviResourceLimits
     private int _maxFunctionArg = SatsaviLimits.MaxFunctionArg;
     private int _maxAttached = SatsaviLimits.MaxAttached;
     private int _maxVariableNumber = SatsaviLimits.MaxVariableNumber;
-    private int _version;
+    public SatsaviResourceLimits()
+    {
+    }
 
-    internal int Version => Volatile.Read(ref _version);
+    internal SatsaviResourceLimits(Action sqlLimitsChanged)
+    {
+        _sqlLimitsChanged = sqlLimitsChanged;
+    }
 
     public long QueryMemoryLimitBytes
     {
@@ -61,7 +67,6 @@ public sealed class SatsaviResourceLimits
         if (field == value)
             return;
         field = value;
-        Interlocked.Increment(ref _version);
     }
 
     private void SetPositive(ref int field, int value, string name)
@@ -71,7 +76,7 @@ public sealed class SatsaviResourceLimits
         if (field == value)
             return;
         field = value;
-        Interlocked.Increment(ref _version);
+        _sqlLimitsChanged?.Invoke();
     }
 
     private static void Positive(int value, string name)
