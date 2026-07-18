@@ -136,6 +136,8 @@ public class StringFunctionTests : IDisposable
     [Fact] public void Rpad() => Assert.Equal("hi000", DbHelper.Scalar(_conn, "SELECT rpad('hi',5,'0')"));
     [Fact] public void Repeat() => Assert.Equal("ababab", DbHelper.Scalar(_conn, "SELECT repeat('ab',3)"));
     [Fact] public void Reverse() => Assert.Equal("olleh", DbHelper.Scalar(_conn, "SELECT reverse('hello')"));
+    [Fact] public void Reverse_PreservesCombiningCharacterTextElements() => Assert.Equal("B🙂A\u0301", DbHelper.Scalar(_conn, "SELECT reverse('A\u0301🙂B')"));
+    [Fact] public void Reverse_PreservesEmojiGraphemeClusters() => Assert.Equal("B👨‍👩‍👧‍👦A", DbHelper.Scalar(_conn, "SELECT reverse('A👨‍👩‍👧‍👦B')"));
     [Fact] public void Space() => Assert.Equal("5", DbHelper.Scalar(_conn, "SELECT length(space(5))"));
     [Fact] public void Charindex() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT charindex('llo','hello')"));
     [Fact] public void Startswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT startswith('hello','he')"));

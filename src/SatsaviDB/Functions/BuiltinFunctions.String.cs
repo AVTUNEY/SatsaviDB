@@ -356,11 +356,20 @@ internal static partial class BuiltinFunctions
             }));
             return;
         }
-        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(s);
-        var elems = new System.Collections.Generic.List<string>(s.Length);
-        while (enumerator.MoveNext()) elems.Add((string)enumerator.Current);
-        elems.Reverse();
-        ctx.SetText(string.Concat(elems));
+        int[] elementStarts = StringInfo.ParseCombiningCharacters(s);
+        ctx.SetText(string.Create(s.Length, (s, elementStarts), static (destination, state) =>
+        {
+            int position = 0;
+            for (int i = state.elementStarts.Length - 1; i >= 0; i--)
+            {
+                int start = state.elementStarts[i];
+                int length = (i + 1 < state.elementStarts.Length
+                    ? state.elementStarts[i + 1]
+                    : state.s.Length) - start;
+                state.s.AsSpan(start, length).CopyTo(destination[position..]);
+                position += length;
+            }
+        }));
     }
 
     private static void Space(SatsaviContext ctx, Mem[] args)
