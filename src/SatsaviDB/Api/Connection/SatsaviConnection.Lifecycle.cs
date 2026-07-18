@@ -29,7 +29,7 @@ public sealed partial class SatsaviConnection
     /// </summary>
     public void Open()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
         if (_open) return;
 
         string dataSource = ParseDataSource();

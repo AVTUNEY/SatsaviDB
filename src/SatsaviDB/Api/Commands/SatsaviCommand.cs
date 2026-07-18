@@ -24,6 +24,8 @@ public sealed class SatsaviCommand : IDisposable
     private Action? _releaseReaderOperationCallback;
     private IDisposable? _readerWriterGate;
     private SatsaviConnection? _readerConnection;
+    private SatsaviConnection? _connection;
+    private SatsaviTransaction? _transaction;
     private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
@@ -69,6 +71,7 @@ public sealed class SatsaviCommand : IDisposable
         set
         {
             ThrowIfDisposed();
+            ArgumentNullException.ThrowIfNull(value);
             if (_commandText != value)
             {
                 _commandText = value;
@@ -80,13 +83,36 @@ public sealed class SatsaviCommand : IDisposable
         }
     }
     /// <summary>
-    /// Gets or sets connection.
+    /// Gets or sets the connection that owns command execution.
     /// </summary>
-    public SatsaviConnection? Connection { get; set; }
+    /// <remarks>
+    /// Assigning a different connection releases any active reader and prepared
+    /// statement so the next execution compiles against the new database.
+    /// </remarks>
+    public SatsaviConnection? Connection
+    {
+        get => _connection;
+        set
+        {
+            ThrowIfDisposed();
+            if (ReferenceEquals(_connection, value)) return;
+            ReleaseReader();
+            ReleaseCompiled();
+            _connection = value;
+        }
+    }
     /// <summary>
-    /// Gets or sets transaction.
+    /// Gets or sets the transaction associated with this command.
     /// </summary>
-    public SatsaviTransaction? Transaction { get; set; }
+    public SatsaviTransaction? Transaction
+    {
+        get => _transaction;
+        set
+        {
+            ThrowIfDisposed();
+            _transaction = value;
+        }
+    }
     /// <summary>
     /// Gets parameters.
     /// </summary>
@@ -551,15 +577,13 @@ public sealed class SatsaviCommand : IDisposable
     private void EnsureConnection()
     {
         ThrowIfDisposed();
-        if (Connection == null)
-            throw new InvalidOperationException("SatsaviCommand has no Connection.");
-        if (!Connection.IsOpen)
-            throw new InvalidOperationException("Connection is not open.");
+        var connection = SatsaviApiGuard.RequireCommandConnection(Connection);
+        SatsaviApiGuard.ThrowIfConnectionClosed(connection.IsOpen);
     }
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
     }
 
     internal void ResetForReuse()
@@ -593,8 +617,8 @@ public sealed class SatsaviCommand : IDisposable
         _readerWriterGate?.Dispose();
         _readerWriterGate = null;
         _readerConnection = null;
-        Connection = null;
-        Transaction = null;
+        _connection = null;
+        _transaction = null;
         Parameters.Clear();
     }
 

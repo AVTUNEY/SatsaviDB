@@ -25,7 +25,37 @@ public sealed class PublicApiLifecycleContractTests
     {
         using var connection = new SatsaviConnection(":memory:");
 
-        Assert.Throws<InvalidOperationException>(() => connection.CreateCommand("SELECT 1"));
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => connection.CreateCommand("SELECT 1"));
+        Assert.Equal("Connection is not open.", exception.Message);
+    }
+
+    [Fact]
+    public void DisposedConnection_PreservesDisposedBeforeClosedOrdering()
+    {
+        var connection = new SatsaviConnection(":memory:");
+        connection.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(connection.Open);
+        Assert.Throws<ObjectDisposedException>(() => connection.CreateCommand("SELECT 1"));
+        Assert.Throws<ObjectDisposedException>(() => connection.BeginTransaction());
+    }
+
+    [Fact]
+    public void Command_ValidatesDisposedConnectionAndMissingConnectionInOrder()
+    {
+        var unbound = new SatsaviCommand("SELECT 1");
+        var missing = Assert.Throws<InvalidOperationException>(unbound.ExecuteScalar);
+        Assert.Equal("SatsaviCommand has no Connection.", missing.Message);
+
+        unbound.Dispose();
+        Assert.Throws<ObjectDisposedException>(unbound.ExecuteScalar);
+        Assert.Throws<ObjectDisposedException>(() => unbound.CommandText = "SELECT 2");
+
+        using var closedConnection = new SatsaviConnection(":memory:");
+        using var bound = new SatsaviCommand("SELECT 1", closedConnection);
+        var closed = Assert.Throws<InvalidOperationException>(bound.ExecuteScalar);
+        Assert.Equal("Connection is not open.", closed.Message);
     }
 
     [Fact]
@@ -69,6 +99,24 @@ public sealed class PublicApiLifecycleContractTests
         Assert.Throws<InvalidOperationException>(committed.Commit);
         committed.Rollback();
         Assert.Equal(1L, connection.ExecuteScalar("SELECT COUNT(*) FROM lifecycle_rows"));
+    }
+
+    [Fact]
+    public void Transaction_RejectsNestedAndCompletedOperationsConsistently()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+
+        var nested = Assert.Throws<InvalidOperationException>(
+            () => connection.BeginTransaction());
+        Assert.Equal("A transaction is already active.", nested.Message);
+
+        transaction.Rollback();
+        var completed = Assert.Throws<InvalidOperationException>(transaction.Commit);
+        Assert.Equal("Transaction is no longer active.", completed.Message);
+        completed = Assert.Throws<InvalidOperationException>(() => transaction.Save("after_end"));
+        Assert.Equal("Transaction is no longer active.", completed.Message);
     }
 
     [Fact]

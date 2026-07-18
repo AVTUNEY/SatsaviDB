@@ -1,21 +1,30 @@
 namespace SatsaviDB;
 
-using SatsaviDB.Infrastructure.Memory;
-
 /// <summary>
 /// Represents a named or positional value bound to a command.
 /// </summary>
 /// <remarks>
 /// Typed setters avoid boxing primitive values on repeated bindings. Text and
 /// blob values remain owned by the caller and must not be mutated while their
-/// command is executing.
+/// command is executing. A parameter remains a valid caller-owned object after
+/// removal from or clearing of a parameter collection.
 /// </remarks>
 public sealed class SatsaviParameter
 {
+    private string _parameterName = string.Empty;
+
     /// <summary>
     /// Gets or sets parameter name.
     /// </summary>
-    public string ParameterName { get; set; } = string.Empty;
+    public string ParameterName
+    {
+        get => _parameterName;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _parameterName = value;
+        }
+    }
 
     private object? _value;
     /// <summary>
@@ -149,7 +158,11 @@ public sealed class SatsaviParameter
 /// <summary>
 /// Represents the mutable parameter bindings owned by a command.
 /// </summary>
-/// <remarks>The collection is not thread-safe and must not be modified during execution.</remarks>
+/// <remarks>
+/// The collection is not thread-safe and must not be modified during execution.
+/// Removing or clearing entries does not mutate the parameter objects previously
+/// returned to the caller.
+/// </remarks>
 public sealed class SatsaviParameterCollection
 {
     private readonly System.Collections.Generic.List<SatsaviParameter> _list = new();
@@ -167,21 +180,37 @@ public sealed class SatsaviParameterCollection
     /// Gets indexed value.
     /// </summary>
     public SatsaviParameter this[string name]
-        => _list.Find(p => string.Equals(p.ParameterName, name,
-               StringComparison.OrdinalIgnoreCase))
-           ?? throw new KeyNotFoundException(name);
+    {
+        get
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            return _list.Find(p => string.Equals(p.ParameterName, name,
+                       StringComparison.OrdinalIgnoreCase))
+                   ?? throw new KeyNotFoundException(name);
+        }
+    }
 
     /// <summary>
     /// Performs the add operation.
     /// </summary>
-    public SatsaviParameter Add(SatsaviParameter p) { _list.Add(p); return p; }
+    public SatsaviParameter Add(SatsaviParameter p)
+    {
+        ArgumentNullException.ThrowIfNull(p);
+        _list.Add(p);
+        return p;
+    }
 
     /// <summary>
-    /// Performs the add with value operation.
+    /// Creates, adds, and returns a new caller-owned parameter.
     /// </summary>
+    /// <remarks>
+    /// This convenience method allocates the returned parameter. For repeated
+    /// execution, retain that parameter and update it through a typed setter.
+    /// </remarks>
     public SatsaviParameter AddWithValue(string name, object? value)
     {
-        var p = SatsaviParameterPool.Rent();
+        ArgumentNullException.ThrowIfNull(name);
+        var p = new SatsaviParameter();
         p.ParameterName = name;
         switch (value)
         {
@@ -228,12 +257,10 @@ public sealed class SatsaviParameterCollection
     }
 
     /// <summary>
-    /// Removes all current entries.
+    /// Removes all entries without mutating the removed parameter objects.
     /// </summary>
     public void Clear()
     {
-        foreach (var p in _list)
-            SatsaviParameterPool.Return(p);
         _list.Clear();
     }
 
@@ -241,8 +268,11 @@ public sealed class SatsaviParameterCollection
     /// Performs the contains operation.
     /// </summary>
     public bool Contains(string name)
-        => _list.Exists(p => string.Equals(p.ParameterName, name,
-               StringComparison.OrdinalIgnoreCase));
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return _list.Exists(p => string.Equals(p.ParameterName, name,
+            StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// Gets all.

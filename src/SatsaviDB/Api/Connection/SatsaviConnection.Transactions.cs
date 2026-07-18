@@ -22,6 +22,7 @@ public sealed partial class SatsaviConnection
     public SatsaviCommand CreateCommand(string sql)
     {
         EnsureOpen();
+        ArgumentNullException.ThrowIfNull(sql);
         var cmd = SatsaviCommandPool.Rent();
         cmd.CommandText = sql;
         cmd.Connection = this;
@@ -35,8 +36,8 @@ public sealed partial class SatsaviConnection
         TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
     {
         EnsureOpen();
-        if (InExplicitTransaction || _currentTransaction?.IsActive == true)
-            throw new InvalidOperationException("A transaction is already active.");
+        SatsaviApiGuard.ThrowIfTransactionAlreadyActive(
+            InExplicitTransaction || _currentTransaction?.IsActive == true);
 
         BeginTransactionDirect(level);
         _currentTransaction = new SatsaviTransaction(this, level);
@@ -64,8 +65,8 @@ public sealed partial class SatsaviConnection
     internal void BeginTransactionDirect(TransactionIsolationLevel level)
     {
         EnsureOpen();
-        if (InExplicitTransaction || _currentTransaction?.IsActive == true)
-            throw new InvalidOperationException("A transaction is already active.");
+        SatsaviApiGuard.ThrowIfTransactionAlreadyActive(
+            InExplicitTransaction || _currentTransaction?.IsActive == true);
 
         int wrflag = level switch
         {
@@ -87,8 +88,8 @@ public sealed partial class SatsaviConnection
     internal void CommitTransactionDirect()
     {
         EnsureOpen();
-        if (!InExplicitTransaction && _currentTransaction?.IsActive != true)
-            throw new InvalidOperationException("No transaction is active.");
+        SatsaviApiGuard.ThrowIfNoActiveTransaction(
+            InExplicitTransaction || _currentTransaction?.IsActive == true);
 
         try
         {
@@ -130,8 +131,8 @@ public sealed partial class SatsaviConnection
     internal void RollbackTransactionDirect()
     {
         EnsureOpen();
-        if (!InExplicitTransaction && _currentTransaction?.IsActive != true)
-            throw new InvalidOperationException("No transaction is active.");
+        SatsaviApiGuard.ThrowIfNoActiveTransaction(
+            InExplicitTransaction || _currentTransaction?.IsActive == true);
 
         try
         {

@@ -83,8 +83,7 @@ public sealed class SatsaviTransaction : IDisposable
 
     private void CheckActive()
     {
-        if (!IsActive)
-            throw new InvalidOperationException("Transaction is no longer active.");
+        SatsaviApiGuard.ThrowIfTransactionInactive(IsActive);
     }
 
     private void Finish()

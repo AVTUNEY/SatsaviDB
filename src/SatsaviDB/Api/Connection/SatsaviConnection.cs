@@ -1391,9 +1391,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
     private void EnsureOpen()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_open)
-            throw new InvalidOperationException("Connection is not open.");
+        SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
+        SatsaviApiGuard.ThrowIfConnectionClosed(_open);
     }
 
     internal void PerformVacuum()
