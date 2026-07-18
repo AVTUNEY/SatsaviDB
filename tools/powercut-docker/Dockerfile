@@ -6,8 +6,8 @@ RUN apt-get update \
 
 WORKDIR /src
 COPY . .
-RUN dotnet restore SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj \
-    && dotnet publish SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj \
+RUN dotnet restore tools/SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj \
+    && dotnet publish tools/SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj \
         -c Release --no-restore -o /opt/satsavi-probe
 
 RUN chmod +x /src/tools/powercut-docker/run-ext4-device-loss.sh

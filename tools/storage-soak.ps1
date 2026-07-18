@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 if ($DurationMinutes -lt 1) { throw "DurationMinutes must be at least 1." }
 
 if (-not $NoBuild) {
-    dotnet build "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-restore -v minimal
+    dotnet build "tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-restore -v minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -19,7 +19,7 @@ $filter = "FullyQualifiedName~SeededProcesses_WritersReadersAndCheckpointsPreser
 while ([DateTime]::UtcNow -lt $deadline) {
     $iteration++
     Write-Host "Storage soak iteration $iteration"
-    dotnet test "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
+    dotnet test "tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
         --filter $filter --logger "console;verbosity=minimal"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

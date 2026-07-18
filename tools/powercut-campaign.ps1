@@ -12,7 +12,7 @@ $ErrorActionPreference = "Stop"
 if ($Iterations -lt 1) { throw "Iterations must be at least 1." }
 
 if (-not $NoBuild) {
-    dotnet build "SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" `
+    dotnet build "tools/SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" `
         -c $Configuration --no-restore -v minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -24,7 +24,7 @@ if ([string]::IsNullOrWhiteSpace($WorkingDirectory)) {
 [IO.Directory]::CreateDirectory($WorkingDirectory) | Out-Null
 
 $probe = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot `
-    "../SatsaviDB.MultiProcessProbe/bin/$Configuration/net10.0/SatsaviDB.MultiProcessProbe.dll"))
+    "SatsaviDB.MultiProcessProbe/bin/$Configuration/net10.0/SatsaviDB.MultiProcessProbe.dll"))
 $database = Join-Path $WorkingDirectory "powercut.satsavi"
 $ledger = Join-Path $WorkingDirectory "acknowledged.log"
 $random = [Random]::new($Seed)

@@ -20,8 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../SatsaviDB/SatsaviDB.csproj" />
-    <ProjectReference Include="../SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/SatsaviDB/SatsaviDB.csproj" />
+    <ProjectReference Include="../../tools/SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>

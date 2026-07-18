@@ -13,7 +13,7 @@ if ($DifferentialIterations -lt 1) { throw "DifferentialIterations must be at le
 if ($TransactionSteps -lt 1) { throw "TransactionSteps must be at least 1." }
 
 if (-not $NoBuild) {
-    dotnet build "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-restore -v minimal
+    dotnet build "tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-restore -v minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -31,7 +31,7 @@ try {
         $env:SATSAVI_TRANSACTION_STEPS = "$TransactionSteps"
 
         Write-Host "Hardening seed $seed ($($index + 1)/$Seeds)"
-        dotnet test "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
+        dotnet test "tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
             --filter "FullyQualifiedName~GeneratedMutationAndQueryCampaign_MatchesSqlite|FullyQualifiedName~RandomizedTransactions_MatchReferenceModel" `
             --logger "console;verbosity=minimal"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -27,7 +27,7 @@ $rows = switch ($Profile) {
 }
 
 if (-not $NoBuild) {
-    dotnet build "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
+    dotnet build "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
         -c $Configuration --no-restore -v minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -48,7 +48,7 @@ $reportPath = Join-Path $resolvedOutput $(if ($ReadersOnly) {
 })
 
 $scaleArgs = @(
-    "run", "--project", "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj",
+    "run", "--project", "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj",
     "-c", $Configuration, "--no-build", "--", "--scale",
     "--rows", $rows, "--cache-pages", $CachePages,
     "--reader-cache-pages", $ReaderCachePages,

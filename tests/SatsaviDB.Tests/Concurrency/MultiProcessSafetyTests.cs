@@ -319,6 +319,8 @@ public sealed class MultiProcessSafetyTests : IDisposable
             "..",
             "..",
             "..",
+            "..",
+            "tools",
             "SatsaviDB.MultiProcessProbe",
             "bin",
             configuration,

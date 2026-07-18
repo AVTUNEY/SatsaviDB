@@ -28,7 +28,7 @@ if (-not $NoBuild) {
 }
 
 Invoke-Gate "Complete test suite" {
-    dotnet test "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration `
+    dotnet test "tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration `
         --no-build --logger "console;verbosity=minimal"
 }
 
