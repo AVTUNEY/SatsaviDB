@@ -46,6 +46,37 @@ internal static class SatsaviApiGuard
             ThrowTransactionInactive();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ThrowIfReaderClosed(bool isOpen)
+    {
+        if (!isOpen)
+            ThrowReaderClosed();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ValidateReaderOrdinal(bool isOpen, int ordinal, int fieldCount)
+    {
+        if (!isOpen)
+            ThrowReaderClosed();
+        if ((uint)ordinal >= (uint)fieldCount)
+            ThrowReaderOrdinalOutOfRange(ordinal, fieldCount);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ValidateReaderValueAccess(
+        bool isOpen,
+        bool hasCurrentRow,
+        int ordinal,
+        int fieldCount)
+    {
+        if (!isOpen)
+            ThrowReaderClosed();
+        if (!hasCurrentRow)
+            ThrowReaderHasNoCurrentRow();
+        if ((uint)ordinal >= (uint)fieldCount)
+            ThrowReaderOrdinalOutOfRange(ordinal, fieldCount);
+    }
+
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowConnectionClosed()
@@ -70,4 +101,22 @@ internal static class SatsaviApiGuard
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowTransactionInactive()
         => throw new InvalidOperationException("Transaction is no longer active.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowReaderClosed()
+        => throw new InvalidOperationException("Data reader is closed.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowReaderHasNoCurrentRow()
+        => throw new InvalidOperationException("No current row is available.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowReaderOrdinalOutOfRange(int ordinal, int fieldCount)
+        => throw new ArgumentOutOfRangeException(
+            nameof(ordinal),
+            ordinal,
+            $"Ordinal must be between 0 and {fieldCount - 1}.");
 }
