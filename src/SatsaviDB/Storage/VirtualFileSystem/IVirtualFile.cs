@@ -9,7 +9,9 @@ namespace SatsaviDB.IO;
 /// lock transitions and synchronization ordering across processes where the
 /// backing store supports them. Ordinary storage failures are returned as
 /// <see cref="ResultCode"/> values. Dispose releases the file and all associated
-/// locks, mappings, and operating-system resources.
+/// locks, mappings, and operating-system resources. For reads and writes,
+/// <c>count</c> must be non-negative and no greater than the supplied span
+/// length, and <c>offset</c> must be non-negative.
 /// </remarks>
 public interface IVirtualFile : IDisposable
 {
@@ -17,11 +19,13 @@ public interface IVirtualFile : IDisposable
     /// <summary>
     /// Reads exactly the requested byte range or reports a short-read result.
     /// </summary>
+    /// <remarks>A short read copies the available prefix and clears the unread tail.</remarks>
     ResultCode Read(Span<byte> buf, int count, long offset);
 
     /// <summary>
     /// Writes the requested byte range at the specified file offset.
     /// </summary>
+    /// <remarks><see cref="ResultCode.OK"/> means all requested bytes were accepted.</remarks>
     ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset);
 
     /// <summary>
@@ -72,6 +76,7 @@ public interface IVirtualFile : IDisposable
     /// <summary>
     /// Maps or obtains a shared-memory region used by WAL coordination.
     /// </summary>
+    /// <remarks>The returned memory remains valid until unmap or disposal.</remarks>
     ResultCode ShmMap(int region, int regionSize, bool extend, out Memory<byte> memory);
 
     /// <summary>

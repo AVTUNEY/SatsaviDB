@@ -43,10 +43,15 @@ public sealed class MemoryVfs : IVirtualFileSystem
             using var _ = _lock.Lock();
             if (!_shared.TryGetValue(path, out var store))
             {
+                if ((flags & OpenFlags.Create) == 0)
+                    return ResultCode.CantOpen;
                 store = new MemStore(path);
                 _shared[path] = store;
             }
-            store.AddRef();
+            else
+            {
+                store.AddRef();
+            }
             file = new MemoryFile(store);
             return ResultCode.OK;
         }
@@ -133,6 +138,7 @@ internal sealed class MemStore
     public long MaxSize = long.MaxValue;
 
     private int _rdLocks;
+    private bool _reservedLock;
     private bool _wrLock;
     private readonly object _sync = new();
 
@@ -141,54 +147,67 @@ internal sealed class MemStore
     public void AddRef() { Interlocked.Increment(ref _refCount); }
     public int Release() => Interlocked.Decrement(ref _refCount);
 
-    public long Size => _size;
+    public long Size { get { lock (_sync) return _size; } }
 
     public ResultCode Read(Span<byte> buf, int count, long offset)
     {
-        if (offset + count > _size)
+        lock (_sync)
         {
-            long avail = Math.Max(0, _size - offset);
-            if (avail > 0) _data.AsSpan((int)offset, (int)avail).CopyTo(buf);
-            buf.Slice((int)avail, count - (int)avail).Clear();
-            return (ResultCode)ExtendedResultCode.IoErrShortRead;
+            if (offset + count > _size)
+            {
+                long avail = Math.Max(0, _size - offset);
+                if (avail > 0) _data.AsSpan((int)offset, (int)avail).CopyTo(buf);
+                buf.Slice((int)avail, count - (int)avail).Clear();
+                return (ResultCode)ExtendedResultCode.IoErrShortRead;
+            }
+            _data.AsSpan((int)offset, count).CopyTo(buf);
+            return ResultCode.OK;
         }
-        _data.AsSpan((int)offset, count).CopyTo(buf);
-        return ResultCode.OK;
     }
 
     public ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset)
     {
-        long needed = offset + count;
-        if (needed > MaxSize) return ResultCode.Full;
-        EnsureCapacity(needed);
-        buf.Slice(0, count).CopyTo(_data.AsSpan((int)offset));
-        if (needed > _size) _size = needed;
-        return ResultCode.OK;
+        lock (_sync)
+        {
+            long needed = offset + count;
+            if (needed > MaxSize) return ResultCode.Full;
+            EnsureCapacity(needed);
+            buf.Slice(0, count).CopyTo(_data.AsSpan((int)offset));
+            if (needed > _size) _size = needed;
+            return ResultCode.OK;
+        }
     }
 
     public ResultCode Truncate(long size)
     {
-        if (size < _size)
+        lock (_sync)
         {
-            _data.AsSpan((int)size, (int)(_size - size)).Clear();
+            if (size < _size)
+                _data.AsSpan((int)size, (int)(_size - size)).Clear();
+            _size = size;
+            return ResultCode.OK;
         }
-        _size = size;
-        return ResultCode.OK;
     }
 
     public (byte[] Data, long Size) TakeSnapshot()
     {
-        var snap = new byte[(int)_size];
-        if (_size > 0) _data.AsSpan(0, (int)_size).CopyTo(snap);
-        return (snap, _size);
+        lock (_sync)
+        {
+            var snap = new byte[(int)_size];
+            if (_size > 0) _data.AsSpan(0, (int)_size).CopyTo(snap);
+            return (snap, _size);
+        }
     }
 
     public void RestoreSnapshot(byte[] data, long size)
     {
-        if (size > 0) EnsureCapacity(size);
-        if (size > 0) data.AsSpan(0, (int)size).CopyTo(_data.AsSpan(0, (int)size));
-        if (size < _size) _data.AsSpan((int)size, (int)(_size - size)).Clear();
-        _size = size;
+        lock (_sync)
+        {
+            if (size > 0) EnsureCapacity(size);
+            if (size > 0) data.AsSpan(0, (int)size).CopyTo(_data.AsSpan(0, (int)size));
+            if (size < _size) _data.AsSpan((int)size, (int)(_size - size)).Clear();
+            _size = size;
+        }
     }
 
     private void EnsureCapacity(long needed)
@@ -205,7 +224,7 @@ internal sealed class MemStore
             return requested switch
             {
                 LockType.Shared => !_wrLock && Inc(ref _rdLocks),
-                LockType.Reserved => !_wrLock,
+                LockType.Reserved => !_reservedLock && !_wrLock && Set(ref _reservedLock),
                 LockType.Exclusive => _rdLocks <= 1 && !_wrLock && Set(ref _wrLock),
                 _ => true,
             };
@@ -217,12 +236,13 @@ internal sealed class MemStore
         lock (_sync)
         {
             if (from >= LockType.Exclusive && to < LockType.Exclusive) _wrLock = false;
+            if (from >= LockType.Reserved && to < LockType.Reserved) _reservedLock = false;
             if (from >= LockType.Shared && to < LockType.Shared)
                 _rdLocks = Math.Max(0, _rdLocks - 1);
         }
     }
 
-    public bool HasWriteLock() { lock (_sync) return _wrLock; }
+    public bool HasWriteLock() { lock (_sync) return _reservedLock || _wrLock; }
 
     private static bool Inc(ref int v) { v++; return true; }
     private static bool Set(ref bool b) { b = true; return true; }

@@ -41,7 +41,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
                 return ResultCode.OK;
             }
 
-            var mode = FileMode.OpenOrCreate;
+            var mode = (flags & OpenFlags.Create) != 0
+                ? FileMode.OpenOrCreate
+                : FileMode.Open;
             var access = FileAccess.ReadWrite;
             var share = FileShare.ReadWrite | FileShare.Delete;
             var options = FileOptions.None;

@@ -13,8 +13,11 @@ public sealed class CountingVfs : IVirtualFileSystem
     /// <summary>
     /// Initializes a new instance of the counting vfs type.
     /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="inner"/> or <paramref name="metrics"/> is null.</exception>
     public CountingVfs(IVirtualFileSystem inner, CountingVfsMetrics metrics)
     {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(metrics);
         _inner = inner;
         _metrics = metrics;
     }

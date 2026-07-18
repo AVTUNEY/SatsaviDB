@@ -25,6 +25,10 @@ public interface IVirtualFileSystem
     /// <summary>
     /// Opens a file and reports the flags actually granted by the implementation.
     /// </summary>
+    /// <remarks>
+    /// Return <see cref="ResultCode.OK"/> only with a non-null file. Do not
+    /// create a missing named path unless <see cref="OpenFlags.Create"/> is set.
+    /// </remarks>
     ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut);
 
     /// <summary>
