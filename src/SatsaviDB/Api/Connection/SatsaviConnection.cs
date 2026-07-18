@@ -204,10 +204,15 @@ public sealed partial class SatsaviConnection : IDisposable
     /// <summary>
     /// Gets or sets background wal checkpoint.
     /// </summary>
+    /// <remarks>Changes affect subsequent automatic checkpoint decisions.</remarks>
     public bool BackgroundWalCheckpoint { get; set; }
     /// <summary>
     /// Gets or sets diagnostic listener.
     /// </summary>
+    /// <remarks>
+    /// The listener runs synchronously on the operation thread. Listener
+    /// exceptions are isolated and never change database behavior.
+    /// </remarks>
     public Action<SatsaviDiagnosticEvent>? DiagnosticListener { get; set; }
     /// <summary>
     /// Gets or sets group commit delay milliseconds.
@@ -235,10 +240,17 @@ public sealed partial class SatsaviConnection : IDisposable
     /// without an fsync per transaction, improving latency while allowing the
     /// newest commits to be lost after an operating-system or power failure.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The assigned value is not a supported durability mode.</exception>
     public SatsaviDurabilityMode DurabilityMode
     {
         get => (SatsaviDurabilityMode)Synchronous;
-        set => Synchronous = (int)value;
+        set
+        {
+            if ((uint)value > (uint)SatsaviDurabilityMode.Extra)
+                throw new ArgumentOutOfRangeException(
+                    nameof(value), value, "Unsupported durability mode.");
+            Synchronous = (int)value;
+        }
     }
     /// <summary>
     /// Gets or sets verify integrity on open.
@@ -1098,6 +1110,11 @@ public sealed partial class SatsaviConnection : IDisposable
     /// <summary>
     /// Performs the backup database operation.
     /// </summary>
+    /// <remarks>
+    /// The copy is staged and atomically replaces an existing backup file only
+    /// after successful completion. Cancellation is cooperative and never
+    /// publishes the staging file.
+    /// </remarks>
     public void BackupDatabase(
         string destinationPath,
         IProgress<SatsaviBackupProgress>? progress = null,
@@ -1192,12 +1209,20 @@ public sealed partial class SatsaviConnection : IDisposable
     /// <summary>
     /// Performs the checkpoint operation.
     /// </summary>
+    /// <remarks>
+    /// Cancellation is observed before and after the synchronous storage
+    /// checkpoint; it does not interrupt a checkpoint already inside the VFS.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode"/> is not supported.</exception>
     public SatsaviCheckpointResult Checkpoint(
         SatsaviCheckpointMode mode = SatsaviCheckpointMode.Passive,
         IProgress<SatsaviCheckpointProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         EnsureOpen();
+        if ((uint)mode > (uint)SatsaviCheckpointMode.Truncate)
+            throw new ArgumentOutOfRangeException(
+                nameof(mode), mode, "Unsupported checkpoint mode.");
         EnterOperation();
         try
         {
@@ -1283,6 +1308,10 @@ public sealed partial class SatsaviConnection : IDisposable
     /// <summary>
     /// Performs the restore database operation.
     /// </summary>
+    /// <remarks>
+    /// Restore publishes only a validated staging copy and never overwrites an
+    /// existing destination. Cancellation removes unpublished staging files.
+    /// </remarks>
     public static void RestoreDatabase(
         string backupPath,
         string destinationPath,

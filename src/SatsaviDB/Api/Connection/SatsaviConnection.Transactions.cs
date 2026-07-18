@@ -32,10 +32,15 @@ public sealed partial class SatsaviConnection
     /// <summary>
     /// Performs the begin transaction operation.
     /// </summary>
+    /// <remarks>The returned transaction is owned by this connection; only one may be active.</remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="level"/> is not supported.</exception>
     public SatsaviTransaction BeginTransaction(
         TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
     {
         EnsureOpen();
+        if ((uint)level > (uint)TransactionIsolationLevel.Exclusive)
+            throw new ArgumentOutOfRangeException(
+                nameof(level), level, "Unsupported transaction isolation level.");
         SatsaviApiGuard.ThrowIfTransactionAlreadyActive(
             InExplicitTransaction || _currentTransaction?.IsActive == true);
 

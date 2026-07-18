@@ -9,8 +9,15 @@ public sealed partial class SatsaviConnection
     /// <summary>
     /// Initializes a new instance of the satsavi connection type.
     /// </summary>
+    /// <remarks>
+    /// Construction does not perform I/O. Configure integrity verification,
+    /// resource limits, cache sizing, durability, and lock timing before
+    /// calling <see cref="Open"/> when they must govern database opening.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionString"/> is null.</exception>
     public SatsaviConnection(string connectionString)
     {
+        ArgumentNullException.ThrowIfNull(connectionString);
         ConnectionString = connectionString;
         ResourceLimits = new SatsaviResourceLimits(ClearQueryPlanCache);
         _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
@@ -27,6 +34,7 @@ public sealed partial class SatsaviConnection
     /// <summary>
     /// Opens the requested resource.
     /// </summary>
+    /// <remarks>This synchronous method is idempotent but cannot reopen a disposed connection.</remarks>
     public void Open()
     {
         SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
