@@ -439,7 +439,7 @@ internal static partial class BuiltinFunctions
         string close = StrVal(args[3]) ?? "</b>";
 
         if (tableName == null) { ctx.SetNull(); return; }
-        if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetNull(); return; }
+        if (ctx.Db is not SatsaviConnection conn) { ctx.SetNull(); return; }
 
         var query = conn.LastFtsQuery;
         var ti = conn.Schema.FindTable(tableName);
@@ -568,8 +568,8 @@ internal static partial class BuiltinFunctions
         var text = args[0].Z != null
             ? System.Text.Encoding.UTF8.GetString(args[0].Z!, 0, args[0].N)
             : "";
-        var tokens = global::SatsaviDB.Compiler.FtsIndex.Tokenize(text)
-            .Select(t => global::SatsaviDB.Compiler.FtsIndex.PorterStem(t));
+        var tokens = FtsIndex.Tokenize(text)
+            .Select(t => FtsIndex.PorterStem(t));
         ctx.SetText(string.Join(" ", tokens));
     }
 }
