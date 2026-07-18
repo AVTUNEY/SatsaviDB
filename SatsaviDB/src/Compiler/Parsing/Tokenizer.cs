@@ -9,8 +9,14 @@ namespace SatsaviDB.Compiler;
 public sealed class SatsaviParseException : Exception
 {
     public int Position { get; }
-    public SatsaviParseException(string message, int position = 0)
-        : base(message) => Position = position;
+    public ResultCode ResultCode { get; }
+    public SatsaviParseException(string message, int position = 0,
+        ResultCode resultCode = ResultCode.Error)
+        : base(message)
+    {
+        Position = position;
+        ResultCode = resultCode;
+    }
 }
 
 public sealed class Tokenizer

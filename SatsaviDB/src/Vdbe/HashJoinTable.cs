@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using SatsaviDB.Utils.Memory;
 
 namespace SatsaviDB.Vdbe;
 
@@ -16,6 +17,8 @@ public class HashJoinTable
     private int _rowCapacity;
     private long _rowCount;
     private long _memoryUsage;
+    private ExecutionMemoryBudget? _memoryBudget;
+    private long _reservedBytes;
 
     private BucketState? _currentMatchBucket;
     private int _currentMatchNode;
@@ -56,26 +59,40 @@ public class HashJoinTable
 
     public void Insert(ulong hashKey, RowData row)
     {
-        EnsureRowCapacity();
-        int node = (int)_rowCount;
-        _rows[node] = row;
-        _next[node] = -1;
-
-        if (_buckets.TryGetValue(hashKey, out var bucket))
+        long rowBytes = Math.Max(row.EstimatedMemoryUsage, 1);
+        _memoryBudget?.Reserve(rowBytes, "hash table row");
+        _reservedBytes += rowBytes;
+        try
         {
-            _next[bucket.Tail] = node;
-            _buckets[hashKey] = new BucketState(bucket.Head, node, bucket.Count + 1);
-        }
-        else
-        {
-            _buckets[hashKey] = new BucketState(node);
-        }
+            EnsureRowCapacity();
+            int node = (int)_rowCount;
+            _rows[node] = row;
+            _next[node] = -1;
 
-        _rowCount++;
-        _memoryUsage += row.EstimatedMemoryUsage;
+            if (_buckets.TryGetValue(hashKey, out var bucket))
+            {
+                _next[bucket.Tail] = node;
+                _buckets[hashKey] = new BucketState(bucket.Head, node, bucket.Count + 1);
+            }
+            else
+            {
+                _buckets[hashKey] = new BucketState(node);
+            }
+
+            _rowCount++;
+            _memoryUsage += row.EstimatedMemoryUsage;
+        }
+        catch
+        {
+            _memoryBudget?.Release(rowBytes);
+            _reservedBytes -= rowBytes;
+            throw;
+        }
     }
 
     public static object?[] RentValues(int count) => s_valuesPool.Rent(count);
+    internal static void ReturnValues(object?[] values) =>
+        s_valuesPool.Return(values, clearArray: true);
 
     public IReadOnlyList<RowData>? Lookup(ulong hashKey)
     {
@@ -174,6 +191,9 @@ public class HashJoinTable
         _buckets.Clear();
         _rowCount = 0;
         _memoryUsage = 0;
+        _memoryBudget?.Release(_reservedBytes);
+        _reservedBytes = 0;
+        _memoryBudget = null;
         _currentMatchBucket = null;
         _currentMatchNode = -1;
         _currentMatchOrdinal = -1;
@@ -182,6 +202,13 @@ public class HashJoinTable
         _isOuterJoin = false;
         Array.Clear(_rows, 0, usedRows);
         Array.Fill(_next, -1, 0, usedRows);
+    }
+
+    internal void AttachMemoryBudget(ExecutionMemoryBudget? budget)
+    {
+        if (_rowCount != 0 || _reservedBytes != 0)
+            throw new InvalidOperationException("Cannot replace a hash table memory budget while rows are retained.");
+        _memoryBudget = budget;
     }
 
     private void EnsureRowCapacity()

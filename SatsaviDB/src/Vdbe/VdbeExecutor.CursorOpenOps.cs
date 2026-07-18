@@ -140,6 +140,7 @@ public sealed partial class VdbeExecutor
             cur.IsEphemeral = true;
             cur.NullRow = true;
             cur.EphRows = EphemeralRowListPool.Rent();
+            cur.AttachEphemeralMemoryBudget((_v.Db as SatsaviConnection)?.ExecutionMemory);
             cur.EphReadIdx = -1;
             cur.ARow = null;
             cur.CacheStatus = uint.MaxValue;

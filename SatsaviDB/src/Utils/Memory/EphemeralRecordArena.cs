@@ -30,6 +30,8 @@ internal sealed class EphemeralRecordArena : IPoolable
     private readonly List<EphemeralRecordSlice> _records = new();
     private byte[]? _currentChunk;
     private int _currentOffset;
+    private ExecutionMemoryBudget? _memoryBudget;
+    private long _reservedBytes;
 
     internal int Count => _records.Count;
 
@@ -38,23 +40,35 @@ internal sealed class EphemeralRecordArena : IPoolable
         if (length <= 0)
             throw new ArgumentOutOfRangeException(nameof(length));
 
-        if (length > DefaultChunkSize / 2)
-        {
-            byte[] dedicated = ArrayPool<byte>.Shared.Rent(length);
-            _chunks.Add(dedicated);
-            return new EphemeralRecordSlice(dedicated, 0, length);
-        }
+        _memoryBudget?.Reserve(length, "ephemeral record");
+        _reservedBytes += length;
 
-        if (_currentChunk == null || _currentChunk.Length - _currentOffset < length)
+        try
         {
-            _currentChunk = ArrayPool<byte>.Shared.Rent(DefaultChunkSize);
-            _chunks.Add(_currentChunk);
-            _currentOffset = 0;
-        }
+            if (length > DefaultChunkSize / 2)
+            {
+                byte[] dedicated = ArrayPool<byte>.Shared.Rent(length);
+                _chunks.Add(dedicated);
+                return new EphemeralRecordSlice(dedicated, 0, length);
+            }
 
-        var slice = new EphemeralRecordSlice(_currentChunk, _currentOffset, length);
-        _currentOffset += length;
-        return slice;
+            if (_currentChunk == null || _currentChunk.Length - _currentOffset < length)
+            {
+                _currentChunk = ArrayPool<byte>.Shared.Rent(DefaultChunkSize);
+                _chunks.Add(_currentChunk);
+                _currentOffset = 0;
+            }
+
+            var slice = new EphemeralRecordSlice(_currentChunk, _currentOffset, length);
+            _currentOffset += length;
+            return slice;
+        }
+        catch
+        {
+            _memoryBudget?.Release(length);
+            _reservedBytes -= length;
+            throw;
+        }
     }
 
     internal void Commit(EphemeralRecordSlice record) => _records.Add(record);
@@ -65,6 +79,7 @@ internal sealed class EphemeralRecordArena : IPoolable
             record.Offset + record.Length == _currentOffset)
         {
             _currentOffset = record.Offset;
+            ReleaseReservation(record.Length);
             return;
         }
 
@@ -75,6 +90,7 @@ internal sealed class EphemeralRecordArena : IPoolable
         {
             _chunks.RemoveAt(lastChunkIndex);
             ArrayPool<byte>.Shared.Return(record.Buffer);
+            ReleaseReservation(record.Length);
         }
     }
 
@@ -101,11 +117,26 @@ internal sealed class EphemeralRecordArena : IPoolable
         _records.Clear();
         _currentChunk = null;
         _currentOffset = 0;
+        ReleaseReservation(_reservedBytes);
+        _memoryBudget = null;
 
         if (_records.Capacity > MaximumRetainedRecordCapacity)
             _records.Capacity = 0;
         if (_chunks.Capacity > MaximumRetainedChunkCapacity)
             _chunks.Capacity = 0;
+    }
+
+    internal void AttachMemoryBudget(ExecutionMemoryBudget? budget)
+    {
+        if (_reservedBytes != 0 || _records.Count != 0 || _chunks.Count != 0)
+            throw new InvalidOperationException("Cannot replace an ephemeral arena memory budget while records are retained.");
+        _memoryBudget = budget;
+    }
+
+    private void ReleaseReservation(long bytes)
+    {
+        _memoryBudget?.Release(bytes);
+        _reservedBytes -= bytes;
     }
 }
 

@@ -5,6 +5,7 @@ namespace SatsaviDB.Vdbe;
 internal sealed class EphemeralCursorStore
 {
     private int _referenceCount;
+    private ExecutionMemoryBudget? _memoryBudget;
 
     internal EphemeralCursorStore()
     {
@@ -32,7 +33,14 @@ internal sealed class EphemeralCursorStore
         if (Rows.Count != 0)
             throw new InvalidOperationException("Cannot enable arena storage after list rows have been added.");
         Arena = EphemeralRecordArenaPool.Rent();
+        Arena.AttachMemoryBudget(_memoryBudget);
         return Arena;
+    }
+
+    internal void AttachMemoryBudget(ExecutionMemoryBudget? budget)
+    {
+        _memoryBudget = budget;
+        Arena?.AttachMemoryBudget(budget);
     }
 
     internal ReadOnlySpan<byte> GetRowSpan(int index)
@@ -72,6 +80,7 @@ internal sealed class EphemeralCursorStore
         Rows = null!;
         EphemeralRecordArenaPool.Return(Arena);
         Arena = null;
+        _memoryBudget = null;
         EphemeralRowFingerprintListPool.Return(RowFingerprints as EphemeralRowFingerprintList);
         RowFingerprints = null;
         EphemeralSetPool.Return(ValueSet as EphemeralStringSet);

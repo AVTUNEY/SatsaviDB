@@ -21,6 +21,7 @@ public sealed partial class Parser
                     cte.ColumnNames = new List<string>();
                     do { cte.ColumnNames.Add(ExpectName()); }
                     while (_tok.TryConsume(TokenType.Comma));
+                    CheckColumnCount(cte.ColumnNames.Count);
                     _tok.Expect(TokenType.RParen);
                 }
                 _tok.Expect(TokenType.As);
@@ -42,6 +43,7 @@ public sealed partial class Parser
     private Select ParseCompoundSelect()
     {
         var sel = ParseSimpleSelect();
+        int termCount = 1;
 
         while (true)
         {
@@ -67,6 +69,9 @@ public sealed partial class Parser
             }
             else break;
 
+            if (++termCount > _limits.MaxCompoundSelect)
+                throw LimitExceeded($"Compound SELECT exceeds the maximum of {_limits.MaxCompoundSelect} terms.", pk.Pos);
+
             var right = ParseSimpleSelect();
             right.CompoundOp = op;
             right.Prior = sel;
@@ -89,6 +94,7 @@ public sealed partial class Parser
             _tok.Expect(TokenType.LParen);
             var vals = new List<Expr>(8);
             do { vals.Add(ParseExpr()); } while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(vals.Count);
             _tok.Expect(TokenType.RParen);
             for (int i = 0; i < vals.Count; i++)
                 sel.Columns.Add(new ResultColumn { Expression = vals[i] });
@@ -113,6 +119,7 @@ public sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.By);
             sel.GroupBy = ParseExprList();
+            CheckColumnCount(sel.GroupBy.Count);
         }
 
         if (_tok.TryConsume(TokenType.Having))
@@ -123,6 +130,7 @@ public sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.By);
             sel.OrderBy = ParseOrderByList();
+            CheckColumnCount(sel.OrderBy.Count);
         }
 
         if (_tok.TryConsume(TokenType.Limit))
@@ -185,6 +193,7 @@ public sealed partial class Parser
         do
         {
             cols.Add(ParseResultColumn());
+            CheckColumnCount(cols.Count);
         } while (_tok.TryConsume(TokenType.Comma));
         return cols;
     }
@@ -228,6 +237,7 @@ public sealed partial class Parser
             if (_tok.TryConsume(TokenType.Comma))
             {
                 items.Add(ParseFromItem());
+                CheckColumnCount(items.Count);
                 continue;
             }
 
@@ -235,6 +245,7 @@ public sealed partial class Parser
             {
                 var join = ParseFromItem(parseJoin: true);
                 items.Add(join);
+                CheckColumnCount(items.Count);
                 continue;
             }
             break;
@@ -308,6 +319,7 @@ public sealed partial class Parser
                 {
                     do { item.FuncArgs.Add(ParseExpr()); }
                     while (_tok.TryConsume(TokenType.Comma));
+                    CheckFunctionArgCount(item.FuncArgs.Count);
                 }
                 _tok.Expect(TokenType.RParen);
             }
@@ -331,6 +343,7 @@ public sealed partial class Parser
                 item.ValuesColumns = new List<string>();
                 do { item.ValuesColumns.Add(ExpectName()); }
                 while (_tok.TryConsume(TokenType.Comma));
+                CheckColumnCount(item.ValuesColumns.Count);
                 _tok.Expect(TokenType.RParen);
             }
         }
@@ -345,6 +358,7 @@ public sealed partial class Parser
             item.JoinUsing = new List<string>(4);
             do { item.JoinUsing.Add(ExpectName()); }
             while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(item.JoinUsing.Count);
             _tok.Expect(TokenType.RParen);
         }
 
@@ -413,11 +427,13 @@ public sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.By);
             spec.PartitionBy = ParseExprList();
+            CheckColumnCount(spec.PartitionBy.Count);
         }
         if (_tok.TryConsume(TokenType.Order))
         {
             _tok.Expect(TokenType.By);
             spec.OrderBy = ParseOrderByList();
+            CheckColumnCount(spec.OrderBy.Count);
         }
         if (_tok.Check(TokenType.Rows) || _tok.Check(TokenType.Range) || _tok.Check(TokenType.Groups))
         {

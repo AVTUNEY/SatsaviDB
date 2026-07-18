@@ -324,6 +324,15 @@ public sealed partial class VdbeExecutor
         {
             return ExecuteLoop();
         }
+        catch (SatsaviException exception) when (
+            exception.SatsaviErrorCode == (int)ResultCode.NoMem)
+        {
+            // Budget failures must halt the program so temporary operators are
+            // released before the connection starts its next operation. Other
+            // exception behavior remains unchanged for compatibility.
+            _v.EVdbeState = VdbeState.Halt;
+            throw;
+        }
         finally
         {
             if (_v.EVdbeState == VdbeState.Halt)

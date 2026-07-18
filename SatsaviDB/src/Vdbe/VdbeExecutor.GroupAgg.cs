@@ -26,6 +26,8 @@ public sealed partial class VdbeExecutor
         public readonly Dictionary<RowFingerprint, GroupAggEntry> Buckets = new();
         public readonly List<GroupAggEntry> Entries = new();
         public int ReadIndex = -1;
+        public ExecutionMemoryBudget? MemoryBudget;
+        public long ReservedBytes;
     }
 
     private sealed class GroupAggMinMaxState
@@ -41,17 +43,18 @@ public sealed partial class VdbeExecutor
         if (_groupAggStates.TryGetValue(spec.StateId, out var existing))
         {
             ClearGroupAggState(existing);
+            existing.MemoryBudget = (_v.Db as SatsaviConnection)?.ExecutionMemory;
             return;
         }
 
-        _groupAggStates[spec.StateId] = new GroupAggState();
+        _groupAggStates[spec.StateId] = NewGroupAggState();
     }
 
     private void StepGroupAgg(GroupAggSpec spec, Mem[] aMem, int keyBase, int argBase)
     {
         if (!_groupAggStates.TryGetValue(spec.StateId, out var state))
         {
-            state = new GroupAggState();
+            state = NewGroupAggState();
             _groupAggStates[spec.StateId] = state;
         }
 
@@ -72,6 +75,9 @@ public sealed partial class VdbeExecutor
 
         if (entry == null)
         {
+            long entryBytes = EstimateGroupEntryBytes(keys, spec.Functions.Length);
+            state.MemoryBudget?.Reserve(entryBytes, "group aggregation entry");
+            state.ReservedBytes += entryBytes;
             var keyCopies = MemArrayPool.Rent(spec.KeyCount);
             for (int i = 0; i < spec.KeyCount; i++)
                 BuiltinFunctions.Copy(keys[i], ref keyCopies[i]);
@@ -176,6 +182,19 @@ public sealed partial class VdbeExecutor
         foreach (var state in _groupAggStates.Values)
             ClearGroupAggState(state);
         _groupAggStates.Clear();
+    }
+
+    private GroupAggState NewGroupAggState() => new()
+    {
+        MemoryBudget = (_v.Db as SatsaviConnection)?.ExecutionMemory,
+    };
+
+    private static long EstimateGroupEntryBytes(ReadOnlySpan<Mem> keys, int aggregateCount)
+    {
+        long bytes = 96L + keys.Length * 64L + aggregateCount * 64L;
+        for (int i = 0; i < keys.Length; i++)
+            bytes += Math.Max(keys[i].N, 0);
+        return bytes;
     }
 
     private static bool GroupAggKeysEqual(Mem[] storedKeys, int storedKeyCount, ReadOnlySpan<Mem> currentKeys)
@@ -452,6 +471,9 @@ public sealed partial class VdbeExecutor
         state.Buckets.Clear();
         state.Entries.Clear();
         state.ReadIndex = -1;
+        state.MemoryBudget?.Release(state.ReservedBytes);
+        state.ReservedBytes = 0;
+        state.MemoryBudget = null;
     }
 
     private static GroupAggEntry RentGroupAggEntry()

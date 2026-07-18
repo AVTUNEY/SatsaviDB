@@ -491,6 +491,8 @@ public sealed class VdbeCursor
         => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
             .EnableArena();
     internal EphemeralRecordArena? EphemeralArena => _ephemeralStore?.Arena;
+    internal void AttachEphemeralMemoryBudget(Utils.Memory.ExecutionMemoryBudget? budget)
+        => _ephemeralStore?.AttachMemoryBudget(budget);
     internal ReadOnlySpan<byte> GetEphemeralRowSpan(int index)
         => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))
             .GetRowSpan(index);
@@ -697,6 +699,8 @@ public sealed class SorterState
     private SorterSpillState? _spill;
     private long _estimatedBufferBytes;
     private int _spilledRowCount;
+    private Utils.Memory.ExecutionMemoryBudget? _memoryBudget;
+    private long _reservedRowBytes;
 
     public Mem[] Buf = Array.Empty<Mem>();
     public int[] SortedIdx = Array.Empty<int>();
@@ -739,12 +743,24 @@ public sealed class SorterState
 
     public void AddRow(Mem[] aMem, int srcBase, int n)
     {
-        EnsureCapacity(RowCount + 1, n);
-        int dst = RowCount * n;
-        for (int k = 0; k < n; k++)
-            SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
-        RowCount++;
-        _estimatedBufferBytes += EstimateRowBytes(aMem, srcBase, n);
+        long rowBytes = EstimateRowBytes(aMem, srcBase, n);
+        _memoryBudget?.Reserve(rowBytes, "sort row");
+        _reservedRowBytes += rowBytes;
+        try
+        {
+            EnsureCapacity(RowCount + 1, n);
+            int dst = RowCount * n;
+            for (int k = 0; k < n; k++)
+                SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
+            RowCount++;
+            _estimatedBufferBytes += rowBytes;
+        }
+        catch
+        {
+            _memoryBudget?.Release(rowBytes);
+            _reservedRowBytes -= rowBytes;
+            throw;
+        }
         if (!ExternalSortLimit.HasValue &&
             GlobalConfig.Instance.ExternalSortThreshold > 0 &&
             _estimatedBufferBytes >= GlobalConfig.Instance.ExternalSortThreshold)
@@ -757,8 +773,25 @@ public sealed class SorterState
     {
         EnsureCapacity(rowIndex + 1, n);
         int dst = rowIndex * n;
-        for (int k = 0; k < n; k++)
-            SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
+        long oldBytes = rowIndex < RowCount ? EstimateRowBytes(Buf, dst, n) : 0;
+        long newBytes = EstimateRowBytes(aMem, srcBase, n);
+        long delta = newBytes - oldBytes;
+        if (delta > 0)
+            _memoryBudget?.Reserve(delta, "sort row replacement");
+        try
+        {
+            for (int k = 0; k < n; k++)
+                SorterCloneOrAliasInto(Buf, dst, k, aMem, srcBase);
+            if (delta < 0)
+                _memoryBudget?.Release(-delta);
+            _reservedRowBytes += delta;
+        }
+        catch
+        {
+            if (delta > 0)
+                _memoryBudget?.Release(delta);
+            throw;
+        }
     }
 
     public void RemoveLastRow()
@@ -768,8 +801,11 @@ public sealed class SorterState
 
         RowCount--;
         int start = RowCount * Stride;
+        long rowBytes = EstimateRowBytes(Buf, start, Stride);
         for (int i = 0; i < Stride; i++)
             SorterReleaseMem(ref Buf[start + i]);
+        _memoryBudget?.Release(rowBytes);
+        _reservedRowBytes -= rowBytes;
     }
 
     private static void SorterCloneInto(ref Mem dst, in Mem src)
@@ -897,6 +933,7 @@ public sealed class SorterState
         UseExternalSort = false;
         ExternalSortLimit = null;
         ProjectFirstKeyAsData = false;
+        ReleaseRowReservation();
     }
 
     public void EnsureSortedIdx()
@@ -940,6 +977,7 @@ public sealed class SorterState
             _ownDesc = false;
         }
         Stride = 0;
+        ReleaseRowReservation();
     }
 
     internal int CompareRows(ReadOnlySpan<Mem> left, ReadOnlySpan<Mem> right)
@@ -974,6 +1012,7 @@ public sealed class SorterState
             SorterReleaseMem(ref Buf[i]);
         RowCount = 0;
         _estimatedBufferBytes = 0;
+        ReleaseRowReservation();
     }
 
     private void ReleaseSpill()
@@ -1019,6 +1058,19 @@ public sealed class SorterState
         }
         Desc = pooledDesc;
         _ownDesc = true;
+    }
+
+    internal void AttachMemoryBudget(Utils.Memory.ExecutionMemoryBudget? budget)
+    {
+        if (_reservedRowBytes != 0)
+            throw new InvalidOperationException("Cannot replace a sorter memory budget while rows are retained.");
+        _memoryBudget = budget;
+    }
+
+    private void ReleaseRowReservation()
+    {
+        _memoryBudget?.Release(_reservedRowBytes);
+        _reservedRowBytes = 0;
     }
 }
 

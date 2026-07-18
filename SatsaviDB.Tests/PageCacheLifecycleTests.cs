@@ -72,8 +72,18 @@ public sealed class PageCacheLifecycleTests
         warmup.BtPageHelper = new MemPage();
         cache.Release(warmup);
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
+        // Exercise the actual eviction path before measuring. In particular, this
+        // keeps first-use Dictionary.Remove and tiered-JIT/OSR setup out of the
+        // steady-state allocation window on non-Windows runtimes.
         for (uint pageNumber = 2; pageNumber <= 10_001; pageNumber++)
+        {
+            PgHdr page = cache.Fetch(pageNumber, create: true)!;
+            cache.Release(page);
+        }
+        long evictionsBefore = cache.GetOperationalMetrics().Evictions;
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (uint pageNumber = 10_002; pageNumber <= 20_001; pageNumber++)
         {
             PgHdr page = cache.Fetch(pageNumber, create: true)!;
             cache.Release(page);
@@ -81,7 +91,7 @@ public sealed class PageCacheLifecycleTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.True(allocated < 4_096, $"Expected bounded allocation, observed {allocated:N0} bytes.");
-        Assert.Equal(10_000, cache.GetOperationalMetrics().Evictions);
+        Assert.Equal(10_000, cache.GetOperationalMetrics().Evictions - evictionsBefore);
         Assert.Equal(1, cache.PageCount());
     }
 

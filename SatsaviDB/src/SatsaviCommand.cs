@@ -189,7 +189,7 @@ public sealed class SatsaviCommand : IDisposable
         Statement ast;
         try
         {
-            var parser = new Parser(_commandText);
+            var parser = new Parser(_commandText, limits: Connection!.ResourceLimits);
             ast = parser.ParseOne();
         }
         catch (SatsaviParseException)
@@ -226,7 +226,7 @@ public sealed class SatsaviCommand : IDisposable
             return false;
 
         EnsureConnection();
-        var parser = new Parser(_commandText);
+        var parser = new Parser(_commandText, limits: Connection!.ResourceLimits);
         var statements = parser.ParseAll();
         if (statements.Count <= 1)
             return false;
@@ -288,7 +288,7 @@ public sealed class SatsaviCommand : IDisposable
         Statement ast;
         try
         {
-            var parser = new Parser(_commandText);
+            var parser = new Parser(_commandText, limits: Connection!.ResourceLimits);
             ast = parser.ParseOne();
         }
         catch (SatsaviParseException)
