@@ -6,13 +6,13 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not $NoBuild) {
-    dotnet build "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-restore -v minimal
+    dotnet build "tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-restore -v minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 $filter = "FullyQualifiedName~FaultInjectingVfsTests|FullyQualifiedName~PagerCrashInjectionTests|FullyQualifiedName~PagerCrashRecoveryTests|FullyQualifiedName~WalCrashRecoveryTests|FullyQualifiedName~WalIoFaultTests|FullyQualifiedName~StorageRecoveryTests|FullyQualifiedName~RollbackJournalDurabilityTests|FullyQualifiedName~HardKill_AfterAcknowledgedCommits"
 
-dotnet test "SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
+dotnet test "tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" -c $Configuration --no-build `
     --filter $filter --logger "console;verbosity=minimal"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -77,12 +77,12 @@ if ($InputCsv -ne "") {
 }
 else {
     if (-not $NoBuild) {
-        dotnet build "SatsaviDB.Benchmarks\SatsaviDB.Benchmarks.csproj" -c $Configuration --no-restore -v minimal
+        dotnet build "benchmarks\SatsaviDB.Benchmarks\SatsaviDB.Benchmarks.csproj" -c $Configuration --no-restore -v minimal
     }
 
     $args = @(
         "run",
-        "--project", "SatsaviDB.Benchmarks\SatsaviDB.Benchmarks.csproj",
+        "--project", "benchmarks\SatsaviDB.Benchmarks\SatsaviDB.Benchmarks.csproj",
         "-c", $Configuration,
         "--no-build",
         "--",

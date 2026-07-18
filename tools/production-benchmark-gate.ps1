@@ -9,11 +9,11 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not $NoBuild) {
-    dotnet build "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" -c $Configuration --no-restore -v minimal
+    dotnet build "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" -c $Configuration --no-restore -v minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$output = & dotnet run --project "SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
+$output = & dotnet run --project "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
     -c $Configuration --no-build -- `
     --rows $Rows --iterations $Iterations --warmup 1 --runs 5 `
     --scenario "indexed_point,batched_commit,checkpoint,concurrent_autocommit,order_by_text_prepared_step,json_extract_prepared_step,fts_match_prepared_step,union_distinct,except,group_by,group_by_having,update_secondary_indexed,delete_secondary_indexed" `
