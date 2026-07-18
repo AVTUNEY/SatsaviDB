@@ -1,44 +1,107 @@
 namespace SatsaviDB;
 
+/// <summary>
+/// Defines the supported satsavi durability mode values.
+/// </summary>
 public enum SatsaviDurabilityMode
 {
+    /// <summary>
+    /// Represents the off value.
+    /// </summary>
     Off = 0,
+    /// <summary>
+    /// Represents the normal value.
+    /// </summary>
     Normal = 1,
+    /// <summary>
+    /// Represents the full value.
+    /// </summary>
     Full = 2,
+    /// <summary>
+    /// Represents the extra value.
+    /// </summary>
     Extra = 3,
 }
 
+/// <summary>
+/// Defines the supported satsavi checkpoint mode values.
+/// </summary>
 public enum SatsaviCheckpointMode
 {
+    /// <summary>
+    /// Represents the passive value.
+    /// </summary>
     Passive = 0,
+    /// <summary>
+    /// Represents the full value.
+    /// </summary>
     Full = 1,
+    /// <summary>
+    /// Represents the restart value.
+    /// </summary>
     Restart = 2,
+    /// <summary>
+    /// Represents the truncate value.
+    /// </summary>
     Truncate = 3,
 }
 
+/// <summary>
+/// Represents satsavi checkpoint result.
+/// </summary>
 public readonly record struct SatsaviCheckpointResult(
     bool Busy,
     int WalFrames,
     int CheckpointedPages,
     SatsaviCheckpointMode Mode);
 
+/// <summary>
+/// Represents satsavi checkpoint progress.
+/// </summary>
 public readonly record struct SatsaviCheckpointProgress(
     SatsaviCheckpointMode Mode,
     int WalFrames,
     int CheckpointedPages,
     bool Completed);
 
+/// <summary>
+/// Defines the supported satsavi diagnostic kind values.
+/// </summary>
 public enum SatsaviDiagnosticKind
 {
+    /// <summary>
+    /// Represents the checkpoint started value.
+    /// </summary>
     CheckpointStarted,
+    /// <summary>
+    /// Represents the checkpoint completed value.
+    /// </summary>
     CheckpointCompleted,
+    /// <summary>
+    /// Represents the checkpoint busy value.
+    /// </summary>
     CheckpointBusy,
+    /// <summary>
+    /// Represents the wal backpressure started value.
+    /// </summary>
     WalBackpressureStarted,
+    /// <summary>
+    /// Represents the wal backpressure released value.
+    /// </summary>
     WalBackpressureReleased,
+    /// <summary>
+    /// Represents the wal backpressure timeout value.
+    /// </summary>
     WalBackpressureTimeout,
+    /// <summary>
+    /// Represents the recovery value.
+    /// </summary>
     Recovery,
 }
 
+/// <summary>
+/// Represents satsavi diagnostic event.
+/// </summary>
 public readonly record struct SatsaviDiagnosticEvent(
     SatsaviDiagnosticKind Kind,
     DateTimeOffset Timestamp,
@@ -46,6 +109,9 @@ public readonly record struct SatsaviDiagnosticEvent(
     int WalFrames = 0,
     long WalBytes = 0);
 
+/// <summary>
+/// Represents satsavi database health.
+/// </summary>
 public readonly record struct SatsaviDatabaseHealth(
     bool Healthy,
     string Status,

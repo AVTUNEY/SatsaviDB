@@ -2,21 +2,39 @@ using System.Threading;
 
 namespace SatsaviDB.IO;
 
+/// <summary>
+/// Represents counting vfs.
+/// </summary>
 public sealed class CountingVfs : IVirtualFileSystem
 {
     private readonly IVirtualFileSystem _inner;
     private readonly CountingVfsMetrics _metrics;
 
+    /// <summary>
+    /// Initializes a new instance of the counting vfs type.
+    /// </summary>
     public CountingVfs(IVirtualFileSystem inner, CountingVfsMetrics metrics)
     {
         _inner = inner;
         _metrics = metrics;
     }
 
+    /// <summary>
+    /// Gets name.
+    /// </summary>
     public string Name => "counting-" + _inner.Name;
+    /// <summary>
+    /// Gets max path length.
+    /// </summary>
     public int MaxPathLength => _inner.MaxPathLength;
+    /// <summary>
+    /// Gets metrics.
+    /// </summary>
     public CountingVfsMetrics Metrics => _metrics;
 
+    /// <summary>
+    /// Opens the requested resource.
+    /// </summary>
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
     {
         Interlocked.Increment(ref _metrics.OpenCalls);
@@ -25,22 +43,43 @@ public sealed class CountingVfs : IVirtualFileSystem
         return rc;
     }
 
+    /// <summary>
+    /// Performs the delete operation.
+    /// </summary>
     public ResultCode Delete(string path, bool syncDir)
     {
         Interlocked.Increment(ref _metrics.DeleteCalls);
         return _inner.Delete(path, syncDir);
     }
 
+    /// <summary>
+    /// Performs the access operation.
+    /// </summary>
     public ResultCode Access(string path, AccessType access, out bool result)
     {
         Interlocked.Increment(ref _metrics.AccessCalls);
         return _inner.Access(path, access, out result);
     }
 
+    /// <summary>
+    /// Performs the full pathname operation.
+    /// </summary>
     public ResultCode FullPathname(string path, out string fullPath) => _inner.FullPathname(path, out fullPath);
+    /// <summary>
+    /// Performs the randomness operation.
+    /// </summary>
     public ResultCode Randomness(Span<byte> buf) => _inner.Randomness(buf);
+    /// <summary>
+    /// Performs the sleep operation.
+    /// </summary>
     public int Sleep(int microseconds) => _inner.Sleep(microseconds);
+    /// <summary>
+    /// Performs the current time int64 operation.
+    /// </summary>
     public ResultCode CurrentTimeInt64(out long unixMs) => _inner.CurrentTimeInt64(out unixMs);
+    /// <summary>
+    /// Gets last error.
+    /// </summary>
     public int GetLastError() => _inner.GetLastError();
 
     private sealed class CountingFile : IVirtualFile
@@ -131,23 +170,71 @@ public sealed class CountingVfs : IVirtualFileSystem
     }
 }
 
+/// <summary>
+/// Represents counting vfs metrics.
+/// </summary>
 public sealed class CountingVfsMetrics
 {
+    /// <summary>
+    /// Gets open calls.
+    /// </summary>
     public long OpenCalls;
+    /// <summary>
+    /// Gets delete calls.
+    /// </summary>
     public long DeleteCalls;
+    /// <summary>
+    /// Gets access calls.
+    /// </summary>
     public long AccessCalls;
+    /// <summary>
+    /// Gets read calls.
+    /// </summary>
     public long ReadCalls;
+    /// <summary>
+    /// Gets write calls.
+    /// </summary>
     public long WriteCalls;
+    /// <summary>
+    /// Gets truncate calls.
+    /// </summary>
     public long TruncateCalls;
+    /// <summary>
+    /// Gets sync calls.
+    /// </summary>
     public long SyncCalls;
+    /// <summary>
+    /// Gets full sync calls.
+    /// </summary>
     public long FullSyncCalls;
+    /// <summary>
+    /// Gets file size calls.
+    /// </summary>
     public long FileSizeCalls;
+    /// <summary>
+    /// Gets lock calls.
+    /// </summary>
     public long LockCalls;
+    /// <summary>
+    /// Gets unlock calls.
+    /// </summary>
     public long UnlockCalls;
+    /// <summary>
+    /// Gets bytes read.
+    /// </summary>
     public long BytesRead;
+    /// <summary>
+    /// Gets bytes written.
+    /// </summary>
     public long BytesWritten;
+    /// <summary>
+    /// Gets max observed file size.
+    /// </summary>
     public long MaxObservedFileSize;
 
+    /// <summary>
+    /// Performs the snapshot operation.
+    /// </summary>
     public CountingVfsSnapshot Snapshot()
         => new(
             OpenCalls,
@@ -166,6 +253,9 @@ public sealed class CountingVfsMetrics
             MaxObservedFileSize);
 }
 
+/// <summary>
+/// Represents counting vfs snapshot.
+/// </summary>
 public readonly record struct CountingVfsSnapshot(
     long OpenCalls,
     long DeleteCalls,
@@ -182,6 +272,9 @@ public readonly record struct CountingVfsSnapshot(
     long BytesWritten,
     long MaxObservedFileSize)
 {
+    /// <summary>
+    /// Performs the operator - operation.
+    /// </summary>
     public static CountingVfsSnapshot operator -(CountingVfsSnapshot right, CountingVfsSnapshot left)
         => new(
             right.OpenCalls - left.OpenCalls,

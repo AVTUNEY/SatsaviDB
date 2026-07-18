@@ -5,6 +5,9 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
+    /// <summary>
+    /// Creates command.
+    /// </summary>
     public SatsaviCommand CreateCommand()
     {
         EnsureOpen();
@@ -13,6 +16,9 @@ public sealed partial class SatsaviConnection
         return cmd;
     }
 
+    /// <summary>
+    /// Creates command.
+    /// </summary>
     public SatsaviCommand CreateCommand(string sql)
     {
         EnsureOpen();
@@ -22,6 +28,9 @@ public sealed partial class SatsaviConnection
         return cmd;
     }
 
+    /// <summary>
+    /// Performs the begin transaction operation.
+    /// </summary>
     public SatsaviTransaction BeginTransaction(
         TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
     {

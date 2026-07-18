@@ -3,6 +3,14 @@ using System.Data;
 
 namespace SatsaviDB;
 
+/// <summary>
+/// Provides forward-only, synchronous access to rows produced by a command.
+/// </summary>
+/// <remarks>
+/// Typed getters and span-based blob reads are the allocation-conscious path.
+/// Object-valued and materializing helpers may allocate. Dispose the reader
+/// before reusing its command or connection for another operation.
+/// </remarks>
 public sealed class SatsaviDataReader : IDisposable
 {
     private SatsaviStatement _stmt;
@@ -40,6 +48,10 @@ public sealed class SatsaviDataReader : IDisposable
         Advance();
     }
 
+    /// <summary>
+    /// Advances the reader to the next row.
+    /// </summary>
+    /// <returns><see langword="true"/> when a row is available; otherwise <see langword="false"/>.</returns>
     public bool Read()
     {
         if (_done) return false;
@@ -95,8 +107,14 @@ public sealed class SatsaviDataReader : IDisposable
         else InvalidateRowCaches();
     }
 
+    /// <summary>
+    /// Gets field count.
+    /// </summary>
     public int FieldCount => _fieldCount;
 
+    /// <summary>
+    /// Gets name.
+    /// </summary>
     public string GetName(int ordinal)
     {
         if (_nameCache == null || _nameCache.Length != _fieldCount)
@@ -111,6 +129,9 @@ public sealed class SatsaviDataReader : IDisposable
         return cached;
     }
 
+    /// <summary>
+    /// Gets ordinal.
+    /// </summary>
     public int GetOrdinal(string name)
     {
         for (int i = 0; i < _fieldCount; i++)
@@ -119,6 +140,9 @@ public sealed class SatsaviDataReader : IDisposable
         throw new IndexOutOfRangeException($"Column '{name}' not found.");
     }
 
+    /// <summary>
+    /// Gets data type name.
+    /// </summary>
     public string GetDataTypeName(int ordinal)
         => _stmt.GetColumnType(ordinal) switch
         {
@@ -129,11 +153,20 @@ public sealed class SatsaviDataReader : IDisposable
             _ => "NULL",
         };
 
+    /// <summary>
+    /// Performs the is dbnull operation.
+    /// </summary>
     public bool IsDBNull(int ordinal)
         => _stmt.GetColumnType(ordinal) == ColumnType.Null;
 
+    /// <summary>
+    /// Gets column type.
+    /// </summary>
     public ColumnType GetColumnType(int ordinal) => _stmt.GetColumnType(ordinal);
 
+    /// <summary>
+    /// Gets value.
+    /// </summary>
     public object? GetValue(int ordinal)
     {
         EnsureValueCache();
@@ -147,9 +180,21 @@ public sealed class SatsaviDataReader : IDisposable
         return value;
     }
 
+    /// <summary>
+    /// Gets int64.
+    /// </summary>
     public long GetInt64(int ordinal) => _stmt.ColumnInt64(ordinal);
+    /// <summary>
+    /// Gets int32.
+    /// </summary>
     public int GetInt32(int ordinal) => _stmt.ColumnInt(ordinal);
+    /// <summary>
+    /// Gets double.
+    /// </summary>
     public double GetDouble(int ordinal) => _stmt.ColumnDouble(ordinal);
+    /// <summary>
+    /// Gets string.
+    /// </summary>
     public string? GetString(int ordinal)
     {
         EnsureStringCache();
@@ -162,18 +207,45 @@ public sealed class SatsaviDataReader : IDisposable
 
         return result;
     }
+    /// <summary>
+    /// Gets blob.
+    /// </summary>
     public byte[]? GetBlob(int ordinal) => _stmt.ColumnBlob(ordinal);
+    /// <summary>
+    /// Gets blob length.
+    /// </summary>
     public int GetBlobLength(int ordinal) => _stmt.ColumnBytes(ordinal);
+    /// <summary>
+    /// Gets bytes.
+    /// </summary>
     public int GetBytes(int ordinal, Span<byte> destination)
         => _stmt.CopyColumnBytes(ordinal, 0, destination);
+    /// <summary>
+    /// Gets bytes.
+    /// </summary>
     public int GetBytes(int ordinal, int sourceOffset, Span<byte> destination)
         => _stmt.CopyColumnBytes(ordinal, sourceOffset, destination);
+    /// <summary>
+    /// Gets boolean.
+    /// </summary>
     public bool GetBoolean(int ordinal) => _stmt.ColumnInt64(ordinal) != 0;
+    /// <summary>
+    /// Gets float.
+    /// </summary>
     public float GetFloat(int ordinal) => (float)_stmt.ColumnDouble(ordinal);
 
+    /// <summary>
+    /// Gets indexed value.
+    /// </summary>
     public object? this[int ordinal] => GetValue(ordinal);
+    /// <summary>
+    /// Gets indexed value.
+    /// </summary>
     public object? this[string name] => GetValue(GetOrdinal(name));
 
+    /// <summary>
+    /// Gets values.
+    /// </summary>
     public int GetValues(object?[] values)
     {
         int n = Math.Min(values.Length, _fieldCount);
@@ -181,9 +253,18 @@ public sealed class SatsaviDataReader : IDisposable
         return n;
     }
 
+    /// <summary>
+    /// Gets has rows.
+    /// </summary>
     public bool HasRows => !_done || _hasRow;
+    /// <summary>
+    /// Gets is closed.
+    /// </summary>
     public bool IsClosed => !_open;
 
+    /// <summary>
+    /// Performs the rows operation.
+    /// </summary>
     public IEnumerable<Dictionary<string, object?>> Rows()
     {
         while (Read())
@@ -195,6 +276,9 @@ public sealed class SatsaviDataReader : IDisposable
         }
     }
 
+    /// <summary>
+    /// Releases the resources used by this instance.
+    /// </summary>
     public void Dispose()
     {
         if (!_open) return;
@@ -262,6 +346,9 @@ public sealed class SatsaviDataReader : IDisposable
             Array.Clear(_valueCache);
     }
 
+    /// <summary>
+    /// Gets schema table.
+    /// </summary>
     public DataTable GetSchemaTable()
     {
         var dt = new DataTable("SchemaTable");

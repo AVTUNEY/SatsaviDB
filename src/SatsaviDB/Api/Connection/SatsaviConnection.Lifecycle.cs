@@ -6,6 +6,9 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
+    /// <summary>
+    /// Initializes a new instance of the satsavi connection type.
+    /// </summary>
     public SatsaviConnection(string connectionString)
     {
         ConnectionString = connectionString;
@@ -15,9 +18,15 @@ public sealed partial class SatsaviConnection
 
     private string ConnectionString { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Gets is open.
+    /// </summary>
     public bool IsOpen => _open && !_disposed;
     internal BTree? Btree => _btree;
 
+    /// <summary>
+    /// Opens the requested resource.
+    /// </summary>
     public void Open()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -153,6 +162,9 @@ public sealed partial class SatsaviConnection
         _databaseEnvironment = null;
     }
 
+    /// <summary>
+    /// Releases the resources used by this instance.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;

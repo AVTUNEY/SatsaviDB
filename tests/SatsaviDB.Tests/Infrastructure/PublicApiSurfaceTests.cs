@@ -93,6 +93,32 @@ public sealed class PublicApiSurfaceTests
             string.Join("\n", signatures));
     }
 
+    [Fact]
+    public void HumanReadableManifestMatchesExportedSurface()
+    {
+        string manifestPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "docs", "public-api-manifest.txt"));
+        Assert.True(File.Exists(manifestPath),
+            $"Public API manifest not found: {manifestPath}");
+
+        string[] expected = File.ReadLines(manifestPath)
+            .Where(static line => line.Length != 0 && !line.StartsWith('#'))
+            .ToArray();
+        string[] actual = BuildPublicApiSignatures();
+
+        Assert.True(expected.SequenceEqual(actual, StringComparer.Ordinal),
+            "The human-readable public API manifest is stale. " +
+            "Run SatsaviDB.PublicApiContract with --write-manifest and review the diff.");
+
+        string expectedFingerprint = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', expected))));
+        string? recordedFingerprint = File.ReadLines(manifestPath)
+            .FirstOrDefault(static line => line.StartsWith("# SHA256: ", StringComparison.Ordinal))?
+            ["# SHA256: ".Length..];
+        Assert.Equal(expectedFingerprint, recordedFingerprint);
+    }
+
     private static string[] BuildPublicApiSignatures()
     {
         const BindingFlags DeclaredPublic = BindingFlags.Public | BindingFlags.Instance |
