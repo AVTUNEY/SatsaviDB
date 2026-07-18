@@ -9,10 +9,24 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB;
 
+/// <summary>
+/// Represents a connection to a Satsavi database.
+/// </summary>
+/// <remarks>
+/// A connection owns its pager, caches, transaction state, and operation memory
+/// budget. Instance members are synchronous and must not be used concurrently;
+/// create separate connections for concurrent readers. Dispose the connection to
+/// release file handles, locks, cached pages, and pooled resources.
+/// </remarks>
 public sealed partial class SatsaviConnection : IDisposable
 {
     private const int DefaultPageCacheSizePages = 2_000;
     private static readonly StringInterningPool _stringPool = new();
+    /// <summary>
+    /// Gets or sets the process-wide factory used to resolve custom virtual file
+    /// systems by name.
+    /// </summary>
+    /// <remarks>Set this before opening connections that require the custom VFS.</remarks>
     public static Func<string, IVirtualFileSystem>? VirtualFileSystemFactory { get; set; }
 
     private bool _open;
@@ -50,13 +64,35 @@ public sealed partial class SatsaviConnection : IDisposable
     private int _busyTimeout;
     private int _pageCacheSizePages = DefaultPageCacheSizePages;
     private readonly ExecutionMemoryBudget _executionMemory;
+    /// <summary>
+    /// Gets the mutable resource limits applied by this connection.
+    /// </summary>
     public SatsaviResourceLimits ResourceLimits { get; }
+    /// <summary>
+    /// Gets temporary memory bytes.
+    /// </summary>
     public long TemporaryMemoryBytes => _executionMemory.ConnectionBytes;
+    /// <summary>
+    /// Gets peak temporary memory bytes.
+    /// </summary>
     public long PeakTemporaryMemoryBytes => _executionMemory.ConnectionPeakBytes;
+    /// <summary>
+    /// Gets current query memory bytes.
+    /// </summary>
     public long CurrentQueryMemoryBytes => _executionMemory.QueryBytes;
+    /// <summary>
+    /// Gets current query peak memory bytes.
+    /// </summary>
     public long CurrentQueryPeakMemoryBytes => _executionMemory.QueryPeakBytes;
+    /// <summary>
+    /// Gets or sets enable query plan cache.
+    /// </summary>
     public bool EnableQueryPlanCache { get; set; } = true;
     internal QueryPlanCache QueryPlanCache => _queryPlanCache;
+    /// <summary>
+    /// Gets or sets the maximum lock wait, in milliseconds. Negative values are
+    /// normalized to zero.
+    /// </summary>
     public int BusyTimeout
     {
         get => _busyTimeout;
@@ -88,30 +124,107 @@ public sealed partial class SatsaviConnection : IDisposable
     internal DatabaseSchema Schema { get; } = new();
     private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Gets or sets last insert rowid.
+    /// </summary>
     public long LastInsertRowid { get; internal set; }
+    /// <summary>
+    /// Gets or sets changes.
+    /// </summary>
     public long Changes { get; internal set; }
+    /// <summary>
+    /// Gets or sets total changes.
+    /// </summary>
     public long TotalChanges { get; internal set; }
+    /// <summary>
+    /// Gets or sets in explicit transaction.
+    /// </summary>
     public bool InExplicitTransaction { get; internal set; }
+    /// <summary>
+    /// Gets or sets deferred fk violations.
+    /// </summary>
     public int DeferredFkViolations { get; internal set; }
 
+    /// <summary>
+    /// Gets or sets vdbe trace.
+    /// </summary>
     public bool VdbeTrace { get; internal set; }
+    /// <summary>
+    /// Gets or sets vdbe listing.
+    /// </summary>
     public bool VdbeListing { get; internal set; }
+    /// <summary>
+    /// Gets or sets query only.
+    /// </summary>
     public bool QueryOnly { get; internal set; }
+    /// <summary>
+    /// Gets or sets parser trace.
+    /// </summary>
     public bool ParserTrace { get; internal set; }
+    /// <summary>
+    /// Gets or sets case sensitive like.
+    /// </summary>
     public bool CaseSensitiveLike { get; internal set; }
+    /// <summary>
+    /// Gets or sets recursive triggers.
+    /// </summary>
     public bool RecursiveTriggers { get; internal set; } = true;
+    /// <summary>
+    /// Gets or sets writable schema.
+    /// </summary>
     public bool WritableSchema { get; internal set; }
+    /// <summary>
+    /// Gets or sets read uncommitted.
+    /// </summary>
     public bool ReadUncommitted { get; internal set; }
+    /// <summary>
+    /// Gets or sets defer foreign keys.
+    /// </summary>
     public bool DeferForeignKeys { get; internal set; }
+    /// <summary>
+    /// Gets or sets auto vacuum.
+    /// </summary>
     public int AutoVacuum { get; internal set; }
+    /// <summary>
+    /// Gets or sets locking mode.
+    /// </summary>
     public string LockingMode { get; internal set; } = "normal";
+    /// <summary>
+    /// Gets or sets encoding.
+    /// </summary>
     public string Encoding { get; internal set; } = "UTF-8";
+    /// <summary>
+    /// Gets or sets wal auto checkpoint.
+    /// </summary>
     public int WalAutoCheckpoint { get; internal set; } = 1000;
+    /// <summary>
+    /// Gets or sets wal max frames.
+    /// </summary>
     public int WalMaxFrames { get; set; } = SatsaviLimits.DefaultWalMaxFrames;
+    /// <summary>
+    /// Gets or sets background wal checkpoint.
+    /// </summary>
+    /// <remarks>Changes affect subsequent automatic checkpoint decisions.</remarks>
     public bool BackgroundWalCheckpoint { get; set; }
+    /// <summary>
+    /// Gets or sets diagnostic listener.
+    /// </summary>
+    /// <remarks>
+    /// The listener runs synchronously on the operation thread. Listener
+    /// exceptions are isolated and never change database behavior.
+    /// </remarks>
     public Action<SatsaviDiagnosticEvent>? DiagnosticListener { get; set; }
+    /// <summary>
+    /// Gets or sets group commit delay milliseconds.
+    /// </summary>
     public int GroupCommitDelayMilliseconds { get; set; } = -1;
+    /// <summary>
+    /// Gets or sets group commit max batch size.
+    /// </summary>
     public int GroupCommitMaxBatchSize { get; set; } = 64;
+    /// <summary>
+    /// Gets synchronous.
+    /// </summary>
     public int Synchronous
     {
         get => _synchronous;
@@ -127,14 +240,30 @@ public sealed partial class SatsaviConnection : IDisposable
     /// without an fsync per transaction, improving latency while allowing the
     /// newest commits to be lost after an operating-system or power failure.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The assigned value is not a supported durability mode.</exception>
     public SatsaviDurabilityMode DurabilityMode
     {
         get => (SatsaviDurabilityMode)Synchronous;
-        set => Synchronous = (int)value;
+        set
+        {
+            if ((uint)value > (uint)SatsaviDurabilityMode.Extra)
+                throw new ArgumentOutOfRangeException(
+                    nameof(value), value, "Unsupported durability mode.");
+            Synchronous = (int)value;
+        }
     }
+    /// <summary>
+    /// Gets or sets verify integrity on open.
+    /// </summary>
     public bool VerifyIntegrityOnOpen { get; set; }
 
+    /// <summary>
+    /// Gets or sets last fts query.
+    /// </summary>
     public string? LastFtsQuery { get; internal set; }
+    /// <summary>
+    /// Gets or sets last fts rowid.
+    /// </summary>
     public long? LastFtsRowid { get; internal set; }
     internal string? LastFtsMatchTable { get; private set; }
     internal HashSet<long>? LastFtsMatchRows { get; private set; }
@@ -947,18 +1076,27 @@ public sealed partial class SatsaviConnection : IDisposable
         _nextRowidCache.Remove(rootPage);
     }
 
+    /// <summary>
+    /// Executes the non query operation.
+    /// </summary>
     public int ExecuteNonQuery(string sql)
     {
         using var cmd = CreateCommand(sql);
         return cmd.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// Executes the scalar operation.
+    /// </summary>
     public object? ExecuteScalar(string sql)
     {
         using var cmd = CreateCommand(sql);
         return cmd.ExecuteScalar();
     }
 
+    /// <summary>
+    /// Executes the query operation.
+    /// </summary>
     public List<Dictionary<string, object?>> ExecuteQuery(string sql)
     {
         using var cmd = CreateCommand(sql);
@@ -969,6 +1107,14 @@ public sealed partial class SatsaviConnection : IDisposable
         return results;
     }
 
+    /// <summary>
+    /// Performs the backup database operation.
+    /// </summary>
+    /// <remarks>
+    /// The copy is staged and atomically replaces an existing backup file only
+    /// after successful completion. Cancellation is cooperative and never
+    /// publishes the staging file.
+    /// </remarks>
     public void BackupDatabase(
         string destinationPath,
         IProgress<SatsaviBackupProgress>? progress = null,
@@ -1001,6 +1147,9 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets storage metrics.
+    /// </summary>
     public SatsaviStorageMetrics GetStorageMetrics()
     {
         EnsureOpen();
@@ -1057,12 +1206,23 @@ public sealed partial class SatsaviConnection : IDisposable
         };
     }
 
+    /// <summary>
+    /// Performs the checkpoint operation.
+    /// </summary>
+    /// <remarks>
+    /// Cancellation is observed before and after the synchronous storage
+    /// checkpoint; it does not interrupt a checkpoint already inside the VFS.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode"/> is not supported.</exception>
     public SatsaviCheckpointResult Checkpoint(
         SatsaviCheckpointMode mode = SatsaviCheckpointMode.Passive,
         IProgress<SatsaviCheckpointProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         EnsureOpen();
+        if ((uint)mode > (uint)SatsaviCheckpointMode.Truncate)
+            throw new ArgumentOutOfRangeException(
+                nameof(mode), mode, "Unsupported checkpoint mode.");
         EnterOperation();
         try
         {
@@ -1098,6 +1258,9 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets health snapshot.
+    /// </summary>
     public SatsaviDatabaseHealth GetHealthSnapshot()
     {
         var metrics = GetStorageMetrics();
@@ -1142,6 +1305,13 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
 
+    /// <summary>
+    /// Performs the restore database operation.
+    /// </summary>
+    /// <remarks>
+    /// Restore publishes only a validated staging copy and never overwrites an
+    /// existing destination. Cancellation removes unpublished staging files.
+    /// </remarks>
     public static void RestoreDatabase(
         string backupPath,
         string destinationPath,
@@ -1250,9 +1420,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
     private void EnsureOpen()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_open)
-            throw new InvalidOperationException("Connection is not open.");
+        SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
+        SatsaviApiGuard.ThrowIfConnectionClosed(_open);
     }
 
     internal void PerformVacuum()

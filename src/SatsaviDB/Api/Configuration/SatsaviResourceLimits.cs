@@ -5,6 +5,11 @@ namespace SatsaviDB;
 /// unlimited. SQL ceilings must be positive and may be lowered for untrusted
 /// workloads and boundary testing.
 /// </summary>
+/// <remarks>
+/// Limits are checked at allocation, parsing, or compilation boundaries. Lower
+/// limits before executing untrusted SQL. Values are connection-owned and are
+/// not intended for concurrent mutation while a command is executing.
+/// </remarks>
 public sealed class SatsaviResourceLimits
 {
     private readonly Action? _sqlLimitsChanged;
@@ -18,6 +23,9 @@ public sealed class SatsaviResourceLimits
     private int _maxFunctionArg = SatsaviLimits.MaxFunctionArg;
     private int _maxAttached = SatsaviLimits.MaxAttached;
     private int _maxVariableNumber = SatsaviLimits.MaxVariableNumber;
+    /// <summary>
+    /// Initializes a new instance of the satsavi resource limits type.
+    /// </summary>
     public SatsaviResourceLimits()
     {
     }
@@ -27,25 +35,55 @@ public sealed class SatsaviResourceLimits
         _sqlLimitsChanged = sqlLimitsChanged;
     }
 
+    /// <summary>
+    /// Gets query memory limit bytes.
+    /// </summary>
     public long QueryMemoryLimitBytes
     {
         get => _queryMemoryLimitBytes;
         set => SetMemoryLimit(ref _queryMemoryLimitBytes, value, nameof(QueryMemoryLimitBytes));
     }
 
+    /// <summary>
+    /// Gets connection memory limit bytes.
+    /// </summary>
     public long ConnectionMemoryLimitBytes
     {
         get => _connectionMemoryLimitBytes;
         set => SetMemoryLimit(ref _connectionMemoryLimitBytes, value, nameof(ConnectionMemoryLimitBytes));
     }
 
+    /// <summary>
+    /// Gets max sql length.
+    /// </summary>
     public int MaxSqlLength { get => _maxSqlLength; set => SetPositive(ref _maxSqlLength, value, nameof(MaxSqlLength)); }
+    /// <summary>
+    /// Gets max column.
+    /// </summary>
     public int MaxColumn { get => _maxColumn; set => SetPositive(ref _maxColumn, value, nameof(MaxColumn)); }
+    /// <summary>
+    /// Gets max expr depth.
+    /// </summary>
     public int MaxExprDepth { get => _maxExprDepth; set => SetPositive(ref _maxExprDepth, value, nameof(MaxExprDepth)); }
+    /// <summary>
+    /// Gets max parser depth.
+    /// </summary>
     public int MaxParserDepth { get => _maxParserDepth; set => SetPositive(ref _maxParserDepth, value, nameof(MaxParserDepth)); }
+    /// <summary>
+    /// Gets max compound select.
+    /// </summary>
     public int MaxCompoundSelect { get => _maxCompoundSelect; set => SetPositive(ref _maxCompoundSelect, value, nameof(MaxCompoundSelect)); }
+    /// <summary>
+    /// Gets max function arg.
+    /// </summary>
     public int MaxFunctionArg { get => _maxFunctionArg; set => SetPositive(ref _maxFunctionArg, value, nameof(MaxFunctionArg)); }
+    /// <summary>
+    /// Gets max attached.
+    /// </summary>
     public int MaxAttached { get => _maxAttached; set => SetPositive(ref _maxAttached, value, nameof(MaxAttached)); }
+    /// <summary>
+    /// Gets max variable number.
+    /// </summary>
     public int MaxVariableNumber { get => _maxVariableNumber; set => SetPositive(ref _maxVariableNumber, value, nameof(MaxVariableNumber)); }
 
     internal void Validate()

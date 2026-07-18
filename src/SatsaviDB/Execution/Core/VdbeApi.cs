@@ -148,7 +148,7 @@ internal sealed class SatsaviStatement : IDisposable
     private bool TryColSlot(int col, out int slot)
     {
         var row = _v.PResultRow;
-        if (row != null && col >= 0 && col < row.Length) { slot = col; return true; }
+        if (row != null && (uint)col < (uint)row.Length) { slot = col; return true; }
         slot = -1; return false;
     }
 

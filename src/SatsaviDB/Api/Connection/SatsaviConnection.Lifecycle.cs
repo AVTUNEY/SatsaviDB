@@ -6,8 +6,18 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
+    /// <summary>
+    /// Initializes a new instance of the satsavi connection type.
+    /// </summary>
+    /// <remarks>
+    /// Construction does not perform I/O. Configure integrity verification,
+    /// resource limits, cache sizing, durability, and lock timing before
+    /// calling <see cref="Open"/> when they must govern database opening.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionString"/> is null.</exception>
     public SatsaviConnection(string connectionString)
     {
+        ArgumentNullException.ThrowIfNull(connectionString);
         ConnectionString = connectionString;
         ResourceLimits = new SatsaviResourceLimits(ClearQueryPlanCache);
         _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
@@ -15,12 +25,19 @@ public sealed partial class SatsaviConnection
 
     private string ConnectionString { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Gets is open.
+    /// </summary>
     public bool IsOpen => _open && !_disposed;
     internal BTree? Btree => _btree;
 
+    /// <summary>
+    /// Opens the requested resource.
+    /// </summary>
+    /// <remarks>This synchronous method is idempotent but cannot reopen a disposed connection.</remarks>
     public void Open()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
         if (_open) return;
 
         string dataSource = ParseDataSource();
@@ -153,6 +170,9 @@ public sealed partial class SatsaviConnection
         _databaseEnvironment = null;
     }
 
+    /// <summary>
+    /// Releases the resources used by this instance.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;

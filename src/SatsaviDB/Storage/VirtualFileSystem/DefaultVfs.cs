@@ -4,12 +4,27 @@ using System.Runtime.InteropServices;
 
 namespace SatsaviDB.IO;
 
+/// <summary>
+/// Represents default vfs.
+/// </summary>
 public sealed class DefaultVfs : IVirtualFileSystem
 {
+    /// <summary>
+    /// Gets vfs name.
+    /// </summary>
     public const string VfsName = "default";
+    /// <summary>
+    /// Gets name.
+    /// </summary>
     public string Name => VfsName;
+    /// <summary>
+    /// Gets max path length.
+    /// </summary>
     public int MaxPathLength => 4096;
 
+    /// <summary>
+    /// Opens the requested resource.
+    /// </summary>
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
     {
         flagsOut = flags;
@@ -26,7 +41,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
                 return ResultCode.OK;
             }
 
-            var mode = FileMode.OpenOrCreate;
+            var mode = (flags & OpenFlags.Create) != 0
+                ? FileMode.OpenOrCreate
+                : FileMode.Open;
             var access = FileAccess.ReadWrite;
             var share = FileShare.ReadWrite | FileShare.Delete;
             var options = FileOptions.None;
@@ -57,6 +74,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
         catch (IOException) { return ResultCode.CantOpen; }
     }
 
+    /// <summary>
+    /// Performs the delete operation.
+    /// </summary>
     public ResultCode Delete(string path, bool syncDir)
     {
         try
@@ -71,6 +91,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
         catch (UnauthorizedAccessException) { return ResultCode.Perm; }
     }
 
+    /// <summary>
+    /// Performs the access operation.
+    /// </summary>
     public ResultCode Access(string path, AccessType access, out bool result)
     {
         result = false;
@@ -88,6 +111,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
         catch { return ResultCode.IoErr; }
     }
 
+    /// <summary>
+    /// Performs the full pathname operation.
+    /// </summary>
     public ResultCode FullPathname(string path, out string fullPath)
     {
         try
@@ -102,12 +128,18 @@ public sealed class DefaultVfs : IVirtualFileSystem
         }
     }
 
+    /// <summary>
+    /// Performs the randomness operation.
+    /// </summary>
     public ResultCode Randomness(Span<byte> buf)
     {
         SatsaviRandom.Instance.NextBytes(buf);
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the sleep operation.
+    /// </summary>
     public int Sleep(int microseconds)
     {
         int ms = Math.Max(1, microseconds / 1000);
@@ -115,6 +147,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
         return ms * 1000;
     }
 
+    /// <summary>
+    /// Performs the current time int64 operation.
+    /// </summary>
     public ResultCode CurrentTimeInt64(out long unixMs)
     {
 
@@ -122,6 +157,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Gets last error.
+    /// </summary>
     public int GetLastError() => 0;
 
     private static bool IsLocked(IOException ex) =>

@@ -3,6 +3,7 @@
   <Project Path="src/SatsaviDB.Console/SatsaviDB.Console.csproj" />
   <Project Path="src/SatsaviDB.Desktop/SatsaviDB.Desktop.csproj" />
   <Project Path="tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj" />
+  <Project Path="tests/SatsaviDB.PublicApiContract/SatsaviDB.PublicApiContract.csproj" />
   <Project Path="benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" />
   <Project Path="tools/SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" />
 </Solution>

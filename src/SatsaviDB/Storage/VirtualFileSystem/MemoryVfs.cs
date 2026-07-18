@@ -2,19 +2,37 @@ using SatsaviDB.Infrastructure.Threading;
 
 namespace SatsaviDB.IO;
 
+/// <summary>
+/// Represents memory vfs.
+/// </summary>
 public sealed class MemoryVfs : IVirtualFileSystem
 {
+    /// <summary>
+    /// Gets vfs name.
+    /// </summary>
     public const string VfsName = "memdb";
+    /// <summary>
+    /// Gets instance.
+    /// </summary>
     public static readonly MemoryVfs Instance = new();
 
     private MemoryVfs() { }
 
+    /// <summary>
+    /// Gets name.
+    /// </summary>
     public string Name => VfsName;
+    /// <summary>
+    /// Gets max path length.
+    /// </summary>
     public int MaxPathLength => 512;
 
     private static readonly Dictionary<string, MemStore> _shared = new(StringComparer.Ordinal);
     private static readonly SatsaviMutex _lock = MutexFactory.CreateRecursive();
 
+    /// <summary>
+    /// Opens the requested resource.
+    /// </summary>
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
     {
         flagsOut = flags;
@@ -25,10 +43,15 @@ public sealed class MemoryVfs : IVirtualFileSystem
             using var _ = _lock.Lock();
             if (!_shared.TryGetValue(path, out var store))
             {
+                if ((flags & OpenFlags.Create) == 0)
+                    return ResultCode.CantOpen;
                 store = new MemStore(path);
                 _shared[path] = store;
             }
-            store.AddRef();
+            else
+            {
+                store.AddRef();
+            }
             file = new MemoryFile(store);
             return ResultCode.OK;
         }
@@ -37,6 +60,9 @@ public sealed class MemoryVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the delete operation.
+    /// </summary>
     public ResultCode Delete(string path, bool syncDir)
     {
         using var _ = _lock.Lock();
@@ -44,6 +70,9 @@ public sealed class MemoryVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the access operation.
+    /// </summary>
     public ResultCode Access(string path, AccessType access, out bool result)
     {
         using var _ = _lock.Lock();
@@ -51,26 +80,41 @@ public sealed class MemoryVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the full pathname operation.
+    /// </summary>
     public ResultCode FullPathname(string path, out string fullPath)
     {
         fullPath = path;
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the randomness operation.
+    /// </summary>
     public ResultCode Randomness(Span<byte> buf)
     {
         System.Security.Cryptography.RandomNumberGenerator.Fill(buf);
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the sleep operation.
+    /// </summary>
     public int Sleep(int microseconds) { Thread.Sleep(Math.Max(1, microseconds / 1000)); return microseconds; }
 
+    /// <summary>
+    /// Performs the current time int64 operation.
+    /// </summary>
     public ResultCode CurrentTimeInt64(out long unixMs)
     {
         unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Gets last error.
+    /// </summary>
     public int GetLastError() => 0;
 
     internal static void ReleaseShared(string name)
@@ -94,6 +138,7 @@ internal sealed class MemStore
     public long MaxSize = long.MaxValue;
 
     private int _rdLocks;
+    private bool _reservedLock;
     private bool _wrLock;
     private readonly object _sync = new();
 
@@ -102,54 +147,67 @@ internal sealed class MemStore
     public void AddRef() { Interlocked.Increment(ref _refCount); }
     public int Release() => Interlocked.Decrement(ref _refCount);
 
-    public long Size => _size;
+    public long Size { get { lock (_sync) return _size; } }
 
     public ResultCode Read(Span<byte> buf, int count, long offset)
     {
-        if (offset + count > _size)
+        lock (_sync)
         {
-            long avail = Math.Max(0, _size - offset);
-            if (avail > 0) _data.AsSpan((int)offset, (int)avail).CopyTo(buf);
-            buf.Slice((int)avail, count - (int)avail).Clear();
-            return (ResultCode)ExtendedResultCode.IoErrShortRead;
+            if (offset + count > _size)
+            {
+                long avail = Math.Max(0, _size - offset);
+                if (avail > 0) _data.AsSpan((int)offset, (int)avail).CopyTo(buf);
+                buf.Slice((int)avail, count - (int)avail).Clear();
+                return (ResultCode)ExtendedResultCode.IoErrShortRead;
+            }
+            _data.AsSpan((int)offset, count).CopyTo(buf);
+            return ResultCode.OK;
         }
-        _data.AsSpan((int)offset, count).CopyTo(buf);
-        return ResultCode.OK;
     }
 
     public ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset)
     {
-        long needed = offset + count;
-        if (needed > MaxSize) return ResultCode.Full;
-        EnsureCapacity(needed);
-        buf.Slice(0, count).CopyTo(_data.AsSpan((int)offset));
-        if (needed > _size) _size = needed;
-        return ResultCode.OK;
+        lock (_sync)
+        {
+            long needed = offset + count;
+            if (needed > MaxSize) return ResultCode.Full;
+            EnsureCapacity(needed);
+            buf.Slice(0, count).CopyTo(_data.AsSpan((int)offset));
+            if (needed > _size) _size = needed;
+            return ResultCode.OK;
+        }
     }
 
     public ResultCode Truncate(long size)
     {
-        if (size < _size)
+        lock (_sync)
         {
-            _data.AsSpan((int)size, (int)(_size - size)).Clear();
+            if (size < _size)
+                _data.AsSpan((int)size, (int)(_size - size)).Clear();
+            _size = size;
+            return ResultCode.OK;
         }
-        _size = size;
-        return ResultCode.OK;
     }
 
     public (byte[] Data, long Size) TakeSnapshot()
     {
-        var snap = new byte[(int)_size];
-        if (_size > 0) _data.AsSpan(0, (int)_size).CopyTo(snap);
-        return (snap, _size);
+        lock (_sync)
+        {
+            var snap = new byte[(int)_size];
+            if (_size > 0) _data.AsSpan(0, (int)_size).CopyTo(snap);
+            return (snap, _size);
+        }
     }
 
     public void RestoreSnapshot(byte[] data, long size)
     {
-        if (size > 0) EnsureCapacity(size);
-        if (size > 0) data.AsSpan(0, (int)size).CopyTo(_data.AsSpan(0, (int)size));
-        if (size < _size) _data.AsSpan((int)size, (int)(_size - size)).Clear();
-        _size = size;
+        lock (_sync)
+        {
+            if (size > 0) EnsureCapacity(size);
+            if (size > 0) data.AsSpan(0, (int)size).CopyTo(_data.AsSpan(0, (int)size));
+            if (size < _size) _data.AsSpan((int)size, (int)(_size - size)).Clear();
+            _size = size;
+        }
     }
 
     private void EnsureCapacity(long needed)
@@ -166,7 +224,7 @@ internal sealed class MemStore
             return requested switch
             {
                 LockType.Shared => !_wrLock && Inc(ref _rdLocks),
-                LockType.Reserved => !_wrLock,
+                LockType.Reserved => !_reservedLock && !_wrLock && Set(ref _reservedLock),
                 LockType.Exclusive => _rdLocks <= 1 && !_wrLock && Set(ref _wrLock),
                 _ => true,
             };
@@ -178,12 +236,13 @@ internal sealed class MemStore
         lock (_sync)
         {
             if (from >= LockType.Exclusive && to < LockType.Exclusive) _wrLock = false;
+            if (from >= LockType.Reserved && to < LockType.Reserved) _reservedLock = false;
             if (from >= LockType.Shared && to < LockType.Shared)
                 _rdLocks = Math.Max(0, _rdLocks - 1);
         }
     }
 
-    public bool HasWriteLock() { lock (_sync) return _wrLock; }
+    public bool HasWriteLock() { lock (_sync) return _reservedLock || _wrLock; }
 
     private static bool Inc(ref int v) { v++; return true; }
     private static bool Set(ref bool b) { b = true; return true; }

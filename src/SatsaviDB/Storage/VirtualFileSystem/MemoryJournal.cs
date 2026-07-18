@@ -1,5 +1,8 @@
 namespace SatsaviDB.IO;
 
+/// <summary>
+/// Represents memory journal.
+/// </summary>
 public sealed class MemoryJournal : IVirtualFile
 {
     private const int DefaultChunkSize = 1016;
@@ -26,8 +29,14 @@ public sealed class MemoryJournal : IVirtualFile
     private IVirtualFile? _realFile;
     private bool _disposed;
 
+    /// <summary>
+    /// Creates mem only.
+    /// </summary>
     public static MemoryJournal CreateMemOnly() => new(null, null, 0, -1);
 
+    /// <summary>
+    /// Performs the create operation.
+    /// </summary>
     public static MemoryJournal Create(
         IVirtualFileSystem vfs, string journalPath,
         OpenFlags flags, int spillBytes)
@@ -50,6 +59,9 @@ public sealed class MemoryJournal : IVirtualFile
         }
     }
 
+    /// <summary>
+    /// Advances to or reads the next available value.
+    /// </summary>
     public ResultCode Read(Span<byte> buf, int count, long offset)
     {
         if (_realFile is not null) return _realFile.Read(buf, count, offset);
@@ -92,6 +104,9 @@ public sealed class MemoryJournal : IVirtualFile
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Writes data to the target.
+    /// </summary>
     public ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset)
     {
         if (_realFile is not null) return _realFile.Write(buf, count, offset);
@@ -134,6 +149,9 @@ public sealed class MemoryJournal : IVirtualFile
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the truncate operation.
+    /// </summary>
     public ResultCode Truncate(long size)
     {
         if (_realFile is not null) return _realFile.Truncate(size);
@@ -141,8 +159,14 @@ public sealed class MemoryJournal : IVirtualFile
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Performs the sync operation.
+    /// </summary>
     public ResultCode Sync(SyncFlags flags) => _realFile?.Sync(flags) ?? ResultCode.OK;
 
+    /// <summary>
+    /// Performs the file size operation.
+    /// </summary>
     public ResultCode FileSize(out long size)
     {
         if (_realFile is not null) return _realFile.FileSize(out size);
@@ -150,8 +174,14 @@ public sealed class MemoryJournal : IVirtualFile
         return ResultCode.OK;
     }
 
+    /// <summary>
+    /// Gets is in memory.
+    /// </summary>
     public bool IsInMemory => _realFile is null;
 
+    /// <summary>
+    /// Creates disk journal.
+    /// </summary>
     public ResultCode CreateDiskJournal()
     {
         if (_realFile is not null) return ResultCode.OK;
@@ -209,20 +239,59 @@ public sealed class MemoryJournal : IVirtualFile
         _readChunk = null;
     }
 
+    /// <summary>
+    /// Performs the lock operation.
+    /// </summary>
     public ResultCode Lock(LockType t) => ResultCode.OK;
+    /// <summary>
+    /// Performs the unlock operation.
+    /// </summary>
     public ResultCode Unlock(LockType t) => ResultCode.OK;
+    /// <summary>
+    /// Performs the check reserved lock operation.
+    /// </summary>
     public ResultCode CheckReservedLock(out bool r) { r = false; return ResultCode.OK; }
+    /// <summary>
+    /// Performs the file control operation.
+    /// </summary>
     public ResultCode FileControl(int op, object? arg) => _realFile?.FileControl(op, arg) ?? ResultCode.NotFound;
+    /// <summary>
+    /// Gets sector size.
+    /// </summary>
     public int SectorSize => _realFile?.SectorSize ?? 4096;
+    /// <summary>
+    /// Gets device characteristics.
+    /// </summary>
     public DeviceCharacteristics DeviceCharacteristics => _realFile?.DeviceCharacteristics ?? DeviceCharacteristics.None;
 
+    /// <summary>
+    /// Performs the shm map operation.
+    /// </summary>
     public ResultCode ShmMap(int r, int rs, bool e, out Memory<byte> m) { m = Memory<byte>.Empty; return ResultCode.IoErr; }
+    /// <summary>
+    /// Performs the shm lock operation.
+    /// </summary>
     public ResultCode ShmLock(int o, int c, ShmLockFlags f) => ResultCode.IoErr;
+    /// <summary>
+    /// Performs the shm barrier operation.
+    /// </summary>
     public void ShmBarrier() { }
+    /// <summary>
+    /// Performs the shm unmap operation.
+    /// </summary>
     public ResultCode ShmUnmap(bool d) => ResultCode.OK;
+    /// <summary>
+    /// Performs the fetch operation.
+    /// </summary>
     public ResultCode Fetch(long o, int c, out Memory<byte> m) { m = Memory<byte>.Empty; return ResultCode.OK; }
+    /// <summary>
+    /// Performs the unfetch operation.
+    /// </summary>
     public ResultCode Unfetch(long o, Memory<byte> m) => ResultCode.OK;
 
+    /// <summary>
+    /// Releases the resources used by this instance.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;
