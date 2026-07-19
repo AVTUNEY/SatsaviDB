@@ -94,7 +94,8 @@ internal sealed partial class BTree
             {
                 var cellCopy = GC.AllocateUninitializedArray<byte>(newCellLen);
                 newCell.AsSpan(0, newCellLen).CopyTo(cellCopy);
-                allCells.Add(new BalanceCell(cellCopy, isIntKey ? null : newBlobKey?.ToArray()));
+                allCells.Add(new BalanceCell(cellCopy,
+                    isIntKey || newBlobKey == null ? null : newBlobKey.AsSpan().ToArray()));
             }
             if (i < page.NCell)
             {
