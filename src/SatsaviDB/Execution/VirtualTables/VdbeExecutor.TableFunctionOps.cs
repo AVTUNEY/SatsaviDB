@@ -118,8 +118,7 @@ internal sealed partial class VdbeExecutor
         bool opened;
         if ((jsonValue.Flags & MemFlags.Str) != 0 && jsonValue.Z != null)
         {
-            opened = state.TryOpen(
-                jsonValue.Z.AsSpan(0, jsonValue.N), basePath, isTree);
+            opened = state.TryOpen(jsonValue.Z, jsonValue.N, basePath, isTree);
         }
         else
         {

@@ -96,7 +96,8 @@ public sealed class ExecutionFrameTests
         Assert.Null(program.PResultRow);
         Assert.Equal(VdbeState.Halt, program.EVdbeState);
         Assert.Null(frame.SearchKeyBuffer);
-        Assert.Null(frame.Utf8Cache);
+        Assert.NotNull(frame.Utf8Cache);
+        Assert.Equal(0, frame.Utf8Cache.GetStats().count);
         Assert.False(frame.HasRowidPayloadCaches);
     }
 }

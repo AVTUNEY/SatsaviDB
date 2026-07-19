@@ -294,6 +294,22 @@ internal static partial class PhysicalSelectCompiler
                 ArgOffset = argOffset,
                 ResultColumnIndex = resultExprs.Count + i
             };
+
+            if (actualNA == 1 &&
+                string.Equals(hidden.fn, "avg", StringComparison.OrdinalIgnoreCase))
+            {
+                for (int functionIndex = 0; functionIndex < aggInfoList.Count; functionIndex++)
+                {
+                    if (funcs[functionIndex].ArgOffset == argOffset &&
+                        funcs[functionIndex].ArgCount == 1 &&
+                        string.Equals(funcs[functionIndex].FunctionName, "sum",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        funcs[aggInfoList.Count + i].DerivedFromFunctionIndex = functionIndex;
+                        break;
+                    }
+                }
+            }
         }
 
         return new GroupAggSpec
@@ -302,7 +318,37 @@ internal static partial class PhysicalSelectCompiler
             KeyCount = nGroupBy,
             ArgSlotCount = nextArgSlot,
             Functions = funcs,
-            GroupKeyResultColumns = groupKeyResultColumns
+            GroupKeyResultColumns = groupKeyResultColumns,
+            FastShape = DetectGroupAggFastShape(funcs)
         };
     }
+
+    private static GroupAggFastShape DetectGroupAggFastShape(GroupAggFuncSpec[] functions)
+    {
+        if (functions.Length == 3 &&
+            IsGroupAggFunction(functions[0], "count", 0) &&
+            IsGroupAggFunction(functions[1], "sum", 1) &&
+            IsGroupAggFunction(functions[2], "avg", 1) &&
+            functions[2].ArgOffset == functions[1].ArgOffset &&
+            functions[2].DerivedFromFunctionIndex == 1)
+            return GroupAggFastShape.CountSumDerivedAvg;
+
+        if (functions.Length == 5 &&
+            IsGroupAggFunction(functions[0], "count", 0) &&
+            IsGroupAggFunction(functions[1], "avg", 1) &&
+            IsGroupAggFunction(functions[2], "min", 1) &&
+            IsGroupAggFunction(functions[3], "max", 1) &&
+            IsGroupAggFunction(functions[4], "sum", 1) &&
+            functions[1].ArgOffset == functions[2].ArgOffset &&
+            functions[1].ArgOffset == functions[3].ArgOffset &&
+            functions[1].ArgOffset == functions[4].ArgOffset)
+            return GroupAggFastShape.CountAvgMinMaxSum;
+
+        return GroupAggFastShape.None;
+    }
+
+    private static bool IsGroupAggFunction(
+        GroupAggFuncSpec function, string name, int argumentCount)
+        => function.ArgCount == argumentCount &&
+           string.Equals(function.FunctionName, name, StringComparison.OrdinalIgnoreCase);
 }

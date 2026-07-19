@@ -28,6 +28,22 @@ internal sealed class JsonTableCursorState : IDisposable
     private JsonProperty _currentProperty;
     private string? _currentName;
     private string? _currentFullKey;
+    private readonly string?[] _smallStringCache = new string[16];
+    private int _smallStringCacheCount;
+    private byte[]? _streamJson;
+    private int _streamStart;
+    private int _streamOffset;
+    private int _streamLength;
+    private bool _streamingArray;
+    private JsonValueKind _streamKind;
+    private string? _streamString;
+    private long _streamInteger;
+    private double _streamDouble;
+    private bool _streamNumberIsInteger;
+    private int _streamRawOffset;
+    private int _streamRawLength;
+    private string? _streamPathCache;
+    private string? _streamPropertyNameCache;
 
     internal bool HasCurrent { get; private set; }
     internal bool CurrentIsArrayIndex { get; private set; }
@@ -36,6 +52,8 @@ internal sealed class JsonTableCursorState : IDisposable
     internal int CurrentId { get; private set; }
     internal int CurrentParentId { get; private set; }
     internal string CurrentPath { get; private set; } = "$";
+    internal JsonValueKind CurrentValueKind =>
+        _streamingArray ? _streamKind : CurrentValue.ValueKind;
 
     internal string CurrentName => _currentName ??= _currentProperty.Name;
 
@@ -43,6 +61,51 @@ internal sealed class JsonTableCursorState : IDisposable
         CurrentIsArrayIndex
             ? $"{CurrentPath}[{CurrentArrayIndex}]"
             : $"{CurrentPath}.{CurrentName}";
+
+    internal string GetCurrentStringValue()
+    {
+        if (_streamingArray)
+            return _streamString ?? string.Empty;
+
+        JsonElement value = CurrentValue;
+        for (int i = 0; i < _smallStringCacheCount; i++)
+        {
+            string cached = _smallStringCache[i]!;
+            if (value.ValueEquals(cached))
+                return cached;
+        }
+
+        string result = value.GetString() ?? string.Empty;
+        if (result.Length <= 64 && _smallStringCacheCount < _smallStringCache.Length)
+            _smallStringCache[_smallStringCacheCount++] = result;
+        return result;
+    }
+
+    internal bool TryGetCurrentInt64(out long value)
+    {
+        if (_streamingArray)
+        {
+            value = _streamInteger;
+            return _streamNumberIsInteger;
+        }
+        return CurrentValue.TryGetInt64(out value);
+    }
+
+    internal double GetCurrentDouble()
+        => _streamingArray ? _streamDouble : CurrentValue.GetDouble();
+
+    internal ReadOnlySpan<byte> GetCurrentRawValue()
+        => _streamJson == null
+            ? ReadOnlySpan<byte>.Empty
+            : _streamJson.AsSpan(_streamRawOffset, _streamRawLength);
+
+    internal bool TryOpen(byte[] utf8Json, int length, string basePath, bool isTree)
+    {
+        CloseDocument();
+        if (!isTree && TryInitializeStreamingArray(utf8Json, length, basePath))
+            return true;
+        return TryOpen(utf8Json.AsSpan(0, length), basePath, isTree);
+    }
 
     internal bool TryOpen(string json, string basePath, bool isTree)
     {
@@ -91,6 +154,13 @@ internal sealed class JsonTableCursorState : IDisposable
 
     internal bool Rewind()
     {
+        if (_streamingArray)
+        {
+            _streamOffset = _streamStart;
+            _nextId = 0;
+            HasCurrent = false;
+            return MoveNextStreamingArray();
+        }
         if (_document == null)
             return false;
         ResetTraversal();
@@ -99,6 +169,9 @@ internal sealed class JsonTableCursorState : IDisposable
 
     internal bool MoveNext()
     {
+        if (_streamingArray)
+            return MoveNextStreamingArray();
+
         HasCurrent = false;
         while (_depth > 0)
         {
@@ -150,6 +223,37 @@ internal sealed class JsonTableCursorState : IDisposable
 
     internal long CountRows()
     {
+        if (_streamingArray)
+        {
+            int savedOffset = _streamOffset;
+            int savedNextId = _nextId;
+            bool savedCurrent = HasCurrent;
+            JsonValueKind savedKind = _streamKind;
+            string? savedString = _streamString;
+            long savedInteger = _streamInteger;
+            double savedDouble = _streamDouble;
+            bool savedNumberIsInteger = _streamNumberIsInteger;
+            int savedRawOffset = _streamRawOffset;
+            int savedRawLength = _streamRawLength;
+            int savedArrayIndex = CurrentArrayIndex;
+            int savedId = CurrentId;
+            _streamOffset = _streamStart;
+            long count = 0;
+            while (MoveNextStreamingArray()) count++;
+            _streamOffset = savedOffset;
+            _nextId = savedNextId;
+            HasCurrent = savedCurrent;
+            _streamKind = savedKind;
+            _streamString = savedString;
+            _streamInteger = savedInteger;
+            _streamDouble = savedDouble;
+            _streamNumberIsInteger = savedNumberIsInteger;
+            _streamRawOffset = savedRawOffset;
+            _streamRawLength = savedRawLength;
+            CurrentArrayIndex = savedArrayIndex;
+            CurrentId = savedId;
+            return count;
+        }
         if (_document == null)
             return 0;
         return CountChildren(_root, _isTree);
@@ -167,9 +271,22 @@ internal sealed class JsonTableCursorState : IDisposable
         _currentProperty = default;
         _currentName = null;
         _currentFullKey = null;
+        _streamJson = null;
+        _streamStart = 0;
+        _streamOffset = 0;
+        _streamLength = 0;
+        _streamingArray = false;
+        _streamString = null;
+        _streamRawOffset = 0;
+        _streamRawLength = 0;
     }
 
-    public void Dispose() => CloseDocument();
+    public void Dispose()
+    {
+        CloseDocument();
+        Array.Clear(_smallStringCache, 0, _smallStringCacheCount);
+        _smallStringCacheCount = 0;
+    }
 
     private bool Initialize(JsonDocument document, string basePath, bool isTree)
     {
@@ -185,6 +302,148 @@ internal sealed class JsonTableCursorState : IDisposable
         _basePath = basePath;
         _isTree = isTree;
         ResetTraversal();
+        return true;
+    }
+
+    private bool TryInitializeStreamingArray(byte[] utf8Json, int length, string basePath)
+    {
+        if (length <= 0 || basePath.Length <= 2 ||
+            basePath[0] != '$' || basePath[1] != '.' ||
+            basePath.AsSpan(2).IndexOfAny('.', '[', ']') >= 0)
+            return false;
+
+        try
+        {
+            var reader = new Utf8JsonReader(utf8Json.AsSpan(0, length),
+                isFinalBlock: true, state: default);
+            string propertyName;
+            if (string.Equals(_streamPathCache, basePath, StringComparison.Ordinal))
+            {
+                propertyName = _streamPropertyNameCache!;
+            }
+            else
+            {
+                propertyName = basePath[2..];
+                _streamPathCache = basePath;
+                _streamPropertyNameCache = propertyName;
+            }
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName ||
+                    reader.CurrentDepth != 1 || !reader.ValueTextEquals(propertyName))
+                    continue;
+                if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+                    return false;
+
+                _streamJson = utf8Json;
+                _streamLength = length;
+                _streamStart = checked((int)reader.BytesConsumed);
+                _streamOffset = _streamStart;
+                _streamingArray = true;
+                _basePath = basePath;
+                _isTree = false;
+                _nextId = 0;
+                CurrentPath = basePath;
+                HasCurrent = false;
+                return true;
+            }
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        return false;
+    }
+
+    private bool MoveNextStreamingArray()
+    {
+        HasCurrent = false;
+        if (_streamJson == null || _streamOffset >= _streamLength)
+            return false;
+
+        while (_streamOffset < _streamLength)
+        {
+            byte current = _streamJson[_streamOffset];
+            if (current == (byte)',' || current is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+            {
+                _streamOffset++;
+                continue;
+            }
+            if (current == (byte)']')
+                return false;
+            break;
+        }
+        if (_streamOffset >= _streamLength)
+            return false;
+
+        var reader = new Utf8JsonReader(
+            _streamJson.AsSpan(_streamOffset, _streamLength - _streamOffset),
+            isFinalBlock: true, state: default);
+        if (!reader.Read() || reader.TokenType == JsonTokenType.EndArray)
+            return false;
+
+        int tokenStart = checked(_streamOffset + (int)reader.TokenStartIndex);
+        _streamString = null;
+        _streamNumberIsInteger = false;
+        _streamRawOffset = tokenStart;
+
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.String:
+                _streamKind = JsonValueKind.String;
+                for (int i = 0; i < _smallStringCacheCount; i++)
+                {
+                    string cached = _smallStringCache[i]!;
+                    if (reader.ValueTextEquals(cached))
+                    {
+                        _streamString = cached;
+                        break;
+                    }
+                }
+                if (_streamString == null)
+                {
+                    _streamString = reader.GetString() ?? string.Empty;
+                    if (_streamString.Length <= 64 &&
+                        _smallStringCacheCount < _smallStringCache.Length)
+                        _smallStringCache[_smallStringCacheCount++] = _streamString;
+                }
+                break;
+            case JsonTokenType.Number:
+                _streamKind = JsonValueKind.Number;
+                _streamNumberIsInteger = reader.TryGetInt64(out _streamInteger);
+                _streamDouble = _streamNumberIsInteger ? _streamInteger : reader.GetDouble();
+                break;
+            case JsonTokenType.True:
+                _streamKind = JsonValueKind.True;
+                break;
+            case JsonTokenType.False:
+                _streamKind = JsonValueKind.False;
+                break;
+            case JsonTokenType.Null:
+                _streamKind = JsonValueKind.Null;
+                break;
+            case JsonTokenType.StartArray:
+                _streamKind = JsonValueKind.Array;
+                reader.Skip();
+                break;
+            case JsonTokenType.StartObject:
+                _streamKind = JsonValueKind.Object;
+                reader.Skip();
+                break;
+            default:
+                return false;
+        }
+
+        int consumed = checked((int)reader.BytesConsumed);
+        _streamRawLength = checked(_streamOffset + consumed - tokenStart);
+        _streamOffset += consumed;
+        CurrentIsArrayIndex = true;
+        CurrentArrayIndex = _nextId;
+        CurrentId = ++_nextId;
+        CurrentParentId = 0;
+        CurrentPath = _basePath;
+        _currentFullKey = null;
+        HasCurrent = true;
         return true;
     }
 

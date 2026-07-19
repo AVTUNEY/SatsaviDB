@@ -150,7 +150,9 @@ internal static class Program
             new("decompose", "json_extract_prepared_materialize", "SELECT id, json_extract(doc, '$.category'), json_extract(doc, '$.nested.score') FROM json_docs WHERE id < 1000", PreparedStatement: true),
             new("json", "json_array_length", "SELECT id, json_array_length(doc, '$.tags') FROM json_docs WHERE id < 1000"),
             new("json", "json_each", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 100 ORDER BY d.id, j.key"),
+            new("json", "prepared_json_each", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 100 ORDER BY d.id, j.key", PreparedStatement: true),
             new("json", "json_each_limit", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 1000 LIMIT 10"),
+            new("json", "prepared_json_each_limit", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 1000 LIMIT 10", PreparedStatement: true),
             new("json", "json_tree", "SELECT j.key, j.value, j.type FROM json_docs d, json_tree(d.doc, '$.nested') j WHERE d.id < 100"),
             new("virtual", "fts_match", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000"),
             new("decompose", "fts_match_prepare", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PrepareOnly: true),
@@ -159,6 +161,7 @@ internal static class Program
             new("virtual", "rtree_range", "SELECT id FROM points_idx WHERE minX >= 100 AND maxX <= 900 AND minY >= 50 AND maxY <= 950 ORDER BY id LIMIT 1000"),
             new("virtual", "generate_series", "SELECT value FROM generate_series(1, 10000)", CompareSqlite: false),
             new("metadata", "pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')"),
+            new("metadata", "prepared_pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')", PreparedStatement: true),
             new("parser", "parse_select", "SELECT id, category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 25", CompareSqlite: false, ParserPrepare: true),
             new("parser", "parse_join_aggregate", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 GROUP BY l.label HAVING COUNT(*) > 1", CompareSqlite: false, ParserPrepare: true),
             new("record-codec", "decode_small_text", "", CompareSqlite: false, RecordDecodeSmall: true),
@@ -846,6 +849,29 @@ internal static class Program
                 preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
         }
 
+        if (preparedCommand != null && IsRepeatableParameterizedUpdate(benchmark))
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+        else if (preparedCommand != null && benchmark.Name == "delete_secondary_indexed")
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            s_writeSequence = 0;
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+        else if (preparedCommand != null && benchmark.Name == "unique_insert")
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -861,7 +887,7 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < options.Iterations; i++)
         {
-            var iterationSw = Stopwatch.StartNew();
+            long iterationStarted = Stopwatch.GetTimestamp();
             if (benchmark.PageCacheHit)
                 totalRows += ExecutePageCacheHit(pageCache!);
             else if (benchmark.PageCacheMiss)
@@ -888,8 +914,7 @@ internal static class Program
                     : ExecutePreparedOnce(preparedCommand!);
             else
                 totalRows += Execute(conn, benchmark, i);
-            iterationSw.Stop();
-            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+            iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
         }
         sw.Stop();
 
@@ -1061,10 +1086,9 @@ internal static class Program
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < options.Iterations; i++)
             {
-                var iterationSw = Stopwatch.StartNew();
+                long iterationStarted = Stopwatch.GetTimestamp();
                 totalRows += ExecuteSchemaOpen(dbPath, benchmark);
-                iterationSw.Stop();
-                iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+                iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
             }
             sw.Stop();
 
@@ -1181,10 +1205,9 @@ internal static class Program
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < dbPaths.Length; i++)
             {
-                var iterationSw = Stopwatch.StartNew();
+                long iterationStarted = Stopwatch.GetTimestamp();
                 totalRows += ExecuteWalRecoveryOpen(dbPaths[i]);
-                iterationSw.Stop();
-                iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+                iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
             }
             sw.Stop();
 
@@ -1266,6 +1289,29 @@ internal static class Program
             preparedCommand.Prepare();
         }
 
+        if (preparedCommand != null && IsRepeatableParameterizedUpdate(benchmark))
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+        else if (preparedCommand != null && benchmark.Name == "delete_secondary_indexed")
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            s_writeSequence = 0;
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+        else if (preparedCommand != null && benchmark.Name == "unique_insert")
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -1280,7 +1326,7 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < options.Iterations; i++)
         {
-            var iterationSw = Stopwatch.StartNew();
+            long iterationStarted = Stopwatch.GetTimestamp();
             if (benchmark.PrepareOnly)
                 totalRows += ExecutePrepareOnly(conn, benchmark);
             else if (benchmark.PreparedPointLookup)
@@ -1293,8 +1339,7 @@ internal static class Program
                     : ExecutePreparedOnce(preparedCommand!);
             else
                 totalRows += Execute(conn, benchmark, i);
-            iterationSw.Stop();
-            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+            iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
         }
         sw.Stop();
 
@@ -1763,6 +1808,37 @@ internal static class Program
     private static void BindWriteParameters(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
     {
         long sequence = ++s_writeSequence;
+
+        if (benchmark.Name is "update_secondary_indexed" or "update_secondary_index_key" or
+            "delete_secondary_indexed")
+        {
+            int value = (int)(sequence % 257);
+            if (cmd.Parameters.Count == 0)
+                cmd.Parameters.AddWithValue("?1", value);
+            else
+                cmd.Parameters[0].SetInt32(value);
+            return;
+        }
+
+        if (benchmark.Name == "unique_insert")
+        {
+            long rowId = 1_000_000 + sequence;
+            string uniqueName = string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"unique-{sequence}");
+            if (cmd.Parameters.Count == 0)
+            {
+                cmd.Parameters.AddWithValue("?1", rowId);
+                cmd.Parameters.AddWithValue("?2", uniqueName);
+            }
+            else
+            {
+                cmd.Parameters[0].SetInt64(rowId);
+                cmd.Parameters[1].SetText(uniqueName);
+            }
+            return;
+        }
+
         int parameterIndex = 0;
         AddWriteParameters((name, value) =>
         {
@@ -1835,6 +1911,10 @@ internal static class Program
                 break;
         }
     }
+
+    private static bool IsRepeatableParameterizedUpdate(BenchmarkCase benchmark)
+        => benchmark.Name is "update_indexed" or "update_rowid_pk" or
+            "update_secondary_indexed" or "update_secondary_index_key";
 
     private static string LargePayload(int length, int seed)
     {

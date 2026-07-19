@@ -147,7 +147,7 @@ internal sealed class ExecutionFrame
             SearchKeyBuffer = null;
         }
 
-        Utf8Cache = null;
+        Utf8Cache?.Clear();
     }
 
     private void ResetScalarState()
