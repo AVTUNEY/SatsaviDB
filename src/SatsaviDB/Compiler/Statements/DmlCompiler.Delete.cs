@@ -118,12 +118,6 @@ internal static partial class DmlCompiler
             EmitForeignKeyDeleteCheck(del.Table, rowidForFk2, ctx, b, schema);
             if (delIndexes.Count > 0)
             {
-                int nAllCols2 = table?.Columns.Count ?? 1;
-                int delColsBase2 = ctx.AllocTemp(Math.Max(nAllCols2, 1));
-                int delRowid2 = ctx.AllocTemp();
-                b.AddOp2(Opcode.Rowid, rowCursor, delRowid2);
-                for (int ci2 = 0; ci2 < nAllCols2; ci2++)
-                    b.AddOp3(Opcode.Column, rowCursor, ci2, delColsBase2 + ci2);
                 for (int ii2 = 0; ii2 < delIndexes.Count; ii2++)
                 {
                     var didx2 = delIndexes[ii2];
@@ -132,10 +126,10 @@ internal static partial class DmlCompiler
                     for (int ki2 = 0; ki2 < nKeyCols2; ki2++)
                     {
                         int colIdx3 = ki2 < didx2.ColumnIndexes.Count ? didx2.ColumnIndexes[ki2] : ki2;
-                        if (colIdx3 < 0 || colIdx3 >= nAllCols2) colIdx3 = 0;
-                        b.AddOp2(Opcode.SCopy, delColsBase2 + colIdx3, keyReg2 + ki2);
+                        if (colIdx3 < 0 || colIdx3 >= nOldCols) colIdx3 = 0;
+                        b.AddOp2(Opcode.SCopy, delOldBase + colIdx3, keyReg2 + ki2);
                     }
-                    b.AddOp2(Opcode.SCopy, delRowid2, keyReg2 + nKeyCols2);
+                    b.AddOp2(Opcode.SCopy, rowidForFk2, keyReg2 + nKeyCols2);
                     b.AddOp3(Opcode.IdxDelete, delIdxBase + ii2, keyReg2, nKeyCols2);
                 }
             }

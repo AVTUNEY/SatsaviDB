@@ -123,6 +123,7 @@ internal static class Program
             new("join", "selective_inner_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE l.category = 7"),
             new("join", "left_join_misses", "SELECT n.id, l.label FROM nullable_data n LEFT JOIN lookup l ON l.category = n.category WHERE n.id < 1000 ORDER BY n.id"),
             new("join", "self_join", "SELECT a.id, b.id FROM bench a JOIN bench b ON b.id = a.id + 1 WHERE a.id < 1000"),
+            new("join", "prepared_self_join", "SELECT a.id, b.id FROM bench a JOIN bench b ON b.id = a.id + 1 WHERE a.id < 1000", PreparedStatement: true),
             new("subquery", "subquery_in", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
             new("subquery", "subquery_exists", "SELECT id FROM bench b WHERE EXISTS (SELECT 1 FROM lookup l WHERE l.category = b.category AND l.category < 5)"),
             new("subquery", "scalar_subquery", "SELECT id, (SELECT label FROM lookup l WHERE l.category = b.category) FROM bench b WHERE id < 1000"),
