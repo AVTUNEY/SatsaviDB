@@ -507,4 +507,79 @@ public sealed class ConfirmedPerformanceRegressionTests
         Assert.Equal(1_000L, Convert.ToInt64(connection.ExecuteScalar(
             "SELECT COUNT(*) FROM identity_rows INDEXED BY ix_identity_rows_category")));
     }
+
+    [Fact]
+    public void RepeatedUnpreparedSelfJoin_ReusesCursorLookupCaches()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        connection.ExecuteNonQuery(
+            "CREATE TABLE joined_rows(id INTEGER PRIMARY KEY, amount INTEGER)");
+        connection.ExecuteNonQuery("BEGIN");
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO joined_rows VALUES (?1, ?2)";
+            insert.Prepare();
+            var id = insert.Parameters.AddWithValue("?1", 0L);
+            var amount = insert.Parameters.AddWithValue("?2", 0L);
+            for (int i = 1; i <= 1_000; i++)
+            {
+                id.SetInt64(i);
+                amount.SetInt64(i);
+                insert.ExecuteNonQuery();
+            }
+        }
+        connection.ExecuteNonQuery("COMMIT");
+
+        const string sql =
+            "SELECT a.id, b.id FROM joined_rows a " +
+            "JOIN joined_rows b ON b.id = a.id + 1 WHERE a.id < 1000";
+        for (int i = 0; i < 32; i++)
+            Assert.Equal(999, ExecuteAndCountRows(connection, sql));
+
+        const int iterations = 100;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < iterations; i++)
+            Assert.Equal(999, ExecuteAndCountRows(connection, sql));
+        long allocatedPerExecution =
+            (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.True(allocatedPerExecution < 1_024,
+            $"Unprepared self join allocated {allocatedPerExecution:N0} bytes per execution.");
+    }
+
+    [Fact]
+    public void RepeatedUnpreparedPragmaTableInfo_ReusesUtf8ConversionCache()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        connection.ExecuteNonQuery(
+            "CREATE TABLE metadata_rows(" +
+            "id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER, name TEXT, payload TEXT)");
+        const string sql =
+            "SELECT name, type, pk FROM pragma_table_info('metadata_rows')";
+
+        for (int i = 0; i < 32; i++)
+            Assert.Equal(5, ExecuteAndCountRows(connection, sql));
+
+        const int iterations = 100;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < iterations; i++)
+            Assert.Equal(5, ExecuteAndCountRows(connection, sql));
+        long allocatedPerExecution =
+            (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.True(allocatedPerExecution < 2_048,
+            $"Unprepared pragma_table_info allocated {allocatedPerExecution:N0} bytes per execution.");
+    }
+
+    private static int ExecuteAndCountRows(SatsaviConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand(sql);
+        using var reader = command.ExecuteReader();
+        int count = 0;
+        while (reader.Read())
+            count++;
+        return count;
+    }
 }

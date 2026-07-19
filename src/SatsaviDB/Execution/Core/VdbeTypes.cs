@@ -588,10 +588,14 @@ internal sealed class VdbeCursor
         ARow = null;
         PayloadSize = 0;
         SzRow = 0;
-        RowidExistsCacheValues = null;
-        RowidPayloadCacheKeys = null;
-        RowidPayloadCacheRows = null;
-        SmallRowidSet = null;
+        if (RowidExistsCacheValues != null)
+            Array.Clear(RowidExistsCacheValues);
+        if (RowidPayloadCacheKeys != null)
+            Array.Clear(RowidPayloadCacheKeys);
+        if (RowidPayloadCacheRows != null)
+            Array.Clear(RowidPayloadCacheRows);
+        if (SmallRowidSet != null)
+            Array.Clear(SmallRowidSet);
         SmallRowidSetBase = 0;
         SmallRowidSetLength = 0;
         SmallRowidSetValid = false;

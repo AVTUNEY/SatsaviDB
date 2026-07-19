@@ -34,9 +34,12 @@ internal sealed partial class VdbeExecutor
             cur.RTreeMatchRowids?.Clear();
             if (!preserveReadCaches)
             {
-                cur.RowidExistsCacheValues = null;
-                cur.RowidPayloadCacheKeys = null;
-                cur.RowidPayloadCacheRows = null;
+                if (cur.RowidExistsCacheValues != null)
+                    Array.Clear(cur.RowidExistsCacheValues);
+                if (cur.RowidPayloadCacheKeys != null)
+                    Array.Clear(cur.RowidPayloadCacheKeys);
+                if (cur.RowidPayloadCacheRows != null)
+                    Array.Clear(cur.RowidPayloadCacheRows);
                 cur.SmallRowidSetValid = false;
                 cur.SmallRowidSetLength = 0;
                 cur.SmallRowidSetDense = false;

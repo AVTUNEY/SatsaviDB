@@ -22,13 +22,13 @@ internal sealed partial class VdbeExecutor
                     SetUtf8String(ref destination, state.CurrentName);
                 break;
             case 1:
-                ReadJsonValue(state.CurrentValue, atomOnly: false, ref destination);
+                ReadJsonValue(state, atomOnly: false, ref destination);
                 break;
             case 2:
-                SetUtf8String(ref destination, JsonTypeName(state.CurrentValue));
+                SetUtf8String(ref destination, JsonTypeName(state));
                 break;
             case 3:
-                ReadJsonValue(state.CurrentValue, atomOnly: true, ref destination);
+                ReadJsonValue(state, atomOnly: true, ref destination);
                 break;
             case 4:
                 destination.SetInt64(state.CurrentId);
@@ -49,10 +49,11 @@ internal sealed partial class VdbeExecutor
         }
     }
 
-    private static void ReadJsonValue(JsonElement value, bool atomOnly,
+    private static void ReadJsonValue(JsonTableCursorState state, bool atomOnly,
         ref Mem destination)
     {
-        switch (value.ValueKind)
+        JsonValueKind valueKind = state.CurrentValueKind;
+        switch (valueKind)
         {
             case JsonValueKind.Null:
                 destination.SetNull();
@@ -64,16 +65,19 @@ internal sealed partial class VdbeExecutor
                 destination.SetInt64(0);
                 break;
             case JsonValueKind.Number:
-                if (value.TryGetInt64(out long integer)) destination.SetInt64(integer);
-                else destination.SetDouble(value.GetDouble());
+                if (state.TryGetCurrentInt64(out long integer)) destination.SetInt64(integer);
+                else destination.SetDouble(state.GetCurrentDouble());
                 break;
             case JsonValueKind.String:
-                SetUtf8String(ref destination, value.GetString() ?? "");
+                SetUtf8String(ref destination, state.GetCurrentStringValue());
                 break;
             case JsonValueKind.Array:
             case JsonValueKind.Object:
                 if (atomOnly) destination.SetNull();
-                else SetUtf8String(ref destination, value.GetRawText());
+                else if (!state.GetCurrentRawValue().IsEmpty)
+                    destination.SetStringSpan(state.GetCurrentRawValue());
+                else
+                    SetUtf8String(ref destination, state.CurrentValue.GetRawText());
                 break;
             default:
                 destination.SetNull();
@@ -81,13 +85,13 @@ internal sealed partial class VdbeExecutor
         }
     }
 
-    private static string JsonTypeName(JsonElement value)
-        => value.ValueKind switch
+    private static string JsonTypeName(JsonTableCursorState state)
+        => state.CurrentValueKind switch
         {
             JsonValueKind.Null => "null",
             JsonValueKind.True => "true",
             JsonValueKind.False => "false",
-            JsonValueKind.Number => value.TryGetInt64(out _) ? "integer" : "real",
+            JsonValueKind.Number => state.TryGetCurrentInt64(out _) ? "integer" : "real",
             JsonValueKind.String => "text",
             JsonValueKind.Array => "array",
             JsonValueKind.Object => "object",

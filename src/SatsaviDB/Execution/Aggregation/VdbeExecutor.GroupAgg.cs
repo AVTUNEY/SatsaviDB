@@ -107,10 +107,16 @@ internal sealed partial class VdbeExecutor
             state.Entries.Add(entry);
         }
 
+        var entryAggs = entry.Aggs!;
+        if (TryStepFusedGroupAgg(spec, entryAggs, aMem, argBase))
+            return;
+
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
-            var agg = entry.Aggs![i];
+            if (fn.DerivedFromFunctionIndex >= 0)
+                continue;
+            var agg = entryAggs[i];
             if (TryStepGroupAggFast(fn, agg, aMem, argBase))
                 continue;
 
@@ -163,6 +169,16 @@ internal sealed partial class VdbeExecutor
         for (int i = 0; i < spec.Functions.Length; i++)
         {
             var fn = spec.Functions[i];
+            if (fn.DerivedFromFunctionIndex >= 0)
+            {
+                var source = entry.Aggs![fn.DerivedFromFunctionIndex];
+                ref Mem derivedDestination = ref aMem[resultBase + fn.ResultColumnIndex];
+                if (source.Long1 == 0)
+                    derivedDestination.SetNull();
+                else
+                    derivedDestination.SetDouble(source.Double0 / source.Long1);
+                continue;
+            }
             var agg = entry.Aggs![i];
             if (TryLoadGroupAggFast(fn, agg, ref aMem[resultBase + fn.ResultColumnIndex]))
                 continue;
@@ -343,6 +359,7 @@ internal sealed partial class VdbeExecutor
             return;
 
         agg.Bool1 = true;
+        agg.Long1++;
         if ((arg.Flags & MemFlags.Real) != 0)
         {
             agg.Bool0 = true;
@@ -584,6 +601,35 @@ internal sealed partial class VdbeExecutor
         {
             if (s_groupAggStatePool.Count < MaxGroupAggStatePoolSize)
                 s_groupAggStatePool.Push(state);
+        }
+    }
+
+    private static bool TryStepFusedGroupAgg(
+        GroupAggSpec spec,
+        SatsaviAggContext[] aggregates,
+        Mem[] registers,
+        int argumentBase)
+    {
+        switch (spec.FastShape)
+        {
+            case GroupAggFastShape.CountSumDerivedAvg:
+                aggregates[0].Long0++;
+                StepGroupAggSum(aggregates[1],
+                    in registers[argumentBase + spec.Functions[1].ArgOffset]);
+                return true;
+
+            case GroupAggFastShape.CountAvgMinMaxSum:
+                ref readonly Mem argument = ref registers[
+                    argumentBase + spec.Functions[1].ArgOffset];
+                aggregates[0].Long0++;
+                StepGroupAggAvg(aggregates[1], in argument);
+                StepGroupAggMinMax(aggregates[2], in argument, isMax: false);
+                StepGroupAggMinMax(aggregates[3], in argument, isMax: true);
+                StepGroupAggSum(aggregates[4], in argument);
+                return true;
+
+            default:
+                return false;
         }
     }
 }
