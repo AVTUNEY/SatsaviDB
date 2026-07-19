@@ -15,7 +15,11 @@ public sealed partial class SatsaviConnection
             _databaseEnvironment.ScheduleBackgroundCheckpoint(_busyTimeout);
             return;
         }
-        _btree.Checkpoint(0, out _, out _);
+        ResultCode rc = _btree.Checkpoint(0, out _, out _);
+        if (rc != ResultCode.OK && rc != ResultCode.Busy)
+            ReportDiagnostic(SatsaviDiagnosticKind.OperationFailed,
+                $"Automatic WAL checkpoint failed: {rc}.", rc,
+                operation: "automatic-checkpoint");
     }
 
     internal bool OwnsWriterRole

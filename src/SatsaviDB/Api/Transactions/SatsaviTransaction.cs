@@ -51,8 +51,7 @@ public sealed class SatsaviTransaction : IDisposable
     public void Rollback()
     {
         if (!IsActive) return;
-        try { _conn.RollbackTransactionDirect(); }
-        catch { }
+        _conn.RollbackTransactionDirect();
         Finish();
     }
 
@@ -112,7 +111,16 @@ public sealed class SatsaviTransaction : IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (IsActive) Rollback();
+        if (!IsActive) return;
+        try
+        {
+            Rollback();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            IsActive = false;
+            _conn.ReportSuppressedCleanupFailure(exception, "transaction-dispose-rollback");
+        }
     }
 }
 

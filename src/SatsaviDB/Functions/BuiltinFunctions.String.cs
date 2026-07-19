@@ -243,7 +243,7 @@ internal static partial class BuiltinFunctions
             byte[] bytes = Convert.FromHexString(s);
             ctx.SetBlob(bytes);
         }
-        catch { ctx.SetNull(); }
+        catch (FormatException) { ctx.SetNull(); }
     }
 
     private static void Char(SatsaviContext ctx, Mem[] args)

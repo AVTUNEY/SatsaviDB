@@ -1,5 +1,6 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Infrastructure;
+using SatsaviDB.Storage;
 
 namespace SatsaviDB;
 
@@ -102,12 +103,10 @@ public sealed partial class SatsaviConnection
             if (DeferredFkViolations > 0)
             {
                 DeferredFkViolations = 0;
-                _btree?.Rollback(0, 0);
-                RollbackIndexChanges();
-                _transactionContext?.MarkFailed();
-                throw new SatsaviException("FOREIGN KEY constraint failed",
+                throw CompleteFailedCommit(new SatsaviException(
+                    "FOREIGN KEY constraint failed",
                     (int)ResultCode.Constraint,
-                    ExtendedResultCode.ConstraintForeignKey);
+                    ExtendedResultCode.ConstraintForeignKey));
             }
 
             var rc = _btree?.Commit() ?? ResultCode.OK;
@@ -121,10 +120,25 @@ public sealed partial class SatsaviConnection
             }
 
             DeferredFkViolations = 0;
-            _btree?.Rollback(0, 0);
-            RollbackIndexChanges();
+            throw CompleteFailedCommit(CreateStorageException(
+                $"Cannot commit transaction: {rc}.", rc, "commit"));
+        }
+        catch (SatsaviException)
+        {
+            throw;
+        }
+        catch (PagerCrashInjectionException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
             _transactionContext?.MarkFailed();
-            throw new SatsaviException($"Cannot commit transaction: {rc}.", rc);
+            var wrapped = CreateStorageException(
+                "An unexpected failure occurred while committing the transaction.",
+                ResultCode.IoErr, "commit", exception);
+            MarkConnectionPoisoned(wrapped, "commit");
+            throw wrapped;
         }
         finally
         {
@@ -143,9 +157,34 @@ public sealed partial class SatsaviConnection
         {
             _transactionContext?.BeginRollback();
             DeferredFkViolations = 0;
-            _btree?.Rollback(0, 0);
+            ResultCode rc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
+            if (rc != ResultCode.OK)
+            {
+                _transactionContext?.MarkFailed();
+                var failure = CreateStorageException(
+                    $"Cannot roll back transaction: {rc}.", rc, "rollback");
+                MarkConnectionPoisoned(failure, "rollback");
+                throw failure;
+            }
             RollbackIndexChanges();
             _transactionContext?.MarkRolledBack();
+        }
+        catch (SatsaviException)
+        {
+            throw;
+        }
+        catch (PagerCrashInjectionException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            _transactionContext?.MarkFailed();
+            var wrapped = CreateStorageException(
+                "An unexpected failure occurred while rolling back the transaction.",
+                ResultCode.IoErr, "rollback", exception);
+            MarkConnectionPoisoned(wrapped, "rollback");
+            throw wrapped;
         }
         finally
         {
@@ -162,4 +201,69 @@ public sealed partial class SatsaviConnection
 
     private void RollbackIndexChanges()
         => _transactionContext?.RollbackIndexChanges();
+
+    private SatsaviException CompleteFailedCommit(SatsaviException commitFailure)
+    {
+        ResultCode rollbackRc;
+        try
+        {
+            rollbackRc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
+            if (rollbackRc == ResultCode.OK)
+                RollbackIndexChanges();
+        }
+        catch (PagerCrashInjectionException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            var ambiguous = new SatsaviException(
+                "The commit failed and the automatic rollback also threw an exception. The connection is unusable.",
+                (int)ResultCode.Abort, ExtendedResultCode.AbortRollback,
+                exception, "commit-rollback", _openedDataSource,
+                _openedVfs?.GetLastError() ?? 0);
+            _transactionContext?.MarkFailed();
+            MarkConnectionPoisoned(ambiguous, "commit-rollback");
+            return ambiguous;
+        }
+
+        _transactionContext?.MarkFailed();
+        if (rollbackRc == ResultCode.OK)
+            return commitFailure;
+
+        var rollbackFailure = new SatsaviException(
+            $"The commit failed and automatic rollback returned {rollbackRc}. The connection is unusable.",
+            (int)ResultCode.Abort, ExtendedResultCode.AbortRollback,
+            commitFailure, "commit-rollback", _openedDataSource,
+            _openedVfs?.GetLastError() ?? 0);
+        MarkConnectionPoisoned(rollbackFailure, "commit-rollback");
+        return rollbackFailure;
+    }
+
+    private SatsaviException CreateStorageException(string message, ResultCode code,
+        string operation, Exception? innerException = null)
+        => new(message, (int)code, 0, innerException, operation,
+            _openedDataSource, _openedVfs?.GetLastError() ?? 0);
+
+    private void MarkConnectionPoisoned(SatsaviException failure, string operation)
+    {
+        Interlocked.CompareExchange(ref _poisonCause, failure, null);
+        ReportDiagnostic(SatsaviDiagnosticKind.OperationFailed, failure.Message,
+            failure.ResultCode, failure.SatsaviExtendedErrorCode, operation);
+        ReportDiagnostic(SatsaviDiagnosticKind.ConnectionPoisoned,
+            "The connection must be disposed and reopened.", ResultCode.Abort,
+            ExtendedResultCode.AbortRollback, operation);
+    }
+
+    internal void ReportSuppressedCleanupFailure(Exception exception, string operation)
+    {
+        ResultCode code = exception is SatsaviException satsavi
+            ? satsavi.ResultCode
+            : ResultCode.IoErr;
+        int extended = exception is SatsaviException detailed
+            ? detailed.SatsaviExtendedErrorCode
+            : 0;
+        ReportDiagnostic(SatsaviDiagnosticKind.CleanupFailed, exception.Message,
+            code, extended, operation);
+    }
 }

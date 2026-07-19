@@ -68,10 +68,10 @@ public sealed class DefaultVfs : IVirtualFileSystem
             file = new DefaultFile(path, stream, flags, crossProcessLock);
             return ResultCode.OK;
         }
-        catch (UnauthorizedAccessException) { return ResultCode.Perm; }
-        catch (DirectoryNotFoundException) { return ResultCode.CantOpen; }
-        catch (IOException ex) when (IsLocked(ex)) { return ResultCode.Busy; }
-        catch (IOException) { return ResultCode.CantOpen; }
+        catch (UnauthorizedAccessException ex) { VfsErrorState.Capture(ex); return ResultCode.Perm; }
+        catch (DirectoryNotFoundException ex) { VfsErrorState.Capture(ex); return ResultCode.CantOpen; }
+        catch (IOException ex) when (IsLocked(ex)) { VfsErrorState.Capture(ex); return ResultCode.Busy; }
+        catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.CantOpen; }
     }
 
     /// <summary>
@@ -87,8 +87,8 @@ public sealed class DefaultVfs : IVirtualFileSystem
                 return ResultCode.IoErr;
             return ResultCode.OK;
         }
-        catch (IOException) { return ResultCode.IoErr; }
-        catch (UnauthorizedAccessException) { return ResultCode.Perm; }
+        catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
+        catch (UnauthorizedAccessException ex) { VfsErrorState.Capture(ex); return ResultCode.Perm; }
     }
 
     /// <summary>
@@ -108,7 +108,9 @@ public sealed class DefaultVfs : IVirtualFileSystem
             };
             return ResultCode.OK;
         }
-        catch { return ResultCode.IoErr; }
+        catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
+        catch (UnauthorizedAccessException ex) { VfsErrorState.Capture(ex); return ResultCode.Perm; }
+        catch (ArgumentException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
     }
 
     /// <summary>
@@ -121,8 +123,10 @@ public sealed class DefaultVfs : IVirtualFileSystem
             fullPath = Path.GetFullPath(path);
             return ResultCode.OK;
         }
-        catch
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException or UnauthorizedAccessException)
         {
+            VfsErrorState.Capture(ex);
             fullPath = path;
             return ResultCode.CantOpen;
         }
@@ -160,7 +164,7 @@ public sealed class DefaultVfs : IVirtualFileSystem
     /// <summary>
     /// Gets last error.
     /// </summary>
-    public int GetLastError() => 0;
+    public int GetLastError() => VfsErrorState.LastError;
 
     private static bool IsLocked(IOException ex) =>
         ex.HResult == unchecked((int)0x80070020) ||
@@ -175,7 +179,8 @@ public sealed class DefaultVfs : IVirtualFileSystem
             using var _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             return true;
         }
-        catch { return false; }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 }
 
@@ -199,6 +204,16 @@ internal static class DirectoryMetadataSync
 
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     private static extern int Close(int descriptor);
+}
+
+internal static class VfsErrorState
+{
+    [ThreadStatic]
+    private static int t_lastError;
+
+    internal static int LastError => t_lastError;
+    internal static void Capture(Exception exception) => t_lastError = exception.HResult;
+    internal static void CaptureNative() => t_lastError = Marshal.GetLastPInvokeError();
 }
 
 internal sealed class DefaultFile : IVirtualFile
@@ -230,7 +245,7 @@ internal sealed class DefaultFile : IVirtualFile
             }
             return ResultCode.OK;
         }
-        catch (IOException) { return ResultCode.IoErr; }
+        catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
     }
 
     public ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset)
@@ -240,13 +255,17 @@ internal sealed class DefaultFile : IVirtualFile
             RandomAccess.Write(_stream.SafeFileHandle, buf.Slice(0, count), offset);
             return ResultCode.OK;
         }
-        catch (IOException) { return ResultCode.Full; }
+        catch (IOException ex)
+        {
+            VfsErrorState.Capture(ex);
+            return IsDiskFull(ex) ? ResultCode.Full : ResultCode.IoErr;
+        }
     }
 
     public ResultCode Truncate(long size)
     {
         try { _stream.SetLength(size); return ResultCode.OK; }
-        catch (IOException) { return ResultCode.IoErr; }
+        catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
     }
 
     public ResultCode Sync(SyncFlags flags)
@@ -256,16 +275,19 @@ internal sealed class DefaultFile : IVirtualFile
             var syncType = (SyncFlags)((int)flags & 0x0f);
             _stream.Flush(flushToDisk: false);
             if (syncType == SyncFlags.Full && !NativeFileSync.Flush(_stream.SafeFileHandle))
+            {
+                VfsErrorState.CaptureNative();
                 return ResultCode.IoErr;
+            }
             return ResultCode.OK;
         }
-        catch (IOException) { return ResultCode.IoErr; }
+        catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
     }
 
     public ResultCode FileSize(out long size)
     {
         try { size = _stream.Length; return ResultCode.OK; }
-        catch (IOException) { size = 0; return ResultCode.IoErr; }
+        catch (IOException ex) { VfsErrorState.Capture(ex); size = 0; return ResultCode.IoErr; }
     }
 
     public ResultCode Lock(LockType lockType)
@@ -302,9 +324,21 @@ internal sealed class DefaultFile : IVirtualFile
     {
         if (op == FileControlOp.SizeHint && arg is long hint)
         {
-            try { _stream.SetLength(Math.Max(_stream.Length, hint)); }
-            catch { }
-            return ResultCode.OK;
+            try
+            {
+                _stream.SetLength(Math.Max(_stream.Length, hint));
+                return ResultCode.OK;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                VfsErrorState.Capture(ex);
+                return ResultCode.Perm;
+            }
+            catch (IOException ex)
+            {
+                VfsErrorState.Capture(ex);
+                return ResultCode.IoErr;
+            }
         }
         if (op == FileControlOp.ChunkSize) return ResultCode.OK;
         return ResultCode.NotFound;
@@ -338,6 +372,12 @@ internal sealed class DefaultFile : IVirtualFile
         _crossProcessLock?.Release(_lockLevel, LockType.None);
         _stream.Dispose();
         _crossProcessLock?.Dispose();
+    }
+
+    private static bool IsDiskFull(IOException exception)
+    {
+        int code = exception.HResult & 0xFFFF;
+        return code is 0x27 or 0x70;
     }
 }
 
@@ -413,8 +453,9 @@ internal sealed class CrossProcessFileLock : IDisposable
             }
             return true;
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            VfsErrorState.Capture(exception);
             return Rollback(requested, current);
         }
     }
@@ -500,7 +541,11 @@ internal sealed class CrossProcessFileLock : IDisposable
 #pragma warning disable CA1416
         try { _stream.Lock(offset, length); return true; }
 #pragma warning restore CA1416
-        catch (IOException) { return false; }
+        catch (IOException exception)
+        {
+            VfsErrorState.Capture(exception);
+            return false;
+        }
     }
 
     private void TryUnlock(long offset, long length)
@@ -519,7 +564,7 @@ internal sealed class CrossProcessFileLock : IDisposable
 #pragma warning disable CA1416
         try { _stream.Unlock(offset, length); }
 #pragma warning restore CA1416
-        catch (IOException) { }
+        catch (IOException exception) { VfsErrorState.Capture(exception); }
     }
 
     public void Dispose()
