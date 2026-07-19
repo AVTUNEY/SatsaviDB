@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 using SatsaviDB.Functions;
 using SatsaviDB.Infrastructure.Memory;
 
@@ -12,10 +11,10 @@ internal sealed partial class VdbeExecutor
     private const int MaxGroupAggStatePoolSize = 64;
     private const int MaxPooledGroupAggStateCapacity = 1024;
     private const int MaxRetainedGroupAggBufferLength = 32;
-    private static readonly ConcurrentStack<GroupAggEntry> s_groupAggEntryPool = new();
-    private static readonly ConcurrentStack<GroupAggState> s_groupAggStatePool = new();
-    private static int s_groupAggEntryPoolCount;
-    private static int s_groupAggStatePoolCount;
+    private static readonly Stack<GroupAggEntry> s_groupAggEntryPool = new();
+    private static readonly Stack<GroupAggState> s_groupAggStatePool = new();
+    private static readonly object s_groupAggEntryPoolLock = new();
+    private static readonly object s_groupAggStatePoolLock = new();
 
     private sealed class GroupAggEntry
     {
@@ -192,11 +191,13 @@ internal sealed partial class VdbeExecutor
 
     private GroupAggState NewGroupAggState()
     {
-        if (s_groupAggStatePool.TryPop(out var state))
+        lock (s_groupAggStatePoolLock)
         {
-            Interlocked.Decrement(ref s_groupAggStatePoolCount);
-            state.MemoryBudget = ExecutionMemory;
-            return state;
+            if (s_groupAggStatePool.TryPop(out var state))
+            {
+                state.MemoryBudget = ExecutionMemory;
+                return state;
+            }
         }
 
         return new GroupAggState { MemoryBudget = ExecutionMemory };
@@ -488,10 +489,10 @@ internal sealed partial class VdbeExecutor
 
     private static GroupAggEntry RentGroupAggEntry()
     {
-        if (s_groupAggEntryPool.TryPop(out var entry))
+        lock (s_groupAggEntryPoolLock)
         {
-            Interlocked.Decrement(ref s_groupAggEntryPoolCount);
-            return entry;
+            if (s_groupAggEntryPool.TryPop(out var entry))
+                return entry;
         }
 
         return new GroupAggEntry();
@@ -525,15 +526,22 @@ internal sealed partial class VdbeExecutor
         entry.CollisionNext = null;
 
         if (entry.Keys is { Length: > MaxRetainedGroupAggBufferLength } ||
-            entry.Aggs is { Length: > MaxRetainedGroupAggBufferLength } ||
-            Volatile.Read(ref s_groupAggEntryPoolCount) >= MaxGroupAggEntryPoolSize)
+            entry.Aggs is { Length: > MaxRetainedGroupAggBufferLength })
         {
             ReleaseGroupAggEntryBuffers(entry);
             return;
         }
 
-        s_groupAggEntryPool.Push(entry);
-        Interlocked.Increment(ref s_groupAggEntryPoolCount);
+        lock (s_groupAggEntryPoolLock)
+        {
+            if (s_groupAggEntryPool.Count < MaxGroupAggEntryPoolSize)
+            {
+                s_groupAggEntryPool.Push(entry);
+                return;
+            }
+        }
+
+        ReleaseGroupAggEntryBuffers(entry);
     }
 
     private static void ReleaseGroupAggEntryBuffers(GroupAggEntry entry)
@@ -569,11 +577,13 @@ internal sealed partial class VdbeExecutor
     private static void ReturnGroupAggState(GroupAggState state)
     {
         if (state.Entries.Capacity > MaxPooledGroupAggStateCapacity ||
-            state.Buckets.EnsureCapacity(0) > MaxPooledGroupAggStateCapacity ||
-            Volatile.Read(ref s_groupAggStatePoolCount) >= MaxGroupAggStatePoolSize)
+            state.Buckets.EnsureCapacity(0) > MaxPooledGroupAggStateCapacity)
             return;
 
-        s_groupAggStatePool.Push(state);
-        Interlocked.Increment(ref s_groupAggStatePoolCount);
+        lock (s_groupAggStatePoolLock)
+        {
+            if (s_groupAggStatePool.Count < MaxGroupAggStatePoolSize)
+                s_groupAggStatePool.Push(state);
+        }
     }
 }

@@ -381,7 +381,7 @@ public sealed class ConfirmedPerformanceRegressionTests
         long allocatedPerExecution =
             (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
 
-        Assert.True(allocatedPerExecution < 16_000,
+        Assert.True(allocatedPerExecution < 1_024,
             $"Computed GROUP BY allocated {allocatedPerExecution:N0} bytes per execution.");
 
         static int CountRows(SatsaviCommand prepared)
@@ -449,5 +449,62 @@ public sealed class ConfirmedPerformanceRegressionTests
         connection.ExecuteNonQuery("ROLLBACK");
         Assert.Equal(committed, Convert.ToInt64(connection.ExecuteScalar(
             "SELECT amount FROM updated_rows WHERE id = 7")));
+    }
+
+    [Fact]
+    public void PreparedIdentityUpdateOfSecondaryIndexKey_IsAllocationFreeAfterWarmup()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        connection.ExecuteNonQuery(
+            "CREATE TABLE identity_rows(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        connection.ExecuteNonQuery(
+            "CREATE INDEX ix_identity_rows_category ON identity_rows(category)");
+        connection.ExecuteNonQuery("BEGIN");
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO identity_rows VALUES (?1, ?2, ?3)";
+            insert.Prepare();
+            var id = insert.Parameters.AddWithValue("?1", 0L);
+            var category = insert.Parameters.AddWithValue("?2", 0L);
+            var amount = insert.Parameters.AddWithValue("?3", 0L);
+            for (int i = 1; i <= 1_000; i++)
+            {
+                id.SetInt64(i);
+                category.SetInt64(i % 32);
+                amount.SetInt64(i);
+                insert.ExecuteNonQuery();
+            }
+        }
+        connection.ExecuteNonQuery("COMMIT");
+
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "UPDATE identity_rows SET category = category WHERE category = ?1";
+        command.Prepare();
+        var parameter = command.Parameters.AddWithValue("?1", 0L);
+
+        for (int i = 0; i < 32; i++)
+        {
+            parameter.SetInt64(i % 32);
+            Assert.InRange(command.ExecuteNonQuery(), 31, 32);
+        }
+
+        const int iterations = 100;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int changes = 0;
+        for (int i = 0; i < iterations; i++)
+        {
+            parameter.SetInt64(i % 32);
+            changes += command.ExecuteNonQuery();
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(3_127, changes);
+        Assert.Equal(0, allocated);
+        Assert.Equal(1_000L, Convert.ToInt64(connection.ExecuteScalar(
+            "SELECT COUNT(*) FROM identity_rows")));
+        Assert.Equal(1_000L, Convert.ToInt64(connection.ExecuteScalar(
+            "SELECT COUNT(*) FROM identity_rows INDEXED BY ix_identity_rows_category")));
     }
 }

@@ -846,6 +846,13 @@ internal static class Program
                 preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
         }
 
+        if (preparedCommand != null && IsRepeatableParameterizedUpdate(benchmark))
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -861,7 +868,7 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < options.Iterations; i++)
         {
-            var iterationSw = Stopwatch.StartNew();
+            long iterationStarted = Stopwatch.GetTimestamp();
             if (benchmark.PageCacheHit)
                 totalRows += ExecutePageCacheHit(pageCache!);
             else if (benchmark.PageCacheMiss)
@@ -888,8 +895,7 @@ internal static class Program
                     : ExecutePreparedOnce(preparedCommand!);
             else
                 totalRows += Execute(conn, benchmark, i);
-            iterationSw.Stop();
-            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+            iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
         }
         sw.Stop();
 
@@ -1061,10 +1067,9 @@ internal static class Program
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < options.Iterations; i++)
             {
-                var iterationSw = Stopwatch.StartNew();
+                long iterationStarted = Stopwatch.GetTimestamp();
                 totalRows += ExecuteSchemaOpen(dbPath, benchmark);
-                iterationSw.Stop();
-                iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+                iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
             }
             sw.Stop();
 
@@ -1181,10 +1186,9 @@ internal static class Program
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < dbPaths.Length; i++)
             {
-                var iterationSw = Stopwatch.StartNew();
+                long iterationStarted = Stopwatch.GetTimestamp();
                 totalRows += ExecuteWalRecoveryOpen(dbPaths[i]);
-                iterationSw.Stop();
-                iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+                iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
             }
             sw.Stop();
 
@@ -1266,6 +1270,13 @@ internal static class Program
             preparedCommand.Prepare();
         }
 
+        if (preparedCommand != null && IsRepeatableParameterizedUpdate(benchmark))
+        {
+            int warmupIterations = Math.Max(options.WarmupIterations, 32);
+            for (int i = 0; i < warmupIterations; i++)
+                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+        }
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -1280,7 +1291,7 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < options.Iterations; i++)
         {
-            var iterationSw = Stopwatch.StartNew();
+            long iterationStarted = Stopwatch.GetTimestamp();
             if (benchmark.PrepareOnly)
                 totalRows += ExecutePrepareOnly(conn, benchmark);
             else if (benchmark.PreparedPointLookup)
@@ -1293,8 +1304,7 @@ internal static class Program
                     : ExecutePreparedOnce(preparedCommand!);
             else
                 totalRows += Execute(conn, benchmark, i);
-            iterationSw.Stop();
-            iterationMs[i] = iterationSw.Elapsed.TotalMilliseconds;
+            iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
         }
         sw.Stop();
 
@@ -1763,6 +1773,18 @@ internal static class Program
     private static void BindWriteParameters(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
     {
         long sequence = ++s_writeSequence;
+
+        if (benchmark.Name is "update_secondary_indexed" or "update_secondary_index_key" or
+            "delete_secondary_indexed")
+        {
+            int value = (int)(sequence % 257);
+            if (cmd.Parameters.Count == 0)
+                cmd.Parameters.AddWithValue("?1", value);
+            else
+                cmd.Parameters[0].SetInt32(value);
+            return;
+        }
+
         int parameterIndex = 0;
         AddWriteParameters((name, value) =>
         {
@@ -1835,6 +1857,10 @@ internal static class Program
                 break;
         }
     }
+
+    private static bool IsRepeatableParameterizedUpdate(BenchmarkCase benchmark)
+        => benchmark.Name is "update_indexed" or "update_rowid_pk" or
+            "update_secondary_indexed" or "update_secondary_index_key";
 
     private static string LargePayload(int length, int seed)
     {
