@@ -18,7 +18,8 @@ internal sealed partial class VdbeExecutor
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool UsesNativePersistentIndex(VdbeCursor? cursor)
-        => cursor != null && PersistentIndexStore.CanUseNativeCursor(cursor.PBtCursor, cursor.IndexData);
+        => cursor != null && !cursor.UseMaterializedIndex &&
+           PersistentIndexStore.CanUseNativeCursor(cursor.PBtCursor, cursor.IndexData);
 
     private static bool TryGetPersistentIndexEntry(VdbeCursor cursor, out IndexEntry entry)
     {

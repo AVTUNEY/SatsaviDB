@@ -53,17 +53,15 @@ internal static partial class PhysicalPlanCompiler
         b.AddOp4(Opcode.SorterOpen, sorterCursor, orderByCount, 0,
             new P4Union { Ai = descFlags, P = collFlags }, P4Type.IntArray);
 
-        if (!select.Distinct &&
-            select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
-            select.Offset == null &&
-            !select.WithTies)
+        if (!select.Distinct && SqlCompilerUtilities.TryGetTopKRowCount(
+                select.Limit, select.Offset, select.WithTies, out int topKRowCount))
         {
             b.Vdbe.SortMetadata ??= new Dictionary<int, SortMetadata>();
             b.Vdbe.SortMetadata[sorterCursor] = new SortMetadata
             {
                 SorterCursor = sorterCursor,
                 UseExternalSort = true,
-                Limit = (int)select.Limit.IntVal,
+                Limit = topKRowCount,
                 SortColumnCount = orderByCount,
                 SortDescending = descFlags.Length > 0 && descFlags[0] == 1
             };
@@ -75,10 +73,8 @@ internal static partial class PhysicalPlanCompiler
 
     private static bool CanUseSorterCheck(Select select)
     {
-        return select.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } &&
-            select.Offset == null &&
-            !select.WithTies &&
-            !select.Distinct;
+        return !select.Distinct && SqlCompilerUtilities.TryGetTopKRowCount(
+            select.Limit, select.Offset, select.WithTies, out _);
     }
 
     private static int FindSortKeyIndex(Select select, ColumnInfo projectedColumn, CompileContext ctx)

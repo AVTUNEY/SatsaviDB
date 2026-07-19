@@ -139,6 +139,31 @@ public sealed class AdvancedQueryTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_HavingSupportsUnprojectedAggregate()
+    {
+        const string sql =
+            "SELECT dept, COUNT(*) FROM emp GROUP BY dept HAVING AVG(salary) >= 150 ORDER BY dept";
+        var rows = DbHelper.Column(_conn, sql);
+
+        Assert.Equal(new[] { "Eng", "HR" }, rows);
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT dept, COUNT(*) FROM emp GROUP BY dept HAVING AVG(salary) >= 150",
+            col: 1);
+        Assert.Contains("GroupAggOpen", opcodes);
+        Assert.DoesNotContain("SorterOpen", opcodes);
+    }
+
+    [Fact]
+    public void GroupBy_HavingDeduplicatesRepeatedUnprojectedAggregate()
+    {
+        var rows = DbHelper.Column(_conn,
+            "SELECT dept, SUM(salary) FROM emp GROUP BY dept " +
+            "HAVING MIN(salary) >= 100 AND MIN(salary) < 200 ORDER BY dept");
+
+        Assert.Equal(new[] { "Eng", "HR" }, rows);
+    }
+
+    [Fact]
     public void GroupBy_NoAggregates_Works()
     {
         var rows = DbHelper.Column(_conn, "SELECT DISTINCT dept FROM emp GROUP BY dept ORDER BY dept");

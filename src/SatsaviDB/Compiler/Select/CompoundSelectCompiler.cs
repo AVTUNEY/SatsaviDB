@@ -150,13 +150,14 @@ internal static class CompoundSelectCompiler
             for (int k = 0; k < nOrderBy; k++)
                 descFlags[k] = orderBy[k].Desc ? 1 : 0;
 
-            if (limitExpr is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && offsetExpr == null)
+            if (SqlCompilerUtilities.TryGetTopKRowCount(
+                    limitExpr, offsetExpr, rightmost.WithTies, out int compoundTopKRowCount))
             {
                 var sortMeta = new SortMetadata
                 {
                     SorterCursor = sortCsr,
                     UseExternalSort = true,
-                    Limit = (int)limitExpr.IntVal,
+                    Limit = compoundTopKRowCount,
                     SortColumnCount = nOrderBy,
                     SortDescending = descFlags.Length > 0 && descFlags[0] == 1
                 };
@@ -529,9 +530,7 @@ internal static class CompoundSelectCompiler
         {
             var plan = plans[i];
             int cursor = i;
-            bool hasRowidBounds = plan.RowidPlan.LowerValue.HasValue ||
-                                  plan.RowidPlan.UpperValue.HasValue;
-            if (!hasRowidBounds && !plan.OutputIsRowid &&
+            if (!plan.OutputIsRowid &&
                 FindLeadingColumnIndex(schema, plan.RowidPlan.Table, plan.OutputColumnIndex) is { } outputIndex)
             {
                 EmitDistinctUnionIndexBranch(b, ctx, plan, outputIndex, cursor, setReg, valueReg, rowidReg);
@@ -833,15 +832,17 @@ internal static class CompoundSelectCompiler
             return false;
         }
 
-        if (leftPlan.RowidPlan.LowerValue.HasValue || leftPlan.RowidPlan.UpperValue.HasValue)
-        {
-            CompileBoundedTableScanExcept(branches, b, ctx, leftPlan, rightPlan);
-            return true;
-        }
-
         var leftIndex = FindLeadingColumnIndex(schema, leftPlan.RowidPlan.Table, leftPlan.OutputColumnIndex);
         if (leftIndex == null)
+        {
+            if (leftPlan.RowidPlan.LowerValue.HasValue ||
+                leftPlan.RowidPlan.UpperValue.HasValue)
+            {
+                CompileBoundedTableScanExcept(branches, b, ctx, leftPlan, rightPlan);
+                return true;
+            }
             return false;
+        }
 
         int leftIndexCursor = 0;
         int rightCursor = 1;

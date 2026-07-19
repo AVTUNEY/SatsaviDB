@@ -83,23 +83,39 @@ internal static class Program
             new("sort", "order_by", "SELECT id, amount FROM bench ORDER BY amount"),
             new("sort", "order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
             new("sort", "order_by_text", "SELECT id, name FROM bench ORDER BY name LIMIT 1000"),
+            new("sort", "order_by_text_offset", "SELECT id, name FROM bench ORDER BY name LIMIT 100 OFFSET 1000"),
+            new("sort", "prepared_order_by_text_offset", "SELECT id, name FROM bench ORDER BY name LIMIT 100 OFFSET 1000", PreparedStatement: true),
             new("decompose", "order_by_text_prepare", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PrepareOnly: true),
             new("decompose", "order_by_text_prepared_step", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true, CountOnly: true),
             new("decompose", "order_by_text_prepared_materialize", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true),
             new("aggregate", "count_all", "SELECT COUNT(*) FROM bench"),
             new("aggregate", "group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category"),
+            new("aggregate", "prepared_group_by", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category", PreparedStatement: true),
             new("aggregate", "group_by_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING COUNT(*) > 10"),
+            new("aggregate", "prepared_group_by_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING COUNT(*) > 10", PreparedStatement: true),
+            new("aggregate", "group_by_aggregate_mix", "SELECT category, COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench GROUP BY category"),
+            new("aggregate", "prepared_group_by_aggregate_mix", "SELECT category, COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench GROUP BY category", PreparedStatement: true),
+            new("aggregate", "group_by_computed_key", "SELECT category, amount / 100, COUNT(*), SUM(amount) FROM bench GROUP BY category, amount / 100"),
+            new("aggregate", "prepared_group_by_computed_key", "SELECT category, amount / 100, COUNT(*), SUM(amount) FROM bench GROUP BY category, amount / 100", PreparedStatement: true),
+            new("aggregate", "group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0"),
+            new("aggregate", "prepared_group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0", PreparedStatement: true),
             new("aggregate", "aggregate_mix", "SELECT COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench"),
             new("aggregate", "distinct_aggregate", "SELECT COUNT(DISTINCT category), COUNT(DISTINCT amount) FROM bench"),
             new("join", "join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
             new("join", "rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
+            new("join", "prepared_rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
+            new("decompose", "prepared_rowid_range_join_step", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true, CountOnly: true),
             new("join", "aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("join", "grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label"),
             new("join", "composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("join", "join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777"),
+            new("join", "prepared_selective_two_way", "SELECT b.id, p.label FROM lookup_pair p JOIN bench b ON b.category = p.category WHERE b.id = 777", PreparedStatement: true),
+            new("join", "prepared_join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777", PreparedStatement: true),
+            new("join", "prepared_composite_prefix_lookup", "SELECT category, bucket, label FROM lookup_pair WHERE category = 9", PreparedStatement: true),
             new("join", "prepared_aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
             new("join", "prepared_grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label", PreparedStatement: true),
             new("join", "prepared_composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000", PreparedStatement: true),
+            new("decompose", "prepared_composite_index_join_step", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000", PreparedStatement: true, CountOnly: true),
             new("join", "composite_index_join_covering_inner", "SELECT p.category, p.bucket, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("join", "composite_index_join_noncovering_inner", "SELECT p.category, p.bucket, p.notes FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
             new("join", "selective_outer_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 110"),
@@ -175,6 +191,7 @@ internal static class Program
             new("write", "update_rowid_pk", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "delete_rowid_pk", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "update_secondary_indexed", "UPDATE write_secondary_update SET amount = amount + 1 WHERE category = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
+            new("write", "update_secondary_index_key", "UPDATE write_secondary_update SET category = category WHERE category = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "delete_secondary_indexed", "DELETE FROM write_secondary_delete WHERE category = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("transaction", "deferred_begin_commit", "", CompareSqlite: false, TransactionLifecycle: true),
             new("transaction", "deferred_begin_rollback", "", CompareSqlite: false, TransactionLifecycle: true),
@@ -206,7 +223,7 @@ internal static class Program
             return 0;
         }
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} writers={string.Join(',', options.ConcurrentWriterCounts)} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} writers={string.Join(',', options.ConcurrentWriterCounts)} group_commit_delay_ms={options.GroupCommitDelayMilliseconds} group_commit_max_batch={options.GroupCommitMaxBatchSize} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
         Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size");
 
         Seed(conn, options.Rows);
@@ -907,6 +924,8 @@ internal static class Program
         if (options.WarmupIterations > 0)
             ExecuteSatsaviConcurrentWrites(commands, options.WarmupIterations, null);
 
+        SatsaviStorageMetrics storageBefore = connections[0].GetStorageMetrics();
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -930,6 +949,12 @@ internal static class Program
         double totalMs = sw.Elapsed.TotalMilliseconds;
         Console.WriteLine(
             $"satsavi,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+        SatsaviStorageMetrics storageAfter = connections[0].GetStorageMetrics();
+        long submissions = storageAfter.GroupCommitSubmissions - storageBefore.GroupCommitSubmissions;
+        long batches = storageAfter.GroupCommitBatches - storageBefore.GroupCommitBatches;
+        double averageBatchSize = batches == 0 ? 0 : (double)submissions / batches;
+        Console.WriteLine(
+            $"writer_metrics,{writerCount},{run},submissions={submissions},batches={batches},average_batch={averageBatchSize:F2},max_batch={storageAfter.GroupCommitMaxBatchSize},queue_wait_ms={storageAfter.WriterQueueWaitMilliseconds - storageBefore.WriterQueueWaitMilliseconds},barrier_ms={storageAfter.GroupCommitBarrierMilliseconds - storageBefore.GroupCommitBarrierMilliseconds},collection_wait_ms={storageAfter.GroupCommitCollectionWaitMilliseconds - storageBefore.GroupCommitCollectionWaitMilliseconds},peak_waiters={storageAfter.PeakWaitingWriters}");
         }
         finally
         {
@@ -955,7 +980,11 @@ internal static class Program
         for (int writerId = 0; writerId < writerCount; writerId++)
         {
             var connection = connections[writerId] = new SatsaviConnection(dataSource)
-                { BusyTimeout = 10_000 };
+            {
+                BusyTimeout = 10_000,
+                GroupCommitDelayMilliseconds = options.GroupCommitDelayMilliseconds,
+                GroupCommitMaxBatchSize = options.GroupCommitMaxBatchSize,
+            };
             connection.Open();
             Exec(connection, "PRAGMA journal_mode=WAL");
             Exec(connection, $"PRAGMA synchronous={options.SynchronousMode}");
@@ -1093,7 +1122,7 @@ internal static class Program
             foreach (var index in conn.Schema.AllIndexes())
             {
                 if (index.Name.StartsWith("idx_schema_idx_t_", StringComparison.Ordinal))
-                    count += index.Entries.Count;
+                    count++;
             }
         }
         else
@@ -1678,15 +1707,29 @@ internal static class Program
     private static void BindWriteParameters(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
     {
         long sequence = ++s_writeSequence;
-        cmd.Parameters.Clear();
-        AddWriteParameters((name, value) => cmd.Parameters.AddWithValue(name, value), benchmark, options, sequence);
+        int parameterIndex = 0;
+        AddWriteParameters((name, value) =>
+        {
+            if (parameterIndex < cmd.Parameters.Count)
+                cmd.Parameters[parameterIndex].Value = value;
+            else
+                cmd.Parameters.AddWithValue(name, value);
+            parameterIndex++;
+        }, benchmark, options, sequence);
     }
 
     private static void BindWriteParameters(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
     {
         long sequence = ++s_writeSequence;
-        cmd.Parameters.Clear();
-        AddWriteParameters((name, value) => cmd.Parameters.AddWithValue(name, value), benchmark, options, sequence);
+        int parameterIndex = 0;
+        AddWriteParameters((name, value) =>
+        {
+            if (parameterIndex < cmd.Parameters.Count)
+                cmd.Parameters[parameterIndex].Value = value;
+            else
+                cmd.Parameters.AddWithValue(name, value);
+            parameterIndex++;
+        }, benchmark, options, sequence);
     }
 
     private static void AddWriteParameters(Action<string, object?> add, BenchmarkCase benchmark, BenchmarkOptions options, long sequence)
@@ -1710,6 +1753,7 @@ internal static class Program
                 add("?1", existingId);
                 break;
             case "update_secondary_indexed":
+            case "update_secondary_index_key":
             case "delete_secondary_indexed":
                 add("?1", (int)(sequence % 257));
                 break;
@@ -1860,6 +1904,8 @@ internal static class Program
         public int? CacheSize { get; private init; }
         public bool InstrumentVfs { get; private init; }
         public int[] ConcurrentWriterCounts { get; private init; } = [4];
+        public int GroupCommitDelayMilliseconds { get; private init; } = -1;
+        public int GroupCommitMaxBatchSize { get; private init; } = 64;
 
         public static BenchmarkOptions Parse(string[] args)
         {
@@ -1877,6 +1923,8 @@ internal static class Program
             bool instrumentVfs = ReadBool("SATSAVI_BENCH_INSTRUMENT_VFS");
             int[] writerCounts = ReadWriterCounts(
                 Environment.GetEnvironmentVariable("SATSAVI_BENCH_WRITERS"));
+            int groupCommitDelayMilliseconds = ReadInt("SATSAVI_BENCH_GROUP_COMMIT_DELAY_MS", -1);
+            int groupCommitMaxBatchSize = ReadInt("SATSAVI_BENCH_GROUP_COMMIT_MAX_BATCH", 64);
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -1897,6 +1945,10 @@ internal static class Program
                 else if (args[i] == "--no-instrument-vfs") instrumentVfs = false;
                 else if (args[i] == "--writers" && i + 1 < args.Length)
                     writerCounts = ReadWriterCounts(args[++i]);
+                else if (args[i] == "--group-commit-delay-ms" && i + 1 < args.Length && int.TryParse(args[++i], out var delay))
+                    groupCommitDelayMilliseconds = delay;
+                else if (args[i] == "--group-commit-max-batch" && i + 1 < args.Length && int.TryParse(args[++i], out var maxBatch))
+                    groupCommitMaxBatchSize = maxBatch;
             }
 
             storageMode = string.Equals(storageMode, "file", StringComparison.OrdinalIgnoreCase) ? "file" : "memory";
@@ -1920,6 +1972,8 @@ internal static class Program
                 CacheSize = cacheSize.HasValue ? Math.Max(1, cacheSize.Value) : null,
                 InstrumentVfs = instrumentVfs,
                 ConcurrentWriterCounts = writerCounts,
+                GroupCommitDelayMilliseconds = Math.Max(-1, groupCommitDelayMilliseconds),
+                GroupCommitMaxBatchSize = Math.Clamp(groupCommitMaxBatchSize, 1, 1024),
             };
         }
 

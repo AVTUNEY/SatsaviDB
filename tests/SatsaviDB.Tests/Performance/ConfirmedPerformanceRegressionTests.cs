@@ -44,6 +44,44 @@ public sealed class ConfirmedPerformanceRegressionTests
     }
 
     [Fact]
+    public void Reopen_SimpleSchemaStringSharingPreservesMetadataCasing()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(), $"satsavidb-schema-casing-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "casing.satsavi");
+        try
+        {
+            using (var connection = new SatsaviConnection(path))
+            {
+                connection.Open();
+                connection.ExecuteNonQuery(
+                    "CREATE TABLE lower_names(id INTEGER PRIMARY KEY, value TEXT)");
+                connection.ExecuteNonQuery(
+                    "CREATE TABLE mixed_names(Id integer PRIMARY KEY, Value text)");
+            }
+
+            using var reopened = new SatsaviConnection(path);
+            reopened.Open();
+            var lower = reopened.Schema.FindTable("lower_names");
+            var mixed = reopened.Schema.FindTable("mixed_names");
+            Assert.NotNull(lower);
+            Assert.NotNull(mixed);
+            Assert.Equal("id", lower.Columns[0].Name);
+            Assert.Equal("INTEGER", lower.Columns[0].TypeName);
+            Assert.Equal("Id", mixed.Columns[0].Name);
+            Assert.Equal("integer", mixed.Columns[0].TypeName);
+            Assert.Equal("Value", mixed.Columns[1].Name);
+            Assert.Equal("text", mixed.Columns[1].TypeName);
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); }
+            catch { }
+        }
+    }
+
+    [Fact]
     public void Reopen_PreservesColumnMetadataAndRowidSeekPlan()
     {
         string directory = Path.Combine(

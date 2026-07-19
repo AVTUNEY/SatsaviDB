@@ -169,6 +169,7 @@ internal sealed partial class VdbeExecutor
                     cur.IsTable = false;
                     bool writeCursor = _v.Btree.TxnState() ==
                         (int)TransactionStatePublic.Write;
+                    cur.UseMaterializedIndex = !writeCursor && idxInfo.StorageCurrent;
                     var keyInfo = PersistentIndexStore.CreateKeyInfo(idxInfo);
                     var existing = cur.PBtCursor;
                     if (existing != null && existing.PgnoRoot == cur.PgnoRoot

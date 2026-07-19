@@ -9,8 +9,12 @@ internal sealed partial class VdbeExecutor
 {
     private static readonly ArrayPool<SatsaviAggContext> s_groupAggContextArrayPool = ArrayPool<SatsaviAggContext>.Shared;
     private const int MaxGroupAggEntryPoolSize = 2048;
+    private const int MaxGroupAggStatePoolSize = 64;
+    private const int MaxPooledGroupAggStateCapacity = 1024;
     private static readonly ConcurrentStack<GroupAggEntry> s_groupAggEntryPool = new();
+    private static readonly ConcurrentStack<GroupAggState> s_groupAggStatePool = new();
     private static int s_groupAggEntryPoolCount;
+    private static int s_groupAggStatePoolCount;
 
     private sealed class GroupAggEntry
     {
@@ -180,14 +184,24 @@ internal sealed partial class VdbeExecutor
     private void CleanupGroupAggStates()
     {
         foreach (var state in _groupAggStates.Values)
+        {
             ClearGroupAggState(state);
+            ReturnGroupAggState(state);
+        }
         _groupAggStates.Clear();
     }
 
-    private GroupAggState NewGroupAggState() => new()
+    private GroupAggState NewGroupAggState()
     {
-        MemoryBudget = ExecutionMemory,
-    };
+        if (s_groupAggStatePool.TryPop(out var state))
+        {
+            Interlocked.Decrement(ref s_groupAggStatePoolCount);
+            state.MemoryBudget = ExecutionMemory;
+            return state;
+        }
+
+        return new GroupAggState { MemoryBudget = ExecutionMemory };
+    }
 
     private static long EstimateGroupEntryBytes(ReadOnlySpan<Mem> keys, int aggregateCount)
     {
@@ -500,5 +514,16 @@ internal sealed partial class VdbeExecutor
 
         s_groupAggEntryPool.Push(entry);
         Interlocked.Increment(ref s_groupAggEntryPoolCount);
+    }
+
+    private static void ReturnGroupAggState(GroupAggState state)
+    {
+        if (state.Entries.Capacity > MaxPooledGroupAggStateCapacity ||
+            state.Buckets.EnsureCapacity(0) > MaxPooledGroupAggStateCapacity ||
+            Volatile.Read(ref s_groupAggStatePoolCount) >= MaxGroupAggStatePoolSize)
+            return;
+
+        s_groupAggStatePool.Push(state);
+        Interlocked.Increment(ref s_groupAggStatePoolCount);
     }
 }

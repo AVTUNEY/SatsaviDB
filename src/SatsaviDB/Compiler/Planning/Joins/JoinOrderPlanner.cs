@@ -333,7 +333,8 @@ internal static class JoinOrderPlanner
                 continue;
             rows = Math.Max(1, term.Op switch
             {
-                "=" or "IS NULL" => rows / 100,
+                "=" => EstimateEqualityRows(rows, term, table),
+                "IS NULL" => rows / 100,
                 "IN" => rows / 20,
                 "LIKE_PREFIX" => rows / 20,
                 ">" or ">=" or "<" or "<=" => rows / 4,
@@ -342,6 +343,18 @@ internal static class JoinOrderPlanner
         }
 
         return rows;
+    }
+
+    private static long EstimateEqualityRows(long rows, WhereTerm term, TableInfo table)
+    {
+        if (!string.IsNullOrEmpty(term.ColName) &&
+            table.FindColumn(term.ColName) is { } column &&
+            QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+        {
+            return 1;
+        }
+
+        return rows / 100;
     }
 
     private static bool TermBelongsToTable(

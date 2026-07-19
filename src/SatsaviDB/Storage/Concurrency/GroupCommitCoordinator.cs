@@ -12,10 +12,13 @@ internal sealed class GroupCommitCoordinator
     private long _collectionTicks;
     private int _lastBatchSize;
 
-    internal int RecommendedCollectionDelayMicroseconds(int _)
-    {
-        return 0;
-    }
+    internal int RecommendedCollectionDelayMicroseconds(int waitingWriters)
+        => waitingWriters switch
+        {
+            >= 8 => 500,
+            >= 2 => 100,
+            _ => 0,
+        };
 
     internal ResultCode Commit(Func<IDisposable> freezeWriters,
         Func<ResultCode> synchronizeAndPromote, int collectionWindowMilliseconds,

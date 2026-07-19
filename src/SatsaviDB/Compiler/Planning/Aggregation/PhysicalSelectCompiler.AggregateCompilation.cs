@@ -20,11 +20,6 @@ internal static partial class PhysicalSelectCompiler
         int nCols,
         ref int cursorCount)
     {
-
-            int resultBase = ctx.AllocTemp(nCols);
-            for (int i = 0; i < nCols; i++)
-                b.AddOp2(Opcode.Null, 0, resultBase + i);
-
             bool requestedAggOrderBy = sel.OrderBy != null && sel.OrderBy.Count > 0;
             bool orderByMatchesGroupBy = !sel.WithTies && AggregateOrderByMatchesGroupBy(sel.GroupBy, sel.OrderBy);
 
@@ -73,6 +68,12 @@ internal static partial class PhysicalSelectCompiler
                 streamingPlan.IsStreamingGroupBy,
                 streamingPlan.IsOuterKeyStreamingGroupBy);
 
+            int resultWorkspaceColumns = nCols +
+                (executionModes.CanUseHashGroupByFastPath ? hiddenWrappedAggs.Count : 0);
+            int resultBase = ctx.AllocTemp(resultWorkspaceColumns);
+            for (int i = 0; i < resultWorkspaceColumns; i++)
+                b.AddOp2(Opcode.Null, 0, resultBase + i);
+
             var aggregateOutput = SetupPhysicalAggregateOutputState(
                 sel,
                 nCols,
@@ -117,6 +118,7 @@ internal static partial class PhysicalSelectCompiler
                     nGroupBy,
                     aggInfoList,
                     groupKeyResultColumns,
+                    hiddenWrappedAggs,
                     aggregateOutput.SorterCursor,
                     aggregateOutput.OrderByCount,
                     aggregateOutput.SortBase,

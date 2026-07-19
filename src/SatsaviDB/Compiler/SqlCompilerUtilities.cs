@@ -28,5 +28,32 @@ internal static class SqlCompilerUtilities
             foreach (var arg in expr.Args)
                 CollectAggCalls(arg, result);
     }
+
+    public static bool TryGetTopKRowCount(
+        Expr? limit,
+        Expr? offset,
+        bool withTies,
+        out int rowCount)
+    {
+        rowCount = 0;
+        if (withTies ||
+            limit is not { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue })
+            return false;
+
+        long offsetRows = 0;
+        if (offset != null)
+        {
+            if (offset is not { Kind: ExprKind.Lit_Int, IntVal: >= 0 and <= int.MaxValue })
+                return false;
+            offsetRows = offset.IntVal;
+        }
+
+        long requiredRows = limit.IntVal + offsetRows;
+        if (requiredRows > int.MaxValue)
+            return false;
+
+        rowCount = (int)requiredRows;
+        return true;
+    }
 }
 

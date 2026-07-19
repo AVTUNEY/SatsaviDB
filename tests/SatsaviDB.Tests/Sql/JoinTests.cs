@@ -981,6 +981,58 @@ public class JoinTests : IDisposable
         Assert.DoesNotContain("NotExists", opcodes);
         Assert.DoesNotContain("SCopy", opcodes);
     }
+
+    [Fact]
+    public void RepeatedCompositeIndexProbe_PreservesDuplicatesAndInvalidatesAfterInsert()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE adaptive_left(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE adaptive_right(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, value TEXT)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_adaptive_right_ab_value ON adaptive_right(a, b, value)");
+        DbHelper.Exec(_conn, "INSERT INTO adaptive_right VALUES (1, 7, 9, 'first'), (2, 7, 9, 'second')");
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 40; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO adaptive_left VALUES ({i}, 7, 9)");
+        DbHelper.Exec(_conn, "COMMIT");
+
+        const string query = """
+            SELECT r.value
+            FROM adaptive_left l
+            JOIN adaptive_right r ON r.a = l.a AND r.b = l.b
+        """;
+
+        Assert.Equal(80, DbHelper.Query(_conn, query).Count);
+        var promoted = _conn.Schema.FindIndex("idx_adaptive_right_ab_value")!;
+        Assert.True(promoted.StorageCurrent);
+
+        DbHelper.Exec(_conn, "INSERT INTO adaptive_right VALUES (3, 7, 9, 'third')");
+        Assert.False(_conn.Schema.FindIndex("idx_adaptive_right_ab_value")!.StorageCurrent);
+        Assert.Equal(120, DbHelper.Query(_conn, query).Count);
+    }
+
+    [Fact]
+    public void RepeatedCompositeIndexProbe_DoesNotMaterializeIndexAboveBound()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE bounded_left(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+        DbHelper.Exec(_conn, "CREATE TABLE bounded_right(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_bounded_right_ab ON bounded_right(a, b)");
+        DbHelper.Exec(_conn, "BEGIN");
+        for (int i = 1; i <= 40; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO bounded_left VALUES ({i}, 1, 1)");
+        for (int i = 1; i <= 1025; i++)
+            DbHelper.Exec(_conn, $"INSERT INTO bounded_right VALUES ({i}, {i}, {i})");
+        DbHelper.Exec(_conn, "COMMIT");
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT r.id
+            FROM bounded_left l
+            JOIN bounded_right r ON r.a = l.a AND r.b = l.b
+        """);
+
+        Assert.Equal(40, rows.Count);
+        var index = _conn.Schema.FindIndex("idx_bounded_right_ab")!;
+        Assert.False(index.StorageCurrent);
+        Assert.Empty(index.Entries);
+    }
 }
 
 public sealed class RightJoinTests : IDisposable

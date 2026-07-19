@@ -440,6 +440,46 @@ public sealed class DmlEdgeCaseTests : IDisposable
     }
 
     [Fact]
+    public void UpdateIdentityAssignment_DoesNotRewriteUnchangedSecondaryIndex()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE identity_update (id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_identity_update_category ON identity_update(category)");
+        DbHelper.Exec(_conn, "INSERT INTO identity_update VALUES (1,7,10),(2,7,20),(3,8,30)");
+
+        var explainRows = DbHelper.Query(_conn,
+            "EXPLAIN UPDATE identity_update SET category = category, amount = amount + 1 WHERE category = 7");
+        Assert.DoesNotContain(explainRows, row => row.Any(value =>
+            value?.ToString() is "IdxDelete" or "IdxInsert"));
+
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE identity_update SET category = category, amount = amount + 1 WHERE category = 7";
+        Assert.Equal(2, cmd.ExecuteNonQuery());
+
+        Assert.Equal(["11", "21"], DbHelper.Column(_conn,
+            "SELECT amount FROM identity_update WHERE category = 7 ORDER BY id"));
+        Assert.Equal("ok", DbHelper.Scalar(_conn, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public void UpdateIdentityAssignment_StillRunsUpdateTriggers()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE identity_trigger_update (id INTEGER PRIMARY KEY, category INTEGER)");
+        DbHelper.Exec(_conn, "CREATE INDEX idx_identity_trigger_category ON identity_trigger_update(category)");
+        DbHelper.Exec(_conn, "CREATE TABLE identity_trigger_log (id INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO identity_trigger_update VALUES (1,7)");
+        DbHelper.Exec(_conn, "CREATE TRIGGER trg_identity_update AFTER UPDATE ON identity_trigger_update BEGIN INSERT INTO identity_trigger_log VALUES (NEW.id); END");
+
+        DbHelper.Exec(_conn,
+            "UPDATE identity_trigger_update SET category = category WHERE category = 7");
+
+        Assert.Equal("1", DbHelper.Scalar(_conn,
+            "SELECT count(*) FROM identity_trigger_log"));
+        Assert.Equal("7", DbHelper.Scalar(_conn,
+            "SELECT category FROM identity_trigger_update WHERE id = 1"));
+        Assert.Equal("ok", DbHelper.Scalar(_conn, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
     public void DeletePrimaryKeyRange_SeeksAndMaterializesRowidsBeforeDelete()
     {
         DbHelper.Exec(_conn, "CREATE TABLE pkdel (id INTEGER PRIMARY KEY, val TEXT)");

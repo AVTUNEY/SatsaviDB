@@ -175,13 +175,11 @@ internal static partial class PhysicalSelectCompiler
         bool isOuterKeyStreamingGroupBy)
     {
         bool shapeCanUseHashGroupBy =
-            aggregateShape.HiddenWrappedAggs.Count == 0 &&
             aggregateShape.WrappedAggColSet.Count == 0 &&
             aggregateShape.FilterSlotMap.Count == 0 &&
             !sel.Distinct &&
             aggregateShape.GroupedStoredNonAggInfoList.Count == 0 &&
-            aggregateShape.AllGroupKeysProjected &&
-            !aggregateShape.HasHiddenHavingAggs;
+            aggregateShape.AllGroupKeysProjected;
 
         return new PhysicalAggregateExecutionModes
         {
@@ -197,6 +195,8 @@ internal static partial class PhysicalSelectCompiler
                 !isStreamingGroupBy &&
                 !isOuterKeyStreamingGroupBy &&
                 shapeCanUseHashGroupBy &&
+                aggregateShape.HiddenWrappedAggs.Count == 0 &&
+                !aggregateShape.HasHiddenHavingAggs &&
                 !sel.From.Any(fi => (fi.Join & JoinType.Full) != 0)
         };
     }

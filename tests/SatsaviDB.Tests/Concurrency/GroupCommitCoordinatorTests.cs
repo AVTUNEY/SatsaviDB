@@ -1,10 +1,27 @@
 using SatsaviDB.Storage;
+using SatsaviDB.Storage.Concurrency;
 using Xunit;
 
 namespace SatsaviDB.Tests;
 
 public sealed class GroupCommitCoordinatorTests
 {
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 0)]
+    [InlineData(2, 100)]
+    [InlineData(7, 100)]
+    [InlineData(8, 500)]
+    [InlineData(32, 500)]
+    public void RecommendedCollectionDelay_TracksWriterPressure(
+        int waitingWriters, int expectedMicroseconds)
+    {
+        var coordinator = new GroupCommitCoordinator();
+
+        Assert.Equal(expectedMicroseconds,
+            coordinator.RecommendedCollectionDelayMicroseconds(waitingWriters));
+    }
+
     [Fact]
     public async Task StagedGroupLeaderWaitsForItsFairQueueTurnPastBusyTimeout()
     {

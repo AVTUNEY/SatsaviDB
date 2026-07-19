@@ -16,6 +16,7 @@ namespace SatsaviDB;
 /// </remarks>
 public sealed class GlobalConfig
 {
+    private const long DefaultExternalSortThreshold = 4 * 1024 * 1024;
 
     private static readonly GlobalConfig _instance = new();
     /// <summary>
@@ -87,9 +88,11 @@ public sealed class GlobalConfig
     public int WalAutoCheckpoint { get; set; } = SatsaviLimits.DefaultWalAutoCheckpoint;
 
     /// <summary>
-    /// Gets or sets external sort threshold.
+    /// Gets or sets the estimated in-memory sort bytes at which rows spill to
+    /// temporary storage. The default is 4 MiB; zero disables threshold-based
+    /// spilling.
     /// </summary>
-    public long ExternalSortThreshold { get; set; } = 10 * 1024 * 1024;
+    public long ExternalSortThreshold { get; set; } = DefaultExternalSortThreshold;
     /// <summary>
     /// Gets or sets top kheap max size.
     /// </summary>
@@ -161,7 +164,7 @@ public sealed class GlobalConfig
             DefaultMmapSize = SatsaviLimits.DefaultMmapSize;
             MaxMmapSize = SatsaviLimits.MaxMmapSize;
             WalAutoCheckpoint = SatsaviLimits.DefaultWalAutoCheckpoint;
-            ExternalSortThreshold = 10 * 1024 * 1024;
+            ExternalSortThreshold = DefaultExternalSortThreshold;
             TopKHeapMaxSize = 20_000;
             AdaptiveMemoryThresholds = true;
             EnableIndexSeekBatching = true;

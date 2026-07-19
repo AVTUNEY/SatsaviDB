@@ -124,6 +124,10 @@ public sealed class SecondaryIndexPersistenceTests : IDisposable
         var stagedOpcodes = DbHelper.Column(conn,
             "EXPLAIN UPDATE items SET category = 8 WHERE category = 7", col: 1);
         Assert.Contains("RowidListAdd", stagedOpcodes);
+        var deleteOpcodes = DbHelper.Column(conn,
+            "EXPLAIN DELETE FROM items WHERE category = 7", col: 1);
+        Assert.Contains("RowidListAdd", deleteOpcodes);
+        Assert.Equal(1, deleteOpcodes.Count(opcode => opcode == "OpenIndex"));
         DbHelper.Exec(conn, "BEGIN");
         for (int id = 1; id <= 1000; id++)
             DbHelper.Exec(conn, $"INSERT INTO items VALUES({id}, {id % 10}, {id})");

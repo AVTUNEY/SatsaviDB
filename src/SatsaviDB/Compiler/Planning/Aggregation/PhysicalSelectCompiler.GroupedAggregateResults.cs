@@ -115,7 +115,7 @@ internal static partial class PhysicalSelectCompiler
             foreach (var aggExpr in havingAggExprs)
             {
                 string key = StatementSerializer.ExprToSql(aggExpr);
-                if (inSelectKeys.Contains(key))
+                if (inSelectKeys.Contains(key) || havingMap.ContainsKey(key))
                     continue;
 
                 string fn = aggExpr.Name ?? "count";

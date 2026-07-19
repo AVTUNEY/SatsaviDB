@@ -82,10 +82,20 @@ internal static class PersistentIndexStore
     }
 
     internal static ResultCode Load(BTree tree, IndexInfo index)
+        => LoadCore(tree, index, int.MaxValue, out _);
+
+    internal static ResultCode LoadBounded(BTree tree, IndexInfo index, int maxEntries, out bool loaded)
+        => LoadCore(tree, index, maxEntries, out loaded);
+
+    private static ResultCode LoadCore(BTree tree, IndexInfo index, int maxEntries, out bool loaded)
     {
+        loaded = false;
         index.Entries.Clear();
         if (index.RootPage <= 0)
+        {
+            loaded = true;
             return ResultCode.OK;
+        }
 
         var rc = tree.OpenCursor(out var cursor, (uint)index.RootPage, wrFlag: false,
             keyInfo: CreateKeyInfo(index));
@@ -100,11 +110,18 @@ internal static class PersistentIndexStore
             if (empty != 0)
             {
                 index.MarkStorageCurrent();
+                loaded = true;
                 return ResultCode.OK;
             }
 
             while (!cursor.Eof())
             {
+                if (index.Entries.Count >= maxEntries)
+                {
+                    index.MarkStorageStale();
+                    return ResultCode.OK;
+                }
+
                 uint size = cursor.PayloadSize();
                 if (size == 0 || size > int.MaxValue)
                     return ResultCode.Corrupt;
@@ -140,6 +157,7 @@ internal static class PersistentIndexStore
 
         index.InvalidateExactKeyCache();
         index.MarkStorageCurrent();
+        loaded = true;
         return ResultCode.OK;
     }
 

@@ -323,6 +323,7 @@ public sealed partial class SatsaviConnection : IDisposable
 
     private void LoadSchema()
     {
+        var schemaStrings = new SchemaStringCache();
         Schema.AddTable(new TableInfo
         {
             Name = "satsavi_master",
@@ -359,7 +360,8 @@ public sealed partial class SatsaviConnection : IDisposable
                         throw new SatsaviException($"Malformed schema: duplicate table '{name}'.", ResultCode.Corrupt);
 
                     TableInfo? ti;
-                    if (!TryParseSimpleCreateTable(sql, name, (int)rootPage, out ti))
+                    if (!TryParseSimpleCreateTable(
+                            sql, name, (int)rootPage, ref schemaStrings, out ti))
                         ti = ParseCreateTable(sql, name, (int)rootPage);
                     if (ti == null)
                         throw new SatsaviException($"Malformed schema row for table '{name}'.", ResultCode.Corrupt);
@@ -767,6 +769,7 @@ public sealed partial class SatsaviConnection : IDisposable
         string sql,
         string fallbackName,
         int rootPage,
+        ref SchemaStringCache schemaStrings,
         out TableInfo? table)
     {
         table = null;
@@ -793,11 +796,18 @@ public sealed partial class SatsaviConnection : IDisposable
             columns.IndexOf(']') >= 0)
             return false;
 
+        int columnCount = 1;
+        for (int i = 0; i < columns.Length; i++)
+            if (columns[i] == ',') columnCount++;
+
         var parsed = new TableInfo
         {
-            Name = tableName.IsEmpty ? fallbackName : tableName.ToString(),
+            Name = tableName.Equals(fallbackName, StringComparison.Ordinal)
+                ? fallbackName
+                : tableName.ToString(),
             Schema = "main",
             RootPage = rootPage,
+            Columns = new List<ColumnInfo>(columnCount),
         };
 
         int columnIndex = 0;
@@ -821,8 +831,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
             var column = new ColumnInfo
             {
-                Name = columnName.ToString(),
-                TypeName = typeName.ToString(),
+                Name = schemaStrings.GetOrAdd(columnName),
+                TypeName = schemaStrings.GetOrAdd(typeName),
                 Index = columnIndex++,
                 NotNull = notNull,
                 PrimaryKey = primaryKey,
@@ -836,6 +846,48 @@ public sealed partial class SatsaviConnection : IDisposable
             return false;
         table = parsed;
         return true;
+    }
+
+    /// <summary>
+    /// Shares the small set of column names and type names that commonly repeat
+    /// while one schema is loaded. The cache is deliberately local to an open so
+    /// arbitrary user identifiers are not retained process-wide.
+    /// </summary>
+    private struct SchemaStringCache
+    {
+        private string? _first;
+        private string? _second;
+        private string? _third;
+        private string? _fourth;
+        private int _count;
+
+        public string GetOrAdd(ReadOnlySpan<char> value)
+        {
+            for (int i = 0; i < _count; i++)
+            {
+                string existing = i switch
+                {
+                    0 => _first!,
+                    1 => _second!,
+                    2 => _third!,
+                    _ => _fourth!,
+                };
+                if (value.Equals(existing, StringComparison.Ordinal))
+                    return existing;
+            }
+
+            string created = value.ToString();
+            switch (_count)
+            {
+                case 0: _first = created; break;
+                case 1: _second = created; break;
+                case 2: _third = created; break;
+                case 3: _fourth = created; break;
+                default: return created;
+            }
+            _count++;
+            return created;
+        }
     }
 
     private static bool TryReadSimpleToken(

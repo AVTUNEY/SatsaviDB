@@ -42,6 +42,7 @@ public sealed class JsonStreamingCursorTests
 
     [Theory]
     [InlineData("not-json")]
+    [InlineData("[1] [2]")]
     [InlineData("42")]
     [InlineData("null")]
     public void InvalidOrScalarInput_ProducesNoRows(string json)

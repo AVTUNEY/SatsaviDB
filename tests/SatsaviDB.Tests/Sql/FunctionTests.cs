@@ -142,6 +142,13 @@ public class StringFunctionTests : IDisposable
     [Fact] public void Charindex() => Assert.Equal("3", DbHelper.Scalar(_conn, "SELECT charindex('llo','hello')"));
     [Fact] public void Startswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT startswith('hello','he')"));
     [Fact] public void Endswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT endswith('hello','lo')"));
+    [Fact] public void UpperLower_Ascii() => Assert.Equal("ABC|xyz", DbHelper.Scalar(_conn, "SELECT upper('aBc') || '|' || lower('XyZ')"));
+    [Fact] public void UpperLower_Unicode() => Assert.Equal("ÉCOLE|école", DbHelper.Scalar(_conn, "SELECT upper('école') || '|' || lower('ÉCOLE')"));
+    [Fact] public void Substr_Ascii() => Assert.Equal("cde", DbHelper.Scalar(_conn, "SELECT substr('abcdef', 3, 3)"));
+    [Fact] public void Substr_UnicodeFallsBackWithoutChangingCharacters() => Assert.Equal("🙂b", DbHelper.Scalar(_conn, "SELECT substr('a🙂b', 2, 3)"));
+    [Fact] public void Replace_Ascii() => Assert.Equal("n-17", DbHelper.Scalar(_conn, "SELECT replace('name-17', 'name', 'n')"));
+    [Fact] public void Replace_Unicode() => Assert.Equal("café🙂", DbHelper.Scalar(_conn, "SELECT replace('café!', '!', '🙂')"));
+    [Fact] public void Replace_NullSearchPreservesSource() => Assert.Equal("abc", DbHelper.Scalar(_conn, "SELECT replace('abc', NULL, 'x')"));
 }
 
 public class JsonFunctionTests : IDisposable
