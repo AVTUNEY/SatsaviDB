@@ -1208,18 +1208,52 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
         DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_offset VALUES (3, 30, 'Bob')");
         DbHelper.Exec(_conn, "INSERT INTO physical_sort_limit_offset VALUES (4, 10, 'Drew')");
 
-        var rows = DbHelper.Query(_conn, "SELECT id, name FROM physical_sort_limit_offset ORDER BY age LIMIT 2 OFFSET 1");
+        const string sql =
+            "SELECT id, name FROM physical_sort_limit_offset ORDER BY age LIMIT 2 OFFSET 1";
+        var rows = DbHelper.Query(_conn, sql);
 
         Assert.Equal(2, rows.Count);
         Assert.Equal(new[] { "2", "Alice" }, rows[0]);
         Assert.Equal(new[] { "3", "Bob" }, rows[1]);
 
-        var explain = DbHelper.Query(_conn, "EXPLAIN SELECT id, name FROM physical_sort_limit_offset ORDER BY age LIMIT 2 OFFSET 1");
+        var explain = DbHelper.Query(_conn, "EXPLAIN " + sql);
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
         Assert.Contains(explain, r => r[1] == "SorterOpen");
         Assert.Contains(explain, r => r[1] == "IfPos");
         Assert.Contains(explain, r => r[1] == "DecrJumpZero");
+
+        var select = Assert.IsType<Select>(new Parser(sql).ParseAll()[0]);
+        var compiled = SelectCompiler.Compile(select, _conn.Schema);
+        var metadata = Assert.Single(compiled.Vdbe.SortMetadata!);
+        Assert.True(metadata.Value.UseExternalSort);
+        Assert.Equal(3, metadata.Value.Limit);
+    }
+
+    [Theory]
+    [InlineData("SELECT id FROM physical_sort_topk_fallback ORDER BY age LIMIT 2 OFFSET ?1")]
+    [InlineData("SELECT id FROM physical_sort_topk_fallback ORDER BY age LIMIT 2147483647 OFFSET 1")]
+    [InlineData("SELECT id FROM physical_sort_topk_fallback ORDER BY age LIMIT 2 WITH TIES")]
+    public void SortTopK_UnsafeBoundsFallBackToFullSorter(string sql)
+    {
+        var parser = new Parser(sql);
+        var select = Assert.IsType<Select>(Assert.Single(parser.ParseAll()));
+        var schema = new DatabaseSchema();
+        schema.AddTable(new TableInfo
+        {
+            Name = "physical_sort_topk_fallback",
+            RootPage = 2,
+            Columns = new List<ColumnInfo>
+            {
+                new() { Name = "id", TypeName = "INTEGER", Index = 0 },
+                new() { Name = "age", TypeName = "INTEGER", Index = 1 },
+            }
+        });
+
+        var compiled = SelectCompiler.Compile(select, schema);
+
+        Assert.Null(compiled.Vdbe.SortMetadata);
+        Assert.DoesNotContain(compiled.Vdbe.AOp, op => op.Opcode == Opcode.SorterCheck);
     }
 
     [Fact]

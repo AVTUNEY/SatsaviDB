@@ -426,6 +426,9 @@ internal sealed class VdbeCursor
     public bool HasPersistentIndexRowid;
     public int IndexReadIdx;
     public int IndexReadEnd = -1;
+    public bool UseMaterializedIndex;
+    public int NativeCompositeSeekCount;
+    public bool NativeCompositeMaterializationAttempted;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
     public IEnumerator<long>? FtsScanEnum;
     public HashSet<long>? FtsMatchRows;
@@ -560,6 +563,9 @@ internal sealed class VdbeCursor
         HasPersistentIndexRowid = false;
         IndexReadIdx = 0;
         IndexReadEnd = -1;
+        UseMaterializedIndex = false;
+        NativeCompositeSeekCount = 0;
+        NativeCompositeMaterializationAttempted = false;
         FtsTable = null;
         FtsScanEnum = null;
         FtsMatchRows = null;

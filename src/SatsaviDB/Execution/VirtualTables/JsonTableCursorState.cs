@@ -49,19 +49,33 @@ internal sealed class JsonTableCursorState : IDisposable
         CloseDocument();
         try
         {
-            _document = JsonDocument.Parse(json);
-            JsonElement? start = NavigateJsonPath(_document.RootElement, basePath);
-            if (!start.HasValue)
+            return Initialize(JsonDocument.Parse(json), basePath, isTree);
+        }
+        catch (JsonException)
+        {
+            CloseDocument();
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            CloseDocument();
+            return false;
+        }
+    }
+
+    internal bool TryOpen(ReadOnlySpan<byte> utf8Json, string basePath, bool isTree)
+    {
+        CloseDocument();
+        try
+        {
+            var reader = new Utf8JsonReader(utf8Json, isFinalBlock: true, state: default);
+            JsonDocument document = JsonDocument.ParseValue(ref reader);
+            if (reader.Read())
             {
-                CloseDocument();
+                document.Dispose();
                 return false;
             }
-
-            _root = start.Value;
-            _basePath = basePath;
-            _isTree = isTree;
-            ResetTraversal();
-            return true;
+            return Initialize(document, basePath, isTree);
         }
         catch (JsonException)
         {
@@ -156,6 +170,23 @@ internal sealed class JsonTableCursorState : IDisposable
     }
 
     public void Dispose() => CloseDocument();
+
+    private bool Initialize(JsonDocument document, string basePath, bool isTree)
+    {
+        _document = document;
+        JsonElement? start = NavigateJsonPath(document.RootElement, basePath);
+        if (!start.HasValue)
+        {
+            CloseDocument();
+            return false;
+        }
+
+        _root = start.Value;
+        _basePath = basePath;
+        _isTree = isTree;
+        ResetTraversal();
+        return true;
+    }
 
     private void ResetTraversal()
     {

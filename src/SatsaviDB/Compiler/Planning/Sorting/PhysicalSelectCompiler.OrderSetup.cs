@@ -61,13 +61,14 @@ internal static partial class PhysicalSelectCompiler
         for (int k = 0; k < nOrderBy; k++)
             collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
 
-        if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 and <= int.MaxValue } && sel.Offset == null && !sel.WithTies)
+        if (!sel.Distinct && SqlCompilerUtilities.TryGetTopKRowCount(
+                sel.Limit, sel.Offset, sel.WithTies, out int topKRowCount))
         {
             var sortMeta = new SortMetadata
             {
                 SorterCursor = sorterCursor,
                 UseExternalSort = true,
-                Limit = (int)sel.Limit.IntVal,
+                Limit = topKRowCount,
                 SortColumnCount = nOrderBy,
                 SortDescending = descFlags.Length > 0 && descFlags[0] == 1
             };
@@ -113,13 +114,14 @@ internal static partial class PhysicalSelectCompiler
             new P4Union { Ai = descFlags },
             P4Type.IntArray);
 
-        if (sel.Limit is { Kind: ExprKind.Lit_Int, IntVal: > 0 } && sel.Offset == null && !sel.WithTies)
+        if (!sel.Distinct && SqlCompilerUtilities.TryGetTopKRowCount(
+                sel.Limit, sel.Offset, sel.WithTies, out int aggregateTopKRowCount))
         {
             var sortMeta = new SortMetadata
             {
                 SorterCursor = sorterCursor,
                 UseExternalSort = true,
-                Limit = (int)sel.Limit.IntVal,
+                Limit = aggregateTopKRowCount,
                 SortColumnCount = orderByCount,
                 SortDescending = descFlags.Length > 0 && descFlags[0] == 1
             };

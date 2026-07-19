@@ -17,7 +17,8 @@ internal static partial class PhysicalSelectCompiler
         int groupArgBase,
         int groupAggStateId,
         GroupAggSpec groupAggSpec,
-        Dictionary<(int Cursor, int Column), int>? columnRegs = null)
+        Dictionary<(int Cursor, int Column), int>? columnRegs = null,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)>? hiddenWrappedAggs = null)
     {
         for (int k = 0; k < nGroupBy; k++)
         {
@@ -33,7 +34,10 @@ internal static partial class PhysicalSelectCompiler
             if (fn.ArgCount <= 0)
                 continue;
 
-            var args = resultExprs[fn.ResultColumnIndex].Expression!.Args!;
+            Expr aggregateExpr = fn.ResultColumnIndex < resultExprs.Count
+                ? resultExprs[fn.ResultColumnIndex].Expression!
+                : hiddenWrappedAggs![fn.ResultColumnIndex - resultExprs.Count].aggExpr;
+            var args = aggregateExpr.Args!;
             for (int j = 0; j < fn.ArgCount; j++)
             {
                 int slot = fn.ArgOffset + j;
@@ -62,6 +66,7 @@ internal static partial class PhysicalSelectCompiler
         int nGroupBy,
         List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
         int[] groupKeyResultColumns,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
         int aggOutSorterCur,
         int nAggOrderBy,
         int aggOutSortBase,
@@ -71,7 +76,7 @@ internal static partial class PhysicalSelectCompiler
     {
         int groupAggStateId = cursorCount++;
         var groupAggSpec = BuildGroupAggSpec(groupAggStateId, nGroupBy, resultExprs,
-            aggInfoList, groupKeyResultColumns);
+            aggInfoList, groupKeyResultColumns, hiddenWrappedAggs);
 
         b.AddOp4(Opcode.GroupAggOpen, groupAggStateId, 0, 0,
             new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
@@ -91,7 +96,8 @@ internal static partial class PhysicalSelectCompiler
         }
 
         EmitGroupAggStep(sel, b, ctx, resultExprs, nGroupBy,
-            groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec);
+            groupKeyBase, groupArgBase, groupAggStateId, groupAggSpec,
+            hiddenWrappedAggs: hiddenWrappedAggs);
         b.ResolveLabel(hashSkipLabel);
 
         b.AddOp2(Opcode.Next, cursorMap[0].cursor, hashLoopTop);
@@ -101,6 +107,9 @@ internal static partial class PhysicalSelectCompiler
         var hashHavingExprMap = new Dictionary<Expr, int>();
         BuildGroupedHavingResultMaps(sel, resultExprs, aggInfoList, groupKeyResultColumns,
             resultBase, hashHavingMap, hashHavingExprMap);
+        for (int i = 0; i < hiddenWrappedAggs.Count; i++)
+            AddHavingResultMapping(hashHavingMap, hashHavingExprMap,
+                hiddenWrappedAggs[i].aggExpr, resultBase + resultExprs.Count + i);
 
         EmitGroupAggResults(sel, resultBase, nCols, groupAggStateId, ctx, b, groupAggSpec,
             hashHavingMap, aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy,
@@ -221,11 +230,13 @@ internal static partial class PhysicalSelectCompiler
         int nGroupBy,
         List<ResultColumn> resultExprs,
         List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
-        int[] groupKeyResultColumns)
+        int[] groupKeyResultColumns,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)>? hiddenWrappedAggs = null)
     {
         var argSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int nextArgSlot = 0;
-        var funcs = new GroupAggFuncSpec[aggInfoList.Count];
+        int hiddenCount = hiddenWrappedAggs?.Count ?? 0;
+        var funcs = new GroupAggFuncSpec[aggInfoList.Count + hiddenCount];
 
         for (int i = 0; i < aggInfoList.Count; i++)
         {
@@ -253,6 +264,35 @@ internal static partial class PhysicalSelectCompiler
                 ArgCount = actualNA,
                 ArgOffset = argOffset,
                 ResultColumnIndex = ai.ci
+            };
+        }
+
+        for (int i = 0; i < hiddenCount; i++)
+        {
+            var hidden = hiddenWrappedAggs![i];
+            int actualNA = hidden.star ? 0 : hidden.nArgs;
+            int argOffset = 0;
+            if (actualNA == 1)
+            {
+                string argKey = StatementSerializer.ExprToSql(hidden.aggExpr.Args![0]);
+                if (!argSlots.TryGetValue(argKey, out argOffset))
+                {
+                    argOffset = nextArgSlot++;
+                    argSlots[argKey] = argOffset;
+                }
+            }
+            else if (actualNA > 1)
+            {
+                argOffset = nextArgSlot;
+                nextArgSlot += actualNA;
+            }
+
+            funcs[aggInfoList.Count + i] = new GroupAggFuncSpec
+            {
+                FunctionName = hidden.fn,
+                ArgCount = actualNA,
+                ArgOffset = argOffset,
+                ResultColumnIndex = resultExprs.Count + i
             };
         }
 

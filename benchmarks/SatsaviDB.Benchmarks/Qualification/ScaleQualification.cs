@@ -14,6 +14,8 @@ internal static class ScaleQualification
     internal static int Run(string[] args)
     {
         var options = ScaleOptions.Parse(args);
+        if (options.ExternalSortThresholdBytes >= 0)
+            GlobalConfig.Instance.ExternalSortThreshold = options.ExternalSortThresholdBytes;
         string databasePath;
         string directory;
         if (options.ReadersOnly || options.SortOnly || options.ScanOnly || options.OpenOnly)
@@ -63,6 +65,7 @@ internal static class ScaleQualification
                 $"SatsaviDB scale qualification | rows={options.Rows:N0} batch={options.BatchSize:N0} " +
                 $"readers={options.ReaderCount} writers={options.WriterCount} " +
                 $"cache_pages={report.CachePages} reader_cache_pages={report.ReaderCachePages} " +
+                $"sort_threshold_bytes={GlobalConfig.Instance.ExternalSortThreshold} " +
                 $"mode={(options.ReadersOnly ? "readers-only" : options.SortOnly ? "sort-only" : options.ScanOnly ? "scan-only" : options.OpenOnly ? "open-only" : "full")} " +
                 $"database={databasePath}");
 
@@ -1156,6 +1159,7 @@ internal static class ScaleQualification
         internal string? DatabasePath { get; private init; }
         internal string IngestLayout { get; private init; } = "two-index";
         internal bool RandomKeys { get; private init; }
+        internal long ExternalSortThresholdBytes { get; private init; } = -1;
 
         internal static ScaleOptions Parse(string[] args)
         {
@@ -1181,6 +1185,7 @@ internal static class ScaleQualification
             string? databasePath = null;
             string ingestLayout = "two-index";
             bool randomKeys = false;
+            long externalSortThresholdBytes = -1;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--rows" && i + 1 < args.Length) long.TryParse(args[++i], out rows);
@@ -1206,6 +1211,8 @@ internal static class ScaleQualification
                 else if (args[i] == "--ingest-layout" && i + 1 < args.Length)
                     ingestLayout = args[++i].ToLowerInvariant();
                 else if (args[i] == "--random-keys") randomKeys = true;
+                else if (args[i] == "--external-sort-threshold-bytes" && i + 1 < args.Length)
+                    long.TryParse(args[++i], out externalSortThresholdBytes);
             }
             if (ingestLayout is not ("heap" or "primary-key" or "one-index" or "two-index"))
                 throw new ArgumentException(
@@ -1260,6 +1267,7 @@ internal static class ScaleQualification
                 DatabasePath = databasePath,
                 IngestLayout = ingestLayout,
                 RandomKeys = randomKeys,
+                ExternalSortThresholdBytes = Math.Max(-1, externalSortThresholdBytes),
             };
         }
     }

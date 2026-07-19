@@ -20,7 +20,13 @@ internal sealed partial class VdbeExecutor
 
         if (string.Equals(name, "lower", StringComparison.OrdinalIgnoreCase))
         {
-            FastLower(in arg, ref result);
+            FastAsciiCase(in arg, ref result, toUpper: false);
+            return true;
+        }
+
+        if (string.Equals(name, "upper", StringComparison.OrdinalIgnoreCase))
+        {
+            FastAsciiCase(in arg, ref result, toUpper: true);
             return true;
         }
 
@@ -50,7 +56,7 @@ internal sealed partial class VdbeExecutor
         result.SetInt64(CountUtf16CodePoints(MemToInvariantString(in arg)));
     }
 
-    private static void FastLower(in Mem arg, ref Mem result)
+    private static void FastAsciiCase(in Mem arg, ref Mem result, bool toUpper)
     {
         if ((arg.Flags & MemFlags.Null) != 0)
         {
@@ -67,10 +73,14 @@ internal sealed partial class VdbeExecutor
                 byte b = source[i];
                 if (b >= 0x80)
                 {
-                    result.SetStringSpan(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(source).ToLowerInvariant()));
+                    string text = Encoding.UTF8.GetString(source);
+                    result.SetStringSpan(Encoding.UTF8.GetBytes(
+                        toUpper ? text.ToUpperInvariant() : text.ToLowerInvariant()));
                     return;
                 }
-                changed |= b >= (byte)'A' && b <= (byte)'Z';
+                changed |= toUpper
+                    ? b >= (byte)'a' && b <= (byte)'z'
+                    : b >= (byte)'A' && b <= (byte)'Z';
             }
 
             if (!changed)
@@ -88,14 +98,18 @@ internal sealed partial class VdbeExecutor
                 for (int i = 0; i < source.Length; i++)
                 {
                     byte b = source[i];
-                    dest[i] = b >= (byte)'A' && b <= (byte)'Z' ? (byte)(b + 32) : b;
+                    if (toUpper && b >= (byte)'a' && b <= (byte)'z')
+                        b = (byte)(b - 32);
+                    else if (!toUpper && b >= (byte)'A' && b <= (byte)'Z')
+                        b = (byte)(b + 32);
+                    dest[i] = b;
                 }
                 result.SetStringSpan(dest);
             }
             finally
             {
                 if (rented != null)
-                    ArrayPool<byte>.Shared.Return(rented);
+                    ArrayPool<byte>.Shared.Return(rented, clearArray: true);
             }
             return;
         }
@@ -167,12 +181,170 @@ internal sealed partial class VdbeExecutor
             return;
         }
 
+        if (TryFastUtf8StringFunction(op.P4.Z, argumentCount, registers,
+                argumentBase, ref registers[resultRegister]))
+        {
+            return;
+        }
+
         var arguments = RentArgsBuf(argumentCount);
         for (int i = 0; i < argumentCount; i++)
             arguments[i] = registers[argumentBase + i];
 
         _frame.FunctionContext.Reset(registers, resultRegister, argumentCount, _v.Db);
         function.Scalar(_frame.FunctionContext, arguments);
+    }
+
+    private static bool TryFastUtf8StringFunction(string? name, int argumentCount,
+        Mem[] registers, int argumentBase, ref Mem result)
+    {
+        if (name == null)
+            return false;
+
+        if ((argumentCount == 2 || argumentCount == 3) &&
+            (string.Equals(name, "substr", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(name, "substring", StringComparison.OrdinalIgnoreCase)))
+        {
+            return TryFastAsciiSubstring(
+                registers, argumentBase, argumentCount, ref result);
+        }
+
+        if (argumentCount == 3 &&
+            string.Equals(name, "replace", StringComparison.OrdinalIgnoreCase))
+        {
+            return TryFastUtf8Replace(registers, argumentBase, ref result);
+        }
+
+        return false;
+    }
+
+    private static bool TryFastAsciiSubstring(Mem[] registers, int argumentBase,
+        int argumentCount, ref Mem result)
+    {
+        ref Mem value = ref registers[argumentBase];
+        if ((value.Flags & MemFlags.Null) != 0)
+        {
+            result.SetNull();
+            return true;
+        }
+        if ((value.Flags & MemFlags.Str) == 0 || value.Z == null)
+            return false;
+
+        ReadOnlySpan<byte> source = value.Z.AsSpan(0, value.N);
+        for (int i = 0; i < source.Length; i++)
+            if (source[i] >= 0x80) return false;
+
+        long start = IntVal(in registers[argumentBase + 1]);
+        long length = argumentCount == 3
+            ? IntVal(in registers[argumentBase + 2])
+            : source.Length;
+        if (start < 1)
+        {
+            if (length > 0) length += start - 1;
+            start = 1;
+        }
+
+        long index = start - 1;
+        if (index >= source.Length || length <= 0)
+        {
+            result.SetStringSpan(ReadOnlySpan<byte>.Empty);
+            return true;
+        }
+        if (index < 0 || index > int.MaxValue)
+            return false;
+
+        int offset = (int)index;
+        int count = (int)Math.Min(length, source.Length - offset);
+        result.SetStringSpan(source.Slice(offset, count));
+        return true;
+    }
+
+    private static bool TryFastUtf8Replace(Mem[] registers, int argumentBase,
+        ref Mem result)
+    {
+        ref Mem value = ref registers[argumentBase];
+        if ((value.Flags & MemFlags.Null) != 0)
+        {
+            result.SetNull();
+            return true;
+        }
+
+        ref Mem fromValue = ref registers[argumentBase + 1];
+        ref Mem toValue = ref registers[argumentBase + 2];
+        if ((value.Flags & MemFlags.Str) == 0 || value.Z == null ||
+            ((fromValue.Flags & MemFlags.Null) == 0 &&
+             ((fromValue.Flags & MemFlags.Str) == 0 || fromValue.Z == null)) ||
+            ((toValue.Flags & MemFlags.Null) == 0 &&
+             ((toValue.Flags & MemFlags.Str) == 0 || toValue.Z == null)))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> source = value.Z.AsSpan(0, value.N);
+        ReadOnlySpan<byte> from = (fromValue.Flags & MemFlags.Null) != 0
+            ? ReadOnlySpan<byte>.Empty
+            : fromValue.Z!.AsSpan(0, fromValue.N);
+        ReadOnlySpan<byte> to = (toValue.Flags & MemFlags.Null) != 0
+            ? ReadOnlySpan<byte>.Empty
+            : toValue.Z!.AsSpan(0, toValue.N);
+        if (from.IsEmpty)
+        {
+            result.SetStringSpan(source);
+            return true;
+        }
+
+        int matches = 0;
+        ReadOnlySpan<byte> remaining = source;
+        while (true)
+        {
+            int match = remaining.IndexOf(from);
+            if (match < 0) break;
+            matches++;
+            remaining = remaining[(match + from.Length)..];
+        }
+        if (matches == 0)
+        {
+            result.SetStringSpan(source);
+            return true;
+        }
+
+        int outputLength;
+        try
+        {
+            outputLength = checked(source.Length + matches * (to.Length - from.Length));
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+
+        byte[]? rented = null;
+        Span<byte> output = outputLength <= 256
+            ? stackalloc byte[outputLength]
+            : (rented = ArrayPool<byte>.Shared.Rent(outputLength)).AsSpan(0, outputLength);
+        try
+        {
+            int sourceOffset = 0;
+            int outputOffset = 0;
+            while (sourceOffset < source.Length)
+            {
+                int match = source[sourceOffset..].IndexOf(from);
+                if (match < 0) break;
+                source.Slice(sourceOffset, match).CopyTo(output[outputOffset..]);
+                outputOffset += match;
+                to.CopyTo(output[outputOffset..]);
+                outputOffset += to.Length;
+                sourceOffset += match + from.Length;
+            }
+            source[sourceOffset..].CopyTo(output[outputOffset..]);
+            result.SetStringSpan(output);
+        }
+        finally
+        {
+            if (rented != null)
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+        }
+        return true;
     }
 
     private void ExecuteAggregateStep(ref VdbeOp op, Mem[] registers)

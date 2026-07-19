@@ -106,7 +106,7 @@ internal sealed partial class VdbeExecutor
         cursor.ARow = null;
         cursor.CacheStatus = uint.MaxValue;
 
-        string? json = MemAsJsonText(_v.AMem[argumentRegister]);
+        Mem jsonValue = _v.AMem[argumentRegister];
         string basePath = "$";
         if (argumentCount >= 2)
         {
@@ -115,7 +115,19 @@ internal sealed partial class VdbeExecutor
                 basePath = Utf8Cache.GetOrCreate(path.Z, 0, path.N);
         }
 
-        if (json == null || !state.TryOpen(json, basePath, isTree))
+        bool opened;
+        if ((jsonValue.Flags & MemFlags.Str) != 0 && jsonValue.Z != null)
+        {
+            opened = state.TryOpen(
+                jsonValue.Z.AsSpan(0, jsonValue.N), basePath, isTree);
+        }
+        else
+        {
+            string? json = MemAsJsonText(in jsonValue);
+            opened = json != null && state.TryOpen(json, basePath, isTree);
+        }
+
+        if (!opened)
             cursor.NullRow = true;
     }
 

@@ -48,6 +48,27 @@ internal sealed partial class VdbeExecutor
         {
             var cur = _v.Cursor(op.P1);
             int nCols = op.P4.I;
+            if (UsesNativePersistentIndex(cur) &&
+                nCols == 2 &&
+                (aMem[op.P3].Flags & MemFlags.Int) != 0 &&
+                (aMem[op.P3 + 1].Flags & MemFlags.Int) != 0 &&
+                !cur!.NativeCompositeMaterializationAttempted &&
+                ++cur.NativeCompositeSeekCount >= 32 &&
+                _v.Btree != null &&
+                cur.IndexData != null)
+            {
+                cur.NativeCompositeMaterializationAttempted = true;
+                var loadRc = PersistentIndexStore.LoadBounded(
+                    _v.Btree, cur.IndexData, 1024, out bool loaded);
+                if (loadRc != ResultCode.OK)
+                {
+                    _v.ZErrMsg = $"persistent index materialization failed: {loadRc}";
+                    _v.Rc = (int)loadRc;
+                    _v.EVdbeState = VdbeState.Halt;
+                    return true;
+                }
+                cur.UseMaterializedIndex = loaded;
+            }
             if (UsesNativePersistentIndex(cur))
             {
                 var nativeRc = PersistentIndexStore.SeekPrefix(cur!.PBtCursor!, cur.IndexData!,

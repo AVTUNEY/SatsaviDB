@@ -198,7 +198,7 @@ internal static partial class PhysicalSelectCompiler
                 continue;
 
             shape.HasHiddenHavingAggs = true;
-            break;
+            AddHiddenWrappedAggregate(aggExpr, aggExprKeySet, shape);
         }
     }
 

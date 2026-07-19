@@ -155,8 +155,10 @@ public class QueryOptimizationTests : IDisposable
         Assert.Contains(offsetExplain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
 
         var offsetOpcodes = offsetExplain.Select(r => r[1]).ToList();
-        Assert.DoesNotContain("SorterCheck", offsetOpcodes);
-        Assert.DoesNotContain("SorterCheckColumnProduct", offsetOpcodes);
+        int offsetSorterCheck = offsetOpcodes.IndexOf("SorterCheck");
+        int offsetSorterInsert = offsetOpcodes.IndexOf("SorterInsert");
+        Assert.True(offsetSorterCheck >= 0);
+        Assert.True(offsetSorterInsert > offsetSorterCheck);
     }
 
     [Fact]

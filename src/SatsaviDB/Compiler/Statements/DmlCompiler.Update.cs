@@ -84,8 +84,13 @@ internal static partial class DmlCompiler
                 b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
         }
 
-        var updatedColSet = new HashSet<string>(
-            updatedColNames, StringComparer.OrdinalIgnoreCase);
+        var changedValueColSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < upd.Sets.Count; i++)
+        {
+            var assignment = upd.Sets[i];
+            if (!IsIdentityColumnAssignment(upd, assignment.Col, assignment.Val))
+                changedValueColSet.Add(assignment.Col);
+        }
         var allIndexes = schema.IndexesForTable(upd.Table);
         var updIndexes = new System.Collections.Generic.List<IndexInfo>(allIndexes.Count);
         for (int i = 0; i < allIndexes.Count; i++)
@@ -96,7 +101,7 @@ internal static partial class DmlCompiler
                 if (idx.ColumnExprs[j] != null) { match = true; break; }
             if (!match)
                 for (int j = 0; j < idx.Columns.Count; j++)
-                    if (updatedColSet.Contains(idx.Columns[j])) { match = true; break; }
+                    if (changedValueColSet.Contains(idx.Columns[j])) { match = true; break; }
             if (match) updIndexes.Add(idx);
         }
         const int updIdxBase = 100;
@@ -704,5 +709,16 @@ internal static partial class DmlCompiler
             return false;
 
         return !schema.HasTriggerForTable(upd.Table, TriggerEvent.Update);
+    }
+
+    private static bool IsIdentityColumnAssignment(UpdateStmt update, string targetColumn, Expr value)
+    {
+        if (value.Kind != ExprKind.Column ||
+            !string.Equals(value.Name, targetColumn, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return value.TableName == null ||
+               string.Equals(value.TableName, update.Alias, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(value.TableName, update.Table, StringComparison.OrdinalIgnoreCase);
     }
 }

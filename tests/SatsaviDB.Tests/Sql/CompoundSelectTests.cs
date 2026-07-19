@@ -204,6 +204,12 @@ public class CompoundSelectTests : IDisposable
             "SELECT category FROM bench WHERE id < 5 EXCEPT SELECT category FROM lookup WHERE category < 3");
 
         Assert.Equal(new List<string> { "3" }, rows);
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category FROM bench WHERE id < 5 EXCEPT SELECT category FROM lookup WHERE category < 3",
+            col: 1);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+        Assert.DoesNotContain("OpenEphemeral", opcodes);
     }
 
     [Fact]
@@ -219,6 +225,12 @@ public class CompoundSelectTests : IDisposable
             "SELECT category FROM bench WHERE id < 5 UNION SELECT category FROM lookup");
 
         Assert.Equal(new List<string> { "1", "2", "3" }, rows);
+        var opcodes = DbHelper.Column(_conn,
+            "EXPLAIN SELECT category FROM bench WHERE id < 5 UNION SELECT category FROM lookup",
+            col: 1);
+        Assert.Contains("OpenIndex", opcodes);
+        Assert.DoesNotContain("SubQueryEval", opcodes);
+        Assert.DoesNotContain("OpenEphemeral", opcodes);
     }
 }
 
