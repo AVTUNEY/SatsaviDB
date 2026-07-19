@@ -290,8 +290,21 @@ internal static partial class DmlCompiler
                      schema.FindIndex(delQPlan.IndexName!) != null)
             {
 
-                int seekIdxCsrD = delIdxBase + delIndexes.Count;
-                b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrD, 0, 0, delQPlan.IndexName!);
+                int seekIndexPosition = -1;
+                for (int ii = 0; ii < delIndexes.Count; ii++)
+                {
+                    if (string.Equals(delIndexes[ii].Name, delQPlan.IndexName,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        seekIndexPosition = ii;
+                        break;
+                    }
+                }
+                int seekIdxCsrD = seekIndexPosition >= 0
+                    ? delIdxBase + seekIndexPosition
+                    : delIdxBase + delIndexes.Count;
+                if (seekIndexPosition < 0)
+                    b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrD, 0, 0, delQPlan.IndexName!);
                 int indexDeleteRowidsReg = ctx.AllocTemp();
 
                 int keyRegD = ctx.AllocTemp();

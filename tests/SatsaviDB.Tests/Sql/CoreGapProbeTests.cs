@@ -337,7 +337,9 @@ public class CoreGapProbeTests : IDisposable
                 DbHelper.Exec(_conn, $"INSERT INTO lookup_pair_like VALUES ({category}, {bucket}, 'pair-{category}-{bucket}')");
         }
 
-        for (int i = 1; i <= 2000; i++)
+        // Keep this above 3,200 rows: a generic 1% equality estimate would make
+        // the 32-row lookup table appear cheaper than the primary-key filter.
+        for (int i = 1; i <= 5000; i++)
             DbHelper.Exec(_conn, $"INSERT INTO bench_like VALUES ({i}, {i & 31}, {(i * 37) % 1000})");
         DbHelper.Exec(_conn, "COMMIT");
         DbHelper.Exec(_conn, "ANALYZE");
@@ -353,6 +355,18 @@ public class CoreGapProbeTests : IDisposable
         var order = JoinOrderPlanner.Plan(select, _conn.Schema);
         Assert.True(order.Reordered);
         Assert.Equal(new[] { 2, 1, 0 }, order.OriginalIndexes);
+
+        var opcodes = DbHelper.Column(_conn, """
+            EXPLAIN SELECT b.id, p.label, l.label
+            FROM lookup_like l
+            JOIN lookup_pair_like p ON p.category = l.category
+            JOIN bench_like b ON b.category = p.category
+            WHERE b.id = 777
+            """, col: 1);
+        Assert.Contains("SeekGE", opcodes);
+        Assert.Contains("IdxGT", opcodes);
+        Assert.Contains("NotExists", opcodes);
+        Assert.DoesNotContain("Rewind", opcodes);
 
         var rows = DbHelper.Query(_conn, """
             SELECT b.id, p.label, l.label
