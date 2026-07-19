@@ -13,12 +13,15 @@ internal static class QueryResultCache
         public List<object[]> Rows { get; set; }
         public long LastUsed { get; set; }
         public int ColumnCount { get; set; }
+        public long Generation { get; set; }
 
-        public CachedResult(string queryText, List<object[]> rows, int columnCount)
+        public CachedResult(string queryText, List<object[]> rows, int columnCount,
+            long generation)
         {
             QueryText = queryText;
             Rows = rows;
             ColumnCount = columnCount;
+            Generation = generation;
             LastUsed = Interlocked.Increment(ref _accessCounter);
         }
     }
@@ -32,6 +35,8 @@ internal static class QueryResultCache
     private static int _hits = 0;
     private static int _misses = 0;
     private static int _invalidations = 0;
+    private static int _cacheCount;
+    private static long _generation;
 
     private static readonly string[] s_volatileFunctions = new[]
     {
@@ -48,6 +53,14 @@ internal static class QueryResultCache
         {
             if (_cache.TryGetValue(queryText, out var cached))
             {
+                if (cached.Generation != Volatile.Read(ref _generation))
+                {
+                    _cache.Remove(queryText);
+                    Volatile.Write(ref _cacheCount, _cache.Count);
+                    rows = null!;
+                    columnCount = 0;
+                    return false;
+                }
                 cached.LastUsed = Interlocked.Increment(ref _accessCounter);
                 _hits++;
                 rows = cached.Rows;
@@ -83,7 +96,9 @@ internal static class QueryResultCache
                 if (lruKey != null) _cache.Remove(lruKey);
             }
 
-            _cache[queryText] = new CachedResult(queryText, rows, columnCount);
+            _cache[queryText] = new CachedResult(
+                queryText, rows, columnCount, Volatile.Read(ref _generation));
+            Volatile.Write(ref _cacheCount, _cache.Count);
             _misses++;
         }
     }
@@ -93,13 +108,18 @@ internal static class QueryResultCache
 
     public static void Invalidate()
     {
+        Interlocked.Increment(ref _generation);
+        Interlocked.Increment(ref _invalidations);
+        if (Volatile.Read(ref _cacheCount) == 0)
+            return;
+
         lock (_lock)
         {
             if (_cache.Count > 0)
             {
                 _cache.Clear();
             }
-            _invalidations++;
+            Volatile.Write(ref _cacheCount, 0);
         }
     }
 
@@ -116,10 +136,12 @@ internal static class QueryResultCache
         lock (_lock)
         {
             _cache.Clear();
+            Volatile.Write(ref _cacheCount, 0);
             _hits = 0;
             _misses = 0;
             _invalidations = 0;
             _accessCounter = 0;
+            _generation = 0;
         }
     }
 

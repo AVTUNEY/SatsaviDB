@@ -299,6 +299,26 @@ public sealed class RecursiveCteTests : IDisposable
     }
 
     [Fact]
+    public void RecursiveCte_CounterAndSquareProjection_UsesDirectLoop()
+    {
+        var sql = "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<4) SELECT n,n*n FROM cnt";
+
+        var rows = DbHelper.Query(_conn, sql);
+        Assert.Equal(new[]
+        {
+            new[] { "1", "1" },
+            new[] { "2", "4" },
+            new[] { "3", "9" },
+            new[] { "4", "16" },
+        }, rows);
+
+        var plan = DbHelper.Query(_conn, "EXPLAIN " + sql);
+        Assert.Contains(plan, row => row.Length > 1 && row[1] == "Multiply");
+        Assert.DoesNotContain(plan, row => row.Length > 1 && row[1] == "OpenEphemeral");
+        Assert.DoesNotContain(plan, row => row.Length > 1 && row[1] == "MakeRecord");
+    }
+
+    [Fact]
     public void RecursiveCte_Fibonacci()
     {
         var rows = DbHelper.Column(_conn,

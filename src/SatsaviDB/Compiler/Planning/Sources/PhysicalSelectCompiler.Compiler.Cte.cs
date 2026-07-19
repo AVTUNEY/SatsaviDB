@@ -124,6 +124,108 @@ internal static partial class PhysicalSelectCompiler
         return false;
     }
 
+    private static bool TryCompileRecursiveCounterProjection(
+        Select sel,
+        VdbeBuilder b,
+        CompileContext ctx,
+        int initAddr)
+    {
+        if (sel.Ctes == null ||
+            sel.Ctes.Count != 1 ||
+            sel.From.Count != 1 ||
+            sel.Columns.Count == 0 ||
+            sel.Where != null ||
+            sel.GroupBy != null ||
+            sel.Having != null ||
+            sel.OrderBy != null ||
+            sel.Limit != null ||
+            sel.Offset != null ||
+            sel.Distinct)
+        {
+            return false;
+        }
+
+        CteDefinition cte = sel.Ctes[0];
+        if (!string.Equals(sel.From[0].TableName, cte.Name,
+                StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string columnName = cte.ColumnNames is { Count: 1 }
+            ? cte.ColumnNames[0]
+            : string.Empty;
+        if (columnName.Length == 0 ||
+            !TryGetRecursiveCounterSpec(cte, columnName,
+                out long seed, out long step, out long bound, out bool inclusive) ||
+            step is < int.MinValue or > int.MaxValue)
+        {
+            return false;
+        }
+
+        var squareColumns = new bool[sel.Columns.Count];
+        bool hasSquare = false;
+        for (int i = 0; i < sel.Columns.Count; i++)
+        {
+            Expr? expression = sel.Columns[i].Expression;
+            if (expression != null && ExprIsColumn(expression, columnName))
+                continue;
+            if (expression?.Kind == ExprKind.Binary &&
+                string.Equals(expression.Name, "*", StringComparison.Ordinal) &&
+                expression.Args is { Count: 2 } &&
+                ExprIsColumn(expression.Args[0], columnName) &&
+                ExprIsColumn(expression.Args[1], columnName))
+            {
+                squareColumns[i] = true;
+                hasSquare = true;
+                continue;
+            }
+            return false;
+        }
+        if (!hasSquare)
+            return false;
+
+        long last = ComputeRecursiveCounterMax(seed, step, bound, inclusive);
+        if (hasSquare)
+        {
+            BigInteger magnitude = BigInteger.Max(
+                BigInteger.Abs(new BigInteger(seed)),
+                BigInteger.Abs(new BigInteger(last)));
+            if (magnitude * magnitude > long.MaxValue)
+                return false;
+        }
+
+        b.JumpHere(initAddr);
+        b.AddOp3(Opcode.Transaction, 0, 0, 0);
+        int counterReg = ctx.AllocTemp();
+        int lastReg = ctx.AllocTemp();
+        int resultBase = ctx.AllocTemp(sel.Columns.Count);
+        EmitRecursiveCounterInteger(b, counterReg, seed);
+        EmitRecursiveCounterInteger(b, lastReg, last);
+
+        int loopTop = b.Vdbe.NOp;
+        for (int i = 0; i < sel.Columns.Count; i++)
+        {
+            if (squareColumns[i])
+                b.AddOp3(Opcode.Multiply, counterReg, counterReg, resultBase + i);
+            else
+                b.AddOp2(Opcode.SCopy, counterReg, resultBase + i);
+        }
+        b.AddOp2(Opcode.ResultRow, resultBase, sel.Columns.Count);
+        int endLabel = b.MakeLabel();
+        b.AddOp3(Opcode.Ge, counterReg, endLabel, lastReg);
+        b.AddOp2(Opcode.AddImm, counterReg, checked((int)step));
+        b.AddOp2(Opcode.Goto, 0, loopTop);
+        b.ResolveLabel(endLabel);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(sel.Columns.Count);
+        for (int i = 0; i < sel.Columns.Count; i++)
+        {
+            string name = sel.Columns[i].Alias ??
+                (squareColumns[i] ? $"{columnName} * {columnName}" : columnName);
+            b.SetColName(i, 0, name);
+        }
+        return true;
+    }
+
     private static bool TryComputeRecursiveCounterSum(
         long seed,
         long step,

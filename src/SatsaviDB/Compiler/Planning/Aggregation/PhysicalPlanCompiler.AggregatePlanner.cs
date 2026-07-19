@@ -331,6 +331,7 @@ internal static partial class PhysicalPlanCompiler
             var groupKeyResultColumns = new int[select.GroupBy.Count];
             Array.Fill(groupKeyResultColumns, -1);
             var funcs = new List<GroupAggFuncSpec>();
+            var singleArgSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             int argSlotCount = 0;
 
             for (int i = 0; i < select.Columns.Count; i++)
@@ -368,14 +369,26 @@ internal static partial class PhysicalPlanCompiler
                         return false;
 
                     argCount = expr.Args.Count;
-                    argOffset = argSlotCount;
                     for (int arg = 0; arg < argCount; arg++)
                     {
                         if (!CanCompileSingleTableExpression(expr.Args[arg], from, table))
                             return false;
                     }
 
-                    argSlotCount += argCount;
+                    if (argCount == 1)
+                    {
+                        string argKey = StatementSerializer.ExprToSql(expr.Args[0]);
+                        if (!singleArgSlots.TryGetValue(argKey, out argOffset))
+                        {
+                            argOffset = argSlotCount++;
+                            singleArgSlots[argKey] = argOffset;
+                        }
+                    }
+                    else
+                    {
+                        argOffset = argSlotCount;
+                        argSlotCount += argCount;
+                    }
                 }
 
                 funcs.Add(new GroupAggFuncSpec

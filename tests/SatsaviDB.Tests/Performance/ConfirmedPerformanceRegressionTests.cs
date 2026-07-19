@@ -339,4 +339,115 @@ public sealed class ConfirmedPerformanceRegressionTests
             catch { }
         }
     }
+
+    [Fact]
+    public void PreparedComputedGroupBy_ReusesBoundedEntryBuffers()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        connection.ExecuteNonQuery(
+            "CREATE TABLE grouped_rows(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        connection.ExecuteNonQuery("BEGIN");
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO grouped_rows VALUES (?1, ?2, ?3)";
+            insert.Prepare();
+            var id = insert.Parameters.AddWithValue("?1", 0L);
+            var category = insert.Parameters.AddWithValue("?2", 0L);
+            var amount = insert.Parameters.AddWithValue("?3", 0L);
+            for (int i = 1; i <= 1_000; i++)
+            {
+                id.SetInt64(i);
+                category.SetInt64(i % 32);
+                amount.SetInt64(i % 1_000);
+                insert.ExecuteNonQuery();
+            }
+        }
+        connection.ExecuteNonQuery("COMMIT");
+
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT category, amount / 100, COUNT(*), SUM(amount) " +
+            "FROM grouped_rows GROUP BY category, amount / 100";
+        command.Prepare();
+
+        for (int i = 0; i < 5; i++)
+            Assert.Equal(320, CountRows(command));
+
+        const int iterations = 20;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < iterations; i++)
+            Assert.Equal(320, CountRows(command));
+        long allocatedPerExecution =
+            (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.True(allocatedPerExecution < 16_000,
+            $"Computed GROUP BY allocated {allocatedPerExecution:N0} bytes per execution.");
+
+        static int CountRows(SatsaviCommand prepared)
+        {
+            int count = 0;
+            using var reader = prepared.ExecuteReader();
+            while (reader.Read())
+                count++;
+            return count;
+        }
+    }
+
+    [Fact]
+    public void PreparedSecondaryIndexUpdate_ReusesMemoryWriteSnapshot()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        connection.ExecuteNonQuery(
+            "CREATE TABLE updated_rows(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        connection.ExecuteNonQuery(
+            "CREATE INDEX ix_updated_rows_category ON updated_rows(category)");
+        connection.ExecuteNonQuery("BEGIN");
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO updated_rows VALUES (?1, ?2, ?3)";
+            insert.Prepare();
+            var id = insert.Parameters.AddWithValue("?1", 0L);
+            var category = insert.Parameters.AddWithValue("?2", 0L);
+            var amount = insert.Parameters.AddWithValue("?3", 0L);
+            for (int i = 1; i <= 1_000; i++)
+            {
+                id.SetInt64(i);
+                category.SetInt64(i % 32);
+                amount.SetInt64(i);
+                insert.ExecuteNonQuery();
+            }
+        }
+        connection.ExecuteNonQuery("COMMIT");
+
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "UPDATE updated_rows SET amount = amount + 1 WHERE category = ?1";
+        command.Prepare();
+        command.Parameters.AddWithValue("?1", 7L);
+
+        for (int i = 0; i < 50; i++)
+            Assert.Equal(32, command.ExecuteNonQuery());
+
+        const int iterations = 100;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int changes = 0;
+        for (int i = 0; i < iterations; i++)
+            changes += command.ExecuteNonQuery();
+        long allocatedPerExecution =
+            (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.Equal(3_200, changes);
+        Assert.True(allocatedPerExecution < 1_024,
+            $"Secondary-index update allocated {allocatedPerExecution:N0} bytes per execution.");
+
+        long committed = Convert.ToInt64(connection.ExecuteScalar(
+            "SELECT amount FROM updated_rows WHERE id = 7"));
+        connection.ExecuteNonQuery("BEGIN");
+        Assert.Equal(32, command.ExecuteNonQuery());
+        connection.ExecuteNonQuery("ROLLBACK");
+        Assert.Equal(committed, Convert.ToInt64(connection.ExecuteScalar(
+            "SELECT amount FROM updated_rows WHERE id = 7")));
+    }
 }

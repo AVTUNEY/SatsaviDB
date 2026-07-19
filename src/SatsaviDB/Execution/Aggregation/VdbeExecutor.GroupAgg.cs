@@ -11,6 +11,7 @@ internal sealed partial class VdbeExecutor
     private const int MaxGroupAggEntryPoolSize = 2048;
     private const int MaxGroupAggStatePoolSize = 64;
     private const int MaxPooledGroupAggStateCapacity = 1024;
+    private const int MaxRetainedGroupAggBufferLength = 32;
     private static readonly ConcurrentStack<GroupAggEntry> s_groupAggEntryPool = new();
     private static readonly ConcurrentStack<GroupAggState> s_groupAggStatePool = new();
     private static int s_groupAggEntryPoolCount;
@@ -22,6 +23,7 @@ internal sealed partial class VdbeExecutor
         public int KeyCount;
         public SatsaviAggContext[]? Aggs;
         public int AggCount;
+        public int InitializedAggCount;
         public GroupAggEntry? CollisionNext;
     }
 
@@ -82,18 +84,15 @@ internal sealed partial class VdbeExecutor
             long entryBytes = EstimateGroupEntryBytes(keys, spec.Functions.Length);
             state.MemoryBudget?.Reserve(entryBytes, "group aggregation entry");
             state.ReservedBytes += entryBytes;
-            var keyCopies = MemArrayPool.Rent(spec.KeyCount);
+            entry = RentGroupAggEntry();
+            PrepareGroupAggEntry(entry, spec.KeyCount, spec.Functions.Length);
+
+            var keyCopies = entry.Keys!;
             for (int i = 0; i < spec.KeyCount; i++)
                 BuiltinFunctions.Copy(keys[i], ref keyCopies[i]);
 
-            var aggs = s_groupAggContextArrayPool.Rent(spec.Functions.Length);
-            for (int i = 0; i < spec.Functions.Length; i++)
-                aggs[i] = AggregateContextPool.Rent();
-
-            entry = RentGroupAggEntry();
-            entry.Keys = keyCopies;
+            var aggs = entry.Aggs!;
             entry.KeyCount = spec.KeyCount;
-            entry.Aggs = aggs;
             entry.AggCount = spec.Functions.Length;
 
             if (head != null)
@@ -468,17 +467,14 @@ internal sealed partial class VdbeExecutor
             for (int i = 0; i < entry.KeyCount; i++)
                 keys[i].Release();
             Array.Clear(keys, 0, entry.KeyCount);
-            MemArrayPool.Return(keys, clearBuffer: false);
 
             var aggs = entry.Aggs!;
             for (int i = 0; i < entry.AggCount; i++)
             {
                 if (aggs[i].UserData is GroupAggMinMaxState minMaxState)
                     minMaxState.Best.Release();
-                AggregateContextPool.Return(aggs[i]);
+                aggs[i].Reset();
             }
-            Array.Clear(aggs, 0, entry.AggCount);
-            s_groupAggContextArrayPool.Return(aggs, clearArray: false);
             ReturnGroupAggEntry(entry);
         }
 
@@ -501,19 +497,73 @@ internal sealed partial class VdbeExecutor
         return new GroupAggEntry();
     }
 
+    private static void PrepareGroupAggEntry(GroupAggEntry entry, int keyCount, int aggregateCount)
+    {
+        if (entry.Keys == null || entry.Keys.Length < keyCount)
+        {
+            if (entry.Keys != null)
+                MemArrayPool.Return(entry.Keys, clearBuffer: false);
+            entry.Keys = MemArrayPool.Rent(keyCount);
+        }
+
+        if (entry.Aggs == null || entry.Aggs.Length < aggregateCount)
+        {
+            ReleaseGroupAggContexts(entry);
+            entry.Aggs = s_groupAggContextArrayPool.Rent(aggregateCount);
+        }
+
+        for (int i = entry.InitializedAggCount; i < aggregateCount; i++)
+            entry.Aggs[i] = AggregateContextPool.Rent();
+        if (entry.InitializedAggCount < aggregateCount)
+            entry.InitializedAggCount = aggregateCount;
+    }
+
     private static void ReturnGroupAggEntry(GroupAggEntry entry)
     {
-        entry.Keys = null;
         entry.KeyCount = 0;
-        entry.Aggs = null;
         entry.AggCount = 0;
         entry.CollisionNext = null;
 
-        if (Volatile.Read(ref s_groupAggEntryPoolCount) >= MaxGroupAggEntryPoolSize)
+        if (entry.Keys is { Length: > MaxRetainedGroupAggBufferLength } ||
+            entry.Aggs is { Length: > MaxRetainedGroupAggBufferLength } ||
+            Volatile.Read(ref s_groupAggEntryPoolCount) >= MaxGroupAggEntryPoolSize)
+        {
+            ReleaseGroupAggEntryBuffers(entry);
             return;
+        }
 
         s_groupAggEntryPool.Push(entry);
         Interlocked.Increment(ref s_groupAggEntryPoolCount);
+    }
+
+    private static void ReleaseGroupAggEntryBuffers(GroupAggEntry entry)
+    {
+        if (entry.Keys != null)
+        {
+            MemArrayPool.Return(entry.Keys, clearBuffer: false);
+            entry.Keys = null;
+        }
+
+        ReleaseGroupAggContexts(entry);
+        entry.Aggs = null;
+    }
+
+    private static void ReleaseGroupAggContexts(GroupAggEntry entry)
+    {
+        if (entry.Aggs == null)
+        {
+            entry.InitializedAggCount = 0;
+            return;
+        }
+
+        for (int i = 0; i < entry.InitializedAggCount; i++)
+        {
+            AggregateContextPool.Return(entry.Aggs[i]);
+            entry.Aggs[i] = null!;
+        }
+        entry.InitializedAggCount = 0;
+        Array.Clear(entry.Aggs);
+        s_groupAggContextArrayPool.Return(entry.Aggs, clearArray: false);
     }
 
     private static void ReturnGroupAggState(GroupAggState state)

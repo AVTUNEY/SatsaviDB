@@ -98,12 +98,18 @@ internal sealed class PCache : IPagerCache
 {
     private sealed class WriteSnapshot
     {
-        internal readonly uint OriginalPageCount;
+        internal uint OriginalPageCount;
         internal readonly Dictionary<uint, byte[]> OriginalData = new();
         internal bool Released;
 
         internal WriteSnapshot(uint originalPageCount)
             => OriginalPageCount = originalPageCount;
+
+        internal void Prepare(uint originalPageCount)
+        {
+            OriginalPageCount = originalPageCount;
+            Released = false;
+        }
     }
 
     private int _szPage;
@@ -126,6 +132,9 @@ internal sealed class PCache : IPagerCache
     public long NWrite;
     private long _evictions;
     private int _dirtyPages;
+    private readonly Stack<WriteSnapshot> _writeSnapshotPool = new();
+
+    private const int MaxPooledWriteSnapshots = 32;
 
     public void Open(int szPage, int szExtra, bool purgeable,
                      Func<PgHdr, bool>? xStress)
@@ -313,6 +322,7 @@ internal sealed class PCache : IPagerCache
         _lruTail = null;
         _pDirty = null;
         _dirtyPages = 0;
+        _writeSnapshotPool.Clear();
     }
 
     public void Close() => Clear();
@@ -331,7 +341,13 @@ internal sealed class PCache : IPagerCache
     }
 
     public object? TakeWriteSnapshot(uint originalPageCount)
-        => new WriteSnapshot(originalPageCount);
+    {
+        WriteSnapshot snapshot = _writeSnapshotPool.Count == 0
+            ? new WriteSnapshot(originalPageCount)
+            : _writeSnapshotPool.Pop();
+        snapshot.Prepare(originalPageCount);
+        return snapshot;
+    }
 
     public void CaptureSnapshotPage(object? snapshotObj, PgHdr page)
     {
@@ -453,6 +469,8 @@ internal sealed class PCache : IPagerCache
         foreach (byte[] data in snapshot.OriginalData.Values)
             ArrayPool<byte>.Shared.Return(data, clearArray: false);
         snapshot.OriginalData.Clear();
+        if (_writeSnapshotPool.Count < MaxPooledWriteSnapshots)
+            _writeSnapshotPool.Push(snapshot);
     }
 
     private void RemoveSnapshotPage(uint pgno)

@@ -281,6 +281,35 @@ internal static class BtCursorExt
         if (cur.EState == CursorState.Fault) return (ResultCode)cur.SkipNext;
         if (cur.CurIntKey) return ResultCode.Mismatch;
 
+        if (cur.EState == CursorState.Valid && cur.PPage?.Leaf == true)
+        {
+            const int maxLocalAdvance = 8;
+            for (int steps = 0;
+                 steps <= maxLocalAdvance && cur.EState == CursorState.Valid && cur.PPage?.Leaf == true;
+                 steps++)
+            {
+                var currentPage = cur.PPage;
+                if (cur.Ix >= currentPage.NCell)
+                    break;
+
+                var localRc = CompareCurrentBlobKey(cur, key, out int localCmp);
+                if (localRc != ResultCode.OK)
+                    return localRc;
+                if (localCmp == 0)
+                {
+                    pRes = 0;
+                    return ResultCode.OK;
+                }
+
+                if (localCmp > 0 || steps == maxLocalAdvance)
+                    break;
+
+                localRc = cur.Next(0);
+                if (localRc != ResultCode.OK)
+                    return localRc;
+            }
+        }
+
         var owner = cur.Pbtree!;
         var rc = owner.MoveToRootPub(cur);
         if (rc == ResultCode.Empty)

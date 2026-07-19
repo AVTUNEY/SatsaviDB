@@ -102,9 +102,28 @@ internal sealed partial class VdbeExecutor
                     {
                         int written = VdbeMem.SerialPut(
                             encodedReplacement, replacement, replacementType);
+                        ReadOnlySpan<byte> replacementBytes =
+                            encodedReplacement.Slice(0, written);
+                        ReadOnlySpan<byte> currentBytes = cur.ARow!.AsSpan(
+                            checked((int)cur.AOffset[column]), written);
+                        if (currentBytes.SequenceEqual(replacementBytes))
+                        {
+                            // SQLite-compatible change counting does not require
+                            // rewriting a value whose encoded representation is
+                            // already identical. Avoid rollback/page dirtiness.
+                            long unchangedRowid = cur.PBtCursor.IntegerKey();
+                            _v.NChange++;
+                            if (_v.Db is SatsaviConnection unchangedConnection)
+                            {
+                                unchangedConnection.LastInsertRowid = unchangedRowid;
+                                unchangedConnection.Changes++;
+                                unchangedConnection.TotalChanges++;
+                            }
+                            return RecordPatchOutcome.UpdatedInPlace;
+                        }
                         var overwriteRc = cur.PBtCursor.TryOverwriteLocalPayload(
                             checked((int)cur.AOffset[column]),
-                            encodedReplacement.Slice(0, written),
+                            replacementBytes,
                             out bool overwritten);
                         if (overwriteRc != ResultCode.OK)
                         {

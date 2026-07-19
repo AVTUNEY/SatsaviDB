@@ -120,6 +120,7 @@ internal static partial class PhysicalPlanCompiler
             for (int i = 0; i < select.GroupBy!.Count; i++)
                 ExprCompiler.Compile(select.GroupBy[i], groupKeyBase + i, ctx);
 
+            var emittedArgSlots = spec.ArgSlotCount > 0 ? new bool[spec.ArgSlotCount] : [];
             foreach (var fn in spec.Functions)
             {
                 if (fn.ArgCount <= 0)
@@ -127,7 +128,13 @@ internal static partial class PhysicalPlanCompiler
 
                 var args = select.Columns[fn.ResultColumnIndex].Expression!.Args!;
                 for (int arg = 0; arg < fn.ArgCount; arg++)
-                    ExprCompiler.Compile(args[arg], groupArgBase + fn.ArgOffset + arg, ctx);
+                {
+                    int slot = fn.ArgOffset + arg;
+                    if (emittedArgSlots[slot])
+                        continue;
+                    emittedArgSlots[slot] = true;
+                    ExprCompiler.Compile(args[arg], groupArgBase + slot, ctx);
+                }
             }
 
             b.AddOp4(Opcode.GroupAggStep, spec.StateId, groupKeyBase, groupArgBase,
