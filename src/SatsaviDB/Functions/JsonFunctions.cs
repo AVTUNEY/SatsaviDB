@@ -124,7 +124,7 @@ internal static class JsonFunctions
         doc = null;
         if (text == null) return false;
         try { doc = JsonDocument.Parse(text); return true; }
-        catch { return false; }
+        catch (JsonException) { return false; }
     }
 
     private static JsonElement? NavigatePath(JsonElement root, string path)
@@ -656,7 +656,10 @@ internal static class JsonFunctions
             }
             ctx.SetText(SerializeNode(node));
         }
-        catch { ctx.SetNull(); }
+        catch (Exception exception) when (IsJsonInputError(exception))
+        {
+            ctx.SetNull();
+        }
     }
 
     private enum JsonSetMode { Set, Insert, Replace }
@@ -680,7 +683,10 @@ internal static class JsonFunctions
             }
             ctx.SetText(SerializeNode(node));
         }
-        catch { ctx.SetNull(); }
+        catch (Exception exception) when (IsJsonInputError(exception))
+        {
+            ctx.SetNull();
+        }
     }
 
     private static void JsonSet(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Set);
@@ -700,7 +706,10 @@ internal static class JsonFunctions
             node = MergePatch(node, patchDoc.RootElement);
             ctx.SetText(SerializeNode(node));
         }
-        catch { ctx.SetNull(); }
+        catch (Exception exception) when (IsJsonInputError(exception))
+        {
+            ctx.SetNull();
+        }
     }
 
     private static object? CloneElement(JsonElement el) => el.ValueKind switch
@@ -993,8 +1002,14 @@ internal static class JsonFunctions
             }
             ctx.SetText(SerializeNode(node));
         }
-        catch { ctx.SetNull(); }
+        catch (Exception exception) when (IsJsonInputError(exception))
+        {
+            ctx.SetNull();
+        }
     }
+
+    private static bool IsJsonInputError(Exception exception) => exception is
+        JsonException or FormatException or ArgumentException or InvalidOperationException;
 
     private static object? ArrayInsertAtPath(object? root,
         List<(bool isIndex, string? key, int index)> parts,

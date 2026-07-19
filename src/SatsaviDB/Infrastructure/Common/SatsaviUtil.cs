@@ -145,19 +145,19 @@ internal static class SatsaviUtil
     public static bool TryAddInt64(long a, long b, out long result)
     {
         try { result = checked(a + b); return true; }
-        catch { result = 0; return false; }
+        catch (OverflowException) { result = 0; return false; }
     }
 
     public static bool TrySubInt64(long a, long b, out long result)
     {
         try { result = checked(a - b); return true; }
-        catch { result = 0; return false; }
+        catch (OverflowException) { result = 0; return false; }
     }
 
     public static bool TryMulInt64(long a, long b, out long result)
     {
         try { result = checked(a * b); return true; }
-        catch { result = 0; return false; }
+        catch (OverflowException) { result = 0; return false; }
     }
 
     public static string Dequote(ReadOnlySpan<byte> quoted)

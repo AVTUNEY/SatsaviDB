@@ -93,6 +93,12 @@ public enum SatsaviDiagnosticKind
     /// Represents the wal backpressure timeout value.
     /// </summary>
     WalBackpressureTimeout,
+    /// <summary>Represents a database operation failure.</summary>
+    OperationFailed,
+    /// <summary>Represents a connection entering an unusable state.</summary>
+    ConnectionPoisoned,
+    /// <summary>Represents a suppressed best-effort cleanup failure.</summary>
+    CleanupFailed,
     /// <summary>
     /// Represents the recovery value.
     /// </summary>
@@ -107,7 +113,17 @@ public readonly record struct SatsaviDiagnosticEvent(
     DateTimeOffset Timestamp,
     string Message,
     int WalFrames = 0,
-    long WalBytes = 0);
+    long WalBytes = 0)
+{
+    /// <summary>Gets the primary result code associated with the event.</summary>
+    public ResultCode? ErrorCode { get; init; }
+    /// <summary>Gets the extended result code associated with the event.</summary>
+    public int ExtendedErrorCode { get; init; }
+    /// <summary>Gets the operation associated with the event.</summary>
+    public string? Operation { get; init; }
+    /// <summary>Gets the database path associated with the event.</summary>
+    public string? DatabasePath { get; init; }
+}
 
 /// <summary>
 /// Represents satsavi database health.

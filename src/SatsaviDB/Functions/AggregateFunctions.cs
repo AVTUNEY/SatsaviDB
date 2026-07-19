@@ -64,7 +64,7 @@ internal static class AggregateFunctions
             if (!agg.Bool2)
             {
                 try { agg.Long0 = checked(agg.Long0 + args[0].I); }
-                catch { agg.Bool2 = true; }
+                catch (OverflowException) { agg.Bool2 = true; }
             }
             agg.Double0 += (double)args[0].I;
         }
@@ -93,7 +93,7 @@ internal static class AggregateFunctions
             if (!agg.Bool2)
             {
                 try { agg.Long0 = checked(agg.Long0 - args[0].I); }
-                catch { agg.Bool2 = true; }
+                catch (OverflowException) { agg.Bool2 = true; }
             }
             agg.Double0 -= (double)args[0].I;
         }

@@ -134,7 +134,7 @@ internal static partial class BuiltinFunctions
         {
             ctx.SetText(SatsaviPrintf(fmt, args, 1));
         }
-        catch { ctx.SetNull(); }
+        catch (FormatException) { ctx.SetNull(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -355,6 +355,6 @@ internal static partial class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         try { ctx.SetBlob(Convert.FromBase64String(Str(args[0]) ?? "")); }
-        catch { ctx.SetNull(); }
+        catch (FormatException) { ctx.SetNull(); }
     }
 }

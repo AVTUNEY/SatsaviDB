@@ -31,6 +31,7 @@ public sealed partial class SatsaviConnection : IDisposable
 
     private bool _open;
     private bool _disposed;
+    private Exception? _poisonCause;
     private string? _openedDataSource;
     private int _activeOperation;
     private CountingVfsMetrics? _storageIoMetrics;
@@ -337,9 +338,7 @@ public sealed partial class SatsaviConnection : IDisposable
             },
         });
 
-        try
-        {
-            var indexRows = new List<(string Name, string Sql, int RootPage)>();
+        var indexRows = new List<(string Name, string Sql, int RootPage)>();
             using var cmd = new SatsaviCommand { Connection = this, BypassOperationLease = true };
             cmd.CommandText = "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master";
             using var reader = cmd.ExecuteReader();
@@ -400,17 +399,6 @@ public sealed partial class SatsaviConnection : IDisposable
                     Schema.DropIndex(idx.Name);
                 }
             }
-        }
-        catch (SatsaviException)
-        {
-            throw;
-        }
-        catch (Exception)
-        {
-            // New empty databases can fail the initial satsavi_master scan before the
-            // catalog table exists. Explicit malformed catalog rows throw
-            // SatsaviException above and still fail closed.
-        }
     }
 
     private IndexInfo? ParseCreateIndex(string sql, string name, int rootPage)
@@ -448,11 +436,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
             return idx;
         }
-        catch (SatsaviException)
-        {
-            throw;
-        }
-        catch
+        catch (Exception exception) when (exception is SatsaviParseException or
+            ArgumentException or InvalidOperationException or OverflowException)
         {
             return null;
         }
@@ -771,7 +756,11 @@ public sealed partial class SatsaviConnection : IDisposable
             }
             return ti;
         }
-        catch { return null; }
+        catch (Exception exception) when (exception is SatsaviParseException or
+            ArgumentException or InvalidOperationException or OverflowException)
+        {
+            return null;
+        }
     }
 
     private static bool TryParseSimpleCreateTable(
@@ -1242,13 +1231,22 @@ public sealed partial class SatsaviConnection : IDisposable
             bool busy = rc == ResultCode.Busy;
             progress?.Report(new SatsaviCheckpointProgress(
                 mode, logFrames, checkpointedPages, Completed: !busy));
-            ReportDiagnostic(busy
-                    ? SatsaviDiagnosticKind.CheckpointBusy
-                    : SatsaviDiagnosticKind.CheckpointCompleted,
-                busy ? $"{mode} checkpoint is blocked."
-                    : $"{mode} checkpoint completed.");
-            if (rc != ResultCode.OK && rc != ResultCode.Busy)
-                throw new SatsaviException($"{mode} checkpoint failed", rc);
+            if (rc == ResultCode.OK || busy)
+            {
+                ReportDiagnostic(busy
+                        ? SatsaviDiagnosticKind.CheckpointBusy
+                        : SatsaviDiagnosticKind.CheckpointCompleted,
+                    busy ? $"{mode} checkpoint is blocked."
+                        : $"{mode} checkpoint completed.");
+            }
+            else
+            {
+                ReportDiagnostic(SatsaviDiagnosticKind.OperationFailed,
+                    $"{mode} checkpoint failed: {rc}.", rc,
+                    operation: "checkpoint");
+                throw CreateStorageException($"{mode} checkpoint failed", rc,
+                    "checkpoint");
+            }
             return new SatsaviCheckpointResult(
                 busy, logFrames, checkpointedPages, mode);
         }
@@ -1289,7 +1287,9 @@ public sealed partial class SatsaviConnection : IDisposable
             });
     }
 
-    private void ReportDiagnostic(SatsaviDiagnosticKind kind, string message)
+    private void ReportDiagnostic(SatsaviDiagnosticKind kind, string message,
+        ResultCode? errorCode = null, int extendedErrorCode = 0,
+        string? operation = null)
     {
         var listener = DiagnosticListener;
         if (listener == null) return;
@@ -1297,7 +1297,13 @@ public sealed partial class SatsaviConnection : IDisposable
         {
             var operational = _btree?.Bt?.Pager?.OperationalMetrics() ?? default;
             listener(new SatsaviDiagnosticEvent(kind, DateTimeOffset.UtcNow,
-                message, operational.WalFrames, operational.WalBytes));
+                message, operational.WalFrames, operational.WalBytes)
+            {
+                ErrorCode = errorCode,
+                ExtendedErrorCode = extendedErrorCode,
+                Operation = operation,
+                DatabasePath = _openedDataSource,
+            });
         }
         catch
         {
@@ -1414,7 +1420,7 @@ public sealed partial class SatsaviConnection : IDisposable
         })
         {
             try { if (File.Exists(candidate)) File.Delete(candidate); }
-            catch { }
+            catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception)) { }
         }
     }
 
@@ -1422,6 +1428,12 @@ public sealed partial class SatsaviConnection : IDisposable
     {
         SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
         SatsaviApiGuard.ThrowIfConnectionClosed(_open);
+        if (_poisonCause != null)
+            throw new SatsaviException(
+                "The connection is unusable after an ambiguous storage failure. Dispose it and open a new connection.",
+                (int)ResultCode.Abort, ExtendedResultCode.AbortRollback,
+                _poisonCause, "connection-state", _openedDataSource,
+                _openedVfs?.GetLastError() ?? 0);
     }
 
     internal void PerformVacuum()

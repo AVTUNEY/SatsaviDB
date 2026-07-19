@@ -29,6 +29,12 @@ public sealed partial class SatsaviConnection
     /// Gets is open.
     /// </summary>
     public bool IsOpen => _open && !_disposed;
+
+    /// <summary>
+    /// Gets whether an ambiguous storage failure made this connection unsafe
+    /// for further database operations. Dispose and reopen a new connection.
+    /// </summary>
+    public bool IsPoisoned => _poisonCause != null;
     internal BTree? Btree => _btree;
 
     /// <summary>
@@ -42,28 +48,65 @@ public sealed partial class SatsaviConnection
 
         string dataSource = ParseDataSource();
         _openedDataSource = dataSource;
-        OpenStorage(dataSource);
+        try
+        {
+            OpenStorage(dataSource);
 
-        _btree?.SetCacheSize(_pageCacheSizePages);
-        _open = true;
-        if (dataSource != ":memory:")
-        {
-            _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
-            _btree?.ConfigureWalGroupCommit(CommitWalGroup);
+            _btree?.SetCacheSize(_pageCacheSizePages);
+            _open = true;
+            if (dataSource != ":memory:")
+            {
+                _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
+                _btree?.ConfigureWalGroupCommit(CommitWalGroup);
+            }
+            _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
+            ValidateAndInitializeStorage(dataSource);
+            if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
+                _observedSchemaCookie = 0;
+            LoadSchema();
+            LoadPersistedStatistics();
+            if (VerifyIntegrityOnOpen &&
+                !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SatsaviException(
+                    "Database integrity check failed while opening.",
+                    (int)ResultCode.Corrupt, 0, null, "integrity-check-open",
+                    dataSource, _openedVfs?.GetLastError() ?? 0);
+            }
         }
-        _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
-        ValidateAndInitializeStorage(dataSource);
-        if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
-            _observedSchemaCookie = 0;
-        LoadSchema();
-        LoadPersistedStatistics();
-        if (VerifyIntegrityOnOpen &&
-            !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
-                StringComparison.OrdinalIgnoreCase))
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
         {
-            Close();
+            int nativeErrorCode = _openedVfs?.GetLastError() ?? 0;
+            CleanupFailedOpen();
+            if (exception is SatsaviException)
+                throw;
             throw new SatsaviException(
-                "Database integrity check failed while opening.", ResultCode.Corrupt);
+                $"An unexpected failure occurred while opening database '{dataSource}'.",
+                (int)ResultCode.IoErr, 0, exception, "open", dataSource,
+                nativeErrorCode);
+        }
+    }
+
+    private void CleanupFailedOpen()
+    {
+        try
+        {
+            if (_open)
+            {
+                Close();
+                return;
+            }
+
+            _btree?.Close();
+            _btree = null;
+            _openedVfs = null;
+            _databaseEnvironment?.Release();
+            _databaseEnvironment = null;
+        }
+        catch (Exception cleanupException) when (!SatsaviErrorHandling.IsCritical(cleanupException))
+        {
+            ReportSuppressedCleanupFailure(cleanupException, "failed-open-cleanup");
         }
     }
 
@@ -78,7 +121,9 @@ public sealed partial class SatsaviConnection
                 flags: BTreeConstants.Memory,
                 vfsFlags: (int)(OpenFlags.Memory | OpenFlags.ReadWrite | OpenFlags.Create));
             if (rc != ResultCode.OK)
-                throw new SatsaviException("Cannot create in-memory database.", rc);
+                throw new SatsaviException("Cannot create in-memory database.",
+                    (int)rc, 0, null, "open", ":memory:",
+                    memoryVfs.GetLastError());
             return;
         }
 
@@ -99,7 +144,9 @@ public sealed partial class SatsaviConnection
             flags: 0,
             vfsFlags: (int)(OpenFlags.ReadWrite | OpenFlags.Create));
         if (openRc != ResultCode.OK)
-            throw new SatsaviException($"Cannot open database '{dataSource}'.", openRc);
+            throw new SatsaviException($"Cannot open database '{dataSource}'.",
+                (int)openRc, 0, null, "open", dataSource,
+                fileVfs.GetLastError());
     }
 
     private void ValidateAndInitializeStorage(string dataSource)
@@ -109,7 +156,9 @@ public sealed partial class SatsaviConnection
         {
             Close();
             throw new SatsaviException(
-                $"Cannot validate database '{dataSource}': {headerRc}.", headerRc);
+                $"Cannot validate database '{dataSource}': {headerRc}.",
+                (int)headerRc, 0, null, "validate-open", dataSource,
+                _openedVfs?.GetLastError() ?? 0);
         }
         int openedPageCount = 0;
         _btree?.Bt?.Pager?.PageCount(out openedPageCount);
@@ -123,7 +172,9 @@ public sealed partial class SatsaviConnection
         {
             Close();
             throw new SatsaviException(
-                $"Cannot initialize database '{dataSource}'.", initializeRc);
+                $"Cannot initialize database '{dataSource}'.",
+                (int)initializeRc, 0, null, "initialize", dataSource,
+                _openedVfs?.GetLastError() ?? 0);
         }
     }
 
@@ -143,15 +194,39 @@ public sealed partial class SatsaviConnection
     {
         if (!_open) return;
         InvalidateFtsCaches();
-        _currentTransaction?.Rollback();
-        _writerOwnership?.Dispose();
+        // Closing is best-effort cleanup. Explicit Rollback() reports failures to
+        // the caller, while transaction disposal records and suppresses them so
+        // the remaining handles and process locks are still released.
+        _currentTransaction?.Dispose();
+        try
+        {
+            _writerOwnership?.Dispose();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            ReportSuppressedCleanupFailure(exception, "writer-lease-dispose");
+        }
         _writerOwnership = null;
-        _btree?.Close();
+        try
+        {
+            _btree?.Close();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            ReportSuppressedCleanupFailure(exception, "storage-close");
+        }
         _btree = null;
-        _openedVfs = null;
         _open = false;
-        _databaseEnvironment?.Release();
+        try
+        {
+            _databaseEnvironment?.Release();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            ReportSuppressedCleanupFailure(exception, "environment-release");
+        }
         _databaseEnvironment = null;
+        _openedVfs = null;
     }
 
     internal void SimulateCrashCloseForTests()
@@ -201,13 +276,13 @@ public sealed partial class SatsaviConnection
                  { "", "-journal", "-wal", ".lock", ".lock.writer", ".lock.pending", ".writer-owner" })
         {
             try { File.Delete(path + suffix); }
-            catch { }
+            catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception)) { }
         }
         try
         {
             var directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory)) Directory.Delete(directory);
         }
-        catch { }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception)) { }
     }
 }

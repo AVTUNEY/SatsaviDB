@@ -18,6 +18,12 @@ public sealed class VfsExtensionContractTests
             SatsaviException exception = Assert.Throws<SatsaviException>(connection.Open);
 
             Assert.Equal((int)ResultCode.CantOpen, exception.SatsaviErrorCode);
+            Assert.Equal(ResultCode.CantOpen, exception.ResultCode);
+            Assert.Equal("open", exception.Operation);
+            Assert.Equal("third-party-open-failure.satsavi", exception.DatabasePath);
+            Assert.Equal(731, exception.NativeErrorCode);
+            Assert.False(exception.IsTransient);
+            Assert.False(connection.IsOpen);
         }
         finally
         {
@@ -158,6 +164,6 @@ public sealed class VfsExtensionContractTests
             return ResultCode.OK;
         }
 
-        public int GetLastError() => 0;
+        public int GetLastError() => 731;
     }
 }
