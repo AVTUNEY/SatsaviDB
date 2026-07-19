@@ -339,4 +339,58 @@ public sealed class ConfirmedPerformanceRegressionTests
             catch { }
         }
     }
+
+    [Fact]
+    public void PreparedComputedGroupBy_ReusesBoundedEntryBuffers()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        connection.ExecuteNonQuery(
+            "CREATE TABLE grouped_rows(id INTEGER PRIMARY KEY, category INTEGER, amount INTEGER)");
+        connection.ExecuteNonQuery("BEGIN");
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO grouped_rows VALUES (?1, ?2, ?3)";
+            insert.Prepare();
+            var id = insert.Parameters.AddWithValue("?1", 0L);
+            var category = insert.Parameters.AddWithValue("?2", 0L);
+            var amount = insert.Parameters.AddWithValue("?3", 0L);
+            for (int i = 1; i <= 1_000; i++)
+            {
+                id.SetInt64(i);
+                category.SetInt64(i % 32);
+                amount.SetInt64(i % 1_000);
+                insert.ExecuteNonQuery();
+            }
+        }
+        connection.ExecuteNonQuery("COMMIT");
+
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT category, amount / 100, COUNT(*), SUM(amount) " +
+            "FROM grouped_rows GROUP BY category, amount / 100";
+        command.Prepare();
+
+        for (int i = 0; i < 5; i++)
+            Assert.Equal(320, CountRows(command));
+
+        const int iterations = 20;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < iterations; i++)
+            Assert.Equal(320, CountRows(command));
+        long allocatedPerExecution =
+            (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.True(allocatedPerExecution < 16_000,
+            $"Computed GROUP BY allocated {allocatedPerExecution:N0} bytes per execution.");
+
+        static int CountRows(SatsaviCommand prepared)
+        {
+            int count = 0;
+            using var reader = prepared.ExecuteReader();
+            while (reader.Read())
+                count++;
+            return count;
+        }
+    }
 }

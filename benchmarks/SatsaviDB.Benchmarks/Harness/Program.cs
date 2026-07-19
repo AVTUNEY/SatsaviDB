@@ -97,6 +97,7 @@ internal static class Program
             new("aggregate", "prepared_group_by_aggregate_mix", "SELECT category, COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench GROUP BY category", PreparedStatement: true),
             new("aggregate", "group_by_computed_key", "SELECT category, amount / 100, COUNT(*), SUM(amount) FROM bench GROUP BY category, amount / 100"),
             new("aggregate", "prepared_group_by_computed_key", "SELECT category, amount / 100, COUNT(*), SUM(amount) FROM bench GROUP BY category, amount / 100", PreparedStatement: true),
+            new("decompose", "prepared_group_by_computed_key_step", "SELECT category, amount / 100, COUNT(*), SUM(amount) FROM bench GROUP BY category, amount / 100", PreparedStatement: true, CountOnly: true),
             new("aggregate", "group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0"),
             new("aggregate", "prepared_group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0", PreparedStatement: true),
             new("aggregate", "aggregate_mix", "SELECT COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench"),
@@ -791,6 +792,12 @@ internal static class Program
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
 
+        if (benchmark.Name == "delete_secondary_indexed")
+        {
+            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            s_writeSequence = 0;
+        }
+
         PCache? pageCache = null;
         if (benchmark.PageCacheHit || benchmark.PageCacheMiss)
         {
@@ -1233,6 +1240,12 @@ internal static class Program
         if (benchmark.SetupSql != null)
             Exec(conn, benchmark.SetupSql);
 
+        if (benchmark.Name == "delete_secondary_indexed")
+        {
+            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            s_writeSequence = 0;
+        }
+
         if (!benchmark.ParameterizedWrite)
         {
             for (int i = 0; i < options.WarmupIterations; i++)
@@ -1464,6 +1477,48 @@ internal static class Program
     {
         BindWriteParameters(cmd, benchmark, options);
         return cmd.ExecuteNonQuery();
+    }
+
+    private static void ResetSecondaryDeleteBenchmark(SatsaviConnection connection, int rows)
+    {
+        Exec(connection, "DELETE FROM write_secondary_delete");
+        Exec(connection, "BEGIN");
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "INSERT INTO write_secondary_delete(id, category, amount) VALUES (?1, ?2, ?3)";
+        command.Prepare();
+        var id = command.Parameters.AddWithValue("?1", 0L);
+        var category = command.Parameters.AddWithValue("?2", 0L);
+        var amount = command.Parameters.AddWithValue("?3", 0L);
+        for (int i = 1; i <= rows; i++)
+        {
+            id.SetInt64(i);
+            category.SetInt64(i % 257);
+            amount.SetInt64(i);
+            command.ExecuteNonQuery();
+        }
+        Exec(connection, "COMMIT");
+    }
+
+    private static void ResetSecondaryDeleteBenchmark(SqliteConnection connection, int rows)
+    {
+        Exec(connection, "DELETE FROM write_secondary_delete");
+        Exec(connection, "BEGIN");
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "INSERT INTO write_secondary_delete(id, category, amount) VALUES (?1, ?2, ?3)";
+        var id = command.Parameters.Add("?1", SqliteType.Integer);
+        var category = command.Parameters.Add("?2", SqliteType.Integer);
+        var amount = command.Parameters.Add("?3", SqliteType.Integer);
+        command.Prepare();
+        for (int i = 1; i <= rows; i++)
+        {
+            id.Value = i;
+            category.Value = i % 257;
+            amount.Value = i;
+            command.ExecuteNonQuery();
+        }
+        Exec(connection, "COMMIT");
     }
 
     private static long Execute(SatsaviConnection conn, BenchmarkCase benchmark, int iteration)
