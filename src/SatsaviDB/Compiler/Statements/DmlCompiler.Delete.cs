@@ -19,7 +19,7 @@ internal static partial class DmlCompiler
 
         if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
         {
-            if (schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf).Any())
+            if (schema.HasTriggerForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf))
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
                 int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : 1;
@@ -417,9 +417,7 @@ internal static partial class DmlCompiler
             indexes.Count > 0)
             return false;
 
-        if (schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.Before).Any() ||
-            schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.After).Any() ||
-            schema.TriggersForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf).Any())
+        if (schema.HasTriggerForTable(del.Table, TriggerEvent.Delete))
             return false;
 
         return true;

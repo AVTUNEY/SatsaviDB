@@ -209,4 +209,19 @@ internal class DatabaseSchema
             yield return tr;
         }
     }
+
+    internal bool HasTriggerForTable(string table, TriggerEvent evt, TriggerTiming? timing = null)
+    {
+        if (!_triggersByTable.TryGetValue(table, out var candidates))
+            return false;
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            TriggerInfo trigger = candidates[i];
+            if (trigger.Event == evt && (!timing.HasValue || trigger.Timing == timing.Value))
+                return true;
+        }
+
+        return false;
+    }
 }

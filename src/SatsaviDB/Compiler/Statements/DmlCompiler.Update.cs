@@ -657,9 +657,7 @@ internal static partial class DmlCompiler
             if (table.Columns[i].NotNull)
                 return false;
 
-        if (schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.Before).Any() ||
-            schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.After).Any() ||
-            schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf).Any())
+        if (schema.HasTriggerForTable(upd.Table, TriggerEvent.Update))
             return false;
 
         for (int i = 0; i < upd.Sets.Count; i++)
@@ -705,8 +703,6 @@ internal static partial class DmlCompiler
             string.Equals(column, "oid", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        return !schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.Before).Any() &&
-               !schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.After).Any() &&
-               !schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf).Any();
+        return !schema.HasTriggerForTable(upd.Table, TriggerEvent.Update);
     }
 }
