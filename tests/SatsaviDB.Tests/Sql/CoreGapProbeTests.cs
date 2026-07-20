@@ -339,7 +339,7 @@ public class CoreGapProbeTests : IDisposable
 
         // Keep this above 3,200 rows: a generic 1% equality estimate would make
         // the 32-row lookup table appear cheaper than the primary-key filter.
-        for (int i = 1; i <= 5000; i++)
+        for (int i = 1; i <= 10000; i++)
             DbHelper.Exec(_conn, $"INSERT INTO bench_like VALUES ({i}, {i & 31}, {(i * 37) % 1000})");
         DbHelper.Exec(_conn, "COMMIT");
         DbHelper.Exec(_conn, "ANALYZE");
@@ -377,6 +377,28 @@ public class CoreGapProbeTests : IDisposable
             """);
 
         Assert.Equal(10, rows.Count);
+
+        var compositeSelect = (Select)new Parser("""
+            SELECT b.id, p.label
+            FROM bench_like b
+            JOIN lookup_pair_like p
+              ON p.category = b.category AND p.bucket = (b.amount / 100)
+            WHERE b.id < 2000
+            """).ParseOne();
+
+        var compositeOrder = JoinOrderPlanner.Plan(compositeSelect, _conn.Schema);
+        Assert.False(compositeOrder.Reordered);
+        Assert.Equal(new[] { 0, 1 }, compositeOrder.OriginalIndexes);
+
+        var compositeOpcodes = DbHelper.Column(_conn, """
+            EXPLAIN SELECT b.id, p.label
+            FROM bench_like b
+            JOIN lookup_pair_like p
+              ON p.category = b.category AND p.bucket = (b.amount / 100)
+            WHERE b.id < 2000
+            """, col: 1);
+        Assert.Contains("SeekGE", compositeOpcodes);
+        Assert.DoesNotContain("IdxRowid", compositeOpcodes);
     }
 
     [Fact]

@@ -186,6 +186,13 @@ internal sealed partial class VdbeExecutor
     {
         cur.ARow = data;
 
+        if (cur.RowHeaderUsesPayloadCache)
+        {
+            cur.AType = null;
+            cur.AOffset = null;
+            cur.RowHeaderUsesPayloadCache = false;
+        }
+
         ReadOnlySpan<byte> span = data;
         if (!TryReadRecordVarInt(span, 0, span.Length, out uint hdrSize, out int pos) ||
             hdrSize > (uint)span.Length)

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -235,7 +234,7 @@ internal static class ScaleQualification
                 report.Measurements.Add(MeasureSecondaryRanges(connection, options));
                 report.Measurements.Add(MeasureReader(
                     connection,
-                    "scan-narrow-cold-connection",
+                    "scan-narrow-after-point-workload",
                     "SELECT id, amount FROM scale_rows",
                     static reader => reader.GetInt64(0) ^ reader.GetInt64(1),
                     options.Rows));
@@ -639,7 +638,7 @@ internal static class ScaleQualification
         ScaleOptions options)
     {
         int operationsPerReader = Math.Max(1, options.ConcurrentReadOperations / options.ReaderCount);
-        var latencies = new ConcurrentBag<double>();
+        var latencies = new double[options.ReaderCount * operationsPerReader];
         long found = 0;
         long checksum = 0;
         var connections = new SatsaviConnection[options.ReaderCount];
@@ -658,18 +657,16 @@ internal static class ScaleQualification
             commands[i].Prepare();
             parameters[i] = commands[i].Parameters.AddWithValue("?1", 1L);
         }
-        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
-        int gen0 = GC.CollectionCount(0);
-        int gen1 = GC.CollectionCount(1);
-        int gen2 = GC.CollectionCount(2);
-        long workingSet = Process.GetCurrentProcess().WorkingSet64;
-        var stopwatch = Stopwatch.StartNew();
         var tasks = new Task[options.ReaderCount];
+        using var ready = new CountdownEvent(tasks.Length);
+        using var start = new ManualResetEventSlim(initialState: false);
         for (int readerIndex = 0; readerIndex < tasks.Length; readerIndex++)
         {
             int worker = readerIndex;
-            tasks[readerIndex] = Task.Run(() =>
+            tasks[readerIndex] = Task.Factory.StartNew(() =>
             {
+                ready.Signal();
+                start.Wait();
                 SatsaviCommand command = commands[worker];
                 SatsaviParameter id = parameters[worker];
                 long localChecksum = 0;
@@ -679,15 +676,25 @@ internal static class ScaleQualification
                     id.SetInt64(key);
                     long started = Stopwatch.GetTimestamp();
                     object? value = command.ExecuteScalar();
-                    latencies.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    latencies[worker * operationsPerReader + i] =
+                        Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     if (value == null)
                         throw new InvalidDataException($"Concurrent reader missed row {key}.");
                     localChecksum += Convert.ToInt64(value, CultureInfo.InvariantCulture);
                 }
                 Interlocked.Add(ref checksum, localChecksum);
                 Interlocked.Add(ref found, operationsPerReader);
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
+        ready.Wait();
+        ForceFullCollection();
+        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        int gen0 = GC.CollectionCount(0);
+        int gen1 = GC.CollectionCount(1);
+        int gen2 = GC.CollectionCount(2);
+        long workingSet = Process.GetCurrentProcess().WorkingSet64;
+        var stopwatch = Stopwatch.StartNew();
+        start.Set();
         try
         {
             Task.WaitAll(tasks);
@@ -697,7 +704,7 @@ internal static class ScaleQualification
                 found,
                 found,
                 stopwatch.Elapsed,
-                latencies.ToArray(),
+                latencies,
                 GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore,
                 GC.CollectionCount(0) - gen0,
                 GC.CollectionCount(1) - gen1,
@@ -721,7 +728,7 @@ internal static class ScaleQualification
         ScaleOptions options)
     {
         int operationsPerWriter = Math.Max(1, options.ConcurrentWriteOperations / options.WriterCount);
-        var latencies = new ConcurrentBag<double>();
+        var latencies = new double[options.WriterCount * operationsPerWriter];
         long inserted = 0;
         var connections = new SatsaviConnection[options.WriterCount];
         var commands = new SatsaviCommand[options.WriterCount];
@@ -738,18 +745,16 @@ internal static class ScaleQualification
             writers[i] = commands[i].Parameters.AddWithValue("?2", i);
             sequences[i] = commands[i].Parameters.AddWithValue("?3", 0L);
         }
-        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
-        int gen0 = GC.CollectionCount(0);
-        int gen1 = GC.CollectionCount(1);
-        int gen2 = GC.CollectionCount(2);
-        long workingSet = Process.GetCurrentProcess().WorkingSet64;
-        var stopwatch = Stopwatch.StartNew();
         var tasks = new Task[options.WriterCount];
+        using var ready = new CountdownEvent(tasks.Length);
+        using var start = new ManualResetEventSlim(initialState: false);
         for (int writerIndex = 0; writerIndex < tasks.Length; writerIndex++)
         {
             int worker = writerIndex;
-            tasks[writerIndex] = Task.Run(() =>
+            tasks[writerIndex] = Task.Factory.StartNew(() =>
             {
+                ready.Signal();
+                start.Wait();
                 SatsaviCommand command = commands[worker];
                 SatsaviParameter id = ids[worker];
                 SatsaviParameter writer = writers[worker];
@@ -761,11 +766,21 @@ internal static class ScaleQualification
                     sequence.SetInt64(i);
                     long started = Stopwatch.GetTimestamp();
                     command.ExecuteNonQuery();
-                    latencies.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    latencies[worker * operationsPerWriter + i] =
+                        Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 }
                 Interlocked.Add(ref inserted, operationsPerWriter);
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
+        ready.Wait();
+        ForceFullCollection();
+        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        int gen0 = GC.CollectionCount(0);
+        int gen1 = GC.CollectionCount(1);
+        int gen2 = GC.CollectionCount(2);
+        long workingSet = Process.GetCurrentProcess().WorkingSet64;
+        var stopwatch = Stopwatch.StartNew();
+        start.Set();
         try
         {
             Task.WaitAll(tasks);
@@ -793,7 +808,7 @@ internal static class ScaleQualification
                 inserted,
                 inserted,
                 stopwatch.Elapsed,
-                latencies.ToArray(),
+                latencies,
                 GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore,
                 GC.CollectionCount(0) - gen0,
                 GC.CollectionCount(1) - gen1,

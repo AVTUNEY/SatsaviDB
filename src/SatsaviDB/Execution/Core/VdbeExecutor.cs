@@ -643,6 +643,9 @@ internal sealed partial class VdbeExecutor
                         pc = op.P2;
                         continue;
                     }
+                    if (TryReturnMaterializedCoveredJoinResult(
+                            in op, pc, nextPc, nOp, aOp, aMem))
+                        return StepResult.Row;
                     break;
 
                 case Opcode.IdxGE:

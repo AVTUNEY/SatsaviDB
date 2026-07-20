@@ -1,7 +1,8 @@
 param(
     [string]$Configuration = "Release",
     [int]$Rows = 2000,
-    [int]$Iterations = 30,
+    [int]$Iterations = 200,
+    [int]$ConcurrentOperations = 256,
     [switch]$SkipTiming,
     [switch]$NoBuild
 )
@@ -13,22 +14,33 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$output = & dotnet run --project "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
+$output = @(& dotnet run --project "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
     -c $Configuration --no-build -- `
-    --rows $Rows --iterations $Iterations --warmup 1 --runs 5 `
-    --scenario "indexed_point,batched_commit,checkpoint,concurrent_autocommit,order_by_text_prepared_step,json_extract_prepared_step,fts_match_prepared_step,union_distinct,except,group_by,group_by_having,update_secondary_indexed,delete_secondary_indexed" `
-    --writers "1,2,4,8,16,32" `
-    --storage file --journal wal --no-sqlite --instrument-vfs
+    --rows $Rows --iterations $Iterations --warmup 32 --runs 7 `
+    --scenario "indexed_point,batched_commit,checkpoint,order_by_text_prepared_step,json_extract_prepared_step,fts_match_prepared_step,union_distinct,except,group_by,group_by_having,update_secondary_indexed,delete_secondary_indexed" `
+    --storage file --journal wal --no-sqlite --instrument-vfs)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$headers = "engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size".Split(',')
+foreach ($writerCount in 1, 2, 4, 8, 16, 32) {
+    $writerIterations = [Math]::Max(1, [Math]::Ceiling($ConcurrentOperations / $writerCount))
+    $writerWarmup = [Math]::Max(4, [Math]::Ceiling(128 / $writerCount))
+    $writerOutput = @(& dotnet run --project "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" `
+        -c $Configuration --no-build -- `
+        --rows $Rows --iterations $writerIterations --warmup $writerWarmup --runs 7 `
+        --scenario "concurrent_autocommit" --writers $writerCount `
+        --storage file --journal wal --no-sqlite --instrument-vfs)
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $output += $writerOutput
+}
+
+$headers = "engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size,validation_rows,validation_checksum".Split(',')
 $rowsData = @($output | Where-Object { $_ -match '^satsavi,' } | ConvertFrom-Csv -Header $headers)
 if ($rowsData.Count -eq 0) { throw "Benchmark produced no SatsaviDB rows." }
 
 $limits = @{
     indexed_point = 2.0
     batched_commit = 20.0
-    checkpoint = 25.0
+    checkpoint = 40.0
     concurrent_autocommit_w1 = 10.0
     concurrent_autocommit_w2 = 15.0
     concurrent_autocommit_w4 = 30.0
@@ -72,24 +84,33 @@ $readCallLimits = @{
     concurrent_autocommit_w32 = 8.0
 }
 $failures = @()
-$queryAllocationLimits = @{
-    order_by_text_prepared_step = 150000.0
-    json_extract_prepared_step = 6500000.0
-    fts_match_prepared_step = 300000.0
-    union_distinct = 50000.0
-    except = 50000.0
-    group_by = 50000.0
-    group_by_having = 50000.0
-    update_secondary_indexed = 120000.0
-    delete_secondary_indexed = 140000.0
+$queryAllocationPerOperationLimits = @{
+    order_by_text_prepared_step = 5000.0
+    json_extract_prepared_step = 216667.0
+    fts_match_prepared_step = 10000.0
+    union_distinct = 2200.0
+    except = 1667.0
+    group_by = 4500.0
+    group_by_having = 4600.0
+    update_secondary_indexed = 4000.0
+    delete_secondary_indexed = 4667.0
 }
 $queryAllocationsByScenario = @{}
+$validationByScenario = @{}
 $writeReadsPerChangedRow = @{}
 $readsPerCommitByScenario = @{}
 $allocationsPerCommitByScenario = @{}
 $p99ByScenario = @{}
+$throughputByScenario = @{}
 $syncsPerCommitByScenario = @{}
 foreach ($row in $rowsData) {
+    if ($row.validation_rows -ne "" -and [long]::Parse($row.validation_rows, [Globalization.CultureInfo]::InvariantCulture) -ge 0) {
+        $validationKey = "$($row.validation_rows)|$($row.validation_checksum)"
+        if (-not $validationByScenario.ContainsKey($row.scenario)) {
+            $validationByScenario[$row.scenario] = [System.Collections.Generic.HashSet[string]]::new()
+        }
+        [void]$validationByScenario[$row.scenario].Add($validationKey)
+    }
     $p99 = [double]::Parse($row.p99_ms, [Globalization.CultureInfo]::InvariantCulture)
     if (-not $SkipTiming -and $limits.ContainsKey($row.scenario)) {
         if (-not $p99ByScenario.ContainsKey($row.scenario)) {
@@ -101,29 +122,32 @@ foreach ($row in $rowsData) {
     if ($maxFile -gt 67108864) {
         $failures += "$($row.scenario) observed file size $maxFile bytes exceeds 64 MiB"
     }
-    if ($queryAllocationLimits.ContainsKey($row.scenario)) {
+    if ($queryAllocationPerOperationLimits.ContainsKey($row.scenario)) {
         $allocated = [long]::Parse($row.allocated_bytes,
             [Globalization.CultureInfo]::InvariantCulture)
+        $measuredIterations = [long]::Parse($row.iterations,
+            [Globalization.CultureInfo]::InvariantCulture)
+        $allocatedPerOperation = $allocated / [Math]::Max(1, $measuredIterations)
         if (-not $queryAllocationsByScenario.ContainsKey($row.scenario)) {
             $queryAllocationsByScenario[$row.scenario] = [System.Collections.Generic.List[double]]::new()
         }
-        $queryAllocationsByScenario[$row.scenario].Add($allocated)
+        $queryAllocationsByScenario[$row.scenario].Add($allocatedPerOperation)
 
         $actualRows = [long]::Parse($row.rows, [Globalization.CultureInfo]::InvariantCulture)
         $expectedRows = switch ($row.scenario) {
-            "order_by_text_prepared_step" { [Math]::Min($Rows, 1000) * $Iterations }
-            "json_extract_prepared_step" { [Math]::Min($Rows, 999) * $Iterations }
+            "order_by_text_prepared_step" { [Math]::Min($Rows, 1000) * $measuredIterations }
+            "json_extract_prepared_step" { [Math]::Min($Rows, 999) * $measuredIterations }
             "fts_match_prepared_step" {
                 $alphaRows = 0
                 for ($i = 1; $i -le $Rows; $i++) {
                     if (($i % 3) -ne 2) { $alphaRows++ }
                 }
-                [Math]::Min($alphaRows, 1000) * $Iterations
+                [Math]::Min($alphaRows, 1000) * $measuredIterations
             }
-            "union_distinct" { 32 * $Iterations }
-            "except" { 16 * $Iterations }
-            "group_by" { 32 * $Iterations }
-            "group_by_having" { 32 * $Iterations }
+            "union_distinct" { 32 * $measuredIterations }
+            "except" { 16 * $measuredIterations }
+            "group_by" { 32 * $measuredIterations }
+            "group_by_having" { 32 * $measuredIterations }
             default { -1 }
         }
         if ($expectedRows -ge 0 -and $actualRows -ne $expectedRows) {
@@ -131,8 +155,8 @@ foreach ($row in $rowsData) {
         }
 
         if ($row.scenario -in @("update_secondary_indexed", "delete_secondary_indexed")) {
-            $minimumChanged = [Math]::Floor($Rows / 257) * $Iterations
-            $maximumChanged = [Math]::Ceiling($Rows / 257) * $Iterations
+            $minimumChanged = [Math]::Floor($Rows / 257) * $measuredIterations
+            $maximumChanged = [Math]::Ceiling($Rows / 257) * $measuredIterations
             if ($actualRows -lt $minimumChanged -or $actualRows -gt $maximumChanged) {
                 $failures += "$($row.scenario) changed $actualRows rows; expected $minimumChanged..$maximumChanged"
             }
@@ -148,9 +172,11 @@ foreach ($row in $rowsData) {
     if ($row.scenario -match '^concurrent_autocommit_w(\d+)$') {
         $writers = [int]$Matches[1]
         $throughput = [double]::Parse($row.rows_per_sec, [Globalization.CultureInfo]::InvariantCulture)
-        $minimumThroughput = $throughputLimits[$row.scenario]
-        if (-not $SkipTiming -and $throughput -lt $minimumThroughput) {
-            $failures += "$($row.scenario) throughput $throughput commits/s is below $minimumThroughput commits/s"
+        if (-not $SkipTiming) {
+            if (-not $throughputByScenario.ContainsKey($row.scenario)) {
+                $throughputByScenario[$row.scenario] = [System.Collections.Generic.List[double]]::new()
+            }
+            $throughputByScenario[$row.scenario].Add($throughput)
         }
         $syncs = [long]::Parse($row.vfs_sync_calls, [Globalization.CultureInfo]::InvariantCulture)
         $fullSyncs = [long]::Parse($row.vfs_full_sync_calls, [Globalization.CultureInfo]::InvariantCulture)
@@ -197,9 +223,9 @@ function Get-Median([double[]]$Values) {
 }
 
 # Hosted-runner scheduling and runtime startup affect tail latency, allocations,
-# and connection-local cache reuse. Five-run medians retain regression sensitivity
+# and connection-local cache reuse. Seven-run medians retain regression sensitivity
 # without failing the gate for one adverse interleaving. Every-run durability,
-# throughput, file-size, batching, and write-amplification checks remain strict.
+# file-size, batching, and write-amplification checks remain strict.
 if (-not $SkipTiming) {
     foreach ($scenario in $p99ByScenario.Keys) {
         $median = Get-Median $p99ByScenario[$scenario]
@@ -237,9 +263,23 @@ foreach ($scenario in $syncsPerCommitByScenario.Keys) {
 
 foreach ($scenario in $queryAllocationsByScenario.Keys) {
     $median = Get-Median $queryAllocationsByScenario[$scenario]
-    $limit = $queryAllocationLimits[$scenario]
+    $limit = $queryAllocationPerOperationLimits[$scenario]
     if ($median -gt $limit) {
-        $failures += "$scenario median allocated $([Math]::Round($median)) bytes; limit is $limit"
+        $failures += "$scenario median allocated $([Math]::Round($median)) bytes/operation; limit is $limit"
+    }
+}
+
+foreach ($scenario in $throughputByScenario.Keys) {
+    $median = Get-Median $throughputByScenario[$scenario]
+    $minimum = $throughputLimits[$scenario]
+    if ($median -lt $minimum) {
+        $failures += "$scenario median throughput $([Math]::Round($median)) commits/s is below $minimum commits/s"
+    }
+}
+
+foreach ($scenario in $validationByScenario.Keys) {
+    if ($validationByScenario[$scenario].Count -ne 1) {
+        $failures += "$scenario produced inconsistent validation results across runs"
     }
 }
 

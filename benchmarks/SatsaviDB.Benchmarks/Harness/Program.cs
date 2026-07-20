@@ -14,6 +14,10 @@ namespace SatsaviDB.Benchmarks;
 internal static class Program
 {
     private static long s_writeSequence;
+    [ThreadStatic]
+    private static long s_lastResultChecksum;
+    [ThreadStatic]
+    private static bool s_orderSensitiveChecksum;
     private static readonly ConcurrentDictionary<string, CountingVfsMetrics> s_vfsMetricsByDatabase =
         new(StringComparer.Ordinal);
     private static readonly byte[] s_recordCodecSmallText = Encoding.UTF8.GetBytes("category");
@@ -32,41 +36,15 @@ internal static class Program
         }
 
         var options = BenchmarkOptions.Parse(args);
-        string? tempDir = null;
-        CountingVfsMetrics? vfsMetrics = options.InstrumentVfs ? new CountingVfsMetrics() : null;
-        string dataSource = ":memory:";
-        if (options.StorageMode == "file")
-        {
-            tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-bench-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
-            dataSource = Path.Combine(tempDir, "bench.sdb");
-        }
-
-        if (vfsMetrics != null)
-        {
-            s_vfsMetricsByDatabase[NormalizeDatabasePath(dataSource)] = vfsMetrics;
-            SatsaviConnection.VirtualFileSystemFactory = path =>
-                new CountingVfs(path == ":memory:" ? MemoryVfs.Instance : new DefaultVfs(),
-                    s_vfsMetricsByDatabase.TryGetValue(NormalizeDatabasePath(path), out var metrics)
-                        ? metrics
-                        : vfsMetrics);
-        }
-
-        using var conn = new SatsaviConnection(dataSource);
-        conn.Open();
-        if (options.JournalMode == "wal")
-            Exec(conn, "PRAGMA journal_mode=WAL");
-        Exec(conn, $"PRAGMA synchronous={options.SynchronousMode}");
-
         var benchmarks = new BenchmarkCase[]
         {
             new("scan", "full_scan", "SELECT id, category, amount, name FROM bench"),
             new("scan", "wide_projection", "SELECT id, category, amount, name, payload FROM bench"),
             new("scan", "text_projection", "SELECT name, payload FROM bench"),
-            new("point", "indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777"),
+            new("point", "indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777", MinimumRows: 777),
             new("point", "prepared_repeated", "SELECT amount FROM bench WHERE id = ?1", PreparedPointLookup: true),
             new("index", "where_selective", "SELECT id, amount FROM bench WHERE category = 7"),
-            new("index", "indexed_range", "SELECT id, amount FROM bench WHERE id >= 1000 AND id < 2000"),
+            new("index", "indexed_range", "SELECT id, amount FROM bench WHERE id >= 1000 AND id < 2000", MinimumRows: 2000),
             new("index", "covering_index_projection", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100"),
             new("index", "covering_index_projection_desc", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount DESC LIMIT 100"),
             new("decompose", "covering_index_projection_prepared_step", "SELECT category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 100", PreparedStatement: true, CountOnly: true),
@@ -83,8 +61,8 @@ internal static class Program
             new("sort", "order_by", "SELECT id, amount FROM bench ORDER BY amount"),
             new("sort", "order_by_limit", "SELECT id, amount FROM bench ORDER BY amount LIMIT 100"),
             new("sort", "order_by_text", "SELECT id, name FROM bench ORDER BY name LIMIT 1000"),
-            new("sort", "order_by_text_offset", "SELECT id, name FROM bench ORDER BY name LIMIT 100 OFFSET 1000"),
-            new("sort", "prepared_order_by_text_offset", "SELECT id, name FROM bench ORDER BY name LIMIT 100 OFFSET 1000", PreparedStatement: true),
+            new("sort", "order_by_text_offset", "SELECT id, name FROM bench ORDER BY name LIMIT 100 OFFSET 1000", MinimumRows: 1100),
+            new("sort", "prepared_order_by_text_offset", "SELECT id, name FROM bench ORDER BY name LIMIT 100 OFFSET 1000", PreparedStatement: true, MinimumRows: 1100),
             new("decompose", "order_by_text_prepare", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PrepareOnly: true),
             new("decompose", "order_by_text_prepared_step", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true, CountOnly: true),
             new("decompose", "order_by_text_prepared_materialize", "SELECT id, name FROM bench ORDER BY name LIMIT 1000", PreparedStatement: true),
@@ -101,7 +79,8 @@ internal static class Program
             new("aggregate", "group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0"),
             new("aggregate", "prepared_group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0", PreparedStatement: true),
             new("aggregate", "aggregate_mix", "SELECT COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench"),
-            new("aggregate", "distinct_aggregate", "SELECT COUNT(DISTINCT category), COUNT(DISTINCT amount) FROM bench"),
+            // COUNT(DISTINCT ...) is excluded until its result semantics are qualified;
+            // timing the current row-count behavior would publish a meaningless ratio.
             new("join", "join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
             new("join", "rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("join", "prepared_rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
@@ -109,9 +88,9 @@ internal static class Program
             new("join", "aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("join", "grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label"),
             new("join", "composite_index_join", "SELECT b.id, p.label FROM bench b JOIN lookup_pair p ON p.category = b.category AND p.bucket = (b.amount / 100) WHERE b.id < 2000"),
-            new("join", "join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777"),
-            new("join", "prepared_selective_two_way", "SELECT b.id, p.label FROM lookup_pair p JOIN bench b ON b.category = p.category WHERE b.id = 777", PreparedStatement: true),
-            new("join", "prepared_join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777", PreparedStatement: true),
+            new("join", "join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777", MinimumRows: 777),
+            new("join", "prepared_selective_two_way", "SELECT b.id, p.label FROM lookup_pair p JOIN bench b ON b.category = p.category WHERE b.id = 777", PreparedStatement: true, MinimumRows: 777),
+            new("join", "prepared_join_order_selective_three_way", "SELECT b.id, p.label, l.label FROM lookup l JOIN lookup_pair p ON p.category = l.category JOIN bench b ON b.category = p.category WHERE b.id = 777", PreparedStatement: true, MinimumRows: 777),
             new("join", "prepared_composite_prefix_lookup", "SELECT category, bucket, label FROM lookup_pair WHERE category = 9", PreparedStatement: true),
             new("join", "prepared_aggregate_rowid_range_join", "SELECT SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),
             new("join", "prepared_grouped_aggregate_rowid_range_join", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200 GROUP BY l.label", PreparedStatement: true),
@@ -126,7 +105,7 @@ internal static class Program
             new("join", "prepared_self_join", "SELECT a.id, b.id FROM bench a JOIN bench b ON b.id = a.id + 1 WHERE a.id < 1000", PreparedStatement: true),
             new("subquery", "subquery_in", "SELECT id FROM bench WHERE category IN (SELECT category FROM lookup WHERE category < 5)"),
             new("subquery", "subquery_exists", "SELECT id FROM bench b WHERE EXISTS (SELECT 1 FROM lookup l WHERE l.category = b.category AND l.category < 5)"),
-            new("subquery", "scalar_subquery", "SELECT id, (SELECT label FROM lookup l WHERE l.category = b.category) FROM bench b WHERE id < 1000"),
+            new("subquery", "scalar_subquery", "SELECT (SELECT label FROM lookup l WHERE l.category = b.category) FROM bench b WHERE id < 1000"),
             new("subquery", "not_exists", "SELECT id FROM nullable_data n WHERE NOT EXISTS (SELECT 1 FROM lookup l WHERE l.category = n.category)"),
             new("cte", "cte", "WITH hot AS (SELECT id, amount FROM bench WHERE amount > 500) SELECT COUNT(*) FROM hot"),
             new("cte", "recursive_cte", "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n<1000) SELECT MAX(n) FROM cnt"),
@@ -153,43 +132,43 @@ internal static class Program
             new("json", "prepared_json_each", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 100 ORDER BY d.id, j.key", PreparedStatement: true),
             new("json", "json_each_limit", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 1000 LIMIT 10"),
             new("json", "prepared_json_each_limit", "SELECT j.value FROM json_docs d, json_each(d.doc, '$.tags') j WHERE d.id < 1000 LIMIT 10", PreparedStatement: true),
-            new("json", "json_tree", "SELECT j.key, j.value, j.type FROM json_docs d, json_tree(d.doc, '$.nested') j WHERE d.id < 100"),
+            new("json", "json_tree", "SELECT j.key, j.value, j.type FROM json_docs d, json_tree(d.doc, '$.nested') j WHERE d.id < 100 AND j.type <> 'object'"),
             new("virtual", "fts_match", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000"),
             new("decompose", "fts_match_prepare", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PrepareOnly: true),
             new("decompose", "fts_match_prepared_step", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true, CountOnly: true),
             new("decompose", "fts_match_prepared_materialize", "SELECT rowid, title FROM docs_fts WHERE docs_fts MATCH 'alpha' ORDER BY rowid LIMIT 1000", PreparedStatement: true),
             new("virtual", "rtree_range", "SELECT id FROM points_idx WHERE minX >= 100 AND maxX <= 900 AND minY >= 50 AND maxY <= 950 ORDER BY id LIMIT 1000"),
             new("virtual", "generate_series", "SELECT value FROM generate_series(1, 10000)", CompareSqlite: false),
-            new("metadata", "pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')"),
-            new("metadata", "prepared_pragma_table_info", "SELECT name, type, pk FROM pragma_table_info('bench')", PreparedStatement: true),
+            new("metadata", "pragma_table_info", "SELECT name, lower(type), pk FROM pragma_table_info('bench')"),
+            new("metadata", "prepared_pragma_table_info", "SELECT name, lower(type), pk FROM pragma_table_info('bench')", PreparedStatement: true),
             new("parser", "parse_select", "SELECT id, category, amount FROM bench WHERE category = 7 ORDER BY amount LIMIT 25", CompareSqlite: false, ParserPrepare: true),
             new("parser", "parse_join_aggregate", "SELECT l.label, COUNT(*), SUM(b.amount) FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 GROUP BY l.label HAVING COUNT(*) > 1", CompareSqlite: false, ParserPrepare: true),
             new("record-codec", "decode_small_text", "", CompareSqlite: false, RecordDecodeSmall: true),
             new("record-codec", "decode_large_text", "", CompareSqlite: false, RecordDecodeLarge: true),
-            new("btree", "point_seek", "SELECT amount FROM bench WHERE id = 777"),
+            new("btree", "point_seek", "SELECT amount FROM bench WHERE id = 777", MinimumRows: 777),
             new("btree", "sequential_scan", "SELECT id FROM bench ORDER BY id"),
             new("btree", "split_insert", "INSERT INTO btree_split_target(id, payload) VALUES (?1, ?2)", PreparedStatement: true, CompareSqlite: false, NonQuery: true, ParameterizedWrite: true),
             new("btree", "integrity_check", "PRAGMA integrity_check", CompareSqlite: false),
-            new("vdbe", "step_full_scan", "SELECT id, category, amount FROM bench", CompareSqlite: false, StepOnly: true),
-            new("vdbe", "step_text_scan", "SELECT name, payload FROM bench", CompareSqlite: false, StepOnly: true),
-            new("vdbe", "step_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000", CompareSqlite: false, StepOnly: true),
+            new("vdbe", "step_full_scan", "SELECT id, category, amount FROM bench", PreparedStatement: true, CompareSqlite: false, CountOnly: true),
+            new("vdbe", "step_text_scan", "SELECT name, payload FROM bench", PreparedStatement: true, CompareSqlite: false, CountOnly: true),
+            new("vdbe", "step_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000", PreparedStatement: true, CompareSqlite: false, CountOnly: true),
             new("compound", "union_all", "SELECT id FROM bench WHERE id < 500 UNION ALL SELECT id FROM bench WHERE id >= 500 AND id < 1000"),
             new("compound", "union_distinct", "SELECT category FROM bench WHERE id < 2000 UNION SELECT category FROM lookup"),
             new("compound", "intersect", "SELECT category FROM bench WHERE id < 2000 INTERSECT SELECT category FROM lookup WHERE category < 16"),
             new("compound", "except", "SELECT category FROM bench WHERE id < 2000 EXCEPT SELECT category FROM lookup WHERE category < 16"),
-            new("compound", "union_distinct_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound", "intersect_large_step", "SELECT id, payload FROM bench WHERE id < 8000 INTERSECT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound", "except_large_step", "SELECT id, payload FROM bench WHERE id < 8000 EXCEPT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-attribution", "compound_left_scan_large_step", "SELECT id, payload FROM bench WHERE id < 8000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-attribution", "compound_right_scan_large_step", "SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-attribution", "union_all_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION ALL SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-attribution", "union_distinct_integer_large_step", "SELECT id FROM bench WHERE id < 8000 UNION SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-attribution", "intersect_integer_large_step", "SELECT id FROM bench WHERE id < 8000 INTERSECT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-attribution", "except_integer_large_step", "SELECT id FROM bench WHERE id < 8000 EXCEPT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-attribution", "union_distinct_large_materialize", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CompareSqlite: false),
-            new("compound-scale", "union_distinct_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 UNION SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-scale", "intersect_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 INTERSECT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
-            new("compound-scale", "except_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 EXCEPT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false),
+            new("compound", "union_distinct_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound", "intersect_large_step", "SELECT id, payload FROM bench WHERE id < 8000 INTERSECT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound", "except_large_step", "SELECT id, payload FROM bench WHERE id < 8000 EXCEPT SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-attribution", "compound_left_scan_large_step", "SELECT id, payload FROM bench WHERE id < 8000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-attribution", "compound_right_scan_large_step", "SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-attribution", "union_all_large_step", "SELECT id, payload FROM bench WHERE id < 8000 UNION ALL SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-attribution", "union_distinct_integer_large_step", "SELECT id FROM bench WHERE id < 8000 UNION SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-attribution", "intersect_integer_large_step", "SELECT id FROM bench WHERE id < 8000 INTERSECT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-attribution", "except_integer_large_step", "SELECT id FROM bench WHERE id < 8000 EXCEPT SELECT id FROM bench WHERE id >= 4000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-attribution", "union_distinct_large_materialize", "SELECT id, payload FROM bench WHERE id < 8000 UNION SELECT id, payload FROM bench WHERE id >= 4000", PreparedStatement: true, CompareSqlite: false, MinimumRows: 8000),
+            new("compound-scale", "union_distinct_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 UNION SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 100000),
+            new("compound-scale", "intersect_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 INTERSECT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 100000),
+            new("compound-scale", "except_100k_step", "SELECT id, payload FROM bench WHERE id < 80000 EXCEPT SELECT id, payload FROM bench WHERE id >= 40000", PreparedStatement: true, CountOnly: true, CompareSqlite: false, MinimumRows: 100000),
             new("write", "insert_prepared", "INSERT INTO write_target(id, category, amount, name) VALUES (?1, ?2, ?3, ?4)", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "update_indexed", "UPDATE write_update SET amount = amount + 1 WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
             new("write", "delete_indexed", "DELETE FROM write_delete WHERE id = ?1", PreparedStatement: true, NonQuery: true, ParameterizedWrite: true),
@@ -218,41 +197,83 @@ internal static class Program
 
         if (options.ListOnly)
         {
-            Console.WriteLine("category,scenario,sqlite,prepared,sql");
+            Console.WriteLine("category,scenario,sqlite,prepared,minimum_rows,sql");
             foreach (var benchmark in benchmarks)
             {
                 if (options.ShouldRun(benchmark))
-                    Console.WriteLine($"{benchmark.Category},{benchmark.Name},{benchmark.CompareSqlite},{benchmark.PreparedPointLookup || benchmark.PreparedStatement},\"{benchmark.Sql.Replace("\"", "\"\"")}\"");
+                    Console.WriteLine($"{benchmark.Category},{benchmark.Name},{benchmark.CompareSqlite},{benchmark.PreparedPointLookup || benchmark.PreparedStatement},{benchmark.MinimumRows},\"{benchmark.Sql.Replace("\"", "\"\"")}\"");
             }
 
             return 0;
         }
 
-        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} runs={options.Runs} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} writers={string.Join(',', options.ConcurrentWriterCounts)} group_commit_delay_ms={options.GroupCommitDelayMilliseconds} group_commit_max_batch={options.GroupCommitMaxBatchSize} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
-        Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size");
-
-        Seed(conn, options.Rows);
-        if (options.CacheSize.HasValue)
-            Exec(conn, $"PRAGMA cache_size = {options.CacheSize.Value}");
-
-        foreach (var benchmark in benchmarks)
+        var undersized = benchmarks
+            .Where(options.ShouldRun)
+            .Where(benchmark => options.Rows < benchmark.MinimumRows)
+            .ToArray();
+        if (undersized.Length > 0)
         {
-            if (!options.ShouldRun(benchmark))
-                continue;
-            for (int run = 1; run <= options.Runs; run++)
+            string requirements = string.Join(", ", undersized.Select(
+                benchmark => $"{benchmark.Name} requires {benchmark.MinimumRows:N0}"));
+            Console.Error.WriteLine(
+                $"--rows {options.Rows:N0} is too small for the selected workload(s): {requirements}.");
+            return 2;
+        }
+
+        string? tempDir = null;
+        CountingVfsMetrics? vfsMetrics = options.InstrumentVfs ? new CountingVfsMetrics() : null;
+        string dataSource = ":memory:";
+        if (options.StorageMode == "file")
+        {
+            tempDir = Path.Combine(Path.GetTempPath(), "satsavidb-bench-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            dataSource = Path.Combine(tempDir, "bench.sdb");
+        }
+
+        if (vfsMetrics != null)
+        {
+            s_vfsMetricsByDatabase[NormalizeDatabasePath(dataSource)] = vfsMetrics;
+            SatsaviConnection.VirtualFileSystemFactory = path =>
+                new CountingVfs(path == ":memory:" ? MemoryVfs.Instance : new DefaultVfs(),
+                    s_vfsMetricsByDatabase.TryGetValue(NormalizeDatabasePath(path), out var metrics)
+                        ? metrics
+                        : vfsMetrics);
+        }
+
+        using var conn = new SatsaviConnection(dataSource);
+        conn.Open();
+        if (options.JournalMode == "wal")
+            Exec(conn, "PRAGMA journal_mode=WAL");
+        Exec(conn, $"PRAGMA synchronous={options.SynchronousMode}");
+
+        Console.WriteLine($"SQL benchmarks | rows={options.Rows} iterations={options.Iterations} warmup={options.WarmupIterations} min_warmup_ms={options.MinimumWarmupMilliseconds} min_sample_ms={options.MinimumSampleMilliseconds} runs={options.Runs} engine={options.EngineMode} sqlite={options.CompareSqlite} storage={options.StorageMode} journal={options.JournalMode} synchronous={options.SynchronousMode} cache_size={options.CacheSize?.ToString() ?? "default"} writers={string.Join(',', options.ConcurrentWriterCounts)} group_commit_delay_ms={options.GroupCommitDelayMilliseconds} group_commit_max_batch={options.GroupCommitMaxBatchSize} instrument_vfs={options.InstrumentVfs} filter={options.ScenarioFilter ?? "all"}");
+        Console.WriteLine("engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size,validation_rows,validation_checksum");
+
+        if (options.EngineMode != "sqlite")
+        {
+            Seed(conn, options.Rows);
+            if (options.CacheSize.HasValue)
+                Exec(conn, $"PRAGMA cache_size = {options.CacheSize.Value}");
+
+            foreach (var benchmark in benchmarks)
             {
-                if (benchmark.ConcurrentWrite)
+                if (!options.ShouldRun(benchmark))
+                    continue;
+                for (int run = 1; run <= options.Runs; run++)
                 {
-                    foreach (int writerCount in options.ConcurrentWriterCounts)
-                        RunSatsaviConcurrentWriteBenchmark(dataSource, benchmark, options,
-                            run, writerCount, vfsMetrics);
+                    if (benchmark.ConcurrentWrite)
+                    {
+                        foreach (int writerCount in options.ConcurrentWriterCounts)
+                            RunSatsaviConcurrentWriteBenchmark(dataSource, benchmark, options,
+                                run, writerCount, vfsMetrics);
+                    }
+                    else
+                        RunSatsaviBenchmark(conn, benchmark, options, run, vfsMetrics);
                 }
-                else
-                    RunSatsaviBenchmark(conn, benchmark, options, run, vfsMetrics);
             }
         }
 
-        if (options.CompareSqlite)
+        if (options.CompareSqlite && options.EngineMode != "satsavi")
         {
             string sqliteDataSource = options.StorageMode == "file"
                 ? $"Data Source={Path.Combine(tempDir!, "sqlite-bench.db")};Pooling=False"
@@ -266,6 +287,9 @@ internal static class Program
                 journalCmd.ExecuteNonQuery();
             }
             Exec(sqlite, $"PRAGMA synchronous={options.SynchronousMode}");
+            Exec(sqlite, "PRAGMA foreign_keys=ON");
+            if (options.CacheSize.HasValue)
+                Exec(sqlite, $"PRAGMA cache_size={options.CacheSize.Value}");
             using (var verify = sqlite.CreateCommand())
             {
                 verify.CommandText = "PRAGMA synchronous";
@@ -794,15 +818,20 @@ internal static class Program
         }
 
         if (benchmark.SetupSql != null)
-            Exec(conn, benchmark.SetupSql);
-
-        if (benchmark.Name == "delete_secondary_indexed")
         {
-            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            Exec(conn, benchmark.SetupSql);
+            Exec(conn, "ANALYZE");
+        }
+
+        if (benchmark.ParameterizedWrite)
+        {
+            ResetMutableBenchmark(conn, benchmark, options.Rows);
             s_writeSequence = 0;
         }
 
         PCache? pageCache = null;
+        int effectiveWarmupIterations = 0;
+        double effectiveWarmupMilliseconds = 0;
         if (benchmark.PageCacheHit || benchmark.PageCacheMiss)
         {
             pageCache = new PCache();
@@ -827,15 +856,32 @@ internal static class Program
         }
         else if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge || benchmark.PrepareOnly)
         {
-            for (int i = 0; i < options.WarmupIterations; i++)
+            var warmupStopwatch = Stopwatch.StartNew();
+            int warmed = 0;
+            while (warmed < options.WarmupIterations ||
+                   (benchmark.PrepareOnly && ShouldExtendWarmup(benchmark, options, warmupStopwatch)))
+            {
                 _ = benchmark.PrepareOnly
                     ? ExecutePrepareOnly(conn, benchmark)
                     : ExecuteIsolatedBenchmark(benchmark);
+                warmed++;
+            }
+            effectiveWarmupIterations = warmed;
+            effectiveWarmupMilliseconds = warmupStopwatch.Elapsed.TotalMilliseconds;
         }
-        else if (!benchmark.ParameterizedWrite && pageCache == null)
+        else if (!benchmark.ParameterizedWrite && pageCache == null &&
+                 !benchmark.PreparedPointLookup && !benchmark.PreparedStatement)
         {
-            for (int i = 0; i < options.WarmupIterations; i++)
-                Execute(conn, benchmark, i);
+            int warmed = 0;
+            var warmupStopwatch = Stopwatch.StartNew();
+            while (warmed < options.WarmupIterations ||
+                   ShouldExtendWarmup(benchmark, options, warmupStopwatch))
+            {
+                Execute(conn, benchmark, warmed);
+                warmed++;
+            }
+            effectiveWarmupIterations = warmed;
+            effectiveWarmupMilliseconds = warmupStopwatch.Elapsed.TotalMilliseconds;
         }
 
         SatsaviCommand? preparedCommand = null;
@@ -849,29 +895,33 @@ internal static class Program
                 preparedParameter = preparedCommand.Parameters.AddWithValue("?1", 1);
         }
 
-        if (preparedCommand != null && IsRepeatableParameterizedUpdate(benchmark))
+        if (preparedCommand != null && benchmark.ParameterizedWrite)
         {
             int warmupIterations = Math.Max(options.WarmupIterations, 32);
             for (int i = 0; i < warmupIterations; i++)
                 _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
-        }
-        else if (preparedCommand != null && benchmark.Name == "delete_secondary_indexed")
-        {
-            int warmupIterations = Math.Max(options.WarmupIterations, 32);
-            for (int i = 0; i < warmupIterations; i++)
-                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
-            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            ResetMutableBenchmark(conn, benchmark, options.Rows);
             s_writeSequence = 0;
-            for (int i = 0; i < warmupIterations; i++)
-                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
         }
-        else if (preparedCommand != null && benchmark.Name == "unique_insert")
+        else if (preparedCommand != null && !benchmark.NonQuery)
         {
-            int warmupIterations = Math.Max(options.WarmupIterations, 32);
-            for (int i = 0; i < warmupIterations; i++)
-                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+            int warmed = 0;
+            var warmupStopwatch = Stopwatch.StartNew();
+            while (warmed < options.WarmupIterations ||
+                   ShouldExtendWarmup(benchmark, options, warmupStopwatch))
+            {
+                _ = ExecutePreparedReadOnce(preparedCommand, preparedParameter, benchmark, warmed);
+                warmed++;
+            }
+            effectiveWarmupIterations = warmed;
+            effectiveWarmupMilliseconds = warmupStopwatch.Elapsed.TotalMilliseconds;
         }
 
+        var validation = ValidateSatsaviBenchmark(
+            conn, pageCache, preparedCommand, preparedParameter, benchmark, options);
+        int measuredIterations = DetermineMeasuredIterations(
+            benchmark, options, effectiveWarmupIterations, effectiveWarmupMilliseconds);
+        var iterationMs = new double[measuredIterations];
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -883,53 +933,27 @@ internal static class Program
         int gen2Before = GC.CollectionCount(2);
         long totalRows = 0;
 
-        var iterationMs = new double[options.Iterations];
         var sw = Stopwatch.StartNew();
-        for (int i = 0; i < options.Iterations; i++)
+        for (int i = 0; i < measuredIterations; i++)
         {
             long iterationStarted = Stopwatch.GetTimestamp();
-            if (benchmark.PageCacheHit)
-                totalRows += ExecutePageCacheHit(pageCache!);
-            else if (benchmark.PageCacheMiss)
-                totalRows += ExecutePageCacheMiss(pageCache!, options, i);
-            else if (benchmark.WalBatchedCommit)
-                totalRows += ExecuteWalBatchedCommit(conn, options);
-            else if (benchmark.WalCheckpoint)
-                totalRows += ExecuteWalCheckpoint(conn, options);
-            else if (benchmark.TransactionLifecycle)
-                totalRows += ExecuteTransactionLifecycle(conn, benchmark);
-            else if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge)
-                totalRows += ExecuteIsolatedBenchmark(benchmark);
-            else if (benchmark.PrepareOnly)
-                totalRows += ExecutePrepareOnly(conn, benchmark);
-            else if (benchmark.StepOnly)
-                totalRows += ExecuteStepOnly(conn, benchmark);
-            else if (benchmark.PreparedPointLookup)
-                totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
-            else if (benchmark.NonQuery && benchmark.PreparedStatement)
-                totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
-            else if (benchmark.PreparedStatement)
-                totalRows += benchmark.CountOnly
-                    ? ExecutePreparedCountOnce(preparedCommand!)
-                    : ExecutePreparedOnce(preparedCommand!);
-            else
-                totalRows += Execute(conn, benchmark, i);
+            totalRows += ExecuteSatsaviBenchmarkIteration(
+                conn, pageCache, preparedCommand, preparedParameter, benchmark, options, i);
             iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
         }
         sw.Stop();
 
-        preparedCommand?.Dispose();
-        pageCache?.Close();
-
         long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
         var vfsDelta = vfsMetrics is null ? default : vfsMetrics.Snapshot() - vfsBefore;
+        preparedCommand?.Dispose();
+        pageCache?.Close();
         double totalMs = sw.Elapsed.TotalMilliseconds;
         double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
         Array.Sort(iterationMs);
         double p95Ms = Percentile(iterationMs, 0.95);
         double p99Ms = Percentile(iterationMs, 0.99);
         Console.WriteLine(
-            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+            $"satsavi,{benchmark.Category},{benchmark.Name},{run},{measuredIterations},{totalRows},{totalMs:F6},{totalMs / measuredIterations:F6},{p95Ms:F6},{p99Ms:F6},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize},{validation.Rows},{validation.Checksum}");
     }
 
     private static void RunSatsaviConcurrentWriteBenchmark(string dataSource,
@@ -958,6 +982,12 @@ internal static class Program
             ExecuteSatsaviConcurrentWrites(commands, options.WarmupIterations, null);
 
         SatsaviStorageMetrics storageBefore = connections[0].GetStorageMetrics();
+        var latencies = new double[writerCount * options.Iterations];
+        using var start = new ManualResetEventSlim();
+        using var ready = new CountdownEvent(writerCount);
+        Task<long>[] tasks = CreateSatsaviConcurrentWriteTasks(
+            commands, options.Iterations, latencies, start, ready);
+        ready.Wait();
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -967,12 +997,11 @@ internal static class Program
         int gen0Before = GC.CollectionCount(0);
         int gen1Before = GC.CollectionCount(1);
         int gen2Before = GC.CollectionCount(2);
-        var latencies = new double[writerCount * options.Iterations];
-
         var sw = Stopwatch.StartNew();
-        long totalRows = ExecuteSatsaviConcurrentWrites(commands,
-            options.Iterations, latencies);
+        start.Set();
+        Task.WaitAll(tasks);
         sw.Stop();
+        long totalRows = tasks.Sum(static task => task.Result);
 
         long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
         var vfsDelta = benchmarkVfsMetrics is null
@@ -981,7 +1010,7 @@ internal static class Program
         Array.Sort(latencies);
         double totalMs = sw.Elapsed.TotalMilliseconds;
         Console.WriteLine(
-            $"satsavi,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+            $"satsavi,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F6},{totalMs / latencies.Length:F6},{Percentile(latencies, 0.95):F6},{Percentile(latencies, 0.99):F6},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize},-1,0");
         SatsaviStorageMetrics storageAfter = connections[0].GetStorageMetrics();
         long submissions = storageAfter.GroupCommitSubmissions - storageBefore.GroupCommitSubmissions;
         long batches = storageAfter.GroupCommitBatches - storageBefore.GroupCommitBatches;
@@ -1034,9 +1063,25 @@ internal static class Program
         int writesPerWriter, double[]? latencies)
     {
         using var start = new ManualResetEventSlim();
-        var tasks = Enumerable.Range(0, commands.Length).Select(writerId => Task.Run(() =>
+        using var ready = new CountdownEvent(commands.Length);
+        Task<long>[] tasks = CreateSatsaviConcurrentWriteTasks(
+            commands, writesPerWriter, latencies, start, ready);
+        ready.Wait();
+        start.Set();
+        Task.WaitAll(tasks);
+        return tasks.Sum(static task => task.Result);
+    }
+
+    private static Task<long>[] CreateSatsaviConcurrentWriteTasks(
+        SatsaviCommand[] commands,
+        int writesPerWriter,
+        double[]? latencies,
+        ManualResetEventSlim start,
+        CountdownEvent ready)
+        => Enumerable.Range(0, commands.Length).Select(writerId => Task.Factory.StartNew(() =>
             {
                 var command = commands[writerId];
+                ready.Signal();
                 start.Wait();
                 long changes = 0;
                 for (int sequence = 0; sequence < writesPerWriter; sequence++)
@@ -1052,11 +1097,7 @@ internal static class Program
                             Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 }
                 return changes;
-            })).ToArray();
-        start.Set();
-        Task.WaitAll(tasks);
-        return tasks.Sum(static task => task.Result);
-    }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
     private static void RunSatsaviSchemaOpenBenchmark(BenchmarkCase benchmark, BenchmarkOptions options, int run, CountingVfsMetrics? vfsMetrics)
     {
@@ -1071,6 +1112,7 @@ internal static class Program
             for (int i = 0; i < options.WarmupIterations; i++)
                 _ = ExecuteSchemaOpen(dbPath, benchmark);
 
+            var iterationMs = new double[options.Iterations];
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
@@ -1082,7 +1124,6 @@ internal static class Program
             int gen2Before = GC.CollectionCount(2);
             long totalRows = 0;
 
-            var iterationMs = new double[options.Iterations];
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < options.Iterations; i++)
             {
@@ -1100,7 +1141,7 @@ internal static class Program
             double p95Ms = Percentile(iterationMs, 0.95);
             double p99Ms = Percentile(iterationMs, 0.99);
             Console.WriteLine(
-                $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+                $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F6},{totalMs / options.Iterations:F6},{p95Ms:F6},{p99Ms:F6},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize},-1,0");
         }
         finally
         {
@@ -1190,6 +1231,7 @@ internal static class Program
                 CreateWalRecoveryOpenDatabase(dbPaths[i], options);
             }
 
+            var iterationMs = new double[options.Iterations];
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
@@ -1201,7 +1243,6 @@ internal static class Program
             int gen2Before = GC.CollectionCount(2);
             long totalRows = 0;
 
-            var iterationMs = new double[options.Iterations];
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < dbPaths.Length; i++)
             {
@@ -1219,7 +1260,7 @@ internal static class Program
             double p95Ms = Percentile(iterationMs, 0.95);
             double p99Ms = Percentile(iterationMs, 0.99);
             Console.WriteLine(
-                $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize}");
+                $"satsavi,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F6},{totalMs / options.Iterations:F6},{p95Ms:F6},{p99Ms:F6},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize},-1,0");
         }
         finally
         {
@@ -1261,21 +1302,35 @@ internal static class Program
 
     private static void RunSqliteBenchmark(SqliteConnection conn, BenchmarkCase benchmark, BenchmarkOptions options, int run)
     {
+        int effectiveWarmupIterations = 0;
+        double effectiveWarmupMilliseconds = 0;
         if (benchmark.SetupSql != null)
-            Exec(conn, benchmark.SetupSql);
-
-        if (benchmark.Name == "delete_secondary_indexed")
         {
-            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            Exec(conn, benchmark.SetupSql);
+            Exec(conn, "ANALYZE");
+        }
+
+        if (benchmark.ParameterizedWrite)
+        {
+            ResetMutableBenchmark(conn, benchmark, options.Rows);
             s_writeSequence = 0;
         }
 
-        if (!benchmark.ParameterizedWrite)
+        if (!benchmark.ParameterizedWrite &&
+            !benchmark.PreparedPointLookup && !benchmark.PreparedStatement)
         {
-            for (int i = 0; i < options.WarmupIterations; i++)
+            int warmed = 0;
+            var warmupStopwatch = Stopwatch.StartNew();
+            while (warmed < options.WarmupIterations ||
+                   ShouldExtendWarmup(benchmark, options, warmupStopwatch))
+            {
                 _ = benchmark.PrepareOnly
                     ? ExecutePrepareOnly(conn, benchmark)
-                    : Execute(conn, benchmark, i);
+                    : Execute(conn, benchmark, warmed);
+                warmed++;
+            }
+            effectiveWarmupIterations = warmed;
+            effectiveWarmupMilliseconds = warmupStopwatch.Elapsed.TotalMilliseconds;
         }
 
         SqliteCommand? preparedCommand = null;
@@ -1289,29 +1344,33 @@ internal static class Program
             preparedCommand.Prepare();
         }
 
-        if (preparedCommand != null && IsRepeatableParameterizedUpdate(benchmark))
+        if (preparedCommand != null && benchmark.ParameterizedWrite)
         {
             int warmupIterations = Math.Max(options.WarmupIterations, 32);
             for (int i = 0; i < warmupIterations; i++)
                 _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
-        }
-        else if (preparedCommand != null && benchmark.Name == "delete_secondary_indexed")
-        {
-            int warmupIterations = Math.Max(options.WarmupIterations, 32);
-            for (int i = 0; i < warmupIterations; i++)
-                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
-            ResetSecondaryDeleteBenchmark(conn, options.Rows);
+            ResetMutableBenchmark(conn, benchmark, options.Rows);
             s_writeSequence = 0;
-            for (int i = 0; i < warmupIterations; i++)
-                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
         }
-        else if (preparedCommand != null && benchmark.Name == "unique_insert")
+        else if (preparedCommand != null && !benchmark.NonQuery)
         {
-            int warmupIterations = Math.Max(options.WarmupIterations, 32);
-            for (int i = 0; i < warmupIterations; i++)
-                _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+            int warmed = 0;
+            var warmupStopwatch = Stopwatch.StartNew();
+            while (warmed < options.WarmupIterations ||
+                   ShouldExtendWarmup(benchmark, options, warmupStopwatch))
+            {
+                _ = ExecutePreparedReadOnce(preparedCommand, preparedParameter, benchmark, warmed);
+                warmed++;
+            }
+            effectiveWarmupIterations = warmed;
+            effectiveWarmupMilliseconds = warmupStopwatch.Elapsed.TotalMilliseconds;
         }
 
+        var validation = ValidateSqliteBenchmark(
+            conn, preparedCommand, preparedParameter, benchmark, options);
+        int measuredIterations = DetermineMeasuredIterations(
+            benchmark, options, effectiveWarmupIterations, effectiveWarmupMilliseconds);
+        var iterationMs = new double[measuredIterations];
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -1322,37 +1381,25 @@ internal static class Program
         int gen2Before = GC.CollectionCount(2);
         long totalRows = 0;
 
-        var iterationMs = new double[options.Iterations];
         var sw = Stopwatch.StartNew();
-        for (int i = 0; i < options.Iterations; i++)
+        for (int i = 0; i < measuredIterations; i++)
         {
             long iterationStarted = Stopwatch.GetTimestamp();
-            if (benchmark.PrepareOnly)
-                totalRows += ExecutePrepareOnly(conn, benchmark);
-            else if (benchmark.PreparedPointLookup)
-                totalRows += ExecutePreparedOnce(preparedCommand!, preparedParameter!, i);
-            else if (benchmark.NonQuery && benchmark.PreparedStatement)
-                totalRows += ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
-            else if (benchmark.PreparedStatement)
-                totalRows += benchmark.CountOnly
-                    ? ExecutePreparedCountOnce(preparedCommand!)
-                    : ExecutePreparedOnce(preparedCommand!);
-            else
-                totalRows += Execute(conn, benchmark, i);
+            totalRows += ExecuteSqliteBenchmarkIteration(
+                conn, preparedCommand, preparedParameter, benchmark, options, i);
             iterationMs[i] = Stopwatch.GetElapsedTime(iterationStarted).TotalMilliseconds;
         }
         sw.Stop();
 
-        preparedCommand?.Dispose();
-
         long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        preparedCommand?.Dispose();
         double totalMs = sw.Elapsed.TotalMilliseconds;
         double rowsPerSec = totalRows == 0 || totalMs <= 0 ? 0 : totalRows / sw.Elapsed.TotalSeconds;
         Array.Sort(iterationMs);
         double p95Ms = Percentile(iterationMs, 0.95);
         double p99Ms = Percentile(iterationMs, 0.99);
         Console.WriteLine(
-            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{options.Iterations},{totalRows},{totalMs:F3},{totalMs / options.Iterations:F3},{p95Ms:F3},{p99Ms:F3},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+            $"sqlite,{benchmark.Category},{benchmark.Name},{run},{measuredIterations},{totalRows},{totalMs:F6},{totalMs / measuredIterations:F6},{p95Ms:F6},{p99Ms:F6},{rowsPerSec:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0,{validation.Rows},{validation.Checksum}");
     }
 
     private static void RunSqliteConcurrentWriteBenchmark(string connectionString,
@@ -1382,6 +1429,13 @@ internal static class Program
         if (options.WarmupIterations > 0)
             ExecuteSqliteConcurrentWrites(commands, options.WarmupIterations, null);
 
+        var latencies = new double[writerCount * options.Iterations];
+        using var start = new ManualResetEventSlim();
+        using var ready = new CountdownEvent(writerCount);
+        Task<long>[] tasks = CreateSqliteConcurrentWriteTasks(
+            commands, options.Iterations, latencies, start, ready);
+        ready.Wait();
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
@@ -1389,18 +1443,17 @@ internal static class Program
         int gen0Before = GC.CollectionCount(0);
         int gen1Before = GC.CollectionCount(1);
         int gen2Before = GC.CollectionCount(2);
-        var latencies = new double[writerCount * options.Iterations];
-
         var sw = Stopwatch.StartNew();
-        long totalRows = ExecuteSqliteConcurrentWrites(commands,
-            options.Iterations, latencies);
+        start.Set();
+        Task.WaitAll(tasks);
         sw.Stop();
+        long totalRows = tasks.Sum(static task => task.Result);
 
         long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
         Array.Sort(latencies);
         double totalMs = sw.Elapsed.TotalMilliseconds;
         Console.WriteLine(
-            $"sqlite,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F3},{totalMs / latencies.Length:F3},{Percentile(latencies, 0.95):F3},{Percentile(latencies, 0.99):F3},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0");
+            $"sqlite,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F6},{totalMs / latencies.Length:F6},{Percentile(latencies, 0.95):F6},{Percentile(latencies, 0.99):F6},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},0,0,0,0,0,0,0,-1,0");
         }
         finally
         {
@@ -1435,9 +1488,25 @@ internal static class Program
         int writesPerWriter, double[]? latencies)
     {
         using var start = new ManualResetEventSlim();
-        var tasks = Enumerable.Range(0, commands.Length).Select(writerId => Task.Run(() =>
+        using var ready = new CountdownEvent(commands.Length);
+        Task<long>[] tasks = CreateSqliteConcurrentWriteTasks(
+            commands, writesPerWriter, latencies, start, ready);
+        ready.Wait();
+        start.Set();
+        Task.WaitAll(tasks);
+        return tasks.Sum(static task => task.Result);
+    }
+
+    private static Task<long>[] CreateSqliteConcurrentWriteTasks(
+        SqliteCommand[] commands,
+        int writesPerWriter,
+        double[]? latencies,
+        ManualResetEventSlim start,
+        CountdownEvent ready)
+        => Enumerable.Range(0, commands.Length).Select(writerId => Task.Factory.StartNew(() =>
             {
                 var command = commands[writerId];
+                ready.Signal();
                 start.Wait();
                 long changes = 0;
                 for (int sequence = 0; sequence < writesPerWriter; sequence++)
@@ -1453,11 +1522,7 @@ internal static class Program
                             Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 }
                 return changes;
-            })).ToArray();
-        start.Set();
-        Task.WaitAll(tasks);
-        return tasks.Sum(static task => task.Result);
-    }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
     private static double Percentile(double[] sortedValues, double percentile)
     {
@@ -1467,6 +1532,197 @@ internal static class Program
         int index = (int)Math.Ceiling(percentile * sortedValues.Length) - 1;
         index = Math.Clamp(index, 0, sortedValues.Length - 1);
         return sortedValues[index];
+    }
+
+    private static int DetermineMeasuredIterations(
+        BenchmarkCase benchmark,
+        BenchmarkOptions options,
+        int warmupIterations,
+        double warmupMilliseconds)
+    {
+        if (!UsesDurationFloor(benchmark) || options.MinimumSampleMilliseconds <= 0 ||
+            warmupIterations <= 0 || warmupMilliseconds <= 0)
+            return options.Iterations;
+
+        double projected = Math.Ceiling(
+            options.MinimumSampleMilliseconds * warmupIterations / warmupMilliseconds);
+        return Math.Clamp(
+            Math.Max(options.Iterations, (int)Math.Min(projected, 2_000_000)),
+            1,
+            2_000_000);
+    }
+
+    private static (long Rows, long Checksum) ValidateSatsaviBenchmark(
+        SatsaviConnection connection,
+        PCache? pageCache,
+        SatsaviCommand? preparedCommand,
+        SatsaviParameter? preparedParameter,
+        BenchmarkCase benchmark,
+        BenchmarkOptions options)
+    {
+        if (benchmark.WalBatchedCommit || benchmark.WalCheckpoint ||
+            benchmark.TransactionLifecycle)
+            return (-1, 0);
+
+        bool previousOrderSensitivity = s_orderSensitiveChecksum;
+        s_orderSensitiveChecksum = HasTopLevelOrderBy(benchmark.Sql);
+        long rows;
+        long checksum;
+        try
+        {
+            s_lastResultChecksum = 0;
+            rows = ExecuteSatsaviBenchmarkIteration(
+                connection, pageCache, preparedCommand, preparedParameter,
+                benchmark, options, 0);
+            checksum = s_lastResultChecksum;
+        }
+        finally
+        {
+            s_orderSensitiveChecksum = previousOrderSensitivity;
+        }
+        if (benchmark.ParameterizedWrite)
+        {
+            ResetMutableBenchmark(connection, benchmark, options.Rows);
+            s_writeSequence = 0;
+        }
+        return (rows, checksum);
+    }
+
+    private static (long Rows, long Checksum) ValidateSqliteBenchmark(
+        SqliteConnection connection,
+        SqliteCommand? preparedCommand,
+        SqliteParameter? preparedParameter,
+        BenchmarkCase benchmark,
+        BenchmarkOptions options)
+    {
+        bool previousOrderSensitivity = s_orderSensitiveChecksum;
+        s_orderSensitiveChecksum = HasTopLevelOrderBy(benchmark.Sql);
+        long rows;
+        long checksum;
+        try
+        {
+            s_lastResultChecksum = 0;
+            rows = ExecuteSqliteBenchmarkIteration(
+                connection, preparedCommand, preparedParameter, benchmark, options, 0);
+            checksum = s_lastResultChecksum;
+        }
+        finally
+        {
+            s_orderSensitiveChecksum = previousOrderSensitivity;
+        }
+        if (benchmark.ParameterizedWrite)
+        {
+            ResetMutableBenchmark(connection, benchmark, options.Rows);
+            s_writeSequence = 0;
+        }
+        return (rows, checksum);
+    }
+
+    private static long ExecuteSatsaviBenchmarkIteration(
+        SatsaviConnection connection,
+        PCache? pageCache,
+        SatsaviCommand? preparedCommand,
+        SatsaviParameter? preparedParameter,
+        BenchmarkCase benchmark,
+        BenchmarkOptions options,
+        int iteration)
+    {
+        if (benchmark.PageCacheHit)
+            return ExecutePageCacheHit(pageCache!);
+        if (benchmark.PageCacheMiss)
+            return ExecutePageCacheMiss(pageCache!, options, iteration);
+        if (benchmark.WalBatchedCommit)
+            return ExecuteWalBatchedCommit(connection, options);
+        if (benchmark.WalCheckpoint)
+            return ExecuteWalCheckpoint(connection, options);
+        if (benchmark.TransactionLifecycle)
+            return ExecuteTransactionLifecycle(connection, benchmark);
+        if (benchmark.ParserPrepare || benchmark.RecordDecodeSmall || benchmark.RecordDecodeLarge)
+            return ExecuteIsolatedBenchmark(benchmark);
+        if (benchmark.PrepareOnly)
+            return ExecutePrepareOnly(connection, benchmark);
+        if (benchmark.StepOnly)
+            return ExecuteStepOnly(connection, benchmark);
+        if (benchmark.PreparedPointLookup)
+            return ExecutePreparedReadOnce(preparedCommand!, preparedParameter, benchmark, iteration);
+        if (benchmark.NonQuery && benchmark.PreparedStatement)
+            return ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
+        if (benchmark.PreparedStatement)
+            return ExecutePreparedReadOnce(preparedCommand!, preparedParameter, benchmark, iteration);
+        return Execute(connection, benchmark, iteration);
+    }
+
+    private static long ExecuteSqliteBenchmarkIteration(
+        SqliteConnection connection,
+        SqliteCommand? preparedCommand,
+        SqliteParameter? preparedParameter,
+        BenchmarkCase benchmark,
+        BenchmarkOptions options,
+        int iteration)
+    {
+        if (benchmark.PrepareOnly)
+            return ExecutePrepareOnly(connection, benchmark);
+        if (benchmark.PreparedPointLookup)
+            return ExecutePreparedReadOnce(preparedCommand!, preparedParameter, benchmark, iteration);
+        if (benchmark.NonQuery && benchmark.PreparedStatement)
+            return ExecutePreparedNonQueryOnce(preparedCommand!, benchmark, options);
+        if (benchmark.PreparedStatement)
+            return ExecutePreparedReadOnce(preparedCommand!, preparedParameter, benchmark, iteration);
+        return Execute(connection, benchmark, iteration);
+    }
+
+    private static bool ShouldExtendWarmup(
+        BenchmarkCase benchmark,
+        BenchmarkOptions options,
+        Stopwatch stopwatch)
+    {
+        if (!UsesDurationFloor(benchmark) || options.MinimumWarmupMilliseconds <= 0 ||
+            stopwatch.Elapsed.TotalMilliseconds >= options.MinimumWarmupMilliseconds)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool UsesDurationFloor(BenchmarkCase benchmark)
+        => !benchmark.NonQuery &&
+           !benchmark.WalBatchedCommit &&
+           !benchmark.WalCheckpoint &&
+           !benchmark.TransactionLifecycle &&
+           !benchmark.ParserPrepare &&
+           !benchmark.RecordDecodeSmall &&
+           !benchmark.RecordDecodeLarge &&
+           !benchmark.PageCacheHit &&
+           !benchmark.PageCacheMiss &&
+           !benchmark.SchemaOpen &&
+           !benchmark.WalRecoveryOpen &&
+           !benchmark.ConcurrentWrite;
+
+    private static long ExecutePreparedReadOnce(
+        SatsaviCommand command,
+        SatsaviParameter? parameter,
+        BenchmarkCase benchmark,
+        int iteration)
+    {
+        if (benchmark.PreparedPointLookup)
+            return ExecutePreparedOnce(command, parameter!, iteration);
+        return benchmark.CountOnly
+            ? ExecutePreparedCountOnce(command)
+            : ExecutePreparedOnce(command);
+    }
+
+    private static long ExecutePreparedReadOnce(
+        SqliteCommand command,
+        SqliteParameter? parameter,
+        BenchmarkCase benchmark,
+        int iteration)
+    {
+        if (benchmark.PreparedPointLookup)
+            return ExecutePreparedOnce(command, parameter!, iteration);
+        return benchmark.CountOnly
+            ? ExecutePreparedCountOnce(command)
+            : ExecutePreparedOnce(command);
     }
 
     private static long ExecutePreparedRepeated(SatsaviCommand cmd, SatsaviParameter idParam, int iterations)
@@ -1522,7 +1778,140 @@ internal static class Program
     private static long ExecutePreparedNonQueryOnce(SatsaviCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
     {
         BindWriteParameters(cmd, benchmark, options);
-        return cmd.ExecuteNonQuery();
+        long changes = cmd.ExecuteNonQuery();
+        s_lastResultChecksum = MixChecksum(ChecksumSeed, changes);
+        return changes;
+    }
+
+    private static void ResetMutableBenchmark(
+        SatsaviConnection connection,
+        BenchmarkCase benchmark,
+        int rows)
+    {
+        switch (benchmark.Name)
+        {
+            case "insert_prepared":
+                Exec(connection, "DELETE FROM write_target");
+                break;
+            case "update_indexed":
+            case "update_rowid_pk":
+                Exec(connection, "UPDATE write_update SET amount = id");
+                break;
+            case "delete_indexed":
+            case "delete_rowid_pk":
+                ResetPrimaryDeleteBenchmark(connection, rows);
+                break;
+            case "update_secondary_indexed":
+            case "update_secondary_index_key":
+                Exec(connection, "UPDATE write_secondary_update SET category = id % 257, amount = id");
+                break;
+            case "delete_secondary_indexed":
+                ResetSecondaryDeleteBenchmark(connection, rows);
+                break;
+            case "large_text_insert_prepared":
+                Exec(connection, "DELETE FROM large_records");
+                break;
+            case "payload_replace_churn":
+                ResetChurnBenchmark(connection);
+                break;
+            case "split_insert":
+                Exec(connection, "DELETE FROM btree_split_target");
+                break;
+            case "unique_insert":
+                Exec(connection, "DELETE FROM unique_target");
+                break;
+            case "foreign_key_insert":
+                Exec(connection, "DELETE FROM child_target");
+                break;
+        }
+    }
+
+    private static void ResetMutableBenchmark(
+        SqliteConnection connection,
+        BenchmarkCase benchmark,
+        int rows)
+    {
+        switch (benchmark.Name)
+        {
+            case "insert_prepared":
+                Exec(connection, "DELETE FROM write_target");
+                break;
+            case "update_indexed":
+            case "update_rowid_pk":
+                Exec(connection, "UPDATE write_update SET amount = id");
+                break;
+            case "delete_indexed":
+            case "delete_rowid_pk":
+                ResetPrimaryDeleteBenchmark(connection, rows);
+                break;
+            case "update_secondary_indexed":
+            case "update_secondary_index_key":
+                Exec(connection, "UPDATE write_secondary_update SET category = id % 257, amount = id");
+                break;
+            case "delete_secondary_indexed":
+                ResetSecondaryDeleteBenchmark(connection, rows);
+                break;
+            case "unique_insert":
+                Exec(connection, "DELETE FROM unique_target");
+                break;
+            case "foreign_key_insert":
+                Exec(connection, "DELETE FROM child_target");
+                break;
+        }
+    }
+
+    private static void ResetPrimaryDeleteBenchmark(SatsaviConnection connection, int rows)
+    {
+        Exec(connection, "DELETE FROM write_delete");
+        Exec(connection, "BEGIN");
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO write_delete(id, amount) VALUES (?1, ?2)";
+        command.Prepare();
+        var id = command.Parameters.AddWithValue("?1", 0L);
+        var amount = command.Parameters.AddWithValue("?2", 0L);
+        for (int i = 1; i <= rows; i++)
+        {
+            id.SetInt64(i);
+            amount.SetInt64(i);
+            command.ExecuteNonQuery();
+        }
+        Exec(connection, "COMMIT");
+    }
+
+    private static void ResetPrimaryDeleteBenchmark(SqliteConnection connection, int rows)
+    {
+        Exec(connection, "DELETE FROM write_delete");
+        Exec(connection, "BEGIN");
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO write_delete(id, amount) VALUES (?1, ?2)";
+        var id = command.Parameters.Add("?1", SqliteType.Integer);
+        var amount = command.Parameters.Add("?2", SqliteType.Integer);
+        command.Prepare();
+        for (int i = 1; i <= rows; i++)
+        {
+            id.Value = i;
+            amount.Value = i;
+            command.ExecuteNonQuery();
+        }
+        Exec(connection, "COMMIT");
+    }
+
+    private static void ResetChurnBenchmark(SatsaviConnection connection)
+    {
+        Exec(connection, "DELETE FROM churn_target");
+        Exec(connection, "BEGIN");
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO churn_target(id, payload) VALUES (?1, ?2)";
+        command.Prepare();
+        var id = command.Parameters.AddWithValue("?1", 0L);
+        var payload = command.Parameters.AddWithValue("?2", string.Empty);
+        for (int i = 1; i <= 64; i++)
+        {
+            id.SetInt64(i);
+            payload.SetText(LargePayload(1_200, i));
+            command.ExecuteNonQuery();
+        }
+        Exec(connection, "COMMIT");
     }
 
     private static void ResetSecondaryDeleteBenchmark(SatsaviConnection connection, int rows)
@@ -1577,7 +1966,11 @@ internal static class Program
             cmd.Parameters.AddWithValue("?1", 1 + (iteration % 1000));
         }
         if (benchmark.NonQuery)
-            return cmd.ExecuteNonQuery();
+        {
+            long changes = cmd.ExecuteNonQuery();
+            s_lastResultChecksum = MixChecksum(ChecksumSeed, changes);
+            return changes;
+        }
 
         using var reader = cmd.ExecuteReader();
         return benchmark.CountOnly ? CountRows(reader) : ConsumeRows(reader);
@@ -1588,6 +1981,7 @@ internal static class Program
         using var cmd = conn.CreateCommand();
         cmd.CommandText = benchmark.Sql;
         cmd.Prepare();
+        s_lastResultChecksum = MixChecksum(ChecksumSeed, 1);
         return 1;
     }
 
@@ -1637,6 +2031,7 @@ internal static class Program
         long rows = 0;
         while (reader.Read())
             rows++;
+        s_lastResultChecksum = MixChecksum(ChecksumSeed, rows);
         return rows;
     }
 
@@ -1760,6 +2155,7 @@ internal static class Program
         using var cmd = conn.CreateCommand();
         cmd.CommandText = benchmark.Sql;
         cmd.Prepare();
+        s_lastResultChecksum = MixChecksum(ChecksumSeed, 1);
         return 1;
     }
 
@@ -1778,7 +2174,9 @@ internal static class Program
     private static long ExecutePreparedNonQueryOnce(SqliteCommand cmd, BenchmarkCase benchmark, BenchmarkOptions options)
     {
         BindWriteParameters(cmd, benchmark, options);
-        return cmd.ExecuteNonQuery();
+        long changes = cmd.ExecuteNonQuery();
+        s_lastResultChecksum = MixChecksum(ChecksumSeed, changes);
+        return changes;
     }
 
     private static long Execute(SqliteConnection conn, BenchmarkCase benchmark, int iteration)
@@ -1791,7 +2189,11 @@ internal static class Program
             cmd.Prepare();
         }
         if (benchmark.NonQuery)
-            return cmd.ExecuteNonQuery();
+        {
+            long changes = cmd.ExecuteNonQuery();
+            s_lastResultChecksum = MixChecksum(ChecksumSeed, changes);
+            return changes;
+        }
 
         using var reader = cmd.ExecuteReader();
         return benchmark.CountOnly ? CountRows(reader) : ConsumeRows(reader);
@@ -1802,6 +2204,7 @@ internal static class Program
         long rows = 0;
         while (reader.Read())
             rows++;
+        s_lastResultChecksum = MixChecksum(ChecksumSeed, rows);
         return rows;
     }
 
@@ -1929,29 +2332,19 @@ internal static class Program
     private static long ConsumeRows(SatsaviDataReader reader)
     {
         long rows = 0;
+        long checksum = ChecksumSeed;
         while (reader.Read())
         {
             rows++;
+            long rowChecksum = MixChecksum(ChecksumSeed, 0x52);
             for (int i = 0; i < reader.FieldCount; i++)
-            {
-                switch (reader.GetColumnType(i))
-                {
-                    case ColumnType.Integer:
-                        _ = reader.GetInt64(i);
-                        break;
-                    case ColumnType.Float:
-                        _ = reader.GetDouble(i);
-                        break;
-                    case ColumnType.Text:
-                        _ = reader.GetString(i);
-                        break;
-                    case ColumnType.Blob:
-                        _ = reader.GetBlob(i);
-                        break;
-                }
-            }
+                rowChecksum = AddValueChecksum(rowChecksum, reader.GetValue(i));
+            checksum = s_orderSensitiveChecksum
+                ? MixChecksum(checksum, rowChecksum)
+                : unchecked(checksum + MixChecksum(rowChecksum, 0x524F57));
         }
 
+        s_lastResultChecksum = checksum;
         return rows;
     }
 
@@ -1965,32 +2358,97 @@ internal static class Program
     private static long ConsumeRows(SqliteDataReader reader)
     {
         long rows = 0;
-        Type[]? fieldTypes = null;
+        long checksum = ChecksumSeed;
         while (reader.Read())
         {
             rows++;
-            fieldTypes ??= Enumerable.Range(0, reader.FieldCount)
-                .Select(reader.GetFieldType)
-                .ToArray();
+            long rowChecksum = MixChecksum(ChecksumSeed, 0x52);
             for (int i = 0; i < reader.FieldCount; i++)
-            {
-                if (reader.IsDBNull(i))
-                    continue;
-                var type = fieldTypes[i];
-                if (type == typeof(long) || type == typeof(int))
-                    _ = reader.GetInt64(i);
-                else if (type == typeof(double) || type == typeof(float))
-                    _ = reader.GetDouble(i);
-                else if (type == typeof(string))
-                    _ = reader.GetString(i);
-                else if (type == typeof(byte[]))
-                    _ = reader.GetFieldValue<byte[]>(i);
-                else
-                    _ = reader.GetValue(i);
-            }
+                rowChecksum = AddValueChecksum(rowChecksum, reader.GetValue(i));
+            checksum = s_orderSensitiveChecksum
+                ? MixChecksum(checksum, rowChecksum)
+                : unchecked(checksum + MixChecksum(rowChecksum, 0x524F57));
         }
 
+        s_lastResultChecksum = checksum;
         return rows;
+    }
+
+    private const long ChecksumSeed = 1_469_598_103_934_665_603;
+
+    private static long AddValueChecksum(long checksum, object? value)
+    {
+        if (value is null or DBNull)
+            return MixChecksum(checksum, 0);
+        if (value is byte[] bytes)
+        {
+            checksum = MixChecksum(checksum, 4);
+            foreach (byte item in bytes)
+                checksum = MixChecksum(checksum, item);
+            return checksum;
+        }
+        if (value is string text)
+        {
+            checksum = MixChecksum(checksum, 3);
+            foreach (char character in text)
+                checksum = MixChecksum(checksum, character);
+            return checksum;
+        }
+        if (value is float or double or decimal)
+        {
+            checksum = MixChecksum(checksum, 2);
+            double number = Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+            return MixChecksum(checksum, BitConverter.DoubleToInt64Bits(number));
+        }
+
+        checksum = MixChecksum(checksum, 1);
+        return MixChecksum(
+            checksum,
+            Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    private static long MixChecksum(long checksum, long value)
+        => unchecked((checksum ^ value) * 1_099_511_628_211L);
+
+    private static bool HasTopLevelOrderBy(string sql)
+    {
+        int depth = 0;
+        bool quoted = false;
+        for (int i = 0; i < sql.Length; i++)
+        {
+            char current = sql[i];
+            if (current == '\'')
+            {
+                if (quoted && i + 1 < sql.Length && sql[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+                quoted = !quoted;
+                continue;
+            }
+            if (quoted)
+                continue;
+            if (current == '(')
+            {
+                depth++;
+                continue;
+            }
+            if (current == ')')
+            {
+                depth = Math.Max(0, depth - 1);
+                continue;
+            }
+            if (depth != 0 || i + 8 > sql.Length ||
+                !sql.AsSpan(i, 8).Equals("ORDER BY", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool beginsAtBoundary = i == 0 || !char.IsLetterOrDigit(sql[i - 1]);
+            bool endsAtBoundary = i + 8 == sql.Length || !char.IsLetterOrDigit(sql[i + 8]);
+            if (beginsAtBoundary && endsAtBoundary)
+                return true;
+        }
+        return false;
     }
 
     private static void Exec(SqliteConnection conn, string sql)
@@ -2023,13 +2481,18 @@ internal static class Program
         bool RecordDecodeLarge = false,
         bool ConcurrentWrite = false,
         bool CountOnly = false,
-        bool PrepareOnly = false);
+        bool PrepareOnly = false,
+        int MinimumRows = 1);
 
     private sealed class BenchmarkOptions
     {
         public int Rows { get; private init; } = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
         public int Iterations { get; private init; } = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
         public int WarmupIterations { get; private init; } = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+        public int MinimumSampleMilliseconds { get; private init; } =
+            ReadInt("SATSAVI_BENCH_MIN_SAMPLE_MS", 0);
+        public int MinimumWarmupMilliseconds { get; private init; } =
+            ReadInt("SATSAVI_BENCH_MIN_WARMUP_MS", 0);
         public int Runs { get; private init; } = ReadInt("SATSAVI_BENCH_RUNS", 1);
         public bool CompareSqlite { get; private init; } = ReadBool("SATSAVI_BENCH_SQLITE");
         public bool ListOnly { get; private init; }
@@ -2039,6 +2502,7 @@ internal static class Program
         public string SynchronousMode { get; private init; } = "FULL";
         public int? CacheSize { get; private init; }
         public bool InstrumentVfs { get; private init; }
+        public string EngineMode { get; private init; } = "both";
         public int[] ConcurrentWriterCounts { get; private init; } = [4];
         public int GroupCommitDelayMilliseconds { get; private init; } = -1;
         public int GroupCommitMaxBatchSize { get; private init; } = 64;
@@ -2048,6 +2512,8 @@ internal static class Program
             int rows = ReadInt("SATSAVI_BENCH_ROWS", 10_000);
             int iterations = ReadInt("SATSAVI_BENCH_ITERATIONS", 10);
             int warmup = ReadInt("SATSAVI_BENCH_WARMUP", 2);
+            int minimumSampleMilliseconds = ReadInt("SATSAVI_BENCH_MIN_SAMPLE_MS", 0);
+            int minimumWarmupMilliseconds = ReadInt("SATSAVI_BENCH_MIN_WARMUP_MS", 0);
             int runs = ReadInt("SATSAVI_BENCH_RUNS", 1);
             bool sqlite = ReadBool("SATSAVI_BENCH_SQLITE");
             bool listOnly = false;
@@ -2057,6 +2523,7 @@ internal static class Program
             string synchronousMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_SYNCHRONOUS") ?? "FULL";
             int? cacheSize = ReadNullableInt("SATSAVI_BENCH_CACHE_SIZE");
             bool instrumentVfs = ReadBool("SATSAVI_BENCH_INSTRUMENT_VFS");
+            string engineMode = Environment.GetEnvironmentVariable("SATSAVI_BENCH_ENGINE") ?? "both";
             int[] writerCounts = ReadWriterCounts(
                 Environment.GetEnvironmentVariable("SATSAVI_BENCH_WRITERS"));
             int groupCommitDelayMilliseconds = ReadInt("SATSAVI_BENCH_GROUP_COMMIT_DELAY_MS", -1);
@@ -2067,6 +2534,8 @@ internal static class Program
                 if (args[i] == "--rows" && i + 1 < args.Length && int.TryParse(args[++i], out var r)) rows = r;
                 else if (args[i] == "--iterations" && i + 1 < args.Length && int.TryParse(args[++i], out var it)) iterations = it;
                 else if (args[i] == "--warmup" && i + 1 < args.Length && int.TryParse(args[++i], out var w)) warmup = w;
+                else if (args[i] == "--min-sample-ms" && i + 1 < args.Length && int.TryParse(args[++i], out var minimumMs)) minimumSampleMilliseconds = minimumMs;
+                else if (args[i] == "--min-warmup-ms" && i + 1 < args.Length && int.TryParse(args[++i], out var minimumWarmupMs)) minimumWarmupMilliseconds = minimumWarmupMs;
                 else if (args[i] == "--runs" && i + 1 < args.Length && int.TryParse(args[++i], out var runCount)) runs = runCount;
                 else if (args[i] == "--scenario" && i + 1 < args.Length) scenario = args[++i];
                 else if (args[i] == "--category" && i + 1 < args.Length) scenario = args[++i];
@@ -2079,6 +2548,7 @@ internal static class Program
                 else if (args[i] == "--cache-size" && i + 1 < args.Length && int.TryParse(args[++i], out var cs)) cacheSize = cs;
                 else if (args[i] == "--instrument-vfs") instrumentVfs = true;
                 else if (args[i] == "--no-instrument-vfs") instrumentVfs = false;
+                else if (args[i] == "--engine" && i + 1 < args.Length) engineMode = args[++i];
                 else if (args[i] == "--writers" && i + 1 < args.Length)
                     writerCounts = ReadWriterCounts(args[++i]);
                 else if (args[i] == "--group-commit-delay-ms" && i + 1 < args.Length && int.TryParse(args[++i], out var delay))
@@ -2092,12 +2562,17 @@ internal static class Program
             synchronousMode = synchronousMode.Trim().ToUpperInvariant();
             if (synchronousMode is not ("OFF" or "NORMAL" or "FULL" or "EXTRA"))
                 synchronousMode = "FULL";
+            engineMode = engineMode.Trim().ToLowerInvariant();
+            if (engineMode is not ("both" or "satsavi" or "sqlite"))
+                engineMode = "both";
 
             return new BenchmarkOptions
             {
                 Rows = Math.Max(1, rows),
                 Iterations = Math.Max(1, iterations),
                 WarmupIterations = Math.Max(0, warmup),
+                MinimumSampleMilliseconds = Math.Max(0, minimumSampleMilliseconds),
+                MinimumWarmupMilliseconds = Math.Max(0, minimumWarmupMilliseconds),
                 Runs = Math.Max(1, runs),
                 CompareSqlite = sqlite,
                 ListOnly = listOnly,
@@ -2107,6 +2582,7 @@ internal static class Program
                 SynchronousMode = synchronousMode,
                 CacheSize = cacheSize.HasValue ? Math.Max(1, cacheSize.Value) : null,
                 InstrumentVfs = instrumentVfs,
+                EngineMode = engineMode,
                 ConcurrentWriterCounts = writerCounts,
                 GroupCommitDelayMilliseconds = Math.Max(-1, groupCommitDelayMilliseconds),
                 GroupCommitMaxBatchSize = Math.Clamp(groupCommitMaxBatchSize, 1, 1024),

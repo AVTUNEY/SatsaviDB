@@ -29,6 +29,16 @@ public class EphemeralCursorStoreBenchmarks
         return total;
     }
 
+    [GlobalCleanup]
+    public void Cleanup()
+    {
+        if (_cursor.EphRows is { } rows)
+        {
+            EphemeralRowListPool.Return(rows);
+            _cursor.EphRows = null;
+        }
+    }
+
     private static VdbeCursor CreateCursor()
     {
         var cursor = new VdbeCursor();

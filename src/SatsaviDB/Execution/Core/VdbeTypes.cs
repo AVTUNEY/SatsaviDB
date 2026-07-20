@@ -459,6 +459,9 @@ internal sealed class VdbeCursor
     public byte[]? RowidExistsCacheValues;
     public long[]? RowidPayloadCacheKeys;
     public byte[]?[]? RowidPayloadCacheRows;
+    public RowidPayloadHeader?[]? RowidPayloadCacheHeaders;
+    public bool RowHeaderUsesPayloadCache;
+    public long ReadCacheDataVersion = -1;
     public byte[]? SmallRowidSet;
     public long SmallRowidSetBase;
     public int SmallRowidSetLength;
@@ -594,6 +597,10 @@ internal sealed class VdbeCursor
             Array.Clear(RowidPayloadCacheKeys);
         if (RowidPayloadCacheRows != null)
             Array.Clear(RowidPayloadCacheRows);
+        if (RowidPayloadCacheHeaders != null)
+            Array.Clear(RowidPayloadCacheHeaders);
+        RowHeaderUsesPayloadCache = false;
+        ReadCacheDataVersion = -1;
         if (SmallRowidSet != null)
             Array.Clear(SmallRowidSet);
         SmallRowidSetBase = 0;
@@ -604,6 +611,20 @@ internal sealed class VdbeCursor
         HasCachedPayloadRowid = false;
         PseudoReg = 0;
     }
+}
+
+internal sealed class RowidPayloadHeader
+{
+    internal RowidPayloadHeader(uint[] types, uint[] offsets, short fieldCount)
+    {
+        Types = types;
+        Offsets = offsets;
+        FieldCount = fieldCount;
+    }
+
+    internal uint[] Types { get; }
+    internal uint[] Offsets { get; }
+    internal short FieldCount { get; }
 }
 
 internal sealed class VdbeCursorArrayPool

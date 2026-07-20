@@ -91,7 +91,11 @@ internal sealed partial class VdbeExecutor
                 cur.NullRow = false;
                 cur.CachedPayloadRowid = rowid;
                 cur.HasCachedPayloadRowid = true;
-                ParseRowHeader(cur, cachedRow!);
+                if (!TryRestoreRowidPayloadHeader(cur, rowid))
+                {
+                    ParseRowHeader(cur, cachedRow!);
+                    StoreRowidPayloadHeader(cur, rowid);
+                }
                 cur.CacheStatus = _v.CacheCtr;
             }
             else
@@ -109,12 +113,18 @@ internal sealed partial class VdbeExecutor
                     cur.CachedPayloadRowid = rowid;
                     cur.HasCachedPayloadRowid = true;
                     ParseRowHeader(cur, storedRow!);
+                    StoreRowidPayloadHeader(cur, rowid);
                     cur.CacheStatus = _v.CacheCtr;
                 }
             }
 
             if (exists && !existsOnly)
                 cur.NullRow = false;
+
+            if (exists &&
+                !existsOnly &&
+                TryReturnRowidLookupJoinResult(op.P1, nextPc, opcodeCount, opcodes, aMem))
+                return TableSeekOutcome.Row;
 
             if (exists &&
                 !existsOnly &&

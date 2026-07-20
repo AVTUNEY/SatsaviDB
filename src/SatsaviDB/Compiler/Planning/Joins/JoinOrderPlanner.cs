@@ -92,7 +92,7 @@ internal static class JoinOrderPlanner
                     continue;
 
                 int nextMask = mask | (1 << next);
-                var candidate = Extend(states[mask], inputs[next], next, allowIndexedProbe: true);
+                var candidate = Extend(states[mask], inputs[next], next, mask, AttachRequirement.AnyProbe);
                 if (!states[nextMask].IsValid || candidate.Cost < states[nextMask].Cost)
                     states[nextMask] = candidate;
             }
@@ -103,12 +103,19 @@ internal static class JoinOrderPlanner
             : Enumerable.Range(0, n).ToArray();
     }
 
-    private static JoinState Extend(JoinState state, JoinInput input, int next, bool allowIndexedProbe)
+    private static JoinState Extend(
+        JoinState state,
+        JoinInput input,
+        int next,
+        int placedMask,
+        AttachRequirement requirement)
     {
-        bool canProbe = input.HasRowidProbeableJoin || (allowIndexedProbe && input.HasProbeableJoin);
-        double probeCost = canProbe ? Math.Log2(Math.Max(2, input.BaseRows)) : input.FilteredRows;
-        double cost = state.Cost + state.Rows * probeCost;
-        long rows = Math.Max(1, Math.Min(state.Rows, input.FilteredRows));
+        bool canProbe = TryGetAttachedProbeRows(input, placedMask, requirement, out long rowsPerProbe);
+        double workPerOuter = canProbe
+            ? Math.Log2(Math.Max(2, input.BaseRows)) + rowsPerProbe
+            : input.FilteredRows;
+        double cost = state.Cost + state.Rows * workPerOuter;
+        long rows = SaturatingMultiply(state.Rows, canProbe ? rowsPerProbe : input.FilteredRows);
 
         var order = new int[state.Order.Length + 1];
         Array.Copy(state.Order, order, state.Order.Length);
@@ -142,11 +149,56 @@ internal static class JoinOrderPlanner
             int next = order[i];
             if (!CanAttach(next, mask, inputs, requirement))
                 return double.MaxValue;
-            state = Extend(state, inputs[next], next, allowIndexedProbe: requirement != AttachRequirement.RowidProbe);
+            state = Extend(state, inputs[next], next, mask, requirement);
             mask |= 1 << next;
         }
 
         return state.Cost;
+    }
+
+    private static bool TryGetAttachedProbeRows(
+        JoinInput input,
+        int placedMask,
+        AttachRequirement requirement,
+        out long rowsPerProbe)
+    {
+        rowsPerProbe = long.MaxValue;
+        foreach (var predicate in input.JoinPredicates)
+        {
+            bool referencesPlaced = false;
+            bool referencesUnplaced = false;
+            foreach (int referenced in predicate.ReferencedTables)
+            {
+                if (referenced == input.OriginalIndex)
+                    continue;
+                if ((placedMask & (1 << referenced)) != 0)
+                    referencesPlaced = true;
+                else
+                    referencesUnplaced = true;
+            }
+
+            if (!referencesPlaced || referencesUnplaced)
+                continue;
+
+            if (requirement == AttachRequirement.RowidProbe)
+            {
+                if (predicate.RowidProbeableTables.Contains(input.OriginalIndex))
+                    rowsPerProbe = 1;
+                continue;
+            }
+
+            if (predicate.ProbeRowsByTable.TryGetValue(input.OriginalIndex, out long estimate))
+                rowsPerProbe = Math.Min(rowsPerProbe, Math.Max(1, estimate));
+        }
+
+        return rowsPerProbe != long.MaxValue;
+    }
+
+    private static long SaturatingMultiply(long left, long right)
+    {
+        left = Math.Max(1, left);
+        right = Math.Max(1, right);
+        return left > long.MaxValue / right ? long.MaxValue : left * right;
     }
 
     private static bool CanAttach(int tableIdx, int placedMask, JoinInput[] inputs, AttachRequirement requirement)
@@ -279,10 +331,16 @@ internal static class JoinOrderPlanner
             foreach (int tableIdx in referenced)
             {
                 result[tableIdx].JoinPredicates.Add(predicate);
-                if (CanProbeInnerFromJoin(pred, aliases[tableIdx], result[tableIdx].Table, schema))
+                if (TryEstimateProbeRows(
+                        pred,
+                        aliases[tableIdx],
+                        result[tableIdx].Table,
+                        schema,
+                        out long probeRows))
                 {
                     result[tableIdx].HasProbeableJoin = true;
                     predicate.ProbeableTables.Add(tableIdx);
+                    predicate.ProbeRowsByTable[tableIdx] = probeRows;
                 }
                 if (CanRowidProbeInnerFromJoin(pred, aliases[tableIdx], result[tableIdx].Table))
                 {
@@ -394,21 +452,79 @@ internal static class JoinOrderPlanner
         string innerAlias,
         TableInfo innerTable,
         DatabaseSchema schema)
+        => TryEstimateProbeRows(joinOn, innerAlias, innerTable, schema, out _);
+
+    private static bool TryEstimateProbeRows(
+        Expr joinOn,
+        string innerAlias,
+        TableInfo innerTable,
+        DatabaseSchema schema,
+        out long rowsPerProbe)
     {
+        rowsPerProbe = long.MaxValue;
         var conjuncts = new List<Expr>();
         CollectAndConjuncts(joinOn, conjuncts);
+        var equalityColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var expr in conjuncts)
         {
             if (expr.Kind != ExprKind.Binary || expr.Name != "=" || expr.Args == null || expr.Args.Count != 2)
                 continue;
 
-            if (TryProbeColumn(expr.Args[0], innerAlias, innerTable, schema) && ExprRefsOtherAlias(expr.Args[1], innerAlias))
-                return true;
-            if (TryProbeColumn(expr.Args[1], innerAlias, innerTable, schema) && ExprRefsOtherAlias(expr.Args[0], innerAlias))
-                return true;
+            if (TryGetInnerColumn(expr.Args[0], innerAlias, innerTable, out var leftColumn) &&
+                ExprRefsOtherAlias(expr.Args[1], innerAlias))
+                equalityColumns.Add(leftColumn.Name);
+            if (TryGetInnerColumn(expr.Args[1], innerAlias, innerTable, out var rightColumn) &&
+                ExprRefsOtherAlias(expr.Args[0], innerAlias))
+                equalityColumns.Add(rightColumn.Name);
         }
 
-        return false;
+        if (equalityColumns.Count == 0)
+            return false;
+
+        foreach (string columnName in equalityColumns)
+        {
+            var column = innerTable.FindColumn(columnName);
+            if (column != null && QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+            {
+                rowsPerProbe = 1;
+                return true;
+            }
+        }
+
+        foreach (var index in schema.IndexesForTable(innerTable.Name))
+        {
+            if (index.WhereExpr != null || index.Columns.Count == 0)
+                continue;
+
+            int prefixColumns = 0;
+            while (prefixColumns < index.Columns.Count &&
+                   equalityColumns.Contains(index.Columns[prefixColumns]))
+                prefixColumns++;
+            if (prefixColumns == 0)
+                continue;
+
+            // Preserve the historical one-row assumption until ANALYZE provides
+            // distribution evidence; table size alone cannot establish fanout.
+            long estimate = index.Statistics?.AverageRowsPerPrefix(prefixColumns) ?? 1;
+            rowsPerProbe = Math.Min(rowsPerProbe, Math.Max(1, estimate));
+        }
+
+        return rowsPerProbe != long.MaxValue;
+    }
+
+    private static bool TryGetInnerColumn(
+        Expr expr,
+        string innerAlias,
+        TableInfo innerTable,
+        out ColumnInfo column)
+    {
+        column = null!;
+        if (expr.Kind != ExprKind.Column ||
+            !string.Equals(expr.TableName, innerAlias, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        column = innerTable.FindColumn(expr.Name ?? "")!;
+        return column != null;
     }
 
     private static bool CanRowidProbeInnerFromJoin(
@@ -584,6 +700,7 @@ internal static class JoinOrderPlanner
         public HashSet<int> ReferencedTables { get; }
         public HashSet<int> ProbeableTables { get; } = new();
         public HashSet<int> RowidProbeableTables { get; } = new();
+        public Dictionary<int, long> ProbeRowsByTable { get; } = new();
 
         public JoinPredicate(int originalPredicateIndex, HashSet<int> referencedTables)
         {

@@ -14,9 +14,11 @@ internal sealed partial class VdbeExecutor
             var cur = _v.ApCsr[csr];
             uint rootPage = (uint)op.P2;
             bool isTable = op.P4Type != P4Type.KeyInfo;
+            long dataChangeVersion = (_v.Db as global::SatsaviDB.SatsaviConnection)?.DataChangeVersion ?? 0;
             bool preserveReadCaches = op.Opcode == Opcode.OpenRead &&
                                       cur.PgnoRoot == rootPage &&
-                                      cur.IsTable == isTable;
+                                      cur.IsTable == isTable &&
+                                      cur.ReadCacheDataVersion == dataChangeVersion;
             cur.ECurType = CursorType.BTree;
             cur.PgnoRoot = rootPage;
             cur.NullRow = true;
@@ -40,10 +42,13 @@ internal sealed partial class VdbeExecutor
                     Array.Clear(cur.RowidPayloadCacheKeys);
                 if (cur.RowidPayloadCacheRows != null)
                     Array.Clear(cur.RowidPayloadCacheRows);
+                if (cur.RowidPayloadCacheHeaders != null)
+                    Array.Clear(cur.RowidPayloadCacheHeaders);
                 cur.SmallRowidSetValid = false;
                 cur.SmallRowidSetLength = 0;
                 cur.SmallRowidSetDense = false;
             }
+            cur.ReadCacheDataVersion = dataChangeVersion;
             cur.IsTable = isTable;
 
             if (_v.Db is SatsaviConnection vtOpenConn)
@@ -204,6 +209,7 @@ internal sealed partial class VdbeExecutor
             }
 
             cur.IndexReadIdx = 0;
+            cur.IndexReadEnd = -1;
             break;
 
         } while (false);
