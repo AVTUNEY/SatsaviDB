@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using System.Text.Json;
 using SatsaviDB.Execution;
 
 namespace SatsaviDB.Functions;
@@ -222,7 +221,7 @@ internal static class AggregateFunctions
     {
         var st = agg.UserData as JsonGroupArrayState;
         if (st == null) { ctx.SetText("[]"); return; }
-        ctx.SetText(JsonSerializer.Serialize(st.Items));
+        ctx.SetText(JsonValueWriter.Serialize(st.Items));
     }
 
     [ThreadStatic] private static StringBuilder? _jsonObjSb;
@@ -249,9 +248,9 @@ internal static class AggregateFunctions
         foreach (var (k, v) in st.Pairs)
         {
             if (!first) sb.Append(',');
-            sb.Append(JsonSerializer.Serialize(k));
+            JsonValueWriter.AppendQuoted(sb, k);
             sb.Append(':');
-            sb.Append(v == null ? "null" : JsonSerializer.Serialize(v));
+            sb.Append(JsonValueWriter.Serialize(v));
             first = false;
         }
         sb.Append('}');

@@ -32,6 +32,15 @@ Invoke-Gate "Complete test suite" {
         --no-build --logger "console;verbosity=minimal"
 }
 
+Invoke-Gate "NuGet package contract" {
+    & "$PSScriptRoot/package-smoke.ps1" -Configuration $Configuration -NoRestore
+}
+
+Invoke-Gate "Host NativeAOT CLI" {
+    & "$PSScriptRoot/native-cli-smoke.ps1" `
+        -Configuration $Configuration -NoRestore
+}
+
 Invoke-Gate "Durability fault injection" {
     & "$PSScriptRoot/durability-gate.ps1" -Configuration $Configuration -NoBuild
 }

@@ -9,6 +9,35 @@ on:
   workflow_dispatch:
 
 jobs:
+  package-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - name: Pack, inspect, and run package-only consumer
+        shell: pwsh
+        run: ./tools/package-smoke.ps1 -Configuration Release -NoRestore
+
+  native-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish and run host NativeAOT CLI
+        shell: pwsh
+        run: ./tools/native-cli-smoke.ps1 -Configuration Release
+
   durability:
     strategy:
       fail-fast: false

@@ -1,5 +1,6 @@
 using SatsaviDB.Execution;
 using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace SatsaviDB;
@@ -435,7 +436,15 @@ public sealed class SatsaviDataReader : IDisposable
     /// <summary>
     /// Materializes schema metadata in a new data table.
     /// </summary>
-    /// <remarks>This method allocates a <see cref="DataTable"/> and its rows.</remarks>
+    /// <remarks>
+    /// This method allocates a <see cref="DataTable"/> and its rows. The
+    /// framework DataTable implementation uses reflection-based metadata and is
+    /// therefore not supported in trimmed or NativeAOT applications.
+    /// </remarks>
+    [RequiresUnreferencedCode(
+        "DataTable schema materialization uses reflection-based framework metadata.")]
+    [RequiresDynamicCode(
+        "DataTable schema materialization is not supported by NativeAOT.")]
     public DataTable GetSchemaTable()
     {
         SatsaviApiGuard.ThrowIfReaderClosed(_open);
