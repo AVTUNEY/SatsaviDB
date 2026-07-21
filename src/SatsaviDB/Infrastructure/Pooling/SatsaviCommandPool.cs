@@ -8,7 +8,8 @@ namespace SatsaviDB.Infrastructure
         private static readonly SatsaviCommandPool _instance = new(16, 32);
 
         private readonly Stack<SatsaviCommand> _available = new();
-        private readonly HashSet<SatsaviCommand> _rented = new();
+        [ThreadStatic]
+        private static SatsaviCommand? _threadCommand;
         private readonly int _maxPoolSize;
         private bool _disposed;
 
@@ -32,18 +33,15 @@ namespace SatsaviDB.Infrastructure
 
             SatsaviCommand cmd;
 
-            lock (_available)
+            if (_threadCommand != null)
             {
-                if (_available.Count > 0)
-                {
-                    cmd = _available.Pop();
-                }
-                else
-                {
-                    cmd = new SatsaviCommand();
-                }
-
-                _rented.Add(cmd);
+                cmd = _threadCommand;
+                _threadCommand = null;
+            }
+            else
+            {
+                lock (_available)
+                    cmd = _available.Count > 0 ? _available.Pop() : new SatsaviCommand();
             }
 
             ResetCommand(cmd);
@@ -55,11 +53,16 @@ namespace SatsaviDB.Infrastructure
             if (_disposed || cmd == null)
                 return;
 
+            if (_threadCommand == null)
+            {
+                if (!cmd.IsDisposedForPool)
+                    cmd.PrepareForPoolStorage();
+                _threadCommand = cmd;
+                return;
+            }
+
             lock (_available)
             {
-                if (!_rented.Remove(cmd))
-                    return;
-
                 if (_available.Count < _maxPoolSize)
                 {
                     if (!cmd.IsDisposedForPool)
@@ -87,8 +90,9 @@ namespace SatsaviDB.Infrastructure
             lock (_available)
             {
                 _available.Clear();
-                _rented.Clear();
             }
+
+            _threadCommand = null;
 
             _disposed = true;
         }

@@ -1,3 +1,6 @@
+using SatsaviDB.Functions;
+using SatsaviDB.Storage;
+
 namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
@@ -99,10 +102,53 @@ internal sealed partial class VdbeExecutor
 
         var row = _frame.EnsureResultRow(2);
         ShallowCopy(registers[copyOuter.P1], ref row[0]);
-        if (!TryReadColumnFast(inner, readInner.P2, ref row[1], _v.CacheCtr))
+        long rowid = inner.HasCachedPayloadRowid
+            ? inner.CachedPayloadRowid
+            : inner.PBtCursor?.IntegerKey() ?? 0;
+        if (!TryReadCachedJoinColumn(inner, rowid, readInner.P2, ref row[1]))
             return false;
 
         _v.Pc = ExecuteNext(in nextOuter) ? nextOuter.P2 : firstPc + 4;
+        return true;
+    }
+
+    private bool TryReadCachedJoinColumn(
+        VdbeCursor cursor,
+        long rowid,
+        int column,
+        ref Mem destination)
+    {
+        if (cursor.RowidColumnCacheColumn == column &&
+            cursor.RowidColumnCacheKeys != null &&
+            cursor.RowidColumnCacheValues != null &&
+            cursor.RowidColumnCacheValid != null)
+        {
+            int cachedSlot = (int)((ulong)rowid & (RowidColumnCacheSize - 1));
+            if (cursor.RowidColumnCacheValid[cachedSlot] != 0 &&
+                cursor.RowidColumnCacheKeys[cachedSlot] == rowid)
+            {
+                ShallowCopy(cursor.RowidColumnCacheValues[cachedSlot], ref destination);
+                return true;
+            }
+        }
+
+        if (!TryReadColumnFast(cursor, column, ref destination, _v.CacheCtr))
+            return false;
+
+        if (cursor.RowidColumnCacheColumn != column)
+        {
+            cursor.ClearRowidColumnCache();
+            cursor.RowidColumnCacheColumn = column;
+        }
+        cursor.RowidColumnCacheKeys ??= new long[RowidColumnCacheSize];
+        cursor.RowidColumnCacheValues ??= new Mem[RowidColumnCacheSize];
+        cursor.RowidColumnCacheValid ??= new byte[RowidColumnCacheSize];
+        int slot = (int)((ulong)rowid & (RowidColumnCacheSize - 1));
+        if (cursor.RowidColumnCacheValid[slot] != 0)
+            cursor.RowidColumnCacheValues[slot].Release();
+        BuiltinFunctions.Copy(destination, ref cursor.RowidColumnCacheValues[slot]);
+        cursor.RowidColumnCacheKeys[slot] = rowid;
+        cursor.RowidColumnCacheValid[slot] = 1;
         return true;
     }
 

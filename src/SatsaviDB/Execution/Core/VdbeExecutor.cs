@@ -26,6 +26,7 @@ internal sealed partial class VdbeExecutor
     private const ushort NotExistsPayloadCacheOnRepeat = 0x04;
     private const int RowidExistsCacheSize = 64;
     private const int RowidPayloadCacheSize = 512;
+    private const int RowidColumnCacheSize = 64;
     private const int MaxCachedRowPayloadBytes = 4096;
 
     private Vdbe _v;
@@ -1674,6 +1675,16 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Count:
+                    if (nextPc < nOp &&
+                        aOp[nextPc].Opcode == Opcode.ResultRow &&
+                        aOp[nextPc].P1 == op.P2 &&
+                        aOp[nextPc].P2 == 1)
+                    {
+                        var countRow = _frame.EnsureResultRow(1);
+                        countRow[0].SetInt64(ReadCount(op.P1));
+                        _v.Pc = nextPc + 1;
+                        return StepResult.Row;
+                    }
                     ExecuteCount(in op, aMem);
                     break;
 

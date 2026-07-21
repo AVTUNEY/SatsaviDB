@@ -10,6 +10,9 @@ internal static class StatementPool
     private const int MaxPoolSize = 32;
     private static readonly Stack<SatsaviStatement> _pool = new();
     private static readonly object _lock = new object();
+    [ThreadStatic]
+    private static SatsaviStatement? _threadStatement;
+    private static int _pooledCount = 0;
     private static int _rentCount = 0;
     private static int _returnCount = 0;
     private static int _reusedCount = 0;
@@ -19,14 +22,25 @@ internal static class StatementPool
         if (vdbe == null)
             throw new ArgumentNullException(nameof(vdbe));
 
+        Interlocked.Increment(ref _rentCount);
+
+        var threadStatement = _threadStatement;
+        if (threadStatement != null)
+        {
+            _threadStatement = null;
+            Interlocked.Decrement(ref _pooledCount);
+            Interlocked.Increment(ref _reusedCount);
+            threadStatement.Rebind(vdbe);
+            return threadStatement;
+        }
+
         lock (_lock)
         {
-            _rentCount++;
-
             if (_pool.Count > 0)
             {
                 var statement = _pool.Pop();
-                _reusedCount++;
+                Interlocked.Decrement(ref _pooledCount);
+                Interlocked.Increment(ref _reusedCount);
                 statement.Rebind(vdbe);
                 return statement;
             }
@@ -40,18 +54,26 @@ internal static class StatementPool
         if (statement == null)
             return;
 
+        Interlocked.Increment(ref _returnCount);
+        statement.PrepareForPoolStorage();
+
+        if (_threadStatement == null)
+        {
+            _threadStatement = statement;
+            Interlocked.Increment(ref _pooledCount);
+            return;
+        }
+
         lock (_lock)
         {
-            _returnCount++;
-
             if (_pool.Count >= MaxPoolSize)
             {
                 statement.Dispose();
                 return;
             }
 
-            statement.PrepareForPoolStorage();
             _pool.Push(statement);
+            Interlocked.Increment(ref _pooledCount);
         }
     }
 
@@ -59,12 +81,22 @@ internal static class StatementPool
     {
         lock (_lock)
         {
-            return (_pool.Count, _rentCount, _returnCount, _reusedCount);
+            return (Volatile.Read(ref _pooledCount),
+                Volatile.Read(ref _rentCount),
+                Volatile.Read(ref _returnCount),
+                Volatile.Read(ref _reusedCount));
         }
     }
 
     public static void Clear()
     {
+        var threadStatement = _threadStatement;
+        if (threadStatement != null)
+        {
+            _threadStatement = null;
+            threadStatement.Dispose();
+        }
+
         lock (_lock)
         {
             while (_pool.Count > 0)
@@ -72,9 +104,10 @@ internal static class StatementPool
                 var statement = _pool.Pop();
                 statement.Dispose();
             }
-            _rentCount = 0;
-            _returnCount = 0;
-            _reusedCount = 0;
+            Volatile.Write(ref _pooledCount, 0);
+            Volatile.Write(ref _rentCount, 0);
+            Volatile.Write(ref _returnCount, 0);
+            Volatile.Write(ref _reusedCount, 0);
         }
     }
 }

@@ -58,7 +58,10 @@ public sealed partial class SatsaviConnection
         if (exactSelectCacheable && extractedLiterals == null &&
             TryGetLastExactSelectTemplate(sql, out var lastExactTemplate))
         {
-            if (_queryPlanCache.TryRecordHit(cacheKey))
+            bool cacheHit = Volatile.Read(ref _activeOperation) != 0
+                ? _queryPlanCache.TryRecordHitForActiveConnection(cacheKey)
+                : _queryPlanCache.TryRecordHit(cacheKey);
+            if (cacheHit)
                 statement = RentCachedStatement(lastExactTemplate!.CloneTemplate());
             else
                 ClearLastExactSelectCache();

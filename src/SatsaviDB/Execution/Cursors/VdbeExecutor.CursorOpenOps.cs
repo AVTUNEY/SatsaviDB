@@ -44,6 +44,7 @@ internal sealed partial class VdbeExecutor
                     Array.Clear(cur.RowidPayloadCacheRows);
                 if (cur.RowidPayloadCacheHeaders != null)
                     Array.Clear(cur.RowidPayloadCacheHeaders);
+                cur.ClearRowidColumnCache();
                 cur.SmallRowidSetValid = false;
                 cur.SmallRowidSetLength = 0;
                 cur.SmallRowidSetDense = false;

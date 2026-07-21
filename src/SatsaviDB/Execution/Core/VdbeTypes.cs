@@ -460,6 +460,10 @@ internal sealed class VdbeCursor
     public long[]? RowidPayloadCacheKeys;
     public byte[]?[]? RowidPayloadCacheRows;
     public RowidPayloadHeader?[]? RowidPayloadCacheHeaders;
+    public long[]? RowidColumnCacheKeys;
+    public Mem[]? RowidColumnCacheValues;
+    public byte[]? RowidColumnCacheValid;
+    public int RowidColumnCacheColumn = -1;
     public bool RowHeaderUsesPayloadCache;
     public long ReadCacheDataVersion = -1;
     public byte[]? SmallRowidSet;
@@ -599,6 +603,7 @@ internal sealed class VdbeCursor
             Array.Clear(RowidPayloadCacheRows);
         if (RowidPayloadCacheHeaders != null)
             Array.Clear(RowidPayloadCacheHeaders);
+        ClearRowidColumnCache();
         RowHeaderUsesPayloadCache = false;
         ReadCacheDataVersion = -1;
         if (SmallRowidSet != null)
@@ -610,6 +615,37 @@ internal sealed class VdbeCursor
         CachedPayloadRowid = 0;
         HasCachedPayloadRowid = false;
         PseudoReg = 0;
+    }
+
+    internal void ClearRowidColumnCache()
+    {
+        if (RowidColumnCacheValues != null && RowidColumnCacheValid != null)
+        {
+            for (int i = 0; i < RowidColumnCacheValid.Length; i++)
+            {
+                if (RowidColumnCacheValid[i] != 0)
+                    RowidColumnCacheValues[i].Release();
+            }
+            Array.Clear(RowidColumnCacheValid);
+        }
+        if (RowidColumnCacheKeys != null)
+            Array.Clear(RowidColumnCacheKeys);
+        RowidColumnCacheColumn = -1;
+    }
+
+    internal void InvalidateRowidColumnCache(long rowid)
+    {
+        var keys = RowidColumnCacheKeys;
+        var values = RowidColumnCacheValues;
+        var valid = RowidColumnCacheValid;
+        if (keys == null || values == null || valid == null)
+            return;
+        int slot = (int)((ulong)rowid & (uint)(keys.Length - 1));
+        if (valid[slot] == 0 || keys[slot] != rowid)
+            return;
+        values[slot].Release();
+        valid[slot] = 0;
+        keys[slot] = 0;
     }
 }
 
@@ -1149,9 +1185,14 @@ internal sealed class VdbeObjectPool
     private const int MaxPoolSize = 32;
     private readonly Stack<Vdbe> _pool = new();
     private readonly object _lock = new();
+    private Vdbe? _fastSlot;
 
     internal Vdbe Rent()
     {
+        var fast = Interlocked.Exchange(ref _fastSlot, null);
+        if (fast != null)
+            return fast;
+
         lock (_lock)
         {
             return _pool.Count > 0 ? _pool.Pop() : new Vdbe();
@@ -1162,10 +1203,7 @@ internal sealed class VdbeObjectPool
     {
         vdbe.Db = null;
         vdbe.Btree = null;
-        vdbe.AMem = Array.Empty<Mem>();
-        vdbe.AVar = Array.Empty<Mem>();
         vdbe.ApArg = null;
-        vdbe.ApCsr = Array.Empty<VdbeCursor>();
         vdbe.PResultRow = null;
         vdbe.ZErrMsg = null;
         vdbe.PFrame = null;
@@ -1173,6 +1211,9 @@ internal sealed class VdbeObjectPool
         vdbe.TriggerParams = null;
         vdbe.OwnerObjectPool = null;
         vdbe.EVdbeState = VdbeState.Halt;
+
+        if (Interlocked.CompareExchange(ref _fastSlot, vdbe, null) == null)
+            return;
 
         lock (_lock)
         {
@@ -1316,15 +1357,23 @@ internal sealed class Vdbe
         clone.CloneObjectPool = CloneObjectPool;
         clone.OwnerObjectPool = CloneObjectPool;
 
-        clone.AMem = clone.RegPool.Rent(AMem.Length);
+        if (clone.AMem.Length != AMem.Length || clone.AVar.Length != AVar.Length)
+        {
+            clone.ReturnRegistersToPool();
+            clone.AMem = clone.RegPool.Rent(AMem.Length);
+            clone.AVar = clone.RegPool.Rent(AVar.Length);
+        }
         for (int i = 0; i < clone.AMem.Length; i++)
             clone.AMem[i].Flags = MemFlags.Null;
 
-        clone.AVar = clone.RegPool.Rent(AVar.Length);
         for (int i = 0; i < clone.AVar.Length; i++)
             clone.AVar[i].Flags = MemFlags.Null;
 
-        clone.ApCsr = clone.CursorArrayPool.Rent(ApCsr.Length);
+        if (clone.ApCsr.Length != ApCsr.Length)
+        {
+            clone.ReturnCursorArrayToPool();
+            clone.ApCsr = clone.CursorArrayPool.Rent(ApCsr.Length);
+        }
 
         return clone;
     }

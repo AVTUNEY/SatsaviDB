@@ -45,6 +45,7 @@ internal sealed partial class VdbeExecutor
                 cur.RowidPayloadCacheKeys = null;
                 cur.RowidPayloadCacheRows = null;
                 cur.RowidPayloadCacheHeaders = null;
+                cur.ClearRowidColumnCache();
                 cur.SmallRowidSetValid = false;
                 cur.SmallRowidSetLength = 0;
                 cur.SmallRowidSetDense = false;
@@ -74,6 +75,7 @@ internal sealed partial class VdbeExecutor
                 rows[slot] = null;
                 if (cur.RowidPayloadCacheHeaders != null)
                     cur.RowidPayloadCacheHeaders[slot] = null;
+                cur.InvalidateRowidColumnCache(rowid);
             }
         }
     }
