@@ -17,6 +17,10 @@ public sealed class TransactionModelHardeningTests
 
         try
         {
+            // Durability is qualified by the dedicated crash/fault suite. This
+            // campaign qualifies transaction state and cross-connection
+            // visibility, so avoid turning every modeled step into an fsync.
+            connection.DurabilityMode = SatsaviDurabilityMode.Off;
             DbHelper.Exec(connection, "CREATE TABLE model_rows(id INTEGER PRIMARY KEY, value INTEGER NOT NULL)");
             using var observer = DbHelper.OpenFile(path);
             var committed = new SortedDictionary<int, int>();

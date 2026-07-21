@@ -172,7 +172,7 @@ internal sealed partial class VdbeExecutor
             {
                 if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
                 {
-                    aMem[op.P1].Obj = cached.inSet;
+                    SetInSubqueryRegister(ref aMem[op.P1], cached.inSet);
                     break;
                 }
 
@@ -187,7 +187,7 @@ internal sealed partial class VdbeExecutor
                         inSet.Add(MemToString(inRow[0]));
                 }
 
-                aMem[op.P1].Obj = inSet;
+                SetInSubqueryRegister(ref aMem[op.P1], inSet);
                 _frame.SubqueryCache[cacheKey] = (inSet, null, true);
                 break;
             }
@@ -668,6 +668,14 @@ internal sealed partial class VdbeExecutor
             break;
 
         } while (false);
+    }
+
+    private static void SetInSubqueryRegister(ref Mem register, HashSet<string> values)
+    {
+        register.Obj = values;
+        register.I = (values.Count != 0 ? 1L : 0L) |
+                     (values.Contains("\0N") ? 2L : 0L);
+        register.Flags = MemFlags.Int;
     }
 
     private static void TruncateCompactedCompoundRows(

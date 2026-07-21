@@ -156,6 +156,8 @@ internal static partial class PhysicalSelectCompiler
                 CompileIndexPrefix(keyReg);
             else
                 ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, keyReg, ctx);
+            for (int i = 0; i < indexKeyCols; i++)
+                b.AddOp2(Opcode.IsNull, keyReg + i, indexExitLabel);
             b.AddOp4Int(reverseRangeScan ? Opcode.SeekLE : Opcode.SeekGE, indexCursor, indexExitLabel, keyReg, indexKeyCols);
         }
         else if (qplan.Type == QueryPlan.PlanType.IndexIsNull)
@@ -562,6 +564,7 @@ internal static partial class PhysicalSelectCompiler
             int nextValueLabel = b.MakeLabel();
 
             ExprCompiler.Compile(valueExpr, keyReg, ctx);
+            b.AddOp2(Opcode.IsNull, keyReg, nextValueLabel);
             b.AddOp4Int(Opcode.SeekGE, indexCursor, nextValueLabel, keyReg, keyColumnCount);
 
             int loopTop = b.Vdbe.NOp;

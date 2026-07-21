@@ -446,13 +446,13 @@ internal static partial class PhysicalSelectCompiler
             if (nPartitionBy > 0)
             {
                 for (int k = 0; k < nPartitionBy; k++)
-                    b.AddOp3(Opcode.Ne, prevKeyBase + k, partChangedLabel, curKeyBase + k);
+                    b.AddOp3(Opcode.NeNull, prevKeyBase + k, partChangedLabel, curKeyBase + k);
             }
 
             if (nWinOrderBy > 0)
             {
                 for (int k = 0; k < nWinOrderBy; k++)
-                    b.AddOp3(Opcode.Ne, prevKeyBase + nPartitionBy + k, orderChangedLabel, curKeyBase + nPartitionBy + k);
+                    b.AddOp3(Opcode.NeNull, prevKeyBase + nPartitionBy + k, orderChangedLabel, curKeyBase + nPartitionBy + k);
             }
             b.AddOp2(Opcode.Goto, 0, notChangedLabel);
 

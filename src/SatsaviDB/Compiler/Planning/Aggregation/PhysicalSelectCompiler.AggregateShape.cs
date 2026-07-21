@@ -64,10 +64,11 @@ internal static partial class PhysicalSelectCompiler
             var ex = resultExprs[i].Expression;
             if (IsAggCall(ex))
             {
-                string fn = ex!.Name ?? "count";
+                var aggregateExpr = ex!;
+                string fn = AggregateImplementationName(aggregateExpr);
                 bool star = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
-                            && ex.Args?.Count == 1 && ex.Args[0].Kind == ExprKind.Star;
-                int na = star ? 0 : (ex.Args?.Count ?? 0);
+                            && aggregateExpr.Args?.Count == 1 && aggregateExpr.Args[0].Kind == ExprKind.Star;
+                int na = star ? 0 : (aggregateExpr.Args?.Count ?? 0);
                 shape.AggInfoList.Add((i, fn, na, star, shape.TotalAggSlots));
                 shape.TotalAggSlots += na;
             }
@@ -124,7 +125,7 @@ internal static partial class PhysicalSelectCompiler
             return;
         }
 
-        string fn = aggregateExpr.Name ?? "count";
+        string fn = AggregateImplementationName(aggregateExpr);
         bool star = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
                     && aggregateExpr.Args?.Count == 1 && aggregateExpr.Args[0].Kind == ExprKind.Star;
         int nArgs = star ? 0 : (aggregateExpr.Args?.Count ?? 0);
@@ -132,6 +133,21 @@ internal static partial class PhysicalSelectCompiler
         shape.HiddenWrappedAggKeyMap[key] = shape.HiddenWrappedAggs.Count;
         shape.HiddenWrappedAggs.Add((fn, nArgs, star, shape.HiddenWrappedArgSlots, 0, aggregateExpr));
         shape.HiddenWrappedArgSlots += nArgs;
+    }
+
+    private static string AggregateImplementationName(Expr expression)
+    {
+        if (expression.Distinct)
+            return expression.Name?.ToUpperInvariant() switch
+            {
+                "COUNT" => "__count_distinct",
+                "SUM" => "__sum_distinct",
+                "TOTAL" => "__total_distinct",
+                "AVG" => "__avg_distinct",
+                _ => expression.Name ?? "count",
+            };
+
+        return expression.Name ?? "count";
     }
 
     private static void BuildGroupedNonAggregateLayout(

@@ -16,6 +16,8 @@ public sealed class SqliteDifferentialTests : IDisposable
     {
         SQLitePCL.Batteries_V2.Init();
         _sqlite.Open();
+        if (Environment.GetEnvironmentVariable("SATSAVI_DIFFERENTIAL_ITERATIONS") != null)
+            _satsavi.DurabilityMode = SatsaviDurabilityMode.Off;
         SeedBoth();
     }
 
@@ -142,7 +144,6 @@ public sealed class SqliteDifferentialTests : IDisposable
         int seed = ReadPositiveEnvironmentInt("SATSAVI_DIFFERENTIAL_SEED", 0x5A75A);
         int iterations = ReadPositiveEnvironmentInt("SATSAVI_DIFFERENTIAL_ITERATIONS", 500);
         var random = new Random(seed);
-        int nextId = 10_000;
 
         for (int iteration = 0; iteration < iterations; iteration++)
         {
@@ -152,11 +153,16 @@ public sealed class SqliteDifferentialTests : IDisposable
             {
                 case 0:
                 {
-                    int id = nextId++;
+                    // Keep the generated state bounded so scheduled campaigns
+                    // spend time exploring operations rather than repeatedly
+                    // scanning a table that grows with the iteration count.
+                    int id = random.Next(10_000, 10_256);
                     int age = random.Next(-100, 151);
                     int department = random.Next(1, 3);
                     string note = random.Next(4) == 0 ? "NULL" : $"'note-{random.Next(7)}'";
-                    sql = $"INSERT INTO diff_users VALUES ({id}, 'generated-{id}', {age}, {department}, {note})";
+                    sql = $"INSERT INTO diff_users VALUES ({id}, 'generated-{id}', {age}, {department}, {note}) " +
+                          "ON CONFLICT(id) DO UPDATE SET name=excluded.name, age=excluded.age, " +
+                          "dept_id=excluded.dept_id, note=excluded.note";
                     query = false;
                     break;
                 }

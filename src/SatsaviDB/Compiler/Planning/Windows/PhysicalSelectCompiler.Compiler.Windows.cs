@@ -154,7 +154,7 @@ internal static partial class PhysicalSelectCompiler
         int nextOrdReg = ctx.AllocTemp();
         b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxReg, nextOrdReg, -(orderBySorterKeyIdx + 1));
         b.AddOp2(Opcode.IsNull, nextOrdReg, scanDone);
-        b.AddOp3(Opcode.Ne, curOrdReg, scanDone, nextOrdReg);
+        b.AddOp3(Opcode.NeNull, curOrdReg, scanDone, nextOrdReg);
 
         if (fn is "SUM" or "TOTAL" && argDataCol >= 0)
         {
@@ -201,7 +201,7 @@ internal static partial class PhysicalSelectCompiler
         for (var k = 0; k < nPartitionBy; k++)
         {
             b.AddOp4Int(Opcode.SorterRow, wSorterCur, scanNextReg, tempPKeyReg, -(k + 1));
-            b.AddOp3(Opcode.Ne, curKeyBase + k, scanDone, tempPKeyReg);
+            b.AddOp3(Opcode.NeNull, curKeyBase + k, scanDone, tempPKeyReg);
         }
         b.AddOp2(Opcode.SCopy, scanNextReg, wPartEndReg);
         b.AddOp2(Opcode.Goto, 0, scanTop);
@@ -226,7 +226,7 @@ internal static partial class PhysicalSelectCompiler
         for (int k = 0; k < nPartitionBy; k++)
         {
             b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextPosReg, tempKeyReg, -(k + 1));
-            b.AddOp3(Opcode.Ne, curKeyBase + k, scanDone, tempKeyReg);
+            b.AddOp3(Opcode.NeNull, curKeyBase + k, scanDone, tempKeyReg);
         }
         b.AddOp2(Opcode.AddImm, wPartRowsReg, 1);
         b.AddOp2(Opcode.SCopy, nextPosReg, scanPosReg);
@@ -251,12 +251,12 @@ internal static partial class PhysicalSelectCompiler
         for (int k = 0; k < nPartitionBy; k++)
         {
             b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextPosReg, tempKeyReg, -(k + 1));
-            b.AddOp3(Opcode.Ne, curKeyBase + k, scanDone, tempKeyReg);
+            b.AddOp3(Opcode.NeNull, curKeyBase + k, scanDone, tempKeyReg);
         }
         for (int k = 0; k < nWinOrderBy; k++)
         {
             b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextPosReg, tempKeyReg, -(nPartitionBy + k + 1));
-            b.AddOp3(Opcode.Ne, curKeyBase + nPartitionBy + k, scanDone, tempKeyReg);
+            b.AddOp3(Opcode.NeNull, curKeyBase + nPartitionBy + k, scanDone, tempKeyReg);
         }
         b.AddOp2(Opcode.SCopy, nextPosReg, scanPosReg);
         b.AddOp2(Opcode.Goto, 0, scanTop);
@@ -353,7 +353,7 @@ internal static partial class PhysicalSelectCompiler
                     b.AddOp3(Opcode.Lt, prevIdxR2, bpDone, wPartStartReg);
                     b.AddOp4Int(Opcode.SorterRow, wSorterCur, prevIdxR2, prevOrdR2, -(orderBySorterKeyIdx + 1));
                     b.AddOp2(Opcode.IsNull, prevOrdR2, bpDone);
-                    b.AddOp3(Opcode.Ne, curOrdR2, bpDone, prevOrdR2);
+                    b.AddOp3(Opcode.NeNull, curOrdR2, bpDone, prevOrdR2);
                     b.AddOp2(Opcode.SCopy, prevIdxR2, peerIdxR2);
                     b.AddOp2(Opcode.SCopy, prevIdxR2, frameStartReg);
                     b.AddOp2(Opcode.Goto, 0, bpTop);
@@ -461,7 +461,7 @@ internal static partial class PhysicalSelectCompiler
                     b.AddOp3(Opcode.Gt, nextIdxR, peerDone, maxEndReg);
                     b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxR, nextOrdR, -(orderBySorterKeyIdx + 1));
                     b.AddOp2(Opcode.IsNull, nextOrdR, peerDone);
-                    b.AddOp3(Opcode.Ne, curOrdR, peerDone, nextOrdR);
+                    b.AddOp3(Opcode.NeNull, curOrdR, peerDone, nextOrdR);
                     b.AddOp2(Opcode.SCopy, nextIdxR, peerIdxR);
                     b.AddOp2(Opcode.SCopy, nextIdxR, frameEndReg);
                     b.AddOp2(Opcode.Goto, 0, peerTop);

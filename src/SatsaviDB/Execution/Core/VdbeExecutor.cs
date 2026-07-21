@@ -372,7 +372,18 @@ internal sealed partial class VdbeExecutor
                 case Opcode.IfNot:
                     {
                         ref var m = ref aMem[op.P1];
-                        if ((m.Flags & MemFlags.Null) != 0) break;
+                        if ((m.Flags & MemFlags.Null) != 0)
+                        {
+                            // In a WHERE/ON/HAVING context UNKNOWN rejects the
+                            // row just like false. P3 preserves the explicit
+                            // callers that request NULL to fall through.
+                            if (op.P3 == 0)
+                            {
+                                pc = op.P2;
+                                continue;
+                            }
+                            break;
+                        }
                         if (IntVal(m) == 0)
                         {
                             pc = op.P2;

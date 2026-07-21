@@ -245,7 +245,13 @@ internal sealed partial class VdbeExecutor
 
         double da = aInt ? (double)a.I : a.R;
         double db = bInt ? (double)b.I : b.R;
-        res.SetDouble(db == 0 ? 0.0 : da / db);
+        if (db == 0)
+        {
+            res.SetNull();
+            return;
+        }
+
+        res.SetDouble(da / db);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -311,7 +317,7 @@ internal sealed partial class VdbeExecutor
         }
         else
         {
-            if (ia == 0 || ib == 0) res.SetInt64(0);
+            if ((!aNul && ia == 0) || (!bNul && ib == 0)) res.SetInt64(0);
             else if (aNul || bNul) res.SetNull();
             else res.SetInt64(1);
         }

@@ -131,6 +131,7 @@ internal static partial class ExprCompiler
         Compile(outerExpr!, keyReg, ctx);
 
         int exitLabel = b.MakeLabel();
+        b.AddOp2(Opcode.IsNull, keyReg, exitLabel);
         b.AddOp4Int(Opcode.SeekGE, idxCsr, exitLabel, keyReg, 1);
 
         int loopTop = b.Vdbe.NOp;
@@ -222,6 +223,7 @@ internal static partial class ExprCompiler
             ctx.Tables.Add((innerAlias, innerTable, innerCursor));
 
             int exitLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IsNull, keyReg, exitLabel);
             b.AddOp4Int(Opcode.SeekGE, idxCsr, exitLabel, keyReg, 1);
 
             int loopTop = b.Vdbe.NOp;
@@ -350,6 +352,7 @@ internal static partial class ExprCompiler
 
                 int keyReg = ctx.AllocTemp(1);
                 Compile(outerExpr!, keyReg, ctx);
+                b.AddOp2(Opcode.IsNull, keyReg, notFoundLabel);
                 b.AddOp4Int(Opcode.SeekGE, idxCsr, notFoundLabel, keyReg, 1);
 
                 int idxLoopTop = b.Vdbe.NOp;

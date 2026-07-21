@@ -380,26 +380,45 @@ internal static partial class ExprCompiler
                     if (allConst)
                     {
                         int setReg = ctx.AllocTemp();
+                        int hasNullReg = ctx.AllocTemp();
                         int valReg = ctx.AllocTemp();
                         int skipBuild = b.MakeLabel();
                         b.AddOp2(Opcode.NotNull, setReg, skipBuild);
+                        b.AddOp2(Opcode.Integer, 0, hasNullReg);
                         for (int i = 1; i <= nVals; i++)
                         {
                             Compile(expr.Args[i], valReg, ctx);
+                            int nonNullValue = b.MakeLabel();
+                            int valueDone = b.MakeLabel();
+                            b.AddOp2(Opcode.NotNull, valReg, nonNullValue);
+                            b.AddOp2(Opcode.Integer, 1, hasNullReg);
+                            b.AddOp2(Opcode.Goto, 0, valueDone);
+                            b.ResolveLabel(nonNullValue);
                             b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
+                            b.ResolveLabel(valueDone);
                         }
                         b.AddOp2(Opcode.Integer, 1, setReg);
                         b.ResolveLabel(skipBuild);
 
                         int lhsReg = ctx.AllocTemp();
                         Compile(expr.Args[0], lhsReg, ctx);
+                        int nullLabel = b.MakeLabel();
                         int foundLabel = b.MakeLabel();
+                        int noNullLabel = b.MakeLabel();
                         int endLabel = b.MakeLabel();
+                        b.AddOp2(Opcode.IsNull, lhsReg, nullLabel);
                         b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                        b.AddOp2(Opcode.IfNot, hasNullReg, noNullLabel);
+                        b.AddOp2(Opcode.Null, 0, targetReg);
+                        b.AddOp2(Opcode.Goto, 0, endLabel);
+                        b.ResolveLabel(noNullLabel);
                         b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
                         b.AddOp2(Opcode.Goto, 0, endLabel);
                         b.ResolveLabel(foundLabel);
                         b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+                        b.AddOp2(Opcode.Goto, 0, endLabel);
+                        b.ResolveLabel(nullLabel);
+                        b.AddOp2(Opcode.Null, 0, targetReg);
                         b.ResolveLabel(endLabel);
                         break;
                     }
@@ -407,20 +426,39 @@ internal static partial class ExprCompiler
                     int lhsReg2 = ctx.AllocTemp();
                     Compile(expr.Args[0], lhsReg2, ctx);
 
+                    int hasNullReg2 = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Integer, 0, hasNullReg2);
+                    int nullLabel2 = b.MakeLabel();
                     int foundLabel2 = b.MakeLabel();
+                    int noNullLabel2 = b.MakeLabel();
                     int endLabel2 = b.MakeLabel();
+                    b.AddOp2(Opcode.IsNull, lhsReg2, nullLabel2);
 
                     for (int i = 1; i < expr.Args.Count; i++)
                     {
                         int valReg = ctx.AllocTemp();
                         Compile(expr.Args[i], valReg, ctx);
+                        int nonNullValue = b.MakeLabel();
+                        int valueDone = b.MakeLabel();
+                        b.AddOp2(Opcode.NotNull, valReg, nonNullValue);
+                        b.AddOp2(Opcode.Integer, 1, hasNullReg2);
+                        b.AddOp2(Opcode.Goto, 0, valueDone);
+                        b.ResolveLabel(nonNullValue);
                         b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
+                        b.ResolveLabel(valueDone);
                     }
 
+                    b.AddOp2(Opcode.IfNot, hasNullReg2, noNullLabel2);
+                    b.AddOp2(Opcode.Null, 0, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, endLabel2);
+                    b.ResolveLabel(noNullLabel2);
                     b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
                     b.AddOp2(Opcode.Goto, 0, endLabel2);
                     b.ResolveLabel(foundLabel2);
                     b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, endLabel2);
+                    b.ResolveLabel(nullLabel2);
+                    b.AddOp2(Opcode.Null, 0, targetReg);
                     b.ResolveLabel(endLabel2);
                     break;
                 }
@@ -436,14 +474,38 @@ internal static partial class ExprCompiler
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
 
+                    int oneReg = ctx.AllocTemp();
+                    int twoReg = ctx.AllocTemp();
+                    int stateReg = ctx.AllocTemp();
+                    b.AddOp2(Opcode.Integer, 1, oneReg);
+                    b.AddOp2(Opcode.Integer, 2, twoReg);
+
+                    int lhsNullLabel = b.MakeLabel();
                     int foundLabel = b.MakeLabel();
+                    int noNullLabel = b.MakeLabel();
+                    int emptyLabel = b.MakeLabel();
                     int endLabel = b.MakeLabel();
+                    b.AddOp2(Opcode.IsNull, lhsReg, lhsNullLabel);
                     b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
 
+                    b.AddOp3(Opcode.BitAnd, setReg, twoReg, stateReg);
+                    b.AddOp2(Opcode.IfNot, stateReg, noNullLabel);
+                    b.AddOp2(Opcode.Null, 0, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, endLabel);
+                    b.ResolveLabel(noNullLabel);
                     b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
                     b.AddOp2(Opcode.Goto, 0, endLabel);
                     b.ResolveLabel(foundLabel);
                     b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, endLabel);
+
+                    b.ResolveLabel(lhsNullLabel);
+                    b.AddOp3(Opcode.BitAnd, setReg, oneReg, stateReg);
+                    b.AddOp2(Opcode.IfNot, stateReg, emptyLabel);
+                    b.AddOp2(Opcode.Null, 0, targetReg);
+                    b.AddOp2(Opcode.Goto, 0, endLabel);
+                    b.ResolveLabel(emptyLabel);
+                    b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
                     b.ResolveLabel(endLabel);
                     break;
                 }

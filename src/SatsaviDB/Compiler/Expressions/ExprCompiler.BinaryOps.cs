@@ -114,14 +114,23 @@ internal static partial class ExprCompiler
     private static void EmitComparison(Opcode cmpOp, int lReg, int rReg, int targetReg, CompileContext ctx)
     {
         var b = ctx.Builder;
+        int nullL = b.MakeLabel();
         int trueL = b.MakeLabel();
         int doneL = b.MakeLabel();
 
+        // SQL comparisons involving NULL evaluate to UNKNOWN, not false. This
+        // matters when the comparison is consumed by NOT, AND, OR, CASE, or is
+        // projected as a value rather than used directly as a row filter.
+        b.AddOp2(Opcode.IsNull, lReg, nullL);
+        b.AddOp2(Opcode.IsNull, rReg, nullL);
         b.AddOp3(cmpOp, lReg, trueL, rReg);
         b.AddOp2(Opcode.Integer, 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, doneL);
         b.ResolveLabel(trueL);
         b.AddOp2(Opcode.Integer, 1, targetReg);
+        b.AddOp2(Opcode.Goto, 0, doneL);
+        b.ResolveLabel(nullL);
+        b.AddOp2(Opcode.Null, 0, targetReg);
         b.ResolveLabel(doneL);
     }
 
@@ -575,26 +584,45 @@ internal static partial class ExprCompiler
         if (allConst)
         {
             int setReg = ctx.AllocTemp();
+            int hasNullReg = ctx.AllocTemp();
             int valReg = ctx.AllocTemp();
             int skipBuild = b.MakeLabel();
             b.AddOp2(Opcode.NotNull, setReg, skipBuild);
+            b.AddOp2(Opcode.Integer, 0, hasNullReg);
             for (int i = 1; i <= nVals; i++)
             {
                 CompileWithColumnCache(args[i], valReg, ctx, columnRegs);
+                int nonNullValue = b.MakeLabel();
+                int valueDone = b.MakeLabel();
+                b.AddOp2(Opcode.NotNull, valReg, nonNullValue);
+                b.AddOp2(Opcode.Integer, 1, hasNullReg);
+                b.AddOp2(Opcode.Goto, 0, valueDone);
+                b.ResolveLabel(nonNullValue);
                 b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
+                b.ResolveLabel(valueDone);
             }
             b.AddOp2(Opcode.Integer, 1, setReg);
             b.ResolveLabel(skipBuild);
 
             int lhsReg = ctx.AllocTemp();
             CompileWithColumnCache(args[0], lhsReg, ctx, columnRegs);
+            int nullLabel = b.MakeLabel();
             int foundLabel = b.MakeLabel();
+            int noNullLabel = b.MakeLabel();
             int endLabel = b.MakeLabel();
+            b.AddOp2(Opcode.IsNull, lhsReg, nullLabel);
             b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+            b.AddOp2(Opcode.IfNot, hasNullReg, noNullLabel);
+            b.AddOp2(Opcode.Null, 0, targetReg);
+            b.AddOp2(Opcode.Goto, 0, endLabel);
+            b.ResolveLabel(noNullLabel);
             b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
             b.AddOp2(Opcode.Goto, 0, endLabel);
             b.ResolveLabel(foundLabel);
             b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+            b.AddOp2(Opcode.Goto, 0, endLabel);
+            b.ResolveLabel(nullLabel);
+            b.AddOp2(Opcode.Null, 0, targetReg);
             b.ResolveLabel(endLabel);
             return;
         }
@@ -602,20 +630,39 @@ internal static partial class ExprCompiler
         int lhsReg2 = ctx.AllocTemp();
         CompileWithColumnCache(args[0], lhsReg2, ctx, columnRegs);
 
+        int hasNullReg2 = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, hasNullReg2);
+        int nullLabel2 = b.MakeLabel();
         int foundLabel2 = b.MakeLabel();
+        int noNullLabel2 = b.MakeLabel();
         int endLabel2 = b.MakeLabel();
+        b.AddOp2(Opcode.IsNull, lhsReg2, nullLabel2);
 
         for (int i = 1; i < args.Count; i++)
         {
             int valReg = ctx.AllocTemp();
             CompileWithColumnCache(args[i], valReg, ctx, columnRegs);
+            int nonNullValue = b.MakeLabel();
+            int valueDone = b.MakeLabel();
+            b.AddOp2(Opcode.NotNull, valReg, nonNullValue);
+            b.AddOp2(Opcode.Integer, 1, hasNullReg2);
+            b.AddOp2(Opcode.Goto, 0, valueDone);
+            b.ResolveLabel(nonNullValue);
             b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
+            b.ResolveLabel(valueDone);
         }
 
+        b.AddOp2(Opcode.IfNot, hasNullReg2, noNullLabel2);
+        b.AddOp2(Opcode.Null, 0, targetReg);
+        b.AddOp2(Opcode.Goto, 0, endLabel2);
+        b.ResolveLabel(noNullLabel2);
         b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, endLabel2);
         b.ResolveLabel(foundLabel2);
         b.AddOp2(Opcode.Integer, expr.Negated ? 0 : 1, targetReg);
+        b.AddOp2(Opcode.Goto, 0, endLabel2);
+        b.ResolveLabel(nullLabel2);
+        b.AddOp2(Opcode.Null, 0, targetReg);
         b.ResolveLabel(endLabel2);
     }
 

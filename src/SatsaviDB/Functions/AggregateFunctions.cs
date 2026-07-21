@@ -10,6 +10,10 @@ internal static class AggregateFunctions
     internal static void RegisterAll()
     {
         A("count", -1, CountStep, CountFinal, CountInverse);
+        A("__count_distinct", 1, CountDistinctStep, CountDistinctFinal);
+        A("__sum_distinct", 1, SumDistinctStep, SumFinal);
+        A("__total_distinct", 1, TotalDistinctStep, TotalFinal);
+        A("__avg_distinct", 1, AvgDistinctStep, AvgFinal);
         A("sum", 1, SumStep, SumFinal, SumInverse);
         A("total", 1, TotalStep, TotalFinal, SumInverse);
         A("avg", 1, AvgStep, AvgFinal, AvgInverse);
@@ -47,6 +51,128 @@ internal static class AggregateFunctions
     {
         if (args.Length == 0 || (args[0].Flags & MemFlags.Null) == 0)
             if (agg.Long0 > 0) agg.Long0--;
+    }
+
+    private static void CountDistinctStep(SatsaviAggContext agg, Mem[] args)
+    {
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0)
+            return;
+
+        var state = agg.UserData as DistinctValueSet;
+        if (state == null)
+        {
+            state = new DistinctValueSet();
+            agg.UserData = state;
+        }
+
+        if (state.TryAdd(in args[0]))
+            agg.Long0++;
+    }
+
+    private static void CountDistinctFinal(SatsaviAggContext agg, SatsaviContext ctx)
+        => ctx.SetInt64(agg.Long0);
+
+    private static void SumDistinctStep(SatsaviAggContext agg, Mem[] args)
+    {
+        if (TryAddDistinctValue(agg, args))
+            SumStep(agg, args);
+    }
+
+    private static void TotalDistinctStep(SatsaviAggContext agg, Mem[] args)
+    {
+        if (TryAddDistinctValue(agg, args))
+            TotalStep(agg, args);
+    }
+
+    private static void AvgDistinctStep(SatsaviAggContext agg, Mem[] args)
+    {
+        if (TryAddDistinctValue(agg, args))
+            AvgStep(agg, args);
+    }
+
+    private static bool TryAddDistinctValue(SatsaviAggContext aggregate, Mem[] args)
+    {
+        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0)
+            return false;
+
+        var state = aggregate.UserData as DistinctValueSet;
+        if (state == null)
+        {
+            state = new DistinctValueSet();
+            aggregate.UserData = state;
+        }
+
+        return state.TryAdd(in args[0]);
+    }
+
+    /// <summary>
+    /// Retains exact Mem values so equality is the same equality used by the
+    /// execution engine. Hash buckets keep the common case O(1), while the
+    /// equality check inside a bucket prevents hash collisions from dropping
+    /// distinct values.
+    /// </summary>
+    private sealed class DistinctValueSet : IDisposable
+    {
+        private readonly Dictionary<int, List<Mem>> _buckets = new();
+
+        public bool TryAdd(in Mem value)
+        {
+            int hash = Hash(in value);
+            if (!_buckets.TryGetValue(hash, out var bucket))
+            {
+                bucket = new List<Mem>(1);
+                _buckets.Add(hash, bucket);
+            }
+            else
+            {
+                foreach (var existing in bucket)
+                    if (BuiltinFunctions.MemCompare(in existing, in value) == 0)
+                        return false;
+            }
+
+            bucket.Add(Mem.CloneMem(value));
+            return true;
+        }
+
+        public void Dispose()
+        {
+            foreach (var bucket in _buckets.Values)
+            {
+                for (int i = 0; i < bucket.Count; i++)
+                {
+                    var value = bucket[i];
+                    value.Release();
+                }
+            }
+            _buckets.Clear();
+        }
+
+        private static int Hash(in Mem value)
+        {
+            unchecked
+            {
+                if ((value.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0)
+                {
+                    double numeric = (value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0
+                        ? value.I
+                        : value.R;
+                    long bits = numeric == 0.0
+                        ? 0
+                        : double.IsNaN(numeric)
+                            ? BitConverter.DoubleToInt64Bits(double.NaN)
+                            : BitConverter.DoubleToInt64Bits(numeric);
+                    return HashCode.Combine(1, bits);
+                }
+
+                int hash = (value.Flags & MemFlags.Str) != 0 ? 17 : 31;
+                if (value.Z != null)
+                {
+                    for (int i = 0; i < value.N; i++)
+                        hash = (hash * 16777619) ^ value.Z[i];
+                }
+                return hash;
+            }
+        }
     }
 
     private static void SumStep(SatsaviAggContext agg, Mem[] args)

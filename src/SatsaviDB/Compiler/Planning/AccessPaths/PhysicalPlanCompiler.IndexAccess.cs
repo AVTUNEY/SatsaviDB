@@ -128,6 +128,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 int nextValueLabel = Builder.MakeLabel();
                 ExprCompiler.Compile(valueExpr, keyReg, ctx);
+                Builder.AddOp2(Opcode.IsNull, keyReg, nextValueLabel);
                 Builder.AddOp4Int(Opcode.SeekGE, indexCursor, nextValueLabel, keyReg, 1);
 
                 int loopTop = Builder.Vdbe.NOp;
@@ -480,6 +481,8 @@ internal static partial class PhysicalPlanCompiler
         else
         {
             CompileIndexEqualityKey(accessPath, keyReg, ctx);
+            for (int i = 0; i < keyCols; i++)
+                b.AddOp2(Opcode.IsNull, keyReg + i, endLabel);
             b.AddOp4Int(reverseEqualityPrefixScan ? Opcode.SeekLE : Opcode.SeekGE, indexCursor, endLabel, keyReg, keyCols);
         }
 

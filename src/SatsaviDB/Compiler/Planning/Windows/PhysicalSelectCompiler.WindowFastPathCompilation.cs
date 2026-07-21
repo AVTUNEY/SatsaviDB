@@ -733,7 +733,7 @@ internal static partial class PhysicalSelectCompiler
 
         b.AddOp2(Opcode.If, isFirstRowReg, firstRowLabel);
         for (int k = 0; k < partitionBy.Count; k++)
-            b.AddOp3(Opcode.Ne, prevPartBase + k, partitionChangedLabel, curPartBase + k);
+            b.AddOp3(Opcode.NeNull, prevPartBase + k, partitionChangedLabel, curPartBase + k);
         b.AddOp2(Opcode.Goto, 0, partitionReadyLabel);
 
         b.ResolveLabel(firstRowLabel);
