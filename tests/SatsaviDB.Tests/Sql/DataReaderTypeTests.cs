@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using System.Text;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -63,5 +64,28 @@ public sealed class DataReaderTypeTests : IDisposable
         Assert.Same(firstInteger, secondInteger);
         Assert.Same(secondInteger, thirdInteger);
         Assert.Same(secondText, thirdText);
+    }
+
+    [Fact]
+    public void Utf8Access_ExposesCurrentTextWithoutStringMaterialization()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT 'héllo', 42, NULL";
+        using var reader = cmd.ExecuteReader();
+
+        Assert.True(reader.Read());
+        byte[] expected = Encoding.UTF8.GetBytes("héllo");
+        Assert.Equal(expected.Length, reader.GetUtf8ByteCount(0));
+        Assert.True(reader.GetUtf8Span(0).SequenceEqual(expected));
+
+        Span<byte> first = stackalloc byte[3];
+        Span<byte> second = stackalloc byte[3];
+        Assert.Equal(3, reader.GetUtf8Bytes(0, first));
+        Assert.Equal(3, reader.GetUtf8Bytes(0, 3, second));
+        Assert.True(first.SequenceEqual(expected.AsSpan(0, 3)));
+        Assert.True(second.SequenceEqual(expected.AsSpan(3)));
+
+        Assert.True(reader.GetUtf8Span(1).SequenceEqual("42"u8));
+        Assert.True(reader.GetUtf8Span(2).IsEmpty);
     }
 }
