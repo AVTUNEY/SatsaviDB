@@ -223,6 +223,21 @@ internal sealed class SatsaviStatement : IDisposable
         return m.Z?[..m.N];
     }
 
+    public ReadOnlySpan<byte> ColumnUtf8Span(int col)
+    {
+        if (!TryColSlot(col, out int slot))
+            return ReadOnlySpan<byte>.Empty;
+
+        ref var value = ref _v.PResultRow![slot];
+        if ((value.Flags & MemFlags.Null) != 0)
+            return ReadOnlySpan<byte>.Empty;
+        if ((value.Flags & MemFlags.Str) == 0)
+            VdbeMem.Stringify(ref value);
+        return value.Z is { } bytes
+            ? bytes.AsSpan(0, value.N)
+            : ReadOnlySpan<byte>.Empty;
+    }
+
     public int CopyColumnBytes(int col, int sourceOffset, Span<byte> destination)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(sourceOffset);

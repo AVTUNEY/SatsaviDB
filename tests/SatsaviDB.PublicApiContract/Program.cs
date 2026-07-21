@@ -50,7 +50,18 @@ internal static class PublicApiSmoke
             return 3;
         }
 
-        return reader.Read() ? 4 : 0;
+
+        ReadOnlySpan<byte> utf8 = reader.GetUtf8Span(1);
+        Span<byte> utf8Copy = stackalloc byte[utf8.Length];
+        if (!utf8.SequenceEqual("public-api"u8) ||
+            reader.GetUtf8ByteCount(1) != utf8.Length ||
+            reader.GetUtf8Bytes(1, utf8Copy) != utf8.Length ||
+            !utf8Copy.SequenceEqual(utf8))
+        {
+            return 4;
+        }
+
+        return reader.Read() ? 5 : 0;
     }
 }
 

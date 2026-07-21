@@ -44,6 +44,9 @@ internal static class Program
             new("allocation", "full_scan_typed", "SELECT id, category, amount, name FROM bench", CompareSqlite: false, TypedConsume: true),
             new("allocation", "wide_projection_typed", "SELECT id, category, amount, name, payload FROM bench", CompareSqlite: false, TypedConsume: true),
             new("allocation", "text_projection_typed", "SELECT name, payload FROM bench", CompareSqlite: false, TypedConsume: true),
+            new("allocation", "full_scan_utf8", "SELECT id, category, amount, name FROM bench", CompareSqlite: false, Utf8Consume: true),
+            new("allocation", "wide_projection_utf8", "SELECT id, category, amount, name, payload FROM bench", CompareSqlite: false, Utf8Consume: true),
+            new("allocation", "text_projection_utf8", "SELECT name, payload FROM bench", CompareSqlite: false, Utf8Consume: true),
             new("point", "indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777", MinimumRows: 777),
             new("point", "prepared_repeated", "SELECT amount FROM bench WHERE id = ?1", PreparedPointLookup: true),
             new("index", "where_selective", "SELECT id, amount FROM bench WHERE category = 7"),
@@ -1978,7 +1981,9 @@ internal static class Program
         using var reader = cmd.ExecuteReader();
         return benchmark.CountOnly
             ? CountRows(reader)
-            : benchmark.TypedConsume
+            : benchmark.Utf8Consume
+                ? ConsumeRowsUtf8(reader)
+                : benchmark.TypedConsume
                 ? ConsumeRowsTyped(reader)
                 : ConsumeRows(reader);
     }
@@ -2412,6 +2417,45 @@ internal static class Program
         return rows;
     }
 
+    private static long ConsumeRowsUtf8(SatsaviDataReader reader)
+    {
+        long rows = 0;
+        long checksum = ChecksumSeed;
+        while (reader.Read())
+        {
+            rows++;
+            long rowChecksum = MixChecksum(ChecksumSeed, 0x52);
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                rowChecksum = reader.GetColumnType(i) switch
+                {
+                    ColumnType.Null => MixChecksum(rowChecksum, 0),
+                    ColumnType.Integer => MixChecksum(
+                        MixChecksum(rowChecksum, 1), reader.GetInt64(i)),
+                    ColumnType.Float => MixChecksum(
+                        MixChecksum(rowChecksum, 2),
+                        BitConverter.DoubleToInt64Bits(reader.GetDouble(i))),
+                    ColumnType.Text => AddUtf8Checksum(rowChecksum, reader.GetUtf8Span(i)),
+                    _ => AddValueChecksum(rowChecksum, reader.GetValue(i)),
+                };
+            }
+            checksum = s_orderSensitiveChecksum
+                ? MixChecksum(checksum, rowChecksum)
+                : unchecked(checksum + MixChecksum(rowChecksum, 0x524F57));
+        }
+
+        s_lastResultChecksum = checksum;
+        return rows;
+    }
+
+    private static long AddUtf8Checksum(long checksum, ReadOnlySpan<byte> utf8)
+    {
+        checksum = MixChecksum(checksum, 3);
+        foreach (byte value in utf8)
+            checksum = MixChecksum(checksum, value);
+        return checksum;
+    }
+
     private static long AddTextChecksum(long checksum, string? text)
     {
         if (text == null)
@@ -2531,6 +2575,7 @@ internal static class Program
         bool CountOnly = false,
         bool PrepareOnly = false,
         bool TypedConsume = false,
+        bool Utf8Consume = false,
         int MinimumRows = 1);
 
     private sealed class BenchmarkOptions

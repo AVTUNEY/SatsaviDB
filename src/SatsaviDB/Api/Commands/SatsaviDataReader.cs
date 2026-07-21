@@ -254,6 +254,46 @@ public sealed class SatsaviDataReader : IDisposable
         return result;
     }
     /// <summary>
+    /// Gets the current value as a zero-copy UTF-8 span.
+    /// </summary>
+    /// <remarks>
+    /// The returned span is valid only until the next call to <see cref="Read"/>,
+    /// until this reader is disposed, or until its command is executed again.
+    /// Copy it when the bytes must outlive the current row.
+    /// </remarks>
+    public ReadOnlySpan<byte> GetUtf8Span(int ordinal)
+    {
+        ValidateValueOrdinal(ordinal);
+        return _stmt.ColumnUtf8Span(ordinal);
+    }
+    /// <summary>
+    /// Gets the UTF-8 byte length of the current value.
+    /// </summary>
+    public int GetUtf8ByteCount(int ordinal)
+    {
+        ValidateValueOrdinal(ordinal);
+        return _stmt.ColumnUtf8Span(ordinal).Length;
+    }
+    /// <summary>
+    /// Copies the current value's UTF-8 bytes into caller-provided storage.
+    /// </summary>
+    public int GetUtf8Bytes(int ordinal, Span<byte> destination)
+        => GetUtf8Bytes(ordinal, 0, destination);
+    /// <summary>
+    /// Copies the current value's UTF-8 bytes from an offset into caller-provided storage.
+    /// </summary>
+    public int GetUtf8Bytes(int ordinal, int sourceOffset, Span<byte> destination)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(sourceOffset);
+        ValidateValueOrdinal(ordinal);
+        ReadOnlySpan<byte> source = _stmt.ColumnUtf8Span(ordinal);
+        if (sourceOffset >= source.Length)
+            return 0;
+        int count = Math.Min(destination.Length, source.Length - sourceOffset);
+        source.Slice(sourceOffset, count).CopyTo(destination);
+        return count;
+    }
+    /// <summary>
     /// Gets a newly materialized blob value.
     /// </summary>
     /// <remarks>Use <see cref="GetBytes(int, Span{byte})"/> to read into caller-owned storage without allocating.</remarks>
