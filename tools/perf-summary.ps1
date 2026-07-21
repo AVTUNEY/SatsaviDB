@@ -298,6 +298,7 @@ $runtimeDescription = [System.Runtime.InteropServices.RuntimeInformation]::OSDes
 $runtimeArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
 $fingerprintSource = if ($InputCsv -eq "") {
     @(
+        "methodology=qualified-typed-write-floor-v3",
         "configuration=$Configuration", "dotnet=$dotnetVersion", "os=$runtimeDescription",
         "architecture=$runtimeArchitecture", "cpu=$cpuDescription", "processors=$([Environment]::ProcessorCount)",
         "rows=$Rows", "iterations=$Iterations", "warmup=$Warmup",
@@ -482,7 +483,7 @@ $report = [System.Text.StringBuilder]::new()
 [void]$report.AppendLine("- Runtime: .NET $dotnetVersion; $runtimeDescription; $runtimeArchitecture")
 [void]$report.AppendLine("- CPU: $cpuDescription; logical processors: $([Environment]::ProcessorCount)")
 [void]$report.AppendLine($(if ($InputCsv -eq "") {
-    "- Seed rows: $Rows; minimum iterations/sample: $Iterations; eligible read/prepare warmup floor: $MinimumWarmupMilliseconds ms; eligible read/prepare sample floor: $MinimumSampleMilliseconds ms"
+    "- Seed rows: $Rows; minimum iterations/sample: $Iterations; eligible read/prepare/write warmup floor: $MinimumWarmupMilliseconds ms; read/prepare sample floor: $MinimumSampleMilliseconds ms; qualified write floor: 100000 operations (capped for destructive writes)"
 } else {
     "- Input mode: imported CSV; seed size, warmup, isolation, and original scenario filter are not encoded in the legacy raw CSV"
 }))

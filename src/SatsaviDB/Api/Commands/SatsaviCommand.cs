@@ -21,6 +21,7 @@ public sealed class SatsaviCommand : IDisposable
     private bool _disposed;
     private bool _isDdlStatement;
     private bool _isDmlStatement;
+    private bool _isConnectionLocalPragma;
     private Action? _releaseReaderOperationCallback;
     private IDisposable? _readerWriterGate;
     private SatsaviConnection? _readerConnection;
@@ -77,6 +78,8 @@ public sealed class SatsaviCommand : IDisposable
                 _commandText = value;
                 _isDdlStatement = IsDdlStatement(value);
                 _isDmlStatement = IsDmlStatement(value);
+                _isConnectionLocalPragma = value.AsSpan().TrimStart().StartsWith(
+                    "PRAGMA", StringComparison.OrdinalIgnoreCase);
                 ReleaseReader();
                 ReleaseCompiled();
             }
@@ -190,23 +193,24 @@ public sealed class SatsaviCommand : IDisposable
         IDisposable? writerGate = null;
         try
         {
-        bool connectionLocalPragma = CommandText.TrimStart().StartsWith(
-            "PRAGMA", StringComparison.OrdinalIgnoreCase);
         if (!BypassOperationLease && RequiresWriterOwnership())
             writerGate = Connection!.EnterWriterGate(
-                retainForConnection: !_isDmlStatement && !connectionLocalPragma,
-                attachSharedStorage: !connectionLocalPragma);
+                retainForConnection: !_isDmlStatement && !_isConnectionLocalPragma,
+                attachSharedStorage: !_isConnectionLocalPragma);
         if (_compiled != null)
         {
             _compiled.InternalVdbe.Btree = Connection!.Btree;
             _compiled.InternalVdbe.Db = Connection;
         }
-        if (TryExecuteTclDirectNonQuery(out int tclChanges))
-            return tclChanges;
-        if (TryExecutePragmaDirectNonQuery(out int pragmaChanges))
-            return pragmaChanges;
-        if (TryExecuteScriptNonQuery(out int scriptChanges))
-            return scriptChanges;
+        if (_compiled == null || !_isDmlStatement)
+        {
+            if (TryExecuteTclDirectNonQuery(out int tclChanges))
+                return tclChanges;
+            if (TryExecutePragmaDirectNonQuery(out int pragmaChanges))
+                return pragmaChanges;
+            if (TryExecuteScriptNonQuery(out int scriptChanges))
+                return scriptChanges;
+        }
 
         EnsureCompiled();
         BindParameters(_compiled!);
@@ -448,8 +452,6 @@ public sealed class SatsaviCommand : IDisposable
             connection?.NoteDataChange();
             connection?.InvalidateFtsCaches();
             QueryResultCache.Invalidate();
-            GlobalConfig.Instance.QueryPlanCache.Clear();
-            connection?.ClearQueryPlanCache();
         }
 
         if (planAffecting)
@@ -613,6 +615,7 @@ public sealed class SatsaviCommand : IDisposable
         _commandText = string.Empty;
         _isDdlStatement = false;
         _isDmlStatement = false;
+        _isConnectionLocalPragma = false;
         BypassOperationLease = false;
         _releaseReaderOperationCallback = null;
         _readerWriterGate?.Dispose();

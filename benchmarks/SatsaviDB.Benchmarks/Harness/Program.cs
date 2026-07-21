@@ -13,6 +13,7 @@ namespace SatsaviDB.Benchmarks;
 
 internal static class Program
 {
+    private const int QualifiedWriteMinimumIterations = 100_000;
     private static long s_writeSequence;
     [ThreadStatic]
     private static long s_lastResultChecksum;
@@ -903,9 +904,31 @@ internal static class Program
 
         if (preparedCommand != null && benchmark.ParameterizedWrite)
         {
-            int warmupIterations = Math.Max(options.WarmupIterations, 32);
-            for (int i = 0; i < warmupIterations; i++)
+            int minimumWarmupIterations = Math.Max(options.WarmupIterations, 32);
+            int minimumWarmupMilliseconds = IsQualifiedWriteBenchmark(benchmark)
+                ? options.MinimumWarmupMilliseconds
+                : 0;
+            int warmupCycleLength = GetMeaningfulWriteIterationLimit(
+                benchmark, options.Rows);
+            int warmed = 0;
+            int warmedInCycle = 0;
+            var warmupStopwatch = Stopwatch.StartNew();
+            while (warmed < minimumWarmupIterations ||
+                   warmupStopwatch.Elapsed.TotalMilliseconds <
+                   minimumWarmupMilliseconds)
+            {
+                if (warmedInCycle >= warmupCycleLength)
+                {
+                    ResetMutableBenchmark(conn, benchmark, options.Rows);
+                    s_writeSequence = 0;
+                    warmedInCycle = 0;
+                }
                 _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+                warmed++;
+                warmedInCycle++;
+            }
+            effectiveWarmupIterations = warmed;
+            effectiveWarmupMilliseconds = warmupStopwatch.Elapsed.TotalMilliseconds;
             ResetMutableBenchmark(conn, benchmark, options.Rows);
             s_writeSequence = 0;
         }
@@ -1352,9 +1375,31 @@ internal static class Program
 
         if (preparedCommand != null && benchmark.ParameterizedWrite)
         {
-            int warmupIterations = Math.Max(options.WarmupIterations, 32);
-            for (int i = 0; i < warmupIterations; i++)
+            int minimumWarmupIterations = Math.Max(options.WarmupIterations, 32);
+            int minimumWarmupMilliseconds = IsQualifiedWriteBenchmark(benchmark)
+                ? options.MinimumWarmupMilliseconds
+                : 0;
+            int warmupCycleLength = GetMeaningfulWriteIterationLimit(
+                benchmark, options.Rows);
+            int warmed = 0;
+            int warmedInCycle = 0;
+            var warmupStopwatch = Stopwatch.StartNew();
+            while (warmed < minimumWarmupIterations ||
+                   warmupStopwatch.Elapsed.TotalMilliseconds <
+                   minimumWarmupMilliseconds)
+            {
+                if (warmedInCycle >= warmupCycleLength)
+                {
+                    ResetMutableBenchmark(conn, benchmark, options.Rows);
+                    s_writeSequence = 0;
+                    warmedInCycle = 0;
+                }
                 _ = ExecutePreparedNonQueryOnce(preparedCommand, benchmark, options);
+                warmed++;
+                warmedInCycle++;
+            }
+            effectiveWarmupIterations = warmed;
+            effectiveWarmupMilliseconds = warmupStopwatch.Elapsed.TotalMilliseconds;
             ResetMutableBenchmark(conn, benchmark, options.Rows);
             s_writeSequence = 0;
         }
@@ -1546,16 +1591,25 @@ internal static class Program
         int warmupIterations,
         double warmupMilliseconds)
     {
+        if (IsQualifiedWriteBenchmark(benchmark))
+        {
+            return Math.Min(
+                Math.Max(options.Iterations, QualifiedWriteMinimumIterations),
+                GetMeaningfulWriteIterationLimit(benchmark, options.Rows));
+        }
+
         if (!UsesDurationFloor(benchmark) || options.MinimumSampleMilliseconds <= 0 ||
             warmupIterations <= 0 || warmupMilliseconds <= 0)
             return options.Iterations;
 
         double projected = Math.Ceiling(
             options.MinimumSampleMilliseconds * warmupIterations / warmupMilliseconds);
-        return Math.Clamp(
+        int measuredIterations = Math.Clamp(
             Math.Max(options.Iterations, (int)Math.Min(projected, 2_000_000)),
             1,
             2_000_000);
+        return Math.Min(measuredIterations,
+            GetMeaningfulWriteIterationLimit(benchmark, options.Rows));
     }
 
     private static (long Rows, long Checksum) ValidateSatsaviBenchmark(
@@ -1704,6 +1758,28 @@ internal static class Program
            !benchmark.SchemaOpen &&
            !benchmark.WalRecoveryOpen &&
            !benchmark.ConcurrentWrite;
+
+    private static bool IsQualifiedWriteBenchmark(BenchmarkCase benchmark)
+        => benchmark.Name is
+            "insert_prepared" or
+            "update_indexed" or
+            "delete_indexed" or
+            "update_rowid_pk" or
+            "delete_rowid_pk" or
+            "update_secondary_indexed" or
+            "update_secondary_index_key" or
+            "delete_secondary_indexed" or
+            "unique_insert" or
+            "foreign_key_insert";
+
+    private static int GetMeaningfulWriteIterationLimit(
+        BenchmarkCase benchmark, int rows)
+        => benchmark.Name switch
+        {
+            "delete_indexed" or "delete_rowid_pk" => Math.Max(1, rows),
+            "delete_secondary_indexed" => Math.Max(1, Math.Min(rows, 257)),
+            _ => 2_000_000,
+        };
 
     private static long ExecutePreparedReadOnce(
         SatsaviCommand command,
@@ -2224,6 +2300,40 @@ internal static class Program
     {
         long sequence = ++s_writeSequence;
 
+        if (benchmark.Name == "insert_prepared")
+        {
+            long rowId = 1_000_000 + sequence;
+            int category = (int)(sequence & 31);
+            int amount = (int)((sequence * 37) % 1000);
+            string name = "write-" + sequence;
+            if (cmd.Parameters.Count == 0)
+            {
+                cmd.Parameters.AddWithValue("?1", rowId);
+                cmd.Parameters.AddWithValue("?2", category);
+                cmd.Parameters.AddWithValue("?3", amount);
+                cmd.Parameters.AddWithValue("?4", name);
+            }
+            else
+            {
+                cmd.Parameters[0].SetInt64(rowId);
+                cmd.Parameters[1].SetInt32(category);
+                cmd.Parameters[2].SetInt32(amount);
+                cmd.Parameters[3].SetText(name);
+            }
+            return;
+        }
+
+        if (benchmark.Name is "update_indexed" or "delete_indexed" or
+            "update_rowid_pk" or "delete_rowid_pk")
+        {
+            int existingId = 1 + (int)(sequence % Math.Max(1, options.Rows));
+            if (cmd.Parameters.Count == 0)
+                cmd.Parameters.AddWithValue("?1", existingId);
+            else
+                cmd.Parameters[0].SetInt32(existingId);
+            return;
+        }
+
         if (benchmark.Name is "update_secondary_indexed" or "update_secondary_index_key" or
             "delete_secondary_indexed")
         {
@@ -2250,6 +2360,23 @@ internal static class Program
             {
                 cmd.Parameters[0].SetInt64(rowId);
                 cmd.Parameters[1].SetText(uniqueName);
+            }
+            return;
+        }
+
+        if (benchmark.Name == "foreign_key_insert")
+        {
+            long rowId = 1_000_000 + sequence;
+            int parentId = 1 + (int)(sequence % 32);
+            if (cmd.Parameters.Count == 0)
+            {
+                cmd.Parameters.AddWithValue("?1", rowId);
+                cmd.Parameters.AddWithValue("?2", parentId);
+            }
+            else
+            {
+                cmd.Parameters[0].SetInt64(rowId);
+                cmd.Parameters[1].SetInt32(parentId);
             }
             return;
         }

@@ -31,14 +31,20 @@ to stay within 5% for every measured engine. Engine launch order is alternated
 across scenarios (and across samples in `sample` isolation) to balance thermal and
 scheduling order effects. Unstable measurements are marked inconclusive
 and excluded from win/loss and regression rankings. Allocations are normalized per
-measured operation. Eligible read and prepare warmup/measurement paths each target
-at least 500 ms by default, choosing a fixed iteration count before allocation
+measured operation. Eligible read, prepare, and qualified prepared-write warmup paths
+target at least 500 ms by default. Read and prepare measurements choose a fixed
+iteration count before allocation
 measurement so the timing sample buffer is outside the allocation boundary. This
 ensures sub-millisecond
 operations reach steady state and are not dominated by timer granularity or brief
-scheduler interruptions. Prepared reads warm the same prepared execution path that
-is measured. Stateful write tables are restored before warmup, validation, and each
-measured run.
+scheduler interruptions. Qualified prepared writes use the same deterministic
+100,000-operation measurement floor for both engines rather than engine-specific
+adaptive counts. SatsaviDB qualified writes use typed parameter setters so the
+measurement represents the allocation-conscious prepared API rather than boxed
+`object` assignment. Prepared reads and writes warm the same execution path that is
+measured. Destructive write samples are capped at their meaningful row/key count so
+completed deletes cannot turn the remainder of a sample into no-op timings. Stateful
+write tables are restored before warmup, validation, and each measured run.
 
 ```powershell
 tools/perf-summary.ps1 `

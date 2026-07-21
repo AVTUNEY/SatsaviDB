@@ -1078,7 +1078,9 @@ public sealed partial class SatsaviConnection : IDisposable
                 "Concurrent operations on one SatsaviConnection are not supported. Use a separate connection per concurrent operation.");
         try
         {
-            ResourceLimits.Validate();
+            // SatsaviResourceLimits validates every mutation in its setters.
+            // Rechecking all SQL limits here adds work to every prepared step
+            // without protecting an additional state transition.
             _executionMemory.BeginQuery();
         }
         catch

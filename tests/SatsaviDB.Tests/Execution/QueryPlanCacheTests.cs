@@ -74,6 +74,31 @@ public sealed class QueryPlanCacheTests : IDisposable
     }
 
     [Fact]
+    public void CacheIsPreservedOnDml_AndCachedPlanReadsFreshRows()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE dml_cache(id INT PRIMARY KEY, value TEXT)");
+        DbHelper.Exec(_conn, "INSERT INTO dml_cache VALUES(1, 'before')");
+
+        var cache = _conn.QueryPlanCache;
+        cache.Clear();
+        var before = DbHelper.Query(
+            _conn, "SELECT id, value FROM dml_cache ORDER BY id");
+        Assert.Single(before);
+        Assert.Equal(["1", "before"], before[0]);
+        Assert.Equal(1, cache.GetStats().Size);
+
+        DbHelper.Exec(_conn, "INSERT INTO dml_cache VALUES(2, 'after')");
+
+        Assert.Equal(1, cache.GetStats().Size);
+        var after = DbHelper.Query(
+            _conn, "SELECT id, value FROM dml_cache ORDER BY id");
+        Assert.Equal(2, after.Count);
+        Assert.Equal(["1", "before"], after[0]);
+        Assert.Equal(["2", "after"], after[1]);
+        Assert.Equal(1, cache.GetStats().Hits);
+    }
+
+    [Fact]
     public void SchemaNormalization_IgnoresWhitespace()
     {
         var sql1 = "SELECT * FROM t1 WHERE id = 1";
