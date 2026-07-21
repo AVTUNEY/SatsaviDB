@@ -33,8 +33,11 @@ internal sealed partial class VdbeExecutor
     }
 
     private void ExecuteCount(in VdbeOp op, Mem[] registers)
+        => registers[op.P2].SetInt64(ReadCount(op.P1));
+
+    private long ReadCount(int cursorNumber)
     {
-        var cursor = _v.Cursor(op.P1);
+        var cursor = _v.Cursor(cursorNumber);
         long count = 0;
         if (cursor != null)
         {
@@ -68,6 +71,6 @@ internal sealed partial class VdbeExecutor
             }
         }
 
-        registers[op.P2].SetInt64(count);
+        return count;
     }
 }

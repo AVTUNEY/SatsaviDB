@@ -619,6 +619,51 @@ public class HashJoinIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void PreparedRowidJoinColumnCache_IsInvalidatedAfterMutation()
+    {
+        using var conn = CreateTestDb();
+        using (var setup = conn.CreateCommand())
+        {
+            setup.CommandText = "CREATE TABLE outer_cache_rows (id INTEGER PRIMARY KEY, category INTEGER)";
+            setup.ExecuteNonQuery();
+            setup.CommandText = "CREATE TABLE cache_lookup (category INTEGER PRIMARY KEY, label TEXT)";
+            setup.ExecuteNonQuery();
+            setup.CommandText = "INSERT INTO outer_cache_rows VALUES (1,1),(2,1),(3,2),(4,2),(5,1),(6,2)";
+            setup.ExecuteNonQuery();
+            setup.CommandText = "INSERT INTO cache_lookup VALUES (1,'old-one'),(2,'old-two')";
+            setup.ExecuteNonQuery();
+        }
+
+        using var query = conn.CreateCommand();
+        query.CommandText = """
+            SELECT o.id, l.label
+            FROM outer_cache_rows o
+            JOIN cache_lookup l ON l.category = o.category
+            WHERE o.id >= 1 AND o.id < 7
+            """;
+        query.Prepare();
+
+        using (var reader = query.ExecuteReader())
+        {
+            while (reader.Read())
+                Assert.StartsWith("old-", reader.GetString(1));
+        }
+
+        using (var update = conn.CreateCommand())
+        {
+            update.CommandText = "UPDATE cache_lookup SET label = 'new-one' WHERE category = 1";
+            update.ExecuteNonQuery();
+        }
+
+        using var refreshed = query.ExecuteReader();
+        var labels = new List<string>();
+        while (refreshed.Read())
+            labels.Add(refreshed.GetString(1));
+        Assert.Equal(3, labels.Count(label => label == "new-one"));
+        Assert.Equal(3, labels.Count(label => label == "old-two"));
+    }
+
+    [Fact]
     public void HashJoinWithNullValues()
     {
         using var conn = CreateTestDb();

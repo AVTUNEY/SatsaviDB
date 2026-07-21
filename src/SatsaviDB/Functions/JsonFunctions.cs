@@ -26,7 +26,6 @@ internal static class JsonFunctions
         internal string? Value;
     }
 
-    private static readonly JsonSerializerOptions s_jsonOpts = new() { WriteIndented = false };
     private static readonly ConcurrentDictionary<string, (bool isIndex, string? key, int index)[]>
         s_pathCache = new(StringComparer.Ordinal);
     internal static void RegisterAll()
@@ -387,10 +386,10 @@ internal static class JsonFunctions
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
         {
             string s = Encoding.UTF8.GetString(m.Z, 0, m.N);
-            return JsonSerializer.Serialize(s);
+            return JsonValueWriter.Serialize(s);
         }
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
-            return JsonSerializer.Serialize(Convert.ToBase64String(m.Z, 0, m.N));
+            return JsonValueWriter.Serialize(Convert.ToBase64String(m.Z, 0, m.N));
         return "null";
     }
 
@@ -527,7 +526,7 @@ internal static class JsonFunctions
         {
             if (i > 0) sb.Append(',');
             string key = MemStr(args[i]) ?? "";
-            sb.Append(JsonSerializer.Serialize(key));
+            JsonValueWriter.AppendQuoted(sb, key);
             sb.Append(':');
             sb.Append(MemToJsonValue(args[i + 1]));
         }
@@ -631,7 +630,7 @@ internal static class JsonFunctions
             foreach (var prop in el.EnumerateObject())
             {
                 if (!first) sb.Append(',');
-                sb.Append(JsonSerializer.Serialize(prop.Name));
+                JsonValueWriter.AppendQuoted(sb, prop.Name);
                 first = false;
             }
             sb.Append(']');
@@ -831,8 +830,7 @@ internal static class JsonFunctions
 
     private static string SerializeNode(object? node)
     {
-        var opts = s_jsonOpts;
-        return JsonSerializer.Serialize(node, opts);
+        return JsonValueWriter.Serialize(node);
     }
 
     private static List<object?> ToList<T>(IEnumerable<T> src)
@@ -854,7 +852,7 @@ internal static class JsonFunctions
                 else ctx.SetDouble(el.GetDouble());
                 break;
             case JsonValueKind.String:
-                ctx.SetText(JsonSerializer.Serialize(el.GetString()));
+                ctx.SetText(JsonValueWriter.Serialize(el.GetString()));
                 break;
             default:
                 ctx.SetText(el.GetRawText());
@@ -931,9 +929,9 @@ internal static class JsonFunctions
                     int idx = 0;
                     foreach (var prop in el.EnumerateObject())
                     {
-                        sb.Append(padInner)
-                          .Append(JsonSerializer.Serialize(prop.Name))
-                          .Append(": ")
+                        sb.Append(padInner);
+                        JsonValueWriter.AppendQuoted(sb, prop.Name);
+                        sb.Append(": ")
                           .Append(PrettyPrint(prop.Value, indent, depth + 1));
                         if (idx < count - 1) sb.Append(',');
                         sb.Append('\n');

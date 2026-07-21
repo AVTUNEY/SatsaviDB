@@ -16,7 +16,12 @@ public sealed partial class SatsaviConnection
     internal ResultCode RefreshReadSnapshot(out bool schemaChanged)
     {
         schemaChanged = false;
-        if (_btree == null || InExplicitTransaction) return ResultCode.OK;
+        // A private in-memory database cannot receive commits from another
+        // connection, so reacquiring its pager snapshot for every statement is
+        // pure overhead. Changes made by this connection already update its
+        // schema and logical storage state synchronously.
+        if (_btree == null || InExplicitTransaction || _openedDataSource == ":memory:")
+            return ResultCode.OK;
 
         var rc = _btree.AcquireStatementSnapshot();
         if (rc != ResultCode.OK) return rc;

@@ -29,6 +29,7 @@ internal sealed partial class VdbeExecutor
     private sealed class GroupAggState
     {
         public readonly Dictionary<RowFingerprint, GroupAggEntry> Buckets = new();
+        public readonly Dictionary<long, GroupAggEntry> IntegerBuckets = new();
         public readonly List<GroupAggEntry> Entries = new();
         public int ReadIndex = -1;
         public ExecutionMemoryBudget? MemoryBudget;
@@ -62,6 +63,23 @@ internal sealed partial class VdbeExecutor
             state = NewGroupAggState();
             _groupAggStates[spec.StateId] = state;
         }
+
+        if (spec.DirectCursor >= 0 &&
+            TryStepDirectSingleIntegerGroupAgg(spec, state, aMem, keyBase, argBase))
+        {
+            return;
+        }
+
+        StepGroupAggCore(spec, state, aMem, keyBase, argBase);
+    }
+
+    private void StepGroupAggCore(
+        GroupAggSpec spec,
+        GroupAggState state,
+        Mem[] aMem,
+        int keyBase,
+        int argBase)
+    {
 
         var keys = aMem.AsSpan(keyBase, spec.KeyCount);
         var fp = MakeRowFingerprint(keys);
@@ -131,6 +149,115 @@ internal sealed partial class VdbeExecutor
             agg.ArgCount = fn.ArgCount;
             func.Step(agg, stepArgsBuf);
         }
+    }
+
+    private bool TryStepDirectSingleIntegerGroupAgg(
+        GroupAggSpec spec,
+        GroupAggState state,
+        Mem[] registers,
+        int keyBase,
+        int argumentBase)
+    {
+        var cursor = _v.Cursor(spec.DirectCursor);
+        if (cursor == null || cursor.NullRow)
+            return false;
+
+        if (!TryReadTwoInt64ColumnsLocalNoCache(
+                cursor,
+                spec.DirectKeyColumn,
+                spec.DirectArgumentColumn,
+                out bool keyNull,
+                out long key,
+                out bool argumentNull,
+                out long argument))
+        {
+            if (!TryReadTwoColumnsFast(
+                    cursor,
+                    spec.DirectKeyColumn,
+                    ref registers[keyBase],
+                    spec.DirectArgumentColumn,
+                    ref registers[argumentBase],
+                    _v.CacheCtr))
+            {
+                return false;
+            }
+
+            StepGroupAggCore(spec, state, registers, keyBase, argumentBase);
+            return true;
+        }
+
+        if (keyNull)
+        {
+            registers[keyBase].SetNull();
+            if (argumentNull) registers[argumentBase].SetNull();
+            else registers[argumentBase].SetInt64(argument);
+            StepGroupAggCore(spec, state, registers, keyBase, argumentBase);
+            return true;
+        }
+
+        if (!state.IntegerBuckets.TryGetValue(key, out var entry))
+        {
+            registers[keyBase].SetInt64(key);
+            if (argumentNull) registers[argumentBase].SetNull();
+            else registers[argumentBase].SetInt64(argument);
+            StepGroupAggCore(spec, state, registers, keyBase, argumentBase);
+
+            var fingerprint = MakeRowFingerprint(registers.AsSpan(keyBase, 1));
+            if (!state.Buckets.TryGetValue(fingerprint, out entry))
+                return true;
+            while (entry != null &&
+                   !GroupAggKeysEqual(entry.Keys!, entry.KeyCount,
+                       registers.AsSpan(keyBase, 1)))
+            {
+                entry = entry.CollisionNext;
+            }
+            if (entry == null)
+                return true;
+            state.IntegerBuckets[key] = entry;
+            return true;
+        }
+
+        switch (spec.FastShape)
+        {
+            case GroupAggFastShape.CountSumDerivedAvg:
+                entry.Aggs![0].Long0++;
+                if (!argumentNull)
+                    StepGroupAggSumInt64(entry.Aggs[1], argument);
+                return true;
+
+            case GroupAggFastShape.CountAvgMinMaxSum:
+                entry.Aggs![0].Long0++;
+                if (!argumentNull)
+                {
+                    ref Mem argumentMem = ref registers[argumentBase];
+                    argumentMem.SetInt64(argument);
+                    StepGroupAggAvg(entry.Aggs[1], in argumentMem);
+                    StepGroupAggMinMax(entry.Aggs[2], in argumentMem, isMax: false);
+                    StepGroupAggMinMax(entry.Aggs[3], in argumentMem, isMax: true);
+                    StepGroupAggSumInt64(entry.Aggs[4], argument);
+                }
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void StepGroupAggSumInt64(SatsaviAggContext aggregate, long value)
+    {
+        aggregate.Bool1 = true;
+        aggregate.Long1++;
+        if (!aggregate.Bool2)
+        {
+            try
+            {
+                aggregate.Long0 = checked(aggregate.Long0 + value);
+            }
+            catch (OverflowException)
+            {
+                aggregate.Bool2 = true;
+            }
+        }
+        aggregate.Double0 += value;
     }
 
     private bool RewindGroupAgg(int stateId)
@@ -497,6 +624,7 @@ internal sealed partial class VdbeExecutor
         }
 
         state.Buckets.Clear();
+        state.IntegerBuckets.Clear();
         state.Entries.Clear();
         state.ReadIndex = -1;
         state.MemoryBudget?.Release(state.ReservedBytes);

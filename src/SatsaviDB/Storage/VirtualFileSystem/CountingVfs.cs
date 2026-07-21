@@ -293,5 +293,5 @@ public readonly record struct CountingVfsSnapshot(
             right.UnlockCalls - left.UnlockCalls,
             right.BytesRead - left.BytesRead,
             right.BytesWritten - left.BytesWritten,
-            Math.Max(0, right.MaxObservedFileSize - left.MaxObservedFileSize));
+            right.MaxObservedFileSize);
 }

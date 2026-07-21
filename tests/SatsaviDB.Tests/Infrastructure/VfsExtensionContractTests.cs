@@ -110,6 +110,18 @@ public sealed class VfsExtensionContractTests
     }
 
     [Fact]
+    public void CountingSnapshotDifference_PreservesAbsoluteMaximumFileSize()
+    {
+        var before = new CountingVfsSnapshot { WriteCalls = 5, MaxObservedFileSize = 4_096 };
+        var after = new CountingVfsSnapshot { WriteCalls = 8, MaxObservedFileSize = 16_384 };
+
+        CountingVfsSnapshot difference = after - before;
+
+        Assert.Equal(3, difference.WriteCalls);
+        Assert.Equal(16_384, difference.MaxObservedFileSize);
+    }
+
+    [Fact]
     public void ReadOnlyOpenOfMissingFile_ReturnsCantOpenWithoutCreatingFile()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_VfsContract_{Guid.NewGuid():N}");

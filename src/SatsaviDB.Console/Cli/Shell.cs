@@ -10,6 +10,7 @@ namespace SatsaviDB.Cli;
 
 public sealed class Shell : IDisposable
 {
+    private const string ProductVersion = "1.0.0-preview.1";
 
 
     private SatsaviConnection? _conn;
@@ -105,7 +106,7 @@ public sealed class Shell : IDisposable
                     if (++i < args.Length) _nullValue = args[i];
                     break;
                 case "--version":
-                    Console.WriteLine("satsavi 1.0.0 (SatsaviDB pure-C# engine)");
+                    Console.WriteLine($"satsavi {ProductVersion} (SatsaviDB pure-C# engine)");
                     return 0;
                 case "--help":
                 case "-h":
@@ -174,7 +175,7 @@ public sealed class Shell : IDisposable
     private int Repl()
     {
         var dbLabel = _dbPath == ":memory:" ? "(memory)" : Path.GetFileName(_dbPath);
-        Console.WriteLine(Bold($"satsavi 1.0.0") + Dim($"  •  {dbLabel}  •  .help for help  •  .quit to exit"));
+        Console.WriteLine(Bold($"satsavi {ProductVersion}") + Dim($"  •  {dbLabel}  •  .help for help  •  .quit to exit"));
         Console.WriteLine();
 
         var sb = new StringBuilder();

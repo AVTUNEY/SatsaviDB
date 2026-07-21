@@ -152,7 +152,22 @@ internal sealed class SatsaviStatement : IDisposable
         slot = -1; return false;
     }
 
-    public object? ColumnValue(int col) => TryColSlot(col, out int s) ? _v.PResultRow![s].ToObject() : null;
+    public object? ColumnValue(int col)
+    {
+        if (!TryColSlot(col, out int slot))
+            return null;
+
+        ref var value = ref _v.PResultRow![slot];
+        if ((value.Flags & MemFlags.Null) != 0) return null;
+        if ((value.Flags & MemFlags.IntReal) != 0) return (double)value.I;
+        if ((value.Flags & MemFlags.Int) != 0) return BoxedInt64Cache.Box(value.I);
+        if ((value.Flags & MemFlags.Real) != 0) return value.R;
+        if ((value.Flags & MemFlags.Str) != 0)
+            return value.Z != null ? DecodeColumnText(in value) : string.Empty;
+        if ((value.Flags & MemFlags.Blob) != 0)
+            return value.Z != null ? value.Z[..value.N] : Array.Empty<byte>();
+        return null;
+    }
 
     public long ColumnInt64(int col)
     {
@@ -312,5 +327,25 @@ internal sealed class TextDecodeCache
                 hash = hash * 31 + bytes[i];
             return hash;
         }
+    }
+}
+
+internal static class BoxedInt64Cache
+{
+    private const int Minimum = -1;
+    private const int Maximum = 1024;
+    private static readonly object[] Values = CreateValues();
+
+    public static object Box(long value)
+        => value is >= Minimum and <= Maximum
+            ? Values[(int)value - Minimum]
+            : value;
+
+    private static object[] CreateValues()
+    {
+        var values = new object[Maximum - Minimum + 1];
+        for (int value = Minimum; value <= Maximum; value++)
+            values[value - Minimum] = (long)value;
+        return values;
     }
 }

@@ -20,6 +20,13 @@ internal static partial class PhysicalSelectCompiler
         Dictionary<(int Cursor, int Column), int>? columnRegs = null,
         List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)>? hiddenWrappedAggs = null)
     {
+        if (groupAggSpec.DirectCursor >= 0)
+        {
+            b.AddOp4(Opcode.GroupAggStep, groupAggStateId, groupKeyBase, groupArgBase,
+                new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
+            return;
+        }
+
         for (int k = 0; k < nGroupBy; k++)
         {
             if (columnRegs != null)
@@ -77,6 +84,8 @@ internal static partial class PhysicalSelectCompiler
         int groupAggStateId = cursorCount++;
         var groupAggSpec = BuildGroupAggSpec(groupAggStateId, nGroupBy, resultExprs,
             aggInfoList, groupKeyResultColumns, hiddenWrappedAggs);
+        ConfigureDirectSingleTableGroupAgg(sel, ctx, cursorMap, resultExprs,
+            hiddenWrappedAggs, groupAggSpec);
 
         b.AddOp4(Opcode.GroupAggOpen, groupAggStateId, 0, 0,
             new P4Union { P = groupAggSpec }, P4Type.GroupAggSpec);
@@ -114,6 +123,67 @@ internal static partial class PhysicalSelectCompiler
         EmitGroupAggResults(sel, resultBase, nCols, groupAggStateId, ctx, b, groupAggSpec,
             hashHavingMap, aggOutSorterCur, nAggOrderBy, aggOutSortBase, sel.OrderBy,
             aggLimitReg, aggOffsetReg, hashHavingExprMap);
+    }
+
+    private static void ConfigureDirectSingleTableGroupAgg(
+        Select sel,
+        CompileContext ctx,
+        List<(int cursor, int endLabel)> cursorMap,
+        List<ResultColumn> resultExprs,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        GroupAggSpec spec)
+    {
+        if (cursorMap.Count != 1 ||
+            ctx.Tables.Count != 1 ||
+            ctx.Tables[0].Table.IsFts5 ||
+            ctx.Tables[0].Table.IsRTree ||
+            ctx.Tables[0].Table.IsFts5Vocab ||
+            spec.KeyCount != 1 ||
+            spec.ArgSlotCount != 1 ||
+            spec.FastShape == GroupAggFastShape.None ||
+            sel.GroupBy is not { Count: 1 } ||
+            sel.GroupBy[0].Kind != ExprKind.Column)
+        {
+            return;
+        }
+
+        var (keyCursor, keyColumn, keyInfo) = ctx.ResolveColumnFull(
+            sel.GroupBy[0].TableName, sel.GroupBy[0].Name ?? "");
+        if (keyCursor != cursorMap[0].cursor || keyInfo == null ||
+            keyInfo.IsGenerated || keyInfo.DefaultExpr != null)
+        {
+            return;
+        }
+
+        Expr? argument = null;
+        foreach (var fn in spec.Functions)
+        {
+            if (fn.ArgCount == 0)
+                continue;
+            if (fn.ArgCount != 1 || fn.ArgOffset != 0)
+                return;
+
+            Expr aggregate = fn.ResultColumnIndex < resultExprs.Count
+                ? resultExprs[fn.ResultColumnIndex].Expression!
+                : hiddenWrappedAggs[fn.ResultColumnIndex - resultExprs.Count].aggExpr;
+            if (aggregate.Args is not { Count: > 0 } || aggregate.Args[0].Kind != ExprKind.Column)
+                return;
+            argument ??= aggregate.Args[0];
+        }
+
+        if (argument == null)
+            return;
+        var (argumentCursor, argumentColumn, argumentInfo) = ctx.ResolveColumnFull(
+            argument.TableName, argument.Name ?? "");
+        if (argumentCursor != keyCursor || argumentInfo == null ||
+            argumentInfo.IsGenerated || argumentInfo.DefaultExpr != null)
+        {
+            return;
+        }
+
+        spec.DirectCursor = keyCursor;
+        spec.DirectKeyColumn = keyColumn;
+        spec.DirectArgumentColumn = argumentColumn;
     }
 
     private static bool TryEmitFastRowidJoinGroupedAggregate(

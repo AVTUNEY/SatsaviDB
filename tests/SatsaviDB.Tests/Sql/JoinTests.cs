@@ -463,6 +463,41 @@ public class JoinTests : IDisposable
     }
 
     [Fact]
+    public void PreparedRowidRangeJoin_ReusesPayloadLayoutAndInvalidatesAfterUpdate()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE cached_users (id INTEGER PRIMARY KEY, name TEXT, note TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE cached_events (id INTEGER PRIMARY KEY, user_id INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO cached_users VALUES (1, 'one', 'x'), (2, 'two', 'y')");
+        DbHelper.Exec(_conn, "INSERT INTO cached_events VALUES (10, 1), (11, 2), (12, 1), (13, 2)");
+
+        using var command = _conn.CreateCommand();
+        command.CommandText = """
+            SELECT e.id, u.name
+            FROM cached_events e
+            JOIN cached_users u ON u.id = e.user_id
+            WHERE e.id >= 10 AND e.id < 14
+            ORDER BY e.id
+        """;
+        command.Prepare();
+
+        List<string> ReadNames()
+        {
+            var names = new List<string>();
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                names.Add(reader.GetString(1)!);
+            return names;
+        }
+
+        Assert.Equal(["one", "two", "one", "two"], ReadNames());
+        Assert.Equal(["one", "two", "one", "two"], ReadNames());
+
+        DbHelper.Exec(_conn, "UPDATE cached_users SET name = 'updated' WHERE id = 1");
+
+        Assert.Equal(["updated", "two", "updated", "two"], ReadNames());
+    }
+
+    [Fact]
     public void SelectiveInnerJoinFilter_CoveringOuterIndexAvoidsOuterTableLookup()
     {
         DbHelper.Exec(_conn, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");

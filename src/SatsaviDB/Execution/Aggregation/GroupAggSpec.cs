@@ -38,4 +38,7 @@ internal sealed class GroupAggSpec
     public required GroupAggFuncSpec[] Functions { get; init; }
     public required int[] GroupKeyResultColumns { get; init; }
     public GroupAggFastShape FastShape { get; init; }
+    public int DirectCursor { get; set; } = -1;
+    public int DirectKeyColumn { get; set; } = -1;
+    public int DirectArgumentColumn { get; set; } = -1;
 }

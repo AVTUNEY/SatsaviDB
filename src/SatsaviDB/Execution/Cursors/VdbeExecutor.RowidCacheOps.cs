@@ -44,6 +44,8 @@ internal sealed partial class VdbeExecutor
                 cur.RowidExistsCacheValues = null;
                 cur.RowidPayloadCacheKeys = null;
                 cur.RowidPayloadCacheRows = null;
+                cur.RowidPayloadCacheHeaders = null;
+                cur.ClearRowidColumnCache();
                 cur.SmallRowidSetValid = false;
                 cur.SmallRowidSetLength = 0;
                 cur.SmallRowidSetDense = false;
@@ -71,6 +73,9 @@ internal sealed partial class VdbeExecutor
             {
                 keys[slot] = 0;
                 rows[slot] = null;
+                if (cur.RowidPayloadCacheHeaders != null)
+                    cur.RowidPayloadCacheHeaders[slot] = null;
+                cur.InvalidateRowidColumnCache(rowid);
             }
         }
     }
@@ -101,6 +106,8 @@ internal sealed partial class VdbeExecutor
 
         cur.RowidPayloadCacheKeys[slot] = rowid;
         cur.RowidPayloadCacheRows[slot] = null;
+        if (cur.RowidPayloadCacheHeaders != null)
+            cur.RowidPayloadCacheHeaders[slot] = null;
         return false;
     }
 
@@ -125,6 +132,44 @@ internal sealed partial class VdbeExecutor
         int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
         cur.RowidPayloadCacheKeys[slot] = rowid;
         cur.RowidPayloadCacheRows[slot] = row;
+        if (cur.RowidPayloadCacheHeaders != null)
+            cur.RowidPayloadCacheHeaders[slot] = null;
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryRestoreRowidPayloadHeader(VdbeCursor cur, long rowid)
+    {
+        var keys = cur.RowidPayloadCacheKeys;
+        var headers = cur.RowidPayloadCacheHeaders;
+        if (keys == null || headers == null)
+            return false;
+
+        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
+        var header = keys[slot] == rowid ? headers[slot] : null;
+        if (header == null)
+            return false;
+
+        cur.AType = header.Types;
+        cur.AOffset = header.Offsets;
+        cur.NField = header.FieldCount;
+        cur.RowHeaderUsesPayloadCache = true;
+        return true;
+    }
+
+    private static void StoreRowidPayloadHeader(VdbeCursor cur, long rowid)
+    {
+        int fieldCount = cur.NField;
+        if (fieldCount <= 0 || cur.AType == null || cur.AOffset == null)
+            return;
+
+        var types = new uint[fieldCount];
+        var offsets = new uint[fieldCount];
+        Array.Copy(cur.AType, types, fieldCount);
+        Array.Copy(cur.AOffset, offsets, fieldCount);
+
+        cur.RowidPayloadCacheHeaders ??= new RowidPayloadHeader[RowidPayloadCacheSize];
+        int slot = (int)((ulong)rowid & (RowidPayloadCacheSize - 1));
+        cur.RowidPayloadCacheHeaders[slot] = new RowidPayloadHeader(types, offsets, cur.NField);
     }
 }

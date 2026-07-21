@@ -445,6 +445,7 @@ public sealed class SatsaviCommand : IDisposable
         if (dataAffecting)
         {
             var connection = executionConnection ?? Connection;
+            connection?.NoteDataChange();
             connection?.InvalidateFtsCaches();
             QueryResultCache.Invalidate();
             GlobalConfig.Instance.QueryPlanCache.Clear();

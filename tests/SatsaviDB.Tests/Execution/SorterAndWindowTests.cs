@@ -102,6 +102,24 @@ public sealed class SorterCompareTests : IDisposable
     }
 
     [Fact]
+    public void GroupBy_HiddenAvgHaving_CountSumFastPathHandlesNulls()
+    {
+        DbHelper.Exec(_conn, "CREATE TABLE hidden_having (grp INTEGER, val INTEGER)");
+        DbHelper.Exec(_conn, "INSERT INTO hidden_having VALUES (1,10), (1,NULL), (2,30), (2,50), (3,NULL)");
+
+        var rows = DbHelper.Query(_conn, """
+            SELECT grp, COUNT(*), SUM(val)
+            FROM hidden_having
+            GROUP BY grp
+            HAVING AVG(val) > 20
+            ORDER BY grp
+            """);
+
+        Assert.Single(rows);
+        Assert.Equal(new[] { "2", "2", "80" }, rows[0]);
+    }
+
+    [Fact]
     public void GroupBy_TextKey()
     {
         DbHelper.Exec(_conn, "CREATE TABLE st (cat TEXT, n INTEGER)");

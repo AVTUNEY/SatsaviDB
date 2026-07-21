@@ -70,6 +70,25 @@ internal sealed class QueryPlanCache : IDisposable
         }
     }
 
+    // SatsaviConnection rejects overlapping operations, so its exact-SQL hot
+    // cache can update the connection-owned LRU without taking the general
+    // cache lock used by diagnostic/direct cache access.
+    internal bool TryRecordHitForActiveConnection(string normalizedSql)
+    {
+        if (!_cache.TryGetValue(normalizedSql, out var cached))
+            return false;
+
+        if (cached.LruNode != null)
+        {
+            _lruOrder.Remove(cached.LruNode);
+            _lruOrder.AddLast(cached.LruNode);
+        }
+
+        cached.HitCount++;
+        _hits++;
+        return true;
+    }
+
     public void CachePlan(string normalizedSql, global::SatsaviDB.Execution.Vdbe vdbe)
     {
         lock (_lock)
