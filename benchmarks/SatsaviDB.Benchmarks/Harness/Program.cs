@@ -41,6 +41,9 @@ internal static class Program
             new("scan", "full_scan", "SELECT id, category, amount, name FROM bench"),
             new("scan", "wide_projection", "SELECT id, category, amount, name, payload FROM bench"),
             new("scan", "text_projection", "SELECT name, payload FROM bench"),
+            new("allocation", "full_scan_typed", "SELECT id, category, amount, name FROM bench", CompareSqlite: false, TypedConsume: true),
+            new("allocation", "wide_projection_typed", "SELECT id, category, amount, name, payload FROM bench", CompareSqlite: false, TypedConsume: true),
+            new("allocation", "text_projection_typed", "SELECT name, payload FROM bench", CompareSqlite: false, TypedConsume: true),
             new("point", "indexed_point", "SELECT id, category, amount FROM bench WHERE id = 777", MinimumRows: 777),
             new("point", "prepared_repeated", "SELECT amount FROM bench WHERE id = ?1", PreparedPointLookup: true),
             new("index", "where_selective", "SELECT id, amount FROM bench WHERE category = 7"),
@@ -1973,7 +1976,11 @@ internal static class Program
         }
 
         using var reader = cmd.ExecuteReader();
-        return benchmark.CountOnly ? CountRows(reader) : ConsumeRows(reader);
+        return benchmark.CountOnly
+            ? CountRows(reader)
+            : benchmark.TypedConsume
+                ? ConsumeRowsTyped(reader)
+                : ConsumeRows(reader);
     }
 
     private static long ExecutePrepareOnly(SatsaviConnection conn, BenchmarkCase benchmark)
@@ -2374,6 +2381,47 @@ internal static class Program
         return rows;
     }
 
+    private static long ConsumeRowsTyped(SatsaviDataReader reader)
+    {
+        long rows = 0;
+        long checksum = ChecksumSeed;
+        while (reader.Read())
+        {
+            rows++;
+            long rowChecksum = MixChecksum(ChecksumSeed, 0x52);
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                rowChecksum = reader.GetColumnType(i) switch
+                {
+                    ColumnType.Null => MixChecksum(rowChecksum, 0),
+                    ColumnType.Integer => MixChecksum(
+                        MixChecksum(rowChecksum, 1), reader.GetInt64(i)),
+                    ColumnType.Float => MixChecksum(
+                        MixChecksum(rowChecksum, 2),
+                        BitConverter.DoubleToInt64Bits(reader.GetDouble(i))),
+                    ColumnType.Text => AddTextChecksum(rowChecksum, reader.GetString(i)),
+                    _ => AddValueChecksum(rowChecksum, reader.GetValue(i)),
+                };
+            }
+            checksum = s_orderSensitiveChecksum
+                ? MixChecksum(checksum, rowChecksum)
+                : unchecked(checksum + MixChecksum(rowChecksum, 0x524F57));
+        }
+
+        s_lastResultChecksum = checksum;
+        return rows;
+    }
+
+    private static long AddTextChecksum(long checksum, string? text)
+    {
+        if (text == null)
+            return MixChecksum(checksum, 0);
+        checksum = MixChecksum(checksum, 3);
+        foreach (char character in text)
+            checksum = MixChecksum(checksum, character);
+        return checksum;
+    }
+
     private const long ChecksumSeed = 1_469_598_103_934_665_603;
 
     private static long AddValueChecksum(long checksum, object? value)
@@ -2482,6 +2530,7 @@ internal static class Program
         bool ConcurrentWrite = false,
         bool CountOnly = false,
         bool PrepareOnly = false,
+        bool TypedConsume = false,
         int MinimumRows = 1);
 
     private sealed class BenchmarkOptions
