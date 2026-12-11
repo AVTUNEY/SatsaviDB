@@ -869,25 +869,32 @@ internal sealed partial class VdbeExecutor
                     {
                         bool matched = false;
                         bool known = false;
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow)
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
                         if (op.P4.Z != null)
                         {
-                            var cur = _v.Cursor(op.P1);
-                            if (cur != null && !cur.NullRow)
-                            {
-                                byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
-                                bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
-                                known = TryReadTextColumnPrefixMatch(
-                                    cur,
-                                    op.P2,
-                                    prefix.AsSpan(0, prefix.Length),
-                                    caseSensitive,
-                                    _v.CacheCtr,
-                                    out matched);
-                            }
+                            byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
+                            bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
+                            known = TryReadTextColumnPrefixMatch(
+                                cur,
+                                op.P2,
+                                prefix.AsSpan(0, prefix.Length),
+                                caseSensitive,
+                                _v.CacheCtr,
+                                out matched);
                         }
 
                         if (!known)
                             matched = false;
+                        if (!matched && IsCachedFieldNull(cur, op.P2))
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
                         if (op.P5 != 0)
                             matched = !matched;
                         aMem[op.P3].SetInt64(matched ? 1 : 0);
@@ -1830,7 +1837,7 @@ internal sealed partial class VdbeExecutor
                         var func = op.P4.FuncCache;
                         if (func == null)
                         {
-                            func = FunctionRegistry.Lookup(op.P4.Z);
+                            func = FunctionRegistry.LookupAggregate(op.P4.Z);
                             op.P4.FuncCache = func;
                         }
 

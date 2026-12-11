@@ -10,8 +10,10 @@ internal static class SqlStatementCompiler
         Statement stmt,
         DatabaseSchema schema,
         StringInterningPool? pool = null,
-        bool caseSensitiveLike = false)
+        bool caseSensitiveLike = false,
+        bool reportNameErrors = true)
     {
+        NameResolver.Resolve(stmt, schema, reportNameErrors);
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);
 
@@ -77,6 +79,8 @@ internal static class SqlStatementCompiler
                 b.AddOp4Str(Opcode.DetachDb, 0, 0, 0, det.SchemaName ?? "");
                 b.AddOp0(Opcode.Halt);
                 break;
+            case VacuumStmt { IntoFile: not null }:
+                throw new SatsaviException("VACUUM INTO is not supported");
             case VacuumStmt:
                 b.AddOp0(Opcode.Vacuum);
                 b.AddOp0(Opcode.Halt);

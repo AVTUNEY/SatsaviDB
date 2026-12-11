@@ -30,7 +30,7 @@ internal sealed partial class Parser
                 _tok.Expect(TokenType.RParen);
                 ctes.Add(cte);
             } while (_tok.TryConsume(TokenType.Comma));
-            var sel2 = ParseSimpleSelect();
+            var sel2 = ParseCompoundSelect();
             sel2.Ctes = ctes;
             return sel2;
         }
@@ -125,6 +125,8 @@ internal sealed partial class Parser
         if (_tok.TryConsume(TokenType.Having))
             sel.Having = ParseExpr();
 
+        ParseWindowDefinitions(sel);
+
         if (_tok.Check(TokenType.Order))
         {
             _tok.Next();
@@ -135,11 +137,7 @@ internal sealed partial class Parser
 
         if (_tok.TryConsume(TokenType.Limit))
         {
-            sel.Limit = ParseExpr();
-            if (_tok.TryConsume(TokenType.Offset))
-                sel.Offset = ParseExpr();
-            else if (_tok.TryConsume(TokenType.Comma))
-                sel.Offset = ParseExpr();
+            (sel.Limit, sel.Offset) = ParseLimitAndOffset();
             if (_tok.TryConsume(TokenType.With))
             {
                 _tok.Expect(TokenType.Ties);
@@ -169,22 +167,37 @@ internal sealed partial class Parser
             }
         }
 
-        if (_tok.Check(TokenType.Window))
-        {
-            _tok.Next();
-            sel.WindowDefs = new List<(string Name, WindowSpec Spec)>(4);
-            do
-            {
-                string wname = ExpectName();
-                _tok.Expect(TokenType.As);
-                _tok.Expect(TokenType.LParen);
-                var wspec = ParseWindowSpecBody();
-                _tok.Expect(TokenType.RParen);
-                sel.WindowDefs.Add((wname, wspec));
-            } while (_tok.TryConsume(TokenType.Comma));
-        }
+        ParseWindowDefinitions(sel);
 
         return sel;
+    }
+
+    private (Expr Limit, Expr? Offset) ParseLimitAndOffset()
+    {
+        var first = ParseExpr();
+        if (_tok.TryConsume(TokenType.Offset))
+            return (first, ParseExpr());
+        if (_tok.TryConsume(TokenType.Comma))
+            return (ParseExpr(), first);
+        return (first, null);
+    }
+
+    private void ParseWindowDefinitions(Select sel)
+    {
+        if (!_tok.Check(TokenType.Window))
+            return;
+
+        _tok.Next();
+        sel.WindowDefs ??= new List<(string Name, WindowSpec Spec)>(4);
+        do
+        {
+            string wname = ExpectName();
+            _tok.Expect(TokenType.As);
+            _tok.Expect(TokenType.LParen);
+            var wspec = ParseWindowSpecBody();
+            _tok.Expect(TokenType.RParen);
+            sel.WindowDefs.Add((wname, wspec));
+        } while (_tok.TryConsume(TokenType.Comma));
     }
 
     private List<ResultColumn> ParseResultColumns()
@@ -350,6 +363,8 @@ internal sealed partial class Parser
         else if (_tok.Check(TokenType.Id) && !IsCompoundKeyword(_tok.Peek().Type) && !IsCompoundKeyword(_tok.Peek().Value))
             item.Alias = _tok.Next().Value;
 
+        SkipIndexHint();
+
         if (_tok.TryConsume(TokenType.On))
             item.JoinOn = ParseExpr();
         else if (_tok.TryConsume(TokenType.Using))
@@ -363,6 +378,23 @@ internal sealed partial class Parser
         }
 
         return item;
+    }
+
+    private void SkipIndexHint()
+    {
+        if (_tok.TryConsume(TokenType.Indexed))
+        {
+            _tok.Expect(TokenType.By);
+            ExpectName();
+            return;
+        }
+
+        var next = _tok.LookAhead(1);
+        if (_tok.Check(TokenType.Not) && next.HasValue && next.Value.Type == TokenType.Indexed)
+        {
+            _tok.Next();
+            _tok.Next();
+        }
     }
 
     private JoinType ParseJoinType()

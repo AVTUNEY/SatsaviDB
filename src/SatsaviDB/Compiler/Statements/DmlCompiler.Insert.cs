@@ -191,13 +191,17 @@ internal static partial class DmlCompiler
                 for (int ci = 0; ci < nFullCols; ci++)
                     b.AddOp2(Opcode.Null, 0, baseReg + ci);
 
+                var suppliedColumns = new bool[nFullCols];
                 if (ins.Columns != null && table != null)
                 {
                     for (int vi = 0; vi < Math.Min(ins.Columns.Count, row.Count); vi++)
                     {
                         int colIdx = table.ColumnIndex(ins.Columns[vi]);
                         if (colIdx >= 0)
+                        {
                             ExprCompiler.Compile(row[vi], baseReg + colIdx, ctx);
+                            suppliedColumns[colIdx] = true;
+                        }
                     }
                 }
                 else if (table != null)
@@ -209,6 +213,7 @@ internal static partial class DmlCompiler
                         if (!table.Columns[ci].IsGenerated)
                         {
                             ExprCompiler.Compile(row[userIdx], baseReg + ci, ctx);
+                            suppliedColumns[ci] = true;
                             userIdx++;
                         }
                     }
@@ -234,10 +239,8 @@ internal static partial class DmlCompiler
                     for (int ci = 0; ci < table.Columns.Count; ci++)
                     {
                         var col = table.Columns[ci];
-                        if (col.DefaultExpr == null || col.IsGenerated) continue;
-                        int skipDefault = b.AddOp2(Opcode.NotNull, baseReg + ci, 0);
+                        if (col.DefaultExpr == null || col.IsGenerated || suppliedColumns[ci]) continue;
                         ExprCompiler.Compile(col.DefaultExpr, baseReg + ci, genCtx);
-                        b.JumpHere(skipDefault);
                     }
 
                     for (int ci = 0; ci < table.Columns.Count; ci++)
@@ -313,7 +316,7 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.Rowid, cursor, updRowid);
 
                     for (int ci = 0; ci < nAllCols; ci++)
-                        b.AddOp3(Opcode.Column, cursor, ci, updBase + ci);
+                        ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, updBase + ci);
 
                     EmitIdxDeletes(updBase, nAllCols, updRowid);
 
@@ -353,7 +356,7 @@ internal static partial class DmlCompiler
                         b.AddOp3(Opcode.NotFound, cursor, ifNotFoundL, rowidReg);
                         int oldBase = ctx.AllocTemp(nFullCols);
                         for (int ci = 0; ci < nFullCols; ci++)
-                            b.AddOp3(Opcode.Column, cursor, ci, oldBase + ci);
+                            ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, oldBase + ci);
                         EmitIdxDeletes(oldBase, nFullCols, rowidReg);
                         b.AddOp2(Opcode.Delete, cursor, 0);
                         b.ResolveLabel(ifNotFoundL);
@@ -465,8 +468,19 @@ internal static partial class DmlCompiler
             }
 
             if (ins.Columns != null)
+            {
+                var suppliedColumns = new bool[nFullCols];
+                foreach (int targetIdx in colMap)
+                    if (targetIdx >= 0 && targetIdx < nFullCols) suppliedColumns[targetIdx] = true;
                 for (int i = 0; i < nFullCols; i++)
-                    b.AddOp2(Opcode.Null, 0, fullBaseReg + i);
+                {
+                    ColumnInfo? col = table != null && i < table.Columns.Count ? table.Columns[i] : null;
+                    if (col?.DefaultExpr != null && !col.IsGenerated && !suppliedColumns[i])
+                        ExprCompiler.Compile(col.DefaultExpr, fullBaseReg + i, selCtx);
+                    else
+                        b.AddOp2(Opcode.Null, 0, fullBaseReg + i);
+                }
+            }
 
             for (int i = 0; i < nSrcCols; i++)
             {

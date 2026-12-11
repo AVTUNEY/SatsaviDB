@@ -22,6 +22,11 @@ internal static partial class BuiltinFunctions
     {
         var pa = args[0];
         var sa = args[1];
+        if (IsNull(pa) || IsNull(sa))
+        {
+            ctx.SetNull();
+            return;
+        }
         if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
             && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null)
         {
@@ -60,10 +65,15 @@ internal static partial class BuiltinFunctions
     {
         var pa = args[0];
         var sa = args[1];
+        if (IsNull(pa) || IsNull(sa) || (ctx.ArgCount >= 3 && IsNull(args[2])))
+        {
+            ctx.SetNull();
+            return;
+        }
         bool caseSensitive = ctx.Db is global::SatsaviDB.SatsaviConnection conn && conn.CaseSensitiveLike;
 
         byte escByte = 0;
-        bool hasEsc = args.Length >= 3 && !IsNull(args[2]);
+        bool hasEsc = ctx.ArgCount >= 3 && !IsNull(args[2]);
         char? esc = null;
         if (hasEsc)
         {
@@ -396,7 +406,7 @@ internal static partial class BuiltinFunctions
 
     private static void FtsMatch(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 3) { ctx.SetInt64(0); return; }
+        if (ctx.ArgCount < 3) { ctx.SetInt64(0); return; }
         var rowid = (args[1].Flags & MemFlags.Int) != 0 ? args[1].I : (long?)null;
         if (rowid == null) { ctx.SetInt64(0); return; }
         if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetInt64(1); return; }
@@ -432,7 +442,7 @@ internal static partial class BuiltinFunctions
 
     private static void FtsHighlight(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 4) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 4) { ctx.SetNull(); return; }
         string? tableName = StrVal(args[0]);
         int colNum = args[1].I > 0 ? (int)args[1].I : 0;
         string open = StrVal(args[2]) ?? "<b>";
@@ -474,7 +484,7 @@ internal static partial class BuiltinFunctions
 
     private static void FtsSnippet(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 6) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 6) { ctx.SetNull(); return; }
         string? tableName = StrVal(args[0]);
         int colNum = args[1].I >= 0 ? (int)args[1].I : 0;
         string open = StrVal(args[2]) ?? "<b>";
@@ -546,7 +556,7 @@ internal static partial class BuiltinFunctions
 
     private static void FtsBm25(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 1) { ctx.SetDouble(0.0); return; }
+        if (ctx.ArgCount < 1) { ctx.SetDouble(0.0); return; }
         string? tableName = StrVal(args[0]);
         if (tableName == null) { ctx.SetDouble(0.0); return; }
         if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetDouble(0.0); return; }
@@ -563,7 +573,7 @@ internal static partial class BuiltinFunctions
 
     private static void Fts5Tokenize(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 1 || (args[0].Flags & MemFlags.Null) != 0)
+        if (ctx.ArgCount < 1 || (args[0].Flags & MemFlags.Null) != 0)
         { ctx.SetNull(); return; }
         var text = args[0].Z != null
             ? System.Text.Encoding.UTF8.GetString(args[0].Z!, 0, args[0].N)

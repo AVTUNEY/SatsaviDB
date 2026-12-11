@@ -103,14 +103,14 @@ internal static partial class DmlCompiler
                 int ridReg3 = ctx.AllocTemp();
                 b.AddOp2(Opcode.Rowid, rowCursor, ridReg3);
                 for (int ci2 = 0; ci2 < nFullCols2; ci2++)
-                    b.AddOp3(Opcode.Column, rowCursor, ci2, colsBase2 + ci2);
+                    ExprCompiler.EmitTableColumnRead(b, rowCursor, ci2, table, colsBase2 + ci2);
                 EmitReturningFromRegs(del.Returning, colsBase2, nFullCols2, ridReg3, table, ctx, b);
             }
 
             int nOldCols = table?.Columns.Count ?? 1;
             int delOldBase = ctx.AllocTemp(nOldCols);
             for (int ci2 = 0; ci2 < nOldCols; ci2++)
-                b.AddOp3(Opcode.Column, rowCursor, ci2, delOldBase + ci2);
+                ExprCompiler.EmitTableColumnRead(b, rowCursor, ci2, table, delOldBase + ci2);
             int rowidForFk2 = ctx.AllocTemp();
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
             TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.Before, schema, b,

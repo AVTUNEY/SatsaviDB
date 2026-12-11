@@ -165,7 +165,7 @@ internal sealed partial class VdbeExecutor
         var function = op.P4.FuncCache;
         if (function == null)
         {
-            function = FunctionRegistry.Lookup(op.P4.Z);
+            function = FunctionRegistry.LookupScalar(op.P4.Z, argumentCount);
             op.P4.FuncCache = function;
         }
 
@@ -356,7 +356,7 @@ internal sealed partial class VdbeExecutor
         var function = op.P4.FuncCache;
         if (function == null)
         {
-            function = FunctionRegistry.Lookup(op.P4.Z);
+            function = FunctionRegistry.LookupAggregate(op.P4.Z);
             op.P4.FuncCache = function;
         }
 
@@ -392,7 +392,7 @@ internal sealed partial class VdbeExecutor
         var function = op.P4.FuncCache;
         if (function == null)
         {
-            function = FunctionRegistry.Lookup(op.P4.Z);
+            function = FunctionRegistry.LookupAggregate(op.P4.Z);
             op.P4.FuncCache = function;
         }
 

@@ -118,9 +118,6 @@ internal static partial class ExprCompiler
         int trueL = b.MakeLabel();
         int doneL = b.MakeLabel();
 
-        // SQL comparisons involving NULL evaluate to UNKNOWN, not false. This
-        // matters when the comparison is consumed by NOT, AND, OR, CASE, or is
-        // projected as a value rather than used directly as a row filter.
         b.AddOp2(Opcode.IsNull, lReg, nullL);
         b.AddOp2(Opcode.IsNull, rReg, nullL);
         b.AddOp3(cmpOp, lReg, trueL, rReg);
@@ -457,7 +454,10 @@ internal static partial class ExprCompiler
             return;
         }
 
-        ctx.Builder.AddOp3(Opcode.FastColumn, cursor, col, targetReg);
+        if (HasMissingFieldDefault(colInfo))
+            EmitTableColumnRead(ctx.Builder, cursor, col, colInfo, targetReg);
+        else
+            ctx.Builder.AddOp3(Opcode.FastColumn, cursor, col, targetReg);
         columnRegs?[(cursor, col)] = targetReg;
     }
 
@@ -469,13 +469,6 @@ internal static partial class ExprCompiler
     {
         if (expr.Kind == ExprKind.Column)
         {
-            var (_, _, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-            if (colInfo?.DefaultExpr != null && !colInfo.IsGenerated)
-            {
-                Compile(expr, targetReg, ctx);
-                return;
-            }
-
             CompileForPredicate(expr, targetReg, ctx, columnRegs);
             return;
         }
@@ -739,8 +732,6 @@ internal static partial class ExprCompiler
             Compile(expr.LeftExpr, condReg, ctx);
         }
 
-
-
         bool hasElse = args.Count % 2 == 1;
         int nPairs = hasElse ? args.Count - 1 : args.Count;
 
@@ -752,9 +743,15 @@ internal static partial class ExprCompiler
             int nextCaseL = b.MakeLabel();
 
             if (condReg >= 0)
+            {
+                b.AddOp2(Opcode.IsNull, condReg, nextCaseL);
+                b.AddOp2(Opcode.IsNull, whenReg, nextCaseL);
                 b.AddOp3(Opcode.Ne, condReg, nextCaseL, whenReg);
+            }
             else
+            {
                 b.AddOp2(Opcode.IfNot, whenReg, nextCaseL);
+            }
 
             Compile(args[i + 1], targetReg, ctx);
             b.AddOp2(Opcode.Goto, 0, doneL);

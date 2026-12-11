@@ -21,6 +21,7 @@
 Handlers test fields in a fixed order rather than switching on `ECurType`: `PVCur is JsonTableCursorState`, `FtsTable != null`, `RTreeTable != null`, `Fts5VocabRows != null`, `UsesNativePersistentIndex(cur)`, `IndexData != null` (materialised index), `IsEphemeral && EphRows != null`, finally `PBtCursor`. `ECurType` is `Sorter` for sorter cursors (`ExecuteSorterOpen`).
 
 ## Invariants
+- `Column` with `P4Type.Mem` carries the column's constant DEFAULT. When the current B-tree record has fewer fields than `P2 + 1` (a row written before `ALTER TABLE ADD COLUMN`), `ExecuteColumn` copies that value into `P3` (`SetMissingFieldValue`); a stored NULL stays NULL. The one-column `ResultRow` shortcut, `TryGetSimpleRowidSeekResultShape` and `TryReturnRowidLookupJoinResult` skip such ops because they read missing fields as NULL. Emitted only by `ExprCompiler.EmitTableColumnRead`.
 - A cursor's current row bytes are `ARow`; `AType`/`AOffset`/`NField` describe its header; `CacheStatus == Vdbe.CacheCtr` means the header (and `ARow` if set) belong to the current row (`TryReadColumnFast`, `ExecuteColumn`).
 - Every movement of a B-tree cursor calls `InvalidateCursorRowCache` (`ARow = null`, `CacheStatus = uint.MaxValue`, clears cached payload rowid and persistent-index flags) and, in `ExecuteNext`, `_v.CacheCtr++`.
 - `ARowBuf` is the cursor-owned buffer for payloads read in `ExecuteColumn`; `ARow` may instead point at an ephemeral row, a rowid payload cache entry, or `ARowBuf`.

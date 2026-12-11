@@ -38,13 +38,16 @@ SQL is re-prepared through `SatsaviConnection.GetOrPrepareSubquery`).
 SQL text
   -> Tokenizer (Parsing/Tokenizer.cs)              tokens, optional interning
   -> Parser.ParseOne (Parsing/Parser*.cs)          AST: Statement subclasses (Ast/*.cs)
-  -> SqlStatementCompiler.Compile                  dispatch on AST type
+  -> SqlStatementCompiler.Compile                  NameResolver.Resolve, then dispatch on AST type
        Select  -> PhysicalPlanCompiler.Compile     (Planning, see below)
        others  -> DdlCompiler / DmlCompiler / PragmaCompiler / TclCompiler /
                   TriggerCompiler / MetadataCompiler / inline ATTACH etc.
   -> VdbeBuilder.FinalizeProgram                   SatsaviStatement(vdbe)
 ```
 
+- `SqlCompilationPipeline` owns the parse-to-code-generation boundary;
+  attaching the program to a database and plan-cache policy stay with the
+  connection.
 - `SqlCompilationPipeline.Compile` = `Parse` + `Generate`. `Parse` wraps
   `SatsaviParseException` into `SatsaviException("Parse error: ...")` with
   the parser's `ResultCode`, and stores `Statement.OriginalSql`. `Generate`
@@ -145,22 +148,14 @@ the linked docs):
   duplicate table" (statements.md).
 - Partial and expression indexes give wrong results on the logical path
   (rows silently missing or mis-ordered) (logical.md).
-- `USING` / `NATURAL` joins return the cross product (binding.md).
-- Unknown column names compile to column 0 of the first table; an explicit
-  NULL in a column with a DEFAULT reads back as the default
-  (expressions.md).
 - Foreign-key `ON DELETE/ON UPDATE` actions fail to parse (parsing.md).
 - R-tree virtual tables are memory-only (virtual-tables.md).
 
 - Subqueries, compound branches, views and trigger bodies are re-serialized
-  to SQL with the lossy `StatementSerializer` and re-parsed at run time. This
-  is the root cause of many wrong-result bugs listed in parsing.md,
-  expressions.md, select.md and statements.md.
+  to SQL with `StatementSerializer` and re-parsed at run time; correlated
+  references to an outer query are lost on that path (expressions.md).
 - Many statement compilers mutate `DatabaseSchema` at compile time, before
   the program runs (`DdlCompiler.CompileCreateTable`, `TriggerCompiler.Compile`,
   `DdlCompiler.CompileAlterTable`), after their validation. A failing or
   rolled-back DDL statement reloads the schema from the catalog; a prepared
   but never executed one does not (statements.md).
-- `Parser.ParseOne` does not require end of input: trailing tokens are
-  ignored (`SELECT 1; SELECT 2` and `SELECT 1 garbage garbage2` both return
-  one row without error). Observed with the built library.

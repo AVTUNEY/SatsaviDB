@@ -199,6 +199,12 @@ internal sealed partial class Parser
         if (pk.Type == TokenType.Minus)
         {
             _tok.Next();
+            var magnitude = _tok.Peek();
+            if (magnitude.Type == TokenType.Integer && magnitude.Value.Replace("_", "") == "9223372036854775808")
+            {
+                _tok.Next();
+                return new Expr { Kind = ExprKind.Lit_Int, IntVal = long.MinValue };
+            }
             var operand = ParseUnary();
             return new Expr { Kind = ExprKind.Unary, Name = "-", Args = new List<Expr> { operand } };
         }
@@ -258,13 +264,7 @@ internal sealed partial class Parser
         if (t.Type == TokenType.Integer)
         {
             _tok.Next();
-            string raw = t.Value.Replace("_", "");
-            long v;
-            if (raw.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("0X", StringComparison.OrdinalIgnoreCase))
-                v = Convert.ToInt64(raw, 16);
-            else
-                v = long.TryParse(raw, out var iv) ? iv : 0;
-            return new Expr { Kind = ExprKind.Lit_Int, IntVal = v };
+            return ParseIntegerLiteral(t);
         }
 
         if (t.Type == TokenType.Float)
@@ -351,7 +351,7 @@ internal sealed partial class Parser
         if (t.Type == TokenType.LParen)
         {
             _tok.Next();
-            if (_tok.Check(TokenType.Select))
+            if (_tok.Check(TokenType.Select) || _tok.Check(TokenType.With))
             {
                 var sub = ParseSelect();
                 _tok.Expect(TokenType.RParen);
@@ -460,10 +460,29 @@ internal sealed partial class Parser
             if (string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase))
                 return new Expr { Kind = ExprKind.Rowid };
 
-            return new Expr { Kind = ExprKind.Column, Name = name };
+            return new Expr { Kind = ExprKind.Column, Name = name, DoubleQuoted = _tok.IsDoubleQuoted(t) };
         }
 
         throw new SatsaviParseException($"Unexpected token {t.Type} ('{t.Value}') in expression", t.Pos);
+    }
+
+    private static Expr ParseIntegerLiteral(Token t)
+    {
+        string raw = t.Value.Replace("_", "");
+        if (raw.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            string digits = raw[2..].TrimStart('0');
+            if (digits.Length > 16)
+                throw new SatsaviParseException($"hex literal too big: {t.Value}", t.Pos);
+            ulong bits = digits.Length == 0 ? 0 : ulong.Parse(digits, System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture);
+            return new Expr { Kind = ExprKind.Lit_Int, IntVal = unchecked((long)bits) };
+        }
+
+        if (long.TryParse(raw, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long value))
+            return new Expr { Kind = ExprKind.Lit_Int, IntVal = value };
+
+        double real = double.Parse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+        return new Expr { Kind = ExprKind.Lit_Float, FloatVal = real };
     }
 
     private Expr ParseCase()
@@ -496,7 +515,7 @@ internal sealed partial class Parser
     private Expr ParseIn(Expr lhs, bool negated)
     {
         _tok.Expect(TokenType.LParen);
-        if (_tok.Check(TokenType.Select))
+        if (_tok.Check(TokenType.Select) || _tok.Check(TokenType.With))
         {
             var sub = ParseSelect();
             _tok.Expect(TokenType.RParen);
@@ -515,9 +534,14 @@ internal sealed partial class Parser
 
     private Expr ParseBetween(Expr lhs, bool negated)
     {
-        var lo = ParseBinaryExpr(9);
+        var lo = ParseBinaryExpr(4);
         _tok.Expect(TokenType.And);
-        var hi = ParseBinaryExpr(9);
+        var hi = ParseBinaryExpr(6);
+        while (_tok.Peek().Type is TokenType.Lt or TokenType.Le or TokenType.Gt or TokenType.Ge)
+        {
+            var (op, _, _) = GetBinaryOp(_tok.Next());
+            hi = new Expr { Kind = ExprKind.Binary, Name = op, Args = new List<Expr> { hi, ParseBinaryExpr(6) } };
+        }
         return new Expr { Kind = ExprKind.Between, Args = new List<Expr> { lhs, lo, hi }, Negated = negated };
     }
 

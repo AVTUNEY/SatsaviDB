@@ -49,7 +49,9 @@ internal static partial class BuiltinFunctions
         R("like", -1, LikeFunc);
         R("iif", 3, Iif);
         R("max", -1, ScalarMax);
+        R(FunctionRegistry.ScalarMaxName, -1, ScalarMax);
         R("min", -1, ScalarMin);
+        R(FunctionRegistry.ScalarMinName, -1, ScalarMin);
         R("soundex", 1, Soundex);
         R("concat", -1, Concat);
         R("concat_ws", -1, ConcatWs);

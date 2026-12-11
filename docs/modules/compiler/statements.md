@@ -108,6 +108,10 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 | `MetadataCompiler` | ANALYZE (`Opcode.Analyze`), REINDEX, CREATE VIRTUAL TABLE (catalog rows, FTS content b-tree), stub `TableInfo` builders for subqueries and table-valued functions |
 | `CatalogWriter` | VDBE snippets that insert, delete or rewrite one `satsavi_master` row; schema cookie increment |
 
+- INSERT applies a column's DEFAULT only when the column is omitted (not
+  named in the column list, or `DEFAULT VALUES`); an explicit NULL is stored
+  as NULL (`CompileInsert` `suppliedColumns`, VALUES and SELECT sources).
+
 ## Flow (INSERT example)
 
 `CompileInsert`: Init/Transaction, resolve table (view with INSTEAD OF
@@ -159,17 +163,12 @@ All "observed" items were reproduced with the built library.
 - A DDL statement that is prepared but never executed, or whose transaction
   fails at COMMIT and is rolled back, still leaves its compile-time schema
   change in memory until the next schema reload.
-- View SQL used at run time (`TableInfo.ViewSql`) goes through the lossy
-  serializer (parsing.md); the catalog keeps the original text.
 - `SELECT * FROM view` returns every column of the base table instead of the
   view's projection (observed before and after this change; explicit column
   lists work).
-- Trigger bodies are re-serialized with `StatementSerializer.ToSql`, which
-  drops `INSERT ... SELECT`. Observed: after
-  `CREATE TRIGGER ... BEGIN INSERT INTO logt SELECT NEW.a*10; END`, every
-  insert into the table fails with "Parse error: Expected Values but got
-  Eof". Statement kinds other than INSERT/UPDATE/DELETE/SELECT in a body
-  throw `NotSupportedException` when the triggering statement compiles.
+- Unverified after the serializer rewrite (`95ff132`): statement kinds other than
+  INSERT/UPDATE/DELETE/SELECT in a trigger body may still throw `NotSupportedException` from
+  `StatementSerializer.ToSql` when the triggering statement compiles.
 - RENAME COLUMN rewrites unqualified names in every view or trigger that
   references the table, even when the name belongs to another table in the
   same statement (SQLite resolves names first). DROP COLUMN fails if such a
@@ -198,9 +197,11 @@ All "observed" items were reproduced with the built library.
   `ColumnExprs` and `WhereExpr` (`MetadataCompiler.Compile(ReindexStmt)`).
 - INSERT into a missing table succeeds silently: `table == null` makes
   `rootPage = 1`, so the program opens page 1 (the catalog) for write.
-  Observed no error; Unverified what is written. Unknown target columns
-  and too few VALUES are also accepted silently; `UPDATE ... SET nosuch = 1`
-  is silent (observed).
+  Observed no error; Unverified what is written. Too few VALUES are also
+  accepted silently. (Unknown INSERT/UPDATE target columns are rejected by
+  `NameResolver`, binding.md.) `INSERT INTO t(rowid, ...)` ignores the
+  rowid value: observed rowid 0 with an INTEGER PRIMARY KEY, next rowid
+  without one.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
@@ -222,4 +223,6 @@ All "observed" items were reproduced with the built library.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`
   passes only the schema name). `ATTACH` with a non-literal file name
   attaches `""` (`SqlStatementCompiler.CompileAttach`). `VACUUM` ignores
-  schema and INTO.
+  its schema; `VACUUM INTO` is rejected.
+- `DELETE ... ORDER BY ... LIMIT n OFFSET m` ignores the OFFSET (observed:
+  `LIMIT 2 OFFSET 1` deleted the first two rows).

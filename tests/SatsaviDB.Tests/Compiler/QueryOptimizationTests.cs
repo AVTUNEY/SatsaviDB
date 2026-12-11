@@ -233,9 +233,6 @@ public class QueryOptimizationTests : IDisposable
         Assert.DoesNotContain("SorterOpen", opcodes);
         Assert.DoesNotContain("SorterInsert", opcodes);
         Assert.Contains("OpenIndex", opcodes);
-        // The fused covering-result opcode advances the native index cursor in
-        // reverse when its P5 direction flag is set, so no standalone Prev is
-        // required in this plan.
         Assert.Contains("IndexCoveredResult", opcodes);
     }
 
@@ -356,10 +353,11 @@ public class QueryOptimizationTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE defaults (id INTEGER PRIMARY KEY, score INTEGER DEFAULT 7)");
         DbHelper.Exec(_conn, "INSERT INTO defaults(id, score) VALUES (1, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO defaults(id) VALUES (2)");
 
-        var row = DbHelper.Query(_conn, "SELECT score, score FROM defaults").Single();
-        Assert.Equal("7", row[0]?.ToString());
-        Assert.Equal("7", row[1]?.ToString());
+        var rows = DbHelper.Query(_conn, "SELECT score, score FROM defaults ORDER BY id");
+        Assert.Equal(new[] { "null", "null" }, rows[0]);
+        Assert.Equal(new[] { "7", "7" }, rows[1]);
     }
 
     [Fact]

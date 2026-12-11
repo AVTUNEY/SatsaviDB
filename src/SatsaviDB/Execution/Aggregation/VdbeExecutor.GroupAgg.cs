@@ -138,7 +138,7 @@ internal sealed partial class VdbeExecutor
             if (TryStepGroupAggFast(fn, agg, aMem, argBase))
                 continue;
 
-            var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
+            var func = fn.ResolvedFunction ??= FunctionRegistry.LookupAggregate(fn.FunctionName);
             if (func?.Step == null)
                 continue;
 
@@ -310,7 +310,7 @@ internal sealed partial class VdbeExecutor
             if (TryLoadGroupAggFast(fn, agg, ref aMem[resultBase + fn.ResultColumnIndex]))
                 continue;
 
-            var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
+            var func = fn.ResolvedFunction ??= FunctionRegistry.LookupAggregate(fn.FunctionName);
             if (func?.Final == null)
             {
                 aMem[resultBase + fn.ResultColumnIndex].SetNull();

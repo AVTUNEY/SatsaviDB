@@ -16,6 +16,52 @@ and `PlanWithTrace` (`Compiler/Planning/Core/SelectPlanningPipeline.cs`),
 which `PhysicalPlanCompiler.TryCompile` calls inside a
 `try/catch (SatsaviException)`.
 
+## Name resolution (`NameResolver`)
+
+`Binding/NameResolver.cs` validates every column reference before code
+generation, the way SQLite's resolver does, and is the only place that
+raises "no such column: X", "no such column: T.X", "ambiguous column name:
+X" and "table T has no column named X" (INSERT column list). It does not
+rewrite references; code generation still resolves them its own way.
+
+- Called first in `SqlStatementCompiler.Compile`, so every prepare
+  (including trigger bodies and each statement of a
+  `SatsaviCommand.TryExecuteScriptNonQuery` script, just before it runs)
+  goes through it. Runtime re-prepares through
+  `SatsaviConnection.GetOrPrepareSubquery` (serialized subqueries, compound
+  branches) pass `reportNameErrors: false` because their outer scope is
+  gone; they get the rewrites but no errors. Running it twice on one AST
+  is harmless (EXPLAIN compiles its inner statement again).
+- Covers SELECT (all clauses, subqueries, CTEs, compound branches), INSERT
+  (column list, VALUES, SELECT source, upsert, RETURNING), UPDATE, DELETE,
+  CREATE TABLE ... AS SELECT and EXPLAIN. CREATE VIEW is not checked
+  (SQLite checks a view when it is used).
+- Scopes chain outward for correlated references. Unqualified names count
+  matches over the sources of one scope; more than one is ambiguous. Result
+  aliases are visible in WHERE, GROUP BY, HAVING and ORDER BY after columns;
+  a bare ORDER BY identifier equal to an alias is accepted first.
+- Sources with unknown column lists are "open" and accept any name: views,
+  FTS5/R-tree/fts5vocab tables, table-valued functions, VALUES, missing
+  tables (code generation reports those), and subqueries/CTEs whose output
+  names cannot be derived. `rowid`/`oid`/`_rowid_` are accepted on any source.
+- `new`/`old` (when `DatabaseSchema.TriggerTableInfo` is set) and `excluded`
+  (upsert) are qualified-only sources.
+- `USING (cols)` and `NATURAL` joins are rewritten in place
+  (`RewriteJoinConstraints`): `JoinOn` gets `left.c = right.c` for each
+  shared column (left = first earlier source with the column), `JoinUsing`
+  and the `Natural` flag are cleared. Unqualified references to a shared
+  column are qualified with the left source (`COALESCE(left.c, right.c)` for
+  RIGHT/FULL joins), and a bare `*` is expanded to explicit columns with the
+  right-hand copies omitted (`ExpandStarOverCoalescedJoins`), as SQLite lists
+  them. Needs named sources with known columns; otherwise the join is left
+  untouched. Missing USING columns fail with "cannot join using column X -
+  column not present in both tables". The rewrite also runs (without errors)
+  for runtime re-prepares and on `CREATE VIEW` before the view SQL is
+  serialized.
+- An unresolved bare identifier written in double quotes becomes a string
+  literal (`Expr.DoubleQuoted`, SQLite's default DQS behaviour); the AST is
+  rewritten in place.
+
 ## Invariants
 
 - Binder failures are signalled only by `SatsaviException` with a message
@@ -97,19 +143,16 @@ stay that way. No other static or cached state.
 
 ## Known issues and risks
 
-- `USING` and `NATURAL` joins are not bound: `BindFrom` binds only
-  `FromItem.JoinOn` and never reads `JoinUsing` or `JoinType.Natural`, so the
-  logical join has no predicate. Observed: `SELECT t1.x, t2.y FROM t1 JOIN
-  t2 USING (id)`, the NATURAL JOIN form and `LEFT JOIN ... USING` all return
-  the full cross product (4 rows instead of 1/2), and `EXPLAIN QUERY PLAN`
-  shows `LOGICAL JOIN t2` with no predicate. No test in
-  `tests/SatsaviDB.Tests` uses `USING (` or `NATURAL JOIN`.
-- `ContainsSameSource` compares aggregates by `StatementSerializer.ExprToSql`,
-  which drops `DISTINCT`, so `COUNT(DISTINCT a)` and `COUNT(a)` are one
-  entry in `BoundSelect.Aggregates`. Observed results for
-  `SELECT COUNT(DISTINCT a), COUNT(a)` were still correct, so the duplicate
-  is apparently not consumed by code generation (Unverified for all
-  aggregate shapes).
+- `BindFrom` binds only `FromItem.JoinOn`; it relies on `NameResolver`
+  having rewritten `USING`/`NATURAL` into `JoinOn` (see above).
+- Found while testing USING (same with plain ON, planner-side, open):
+  `SELECT t2.* FROM t1 JOIN t2 ON ...` returns NULLs; a three-table chain
+  `t1 JOIN t2 ON t1.id = t2.id JOIN t3 ON t1.id = t3.id` loses rows; a
+  correlated `EXISTS (SELECT ... FROM t2 JOIN t3 ON ... WHERE t2.id = t1.id)`
+  ignores the correlation.
+- `ContainsSameSource` compares aggregates by `StatementSerializer.ExprToSql`
+  text; that text keeps DISTINCT and FILTER, so `COUNT(DISTINCT a)` and
+  `COUNT(a)` are separate entries.
 - Variables are bound as `Literal` with `LiteralValue = null`; Unverified:
   any logical rule that treats `Literal` as a constant NULL would be wrong
   for parameters.

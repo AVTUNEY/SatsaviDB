@@ -43,6 +43,7 @@ internal class Expr
     public RaiseType RaiseHow;
     public Expr? LeftExpr;
     public string? Alias;
+    public bool DoubleQuoted;
 }
 
 internal enum RaiseType { Abort, Fail, Ignore, Rollback }

@@ -151,11 +151,11 @@ internal static class DateTimeFunctions
         return true;
     }
 
-    private static DateTime? ComputeDateTime(Mem[] args, int startArg = 0)
+    private static DateTime? ComputeDateTime(Mem[] args, int argCount, int startArg = 0)
     {
-        if (args.Length <= startArg || IsNull(args[startArg])) return null;
+        if (argCount <= startArg || IsNull(args[startArg])) return null;
         if (!TryParseDateTime(args[startArg], out var dt)) return null;
-        for (int i = startArg + 1; i < args.Length; i++)
+        for (int i = startArg + 1; i < argCount; i++)
         {
             string? mod = Str(args[i]);
             if (mod != null) dt = ApplyModifier(dt, mod);
@@ -211,35 +211,35 @@ internal static class DateTimeFunctions
 
     private static void Date(SatsaviContext ctx, Mem[] args)
     {
-        var dt = ComputeDateTime(args);
+        var dt = ComputeDateTime(args, ctx.ArgCount);
         if (dt == null) { ctx.SetNull(); return; }
         ctx.SetText(dt.Value.ToString("yyyy-MM-dd"));
     }
 
     private static void Time2(SatsaviContext ctx, Mem[] args)
     {
-        var dt = ComputeDateTime(args);
+        var dt = ComputeDateTime(args, ctx.ArgCount);
         if (dt == null) { ctx.SetNull(); return; }
         ctx.SetText(dt.Value.ToString("HH:mm:ss"));
     }
 
     private static void DateTime2(SatsaviContext ctx, Mem[] args)
     {
-        var dt = ComputeDateTime(args);
+        var dt = ComputeDateTime(args, ctx.ArgCount);
         if (dt == null) { ctx.SetNull(); return; }
         ctx.SetText(dt.Value.ToString("yyyy-MM-dd HH:mm:ss"));
     }
 
     private static void JulianDay(SatsaviContext ctx, Mem[] args)
     {
-        var dt = ComputeDateTime(args);
+        var dt = ComputeDateTime(args, ctx.ArgCount);
         if (dt == null) { ctx.SetNull(); return; }
         ctx.SetDouble(DateTimeToJulianDay(dt.Value));
     }
 
     private static void UnixEpoch(SatsaviContext ctx, Mem[] args)
     {
-        var dt = ComputeDateTime(args);
+        var dt = ComputeDateTime(args, ctx.ArgCount);
         if (dt == null) { ctx.SetNull(); return; }
         var secs = (long)(dt.Value - _epoch).TotalSeconds;
         ctx.SetInt64(secs);
@@ -247,10 +247,10 @@ internal static class DateTimeFunctions
 
     private static void StrfTime(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 2) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
         string? fmt = Str(args[0]);
         if (fmt == null) { ctx.SetNull(); return; }
-        var dt = ComputeDateTime(args, startArg: 1);
+        var dt = ComputeDateTime(args, ctx.ArgCount, startArg: 1);
         if (dt == null) { ctx.SetNull(); return; }
         ctx.SetText(FormatStrftime(fmt, dt.Value));
     }

@@ -193,8 +193,8 @@ internal class FtsIndex
         if (node == null) return;
         if (node.Kind == QueryNodeKind.Term) { terms.Add(node.Term!); return; }
         CollectTerms(node.Left, terms);
-        CollectTerms(node.Right, terms);
-        if (node.Kind == QueryNodeKind.Not) CollectTerms(node.Right, terms);
+        if (node.Kind != QueryNodeKind.Not)
+            CollectTerms(node.Right, terms);
     }
 
     private IReadOnlyList<string> MatchingTokens(string term)
@@ -254,10 +254,9 @@ internal class FtsIndex
                 }
             case QueryNodeKind.Not:
                 {
-                    var all = new HashSet<long>(Docs.Keys);
-                    all.ExceptWith(EvalQuery(node.Right!));
-                    var left = EvalQuery(node.Left!);
-                    left.IntersectWith(all);
+                    var left = node.Left == null ? new HashSet<long>(Docs.Keys) : EvalQuery(node.Left);
+                    if (node.Right != null)
+                        left.ExceptWith(EvalQuery(node.Right));
                     return left;
                 }
             default:
@@ -353,44 +352,46 @@ internal class FtsIndex
 
     private QueryNode? ParseAnd(List<string> toks, ref int pos)
     {
-        var left = ParseNot(toks, ref pos);
+        var left = ParseExclusion(null, toks, ref pos);
         while (pos < toks.Count &&
                !string.Equals(toks[pos], "OR", StringComparison.OrdinalIgnoreCase) &&
                toks[pos] != ")")
         {
+            if (toks[pos] == "-")
+            {
+                left = ParseExclusion(left, toks, ref pos);
+                continue;
+            }
             if (string.Equals(toks[pos], "AND", StringComparison.OrdinalIgnoreCase)) pos++;
             var right = ParseNot(toks, ref pos);
             if (right == null) break;
-            left = new QueryNode { Kind = QueryNodeKind.And, Left = left, Right = right };
+            left = left == null ? right : new QueryNode { Kind = QueryNodeKind.And, Left = left, Right = right };
         }
         return left;
+    }
+
+    private QueryNode? ParseExclusion(QueryNode? left, List<string> toks, ref int pos)
+    {
+        if (pos >= toks.Count || toks[pos] != "-")
+            return left ?? ParseNot(toks, ref pos);
+        pos++;
+        var excluded = ParseAtom(toks, ref pos);
+        return new QueryNode { Kind = QueryNodeKind.Not, Left = left, Right = excluded };
     }
 
     private QueryNode? ParseNot(List<string> toks, ref int pos)
     {
         if (pos < toks.Count && string.Equals(toks[pos], "NOT", StringComparison.OrdinalIgnoreCase))
+            throw new SatsaviException("fts5: syntax error near \"NOT\"");
+
+        var left = ParseAtom(toks, ref pos);
+        while (pos < toks.Count && string.Equals(toks[pos], "NOT", StringComparison.OrdinalIgnoreCase))
         {
             pos++;
-            var sub = ParseAtom(toks, ref pos);
-            return new QueryNode
-            {
-                Kind = QueryNodeKind.Not,
-                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" },
-                Right = sub
-            };
+            var right = ParseAtom(toks, ref pos);
+            left = new QueryNode { Kind = QueryNodeKind.Not, Left = left, Right = right };
         }
-        if (pos < toks.Count && toks[pos] == "-")
-        {
-            pos++;
-            var sub = ParseAtom(toks, ref pos);
-            return new QueryNode
-            {
-                Kind = QueryNodeKind.Not,
-                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" },
-                Right = sub
-            };
-        }
-        return ParseAtom(toks, ref pos);
+        return left;
     }
 
     private QueryNode? ParseAtom(List<string> toks, ref int pos)

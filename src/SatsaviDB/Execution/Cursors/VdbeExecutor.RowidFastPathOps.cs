@@ -138,6 +138,7 @@ internal sealed partial class VdbeExecutor
             }
 
             if (scanOp.P1 != cursor ||
+                scanOp.P4Type == P4Type.Mem ||
                 (scanOp.Opcode != Opcode.Rowid &&
                  scanOp.Opcode != Opcode.Column &&
                  scanOp.Opcode != Opcode.FastColumn))

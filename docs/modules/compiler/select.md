@@ -37,6 +37,16 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
   `PhysicalSelectCompiler.ResolveCompoundOrderByCol` against the first
   branch.
 
+- Every branch is serialized with the compound's CTEs
+  (`StatementSerializer.SelectBranchToSql(branch, rightmost.Ctes)`), so a
+  `WITH` that heads a compound is visible to all branches.
+- `CompileStreamingUnion` strips LIMIT/OFFSET from the rightmost branch
+  before serializing the branches (they are applied while streaming), opens
+  the ephemeral cursor afresh per branch, skips empty branches, and restores
+  LIMIT/OFFSET on the AST afterwards. OFFSET is consumed by decrementing a
+  register before any row is emitted; all branches exit through one halt
+  label.
+
 ## Key types
 
 | Type | File | Role |
@@ -91,9 +101,8 @@ issue). Tested by `tests/SatsaviDB.Tests/Execution/WindowDictionaryPoolTests.cs`
   `CompileCompound` before the general path, guarded so that ORDER BY,
   DISTINCT and INTERSECT/EXCEPT cases it does not handle fall through. Add
   a result test in `CompoundSelectTests.cs` and a SQLite differential case.
-- If the general path must support something the serializer drops (CTEs,
-  CAST, NOT LIKE, ...), fix `StatementSerializer` (parsing.md) or stop
-  round-tripping through SQL.
+- Branch SQL comes from `StatementSerializer`; new syntax must keep the
+  serializer round-trip test green (parsing.md).
 
 ## Known issues and risks
 
@@ -102,14 +111,9 @@ All "observed" items were reproduced with the built library.
 - Column-count mismatch between branches is not detected; the first
   branch's count wins. Observed: `SELECT a FROM t UNION SELECT a, b FROM t`
   returns 4 rows and does not de-duplicate (SQLite: error).
-- The general path round-trips branches through `SelectBranchToSql`, so
-  every serializer loss applies (parsing.md). Observed:
-  `SELECT CAST(a AS TEXT) FROM t UNION SELECT 'q'` -> parse error;
-  `SELECT a FROM t WHERE b NOT LIKE 'x' UNION SELECT 9` returns the LIKE
-  row (1 instead of 2).
-- CTEs are lost: `WITH x AS (...) SELECT ... FROM x UNION ALL SELECT 2`
-  fails with "no such table: x" (observed). `WITH RECURSIVE` with a
-  compound inside the CTE body works (observed).
+- The general path round-trips branches through SQL text and re-prepares
+  them at run time; correlated references from a branch to an outer query
+  cannot be resolved there.
 - Compound ORDER BY honors only DESC flags (`descFlags`); NULLS FIRST/LAST
   and COLLATE on ORDER BY terms are not passed to the sorter in the general
   path (Unverified result impact; `ORDER BY 1` with a `COLLATE NOCASE`

@@ -19,7 +19,7 @@ internal static partial class BuiltinFunctions
     private static void Round(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        int digits = args.Length >= 2 ? (int)Int64(args[1]) : 0;
+        int digits = ctx.ArgCount >= 2 ? (int)Int64(args[1]) : 0;
         double v = Dbl(args[0]);
         ctx.SetDouble(Math.Round(v, Math.Clamp(digits, 0, 30), MidpointRounding.AwayFromZero));
     }
@@ -104,7 +104,7 @@ internal static partial class BuiltinFunctions
 
     private static void MathLog(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length == 1)
+        if (ctx.ArgCount == 1)
         {
             if (IsNull(args[0])) { ctx.SetNull(); return; }
             ctx.SetDouble(Math.Log10(Dbl(args[0])));

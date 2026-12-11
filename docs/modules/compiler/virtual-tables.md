@@ -49,9 +49,19 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
   cache). The caches are also versioned by `Inverted.Count`.
 - `AvgDocLength`, `DocLengths` and per-document term frequencies are kept
   current for `Bm25Score`.
-- Query grammar (`ParseOr` -> `ParseAnd` -> `ParseNot` -> `ParseAtom`):
-  quoted phrases, `( )`, `OR`, `AND` (also implicit), and prefix `NOT` /
-  `-`. `ParseNot` builds `Not(Left = Term "", Right = atom)`.
+- Query grammar follows FTS5 precedence (`ParseOr` -> `ParseAnd` ->
+  `ParseNot` -> `ParseAtom`): `OR` lowest, `AND` (also implicit), then binary
+  `NOT` (`a NOT b` = rows matching a and not b, left-associative); quoted
+  phrases and `( )`. A leading `NOT` fails with FTS5's
+  `fts5: syntax error near "NOT"`. `-term` excludes term from the rows
+  matched so far (FTS3/4 syntax; FTS5 reads `-` as a column filter, so this
+  is a known difference). `Not` nodes with no left side mean "all rows".
+  Negated terms are not collected for highlighting or BM25 (`CollectTerms`).
+- `PorterStem` works on a char buffer with two spare slots (step 1b may
+  append `e`; every other step shortens or rewrites in place), applies steps
+  1a, 1b, 1c, 2-4 (`ApplyStepRulesSpan`, `ApplyStep4Span`), 5a and 5b, and
+  returns the input string unchanged when nothing was stripped.
+  `SpanEndsWith` is an ordinal, case-sensitive suffix test.
 
 ## Key types
 
@@ -110,14 +120,13 @@ Unverified: safe only because a connection runs one operation at a time.
   disappear on reopen. ALTER TABLE on any virtual table is rejected.
 - `SELECT count(*) FROM docs` returns 0 (count fast path ignores FTS cursors);
   observed before and after the persistence change.
-- `NOT` / `-` never match anything: `ParseNot` makes the left side an
-  empty term, `EvalQuery` evaluates `Term ""` to an empty set, and the
-  `Not` case intersects with it. Any query containing NOT returns no rows.
-  Observed: `MATCH 'other NOT world'` and `MATCH 'other -world'` return
-  nothing while `MATCH 'other'` returns the row.
 - `CollectTerms` visits the right child of a `Not` node twice (it recurses
   into `Left` and `Right`, then `Right` again for `Not`), so negated terms
   are added to the highlight/BM25 term list, twice.
+- Column reads are shifted by one: `ExecuteColumn` returns the rowid for
+  column 0 and `Docs[rowid][n]` for column n, so `SELECT title, body` on
+  `fts5(title, body)` returns the body text and an empty string, and
+  `SELECT *` starts with the rowid (observed).
 - `CREATE VIRTUAL TABLE` arguments are re-joined token values separated by
   spaces, so quoting and punctuation inside module arguments are lost
   (`ParseCreateVirtualTable`).

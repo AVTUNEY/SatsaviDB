@@ -161,7 +161,7 @@ internal static class DbHelper
         };
     }
 
-    private static string FormatDouble(double value)
+    internal static string FormatDouble(double value)
     {
         if (double.IsInfinity(value))
             return value > 0 ? "Inf" : "-Inf";

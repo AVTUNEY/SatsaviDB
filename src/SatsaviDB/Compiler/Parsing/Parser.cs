@@ -54,9 +54,21 @@ internal sealed partial class Parser
 
     public Statement ParseOne()
     {
-        _tok.TryConsume(TokenType.Semi);
+        while (_tok.TryConsume(TokenType.Semi))
+        {
+        }
         var stmt = ParseStatement();
-        _tok.TryConsume(TokenType.Semi);
+        bool terminated = false;
+        while (_tok.TryConsume(TokenType.Semi))
+            terminated = true;
+        var next = _tok.Peek();
+        if (next.Type != TokenType.Eof)
+        {
+            if (terminated)
+                throw new SatsaviParseException(
+                    "only one statement can be prepared at a time; run scripts with ExecuteNonQuery", next.Pos);
+            throw new SatsaviParseException($"near \"{next.Value}\": syntax error", next.Pos);
+        }
         return stmt;
     }
 
@@ -91,7 +103,7 @@ internal sealed partial class Parser
             TokenType.Create => ParseCreate(),
             TokenType.Drop => ParseDrop(),
             TokenType.Begin => ParseBegin(),
-            TokenType.Commit => ParseCommit(),
+            TokenType.Commit or TokenType.End => ParseCommit(),
             TokenType.Rollback => ParseRollback(),
             TokenType.Savepoint => ParseSavepoint(),
             TokenType.Release => ParseRelease(),

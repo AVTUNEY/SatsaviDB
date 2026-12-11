@@ -22,9 +22,12 @@ every statement compiler and by Planning's SELECT emitters.
 - `Compile(expr, targetReg, ctx)` always writes `targetReg` and returns it;
   temporaries come from `ctx.AllocTemp` (never freed).
 - Comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) yield NULL if either side is
-  NULL, else 0/1 (`EmitComparison`). `IS`/`IS NOT` never yield NULL
+  NULL, else 0/1 (`EmitComparison`). UNKNOWN is not false: it matters when
+  the result feeds NOT, AND, OR or CASE, or is projected as a value. `IS`/`IS NOT` never yield NULL
   (`EmitIsComparison`). `AND`/`OR` use `Opcode.And`/`Opcode.Or` on fully
   evaluated operands (no short-circuit in value form).
+- Simple `CASE x WHEN y` uses `=` semantics: a NULL operand or WHEN value
+  never matches (`CompileCase` jumps past the branch on `IsNull` before `Ne`).
 - `IN (list)`: NULL lhs -> NULL; match -> 1 (0 if NOT); no match with a NULL
   in the list -> NULL; else 0 (1 if NOT). Lists of 4 or more constants build
   an ephemeral set once per statement (`EphAdd`/`EphHas`), otherwise a chain
@@ -41,8 +44,18 @@ every statement compiler and by Planning's SELECT emitters.
 - Column reads, in order: trigger `NEW.`/`OLD.` literals from
   `DatabaseSchema.TriggerNewRow/OldRow`; `RowBaseReg` row-in-registers
   (DML); `ColumnReadOverrides`; virtual generated column (recompiled from
-  `GeneratedExpr`); INTEGER PRIMARY KEY -> `Rowid`; else `Column`, followed
-  by a NULL-to-DEFAULT substitution when the column has `DefaultExpr`.
+  `GeneratedExpr`); INTEGER PRIMARY KEY -> `Rowid`; else `Column` through
+  `EmitTableColumnRead` (`ExprCompiler.ColumnReads.cs`).
+- Column defaults are never applied to stored values. `EmitTableColumnRead`
+  attaches the column's constant DEFAULT (literal or negated literal, with the
+  declared type's affinity) as `P4Type.Mem`; the executor uses it only when
+  the record is shorter than the schema (rows written before
+  `ALTER TABLE ADD COLUMN`). A stored NULL reads as NULL. Non-constant
+  defaults get no P4. Predicate reads (`CompileForPredicate`) use the same
+  helper instead of `FastColumn` for such columns, and DML old-row reads and
+  the CREATE INDEX build (`DmlCompiler.*`, `DdlCompiler.CompileCreateIndex`)
+  call it too. Defaults for omitted INSERT columns are applied by
+  `DmlCompiler.CompileInsert` (statements.md).
 - Subqueries: scalar, EXISTS and IN (SELECT) are either inlined
   (`TryCompileScalarLookupInline`, `TryCompileScalarSumInline`,
   `TryCompileScalarCountInline`, `TryCompileExistsInline`) or emitted as
@@ -53,8 +66,9 @@ every statement compiler and by Planning's SELECT emitters.
   in the set through `MemToString` in the executor; Unverified how the type
   is kept (observed `1 IN (SELECT '1')` = 0 and `1 IN (SELECT 1.0)` = 1,
   both matching SQLite).
-- Unknown function names compile to `Opcode.Function` with the name; no
-  compile-time existence check.
+- Function names and argument counts are checked before code generation
+  (`NameResolver.CheckFunctionCall`, functions.md); code generation emits
+  `Opcode.Function` with the name.
 
 ## Key types
 
@@ -108,15 +122,15 @@ DISTINCT, aggregates), `SqliteDifferentialTests.cs`, `QueryTests.cs`,
 All "observed" items were reproduced with the built library and differ
 from SQLite.
 
-- Unknown columns compile silently: `CompileContext.ResolveColumnFull`
-  returns `(0, 0, null)` when nothing matches. Observed:
-  `SELECT nosuchcol FROM d`, `SELECT d.nosuch FROM d` and
-  `SELECT p.name FROM c` (p not in FROM) all return column 0 of the first
-  table instead of "no such column".
-- Explicit NULL in a column with a DEFAULT reads back as the default
-  (`Compile` `ExprKind.Column`: `NotNull` jump then `Compile(DefaultExpr)`).
-  Observed: `b INTEGER DEFAULT 5`, insert NULL, `SELECT b, b IS NULL`
-  -> `5, 0`.
+- `CompileContext.ResolveColumnFull` still returns `(0, 0, null)` when
+  nothing matches. Top-level statements are checked first by `NameResolver`
+  (binding.md), so this only matters for SQL that skips it: runtime
+  re-prepared subqueries and views.
+- Planner fast paths that read records without `ExprCompiler` still read a
+  missing field as NULL instead of the ADD COLUMN default. Observed:
+  `SELECT count(b), sum(b) FROM e` takes `Opcode.TableAgg`
+  (`PhysicalPlanCompiler.FilteredAggregateEmitter`) and counts old rows as
+  NULL. `PatchRecord` (single-column UPDATE) fails on a short record.
 - `t2.rowid` in a join reads the first table's rowid (`ExprKind.Rowid` uses
   `ctx.Tables[0]`). Observed `SELECT c.rowid, p.rowid FROM c JOIN p ...`
   returns 10,10.
@@ -126,9 +140,6 @@ from SQLite.
   `SELECT (SELECT name FROM p WHERE p.id = c.pid) FROM c` returns c.name.
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
-- Simple `CASE x WHEN NULL` matches NULL: `CompileCase` uses
-  `Ne condReg, next, whenReg` (observed `CASE NULL WHEN NULL THEN 'match'`
-  -> `match`).
 - No comparison affinity: observed `TEXT` column '5' `= 5` -> 0 (SQLite 1).
 - NOCASE via `lower()` applies to arithmetic and numeric comparisons:
   observed for `n INTEGER COLLATE NOCASE` = 9, `n < 10` -> 0 and `n + 1`
@@ -141,15 +152,16 @@ from SQLite.
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
   `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
   `ExprKind`s compile to NULL.
-- Unknown functions are not rejected (observed `nosuchfunc(1)` -> NULL).
 - `NULL IN ()` returns NULL (observed; SQLite 0): the empty list still
   takes the `IsNull lhs` path. Non-NULL `x IN ()` correctly returns 0.
 - Blob literals with invalid hex decode to zero nibbles (`CharToHex`
   default 0); odd lengths are left-padded.
 - `ExprKind.Star` outside COUNT compiles to NULL.
-- Runtime subqueries lose serializer-dropped details (see parsing.md).
-  Observed: `c.pid IN (SELECT CAST(id AS INTEGER) FROM p)` fails with a
-  parse error.
+- `col LIKE 'abc%'` on a text column compiles to `Opcode.LikePrefixColumn`
+  (`TryCompileLikePrefix`, P5 = NOT); it yields NULL for NULL or missing
+  fields and for a null row, so the value form matches the function path.
+  Non-text values stored in a text column count as no match (SQLite would
+  compare their text form).
 - Trigger `NEW`/`OLD` values are baked in as literals, so a trigger body is
   recompiled per fired row and the plan cache is bypassed while the trigger
   row fields are set (`SatsaviConnection.Preparation`).

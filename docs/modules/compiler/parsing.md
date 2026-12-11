@@ -19,6 +19,20 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
 
 ## Invariants
 
+- `ParseOne` parses exactly one statement: leading/trailing `;` are allowed,
+  any other trailing token fails with SQLite's `near "X": syntax error`, and
+  a second statement after `;` fails ("only one statement can be prepared at
+  a time"; scripts go through `ParseAll`).
+- Integer literals that do not fit in `long` become REAL; `-9223372036854775808`
+  is the integer `long.MinValue` (`ParseUnary`); hex literals take at most 16
+  significant digits ("hex literal too big: 0x...") and wrap to negative
+  like SQLite (`ParseIntegerLiteral`).
+- BETWEEN bounds follow SQLite precedence (`ParseBetween`): the low bound
+  takes anything tighter than AND; the high bound takes arithmetic, bit and
+  `<`/`<=`/`>`/`>=` operators but not `=`/`!=`/IS/IN/LIKE.
+- `LIMIT a, b` means OFFSET a LIMIT b (`ParseLimitAndOffset`, SELECT, UPDATE,
+  DELETE). `END [TRANSACTION]` is COMMIT.
+
 - Resource limits are checked while parsing: SQL length (`Parser` ctor,
   `MaxSqlLength`), nesting (`EnterParseDepth` against both `MaxParserDepth`
   and `MaxExprDepth`), column count (`CheckColumnCount`), function args
@@ -34,6 +48,9 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
   variables (`:a`, `@a`, `$a`, `#a`) get a fresh number per occurrence and
   keep `VarName` (binding by name fills all occurrences; observed
   `SELECT :a + :a` = 14 for `:a = 7`).
+- A bare column reference written in double quotes sets `Expr.DoubleQuoted`
+  (`Tokenizer.IsDoubleQuoted`); `NameResolver` turns it into a string literal
+  when no column matches.
 - `TRUE`/`FALSE` parse to integer literals 1/0; `CURRENT_DATE` etc. parse to
   zero-arg `Function` exprs; bare `rowid` parses to `ExprKind.Rowid`.
 - `IS [NOT] DISTINCT FROM` parses to binary `IS NOT` / `IS`.
@@ -85,6 +102,25 @@ subqueries (`ExprCompiler` IN/scalar/EXISTS), compound branches
 and string keys for expression identity (`Binder.ContainsSameSource`,
 `CompileContext.GetExprSqlKey`, Planning aggregate code).
 
+## StatementSerializer contract
+
+`Ast/StatementSerializer.cs` must round-trip: for every SELECT, INSERT,
+UPDATE and DELETE the parser accepts, parsing the serialized text gives the
+same tree (pinned by `tests/SatsaviDB.Tests/Compiler/StatementSerializerRoundTripTests.cs`,
+which compares trees field by field over a corpus). It keeps CAST types,
+NOT on LIKE/GLOB/REGEXP/BETWEEN/IN/EXISTS, DISTINCT/FILTER/OVER on calls,
+COLLATE, ESCAPE, CTEs (`WITH` ahead of the statement or compound), WINDOW
+definitions, every join keyword, VALUES and table-function FROM items,
+NULLS LAST, LIMIT/OFFSET/WITH TIES, INSERT sources (VALUES, SELECT,
+DEFAULT VALUES), upsert and RETURNING, UPDATE FROM/ORDER BY/LIMIT.
+Identifiers are quoted only when they are not plain identifiers or are
+keywords (`QuoteIdentifier`); reals always carry a `.` or exponent;
+negative numbers are parenthesized. `ExprToSql` is also the identity key
+for expressions (aggregate de-duplication, HAVING maps, index-expression
+matching) and the fallback result-column name, so any change to its output
+changes those keys and names. `SelectBranchToSql(branch, ctes)` prefixes a
+compound's CTEs to a single branch.
+
 ## Process-wide state
 
 - `Tokenizer.Keywords`: static case-insensitive dictionary, read-only.
@@ -116,51 +152,32 @@ and string keys for expression identity (`Binder.ContainsSameSource`,
 
 Items marked "observed" were reproduced against the built library.
 
-- No end-of-input check: `Parser.ParseOne` returns after one statement and
-  ignores the rest (observed: `SELECT 1 garbage garbage2` returns 1).
-- `StatementSerializer` is lossy, which corrupts views and runtime
-  subqueries: `ExprToSql` emits `CAST(x AS )` (uses `e.Name`, not
-  `CastType`); drops `Negated` for LIKE/GLOB/BETWEEN/IN/EXISTS, `Distinct`
-  on aggregate calls, `Collation`, `Filter`, ESCAPE; REGEXP falls to the
-  `_` default (`?`). `SelectToSql` drops `Ctes`, `WindowDefs`, VALUES and
-  table-function FROM items, NATURAL/RIGHT/FULL/CROSS join kinds, NULLS
-  ordering, and writes `WITH TIES` before `OFFSET`. `InsertToSql` drops
-  `SelectSource`, DEFAULT VALUES, upsert and RETURNING; `UpdateToSql` drops
-  FROM/ORDER BY/LIMIT. Observed: a view with `CAST` fails on read with
-  "Expected identifier, got RParen"; a view `WHERE b NOT LIKE 'x'` returns
-  the LIKE rows; a view with a CTE fails "no such table".
-- Integer literals beyond `long` become 0 (`ParsePrimary`:
-  `long.TryParse ... : 0`); SQLite makes them REAL (observed
-  `SELECT 9223372036854775808` = 0). Hex literals over 16 digits throw a raw
-  `OverflowException` from `Convert.ToInt64`.
-- `BETWEEN` bounds are parsed with `ParseBinaryExpr(9)`, so additive bounds
-  fail (observed: `5 BETWEEN 1+1 AND 9` -> "Expected And but got Plus").
+- `StatementSerializer` cannot express what the parser drops (see the
+  items below: window `EXCLUDE`, INSERT alias, CAST type arguments,
+  explicit `NULLS FIRST`), and `RAISE(ROLLBACK, ...)` does not re-parse.
 - `x NOT NULL` (two words): `ParseBinaryExpr` consumes NOT, then breaks
   without restoring it; the result is `x` (observed `SELECT 1 NOT NULL`
   returns 1).
-- `END [TRANSACTION]` is not dispatched (`ParseStatement` has no `End` case
-  although `ParseCommit` accepts it); observed parse error.
-- `VACUUM INTO 'f'` is silently ignored: `ParseVacuum` looks for an `Id`
-  token "INTO" but the tokenizer returns `TokenType.Into`; the rest is
-  dropped by the missing EOF check, and `SqlStatementCompiler` ignores
-  `VacuumStmt.IntoFile` anyway (observed: no file created).
+- `VACUUM INTO 'f'` parses (`ParseVacuum`) but `SqlStatementCompiler`
+  rejects it with "VACUUM INTO is not supported".
+- `INDEXED BY name` / `NOT INDEXED` after a FROM table are accepted and
+  ignored (`SkipIndexHint`); the index name is not checked.
 - `MATCH name` after REFERENCES is not accepted.
 - `TryConflictClause` consumes `ON` even when no `CONFLICT` follows.
 - Unsupported grammar (parse error, observed or by code): row values
-  `(a,b) = (1,2)`; `WITH`/`VALUES` as a parenthesized expression subquery
-  (`ParsePrimary` and `ParseIn` only accept `SELECT`); multi-word CAST types
+  `(a,b) = (1,2)`; `VALUES` as a parenthesized expression subquery
+  (`ParsePrimary` and `ParseIn` accept `SELECT` and `WITH`); multi-word CAST types
   (`DOUBLE PRECISION`); `CREATE VIEW v(cols)`; column constraints after
   `GENERATED ... AS (...)`; the `AS (expr)` generated-column short form;
-  parenthesized joins; `INDEXED BY`/`NOT INDEXED`; multiple upsert clauses;
+  parenthesized joins; multiple upsert clauses;
   aliases on `DELETE`.
 - Top-level `VALUES (1),(2)` returns only the first row
   (`ParseSimpleSelect` reads one row; observed).
-- `WITH ... SELECT ... UNION ...` through `ParseSelect` parses only a simple
-  select after the CTEs; via `ParseWithPrefixed` the CTEs attach only to the
-  rightmost branch and the compound compiler loses them (observed
-  "no such table: x").
+- A compound's CTEs attach to the rightmost `Select` (`ParseSelect` and
+  `ParseWithPrefixed`); consumers must read them from there.
 - Window `EXCLUDE ...` is skipped token by token and ignored
-  (`ParseWindowSpecBody`).
+  (`ParseWindowSpecBody`). The `WINDOW` clause is accepted after HAVING
+  (SQLite's position) and, for compatibility, after LIMIT.
 - Silently dropped: `INSERT INTO t AS alias` alias; schema qualifier in
   `CREATE VIEW`; `CREATE UNIQUE TABLE` accepts and ignores UNIQUE.
 - Lexer leniency: unterminated string literals and quoted identifiers are
