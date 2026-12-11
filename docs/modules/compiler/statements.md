@@ -157,9 +157,11 @@ All "observed" items were reproduced with the built library.
   `ColumnExprs` and `WhereExpr` (`MetadataCompiler.Compile(ReindexStmt)`).
 - INSERT into a missing table succeeds silently: `table == null` makes
   `rootPage = 1`, so the program opens page 1 (the catalog) for write.
-  Observed no error; Unverified what is written. Unknown target columns
-  and too few VALUES are also accepted silently; `UPDATE ... SET nosuch = 1`
-  is silent (observed).
+  Observed no error; Unverified what is written. Too few VALUES are also
+  accepted silently. (Unknown INSERT/UPDATE target columns are rejected by
+  `NameResolver`, binding.md.) `INSERT INTO t(rowid, ...)` ignores the
+  rowid value: observed rowid 0 with an INTEGER PRIMARY KEY, next rowid
+  without one.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (no `Destroy`, unlike
   `CompileDropIndex`) and leaves its indexes in the schema.

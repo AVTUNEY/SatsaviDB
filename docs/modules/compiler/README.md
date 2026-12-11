@@ -38,6 +38,7 @@ SQL is re-prepared through `SatsaviConnection.GetOrPrepareSubquery`).
 SQL text
   -> Tokenizer (Parsing/Tokenizer.cs)              tokens, optional interning
   -> Parser.ParseOne (Parsing/Parser*.cs)          AST: Statement subclasses (Ast/*.cs)
+  -> NameResolver.Resolve (Binding/NameResolver.cs) no such column / ambiguous errors
   -> SqlStatementCompiler.Compile                  dispatch on AST type
        Select  -> PhysicalPlanCompiler.Compile     (Planning, see below)
        others  -> DdlCompiler / DmlCompiler / PragmaCompiler / TclCompiler /
@@ -146,8 +147,6 @@ the linked docs):
 - Partial and expression indexes give wrong results on the logical path
   (rows silently missing or mis-ordered) (logical.md).
 - `USING` / `NATURAL` joins return the cross product (binding.md).
-- Unknown column names compile to column 0 of the first table
-  (expressions.md).
 - Foreign-key `ON DELETE/ON UPDATE` actions fail to parse (parsing.md).
 - Triggers, views (on reload), ALTER TABLE changes and FTS tables are not
   persistent (statements.md, virtual-tables.md).

@@ -16,6 +16,37 @@ and `PlanWithTrace` (`Compiler/Planning/Core/SelectPlanningPipeline.cs`),
 which `PhysicalPlanCompiler.TryCompile` calls inside a
 `try/catch (SatsaviException)`.
 
+## Name resolution (`NameResolver`)
+
+`Binding/NameResolver.cs` validates every column reference before code
+generation, the way SQLite's resolver does, and is the only place that
+raises "no such column: X", "no such column: T.X", "ambiguous column name:
+X" and "table T has no column named X" (INSERT column list). It does not
+rewrite references; code generation still resolves them its own way.
+
+- Called from `SqlCompilationPipeline.Compile` (all top-level prepares,
+  including trigger bodies) and `SatsaviCommand.TryExecuteScriptNonQuery`
+  (per statement, just before it runs). Runtime re-prepares through
+  `SatsaviConnection.GetOrPrepareSubquery` (serialized subqueries, compound
+  branches) skip it because their outer scope is gone.
+- Covers SELECT (all clauses, subqueries, CTEs, compound branches), INSERT
+  (column list, VALUES, SELECT source, upsert, RETURNING), UPDATE, DELETE,
+  CREATE TABLE ... AS SELECT and EXPLAIN. CREATE VIEW is not checked
+  (SQLite checks a view when it is used).
+- Scopes chain outward for correlated references. Unqualified names count
+  matches over the sources of one scope; more than one is ambiguous. Result
+  aliases are visible in WHERE, GROUP BY, HAVING and ORDER BY after columns;
+  a bare ORDER BY identifier equal to an alias is accepted first.
+- Sources with unknown column lists are "open" and accept any name: views,
+  FTS5/R-tree/fts5vocab tables, table-valued functions, VALUES, missing
+  tables (code generation reports those), and subqueries/CTEs whose output
+  names cannot be derived. `rowid`/`oid`/`_rowid_` are accepted on any source.
+- `new`/`old` (when `DatabaseSchema.TriggerTableInfo` is set) and `excluded`
+  (upsert) are qualified-only sources.
+- An unresolved bare identifier written in double quotes becomes a string
+  literal (`Expr.DoubleQuoted`, SQLite's default DQS behaviour); the AST is
+  rewritten in place.
+
 ## Invariants
 
 - Binder failures are signalled only by `SatsaviException` with a message

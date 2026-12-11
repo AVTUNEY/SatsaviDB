@@ -460,7 +460,7 @@ internal sealed partial class Parser
             if (string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase))
                 return new Expr { Kind = ExprKind.Rowid };
 
-            return new Expr { Kind = ExprKind.Column, Name = name };
+            return new Expr { Kind = ExprKind.Column, Name = name, DoubleQuoted = _tok.IsDoubleQuoted(t) };
         }
 
         throw new SatsaviParseException($"Unexpected token {t.Type} ('{t.Value}') in expression", t.Pos);

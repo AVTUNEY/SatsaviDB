@@ -268,6 +268,9 @@ internal sealed class Tokenizer
     private static bool IsIdContinue(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c > '\x7F';
 
+    public bool IsDoubleQuoted(in Token token)
+        => token.Type == TokenType.Id && (uint)token.Pos < (uint)_sql.Length && _sql[token.Pos] == '"';
+
     private Token ReadQuotedId(char open, char close, int start)
     {
         _pos++;

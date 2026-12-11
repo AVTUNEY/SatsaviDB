@@ -15,10 +15,13 @@ internal static class SqlCompilationPipeline
         DatabaseSchema schema,
         StringInterningPool? stringPool,
         SatsaviResourceLimits resourceLimits,
-        bool caseSensitiveLike)
+        bool caseSensitiveLike,
+        bool resolveNames = true)
     {
         Statement syntax = Parse(
             sqlToCompile, originalSql, stringPool, resourceLimits);
+        if (resolveNames)
+            NameResolver.Resolve(syntax, schema);
         return Generate(syntax, sqlToCompile, schema, stringPool, caseSensitiveLike);
     }
 

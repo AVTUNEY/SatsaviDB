@@ -34,6 +34,9 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
   variables (`:a`, `@a`, `$a`, `#a`) get a fresh number per occurrence and
   keep `VarName` (binding by name fills all occurrences; observed
   `SELECT :a + :a` = 14 for `:a = 7`).
+- A bare column reference written in double quotes sets `Expr.DoubleQuoted`
+  (`Tokenizer.IsDoubleQuoted`); `NameResolver` turns it into a string literal
+  when no column matches.
 - `TRUE`/`FALSE` parse to integer literals 1/0; `CURRENT_DATE` etc. parse to
   zero-arg `Function` exprs; bare `rowid` parses to `ExprKind.Rowid`.
 - `IS [NOT] DISTINCT FROM` parses to binary `IS NOT` / `IS`.

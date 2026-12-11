@@ -89,7 +89,7 @@ public sealed partial class SatsaviConnection
         return statement;
     }
 
-    private SatsaviStatement CompileStatement(string sqlToCompile, string originalSql)
+    private SatsaviStatement CompileStatement(string sqlToCompile, string originalSql, bool resolveNames = true)
     {
         var statement = SqlCompilationPipeline.Compile(
             sqlToCompile,
@@ -97,7 +97,8 @@ public sealed partial class SatsaviConnection
             Schema,
             _stringPool,
             ResourceLimits,
-            CaseSensitiveLike);
+            CaseSensitiveLike,
+            resolveNames);
         statement.Vdbe.Btree = _btree;
         statement.Vdbe.Db = this;
         return statement;
@@ -106,7 +107,7 @@ public sealed partial class SatsaviConnection
     internal SatsaviStatement GetOrPrepareSubquery(string sql)
     {
         EnsureOpen();
-        return CompileStatement(sql, sql);
+        return CompileStatement(sql, sql, resolveNames: false);
     }
 
     internal long PlanGeneration { get; private set; }

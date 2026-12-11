@@ -118,11 +118,10 @@ DISTINCT, aggregates), `SqliteDifferentialTests.cs`, `QueryTests.cs`,
 All "observed" items were reproduced with the built library and differ
 from SQLite.
 
-- Unknown columns compile silently: `CompileContext.ResolveColumnFull`
-  returns `(0, 0, null)` when nothing matches. Observed:
-  `SELECT nosuchcol FROM d`, `SELECT d.nosuch FROM d` and
-  `SELECT p.name FROM c` (p not in FROM) all return column 0 of the first
-  table instead of "no such column".
+- `CompileContext.ResolveColumnFull` still returns `(0, 0, null)` when
+  nothing matches. Top-level statements are checked first by `NameResolver`
+  (binding.md), so this only matters for SQL that skips it: runtime
+  re-prepared subqueries and views.
 - Planner fast paths that read records without `ExprCompiler` still read a
   missing field as NULL instead of the ADD COLUMN default. Observed:
   `SELECT count(b), sum(b) FROM e` takes `Opcode.TableAgg`
