@@ -50,6 +50,7 @@ public sealed partial class SatsaviConnection : IDisposable
     private long _observedWalVersion;
     private ulong _observedWalSequence;
     private uint _observedSchemaCookie;
+    private bool _schemaChangedInTransaction;
     private string? _lastExactSelectSql;
     private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;

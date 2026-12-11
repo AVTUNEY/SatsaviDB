@@ -96,6 +96,8 @@ internal static class SqlStatementCompiler
                 break;
         }
 
+        vdbe.ChangesSchema = stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
+            AlterTableStmt or CreateTriggerStmt or DropTriggerStmt or CreateVirtualTableStmt;
         b.FinalizeProgram();
         return new SatsaviStatement(vdbe);
     }

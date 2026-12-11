@@ -34,6 +34,7 @@ public sealed class SchemaDdlErrorTests
     [InlineData("ALTER TABLE t ADD COLUMN a", "duplicate column name: a")]
     [InlineData("ALTER TABLE t ADD COLUMN c UNIQUE", "Cannot add a UNIQUE column")]
     [InlineData("ALTER TABLE t ADD COLUMN c INTEGER PRIMARY KEY", "Cannot add a PRIMARY KEY column")]
+    [InlineData("ALTER TABLE t ADD COLUMN c NOT NULL", "Cannot add a NOT NULL column with default value NULL")]
     [InlineData("ALTER TABLE t RENAME COLUMN a TO b", "duplicate column name: b")]
     [InlineData("ALTER TABLE t RENAME TO u", "there is already another table or index with this name: u")]
     public void FailingDdl_ReportsSqliteErrorAndKeepsSchema(string failingSql, string expectedMessage)
@@ -82,6 +83,92 @@ public sealed class SchemaDdlErrorTests
         DbHelper.Exec(connection, "CREATE TABLE e(a)");
         DbHelper.Exec(connection, "ALTER TABLE e ADD COLUMN c NOT NULL");
         Assert.Throws<SatsaviException>(() => DbHelper.Exec(connection, "INSERT INTO e(a) VALUES (1)"));
+    }
+
+    [Theory]
+    [InlineData(new[] { "CREATE TABLE s(a FOO) STRICT" }, "SELECT name FROM {0} ORDER BY name", "CREATE TABLE s(a INT) STRICT")]
+    [InlineData(new[] { "CREATE TABLE d(a)", "INSERT INTO d VALUES (1), (1)", "CREATE UNIQUE INDEX di ON d(a)" },
+        "SELECT name FROM {0} ORDER BY name", "CREATE INDEX di ON d(a)")]
+    [InlineData(new[] { "BEGIN", "CREATE TABLE rb(x)", "ROLLBACK" }, "SELECT name FROM {0} ORDER BY name", "CREATE TABLE rb(y)")]
+    [InlineData(new[] { "CREATE TABLE t(a)", "CREATE TABLE log(x)", "BEGIN",
+        "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES (NEW.a); END", "ROLLBACK", "INSERT INTO t VALUES (1)" },
+        "SELECT count(*) FROM log", "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES (2); END")]
+    [InlineData(new[] { "CREATE TABLE t(a)", "BEGIN", "SAVEPOINT sp", "ALTER TABLE t RENAME TO t2", "ROLLBACK TO sp", "COMMIT" },
+        "SELECT name FROM {0} ORDER BY name", "INSERT INTO t VALUES (1)")]
+    [InlineData(new[] { "CREATE TABLE t(a)", "BEGIN", "ALTER TABLE t ADD COLUMN b DEFAULT 3", "DROP TABLE t", "ROLLBACK" },
+        "SELECT name, sql FROM {0} ORDER BY name", "INSERT INTO t VALUES (1)")]
+    public void FailedOrRolledBackDdl_LeavesSchemaLikeSqlite(string[] script, string query, string followUp)
+    {
+        var expected = RunScriptOnSqlite(script, string.Format(System.Globalization.CultureInfo.InvariantCulture, query, "sqlite_master"), followUp);
+
+        using var connection = DbHelper.OpenTemporaryFile();
+        foreach (string sql in script)
+        {
+            try
+            {
+                DbHelper.Exec(connection, sql);
+            }
+            catch (SatsaviException)
+            {
+            }
+        }
+
+        var actual = DbHelper.Query(connection, string.Format(System.Globalization.CultureInfo.InvariantCulture, query, "satsavi_master"));
+        DbHelper.Exec(connection, followUp);
+        Assert.Equal(expected, actual);
+        Assert.Equal("ok", DbHelper.Scalar(connection, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public void ApiTransactionRollback_UndoesDdlInMemory()
+    {
+        using var connection = DbHelper.OpenTemporaryFile();
+        using (var transaction = connection.BeginTransaction())
+        {
+            DbHelper.Exec(connection, "CREATE TABLE gone(a)");
+            transaction.Rollback();
+        }
+
+        var error = Assert.Throws<SatsaviException>(() => DbHelper.Scalar(connection, "SELECT count(*) FROM gone"));
+        Assert.Contains("no such table", error.Message, StringComparison.Ordinal);
+        DbHelper.Exec(connection, "CREATE TABLE gone(b)");
+    }
+
+    private static List<string[]> RunScriptOnSqlite(string[] script, string query, string followUp)
+    {
+        using var sqlite = new SqliteConnection("Data Source=:memory:");
+        sqlite.Open();
+        foreach (string sql in script)
+        {
+            try
+            {
+                using var command = sqlite.CreateCommand();
+                command.CommandText = sql;
+                command.ExecuteNonQuery();
+            }
+            catch (SqliteException)
+            {
+            }
+        }
+
+        var rows = new List<string[]>();
+        using (var select = sqlite.CreateCommand())
+        {
+            select.CommandText = query;
+            using var reader = select.ExecuteReader();
+            while (reader.Read())
+            {
+                var row = new string[reader.FieldCount];
+                for (int i = 0; i < row.Length; i++)
+                    row[i] = Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "null";
+                rows.Add(row);
+            }
+        }
+
+        using var next = sqlite.CreateCommand();
+        next.CommandText = followUp;
+        next.ExecuteNonQuery();
+        return rows;
     }
 
     private static string Catalog(SatsaviConnection connection)

@@ -158,9 +158,9 @@ the linked docs):
   expressions.md, select.md and statements.md.
 - Many statement compilers mutate `DatabaseSchema` at compile time, before
   the program runs (`DdlCompiler.CompileCreateTable`, `TriggerCompiler.Compile`,
-  `DdlCompiler.CompileAlterTable`), after their validation. A statement that
-  fails at run time can leave the in-memory schema changed; see schema.md and
-  statements.md.
+  `DdlCompiler.CompileAlterTable`), after their validation. A failing or
+  rolled-back DDL statement reloads the schema from the catalog; a prepared
+  but never executed one does not (statements.md).
 - `Parser.ParseOne` does not require end of input: trailing tokens are
   ignored (`SELECT 1; SELECT 2` and `SELECT 1 garbage garbage2` both return
   one row without error). Observed with the built library.

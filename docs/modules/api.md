@@ -138,7 +138,8 @@ cookie differs from `_observedSchemaCookie` it runs `Schema.ResetMainSchema`,
 `RebaseLogicalStorageState` (clears rowid and FTS caches, marks persistent
 indexes and FTS indexes stale). `ReloadStorageForWriter` (writer gate entry)
 also calls `ReloadSchemaIfCookieChanged` before it records the new WAL
-version, so a write right after another connection's DDL compiles against the
+version (failed or rolled-back DDL reloads through `RestoreSchemaAfterFailedDdl`,
+see compiler/statements.md), so a write right after another connection's DDL compiles against the
 new schema (`SchemaPersistenceTests.SecondConnectionWrite_AfterRemoteDdl_UsesNewSchema`).
 Persistent indexes are materialised lazily by `EnsurePersistentIndexCurrent`
 (`PersistentIndexStore.Load`). Own DDL calls `ObserveOwnSchemaCookie` to avoid

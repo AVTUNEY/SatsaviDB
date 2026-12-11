@@ -47,6 +47,14 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   (`CompileCreateTable`, `CompileCreateIndex`, `CompileDropTable`,
   `CompileDropIndex`, `CompileAlterTable` via `AlterPlan.SchemaChanges`,
   `TriggerCompiler.Compile`, `MetadataCompiler.Compile(CreateVirtualTableStmt)`).
+- Failed or rolled-back DDL: `SqlStatementCompiler.Compile` sets
+  `Vdbe.ChangesSchema` for CREATE/DROP/ALTER of tables, views, indexes,
+  triggers and virtual tables. When such a program ends in an error or throws,
+  `SatsaviStatement.Step` calls `SatsaviConnection.RestoreSchemaAfterFailedDdl`,
+  which reloads the main schema from the (rolled back) catalog; memory-only
+  R-tree tables are kept. Successful DDL inside an explicit or API
+  transaction sets `_schemaChangedInTransaction`; ROLLBACK and ROLLBACK TO
+  then reload the same way (`SchemaDdlErrorTests`).
 - DROP TABLE/VIEW deletes the object's row plus the rows of its indexes,
   triggers and FTS content table, destroys index b-trees, and removes the
   same objects from memory. DROP of a missing object, DROP VIEW on a table
@@ -132,9 +140,9 @@ reopen behaviour of every DDL kind in
 
 All "observed" items were reproduced with the built library.
 
-- Failed DDL leaves schema changes behind: `CREATE TABLE s(a FOO) STRICT`
-  throws after `AddTable`, and a later `SELECT * FROM s` returns the
-  `satsavi_master` rows (RootPage 0 falls back to page 1). Observed.
+- A DDL statement that is prepared but never executed, or whose transaction
+  fails at COMMIT and is rolled back, still leaves its compile-time schema
+  change in memory until the next schema reload.
 - View SQL used at run time (`TableInfo.ViewSql`) goes through the lossy
   serializer (parsing.md); the catalog keeps the original text.
 - `SELECT * FROM view` returns every column of the base table instead of the

@@ -45,11 +45,42 @@ public sealed partial class SatsaviConnection
             return rc;
         schemaChanged = true;
         _observedSchemaCookie = schemaCookie;
+        ReloadMainSchema();
+        return ResultCode.OK;
+    }
+
+    private void ReloadMainSchema()
+    {
+        var memoryOnlyTables = new List<TableInfo>();
+        foreach (var table in Schema.AllTables())
+        {
+            if (table.IsRTree && string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase))
+                memoryOnlyTables.Add(table);
+        }
+
         Schema.ResetMainSchema();
         ClearQueryPlanCache();
         LoadSchema();
         LoadPersistedStatistics();
-        return ResultCode.OK;
+        foreach (var table in memoryOnlyTables)
+        {
+            if (Schema.FindTable(table.Name) == null)
+                Schema.AddTable(table);
+        }
+    }
+
+    internal void NoteSchemaChanged()
+    {
+        if (InExplicitTransaction || _currentTransaction?.IsActive == true)
+            _schemaChangedInTransaction = true;
+    }
+
+    internal void RestoreSchemaAfterFailedDdl()
+    {
+        if (_btree == null || IsPoisoned)
+            return;
+        ReloadMainSchema();
+        ObserveOwnSchemaCookie();
     }
 
     private void RebaseLogicalStorageState()
@@ -194,6 +225,11 @@ public sealed partial class SatsaviConnection
     {
         if (_btree == null) return;
         MarkFtsIndexesStale();
+        if (_schemaChangedInTransaction)
+        {
+            RestoreSchemaAfterFailedDdl();
+            return;
+        }
         foreach (var index in Schema.AllIndexes().ToArray())
         {
             index.Entries.Clear();
