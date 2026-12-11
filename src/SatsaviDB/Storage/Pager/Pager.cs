@@ -73,7 +73,14 @@ internal sealed class Pager : IDisposable
     private Wal? _wal;
     private Func<Wal, SyncFlags, ResultCode>? _walGroupCommit;
     private Func<bool>? _sharedWithLocalConnections;
-    private bool _walSnapshotMovedDuringLock;
+    private bool _snapshotMovedDuringLock;
+    private const int DbFileVersionLength = 20;
+    private readonly byte[] _dbFileVersion = new byte[DbFileVersionLength];
+    private readonly byte[] _headerFileVersion = new byte[DbFileVersionLength];
+    private bool _dbFileVersionKnown;
+    private long _externalChangeCount;
+    private bool _dbModified;
+    private bool _changeCountDone;
     private const int MaxWalReaderRegistrationAttempts = 100;
     private WalReaderRegistration? _walReaderSnapshot;
     private long _checkpointAttempts;
@@ -217,10 +224,6 @@ internal sealed class Pager : IDisposable
         if (rc != ResultCode.OK) return rc;
         _fileReadEpoch++;
 
-        // Once WAL is open, its published snapshot is authoritative for page 1
-        // as well as every other database page. Re-reading the main-file header
-        // on each autocommit transaction adds a syscall and can only observe a
-        // checkpointed (potentially older) image.
         if (_wal == null)
         {
             rc = ReadDatabaseHeaderState();
@@ -236,6 +239,7 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) goto fail;
         }
 
+        long recoveriesBefore = Interlocked.Read(ref _recoveries);
         if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory && _journalMode != JournalMode.Wal)
         {
             rc = RecoverFromJournalIfNeeded();
@@ -246,7 +250,10 @@ internal sealed class Pager : IDisposable
         }
 
         if (_wal == null)
+        {
+            DetectExternalDatabaseChange(Interlocked.Read(ref _recoveries) != recoveriesBefore);
             _contentVersion++;
+        }
         _state = PagerState.Reader;
         return ResultCode.OK;
 
@@ -271,15 +278,64 @@ internal sealed class Pager : IDisposable
                 return ResultCode.Busy;
             var rc = RefreshWalSnapshot();
             if (rc != ResultCode.OK) return rc;
-            _walSnapshotMovedDuringLock = true;
+            _snapshotMovedDuringLock = true;
         }
     }
 
-    internal bool ConsumeWalSnapshotMovedDuringLock()
+    internal bool ConsumeSnapshotMovedDuringLock()
     {
-        bool moved = _walSnapshotMovedDuringLock;
-        _walSnapshotMovedDuringLock = false;
+        bool moved = _snapshotMovedDuringLock;
+        _snapshotMovedDuringLock = false;
         return moved;
+    }
+
+    internal long ExternalChangeCount => _externalChangeCount;
+
+    private void DetectExternalDatabaseChange(bool recovered)
+    {
+        bool changed = recovered ||
+            (_dbFileVersionKnown && !_headerFileVersion.AsSpan().SequenceEqual(_dbFileVersion));
+        _headerFileVersion.CopyTo(_dbFileVersion.AsSpan());
+        _dbFileVersionKnown = true;
+        if (!changed) return;
+        _snapshotMovedDuringLock = true;
+        _externalChangeCount++;
+    }
+
+    private void RememberCommittedFileVersion()
+    {
+        if (!_changeCountDone) return;
+        var page1 = _pcache.Fetch(1, create: false);
+        if (page1 == null)
+        {
+            _dbFileVersionKnown = false;
+            return;
+        }
+        page1.Data.AsSpan(DbHeader.ChangeCounterOffset, DbFileVersionLength).CopyTo(_dbFileVersion);
+        _dbFileVersionKnown = true;
+        _pcache.Release(page1);
+    }
+
+    private ResultCode IncrementChangeCounter()
+    {
+        if (_changeCountDone || !_dbModified) return ResultCode.OK;
+        var rc = Get(1, out var page1);
+        if (rc != ResultCode.OK) return rc;
+        try
+        {
+            rc = Write(page1!);
+            if (rc != ResultCode.OK) return rc;
+            Span<byte> header = page1!.Data.AsSpan();
+            uint counter = BinaryPrimitives.ReadUInt32BigEndian(header[DbHeader.ChangeCounterOffset..]) + 1;
+            BinaryPrimitives.WriteUInt32BigEndian(header[DbHeader.ChangeCounterOffset..], counter);
+            BinaryPrimitives.WriteUInt32BigEndian(header[DbHeader.VersionValidForOffset..], counter);
+            _changeCountDone = true;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            Unref(page1!);
+        }
     }
 
     public ResultCode Get(uint pgno, out PgHdr? page, PagerGetFlags getFlags = PagerGetFlags.None)
@@ -337,11 +393,6 @@ internal sealed class Pager : IDisposable
             if ((getFlags & PagerGetFlags.NoContent) != 0 && pgno > _dbSize)
                 _dbSize = pgno;
 
-            // Rollback-journal connections do not yet publish a cross-process
-            // data generation. Re-read clean pages after reacquiring the
-            // database lock so another connection's commit becomes visible.
-            // WAL mode uses the publication sequence and may safely retain its
-            // loaded pages in the branch above.
             if (!_memDb && (getFlags & PagerGetFlags.NoContent) == 0 &&
                 (pg.Flags & PageFlags.Dirty) == 0 &&
                 pg.FileReadEpoch != _fileReadEpoch)
@@ -373,6 +424,7 @@ internal sealed class Pager : IDisposable
 
         CaptureWriteSnapshots(pg);
         _contentVersion++;
+        _dbModified = true;
 
         if ((pg.Flags & PageFlags.Writeable) != 0) return ResultCode.OK;
 
@@ -401,10 +453,6 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
         }
 
-        // Rollback-journal writers reserve the database file itself. WAL
-        // writers are serialized by the shared WAL writer lease instead; a
-        // RESERVED database-file lock would remain held until phase two and
-        // prevent another writer from staging into the same commit batch.
         var lrc = ResultCode.OK;
         if (_wal == null)
         {
@@ -414,6 +462,8 @@ internal sealed class Pager : IDisposable
 
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
+        _dbModified = false;
+        _changeCountDone = false;
         if (_memDb)
             _memTransactionSnapshot = _pcache.TakeWriteSnapshot(_dbSize);
         if (_pInJournal == null)
@@ -485,11 +535,10 @@ internal sealed class Pager : IDisposable
             }
             else
             {
-                // Rollback-journal publication modifies the main database
-                // file. It must not proceed while another connection holds a
-                // shared read lock; otherwise that reader can observe pages
-                // from two different commits.
                 var rc = ObtainLock(LockType.Exclusive);
+                if (rc != ResultCode.OK) return rc;
+
+                rc = IncrementChangeCounter();
                 if (rc != ResultCode.OK) return rc;
 
                 bool syncEnabled = !noSync &&
@@ -503,6 +552,7 @@ internal sealed class Pager : IDisposable
 
                 rc = WriteDirtyPages();
                 if (rc != ResultCode.OK) return rc;
+                RememberCommittedFileVersion();
 
                 if (syncEnabled)
                 {
@@ -1553,6 +1603,7 @@ internal sealed class Pager : IDisposable
         var rc = ReadFileHeader(hdr);
         if (rc != ResultCode.OK)
             return rc;
+        hdr.Slice(DbHeader.ChangeCounterOffset, DbFileVersionLength).CopyTo(_headerFileVersion);
 
         if (IsMagicValid(hdr.Slice(0, DbHeader.MagicLength)))
         {

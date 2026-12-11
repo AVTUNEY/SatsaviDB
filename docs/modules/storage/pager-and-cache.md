@@ -58,16 +58,21 @@ to the main file during a transaction.
 
 **Read path.** `Pager.SharedLock` (from `Open` state): obtain SHARED; bump
 `_fileReadEpoch`; read header state if no WAL is open
-(`ReadDatabaseHeaderState`: version, schema-format and page-size checks); open
+(`ReadDatabaseHeaderState`: version, schema-format and page-size checks; with a
+WAL the published snapshot is authoritative for page 1 too, and the main-file
+header could only show an older checkpointed image); open
 `<db>-wal` if it exists (switches journal mode to WAL); register a WAL reader
 slot; in rollback modes run `RecoverFromJournalIfNeeded` and re-read the
-header. `Pager.Get(pgno)`:
+header; without a WAL, compare header bytes 24-43 with the last seen copy
+(`DetectExternalDatabaseChange`, see
+[concurrency-and-locking.md](concurrency-and-locking.md)). `Pager.Get(pgno)`:
 - WAL open: fetch or create the cache entry; if not dirty and not loaded, read
   from the WAL snapshot (`Wal.Read`) or else the file. Loaded pages are kept
   until the BTree clears the cache on snapshot change.
 - No WAL: clean pages whose `FileReadEpoch` differs from the current epoch are
   re-read from the file, so each new shared lock re-validates every page it
-  touches.
+  touches and another connection's commit is visible even if it did not bump
+  the change counter.
 
 **Write path.** `Pager.Write(pg)` -> `Begin` if needed (rollback: RESERVED
 lock; WAL: no file lock), snapshot capture for memory DB/savepoints, journal

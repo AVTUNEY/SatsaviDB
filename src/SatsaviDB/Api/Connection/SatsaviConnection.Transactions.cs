@@ -90,6 +90,27 @@ public sealed partial class SatsaviConnection
             throw new SatsaviException($"Cannot begin transaction: {rc}.", rc);
 
         OnExplicitTransactionStarted(level);
+        try
+        {
+            SynchronizeExplicitTransactionSnapshot();
+        }
+        catch (SatsaviException)
+        {
+            AbandonExplicitTransactionStart();
+            throw;
+        }
+    }
+
+    private void AbandonExplicitTransactionStart()
+    {
+        try
+        {
+            RollbackTransactionDirect();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            ReportSuppressedCleanupFailure(exception, "transaction-begin-rollback");
+        }
     }
 
     internal void CommitTransactionDirect()

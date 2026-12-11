@@ -120,7 +120,7 @@ public sealed partial class SatsaviConnection
         }
         _observedWalVersion = _btree.WalSnapshotVersion;
         _observedWalSequence = _btree.WalSnapshotSequence;
-        var schemaRc = ReloadSchemaIfCookieChanged(out bool schemaChanged);
+        var schemaRc = ReloadSchemaForWriter(out bool schemaChanged);
         if (schemaRc != ResultCode.OK)
             throw new SatsaviException($"Cannot read the schema of '{path}' for writing.", schemaRc);
         if (rebaseLogicalState || schemaChanged)

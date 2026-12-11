@@ -49,6 +49,7 @@ public sealed partial class SatsaviConnection : IDisposable
     private int _cachedSchemaVersion = -1;
     private long _observedWalVersion;
     private ulong _observedWalSequence;
+    private long _observedExternalChangeCount;
     private uint _observedSchemaCookie;
     private bool _schemaChangedInTransaction;
     private string? _lastExactSelectSql;
@@ -857,9 +858,6 @@ public sealed partial class SatsaviConnection : IDisposable
                 "Concurrent operations on one SatsaviConnection are not supported. Use a separate connection per concurrent operation.");
         try
         {
-            // SatsaviResourceLimits validates every mutation in its setters.
-            // Rechecking all SQL limits here adds work to every prepared step
-            // without protecting an additional state transition.
             _executionMemory.BeginQuery();
         }
         catch
@@ -871,6 +869,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal void ExitOperation()
     {
+        if (!InExplicitTransaction)
+            _btree?.ReleaseIdleReadSnapshot();
         _executionMemory.EndQuery();
         Volatile.Write(ref _activeOperation, 0);
     }
@@ -978,8 +978,6 @@ public sealed partial class SatsaviConnection : IDisposable
     public SatsaviStorageMetrics GetStorageMetrics()
     {
         EnsureOpen();
-        // Refresh this connection's stable pager so WAL counters describe the
-        // currently published head rather than its last statement snapshot.
         _btree?.RefreshReadSnapshot();
         var pager = _btree?.Bt?.Pager;
         var storage = pager?.OperationalMetrics() ?? default;
@@ -1143,7 +1141,6 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         catch
         {
-            // Observability hooks must never alter database behavior.
         }
     }
 

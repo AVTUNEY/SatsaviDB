@@ -33,6 +33,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0005](0005-catalog-rows-for-triggers-views-and-virtual-tables.md) | Catalog rows for triggers, views, ALTER TABLE and FTS tables | accepted |
 | [0009](0009-execution-buffer-ownership-and-reuse-validity.md) | Execution buffer ownership and reuse validity | accepted |
 | [0011](0011-ado-net-provider.md) | ADO.NET provider | proposed (owner decision) |
+| [0012](0012-rollback-mode-change-detection.md) | Rollback-mode change detection through the header change counter | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

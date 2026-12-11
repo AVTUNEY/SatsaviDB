@@ -33,6 +33,9 @@ in `PagerState.cs`. Byte layout: [file-format.md](file-format.md).
 - **J3. Commit ordering** in `Pager.CommitPhaseOne` (rollback branch):
   1. `ObtainLock(Exclusive)` — waits for readers to release SHARED so no reader
      can see a mix of two commits.
+  1a. `IncrementChangeCounter` — if the transaction changed a page, journal page
+     1 (if not yet journalled) and increment the change counter (offset 24),
+     copying it to offset 92; once per transaction (`_changeCountDone`).
   2. If synchronous != OFF: `SyncJournal` writes the real record count at
      header offset 8, then `Sync`s the journal.
   3. `WriteDirtyPages` writes dirty pages in page order (stamping the page
@@ -106,6 +109,10 @@ journal.
 | `Truncate` | 3 | Truncate at commit |
 | `Memory` | 4 | Recovery skipped, but `JournalPage` still writes `<db>-journal` on disk (only `Off`, `Wal` and memory DBs are excluded) |
 | `Wal` | 5 | See [wal.md](wal.md) |
+
+`BTree.SetJournalMode` with the current mode only reports it: every process
+opening an existing WAL database already reports `wal`, and confirming it must
+not start a write transaction.
 
 ## Tests
 

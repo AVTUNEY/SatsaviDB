@@ -36,6 +36,14 @@ try
                 return 0;
             }
 
+        case "exec" when args.Length >= 3:
+            using (var connection = DbHelperOpen(dbPath))
+            {
+                for (int i = 2; i < args.Length; i++)
+                    connection.ExecuteNonQuery(args[i]);
+                return 0;
+            }
+
         case "wal-insert":
             using (var connection = DbHelperOpen(dbPath))
             {

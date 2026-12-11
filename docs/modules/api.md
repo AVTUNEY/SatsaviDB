@@ -28,7 +28,9 @@ tests and benchmarks.
 - One operation at a time per connection. `SatsaviConnection.EnterOperation`
   does a CAS on `_activeOperation` and throws `InvalidOperationException`
   ("Concurrent operations on one SatsaviConnection are not supported") when
-  already set; `ExitOperation` clears it and ends the per-query memory budget
+  already set; it does not recheck SQL limits (the `SatsaviResourceLimits`
+  setters validate). `ExitOperation` releases an idle read snapshot outside
+  explicit transactions, clears the flag and ends the per-query memory budget
   (`ExecutionMemoryBudget.EndQuery`).
 - Lease holders: `SatsaviCommand.ExecuteNonQuery` / `ExecuteScalar` (for the
   call), `SatsaviCommand.ExecuteReader` (until the reader finishes, errors, or
@@ -55,6 +57,8 @@ tests and benchmarks.
   gate (`RefreshReadSnapshot`, `EnterWriterGate`, `RetainWriterGate` all
   short-circuit on `_openedDataSource == ":memory:"`). Each `:memory:` open gets
   a private `MemStore` (`MemoryVfs.Open` with a path not starting with `/`).
+- `ReportDiagnostic` swallows exceptions from diagnostic hooks: observability
+  never changes database behaviour.
 - Resource-limit setters validate eagerly; SQL-limit changes clear the
   connection plan cache through the callback passed in the
   `SatsaviConnection` constructor (`new SatsaviResourceLimits(ClearQueryPlanCache)`).
@@ -125,25 +129,12 @@ releases the environment), plan cache. Cleanup failures are reported as
 - Compiled statements are rented from and returned to the static
   `StatementPool` (`ReleaseCompiled`).
 
-### Schema coordination
+### Schema and writer coordination
 
-`SatsaviConnection.SchemaCoordination.cs`: `RefreshReadSnapshot` runs before
-each command execution, except inside an explicit transaction or for
-`:memory:` (a private memory database cannot receive commits from another
-connection, and its own DDL updates its schema synchronously). It acquires a
-statement snapshot; if WAL version or sequence moved, it invalidates
-`QueryResultCache` and calls `ReloadSchemaIfCookieChanged`: when the schema
-cookie differs from `_observedSchemaCookie` it runs `Schema.ResetMainSchema`,
-`ClearQueryPlanCache`, `LoadSchema`, `LoadPersistedStatistics`; otherwise
-`RebaseLogicalStorageState` (clears rowid and FTS caches, marks persistent
-indexes and FTS indexes stale). `ReloadStorageForWriter` (writer gate entry)
-also calls `ReloadSchemaIfCookieChanged` before it records the new WAL
-version (failed or rolled-back DDL reloads through `RestoreSchemaAfterFailedDdl`,
-see compiler/statements.md), so a write right after another connection's DDL compiles against the
-new schema (`SchemaPersistenceTests.SecondConnectionWrite_AfterRemoteDdl_UsesNewSchema`).
-Persistent indexes are materialised lazily by `EnsurePersistentIndexCurrent`
-(`PersistentIndexStore.Load`). Own DDL calls `ObserveOwnSchemaCookie` to avoid
-reloading its own change.
+Cross-connection schema refresh (`SatsaviConnection.SchemaCoordination.cs`) and
+writer admission (`SatsaviConnection.WriterCoordination.cs`) are described with
+the storage locks they drive in
+[storage/concurrency-and-locking.md](storage/concurrency-and-locking.md#connection-coordination).
 
 **Schema load** (`SatsaviConnection.SchemaLoad.cs`, `LoadSchema`): reads all
 `satsavi_master` rows with a bypassed command, then loads tables (plain rows
@@ -159,20 +150,6 @@ it is ignored, and a view row whose SQL does not parse is skipped because
 older builds ignored view rows entirely. Every other malformed or duplicate
 row fails the open with `Corrupt`. Unknown row types are ignored
 (`SchemaCorruptionTests`). Catalog format: ADR-0005.
-
-### Writer coordination entry points
-
-`SatsaviConnection.WriterCoordination.cs`:
-
-| Entry point | Caller | Effect |
-|---|---|---|
-| `EnterWriterGate(retainForConnection, attachSharedStorage)` | `SatsaviCommand` execute methods | Acquire gate; transient lease for DML outside a transaction, retained for DDL or inside a transaction |
-| `RetainWriterGate` | `BeginTransactionDirect` for Immediate/Exclusive | Acquire and keep until commit/rollback |
-| `AcquireWriterGate` | both above | `DatabaseEnvironment.AcquireWriterTurn` (in-process queue), `AcquireCrossProcessWriter` with busy-timeout retry, then `ApplyWalBackpressure` |
-| `ApplyWalBackpressure` | `AcquireWriterGate` | Truncate checkpoints until `WalFrameCount < WalMaxFrames` or busy timeout |
-| `YieldWriterOwnership` | `ExecuteReader`, `BackupDatabase` | Drop retained ownership when not in a transaction |
-| `CommitWalGroup` | B-tree group-commit hook | Releases writer, then batches WAL sync via `DatabaseEnvironment.CoordinateGroupCommit` |
-| `AutoCheckpointWalIfNeeded` | `CommitTransactionDirect` | Passive checkpoint, or schedule background checkpoint |
 
 ### Backup and restore
 
@@ -278,7 +255,8 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 - **`SatsaviCommand.Transaction` is ignored.** The field is only set and cleared;
   it is never validated against the connection.
 - **Lease gaps.** Transactions and `GetStorageMetrics` (which calls
-  `_btree.RefreshReadSnapshot()`) do not take the lease. Unverified: effect on
+  `_btree.RefreshReadSnapshot()` so WAL counters show the published head, not
+  the last statement snapshot) do not take the lease. Unverified: effect on
   an open reader's snapshot.
 - **Dead or write-only state.** `GlobalConfig.EnableResultCache` and
   `ResultSetCache` are never read for lookups (only `ResultCacheTests` touch
