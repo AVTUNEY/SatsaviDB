@@ -51,7 +51,10 @@ the sum of the steps; Unverified beyond that. No CI job runs this script; the
 2. Opens `SatsaviDB.<v>.nupkg` and requires `README.md`,
    `lib/net10.0/SatsaviDB.dll`, and `lib/net10.0/SatsaviDB.xml`.
 3. Restores and runs `tests/SatsaviDB.PackageConsumer` with
-   `-p:SatsaviPackageSource=<dir> -p:SatsaviPackageVersion=<v>`. The consumer
+   `-p:SatsaviPackageSource=<dir> -p:SatsaviPackageVersion=<v>` and
+   `-p:RestorePackagesPath=artifacts/package-smoke/consumer-packages`. Both
+   output folders are deleted first, so a package with the same version left in
+   the global NuGet cache is never reused. The consumer
    project fails to restore without `SatsaviPackageSource` (target
    `RequirePackageSource`), so it never builds against the project reference.
    The consumer creates, writes, reopens, and reads a database in a temp folder.
