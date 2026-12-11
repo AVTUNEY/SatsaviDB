@@ -293,16 +293,25 @@ internal sealed class DefaultFile : IVirtualFile
     public ResultCode Lock(LockType lockType)
     {
         if (lockType <= _lockLevel) return ResultCode.OK;
+        if (lockType == LockType.Exclusive && _lockLevel >= LockType.Reserved)
+        {
+            if (_lockLevel < LockType.Pending && !TryRaiseLock(LockType.Pending))
+                return ResultCode.Busy;
+            return TryRaiseLock(LockType.Exclusive) ? ResultCode.OK : ResultCode.Busy;
+        }
+        return TryRaiseLock(lockType) ? ResultCode.OK : ResultCode.Busy;
+    }
 
-        bool ok = FileLockTable.TryAcquire(_path, lockType, _lockLevel);
-        if (!ok) return ResultCode.Busy;
+    private bool TryRaiseLock(LockType lockType)
+    {
+        if (!FileLockTable.TryAcquire(_path, lockType, _lockLevel)) return false;
         if (_crossProcessLock != null && !_crossProcessLock.TryAcquire(lockType, _lockLevel))
         {
             FileLockTable.Release(_path, lockType, _lockLevel);
-            return ResultCode.Busy;
+            return false;
         }
         _lockLevel = lockType;
-        return ResultCode.OK;
+        return true;
     }
 
     public ResultCode Unlock(LockType lockType)

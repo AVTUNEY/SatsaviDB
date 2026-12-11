@@ -29,7 +29,12 @@ slots in `Storage/Wal/WalIndexFile.cs`. The policy that drives them lives in
 
 `LockType`: None < Shared < Reserved < Pending < Exclusive. `FileLockTable`
 grants Shared unless Pending or Exclusive is held; Reserved unless Reserved or
-Exclusive is held; Exclusive only when this is the sole Shared holder. On
+Exclusive is held; Exclusive only when this is the sole Shared holder.
+`DefaultFile.Lock` raises RESERVED to EXCLUSIVE through PENDING, as SQLite
+does: it takes PENDING first and keeps it when EXCLUSIVE fails because readers
+are still active, so new readers get `Busy` while existing ones drain and a
+retrying writer cannot be starved. PENDING is released by `Unlock` (commit,
+rollback, or `Pager.Begin` giving up on `BEGIN EXCLUSIVE`). On
 Unix `CrossProcessFileLock` maps Shared to `flock(LOCK_SH)` on `<db>.lock`,
 Pending to `LOCK_EX` on `<db>.lock.pending`, Reserved to an exclusive open of
 `<db>.lock.writer` (`CrossProcessWriterTable`), and Exclusive to `LOCK_EX` on
@@ -93,10 +98,21 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
   `GroupCommitMaxBatchSize` (default 64, clamped 1-4096). The leader spins for
   the collection window (`GroupCommitDelayMilliseconds`, default -1 = adaptive:
   0, 100 or 500 microseconds for <2, 2-7, >=8 waiting writers), then
-  `FreezeWriters(Timeout.Infinite)`, closes the batch, runs
-  `Wal.SynchronizeAndPromoteLatest` (one fsync, promote newest staged state,
-  verify it covers the leader's frame), and wakes followers with the same
-  result. Each participant then calls `Wal.ObservePromotedBatch`.
+  `DatabaseEnvironment.FreezeWritersUnlessPromoted`: it queues for the writer
+  role (FIFO) but stops waiting once the published head covers its frame
+  (`Wal.PublishedCovers`, polled every 1 ms). It closes the batch and runs
+  `SynchronizeAndPromoteBatch`: with the role, `Wal.SynchronizeAndPromoteLatest`
+  (one fsync, promote newest staged state, verify it covers the leader's
+  frame); without it, it promotes nothing itself and only re-queues if an
+  own-process staged state is still pending. Followers get the same result.
+  Each participant then calls `Wal.ObservePromotedBatch`.
+- A connection that takes the writer role for an explicit transaction (or
+  any retained lease) first completes a pending own-process staged batch
+  (`DatabaseEnvironment.Attach(promotePendingCommits: true)` ->
+  `Wal.PromotePendingStagedBatch`: WAL `Sync(Full)`, then
+  `TryPromoteLatestStaged`). So a commit never waits for the whole
+  transaction of the writer queued behind it
+  ([ADR-0004](../../adr/0004-storage-ordering-fixes.md)).
 
 ## Multi-process coordination
 
@@ -113,7 +129,7 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 
 | Mode | When refreshed | Mechanism |
 |------|----------------|-----------|
-| WAL reader | Each read transaction / statement (`BTree.BeginTrans`, `AcquireStatementSnapshot`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock` |
+| WAL reader | Each read transaction / statement (`BTree.BeginTrans`, `AcquireStatementSnapshot`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock`, then the snapshot is re-validated and re-taken if a commit or checkpoint moved it in between (wal.md W9) |
 | WAL writer | Writer gate (`DatabaseEnvironment.Attach`) | Adopts staged state; invalidates only changed pages when none is pinned |
 | After group commit | `ObservePromotedBatch` | If the batch included later frames, `BTree.RequireSnapshotCacheRefresh` forces a full reload next time |
 | Rollback | Every `Pager.SharedLock` | `_fileReadEpoch++`; clean pages re-read on next access |
@@ -123,11 +139,20 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 
 | Field | Key | Holds | Cleared / lifetime | Cross-connection effect |
 |-------|-----|-------|--------------------|-------------------------|
-| `DatabaseEnvironment.Environments` (+ `RegistryGate`) | `Path.GetFullPath(dataSource)`, `OrdinalIgnoreCase` | Writer queue, group-commit coordinator, writer `WalIndexFile`, process registration, last writer, background-checkpoint state | Removed when the reference count reaches 0 (`Release`) | Shared by all connections to the path in the process, whatever VFS they use; never created for `:memory:` |
+| `DatabaseEnvironment.Environments` (+ `RegistryGate`) | `DatabasePathKey.For(dataSource)`, `Ordinal` (see below) | Writer queue, group-commit coordinator, writer `WalIndexFile`, process registration, last writer, background-checkpoint state | Removed when the reference count reaches 0 (`Release`) | Shared by all connections to the path in the process, whatever VFS they use; never created for `:memory:` |
 | `FileLockTable._table` | Path string exactly as given to the VFS, `Ordinal` | In-process lock state | Never removed | Only handles that spell the path identically see each other |
 | `CrossProcessWriterTable.Entries` | `<db>.lock.writer` full path | RESERVED owner + open stream | Removed on release | Per process |
 | `CrossProcessFileLock._nextSharedSlot` | - | Round-robin start for shared-slot probing | Never | Harmless counter |
-| `WalIndexFile.ProcessLocks`, `PersistentByteLock.Handles` | Lock-file path, `OrdinalIgnoreCase` | See [wal.md](wal.md) | | |
+| `WalIndexFile.ProcessLocks`, `PersistentByteLock.Handles` | `DatabasePathKey.For(lock-file path)`, `Ordinal` | See [wal.md](wal.md) | | |
+
+**Path keys.** `DatabasePathKey.For` (`Storage/Core/DatabasePathKey.cs`)
+returns the full path, upper-cased only where the file system ignores case:
+always on Windows, on macOS when `pathconf(dir, _PC_CASE_SENSITIVE)` is not 1,
+never elsewhere (Linux case-folding directories are not detected). Two
+spellings of one file therefore share an environment, and two files that
+differ only in case never do; sharing one would put both databases behind the
+first path's writer lock file and let another process write the second
+concurrently.
 
 ## Tests
 
@@ -145,18 +170,15 @@ multi-process writers/readers/checkpoints and hard-kill campaigns), and
 
 ## Known issues and risks
 
-- **Case-insensitive keys on case-sensitive file systems.** `Environments`,
-  `ProcessLocks` and `Handles` use `OrdinalIgnoreCase`; on Linux `a.db` and
-  `A.db` are different databases but share one environment (writer queue and
-  the writer `WalIndexFile` of whichever path registered first).
-- **Readers can starve a rollback-mode writer in-process.** `Pager` jumps from
-  RESERVED straight to EXCLUSIVE; `FileLockTable.TryAcquire(Exclusive)` does not
-  set `HasPending`, so new SHARED requests keep succeeding while the writer
-  retries (`Pager.ObtainLock`).
-- Unverified: a group-commit leader calls `FreezeWriters(Timeout.Infinite)`
-  after releasing its writer role. If the next writer is inside an explicit
-  transaction that retains the role, the leader's `Commit` waits for that whole
-  transaction; if the application makes that transaction wait for the first
-  commit, they deadlock.
+- `FileLockTable._table` is still keyed by the path exactly as given, so two
+  spellings of one file on a case-insensitive file system do not see each
+  other's in-process locks (the cross-process `flock`/byte-range locks still
+  conflict).
+- A COMMIT that fails with `Busy` while waiting for EXCLUSIVE keeps PENDING
+  until the transaction is retried or rolled back, so readers stay blocked in
+  the meantime (SQLite behaves the same way).
+- A group-commit leader still waits for the writer role (or for another
+  writer to promote its frames) while an autocommit statement of the next
+  writer runs; only retained leases promote pending batches on entry.
 - Unverified: pid reuse makes `IsProcessAlive` treat a crashed process's slot
   (process, reader or staged owner) as live.

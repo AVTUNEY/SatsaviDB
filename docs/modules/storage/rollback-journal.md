@@ -116,6 +116,13 @@ run `tools/durability-gate.ps1`.
 
 ## Known issues and risks
 
+- **PERSIST mode is unusable after the first commit.** `CommitPhaseTwo` zeroes
+  the journal header, and the next `RecoverFromJournalIfNeeded` finds an
+  existing journal whose header fails `TryReadJournalHeader` and returns
+  `Corrupt` ("cannot begin transaction: Corrupt"). Reproduced: `PRAGMA
+  journal_mode=persist; CREATE TABLE t(x); INSERT INTO t VALUES(1); SELECT
+  count(*) FROM t`. SQLite treats a zeroed header as "not hot".
+
 - `JournalMode.Memory` writes a disk journal yet skips hot-journal recovery
   (`RecoverFromJournalIfNeeded` returns early for `Memory`), so a crash in that
   mode leaves an unreplayed journal on disk. `MemoryJournal`

@@ -45,9 +45,13 @@ Byte layouts of the WAL header, frames and `-shm` are in
   savepoint, `Wal.AbandonStagedCommit` + `Wal.SavePointUndo` truncate the file
   back to the pre-commit frame and rebuild the index; a failed group fsync runs
   `DiscardStagedBatch` (truncate to the published frame).
-- **W4. Data is synced before the WAL is recycled.** `Wal.Checkpoint` writes
-  pages, patches header bytes 28-31, then `dbFile.Sync(SyncFlags.Full)` before
-  `WriteWalHeader` (new salts) and publishing generation+1.
+- **W4. WAL synced before copy, data synced before the WAL is recycled.**
+  `Wal.Checkpoint` fsyncs the WAL before writing the first page into the
+  database (so a power cut mid-copy can always be repaired by replaying the
+  WAL, also under NORMAL/OFF where commits did not sync it), writes pages,
+  patches header bytes 28-31, then `dbFile.Sync(SyncFlags.Full)` before
+  `WriteWalHeader` (new salts) and publishing generation+1. Same order as
+  SQLite's `walCheckpoint` ([ADR-0004](../../adr/0004-storage-ordering-fixes.md)).
 - **W5. No reset while a reader might use the generation.** `Wal.Checkpoint`
   copies only frames `<= min(oldest reader frame, nFrames)` and returns before
   resetting if any reader slot of the current generation exists, or if any
@@ -59,6 +63,16 @@ Byte layouts of the WAL header, frames and `-shm` are in
 - **W7. `-shm` is a cache, not a source of truth.** It is never fsynced
   (comment in `WalIndexFile.PublishLocked`); `Wal.Open` reconciles it against
   the scanned WAL (below).
+- **W9. A reader slot is registered before its snapshot is trusted.** The
+  snapshot is read (`Wal.RefreshSnapshot`) before `Pager.SharedLock` registers
+  the slot, so `Pager.RegisterCurrentWalReader` re-reads the published state
+  after registering; if the generation or salts changed or the committed frame
+  moved past the snapshot (`Wal.PublishedStateMovedPastSnapshot`), it drops the
+  slot, refreshes, and registers again (at most 100 retries, then `Busy`).
+  `BTree.BeginTrans` then discards the page cache
+  (`ConsumeWalSnapshotMovedDuringLock`). Same idea as SQLite's
+  `walTryBeginRead` header re-check
+  ([ADR-0004](../../adr/0004-storage-ordering-fixes.md)).
 - **W8. Torn `-shm` headers are detected.** Two header copies, written with a
   zeroed-checksum-first protocol (`PublishChecksummedBlock`) and read only if
   the checksum is stable and valid (`CopyStableChecksummedBlock`).
@@ -87,6 +101,7 @@ Byte layouts of the WAL header, frames and `-shm` are in
 |-------|------|------|
 | Commit, FULL/EXTRA (or `FullFsync`) | WAL `Sync(Full)` before promotion | `Pager.CommitPhaseOne`, `Wal.Synchronize*` |
 | Commit, NORMAL/OFF | none | `Wal.PublishCommit` |
+| Checkpoint start | WAL `Sync(Full)` before the first page is copied (only when there are frames to copy) | `Wal.Checkpoint` |
 | Checkpoint copy | database `Sync(Full)` after copy, before reset | `Wal.Checkpoint` |
 | Checkpoint reset | WAL `Sync(Full)` after header rewrite/truncate | `Wal.Checkpoint` |
 | New WAL header on open | none | `Wal.WriteWalHeader` from `Wal.Open` |
@@ -136,12 +151,23 @@ tail under the writer lock (on `Busy`, trim the local view to the published
 frame); otherwise bump the generation and publish the scanned state. Finally
 refresh from the published baseline.
 
+## Leaving WAL mode
+
+`PRAGMA journal_mode=<rollback mode>` on a WAL database runs `Pager.LeaveWal`
+([ADR-0003](../../adr/0003-leaving-wal-mode.md)): outside any transaction,
+under a database EXCLUSIVE lock, and only when no other connection in this
+process (`DatabaseEnvironment.HasOtherConnections`) and no live foreign process
+(`Wal.HasLiveForeignProcess`) uses the database; otherwise `Busy` ("database
+is locked"). It runs a TRUNCATE checkpoint, closes the WAL and deletes
+`<db>-wal` with `syncDir: true`. Without `-wal` the next open stays in the
+rollback mode. `-shm` is kept.
+
 ## Process-wide state
 
 | Field | Key | Holds | Cleared |
 |-------|-----|-------|---------|
-| `WalIndexFile.ProcessLocks` | lock-file path, `OrdinalIgnoreCase` | `SemaphoreSlim(1,1)` serialising threads of this process before `flock` | Never; one entry per lock file ever opened |
-| `PersistentByteLock.Handles` (guarded by `HandleGate`) | lock-file path, `OrdinalIgnoreCase` | Ref-counted shared descriptor | Removed when the last `PersistentByteLock` for the path is disposed |
+| `WalIndexFile.ProcessLocks` | `DatabasePathKey.For(lock-file path)`, `Ordinal` | `SemaphoreSlim(1,1)` serialising threads of this process before `flock` | Never; one entry per lock file ever opened |
+| `PersistentByteLock.Handles` (guarded by `HandleGate`) | `DatabasePathKey.For(lock-file path)`, `Ordinal` | Ref-counted shared descriptor | Removed when the last `PersistentByteLock` for the path is disposed |
 
 Each `Wal` owns its own `WalIndexFile` mapping; `DatabaseEnvironment` owns one
 more for writer/process coordination.
@@ -173,23 +199,14 @@ more for writer/process coordination.
 
 ## Known issues and risks
 
-- **`PRAGMA journal_mode=delete` does not leave WAL.** `BTree.SetJournalMode`
-  calls `Pager.CloseWal` without checkpointing, no code deletes `<db>-wal`, and
-  the next `Pager.SharedLock` reopens it via `OpenExistingWalIfPresent`.
-  Reproduced: the pragma returns `delete`, the next `PRAGMA journal_mode`
-  returns `wal`, and a reopened connection is in WAL.
-- **No WAL fsync before checkpoint copy.** `Wal.Checkpoint` copies frames into
-  the database without first syncing the WAL. Under NORMAL, frames may be
-  unsynced. Unverified: power loss mid-checkpoint could then leave the
-  database file with part of a commit while the WAL copy is lost.
 - **`-shm` bypasses the VFS.** `WalIndexFile` always creates real files next to
   `Path.GetFullPath(dbPath)`, so a custom or in-memory VFS still gets on-disk
   `-shm` and lock files, and `FaultInjectingVfs`'s `FaultFileRole.WalIndex` can
-  never match.
-- Unverified race: `BTree.BeginTrans` refreshes the WAL snapshot before
-  `Pager.SharedLock` registers the reader slot. A Restart/Truncate checkpoint
-  that completes between the two would leave the reader with an index into
-  a reset WAL generation; nothing re-checks the generation after registration.
+  never match. A staged design is in
+  [ADR-0004](../../adr/0004-storage-ordering-fixes.md) (W1c.6).
+- A WAL reader whose snapshot was re-taken during registration (W9) runs a
+  statement compiled against the schema it saw before; nothing re-checks the
+  schema cookie at the `Transaction` opcode.
 - Frame checksums are not chained, and the WAL header checksum is not verified
   on recovery (`RecoverFromExistingWal` checks magic and page size only).
 - Passive mode resets and truncates the WAL when no reader is registered,

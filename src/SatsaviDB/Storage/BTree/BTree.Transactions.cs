@@ -52,6 +52,8 @@ internal sealed partial class BTree
         {
             rc = bt.Pager!.SharedLock();
             if (rc != ResultCode.OK) return rc;
+            if (bt.Pager.ConsumeWalSnapshotMovedDuringLock())
+                InvalidateSnapshotCache();
         }
 
         if (wrflag != 0 && bt.InTransaction != TransactionState.Write)
@@ -141,8 +143,22 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
+    private void InvalidateSnapshotCache()
+    {
+        var bt = Bt!;
+        bt.Pager!.PageCount(out int pageCount);
+        bt.NPage = (uint)Math.Max(0, pageCount);
+        TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        bt.Page1 = null;
+        bt.Pager.ClearCache();
+    }
+
     internal void RequireSnapshotCacheRefresh()
         => _snapshotCacheRefreshRequired = true;
+
+    internal ResultCode PromotePendingWalCommits()
+        => Bt?.Pager?.PromotePendingWalCommits() ?? ResultCode.OK;
 
     public ResultCode RefreshWriterSnapshot()
     {
@@ -342,8 +358,22 @@ internal sealed partial class BTree
         }
         else if (actualMode == (int)JournalMode.Wal)
         {
-            var rc = Bt.Pager.CloseWal();
+            if (InTrans == TransactionState.Write ||
+                Db is SatsaviConnection { InExplicitTransaction: true })
+                return ResultCode.Error;
+            if (InTrans == TransactionState.Read)
+            {
+                var endReadRc = Commit();
+                if (endReadRc != ResultCode.OK) return endReadRc;
+            }
+            ReleaseIdleReadSnapshot();
+            TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+            var rc = Bt.Pager.LeaveWal();
             if (rc != ResultCode.OK) return rc;
+            if (Bt.Page1?.DbPage != null)
+                Bt.Pager.Unref(Bt.Page1.DbPage);
+            Bt.Page1 = null;
+            Bt.Pager.ClearCache();
         }
 
         actualMode = Bt.Pager.SetJournalMode(mode);

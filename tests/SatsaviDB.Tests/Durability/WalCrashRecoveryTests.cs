@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using SatsaviDB;
+using SatsaviDB.IO;
 using SatsaviDB.Storage;
 using Xunit;
 
@@ -226,6 +228,47 @@ public sealed class WalCrashRecoveryTests
         }
     }
 
+    [Theory]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointPageWrite)]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointDbSync)]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointHeaderWrite)]
+    public void Reopen_AfterCrashWhileLeavingWal_KeepsCommittedContent(int crashPointValue)
+    {
+        var crashPoint = (PagerCrashPoint)crashPointValue;
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'before-switch')");
+
+            PagerCrashInjection.Configure(point => point == crashPoint);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Query(conn, "PRAGMA journal_mode=delete"));
+            Assert.Equal(crashPoint, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            recovered = DbHelper.OpenFile(dbPath);
+
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Equal("before-switch", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+            Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+            Assert.Equal("delete", DbHelper.Scalar(recovered, "PRAGMA journal_mode=delete"));
+            Assert.False(File.Exists(dbPath + "-wal"));
+            Assert.Equal("before-switch", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     [Fact]
     public void Reopen_AfterWalFrameChecksumCorruption_IgnoresCorruptCommit()
     {
@@ -377,6 +420,61 @@ public sealed class WalCrashRecoveryTests
         }
     }
 
+    [Fact]
+    public void PowerLoss_DuringNormalSyncCheckpointCopy_KeepsDatabaseConsistent()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+        var vfs = new UnsyncedWalLossVfs(new DefaultVfs());
+        var previousFactory = SatsaviConnection.VirtualFileSystemFactory;
+        SatsaviConnection? conn = null;
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
+            conn = DbHelper.OpenFile(dbPath);
+            Assert.Equal("wal", DbHelper.Scalar(conn, "PRAGMA journal_mode = wal"));
+            DbHelper.Exec(conn, "PRAGMA synchronous = NORMAL");
+            DbHelper.Exec(conn, "CREATE TABLE wal_power(id INTEGER PRIMARY KEY, name TEXT)");
+            DbHelper.Exec(conn, "CREATE INDEX wal_power_name ON wal_power(name)");
+            DbHelper.Exec(conn, "INSERT INTO wal_power VALUES (1, 'baseline')");
+            DbHelper.Query(conn, "PRAGMA wal_checkpoint(TRUNCATE)");
+
+            DbHelper.Exec(conn, "BEGIN");
+            for (int id = 2; id <= 301; id++)
+                DbHelper.Exec(conn, $"INSERT INTO wal_power VALUES ({id}, 'unsynced-{id:D4}-{new string('x', 80)}')");
+            DbHelper.Exec(conn, "COMMIT");
+
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterWalCheckpointPageWrite);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Query(conn, "PRAGMA wal_checkpoint(TRUNCATE)"));
+            Assert.Equal(PagerCrashPoint.AfterWalCheckpointPageWrite, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+            SatsaviConnection.VirtualFileSystemFactory = previousFactory;
+            vfs.DiscardUnsyncedWalWrites();
+
+            recovered = DbHelper.OpenFile(dbPath);
+            Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM wal_power WHERE id = 1"));
+            string? rows = DbHelper.Scalar(recovered, "SELECT count(*) FROM wal_power");
+            Assert.True(rows is "1" or "301", $"torn checkpoint left {rows} rows");
+            Assert.Equal(rows, DbHelper.Scalar(recovered,
+                "SELECT count(*) FROM wal_power WHERE name >= ''"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            SatsaviConnection.VirtualFileSystemFactory = previousFactory;
+            recovered?.Dispose();
+            try { conn?.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     private static (SatsaviConnection Conn, string TempDir) OpenSeededWalDatabase()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
@@ -401,5 +499,80 @@ public sealed class WalCrashRecoveryTests
             insert.Parameters.AddWithValue("?2", id);
             Assert.Equal(1, insert.ExecuteNonQuery());
         }
+    }
+
+    private sealed class UnsyncedWalLossVfs(IVirtualFileSystem inner) : IVirtualFileSystem
+    {
+        private readonly Dictionary<string, byte[]> _syncedWalImages = new(StringComparer.Ordinal);
+
+        public string Name => "unsynced-wal-loss-" + inner.Name;
+        public int MaxPathLength => inner.MaxPathLength;
+
+        public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
+        {
+            var rc = inner.Open(path, flags, out var opened, out flagsOut);
+            bool wal = path?.EndsWith("-wal", StringComparison.Ordinal) == true;
+            if (wal && opened != null && !_syncedWalImages.ContainsKey(path!))
+                _syncedWalImages[path!] = Array.Empty<byte>();
+            file = opened == null ? null : wal ? new SyncTrackingFile(opened, path!, this) : opened;
+            return rc;
+        }
+
+        public void RecordSyncedImage(string path, byte[] image) => _syncedWalImages[path] = image;
+
+        public void DiscardUnsyncedWalWrites()
+        {
+            foreach (var (path, image) in _syncedWalImages)
+            {
+                if (File.Exists(path))
+                    File.WriteAllBytes(path, image);
+            }
+        }
+
+        public ResultCode Delete(string path, bool syncDir) => inner.Delete(path, syncDir);
+        public ResultCode Access(string path, AccessType access, out bool result) => inner.Access(path, access, out result);
+        public ResultCode FullPathname(string path, out string fullPath) => inner.FullPathname(path, out fullPath);
+        public ResultCode Randomness(Span<byte> buf) => inner.Randomness(buf);
+        public int Sleep(int microseconds) => inner.Sleep(microseconds);
+        public ResultCode CurrentTimeInt64(out long unixMs) => inner.CurrentTimeInt64(out unixMs);
+        public int GetLastError() => inner.GetLastError();
+    }
+
+    private sealed class SyncTrackingFile(IVirtualFile inner, string path, UnsyncedWalLossVfs owner) : IVirtualFile
+    {
+        public int SectorSize => inner.SectorSize;
+        public DeviceCharacteristics DeviceCharacteristics => inner.DeviceCharacteristics;
+        public ResultCode Read(Span<byte> buf, int count, long offset) => inner.Read(buf, count, offset);
+        public ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset) => inner.Write(buf, count, offset);
+        public ResultCode Truncate(long size) => inner.Truncate(size);
+
+        public ResultCode Sync(SyncFlags flags)
+        {
+            var rc = inner.Sync(flags);
+            if (rc != ResultCode.OK) return rc;
+            rc = inner.FileSize(out long size);
+            if (rc != ResultCode.OK) return rc;
+            byte[] image = new byte[size];
+            if (size > 0)
+            {
+                rc = inner.Read(image, (int)size, 0);
+                if (rc != ResultCode.OK) return rc;
+            }
+            owner.RecordSyncedImage(path, image);
+            return ResultCode.OK;
+        }
+
+        public ResultCode FileSize(out long size) => inner.FileSize(out size);
+        public ResultCode Lock(LockType lockType) => inner.Lock(lockType);
+        public ResultCode Unlock(LockType lockType) => inner.Unlock(lockType);
+        public ResultCode CheckReservedLock(out bool reserved) => inner.CheckReservedLock(out reserved);
+        public ResultCode FileControl(int op, object? arg) => inner.FileControl(op, arg);
+        public ResultCode ShmMap(int region, int regionSize, bool extend, out Memory<byte> memory) => inner.ShmMap(region, regionSize, extend, out memory);
+        public ResultCode ShmLock(int offset, int count, ShmLockFlags flags) => inner.ShmLock(offset, count, flags);
+        public void ShmBarrier() => inner.ShmBarrier();
+        public ResultCode ShmUnmap(bool deleteFlag) => inner.ShmUnmap(deleteFlag);
+        public ResultCode Fetch(long offset, int count, out Memory<byte> memory) => inner.Fetch(offset, count, out memory);
+        public ResultCode Unfetch(long offset, Memory<byte> memory) => inner.Unfetch(offset, memory);
+        public void Dispose() => inner.Dispose();
     }
 }

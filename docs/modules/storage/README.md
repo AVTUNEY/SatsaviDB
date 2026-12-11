@@ -41,7 +41,7 @@ mode, and none of them is deleted on close.
 |------|-----------|---------|----------|
 | `<db>` | `Pager.Open` via VFS (`OpenFlags.MainDb`) | Database pages | Yes |
 | `<db>-journal` | `Pager.JournalPage` via VFS (`MainJournal`) | Rollback before-images; deleted/truncated/zeroed at commit | Yes (commit point) |
-| `<db>-wal` | `Wal.Open` via VFS (`OpenFlags.Wal`) | Appended page frames; never deleted by engine code | Yes |
+| `<db>-wal` | `Wal.Open` via VFS (`OpenFlags.Wal`) | Appended page frames; deleted only by `Pager.LeaveWal` when leaving WAL mode | Yes |
 | `<db>-shm` | `WalIndexFile` ctor, direct `FileStream` + memory map (bypasses VFS) | Published/staged WAL state, reader and process slots, frame-map ring (71,824 bytes) | No; rebuilt from `-wal` |
 | `<db>-shm.coord-lock` | `WalIndexFile.PersistentByteLock` | Short coordination lock around `-shm` updates | No |
 | `<db>-shm.writer-lock` | `WalIndexFile.PersistentByteLock` | Cross-process single-writer lock | No |
@@ -85,8 +85,9 @@ Each is detailed, with enforcing code, in the linked doc.
 3. **WAL before visibility.** In FULL/EXTRA, frames are written, staged,
    fsynced, then published in `-shm`; readers only follow published state.
    See [wal.md](wal.md).
-4. **Data before WAL reset.** `Wal.Checkpoint` fsyncs the database file before
-   rewriting the WAL header, and never resets while a reader slot is live.
+4. **WAL before copy, data before WAL reset.** `Wal.Checkpoint` fsyncs the WAL
+   before copying frames, fsyncs the database file before rewriting the WAL
+   header, and never resets while a reader slot is live.
 5. **Recovery trusts only checksummed commit frames / journal records.**
    `Wal.RecoverFromExistingWal`, `Pager.RecoverFromJournalIfNeeded`.
 6. **One writer per database.** In-process FIFO ticket, then the cross-process
