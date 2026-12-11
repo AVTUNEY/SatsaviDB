@@ -26,13 +26,17 @@ tests and benchmarks.
   records `SatsaviConnection.PlanGeneration`; `EnsureCompiled` releases the compiled statement when it
   differs (`SchemaNameCollisionTests.ReexecutingSameCreate*`).
 - One operation at a time per connection. `SatsaviConnection.EnterOperation`
-  does a CAS on `_activeOperation` and throws `InvalidOperationException`
-  ("Concurrent operations on one SatsaviConnection are not supported") when
-  already set; `ExitOperation` clears it and ends the per-query memory budget
-  (`ExecutionMemoryBudget.EndQuery`).
+  CASes a fresh nonzero lease id into `_activeOperation` and returns it, or
+  throws `InvalidOperationException` ("Concurrent operations on one
+  SatsaviConnection are not supported") when one is held. `ExitOperation(lease)`
+  ends the per-query memory budget (`ExecutionMemoryBudget.EndQuery`) and clears
+  the slot only if it still holds that id, so a late or repeated release can
+  never end another operation's lease.
 - Lease holders: `SatsaviCommand.ExecuteNonQuery` / `ExecuteScalar` (for the
   call), `SatsaviCommand.ExecuteReader` (until the reader finishes, errors, or
-  is disposed, via `ReleaseReaderOperation`), `SatsaviConnection.BackupDatabase`
+  is disposed, via `ReleaseReaderOperation`; the command keeps the lease id in
+  `_readerLease`, and a first-step error in `SatsaviDataReader.Advance` releases
+  it before `ExecuteReader` rethrows), `SatsaviConnection.BackupDatabase`
   and `SatsaviConnection.Checkpoint`. Not lease holders: `BeginTransaction`,
   `SatsaviTransaction.Commit/Rollback`, `GetStorageMetrics`,
   `GetHealthSnapshot`, `CreateCommand`.
@@ -252,14 +256,6 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 
 ## Known issues and risks
 
-- **Stale operation release after a reader error.** On `Rebind` failure,
-  `SatsaviDataReader.Advance` throws without `ReleaseOperation`, and
-  `ExecuteReader`'s catch calls `ExitOperation`. The reader keeps
-  `_releaseOperation` and the command keeps `_readerConnection`, so a later
-  command dispose calls `ExitOperation` again. Probe: after a UNIQUE failure on
-  a re-executed reader, disposing that command cleared another open reader's
-  lease. A retained `_readerWriterGate` is also held until the command is
-  cleared.
 - **WAL backpressure error is mislabelled.** `ApplyWalBackpressure` throws
   `Busy` "WAL hard limit reached..."; the last catch in `AcquireWriterGate`
   rethrows every `Busy` as "another process owns this database's writer role".

@@ -23,6 +23,7 @@ public sealed class SatsaviCommand : IDisposable
     private Action? _releaseReaderOperationCallback;
     private IDisposable? _readerWriterGate;
     private SatsaviConnection? _readerConnection;
+    private int _readerLease;
     private SatsaviConnection? _connection;
     private SatsaviTransaction? _transaction;
     private ParameterSlotMap? _slotMap;
@@ -143,8 +144,9 @@ public sealed class SatsaviCommand : IDisposable
         EnsureConnection();
         var connection = Connection!;
         if (!BypassOperationLease) connection.YieldWriterOwnership();
-        if (!BypassOperationLease) connection.EnterOperation();
+        int lease = BypassOperationLease ? 0 : connection.EnterOperation();
         IDisposable? writerGate = null;
+        bool leaseTransferred = false;
         try
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
@@ -161,8 +163,10 @@ public sealed class SatsaviCommand : IDisposable
             else
             {
                 _readerWriterGate = writerGate;
+                _readerLease = lease;
                 _readerConnection = connection;
                 writerGate = null;
+                leaseTransferred = true;
                 releaseOperation = _releaseReaderOperationCallback ??= ReleaseReaderOperation;
             }
             if (_cachedReader == null)
@@ -176,7 +180,10 @@ public sealed class SatsaviCommand : IDisposable
         catch
         {
             writerGate?.Dispose();
-            if (!BypassOperationLease) connection.ExitOperation();
+            if (leaseTransferred)
+                ReleaseReaderOperation();
+            else
+                connection.ExitOperation(lease);
             throw;
         }
     }
@@ -189,7 +196,7 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         EnsureConnection();
         var connection = Connection!;
-        if (!BypassOperationLease) connection.EnterOperation();
+        int lease = BypassOperationLease ? 0 : connection.EnterOperation();
         IDisposable? writerGate = null;
         try
         {
@@ -235,7 +242,7 @@ public sealed class SatsaviCommand : IDisposable
         finally
         {
             writerGate?.Dispose();
-            if (!BypassOperationLease) connection.ExitOperation();
+            connection.ExitOperation(lease);
         }
     }
 
@@ -463,7 +470,7 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         EnsureConnection();
         var connection = Connection!;
-        if (!BypassOperationLease) connection.EnterOperation();
+        int lease = BypassOperationLease ? 0 : connection.EnterOperation();
         IDisposable? writerGate = null;
         try
         {
@@ -502,7 +509,7 @@ public sealed class SatsaviCommand : IDisposable
         finally
         {
             writerGate?.Dispose();
-            if (!BypassOperationLease) connection.ExitOperation();
+            connection.ExitOperation(lease);
         }
     }
 
@@ -649,6 +656,7 @@ public sealed class SatsaviCommand : IDisposable
         _readerWriterGate?.Dispose();
         _readerWriterGate = null;
         _readerConnection = null;
+        _readerLease = 0;
         _connection = null;
         _transaction = null;
     }
@@ -683,14 +691,18 @@ public sealed class SatsaviCommand : IDisposable
     private void ReleaseReaderOperation()
     {
         var connection = Interlocked.Exchange(ref _readerConnection, null);
+        if (connection == null)
+            return;
+        int lease = _readerLease;
+        _readerLease = 0;
         try
         {
-            InvalidateCachesAfterExecution(AffectsPlans, WritesData);
+            InvalidateCachesAfterExecution(AffectsPlans, WritesData, connection);
         }
         finally
         {
             Interlocked.Exchange(ref _readerWriterGate, null)?.Dispose();
-            connection?.ExitOperation();
+            connection.ExitOperation(lease);
         }
     }
 

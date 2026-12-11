@@ -110,10 +110,13 @@ public sealed class SatsaviDataReader : IDisposable
         if (result == StepResult.Error)
         {
             _done = true;
-            throw new SatsaviException(
+            var error = new SatsaviException(
                 _stmt.ErrMsg ?? "Error executing statement.",
                 _stmt.ErrorCode,
                 _stmt.ExtendedErrorCode);
+            ClearCachedReferences();
+            ReleaseOperation();
+            throw error;
         }
         _hasRow = result == StepResult.Row;
         if (!_hasRow)
