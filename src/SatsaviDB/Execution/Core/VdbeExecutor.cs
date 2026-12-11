@@ -102,6 +102,7 @@ internal sealed partial class VdbeExecutor
                             if (commitRc != ResultCode.OK)
                             {
                                 _v.Btree?.Rollback((int)commitRc, 0);
+                                (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkFtsIndexesStale();
                                 _v.Rc = (int)commitRc;
                                 _v.ZErrMsg = $"commit failed: {commitRc}";
                                 return StepResult.Error;
@@ -113,6 +114,7 @@ internal sealed partial class VdbeExecutor
                     }
 
                     _v.Btree?.Rollback(op.P1, 0);
+                    (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkFtsIndexesStale();
                     return StepResult.Error;
 
                 case Opcode.Noop:
@@ -374,9 +376,6 @@ internal sealed partial class VdbeExecutor
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Null) != 0)
                         {
-                            // In a WHERE/ON/HAVING context UNKNOWN rejects the
-                            // row just like false. P3 preserves the explicit
-                            // callers that request NULL to fall through.
                             if (op.P3 == 0)
                             {
                                 pc = op.P2;
@@ -1568,10 +1567,6 @@ internal sealed partial class VdbeExecutor
                     ExecuteGetDatabaseString(in op, aMem);
                     break;
 
-                case Opcode.CreateVirtualTable:
-                    ExecuteCreateVirtualTable(in op);
-                    break;
-
                 case Opcode.Yield:
                     {
                         var tmp = IntVal(aMem[op.P1]);
@@ -1922,8 +1917,6 @@ internal sealed partial class VdbeExecutor
         _v.NCursor = Math.Max(_v.NCursor, idx + 1);
     }
 
-    // Returns a compiled subquery statement, reusing a cached one (reset to PC=0) when possible.
-    // This avoids repeated parse+compile for both correlated and non-correlated subqueries.
     private SatsaviStatement GetOrPrepareStatement(global::SatsaviDB.SatsaviConnection conn, string key, string sql)
     {
         if (_frame.PreparedStatements.TryGetValue(key, out var stmt))

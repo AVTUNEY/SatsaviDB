@@ -200,7 +200,10 @@ public sealed partial class SatsaviConnection
         => _transactionContext?.RecordDelete(index, entry);
 
     private void RollbackIndexChanges()
-        => _transactionContext?.RollbackIndexChanges();
+    {
+        _transactionContext?.RollbackIndexChanges();
+        MarkFtsIndexesStale();
+    }
 
     private SatsaviException CompleteFailedCommit(SatsaviException commitFailure)
     {

@@ -416,7 +416,7 @@ internal static partial class BuiltinFunctions
         var tableName = Str(args[0]);
         var query = Str(args[2]);
         if (tableName == null || query == null) { ctx.SetInt64(0); return; }
-        var ti = conn.Schema.FindTable(tableName);
+        var ti = conn.FindFtsTable(tableName);
         if (ti?.FtsIndex == null) { ctx.SetInt64(1); return; }
         if (!conn.TryGetCachedFtsMatch(tableName, query, out var matches))
         {
@@ -442,7 +442,7 @@ internal static partial class BuiltinFunctions
         if (ctx.Db is not SatsaviConnection conn) { ctx.SetNull(); return; }
 
         var query = conn.LastFtsQuery;
-        var ti = conn.Schema.FindTable(tableName);
+        var ti = conn.FindFtsTable(tableName);
         if (ti?.FtsIndex == null || query == null) { ctx.SetNull(); return; }
 
         long? rowid = conn.LastFtsRowid;
@@ -486,7 +486,7 @@ internal static partial class BuiltinFunctions
         if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetNull(); return; }
 
         var query = conn.LastFtsQuery;
-        var ti = conn.Schema.FindTable(tableName);
+        var ti = conn.FindFtsTable(tableName);
         long? rowid = conn.LastFtsRowid;
         if (ti?.FtsIndex == null || query == null || rowid == null) { ctx.SetNull(); return; }
 
@@ -552,7 +552,7 @@ internal static partial class BuiltinFunctions
         if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetDouble(0.0); return; }
 
         var query = conn.LastFtsQuery;
-        var ti = conn.Schema.FindTable(tableName);
+        var ti = conn.FindFtsTable(tableName);
         long? rowid = conn.LastFtsRowid;
         if (ti?.FtsIndex == null || query == null || rowid == null) { ctx.SetDouble(0.0); return; }
 

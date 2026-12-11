@@ -16,10 +16,6 @@ public sealed partial class SatsaviConnection
     internal ResultCode RefreshReadSnapshot(out bool schemaChanged)
     {
         schemaChanged = false;
-        // A private in-memory database cannot receive commits from another
-        // connection, so reacquiring its pager snapshot for every statement is
-        // pure overhead. Changes made by this connection already update its
-        // schema and logical storage state synchronously.
         if (_btree == null || InExplicitTransaction || _openedDataSource == ":memory:")
             return ResultCode.OK;
 
@@ -34,21 +30,25 @@ public sealed partial class SatsaviConnection
         if (!changed) return ResultCode.OK;
 
         QueryResultCache.Invalidate();
-        rc = _btree.ReadSchemaCookie(out uint schemaCookie);
+        rc = ReloadSchemaIfCookieChanged(out schemaChanged);
         if (rc != ResultCode.OK) return rc;
-        schemaChanged = schemaCookie != _observedSchemaCookie;
-        if (schemaChanged)
-        {
-            _observedSchemaCookie = schemaCookie;
-            Schema.ResetMainSchema();
-            ClearQueryPlanCache();
-            LoadSchema();
-            LoadPersistedStatistics();
-        }
-        else
-        {
+        if (!schemaChanged)
             RebaseLogicalStorageState();
-        }
+        return ResultCode.OK;
+    }
+
+    private ResultCode ReloadSchemaIfCookieChanged(out bool schemaChanged)
+    {
+        schemaChanged = false;
+        var rc = _btree!.ReadSchemaCookie(out uint schemaCookie);
+        if (rc != ResultCode.OK || schemaCookie == _observedSchemaCookie)
+            return rc;
+        schemaChanged = true;
+        _observedSchemaCookie = schemaCookie;
+        Schema.ResetMainSchema();
+        ClearQueryPlanCache();
+        LoadSchema();
+        LoadPersistedStatistics();
         return ResultCode.OK;
     }
 
@@ -56,6 +56,7 @@ public sealed partial class SatsaviConnection
     {
         _nextRowidCache.Clear();
         InvalidateFtsCaches();
+        MarkFtsIndexesStale();
         foreach (var index in Schema.AllIndexes().ToArray())
         {
             if (index.RootPage > 0)
@@ -192,6 +193,7 @@ public sealed partial class SatsaviConnection
     internal void ReloadIndexesAfterStorageRollback()
     {
         if (_btree == null) return;
+        MarkFtsIndexesStale();
         foreach (var index in Schema.AllIndexes().ToArray())
         {
             index.Entries.Clear();

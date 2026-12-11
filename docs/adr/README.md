@@ -27,6 +27,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-agent-rules-and-documentation.md) | Agent rules, no code comments, documentation layout | accepted |
+| [0005](0005-catalog-rows-for-triggers-views-and-virtual-tables.md) | Catalog rows for triggers, views, ALTER TABLE and FTS tables | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

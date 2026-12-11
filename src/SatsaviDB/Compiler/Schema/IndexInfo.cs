@@ -15,6 +15,9 @@ internal class IndexInfo
     public List<Expr?> ColumnExprs = new();
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
+    public string? Sql;
+    public string? CatalogName;
+    public bool IsAutoIndex;
     public IndexStatistics? Statistics;
     internal bool StorageCurrent { get; private set; } = true;
     private Dictionary<ExactIntKey, ExactIntKeyRange>? _exactIntKeyPositions;

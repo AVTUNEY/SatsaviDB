@@ -10,7 +10,7 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
-    private static string[] DecodeRecordStrings(ReadOnlySpan<byte> data)
+    internal static string[] DecodeRecordStrings(ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty) return Array.Empty<string>();
         int pos = 0;
@@ -86,13 +86,13 @@ internal sealed partial class VdbeExecutor
         for (int i = 0; i < typeCount; i++)
         {
             ulong t = typesBuf[i];
-            if (t == 0) { /* null → 0.0 */ }
+            if (t == 0) { }
             else if (t == 7)
             {
                 result[i] = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(pos, 8));
                 pos += 8;
             }
-            else if (t == 8) { /* literal 0 */ }
+            else if (t == 8) { }
             else if (t == 9) { result[i] = 1.0; }
             else if (t >= 1 && t <= 6)
             {

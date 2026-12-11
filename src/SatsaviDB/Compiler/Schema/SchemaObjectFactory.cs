@@ -1,0 +1,358 @@
+using System;
+using System.Collections.Generic;
+
+namespace SatsaviDB.Compiler;
+
+internal static class SchemaObjectFactory
+{
+    internal const string FtsContentSuffix = "_content";
+
+    internal static TableInfo CreateTable(CreateTableStmt ct, DatabaseSchema schema, string? sql)
+    {
+        var table = new TableInfo
+        {
+            Name = ct.Table,
+            Schema = ct.Schema ?? "main",
+            IsView = ct.IsView,
+            IsStrict = ct.Strict,
+            WithoutRowid = ct.WithoutRowId,
+            Sql = sql,
+        };
+
+        if (ct.IsView && ct.AsSelect != null)
+            table.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
+        if (ct.AsSelect != null && ct.Columns.Count == 0)
+            AddSelectColumns(table, ct.AsSelect, schema);
+
+        for (int i = 0; i < ct.Columns.Count; i++)
+        {
+            var definition = ct.Columns[i];
+            table.Columns.Add(new ColumnInfo
+            {
+                Name = definition.Name,
+                TypeName = definition.TypeName,
+                Index = table.Columns.Count,
+                NotNull = definition.NotNull,
+                PrimaryKey = definition.PrimaryKey,
+                Collation = definition.Collation,
+                GeneratedExpr = definition.GeneratedExpr,
+                IsStored = definition.IsStored,
+                IsGenerated = definition.IsGenerated,
+                DefaultExpr = definition.DefaultExpr,
+            });
+        }
+
+        if (ct.Strict)
+            ValidateStrictColumnTypes(ct);
+
+        AssignPrimaryKey(table, ct);
+        AddCheckConstraints(table, ct);
+        AddForeignKeys(table, ct);
+        return table;
+    }
+
+    internal static List<IndexInfo> CreateAutoIndexes(CreateTableStmt ct, TableInfo table, bool requireColumns)
+    {
+        var indexes = new List<IndexInfo>();
+        foreach (var definition in ct.Columns)
+        {
+            if (definition.Unique && !definition.PrimaryKey)
+                AddAutoIndex(indexes, ct.Table, table, new[] { definition.Name }, requireColumns);
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type == TableConstraint.Kind.Unique && constraint.Columns.Count > 0)
+                AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns);
+        }
+
+        return indexes;
+    }
+
+    private static void AddAutoIndex(
+        List<IndexInfo> indexes, string tableName, TableInfo table, IReadOnlyList<string> columns, bool requireColumns)
+    {
+        foreach (string column in columns)
+        {
+            if (table.ColumnIndex(column) >= 0)
+                continue;
+            if (requireColumns)
+                throw new SatsaviException($"no such column: {column}", ResultCode.Error);
+            return;
+        }
+
+        indexes.Add(CreateAutoIndex(tableName, table, columns));
+    }
+
+    internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql)
+        => new()
+        {
+            Name = ct.Name,
+            Schema = ct.Schema ?? "main",
+            Timing = ct.Timing,
+            Event = ct.Event,
+            Table = ct.Table,
+            When = ct.When,
+            Body = ct.Body,
+            UpdateCols = ct.UpdateCols,
+            Sql = sql,
+        };
+
+    internal static TableInfo? CreateVirtualTable(CreateVirtualTableStmt cvt, string? sql)
+    {
+        var arguments = new List<string>(cvt.ModuleArgs.Count);
+        foreach (string argument in cvt.ModuleArgs)
+        {
+            if (argument.Length > 0)
+                arguments.Add(argument);
+        }
+
+        TableInfo? table = cvt.ModuleName switch
+        {
+            "fts5" => CreateFtsTable(cvt.Name, arguments),
+            "fts5vocab" => CreateFtsVocabularyTable(cvt.Name, arguments),
+            "rtree" or "rtree_i32" => CreateRTreeTable(cvt.Name, arguments),
+            _ => null,
+        };
+        if (table != null)
+        {
+            table.Schema = cvt.Schema ?? "main";
+            table.Sql = sql;
+        }
+
+        return table;
+    }
+
+    internal static string FtsContentTableSql(string contentTable, int contentColumnCount)
+    {
+        var sql = new System.Text.StringBuilder("CREATE TABLE ");
+        sql.Append(SchemaSqlRewriter.QuoteIdentifier(contentTable)).Append("(id INTEGER PRIMARY KEY");
+        for (int i = 0; i < contentColumnCount; i++)
+            sql.Append(", c").Append(i);
+        sql.Append(')');
+        return sql.ToString();
+    }
+
+    private static TableInfo CreateFtsTable(string tableName, List<string> moduleArguments)
+    {
+        var columns = new List<string>(moduleArguments.Count);
+        foreach (string argument in moduleArguments)
+        {
+            if (argument.Contains('='))
+                continue;
+            string column = argument.Trim().Trim('\'', '"');
+            if (column.Length > 0)
+                columns.Add(column);
+        }
+
+        var table = new TableInfo
+        {
+            Name = tableName,
+            IsFts5 = true,
+            FtsContentTable = tableName + FtsContentSuffix,
+        };
+        table.Columns.Add(new ColumnInfo { Name = tableName, TypeName = "TEXT" });
+        foreach (string column in columns)
+            table.Columns.Add(new ColumnInfo { Name = column, TypeName = "TEXT", Index = table.Columns.Count });
+        table.FtsIndex = new FtsIndex { ContentColumns = columns, ContentTable = table.FtsContentTable };
+        return table;
+    }
+
+    private static TableInfo CreateFtsVocabularyTable(string tableName, List<string> moduleArguments)
+    {
+        string source = moduleArguments.Count > 0
+            ? moduleArguments[0].Trim().Trim('\'', '"')
+            : string.Empty;
+        var table = new TableInfo
+        {
+            Name = tableName,
+            IsFts5Vocab = true,
+            Fts5VocabSource = source,
+        };
+        table.Columns.Add(new ColumnInfo { Name = "term", TypeName = "TEXT", Index = 0 });
+        table.Columns.Add(new ColumnInfo { Name = "doc", TypeName = "INTEGER", Index = 1 });
+        table.Columns.Add(new ColumnInfo { Name = "cnt", TypeName = "INTEGER", Index = 2 });
+        return table;
+    }
+
+    private static TableInfo CreateRTreeTable(string tableName, List<string> moduleArguments)
+    {
+        var columnNames = new List<string>(moduleArguments.Count);
+        foreach (string argument in moduleArguments)
+            columnNames.Add(argument.Trim().Trim('\'', '"'));
+
+        var table = new TableInfo { Name = tableName, IsRTree = true };
+        for (int i = 0; i < columnNames.Count; i++)
+        {
+            table.Columns.Add(new ColumnInfo
+            {
+                Name = columnNames[i],
+                TypeName = i == 0 ? "INTEGER" : "REAL",
+                PrimaryKey = i == 0,
+                Index = i,
+            });
+        }
+
+        var index = new RTreeIndex();
+        if (columnNames.Count > 0)
+            index.IdColumn = columnNames[0];
+        index.CoordColumns = columnNames.Count > 1
+            ? columnNames.GetRange(1, columnNames.Count - 1)
+            : new List<string>();
+        table.RTreeIndex = index;
+        table.PkColumnIndex = 0;
+        return table;
+    }
+
+    private static IndexInfo CreateAutoIndex(string tableName, TableInfo table, IReadOnlyList<string> columns)
+    {
+        var index = new IndexInfo
+        {
+            Name = $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}",
+            TableName = tableName,
+            Unique = true,
+            IsAutoIndex = true,
+        };
+        foreach (string column in columns)
+        {
+            index.Columns.Add(column);
+            index.ColumnIndexes.Add(table.ColumnIndex(column));
+            index.Descending.Add(false);
+            index.ColumnExprs.Add(null);
+        }
+
+        return index;
+    }
+
+    private static void AddSelectColumns(TableInfo table, Select select, DatabaseSchema schema)
+    {
+        foreach (var resultColumn in select.Columns)
+        {
+            if (resultColumn.IsStar || resultColumn.Expression?.Kind == ExprKind.Star)
+            {
+                foreach (var from in select.From)
+                {
+                    if (from.TableName == null)
+                        continue;
+                    var source = schema.FindTable(from.TableName, from.SchemaName ?? "main");
+                    if (source == null)
+                        continue;
+                    foreach (var sourceColumn in source.Columns)
+                    {
+                        table.Columns.Add(new ColumnInfo
+                        {
+                            Name = sourceColumn.Name,
+                            TypeName = sourceColumn.TypeName,
+                            Index = table.Columns.Count,
+                        });
+                    }
+                }
+            }
+            else
+            {
+                string name = resultColumn.Alias ?? resultColumn.Expression?.Name ?? $"col{table.Columns.Count}";
+                table.Columns.Add(new ColumnInfo { Name = name, Index = table.Columns.Count });
+            }
+        }
+    }
+
+    private static void ValidateStrictColumnTypes(CreateTableStmt ct)
+    {
+        foreach (var definition in ct.Columns)
+        {
+            if (definition.IsGenerated)
+                continue;
+            if (!IsStrictType(definition.TypeName))
+                throw new SatsaviException(
+                    $"unknown datatype for {ct.Table}.{definition.Name}: \"{definition.TypeName ?? ""}\"",
+                    ResultCode.Error);
+        }
+    }
+
+    private static bool IsStrictType(string? typeName)
+    {
+        if (typeName == null)
+            return false;
+        string type = typeName.ToUpperInvariant().Trim();
+        int parenthesis = type.IndexOf('(');
+        if (parenthesis >= 0)
+            type = type[..parenthesis].Trim();
+        return type is "INT" or "INTEGER" or "REAL" or "TEXT" or "BLOB" or "ANY";
+    }
+
+    private static void AssignPrimaryKey(TableInfo table, CreateTableStmt ct)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (table.Columns[i].PrimaryKey)
+            {
+                table.PkColumnIndex = i;
+                return;
+            }
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type == TableConstraint.Kind.PrimaryKey && constraint.Columns.Count > 0)
+            {
+                table.PkColumnIndex = table.ColumnIndex(constraint.Columns[0]);
+                return;
+            }
+        }
+    }
+
+    private static void AddCheckConstraints(TableInfo table, CreateTableStmt ct)
+    {
+        foreach (var definition in ct.Columns)
+        {
+            if (definition.CheckExpr != null)
+                table.CheckExprs.Add(definition.CheckExpr);
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type == TableConstraint.Kind.Check && constraint.CheckExpr != null)
+                table.CheckExprs.Add(constraint.CheckExpr);
+        }
+    }
+
+    private static void AddForeignKeys(TableInfo table, CreateTableStmt ct)
+    {
+        foreach (var definition in ct.Columns)
+        {
+            if (definition.FkTable == null)
+                continue;
+            table.ForeignKeys.Add(new ForeignKeyInfo
+            {
+                LocalColIndex = table.ColumnIndex(definition.Name),
+                ParentTable = definition.FkTable,
+                ParentColName = definition.FkColumn,
+                OnDelete = definition.FkOnDelete,
+                OnUpdate = definition.FkOnUpdate,
+                Deferrable = definition.FkDeferrable,
+                InitiallyDeferred = definition.FkInitiallyDeferred,
+            });
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type != TableConstraint.Kind.ForeignKey || constraint.FkTable == null)
+                continue;
+            for (int i = 0; i < constraint.Columns.Count; i++)
+            {
+                table.ForeignKeys.Add(new ForeignKeyInfo
+                {
+                    LocalColIndex = table.ColumnIndex(constraint.Columns[i]),
+                    ParentTable = constraint.FkTable,
+                    ParentColName = constraint.FkColumns != null && i < constraint.FkColumns.Count
+                        ? constraint.FkColumns[i]
+                        : null,
+                    OnDelete = constraint.FkOnDelete,
+                    OnUpdate = constraint.FkOnUpdate,
+                    Deferrable = constraint.FkDeferrable,
+                    InitiallyDeferred = constraint.FkInitiallyDeferred,
+                });
+            }
+        }
+    }
+}

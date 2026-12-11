@@ -3,6 +3,7 @@ namespace SatsaviDB.Compiler;
 internal class FtsIndex
 {
     public List<string> ContentColumns = new();
+    public string? ContentTable;
     public Dictionary<string, SortedSet<long>> Inverted =
         new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<long, string[]> Docs = new();
@@ -468,19 +469,16 @@ internal class FtsIndex
     public static string PorterStem(string word)
     {
         if (word.Length <= 2) return word;
-        // +2 headroom: step1b can append 'e' once; all other ops shorten or replace in-place.
         Span<char> buf = word.Length + 2 <= 80
             ? stackalloc char[word.Length + 2]
             : new char[word.Length + 2];
         word.AsSpan().CopyTo(buf);
         int wlen = word.Length;
 
-        // Step 1a
         if (SpanEndsWith(buf, wlen, "sses")) wlen -= 2;
         else if (SpanEndsWith(buf, wlen, "ies")) wlen -= 2;
         else if (!SpanEndsWith(buf, wlen, "ss") && SpanEndsWith(buf, wlen, "s") && wlen > 2) wlen--;
 
-        // Step 1b
         bool step1bDone = false;
         if (SpanEndsWith(buf, wlen, "eed") && MeasureM(buf[..(wlen - 3)]) > 0)
         { wlen--; }
@@ -500,16 +498,13 @@ internal class FtsIndex
                 buf[wlen++] = 'e';
         }
 
-        // Step 1c
         if (SpanEndsWith(buf, wlen, "y") && ContainsVowel(buf[..(wlen - 1)]))
             buf[wlen - 1] = 'i';
 
-        // Steps 2, 3, 4 — all span-based, no intermediate string allocations
         wlen = ApplyStepRulesSpan(buf, wlen, _step2Rules, minM: 0);
         wlen = ApplyStepRulesSpan(buf, wlen, _step3Rules, minM: 0);
         wlen = ApplyStep4Span(buf, wlen);
 
-        // Step 5a
         if (SpanEndsWith(buf, wlen, "e"))
         {
             int stemLen = wlen - 1;
@@ -518,20 +513,16 @@ internal class FtsIndex
                 wlen = stemLen;
         }
 
-        // Step 5b
         if (MeasureM(buf[..wlen]) > 1 && IsDoubleConsonant(buf[..wlen]) && buf[wlen - 1] == 'l')
             wlen--;
 
-        // Only allocate a new string if the word actually changed
         var result = buf[..wlen];
         return result.SequenceEqual(word.AsSpan()) ? word : new string(result);
     }
 
-    // True iff buf[0..len] ends with the given suffix literal (ordinal, case-sensitive).
     private static bool SpanEndsWith(Span<char> buf, int len, string suffix)
         => len >= suffix.Length && buf[(len - suffix.Length)..len].SequenceEqual(suffix.AsSpan());
 
-    // Apply step rules in-place on the buffer; returns new length. Replaces ApplyStep2/ApplyStep3.
     private static int ApplyStepRulesSpan(Span<char> buf, int wlen, (string suffix, string replacement)[] rules, int minM)
     {
         if (wlen < 4) return wlen;
@@ -548,7 +539,6 @@ internal class FtsIndex
         return wlen;
     }
 
-    // Step 4: remove suffixes when M > 1 (special case for "ion"). Replaces ApplyStep4.
     private static int ApplyStep4Span(Span<char> buf, int wlen)
     {
         foreach (var suffix in _step4Suffixes)
@@ -567,7 +557,6 @@ internal class FtsIndex
         return wlen;
     }
 
-    // Span-based helpers — no string allocation; replaces all string-parameter overloads.
     private static bool IsVowel(char c) => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
 
     private static bool ContainsVowel(ReadOnlySpan<char> s)

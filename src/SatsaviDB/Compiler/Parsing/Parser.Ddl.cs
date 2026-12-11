@@ -22,7 +22,12 @@ internal sealed partial class Parser
         if (pk.Type == TokenType.Table) return ParseCreateTable(temp);
         if (pk.Type == TokenType.View) return ParseCreateView(temp);
         if (pk.Type == TokenType.Index) return ParseCreateIndex(unique);
-        if (pk.Type == TokenType.Trigger) return ParseCreateTrigger();
+        if (pk.Type == TokenType.Trigger)
+        {
+            var trigger = ParseCreateTrigger();
+            trigger.Temp = temp;
+            return trigger;
+        }
 
         throw new SatsaviParseException($"Expected TABLE/VIEW/INDEX/TRIGGER after CREATE", pk.Pos);
     }
@@ -554,9 +559,10 @@ internal sealed partial class Parser
     {
         var pk = _tok.Peek();
 
+        string? constraintName = null;
         if (_tok.TryConsume(TokenType.Constraint))
         {
-            ExpectName();
+            constraintName = ExpectName();
             pk = _tok.Peek();
         }
 
@@ -589,6 +595,8 @@ internal sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.LParen);
             col.CheckExpr = ParseExpr();
+            if (constraintName != null)
+                col.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
         }
         else if (pk.Type == TokenType.Default)
@@ -679,8 +687,9 @@ internal sealed partial class Parser
     {
         var tc = new TableConstraint();
 
+        string? constraintName = null;
         if (_tok.TryConsume(TokenType.Constraint))
-            ExpectName();
+            constraintName = ExpectName();
 
         var pk = _tok.Peek();
         if (pk.Type == TokenType.Primary)
@@ -709,6 +718,8 @@ internal sealed partial class Parser
             tc.Type = TableConstraint.Kind.Check;
             _tok.Expect(TokenType.LParen);
             tc.CheckExpr = ParseExpr();
+            if (constraintName != null)
+                tc.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
         }
         else if (pk.Type == TokenType.Foreign)

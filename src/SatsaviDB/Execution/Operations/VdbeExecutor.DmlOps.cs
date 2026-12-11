@@ -30,6 +30,8 @@ internal sealed partial class VdbeExecutor
 
             if (cur.FtsTable != null)
             {
+                if (!WriteFtsContent(cur.FtsTable, rowid, recDataBuf, recDataLen))
+                    return false;
                 var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
                 cur.FtsTable.Remove(rowid);
                 cur.FtsTable.Index(rowid, vals);
@@ -145,6 +147,8 @@ internal sealed partial class VdbeExecutor
             var cur = _v.Cursor(op.P1);
             if (cur?.FtsTable != null)
             {
+                if (!WriteFtsContent(cur.FtsTable, cur.FtsCurrentRowid, null, 0))
+                    return false;
                 cur.FtsTable.Remove(cur.FtsCurrentRowid);
                 _v.NChange++;
                 if (_v.Db is SatsaviConnection connFtsDel)
@@ -369,5 +373,46 @@ internal sealed partial class VdbeExecutor
             break;
         } while (false);
         return true;
+    }
+
+    private bool WriteFtsContent(FtsIndex index, long rowid, byte[]? record, int recordLength)
+    {
+        if (index.ContentTable == null || _v.Btree == null || _v.Db is not SatsaviConnection connection)
+            return true;
+        var content = connection.Schema.FindTable(index.ContentTable);
+        if (content == null || content.RootPage <= 0)
+            return true;
+
+        var rc = _v.Btree.OpenCursor(out BtCursor? cursor, (uint)content.RootPage, wrFlag: true, keyInfo: null);
+        if (rc != ResultCode.OK || cursor == null)
+            return FailFtsContentWrite(rc);
+        try
+        {
+            rc = cursor.TableMoveto(rowid, 0, out int result);
+            if (rc == ResultCode.OK && result == 0 && cursor.EState == CursorState.Valid)
+                rc = cursor.Delete(0);
+            if (rc == ResultCode.OK && record != null)
+            {
+                rc = cursor.Insert(new BtreePayload
+                {
+                    NKey = rowid,
+                    PData = record,
+                    NData = recordLength,
+                }, 0, 0);
+            }
+        }
+        finally
+        {
+            cursor.Close();
+        }
+
+        return rc == ResultCode.OK || FailFtsContentWrite(rc);
+    }
+
+    private bool FailFtsContentWrite(ResultCode rc)
+    {
+        _v.Rc = (int)rc;
+        _v.ZErrMsg = $"FTS content write failed: {rc}";
+        return false;
     }
 }

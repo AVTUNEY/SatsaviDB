@@ -38,6 +38,13 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
   zero-arg `Function` exprs; bare `rowid` parses to `ExprKind.Rowid`.
 - `IS [NOT] DISTINCT FROM` parses to binary `IS NOT` / `IS`.
 - A `CREATE VIEW` is parsed into `CreateTableStmt` with `IsView = true`.
+- `ParseAll` sets each statement's `OriginalSql` to its own source slice
+  (trailing whitespace trimmed) when the caller has not set it, so DDL run
+  from a multi-statement script stores its real text in the catalog.
+- `CONSTRAINT name CHECK (...)` keeps the name in `CheckExpr.Alias`
+  (column and table constraints), which `ALTER TABLE ... DROP CONSTRAINT`
+  matches and CHECK failures report as `table.name`.
+- `CREATE TEMP TRIGGER` sets `CreateTriggerStmt.Temp`.
 
 ## Key types
 

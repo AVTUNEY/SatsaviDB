@@ -36,6 +36,8 @@ internal class TableInfo
     public List<ColumnInfo> Columns = new();
     public bool IsView;
     public string? ViewSql;
+    public string? Sql;
+    public string? CatalogName;
     public int RootPage;
     public List<ForeignKeyInfo> ForeignKeys = new();
     public List<Expr> CheckExprs = new();
@@ -47,6 +49,8 @@ internal class TableInfo
     public bool IsFts5Vocab;
     public string? Fts5VocabSource;
     public FtsIndex? FtsIndex;
+    public string? FtsContentTable;
+    internal bool FtsIndexStale;
     public RTreeIndex? RTreeIndex;
     internal TableStatistics? Statistics;
 
@@ -131,4 +135,6 @@ internal class TriggerInfo
     public Expr? When;
     public List<Statement> Body = new();
     public List<string>? UpdateCols;
+    public string? Sql;
+    public string? CatalogName;
 }

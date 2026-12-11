@@ -23,7 +23,21 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
 
 ## Invariants
 
-- One `FtsIndex` per FTS `TableInfo`, i.e. per connection's schema.
+- One `FtsIndex` per FTS `TableInfo`, i.e. per connection's schema. It is a
+  cache: the durable copy of every row is the shadow table `<name>_content`
+  (`id INTEGER PRIMARY KEY, c0..cN`, see ADR-0005). `VdbeExecutor.WriteFtsContent`
+  writes the inserted record (or deletes the row) in that b-tree inside the
+  same statement before the in-memory index changes.
+- `TableInfo.FtsIndexStale` marks the cache out of date. It is set on schema
+  load, `RebaseLogicalStorageState` (another connection committed), every
+  rollback (`RollbackIndexChanges`, savepoint rollback, `Halt` with an error)
+  and `MarkFtsIndexesStale`. `SatsaviConnection.EnsureFtsIndexCurrent` rebuilds
+  a fresh `FtsIndex` from the content b-tree (records decoded with
+  `VdbeExecutor.DecodeRecordStrings`, exactly as on insert); it runs when an
+  FTS or fts5vocab cursor opens and in the FTS SQL functions (`FindFtsTable`).
+- `PorterStem` applies steps 1a-5b in place on a buffer of length + 2 (step
+  1b may append `e`; every other step shortens or replaces) and allocates a
+  new string only when the word changed.
 - `Index(rowid, values)` first calls `Remove(rowid)`, so re-indexing a row
   replaces its terms; `Remove` uses the stored per-document tokens
   (`_docTokens`) when present.
@@ -56,9 +70,14 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
 
 `CREATE VIRTUAL TABLE docs USING fts5(title, body)` ->
 `Parser.ParseCreateVirtualTable` (module name lower-cased, each argument
-rebuilt from token text) -> `MetadataCompiler` emits
-`CreateVirtualTable` with P4 `name|||module|||arg1|||...` -> the executor
-creates the `TableInfo` and `FtsIndex`. INSERT/DELETE on the table open it
+rebuilt from token text) -> `MetadataCompiler.Compile(CreateVirtualTableStmt)`
+builds the `TableInfo` with `SchemaObjectFactory.CreateVirtualTable` and emits
+the catalog rows: `('table', docs, docs, 0, 'CREATE VIRTUAL TABLE ...')` and,
+for fts5, a `CreateBtree` plus `('table', docs_content, ...)`. fts5vocab gets
+only its own row. R-tree tables are still created in memory only (no catalog
+row). On open `SatsaviConnection.LoadTableRow` recognises `CREATE VIRTUAL`
+SQL and rebuilds the same `TableInfo`. `DROP TABLE docs` deletes both rows.
+INSERT/DELETE on the table open it
 with `OpenWrite` by name (`DmlCompiler`), and the executor calls
 `Index`/`Remove`. `WHERE docs MATCH 'q'` compiles to
 `fts_match(table, rowid, q)` when the left operand names an FTS table in
@@ -82,15 +101,15 @@ Unverified: safe only because a connection runs one operation at a time.
   `FtsIndexTests.cs`.
 - New query operator: extend `TokenizeQuery`, `ParseQuery`, `QueryNode`,
   `EvalQuery`, `CollectTerms`; test through `VirtualTableTests.cs`.
-- Anything persistent needs executor and catalog work first (see below).
+- A new persistent module needs a catalog row (ADR-0005), a durable store
+  for its rows, and a rebuild path in `SatsaviConnection.SchemaLoad.cs`.
 
 ## Known issues and risks
 
-- Not persistent: FTS virtual tables and their contents exist only in the
-  creating connection's memory. Observed: after close and reopen,
-  `SELECT ... FROM docs` fails with "no such table: docs". Other
-  connections to the same file never see them (Unverified, inferred from
-  the per-connection `DatabaseSchema`).
+- R-tree tables (`rtree`, `rtree_i32`) and their rows are memory-only and
+  disappear on reopen. ALTER TABLE on any virtual table is rejected.
+- `SELECT count(*) FROM docs` returns 0 (count fast path ignores FTS cursors);
+  observed before and after the persistence change.
 - `NOT` / `-` never match anything: `ParseNot` makes the left side an
   empty term, `EvalQuery` evaluates `Term ""` to an empty set, and the
   `Not` case intersects with it. Any query containing NOT returns no rows.
