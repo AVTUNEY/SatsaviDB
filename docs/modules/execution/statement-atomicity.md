@@ -30,6 +30,10 @@ explicit transaction is kept.
   transaction, no joined write transaction), rolls back the whole transaction (`BTree.Rollback`) and reloads
   in-memory index state when data was written. A read statement failing inside an explicit transaction rolls
   nothing back (previously it rolled back the whole transaction while the connection still reported it as open).
+- A failing `Halt` carries a constraint action in P2 (`ConstraintAction`, recorded in `_haltConstraintAction`,
+  `EndFailedStatementScope`): `Fail` keeps the statement's earlier changes (releases the savepoint; in
+  autocommit commits them), `Rollback` rolls back the whole transaction (`RollbackTransactionDirect` inside an
+  explicit transaction), `Abort` (default, and every exception) undoes the statement as above.
 - `ResetExecution` and `CleanupForReuse` release an open scope (keep the statement's changes), matching a
   SQLite statement that is reset before it finishes.
 - `Vdbe.SkipsStatementJournal` may only be set for programs that cannot fail after their first write. The

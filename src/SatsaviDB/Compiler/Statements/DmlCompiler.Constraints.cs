@@ -36,7 +36,8 @@ internal static partial class DmlCompiler
 
     private static void EmitCheckConstraints(
         TableInfo? table, int baseReg, string tableName,
-        CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
+        CompileContext ctx, VdbeBuilder b, DatabaseSchema schema,
+        int action = ConstraintAction.Abort, int? ignoreLabel = null)
     {
         if (table == null) return;
 
@@ -46,8 +47,11 @@ internal static partial class DmlCompiler
             if (!col.NotNull || col.IsGenerated) continue;
             int okLabel = b.MakeLabel();
             b.AddOp2(Opcode.NotNull, baseReg + ci, okLabel);
-            b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintNotNull, 0, 0,
-                $"NOT NULL constraint failed: {tableName}.{col.Name}");
+            if (ignoreLabel is int skipNotNull)
+                b.AddOp2(Opcode.Goto, 0, skipNotNull);
+            else
+                b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintNotNull, action, 0,
+                    $"NOT NULL constraint failed: {tableName}.{col.Name}");
             b.ResolveLabel(okLabel);
         }
 
@@ -74,7 +78,10 @@ internal static partial class DmlCompiler
             b.AddOp2(Opcode.IsNull, condReg, okLabel);
             b.AddOp2(Opcode.If, condReg, okLabel);
             string cname = (checkIndex < table.CheckNames.Count ? table.CheckNames[checkIndex] : null) ?? tableName;
-            b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintCheck, 0, 0, $"CHECK constraint failed: {cname}");
+            if (ignoreLabel is int skipCheck)
+                b.AddOp2(Opcode.Goto, 0, skipCheck);
+            else
+                b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintCheck, action, 0, $"CHECK constraint failed: {cname}");
             b.ResolveLabel(okLabel);
         }
     }

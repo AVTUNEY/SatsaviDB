@@ -459,8 +459,13 @@ internal static class PersistentIndexStore
 
     internal static ResultCode HasPrefixConflict(BtCursor cursor, IndexInfo index,
         ReadOnlySpan<Mem> keys, long excludedRowid, out bool conflict)
+        => HasPrefixConflict(cursor, index, keys, excludedRowid, out conflict, out _);
+
+    internal static ResultCode HasPrefixConflict(BtCursor cursor, IndexInfo index,
+        ReadOnlySpan<Mem> keys, long excludedRowid, out bool conflict, out long conflictingRowid)
     {
         conflict = false;
+        conflictingRowid = 0;
         if (keys.Length == 0) return ResultCode.OK;
         var rc = SeekEncodedPrefix(cursor, keys, out bool found);
         if (rc != ResultCode.OK || !found) return rc;
@@ -470,6 +475,7 @@ internal static class PersistentIndexStore
         if (rc != ResultCode.OK) return rc;
         if (comparison != 0) return ResultCode.OK;
         conflict = rowid != excludedRowid;
+        conflictingRowid = rowid;
         return ResultCode.OK;
     }
 

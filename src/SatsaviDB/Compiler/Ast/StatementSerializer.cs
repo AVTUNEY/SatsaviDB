@@ -30,6 +30,19 @@ internal static class StatementSerializer
         return sb.ToString();
     }
 
+    public static string SelectWithCtesToSql(List<CteDefinition>? outerCtes, Select sel)
+    {
+        if (outerCtes is not { Count: > 0 })
+            return SelectToSql(sel);
+        var ctes = new List<CteDefinition>(outerCtes);
+        if (sel.Ctes != null)
+            ctes.AddRange(sel.Ctes);
+        var sb = new StringBuilder();
+        AppendWith(sb, ctes);
+        AppendCompound(sb, sel);
+        return sb.ToString();
+    }
+
     public static string SelectBranchToSql(Select sel, List<CteDefinition>? compoundCtes = null)
     {
         var sb = new StringBuilder();

@@ -4,6 +4,14 @@ internal static class VdbeOpFlags
 {
     internal const ushort InsertUseCurrentPosition = 0x01;
     internal const ushort PatchInPlaceAndSkipInsert = 0x02;
+    internal const ushort IdxConflictStoresRowid = 0x04;
+}
+
+internal static class ConstraintAction
+{
+    internal const int Abort = 0;
+    internal const int Fail = 1;
+    internal const int Rollback = 2;
 }
 
 internal enum Opcode

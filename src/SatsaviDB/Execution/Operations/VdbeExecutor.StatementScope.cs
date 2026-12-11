@@ -7,6 +7,7 @@ internal sealed partial class VdbeExecutor
     private bool _statementScopeOpen;
     private bool _statementJoinedWriteTransaction;
     private string? _statementSavepoint;
+    private int _haltConstraintAction;
 
     private void BeginStatementScope(bool write, int transactionStateBefore)
     {
@@ -46,6 +47,47 @@ internal sealed partial class VdbeExecutor
             return;
         _v.Btree?.ReleaseSavepoint(savepoint);
         (_v.Db as SatsaviConnection)?.PopStatementSavepoint();
+    }
+
+    private void EndFailedStatementScope()
+    {
+        int action = _haltConstraintAction;
+        _haltConstraintAction = ConstraintAction.Abort;
+        if (action == ConstraintAction.Fail)
+            KeepFailedStatementChanges();
+        else if (action == ConstraintAction.Rollback)
+            RollbackTransactionAfterConstraint();
+        else
+            AbortStatementScope(_v.Rc);
+    }
+
+    private void KeepFailedStatementChanges()
+    {
+        bool ownsTransaction = OwnsAutocommitTransaction();
+        CompleteStatementScope();
+        if (!ownsTransaction || _v.Btree == null || _v.Btree.TxnState() != (int)TransactionStatePublic.Write)
+            return;
+        CloseBtreeCursorsBeforeRollback();
+        var rc = _v.Btree.Commit();
+        if (rc == ResultCode.OK)
+            return;
+        _v.Btree.Rollback((int)rc, 0);
+        (_v.Db as SatsaviConnection)?.ReloadIndexesAfterStorageRollback();
+    }
+
+    private void RollbackTransactionAfterConstraint()
+    {
+        if (_v.Db is not SatsaviConnection { InExplicitTransaction: true } connection)
+        {
+            AbortStatementScope(_v.Rc);
+            return;
+        }
+
+        if (_statementSavepoint != null)
+            connection.PopStatementSavepoint();
+        ClearStatementScope();
+        CloseBtreeCursorsBeforeRollback();
+        connection.RollbackTransactionDirect();
     }
 
     private void AbortStatementScope(int resultCode)

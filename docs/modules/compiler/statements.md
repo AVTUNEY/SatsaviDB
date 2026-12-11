@@ -119,21 +119,10 @@ Called by `SqlStatementCompiler.Compile`.
 | `MetadataCompiler` | ANALYZE (`Opcode.Analyze`), REINDEX, CREATE VIRTUAL TABLE (catalog rows, FTS content b-tree), stub `TableInfo` builders for subqueries and table-valued functions |
 | `CatalogWriter` | VDBE snippets that insert, delete or rewrite one `satsavi_master` row; schema cookie increment |
 
-- INSERT applies a column's DEFAULT only when the column is omitted (not
-  named in the column list, or `DEFAULT VALUES`); an explicit NULL is stored
-  as NULL (`CompileInsert` `suppliedColumns`, VALUES and SELECT sources).
-
 ## Flow (INSERT example)
 
-`CompileInsert`: Init/Transaction, resolve table (view with INSTEAD OF
-trigger -> fire triggers per VALUES row and halt), open table and all index
-cursors, set up CTEs, then per row evaluate values into registers and run
-defaults/generated columns, STRICT and CHECK checks, unique-index conflict
-checks (`EmitIdxConflictChecks`) honoring OR IGNORE/REPLACE and upsert,
-BEFORE triggers, `Insert`, index inserts (`EmitIdxInserts`), FK checks
-(`EmitForeignKeyInsertCheck`), AFTER triggers and RETURNING rows.
-Unverified: the exact order of these steps for every branch of
-`CompileInsert` (VALUES, SELECT source, rowid fast paths).
+See [insert.md](insert.md): compile-time checks, one per-row body shared by VALUES, SELECT and
+DEFAULT VALUES, rowid allocation and conflict handling.
 
 ## Process-wide state
 
@@ -190,26 +179,16 @@ All "observed" items were reproduced with the built library.
   or ADD CHECK can leave rows that violate the stored definition.
 - ALTER TABLE and CREATE INDEX on virtual tables, and RENAME of an attached
   table, are rejected or unsupported.
-- `INSERT ... SELECT` (`DmlCompiler.Insert`) is still the hand-written loop
-  CTAS used to have: aggregates, DISTINCT, ORDER BY/LIMIT and FROM
-  subqueries give wrong rows or a `NullReferenceException` (observed).
 - `CREATE INDEX` on a missing column silently indexes column 0
   (`colIdx < 0 ? 0 : colIdx`); expression index columns are also stored as
   column 0 (see logical.md for the wrong results this causes).
 - Partial indexes are maintained as full indexes on INSERT
-  (`EmitIdxInserts`/`EmitIdxConflictChecks` never read `WhereExpr`).
+  (the INSERT and UPDATE index code never reads `WhereExpr`).
   Observed: two rows with `a = 1` under
   `CREATE UNIQUE INDEX uq ON u(a) WHERE a > 100` raise
   "UNIQUE constraint failed", yet `count(*)` is 2 afterwards.
 - `REINDEX` rebuilds keys from `ColumnIndexes` only, ignoring
   `ColumnExprs` and `WhereExpr` (`MetadataCompiler.Compile(ReindexStmt)`).
-- INSERT into a missing table succeeds silently: `table == null` makes
-  `rootPage = 1`, so the program opens page 1 (the catalog) for write.
-  Observed no error; Unverified what is written. Too few VALUES are also
-  accepted silently. (Unknown INSERT/UPDATE target columns are rejected by
-  `NameResolver`, binding.md.) `INSERT INTO t(rowid, ...)` ignores the
-  rowid value: observed rowid 0 with an INTEGER PRIMARY KEY, next rowid
-  without one.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).

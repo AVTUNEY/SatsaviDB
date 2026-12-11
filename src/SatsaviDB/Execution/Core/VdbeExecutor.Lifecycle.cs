@@ -93,7 +93,7 @@ internal sealed partial class VdbeExecutor
             if (result == StepResult.Done)
                 CompleteStatementScope();
             else if (result != StepResult.Row)
-                AbortStatementScope(_v.Rc);
+                EndFailedStatementScope();
             return result;
         }
         catch (SatsaviException exception) when (

@@ -500,14 +500,11 @@ internal sealed partial class VdbeExecutor
             {
                 var conflictRc = PersistentIndexStore.HasPrefixConflict(
                     cur!.PBtCursor!, cur.IndexData, aMem.AsSpan(op.P3, nCols),
-                    long.MinValue, out bool nativeConflict);
+                    long.MinValue, out bool nativeConflict, out long conflictingRowid);
                 if (conflictRc != ResultCode.OK)
-                {
-                    _v.ZErrMsg = $"persistent index conflict probe failed: {conflictRc}";
-                    _v.Rc = (int)conflictRc;
-                    _v.EVdbeState = VdbeState.Halt;
-                    return true;
-                }
+                    throw new SatsaviException($"persistent index conflict probe failed: {conflictRc}", conflictRc);
+                if (nativeConflict && (op.P5 & VdbeOpFlags.IdxConflictStoresRowid) != 0)
+                    aMem[op.P3 + nCols].SetInt64(conflictingRowid);
                 return nativeConflict;
             }
             int chkPos = cur.IndexData.FindFirstGE(keys, nCols);
@@ -516,6 +513,8 @@ internal sealed partial class VdbeExecutor
                 var existing = cur.IndexData.Entries[chkPos];
                 if (IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0)
                 {
+                    if ((op.P5 & VdbeOpFlags.IdxConflictStoresRowid) != 0)
+                        aMem[op.P3 + nCols].SetInt64(existing.Rowid);
                     return true;
                 }
             }

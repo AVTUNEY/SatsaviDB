@@ -91,6 +91,7 @@ internal sealed partial class VdbeExecutor
 
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = op.P1;
+                    _haltConstraintAction = op.P1 != 0 ? op.P2 : ConstraintAction.Abort;
                     if (!string.IsNullOrEmpty(op.P4.Z)) _v.ZErrMsg = op.P4.Z;
                     if (op.P1 == 0)
                     {
