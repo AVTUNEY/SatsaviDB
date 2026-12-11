@@ -49,6 +49,20 @@ An operation that returned an error must not be reported to the application as
 committed. In `FULL` mode, a successfully acknowledged commit is expected to
 survive recovery within the qualified storage profile.
 
+## Rollback journal modes
+
+`DELETE` (default), `TRUNCATE` and `PERSIST` keep before-images in
+`<db>-journal` and survive a crash or power cut at any point of a commit
+(synchronous `FULL`). `PRAGMA journal_mode=MEMORY` keeps the journal in memory,
+as SQLite does: `ROLLBACK` and failed commits still restore the database, but a
+crash or power cut during a commit can leave the database corrupt, because no
+journal survives to undo a partly written commit. `OFF` keeps no journal at all:
+`ROLLBACK` still works because uncommitted pages never reach the file, but a
+commit that fails or is interrupted part way cannot be undone. Use `MEMORY` and
+`OFF` only for data that can be rebuilt.
+A connection in any of these modes still rolls back a hot journal left by a
+crashed connection that used `DELETE`, `TRUNCATE` or `PERSIST`.
+
 ## WAL growth
 
 Inspect active readers when WAL frames continue growing. A reader holding an old

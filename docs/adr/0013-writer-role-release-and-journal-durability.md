@@ -33,3 +33,24 @@ writer state holding RESERVED, so the next statement of that connection silently
 ### Consequences
 `Concurrency/WriterRoleReleaseTests`. A connection that runs many DDL statements in a row takes the
 writer turn once per statement, like DML.
+
+## 2. `journal_mode=MEMORY` keeps the journal in memory (W5.18)
+
+### Context
+`JournalPage` wrote `<db>-journal` on disk in MEMORY mode, while `SharedLock` skipped
+`RecoverFromJournalIfNeeded` for MEMORY and OFF. A connection in either mode therefore read around a hot
+journal (its own after a crash, or one left by a crashed DELETE-mode writer) and saw a torn or uncommitted
+database. SQLite keeps the MEMORY journal in memory, documents that a crash during commit may corrupt the
+database, and rolls back hot journals whatever the reading connection's mode.
+
+### Decision
+- MEMORY opens an `InMemoryJournalFile` (internal, random-access, same record format). Rollback and
+  savepoint playback read it; finalisation and deletion never touch the disk for it.
+- Hot-journal recovery runs in every non-WAL mode, including MEMORY and OFF.
+- `CommitPhaseTwo` deletes a disk journal in every mode other than TRUNCATE and PERSIST, so a disk journal
+  opened before a switch to MEMORY or OFF is not left behind as a hot journal.
+- Durability contract documented in `docs/operations.md` and `docs/modules/storage/rollback-journal.md`.
+
+### Consequences
+MEMORY no longer writes the journal file (faster, as intended) and a crash in MEMORY mode can leave the
+database torn, as in SQLite. Tests: `Durability/JournalPlaybackDurabilityTests` (in the durability gate).

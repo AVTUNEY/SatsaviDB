@@ -19,7 +19,7 @@ in `PagerState.cs`. Byte layout: [file-format.md](file-format.md).
 ## Invariants (ordering)
 
 - Every write transaction writes a fresh journal header at offset 0 before its first record
-  (`JournalPage` → `StartJournalForTransaction` whenever `_journalOff == 0`). TRUNCATE and PERSIST
+  (`JournalPage` → `OpenJournal`, `StartJournalForTransaction` whenever `_journalOff == 0`). TRUNCATE and PERSIST
   close the journal handle at the end of each transaction and reset the offset; PERSIST truncates
   the stale tail before the header. A journal whose 28-byte header is all zero is not hot
   (`RecoverFromJournalIfNeeded`), matching SQLite. Pinned by `PersistJournalModeTests`.
@@ -41,10 +41,12 @@ in `PagerState.cs`. Byte layout: [file-format.md](file-format.md).
   3. `WriteDirtyPages` writes dirty pages in page order (stamping the page
      count into page 1).
   4. If synchronous != OFF: `Sync` the database file.
-- **J4. Commit point = journal finalisation** in `Pager.CommitPhaseTwo`:
-  DELETE deletes the file (`IVirtualFileSystem.Delete(path, syncDir: true)`,
-  which fsyncs the directory in `DefaultVfs`), TRUNCATE truncates it to 0,
-  PERSIST zeroes the 28-byte header. Locks are released afterwards.
+- **J4. Commit point = journal finalisation** in `Pager.CommitPhaseTwo`
+  (`FinalizeJournal`): TRUNCATE truncates it to 0, PERSIST zeroes the 28-byte
+  header, every other mode deletes the file (`IVirtualFileSystem.Delete(path,
+  syncDir: true)`, which fsyncs the directory in `DefaultVfs`), so a disk
+  journal opened before a switch to MEMORY or OFF is not left behind. An
+  in-memory journal is only discarded. Locks are released afterwards.
 - **J5. A journal is "hot" only if its record count is positive.**
   `RecoverFromJournalIfNeeded` deletes a journal whose count is `<= 0`
   without replay: such a journal was never synced, so (by J2/J3) the database
@@ -81,8 +83,9 @@ them.
 
 ## Recovery flow
 
-`Pager.SharedLock` -> (journal mode not Off/Memory/WAL)
-`RecoverFromJournalIfNeeded`:
+`Pager.SharedLock` -> (journal mode not WAL; also in Off and Memory, as in
+SQLite, so a hot journal left by a crashed DELETE-mode writer is never read
+around) `RecoverFromJournalIfNeeded`:
 1. Return if `<db>-journal` does not exist or another handle holds a
    RESERVED-or-higher lock (`IVirtualFile.CheckReservedLock`).
 2. Open read-only; empty file -> delete.
@@ -105,9 +108,9 @@ journal.
 |------|------:|-------------------|
 | `Delete` | 0 | Default; delete at commit |
 | `Persist` | 1 | Zero header at commit |
-| `Off` | 2 | `JournalPage` returns immediately; no recovery |
+| `Off` | 2 | `JournalPage` returns immediately; `ROLLBACK` works only because nothing reaches the file before commit (no spill); a failed commit is not undone; hot journals left by other modes are still recovered |
 | `Truncate` | 3 | Truncate at commit |
-| `Memory` | 4 | Recovery skipped, but `JournalPage` still writes `<db>-journal` on disk (only `Off`, `Wal` and memory DBs are excluded) |
+| `Memory` | 4 | `OpenJournal` creates an `InMemoryJournalFile` (`Storage/Pager/InMemoryJournalFile.cs`, 64 KiB chunks, random-access writes); the same header/record format, so `Pager.Rollback` and savepoint playback work; `FinalizeJournal`/`DeleteJournal` never touch the disk for it. A crash during commit can leave the database torn (SQLite's documented contract); no `-journal` ever exists on disk |
 | `Wal` | 5 | See [wal.md](wal.md) |
 
 `BTree.SetJournalMode` with the current mode only reports it: every process
@@ -128,10 +131,10 @@ run `tools/durability-gate.ps1`.
 
 ## Known issues and risks
 
-- `JournalMode.Memory` writes a disk journal yet skips hot-journal recovery
-  (`RecoverFromJournalIfNeeded` returns early for `Memory`), so a crash in that
-  mode leaves an unreplayed journal on disk. `MemoryJournal`
-  (`Storage/VirtualFileSystem/MemoryJournal.cs`) exists but nothing uses it.
+- The public `MemoryJournal` (`Storage/VirtualFileSystem/MemoryJournal.cs`) is
+  unused: it truncates on any write below its end, so it cannot take the
+  record-count rewrite of `SyncJournal`. MEMORY mode uses the internal
+  `InMemoryJournalFile` instead (W1.5 tracks the dead type).
 - The journal checksum is a plain byte sum with no nonce (`Pager.Checksum`,
   nonce field always 0), so a stale record from an earlier transaction in a
   PERSIST-mode journal is not distinguished by checksum. It cannot be replayed

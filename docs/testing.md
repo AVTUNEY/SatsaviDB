@@ -149,8 +149,8 @@ crash points (`PagerCrashPoint` per journal mode).
 `DbHelper.OpenFileInTempDirectory()`, call `PagerCrashInjection.Configure(point => point == crashPoint)`,
 assert `PagerCrashInjectionException`, then in `finally` call
 `PagerCrashInjection.Clear()`. Recovery assertions live in
-`PagerCrashRecoveryTests`, `WalCrashRecoveryTests`, `StorageRecoveryTests`, and
-`RollbackJournalDurabilityTests`.
+`PagerCrashRecoveryTests`, `WalCrashRecoveryTests`, `StorageRecoveryTests`,
+`RollbackJournalDurabilityTests` and `JournalPlaybackDurabilityTests`.
 
 ### Fault-injecting VFS
 

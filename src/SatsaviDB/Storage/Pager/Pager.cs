@@ -240,7 +240,7 @@ internal sealed class Pager : IDisposable
         }
 
         long recoveriesBefore = Interlocked.Read(ref _recoveries);
-        if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory && _journalMode != JournalMode.Wal)
+        if (_journalMode != JournalMode.Wal)
         {
             rc = RecoverFromJournalIfNeeded();
             if (rc != ResultCode.OK) goto fail;
@@ -585,13 +585,7 @@ internal sealed class Pager : IDisposable
 
         if (!_memDb && _jfd != null)
         {
-            ResultCode cleanupRc = ResultCode.OK;
-            switch (_journalMode)
-            {
-                case JournalMode.Delete: cleanupRc = DeleteJournal(); break;
-                case JournalMode.Truncate: cleanupRc = _jfd.Truncate(0); break;
-                case JournalMode.Persist: cleanupRc = ZeroJournalHeader(); break;
-            }
+            ResultCode cleanupRc = FinalizeJournal();
             if (cleanupRc != ResultCode.OK) return cleanupRc;
             _jfd?.Dispose();
             _jfd = null;
@@ -1198,7 +1192,7 @@ internal sealed class Pager : IDisposable
 
         if (_jfd == null)
         {
-            var rc = _vfs.Open(_journalPath, JournalOpenFlags(), out _jfd, out _);
+            var rc = OpenJournal();
             if (rc != ResultCode.OK) return rc;
             _journalOff = 0;
             _nRec = 0;
@@ -1209,9 +1203,11 @@ internal sealed class Pager : IDisposable
             var rc = StartJournalForTransaction();
             if (rc != ResultCode.OK)
             {
+                bool onDisk = _jfd is not InMemoryJournalFile;
                 _jfd?.Dispose();
                 _jfd = null;
-                _ = _vfs.Delete(_journalPath, true);
+                if (onDisk)
+                    _ = _vfs.Delete(_journalPath, true);
                 _journalOff = 0;
                 _nRec = 0;
                 return rc;
@@ -1239,6 +1235,16 @@ internal sealed class Pager : IDisposable
             sp.InSavepoint.Set(pg.Pgno);
 
         return ResultCode.OK;
+    }
+
+    private ResultCode OpenJournal()
+    {
+        if (_journalMode == JournalMode.Memory)
+        {
+            _jfd = new InMemoryJournalFile();
+            return ResultCode.OK;
+        }
+        return _vfs.Open(_journalPath, JournalOpenFlags(), out _jfd, out _);
     }
 
     private OpenFlags JournalOpenFlags()
@@ -1336,11 +1342,24 @@ internal sealed class Pager : IDisposable
         return _jfd.Sync(syncFlags);
     }
 
+    private ResultCode FinalizeJournal()
+    {
+        if (_jfd is InMemoryJournalFile)
+            return ResultCode.OK;
+        return _journalMode switch
+        {
+            JournalMode.Truncate => _jfd!.Truncate(0),
+            JournalMode.Persist => ZeroJournalHeader(),
+            _ => DeleteJournal(),
+        };
+    }
+
     private ResultCode DeleteJournal()
     {
         PagerCrashInjection.MaybeCrash(PagerCrashPoint.BeforeJournalDelete);
+        bool onDisk = _jfd is not InMemoryJournalFile;
         if (_jfd != null) { _jfd.Dispose(); _jfd = null; }
-        if (!_memDb)
+        if (!_memDb && onDisk)
         {
             var rc = _vfs.Delete(_journalPath, true);
             if (rc != ResultCode.OK) return rc;
@@ -1359,7 +1378,7 @@ internal sealed class Pager : IDisposable
 
     private ResultCode RecoverFromJournalIfNeeded()
     {
-        if (_memDb || _readOnly || _journalMode == JournalMode.Off || _journalMode == JournalMode.Memory)
+        if (_memDb || _readOnly)
             return ResultCode.OK;
 
         bool hasJournal = false;
