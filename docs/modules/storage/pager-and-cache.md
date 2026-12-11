@@ -109,6 +109,7 @@ takes EXCLUSIVE, checkpoints the WAL (mode 0), fsyncs, copies the file in
 | Buffers | Page data rented from `ArrayPool<byte>.Shared` and returned on drop/clear (`PgHdr.Return`, no clearing). `PCache.Fetch` zeroes `Data` of every new or recycled header before handing it out, because `ArrayPool<byte>.Shared` is process-wide and an in-memory pager never reads a page it has not written |
 | Thread-safety | None. Every member is unsynchronized; one connection (one pager) must be used by one thread at a time. Only the metric counters on `Pager` use `Interlocked` |
 | Stats | `NHit`, `NMiss`, `NWrite`, evictions, dirty count (`GetOperationalMetrics`) |
+| Content version | `Pager.ContentVersion` increments on `Write`, `Rollback`, savepoint rollback, `TruncateImage`, `MovePage`, `ClearCache`, WAL page invalidation and each rollback-journal `SharedLock`. Equal values mean the pager returns the same bytes for every page. The executor uses it to keep cursor row caches across executions (`docs/modules/execution/cursors.md`) |
 
 ## Process-wide state
 

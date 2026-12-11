@@ -5,7 +5,7 @@
 **Folder / namespace.** `src/SatsaviDB/Execution/**`, namespace `SatsaviDB.Execution`. The pool for statements lives in `src/SatsaviDB/Infrastructure/Memory/StatementPool.cs` (namespace `SatsaviDB.Infrastructure.Memory`).
 
 **Depends on / used by.**
-- Depends on: Storage (`BTree`, `BtCursor`, `BtCursorPool`, `PersistentIndexStore`), Functions (`FunctionRegistry`, `SatsaviContext`, `SatsaviAggContext`, `BuiltinFunctions.Copy`), Infrastructure memory pools (`MemArrayPool`, `EphemeralSetPool`, `RowSetPool`, `Utf8BufferPool`, `ObjectPool<T>`), `SatsaviConnection` (schema, `ExecutionMemory`, `DataChangeVersion`, attached databases).
+- Depends on: Storage (`BTree`, `BtCursor`, `BtCursorPool`, `PersistentIndexStore`), Functions (`FunctionRegistry`, `SatsaviContext`, `SatsaviAggContext`, `BuiltinFunctions.Copy`), Infrastructure memory pools (`MemArrayPool`, `EphemeralSetPool`, `RowSetPool`, `Utf8BufferPool`, `ObjectPool<T>`), `SatsaviConnection` (schema, `ExecutionMemory`, attached databases), `Pager.ContentVersion` (cursor cache validity).
 - Used by: the compiler (`VdbeBuilder` builds `Vdbe`; `SqlStatementCompiler` constructs `SatsaviStatement`), `SatsaviConnection.Prepare` / `RentCachedStatement`, `SatsaviCommand`, `SatsaviDataReader`.
 
 ## Sub-documents

@@ -407,6 +407,7 @@ internal sealed class VdbeCursor
     public int RowidColumnCacheColumn = -1;
     public bool RowHeaderUsesPayloadCache;
     public long ReadCacheDataVersion = -1;
+    internal BTree? ReadCacheBtree;
     public byte[]? SmallRowidSet;
     public long SmallRowidSetBase;
     public int SmallRowidSetLength;
@@ -547,6 +548,7 @@ internal sealed class VdbeCursor
         ClearRowidColumnCache();
         RowHeaderUsesPayloadCache = false;
         ReadCacheDataVersion = -1;
+        ReadCacheBtree = null;
         if (SmallRowidSet != null)
             Array.Clear(SmallRowidSet);
         SmallRowidSetBase = 0;

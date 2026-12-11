@@ -14,11 +14,14 @@ internal sealed partial class VdbeExecutor
             var cur = _v.ApCsr[csr];
             uint rootPage = (uint)op.P2;
             bool isTable = op.P4Type != P4Type.KeyInfo;
-            long dataChangeVersion = (_v.Db as global::SatsaviDB.SatsaviConnection)?.DataChangeVersion ?? 0;
+            BTree? sourceBtree = ResolveCursorBtree(op.P4.Z);
+            long contentVersion = sourceBtree?.Bt?.Pager?.ContentVersion ?? -1;
             bool preserveReadCaches = op.Opcode == Opcode.OpenRead &&
+                                      contentVersion >= 0 &&
                                       cur.PgnoRoot == rootPage &&
                                       cur.IsTable == isTable &&
-                                      cur.ReadCacheDataVersion == dataChangeVersion;
+                                      ReferenceEquals(cur.ReadCacheBtree, sourceBtree) &&
+                                      cur.ReadCacheDataVersion == contentVersion;
             cur.ECurType = CursorType.BTree;
             cur.PgnoRoot = rootPage;
             cur.NullRow = true;
@@ -49,7 +52,8 @@ internal sealed partial class VdbeExecutor
                 cur.SmallRowidSetLength = 0;
                 cur.SmallRowidSetDense = false;
             }
-            cur.ReadCacheDataVersion = dataChangeVersion;
+            cur.ReadCacheDataVersion = contentVersion;
+            cur.ReadCacheBtree = sourceBtree;
             cur.IsTable = isTable;
 
             if (_v.Db is SatsaviConnection vtOpenConn)
@@ -133,6 +137,21 @@ internal sealed partial class VdbeExecutor
             break;
 
         } while (false);
+    }
+
+    private BTree? ResolveCursorBtree(string? tableName)
+    {
+        if (tableName != null && _v.Db is SatsaviConnection connection)
+        {
+            int dot = tableName.IndexOf('.');
+            if (dot > 0)
+            {
+                BTree? attached = connection.GetAttachedBtree(tableName[..dot]);
+                if (attached != null)
+                    return attached;
+            }
+        }
+        return _v.Btree;
     }
 
     private void ExecuteEphemeralCursorOpen(in VdbeOp op)

@@ -125,6 +125,53 @@ public sealed class ExecutionStateReuseTests
         }
     }
 
+    [Fact]
+    public void ReexecutedJoin_SeesRowsChangedByAnotherConnection()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Reuse_{Guid.NewGuid():N}");
+        string path = Path.Combine(directory, "join.db");
+        try
+        {
+            using SatsaviConnection reader = DbHelper.OpenFile(path);
+            using SatsaviCommand join = PrepareRepeatedRowidJoin(reader);
+            Assert.Equal("old,old,old,old", join.ExecuteScalar());
+
+            using (SatsaviConnection writer = DbHelper.OpenFile(path))
+                DbHelper.Exec(writer, "UPDATE customers SET name = 'new' WHERE id = 1");
+
+            Assert.Equal("new,new,new,new", join.ExecuteScalar());
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    [Fact]
+    public void ReexecutedJoin_SeesRowsChangedByAStatementNotClassifiedAsDml()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        using SatsaviCommand join = PrepareRepeatedRowidJoin(connection);
+        Assert.Equal("old,old,old,old", join.ExecuteScalar());
+
+        DbHelper.Exec(connection, "WITH v(n) AS (SELECT 'new') UPDATE customers SET name = (SELECT n FROM v) WHERE id = 1");
+
+        Assert.Equal("new,new,new,new", join.ExecuteScalar());
+    }
+
+    private static SatsaviCommand PrepareRepeatedRowidJoin(SatsaviConnection connection)
+    {
+        DbHelper.Exec(connection, "CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT)");
+        DbHelper.Exec(connection, "CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER)");
+        DbHelper.Exec(connection, "INSERT INTO customers VALUES (1, 'old')");
+        DbHelper.Exec(connection, "INSERT INTO orders VALUES (1, 1), (2, 1), (3, 1), (4, 1)");
+        SatsaviCommand join = connection.CreateCommand(
+            "SELECT group_concat(c.name, ',') FROM orders o JOIN customers c ON c.id = o.customer_id");
+        join.Prepare();
+        return join;
+    }
+
     private static object? ReadSecondColumn(SatsaviCommand command)
     {
         using SatsaviDataReader reader = command.ExecuteReader();
