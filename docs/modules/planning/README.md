@@ -119,7 +119,6 @@ Each is detailed with evidence in the sub-doc named. All were reproduced against
 3. `count(*) ... WHERE n = NULL` with an index on `n` counts NULL rows ([aggregation.md](aggregation.md)).
 4. Tier 1 drops `ORDER BY` for IN-list and LIKE-prefix index scans ([sorting.md](sorting.md)).
 5. IN-list index scans return duplicates for repeated values ([access-paths.md](access-paths.md)).
-6. Partial indexes are used for full-table ordering, DISTINCT and streaming GROUP BY ([sorting.md](sorting.md), [aggregation.md](aggregation.md)).
 7. Index seeks and index order ignore column collation ([access-paths.md](access-paths.md)).
 8. RIGHT JOIN rewriting breaks `SELECT *` and multi-table chains ([joins.md](joins.md)).
 9. Window functions: only the first window spec is used, and unordered frames compute running values ([windows.md](windows.md)).

@@ -406,7 +406,9 @@ internal static class DdlCompiler
             string colName = isExpr ? "" : (ic.Expr?.Name ?? "");
             idx.Columns.Add(colName);
             int colIdx = isExpr ? -1 : table.ColumnIndex(colName);
-            idx.ColumnIndexes.Add(colIdx < 0 ? 0 : colIdx);
+            if (!isExpr && colIdx < 0)
+                throw new SatsaviDB.SatsaviException($"no such column: {colName}", ResultCode.Error);
+            idx.ColumnIndexes.Add(colIdx);
             idx.Descending.Add(ic.Desc);
             idx.ColumnExprs.Add(isExpr ? ic.Expr : null);
         }
@@ -454,7 +456,7 @@ internal static class DdlCompiler
         {
             int condReg = ctx2.AllocTemp();
             ExprCompiler.Compile(idx.WhereExpr, condReg, ctx2);
-            skipIdxInsert = b.AddOp3(Opcode.IfNot, condReg, 0, 1);
+            skipIdxInsert = b.AddOp3(Opcode.IfNot, condReg, 0, 0);
         }
 
         b.AddOp3(Opcode.IdxInsert, idxCsr, colsBase, nCols);

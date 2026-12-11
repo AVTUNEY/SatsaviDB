@@ -230,7 +230,8 @@ internal static partial class PhysicalSelectCompiler
                 var (_, tInfo0, _) = ctx.Tables[0];
                 foreach (var idx in schema.IndexesForTable(tInfo0.Name))
                 {
-                    if (idx.Columns.Count >= gbCols.Count && idx.Descending.Count >= gbCols.Count)
+                    if (idx.Columns.Count >= gbCols.Count && idx.Descending.Count >= gbCols.Count &&
+                        IndexUsability.IsFullColumnIndex(idx))
                     {
                         bool matches = true;
                         for (int i = 0; i < gbCols.Count; i++)

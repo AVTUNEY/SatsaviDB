@@ -176,7 +176,8 @@ internal static class LogicalPhysicalPlanBuilder
         IndexInfo? best = null;
         foreach (var index in schema.IndexesForTable(table.Name))
         {
-            if (!IndexOrderingSatisfies(index, table, sort.OrderBy))
+            if (!IndexUsability.IsFullColumnIndex(index) ||
+                !IndexOrderingSatisfies(index, table, sort.OrderBy))
                 continue;
 
             if (best == null || CompareGroupingIndexes(index, best) < 0)
@@ -398,7 +399,9 @@ internal static class LogicalPhysicalPlanBuilder
         IndexAccessCandidate? best = null;
         foreach (var index in schema.IndexesForTable(table.Name))
         {
-            if (index.ColumnIndexes.Count == 0)
+            if (index.ColumnIndexes.Count == 0 ||
+                IndexUsability.HasExpressionColumns(index) ||
+                !IndexUsability.IsPartialPredicateImplied(index, predicate.Source, scan.Table.BindingName))
                 continue;
 
             if (!TryBuildIndexPrefixPlan(predicate, scan.Table, index, caseSensitiveLike, out var plan))
@@ -472,7 +475,8 @@ internal static class LogicalPhysicalPlanBuilder
         IndexInfo? best = null;
         foreach (var index in schema.IndexesForTable(table.Name))
         {
-            if (IndexOrderingMatchesGroupBy(index, table, groupBy) &&
+            if (IndexUsability.IsFullColumnIndex(index) &&
+                IndexOrderingMatchesGroupBy(index, table, groupBy) &&
                 (best == null || CompareGroupingIndexes(index, best) < 0))
             {
                 best = index;

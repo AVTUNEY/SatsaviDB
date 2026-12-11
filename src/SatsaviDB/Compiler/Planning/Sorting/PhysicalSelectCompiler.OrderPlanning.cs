@@ -66,7 +66,7 @@ internal static partial class PhysicalSelectCompiler
             return;
         }
 
-        var (_, tInfo, _) = ctx.Tables[0];
+        var (tAlias, tInfo, _) = ctx.Tables[0];
 
         List<string> orderByColumns = new();
         List<bool> orderByDesc = new();
@@ -101,7 +101,8 @@ internal static partial class PhysicalSelectCompiler
         foreach (var idx in schema.IndexesForTable(tInfo.Name))
         {
             if (idx.Columns.Count < orderByColumns.Count ||
-                idx.Descending.Count < orderByColumns.Count)
+                idx.Descending.Count < orderByColumns.Count ||
+                !IsOrderIndexUsable(idx, sel.Where, tAlias ?? tInfo.Name))
             {
                 continue;
             }
@@ -127,7 +128,8 @@ internal static partial class PhysicalSelectCompiler
         foreach (var idx in schema.IndexesForTable(tInfo.Name))
         {
             if (idx.Columns.Count < orderByColumns.Count ||
-                idx.Descending.Count < orderByColumns.Count)
+                idx.Descending.Count < orderByColumns.Count ||
+                !IsOrderIndexUsable(idx, sel.Where, tAlias ?? tInfo.Name))
             {
                 continue;
             }
@@ -151,6 +153,10 @@ internal static partial class PhysicalSelectCompiler
             }
         }
     }
+
+    private static bool IsOrderIndexUsable(IndexInfo index, Expr? where, string alias)
+        => !IndexUsability.HasExpressionColumns(index) &&
+           IndexUsability.IsPartialPredicateImplied(index, where, alias);
 
     private static void TrySkipSorterForRowidPreservingJoin(
         Select sel,

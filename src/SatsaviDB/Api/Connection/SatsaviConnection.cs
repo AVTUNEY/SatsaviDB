@@ -432,7 +432,7 @@ public sealed partial class SatsaviConnection : IDisposable
                 string colName = isExpr ? "" : (indexedColumn.Expr?.Name ?? "");
                 idx.Columns.Add(colName);
                 int colIdx = isExpr ? -1 : table.ColumnIndex(colName);
-                idx.ColumnIndexes.Add(colIdx < 0 ? 0 : colIdx);
+                idx.ColumnIndexes.Add(colIdx);
                 idx.Descending.Add(indexedColumn.Desc);
                 idx.ColumnExprs.Add(isExpr ? indexedColumn.Expr : null);
             }

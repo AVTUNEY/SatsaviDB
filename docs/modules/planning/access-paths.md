@@ -16,6 +16,7 @@
 | `QueryPlan` | `SqlCompilerQueryPlanning.cs` | Chosen access path: `Type`, `IndexName`, bounds, `IndexPrefixTerms`, `InValues`, `LikePrefixes`, `UsedTerms`, `RemainingTerms` |
 | `QueryPlanningHelpers` | `SqlCompilerQueryPlanning.cs` | `CollectWhereTerms`, `IsIntegerPrimaryKey`, `TryGetRowidJoinProbe`, `ExprRefsOnlyOuterCursors` |
 | `AccessPathPlanner` | `AccessPathPlanner.cs` | Tier-2 single-table chooser (`Plan`) |
+| `IndexUsability` | `IndexUsability.cs` | Which indexes a path may use: `IsFullColumnIndex`, `HasExpressionColumns`, `IsPartialPredicateImplied` |
 | `TableAccessEmitter`, `IndexAccessEmitter` | `PhysicalPlanCompiler.TableAccess.cs`, `.IndexAccess.cs` | Tier-1 projection emitters per `AccessKind` |
 | `CoveringIndexPlanner`, `CoveringIndexAnalyzer`, `CoveringIndexOpener`, `CoveredResidualEmitter` | `PhysicalPlanCompiler.Covering*.cs`, `.CoveredResidualEmitter.cs` | Tier-1 covering-index substitution and index-only residual checks |
 | `PhysicalSelectCompiler` access partials | `PhysicalSelectCompiler.IndexCompilation.cs`, `.RowidCompilation.cs`, `.CoveredIndexCompilation.cs`, `.AccessPlanning.cs`, `.PredicatePlanning.cs`, `.IndexedGroupCompilation.cs` | Tier-2 emitters and outer-table access for joins |
@@ -40,7 +41,7 @@ Most steps mutate the passed `Select` (for example `PushGroupKeyHavingToWhere` a
 ## Flow: `AccessPathPlanner.Plan` (tier 2)
 
 1. If the table has a column where `IsIntegerPrimaryKey` (`PrimaryKey` and type starts with `INT`): first `=` term on it -> `RowidEquality`; else first lower and first upper bound -> `RowidRange`. This wins unconditionally over any index.
-2. Otherwise, for each index on the table (skipping partial indexes unless `PartialIndexCompatible`): build a composite prefix plan (`TryBuildCompositeIndexPlan`) and a single-column plan (`TryBuildSingleColumnIndexPlan`). Single-column priority: `=` > `IN` (all literal/param values) > `IS NULL` > range > LIKE prefix. Expression indexes match terms by lower-cased `ExprSql`.
+2. Otherwise, for each index on the table (skipping partial indexes unless `IndexUsability.IsPartialPredicateImplied`): build a composite prefix plan (`TryBuildCompositeIndexPlan`) and a single-column plan (`TryBuildSingleColumnIndexPlan`). Single-column priority: `=` > `IN` (all literal/param values) > `IS NULL` > range > LIKE prefix. Expression indexes match terms by lower-cased `ExprSql`.
 3. Score: without statistics a fixed table (`ScoreIndexPlan`: equality 1000 minus 100 per prefix column, multi-point 1200, IS NULL 1400, range 2000, LIKE 2200). With statistics, `ScoreIndexPlanWithStatistics` estimates rows from `AverageRowsPerPrefix`, literal range sampling over `IndexInfo.Entries` (`TryEstimateLiteralRangeRows`, only when `StorageCurrent`), plus type and residual penalties. Lowest score wins.
 4. Terms consumed by the path go to `UsedTerms`; other extracted terms stay in `RemainingTerms`. Conjuncts that are not `WhereTerm`s (OR, arithmetic, subqueries) are not in either list; `MarkUntrackedResidualIfNeeded` (`PhysicalSelectCompiler.PlanningUtilities.cs`) adds a synthetic remaining term so emitters know a residual exists.
 5. Emitters re-derive the residual with `RemovePlannedAccessTerms` (tier 2) or `BuildResidualPredicate` (tier 1): every top-level conjunct that textually matches a used term is dropped; the rest is evaluated per row.
@@ -48,6 +49,17 @@ Most steps mutate the passed `Select` (for example `PushGroupKeyHavingToWhere` a
 Tier 1 does not use `AccessPathPlanner`; its access path comes from `LogicalPhysicalPlanBuilder` (Compiler/Logical). Tier 1 may then swap to a covering index (`CoveringIndexPlanner.TryFindProjectionReplacementAccessPath` / `TryFindAggregateReplacementAccessPath`).
 
 ## Invariants
+
+- Partial indexes (SQLite rule, conservative syntactic form): an index with a `WhereExpr` may be used only
+  when `IndexUsability.IsPartialPredicateImplied` holds. Every AND conjunct of the index predicate must equal a
+  `WhereTerm` of the query (same column, operator and literal value; `IN` lists and `BETWEEN` compared term by
+  term; bound parameters, function terms, LIKE and any explicit `COLLATE` never match), or be `col IS NOT NULL`
+  with a query term on `col` that rejects NULL (`=`, `<`, `<=`, `>`, `>=`, `IN`, LIKE prefix). Paths with no
+  WHERE (full ordered scans, DISTINCT skip-scan, unfiltered streaming GROUP BY, the `IN`/`EXISTS` uniqueness
+  proof in `QueryOptimizer.IsUniqueSingleColumn`) use only `IsFullColumnIndex` indexes.
+- Expression index columns store `ColumnIndexes[i] = -1` and `Columns[i] = ""`, so column-based matchers never
+  pick them; tier 1 skips any index with an expression column. Only `AccessPathPlanner` uses them, matching
+  `ExprSql` text.
 
 - Used terms are assumed to be fully enforced by the seek/stop opcodes, so they are not re-checked (`RemovePlannedAccessTerms`, `EmitResidualPredicate`). Any mismatch between index comparison and SQL comparison (NULL, affinity, collation) therefore returns wrong rows.
 - NULL keys are skipped only by some emitters: tier-2 equality seeks and both multi-point projection emitters emit `IsNull keyReg -> skip` before `SeekGE` (`PhysicalSelectCompiler.IndexCompilation.cs`, `IndexAccessEmitter.EmitIndexMultiPointProjection`). `FilteredAggregateEmitter.TryEmitIndexedCountStar` (equality) and `FilteredAggregateEmitter.EmitIndexMultiPoint` do not, and no range emitter checks bounds or skips NULL entries.

@@ -71,8 +71,23 @@ internal static class MetadataCompiler
             int keysBase = rctx.AllocTemp(nIdxCols + 1);
             int idxRreg = keysBase + nIdxCols;
 
+            int notInIndex = -1;
+            if (idx.WhereExpr != null)
+            {
+                int predicateReg = rctx.AllocTemp();
+                ExprCompiler.Compile(idx.WhereExpr, predicateReg, rctx);
+                notInIndex = b.AddOp3(Opcode.IfNot, predicateReg, 0, 0);
+            }
+
             for (int ci3 = 0; ci3 < nIdxCols; ci3++)
             {
+                var columnExpr = ci3 < idx.ColumnExprs.Count ? idx.ColumnExprs[ci3] : null;
+                if (columnExpr != null)
+                {
+                    ExprCompiler.Compile(columnExpr, keysBase + ci3, rctx);
+                    continue;
+                }
+
                 int colPos = idx.ColumnIndexes.Count > ci3 ? idx.ColumnIndexes[ci3] : ci3;
                 b.AddOp3(Opcode.Column, tblCsr2, colPos, keysBase + ci3);
             }
@@ -81,6 +96,8 @@ internal static class MetadataCompiler
             int keyRec2 = rctx.AllocTemp();
             b.AddOp3(Opcode.MakeRecord, keysBase, nIdxCols + 1, keyRec2);
             b.AddOp4Str(Opcode.IdxInsert, idxCsr2, keyRec2, 0, idx.Name);
+            if (notInIndex >= 0)
+                b.JumpHere(notInIndex);
 
             b.AddOp2(Opcode.Next, tblCsr2, loopTop2);
             b.ResolveLabel(endLbl2);

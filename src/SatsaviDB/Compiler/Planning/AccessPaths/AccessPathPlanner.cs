@@ -75,7 +75,7 @@ internal static class AccessPathPlanner
         {
             if (idx.Columns.Count == 0)
                 continue;
-            if (idx.WhereExpr != null && !PartialIndexCompatible(idx.WhereExpr, terms, alias))
+            if (!IndexUsability.IsPartialPredicateImplied(idx, terms, alias))
                 continue;
 
             if (TryBuildCompositeIndexPlan(idx, terms, alias, plan, out var compositePlan))
@@ -589,40 +589,4 @@ internal static class AccessPathPlanner
 
     private static char ToAsciiLower(char c)
         => c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
-
-    private static bool PartialIndexCompatible(Expr whereExpr, List<WhereTerm> queryTerms, string alias)
-    {
-        if (whereExpr.Kind == ExprKind.Binary && whereExpr.Name == "AND" && whereExpr.Args?.Count == 2)
-            return PartialIndexCompatible(whereExpr.Args[0], queryTerms, alias)
-                && PartialIndexCompatible(whereExpr.Args[1], queryTerms, alias);
-
-        if (whereExpr.Kind != ExprKind.Binary) return false;
-        var op = whereExpr.Name;
-        if (whereExpr.Args == null || whereExpr.Args.Count != 2) return false;
-
-        var lhs = whereExpr.Args[0];
-        var rhs = whereExpr.Args[1];
-
-        if (lhs.Kind != ExprKind.Column) return false;
-        var colName = lhs.Name ?? "";
-
-        string? litVal = null;
-        if (rhs.Kind == ExprKind.Lit_Int) litVal = rhs.IntVal.ToString();
-        else if (rhs.Kind == ExprKind.Lit_String) litVal = rhs.StrVal;
-        else if (rhs.Kind == ExprKind.Lit_Float) litVal = rhs.FloatVal.ToString();
-
-        return queryTerms.Any(t =>
-            string.Equals(t.ColName, colName, StringComparison.OrdinalIgnoreCase)
-            && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
-            && t.Op == op
-            && (litVal == null || LiteralMatchesTerm(litVal, t.ValueExpr)));
-    }
-
-    private static bool LiteralMatchesTerm(string litVal, Expr termExpr)
-    {
-        if (termExpr.Kind == ExprKind.Lit_Int) return litVal == termExpr.IntVal.ToString();
-        if (termExpr.Kind == ExprKind.Lit_String) return string.Equals(litVal, termExpr.StrVal, StringComparison.OrdinalIgnoreCase);
-        if (termExpr.Kind == ExprKind.Lit_Float) return litVal == termExpr.FloatVal.ToString();
-        return false;
-    }
 }

@@ -143,8 +143,6 @@ the linked docs):
 - A second `CREATE TABLE t` without IF NOT EXISTS succeeds and writes a
   second catalog row; the file then fails to open with "Malformed schema:
   duplicate table" (statements.md).
-- Partial and expression indexes give wrong results on the logical path
-  (rows silently missing or mis-ordered) (logical.md).
 - `USING` / `NATURAL` joins return the cross product (binding.md).
 - Unknown column names compile to column 0 of the first table; an explicit
   NULL in a column with a DEFAULT reads back as the default
