@@ -111,6 +111,20 @@ transaction, i.e. rolls back; releases writer ownership; closes the B-tree;
 releases the environment), plan cache. Cleanup failures are reported as
 `SatsaviDiagnosticKind.CleanupFailed`, never thrown.
 
+### Parameter binding
+
+`ParameterSlotMap.Build` scans the command text once per `CommandText` (skipping
+strings, quoted identifiers and comments, stopping at `;`) and numbers slots
+exactly like `Parser.ParsePrimary`: `?` next, `?NNN` explicit, a name its slot
+from first use (`Parser._namedVariables`). The two must stay in step.
+`SatsaviCommand.BindParameters` binds explicit/`?NNN`/named parameters first,
+then fills the rest positionally, then binds NULL to every unbound slot so no
+value survives from an earlier execution. Plan-cache keys keep variable-name
+case (`SqlNormalizer.Normalize`), and `CanExtractInsertLiterals` refuses SQL
+with variables so extracted literal slots never collide with user slots.
+Tests: `Sql/ParameterBindingDifferentialTests.cs` (vs Microsoft.Data.Sqlite and
+raw slot numbering).
+
 ### Ownership and disposal
 
 - Caller owns connection, command, reader, transaction. Parameters are plain
@@ -222,13 +236,6 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 
 ## Known issues and risks
 
-- **Named parameters bind by insertion order, not name.**
-  `SatsaviCommand.BindParameters` uses `ParameterIndex` (settable only via the
-  `SatsaviParameter(int, object)` constructor) or insertion order; the name is
-  never consulted. The parser (`Parser.Expressions.cs`) gives every `@name`/
-  `:name`/`$name` occurrence a new number, so a repeated name needs a repeated
-  parameter. Probe: adding `@b` then `@a` for `WHERE a=@a AND b=@b` returned no
-  row; `@a` used twice with one parameter bound the second as NULL.
 - **Pooled command aliasing.** `SatsaviCommand.Dispose` returns the object to
   `SatsaviCommandPool`; `RentInternal` calls `ResetForReuse`. Probe: a disposed
   command and the next `CreateCommand` result were the same object, and

@@ -232,6 +232,14 @@ internal static class SqlNormalizer
             }
             prevWasSpace = 0;
 
+            if (c is ':' or '@' or '$' or '#')
+            {
+                sb.Append(c);
+                while (i + 1 < sql.Length && IsVariableNameChar(sql[i + 1]))
+                    sb.Append(sql[++i]);
+                continue;
+            }
+
             sb.Append(char.ToLowerInvariant(c));
         }
 
@@ -248,6 +256,9 @@ internal static class SqlNormalizer
         byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(normalizedSql));
         return BitConverter.ToString(hash, 0, 8).Replace("-", "");
     }
+
+    private static bool IsVariableNameChar(char c) =>
+        char.IsLetterOrDigit(c) || c == '_' || c == ':';
 
     public static string NormalizeWithParams(
         string sql,

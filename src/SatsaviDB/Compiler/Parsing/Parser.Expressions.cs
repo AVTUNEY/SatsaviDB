@@ -303,9 +303,14 @@ internal sealed partial class Parser
                 _varCounter = Math.Max(_varCounter, num);
                 return new Expr { Kind = ExprKind.Variable, VarNumber = num };
             }
-            int namedNumber = ++_varCounter;
-            if (namedNumber > _limits.MaxVariableNumber)
-                throw LimitExceeded($"SQL variable count exceeds the maximum of {_limits.MaxVariableNumber}.", t.Pos);
+            _namedVariables ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!_namedVariables.TryGetValue(t.Value, out int namedNumber))
+            {
+                namedNumber = ++_varCounter;
+                if (namedNumber > _limits.MaxVariableNumber)
+                    throw LimitExceeded($"SQL variable count exceeds the maximum of {_limits.MaxVariableNumber}.", t.Pos);
+                _namedVariables.Add(t.Value, namedNumber);
+            }
             return new Expr { Kind = ExprKind.Variable, VarName = t.Value, VarNumber = namedNumber };
         }
 

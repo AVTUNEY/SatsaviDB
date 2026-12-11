@@ -10,6 +10,7 @@ internal sealed partial class Parser
     private readonly Tokenizer _tok;
     private readonly SatsaviResourceLimits _limits;
     private int _varCounter;
+    private Dictionary<string, int>? _namedVariables;
     private int _parseDepth;
 
     public Parser(string sql, StringInterningPool? pool = null,

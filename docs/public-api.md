@@ -18,8 +18,7 @@ details live in [`docs/modules/api.md`](modules/api.md).
   `dotnet run --project tests/SatsaviDB.PublicApiContract -- --write-manifest docs/public-api-manifest.txt`).
 - `PublicApiContractFixtureTests.ExternalConsumer_CompilesAndRunsUsingOnlySupportedApi`
   builds `tests/SatsaviDB.PublicApiContract` against public members only.
-- `ApiCodingStandardsTests`: no sync-over-async or fake `Task` APIs. The
-  whole API is synchronous.
+- `ApiCodingStandardsTests`: no sync-over-async or fake `Task` APIs.
 
 Any change to the surface must update those baselines deliberately.
 
@@ -140,25 +139,28 @@ transaction within a transaction"), while `BeginTransaction()` throws
 
 ## Parameters
 
-- Bindings are positional. Each parameter is bound to the next slot in
-  insertion order. Parameter names are labels for lookup only and are not
-  matched against the SQL. A parameter created with
-  `new SatsaviParameter(int index, object? value)` binds to that slot.
-- Every `@name`, `:name`, `$name` or `#name` occurrence in SQL is a separate
-  slot, even when a name repeats. `?NNN` uses slot NNN; a bare `?` takes the
-  next slot. Add parameters in slot order (for example `?1, ?2, ...`).
+- Slots are numbered as in SQLite: `?` takes the next slot, `?NNN` slot NNN,
+  each distinct `@name`/`:name`/`$name`/`#name` the next slot at first use; a
+  repeated name reuses its slot. Names include the prefix and are
+  case-sensitive (`@a`, `:a`, `@A` are three slots).
+- A parameter binds to: its `SatsaviParameter(int index, ...)` slot; slot NNN
+  for a `?NNN` name; the slot of its exact name; or, unprefixed, the `@`/`$`/`:`
+  slot with that name (`InvalidOperationException` if several match, like
+  Microsoft.Data.Sqlite). Insertion order does not matter.
+- Other parameters fill the lowest unbound slots in insertion order; one with
+  a name absent from the SQL only fills anonymous `?` slots. Unbound slots are
+  NULL; bindings never carry over between executions.
 - Typed setters avoid boxing: `SetInt64`, `SetInt32`, `SetDouble`, `SetText`,
-  `SetBlob`, `SetNull`. `SetText(null)` / `SetBlob(null)` bind SQL NULL.
+  `SetBlob`, `SetNull`; `SetText(null)`/`SetBlob(null)` bind NULL.
 - `Value`/`AddWithValue` conversions: `null`/`DBNull` to NULL; `bool`, `byte`,
   `short`, `int`, `long` to INTEGER; `float`, `double`, `decimal` to REAL
   (decimal via `double`); `string` to TEXT; `byte[]` to BLOB. At bind time
   `DateTime`/`DateTimeOffset` become ISO-8601 `"o"` text, `Guid` and anything
   else become `ToString()` text.
-- Text and blob values are not copied. Do not mutate them while the command
-  runs. Multi-statement scripts in `ExecuteNonQuery` reject parameters
-  (`InvalidOperationException`).
-- `Parameters.Clear()` and replacement never mutate parameter objects you
-  hold. Name lookup is case-insensitive and returns the first match.
+- Text and blob values are not copied; do not mutate them while the command
+  runs. `ExecuteNonQuery` scripts reject parameters (`InvalidOperationException`).
+- `Parameters.Clear()` never mutates parameters you hold. `Parameters[name]`
+  is case-insensitive and returns the first match.
 
 ## Reading results
 

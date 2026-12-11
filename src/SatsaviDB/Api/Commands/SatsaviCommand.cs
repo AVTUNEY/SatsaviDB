@@ -28,6 +28,7 @@ public sealed class SatsaviCommand : IDisposable
     private SatsaviConnection? _readerConnection;
     private SatsaviConnection? _connection;
     private SatsaviTransaction? _transaction;
+    private ParameterSlotMap? _slotMap;
     private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
@@ -77,6 +78,7 @@ public sealed class SatsaviCommand : IDisposable
             if (_commandText != value)
             {
                 _commandText = value;
+                _slotMap = null;
                 _isDdlStatement = IsDdlStatement(value);
                 _isDmlStatement = IsDmlStatement(value);
                 _isConnectionLocalPragma = value.AsSpan().TrimStart().StartsWith(
@@ -530,17 +532,85 @@ public sealed class SatsaviCommand : IDisposable
 
     private void BindParameters(SatsaviStatement stmt)
     {
-        int positional = 1;
-        var list = Parameters.InternalList;
+        ParameterSlotMap slots = _slotMap ??= ParameterSlotMap.Build(_commandText);
+        List<SatsaviParameter> list = Parameters.InternalList;
+        int slotCount = slots.SlotCount;
+        if (slotCount == 0)
+        {
+            BindExplicitSlots(stmt, list);
+            return;
+        }
+
+        Span<bool> bound = slotCount <= 256 ? stackalloc bool[slotCount] : new bool[slotCount];
+        bool hasPositional = false;
         for (int i = 0; i < list.Count; i++)
         {
-            var p = list[i];
-            int idx = p.ParameterIndex > 0 ? p.ParameterIndex : positional++;
-            if (p.HasTypedValue)
-                BindTypedValue(stmt, idx, p);
-            else
-                BindValue(stmt, idx, p.Value);
+            SatsaviParameter p = list[i];
+            int idx = ResolveSlot(slots, p);
+            if (idx == ParameterSlotMap.AmbiguousSlot)
+                SatsaviApiGuard.ThrowAmbiguousParameterName(p.ParameterName);
+            if (idx <= 0)
+            {
+                hasPositional = true;
+                continue;
+            }
+            BindParameter(stmt, idx, p);
+            if (idx <= slotCount)
+                bound[idx - 1] = true;
         }
+
+        if (hasPositional)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                SatsaviParameter p = list[i];
+                int idx = ResolveSlot(slots, p);
+                if (idx > 0)
+                    continue;
+                int slot = NextPositionalSlot(slots, bound, anonymousOnly: idx < 0);
+                if (slot < 0)
+                    continue;
+                BindParameter(stmt, slot + 1, p);
+                bound[slot] = true;
+            }
+        }
+
+        for (int i = 0; i < slotCount; i++)
+        {
+            if (!bound[i])
+                stmt.BindNull(i + 1);
+        }
+    }
+
+    private static int NextPositionalSlot(ParameterSlotMap slots, Span<bool> bound, bool anonymousOnly)
+    {
+        for (int slot = 0; slot < bound.Length; slot++)
+        {
+            if (!bound[slot] && (!anonymousOnly || !slots.IsNamedSlot(slot + 1)))
+                return slot;
+        }
+        return -1;
+    }
+
+    private static int ResolveSlot(ParameterSlotMap slots, SatsaviParameter p)
+        => p.ParameterIndex > 0 ? p.ParameterIndex : slots.Resolve(p.ParameterName);
+
+    private static void BindExplicitSlots(SatsaviStatement stmt, List<SatsaviParameter> list)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            SatsaviParameter p = list[i];
+            if (p.ParameterIndex > 0)
+                BindParameter(stmt, p.ParameterIndex, p);
+        }
+    }
+
+    private static void BindParameter(SatsaviStatement stmt, int idx, SatsaviParameter p)
+    {
+        if (p.HasTypedValue)
+            BindTypedValue(stmt, idx, p);
+        else
+            BindValue(stmt, idx, p.Value);
     }
 
     private static void BindTypedValue(SatsaviStatement stmt, int idx, SatsaviParameter p)
@@ -615,6 +685,7 @@ public sealed class SatsaviCommand : IDisposable
         ReleaseReader(preserveReader);
         ReleaseCompiled();
         _commandText = string.Empty;
+        _slotMap = null;
         _isDdlStatement = false;
         _isDmlStatement = false;
         _isConnectionLocalPragma = false;

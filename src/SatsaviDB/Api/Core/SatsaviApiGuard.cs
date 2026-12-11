@@ -79,6 +79,12 @@ internal static class SatsaviApiGuard
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ThrowAmbiguousParameterName(string name)
+        => throw new InvalidOperationException(
+            $"Parameter '{name}' matches more than one parameter in the command text. Use the name with its prefix, for example '@{name}'.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowConnectionClosed()
         => throw new InvalidOperationException("Connection is not open.");
 

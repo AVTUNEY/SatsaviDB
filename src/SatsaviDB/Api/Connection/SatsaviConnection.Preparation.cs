@@ -241,7 +241,7 @@ public sealed partial class SatsaviConnection
             var token = tokenizer.Next();
             if (token.Type is TokenType.Eof or TokenType.Semi)
                 return true;
-            if (token.Type is TokenType.Select or TokenType.With)
+            if (token.Type is TokenType.Select or TokenType.With or TokenType.Variable)
                 return false;
             if (string.Equals(token.Value, "RAISE", StringComparison.OrdinalIgnoreCase))
                 return false;
