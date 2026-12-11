@@ -56,7 +56,7 @@ Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitte
 
 - Every emitter starts with `Init`, jumps to a `Transaction`, and ends with `Halt` plus `SetNumCols`/`SetColName` (`EmitProgramHeader`, `EmitPhysicalResultMetadata`).
 - Tier-1 emitters use fixed cursor numbers (table 0, index 1, sorter 2). Tier-2 allocates cursors from `cursorCount`.
-- Both tiers emit `Noop` with P4 `"physical-plan compiler"` (`PhysicalPlanCompiler.Marker`, `PhysicalSelectCompiler.CompilerMarker`).
+- Tier 1 emits `Noop` with P4 `"physical-plan compiler"` (`PhysicalPlanCompiler.Marker`), tier 2 `"general select compiler"` (`PhysicalSelectCompiler.CompilerMarker`).
 - Column names: tier 1 uses `Alias ?? ExprToSql(expr)` per column; tier 2 uses `EmitPhysicalResultMetadata` from the expanded result list.
 
 ## Process-wide state
@@ -65,7 +65,7 @@ Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitte
 
 ## Tests
 
-`Compiler/PhysicalPlanCompilerTests.cs` (about 76 tests of tier-1 shapes; path assertions use the shared marker), `Compiler/SelectPipelineTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Sql/QueryTests.cs`, `Sql/SqliteDifferentialTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Performance/ApiAllocationBaselineTests.cs`, `Performance/ConfirmedPerformanceRegressionTests.cs`.
+`Compiler/PhysicalPlanCompilerTests.cs` (about 76 tests of tier-1 shapes; path assertions use the tier-1 marker), `Compiler/SelectPipelineTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Sql/QueryTests.cs`, `Sql/SqliteDifferentialTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Performance/ApiAllocationBaselineTests.cs`, `Performance/ConfirmedPerformanceRegressionTests.cs`.
 
 ## How to change it
 
@@ -75,7 +75,7 @@ Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitte
 3. Emit a complete program and return `true`; do not fall through after emitting anything.
 4. Place the call before any broader path that would also match, and after any narrower one.
 5. Tests: add SQLite differential cases (`SqliteSemanticDifferentialTests`) covering NULLs in key and payload, duplicate keys, collation, DISTINCT, ORDER BY, LIMIT/OFFSET; add an equivalence test that compares results with the shape slightly perturbed so the general path runs (for example add `+ 0` to a column); add an allocation/performance case in `Performance/` if the motivation is speed.
-6. There is no way to confirm via EXPLAIN which emitter ran (shared marker); assert on a distinctive opcode instead.
+6. EXPLAIN shows the tier (marker) but not which emitter ran; assert on a distinctive opcode instead.
 
 **Changing the generic loop**: it is one ~850-line method with label bookkeeping shared across ~20 local arrays (`PhysicalJoinAnalysis`). Change one branch at a time and run `JoinTests`, `LimitPushdownTests`, `WithTiesTests`.
 
@@ -84,5 +84,5 @@ Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitte
 - **FULL JOIN tail only in one branch.** `EmitPhysicalFullOuterUnmatchedRows` is called only in the direct, non-`canSkipSorter` branch of `EmitSelect`. The `canSkipSorter` branch and the sorter branch do not call it. Unverified whether `TrySkipSorterForRowidPreservingJoin` or the sorter tail can be reached with a FULL JOIN; a probe with `ORDER BY a.id` returned correct rows.
 - **Empty branch for composite-index ordering.** `if (matchingCompositeIndex != null) { }` in `EmitSelect` inserts nothing into a sorter and relies on `EmitPhysicalOrderedResultDrain` re-reading through `indexCursorForOrder`.
 - **Double normalisation.** `TryCompile` normalises the caller's `Select` in place; on rejection `EmitSelect` normalises it again. All rewrites must be idempotent.
-- **Dead code.** `PhysicalPlanCompiler.TryCompileSimpleNestedLoopJoin` (`Joins/PhysicalPlanCompiler.Join.cs`) has no callers; `CompileFallback` is test-only.
+- `CompileFallback` is test-only.
 - **EXPLAIN mismatch.** EXPLAIN QUERY PLAN describes the logical/`SelectPlanBuilder` plan of the un-normalised query, not the emitter that ran ([core-models.md](core-models.md)).

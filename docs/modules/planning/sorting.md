@@ -16,7 +16,6 @@
 | `SetupPhysicalOrderOutput`, `SetupPhysicalAggregateOrderOutput`, `SetupPhysicalAggregateOutputState` | `PhysicalSelectCompiler.OrderSetup.cs` | Tier-2 sorter allocation and `SorterOpen` |
 | `TryUseIndexForSingleColumnOrder`, `TryUseIndexForEqualityPrefixOrder`, `TryOrderLiteralInValuesForIndexOrder`, `LiteralExprComparer` | `PhysicalSelectCompiler.OrderAccessPlanning.cs` | Shared index-order helpers (also used by window fast paths) |
 | `TryCompilePhysicalOrderedIndexShortcut` | `PhysicalSelectCompiler.OrderedIndexCompilation.cs` | Single-table ORDER BY answered by walking an index |
-| `ExternalSorter` | `ExternalSorter.cs` | Not used by the compiler (tests only) |
 
 ## Flow (tier 2, `PlanPhysicalOrderHandling`)
 
@@ -52,7 +51,7 @@
 
 ## Tests
 
-`Execution/SorterAndWindowTests.cs`, `Execution/SortBufferPoolTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Performance/SorterAndPatternPerformanceTests.cs`, `Compiler/PhysicalPlanCompilerTests.cs` (reverse index range order), `Compiler/QueryOptimizationTests.cs` (`ExternalSorter` unit tests).
+`Execution/SorterAndWindowTests.cs`, `Execution/SortBufferPoolTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Performance/SorterAndPatternPerformanceTests.cs`, `Compiler/PhysicalPlanCompilerTests.cs` (reverse index range order).
 
 ## How to change it
 
@@ -65,4 +64,3 @@ All reproduced with the Release build.
 - **NULLS FIRST/LAST ignored.** `ORDER BY n NULLS LAST` returns the NULL row first with and without an index. `OrderByItem.NullsLast` is copied by `QueryOptimizer` and `Binder` but no sorter setup or order check reads it. Wider than planning, but every planner order check would also need it.
 - **Case-sensitive column match.** `TryFindSingleTableOrderIndex` compares `idx.Columns[i] != orderByColumns[i]` with ordinal case-sensitive `!=`, unlike the rest of the planner (`OrdinalIgnoreCase`). Performance only.
 - **`LiteralExprComparer` vs index order.** Strings are compared with `string.CompareOrdinal` (UTF-16), the index uses byte order of UTF-8; supplementary characters vs U+E000..U+FFFF can sort differently. Unverified at runtime.
-- **Dead code.** `ExternalSorter` (`ShouldUseExternalSort`, comparators, `IsCostBeneficial`) is referenced only by `QueryOptimizationTests`. `ClauseOptimizer.CanUseTopKHeap` and `IsSimpleCountStar` have no references.

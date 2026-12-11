@@ -10,7 +10,7 @@ internal static partial class PhysicalSelectCompiler
     private const ushort NotExistsExistsOnly = 0x01;
     private const ushort NotExistsPayloadCache = 0x02;
     private const ushort NotExistsPayloadCacheOnRepeat = 0x04;
-    private const string CompilerMarker = "physical-plan compiler";
+    private const string CompilerMarker = "general select compiler";
 
     internal static void EmitSelect(
         Select sel,

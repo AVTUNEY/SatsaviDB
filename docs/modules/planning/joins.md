@@ -16,8 +16,6 @@
 | `PlanPhysicalOuterAccess`, `EmitPhysicalOuterAccessStart/CurrentRow` | `PhysicalSelectCompiler.JoinPlanning.cs` | How the outermost table is read |
 | `TryGetIndexJoinProbe`, `TryGetHashJoinKey`, `RowidPayloadCacheMode` | `PhysicalSelectCompiler.JoinProbePlanning.cs` | Probe extraction and `NotExists` payload-cache flags |
 | `EmitPhysicalDirectJoinLoopTail`, `EmitPhysicalOrderedJoinLoopTail` | `PhysicalSelectCompiler.JoinTailCompilation.cs` | Loop closing, LEFT JOIN null rows |
-| `QueryJoinPlanner`, `HashJoinBuilder` | `QueryJoinPlanner.cs`, `HashJoinBuilder.cs` | Not used by the compiler (see known issues) |
-| `TryCompileSimpleNestedLoopJoin` | `PhysicalPlanCompiler.Join.cs` | Tier-1 join emitter with no callers |
 
 ## Flow
 
@@ -56,7 +54,7 @@ None in this folder. Hash tables are rented at runtime from `HashTablePool` (Exe
 
 ## Tests
 
-`Sql/JoinTests.cs`, `Execution/HashJoinTests.cs` (also unit-tests the unused `HashJoinBuilder`), `Sql/CoreGapProbeTests.cs` (JoinOrderPlanner), `Sql/FeatureProbeTests.cs` (RIGHT JOIN), `Compiler/PlanInvariantValidatorTests.cs`, `Sql/SqliteDifferentialTests.cs`.
+`Sql/JoinTests.cs`, `Execution/HashJoinTests.cs`, `Sql/CoreGapProbeTests.cs` (JoinOrderPlanner), `Sql/FeatureProbeTests.cs` (RIGHT JOIN), `Compiler/PlanInvariantValidatorTests.cs`, `Sql/SqliteDifferentialTests.cs`.
 
 ## How to change it
 
@@ -71,5 +69,4 @@ All reproduced with the Release build unless marked.
 - **RIGHT JOIN USING** returns the cross product (`USING` is not bound, see W1b.2).
 - **Hash join keys.** `HashJoinTable.HashMem` hashes an integral REAL like the equal integer, so `1` and `1.0` meet. Values equal only after affinity conversion (`'1'` vs `1`) or under a non-BINARY collation still hash apart and are missed (not fixed).
 - **Plan label vs execution.** `IndexedJoin` labelled for a partial index runs as a nested loop ([core-models.md](core-models.md)).
-- **Dead code.** `QueryJoinPlanner` (no references anywhere), `HashJoinBuilder` (used only by `QueryJoinPlanner` and `HashJoinTests`), `PhysicalPlanCompiler.TryCompileSimpleNestedLoopJoin` (no callers). `QueryJoinPlanner.PlanJoins` contains a local named `hashKeyy`.
 - **Unqualified columns in `JoinOrderPlanner`.** `TryGetInnerColumn` requires `expr.TableName == innerAlias`, so ON clauses with unqualified columns are never probe-able and block reordering (performance only).

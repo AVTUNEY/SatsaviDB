@@ -2,47 +2,6 @@ namespace SatsaviDB.Compiler;
 
 internal static class ClauseOptimizer
 {
-    public static bool IsSimpleCountStar(Select sel)
-    {
-        if (sel.Columns.Count != 1)
-            return false;
-
-        var resultCol = sel.Columns[0];
-        
-        if (resultCol.IsStar)
-            return false;
-
-        var expr = resultCol.Expression;
-        if (expr == null)
-            return false;
-
-        if (expr.Kind != ExprKind.Function ||
-            !string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase) ||
-            expr.Args?.Count != 0)
-            return false;
-
-        if (sel.Where != null)
-            return false;
-
-        if (sel.GroupBy != null && sel.GroupBy.Count > 0)
-            return false;
-
-        if (sel.Having != null)
-            return false;
-
-        if (sel.From.Count != 1)
-            return false;
-
-        if (sel.Distinct)
-            return false;
-
-        var fromItem = sel.From[0];
-        if (fromItem.TableName == null || fromItem.SubSelect != null || fromItem.ValuesList != null)
-            return false;
-
-        return true;
-    }
-
     public static (bool isPrefix, string prefix)? DetectLikePrefix(string? pattern)
     {
         if (string.IsNullOrEmpty(pattern))
@@ -188,20 +147,4 @@ internal static class ClauseOptimizer
         }
     }
 
-    public static bool CanUseTopKHeap(Select sel)
-    {
-        if (sel.Limit == null)
-            return false;
-
-        if (sel.OrderBy == null || sel.OrderBy.Count < 2)
-            return false;
-
-        if ((sel.GroupBy?.Count ?? 0) > 0 || sel.Having != null)
-            return false;
-
-        if (sel.Distinct)
-            return false;
-
-        return true;
-    }
 }
