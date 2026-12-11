@@ -24,6 +24,39 @@ public sealed class ExecutionStateReuseTests
             AssertPristine(variable);
     }
 
+    [Fact]
+    public void BindingTextAfterABlob_DoesNotWriteIntoTheCallersArray()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        byte[] callerBlob = [1, 2, 3, 4, 5, 6, 7, 8];
+        using SatsaviCommand command = connection.CreateCommand("SELECT typeof(@p), length(@p)");
+        SatsaviParameter parameter = command.Parameters.AddWithValue("@p", callerBlob);
+        Assert.Equal("blob", command.ExecuteScalar());
+
+        parameter.Value = "XYZ";
+        Assert.Equal("text", command.ExecuteScalar());
+        parameter.Value = "a-text-value-longer-than-the-blob";
+        Assert.Equal("text", command.ExecuteScalar());
+
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, callerBlob);
+    }
+
+    [Fact]
+    public void ReboundText_ReplacesThePreviousTextCompletely()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        using SatsaviCommand command = connection.CreateCommand("SELECT @p || '|'");
+        SatsaviParameter parameter = command.Parameters.AddWithValue("@p", "a-long-first-value");
+        Assert.Equal("a-long-first-value|", command.ExecuteScalar());
+
+        parameter.Value = "short";
+        Assert.Equal("short|", command.ExecuteScalar());
+        parameter.Value = "\u00e9t\u00e9";
+        Assert.Equal("\u00e9t\u00e9|", command.ExecuteScalar());
+    }
+
     private static void AssertPristine(Mem mem)
     {
         Assert.Equal(MemFlags.Null, mem.Flags);

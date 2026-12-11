@@ -118,6 +118,15 @@ internal struct Mem
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<byte> PrepareTextWrite(int length)
+    {
+        Span<byte> destination = PrepareOwnedBuffer(length);
+        Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
+        Enc = 1;
+        return destination;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Span<byte> PrepareBlobWrite(int length)
     {
         Span<byte> destination = PrepareOwnedBuffer(length);

@@ -68,5 +68,5 @@ Full detail, including the field-by-field survival list, is in [statement-lifecy
 ## Known issues and risks (headline)
 See each sub-doc. The most serious:
 - Fixed: cross-connection value corruption through Mems whose ownership flags were overwritten while `Z` was kept (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)). Only `Dyn` buffers are writable and every type change releases.
-- `BindText` writes into a caller-owned `byte[]` previously bound with `BindBlob`, reproduced (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)).
+- Fixed: `BindText` wrote into a caller-owned `byte[]` previously bound with `BindBlob` (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)).
 - A scalar subquery result is reused across re-executions of the same prepared command, reproduced (see [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md#known-issues-and-risks)).

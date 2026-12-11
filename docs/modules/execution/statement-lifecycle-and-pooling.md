@@ -32,7 +32,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 
 1. **Prepare / rent.** `RentCachedStatement` sets on the clone: `Btree`, `Db`, `Pc = 0`, `Rc = 0`, `NChange = 0`, `EVdbeState = Init`, `ZErrMsg = null`, then `StatementPool.Rent(vdbe)`.
 2. **Rent.** `StatementPool.Rent` takes the `[ThreadStatic] _threadStatement` if set, else pops the shared `_pool` (under `_lock`), else `new SatsaviStatement(vdbe)`. A reused statement gets `Rebind(vdbe)`.
-3. **Bind.** `Bind*` write `Vdbe.AVar[index - 1]`; out-of-range indexes are ignored silently (`TryVarSlot`).
+3. **Bind.** `Bind*` write `Vdbe.AVar[index - 1]`; out-of-range indexes are ignored silently (`TryVarSlot`). `BindBlob` borrows the caller's array; `BindText` encodes into a rented buffer the slot owns (`Mem.PrepareTextWrite`), which goes back to `ArrayPool<byte>.Shared` when the statement is returned.
 4. **Step.** `SatsaviStatement.Step` throws `ObjectDisposedException` when `_disposed`; otherwise `VdbeExecutor.Step`.
 5. **Reset.** `SatsaviStatement.Reset` → `EndReadTransactionIfNeeded` → `VdbeExecutor.ResetExecution` (`ExecutionFrame.ResetProgram`) → `SatsaviConnection.Changes = 0`. Reset does not check `_disposed`.
 6. **Return.** `SatsaviCommand.ReleaseCompiled` (called from `Prepare`, `CommandText`/`Connection` setters, `EnsureCompiled` after a schema change, and `ClearState` on dispose) → `StatementPool.Return` → `PrepareForPoolStorage` → slot or stack. When the stack holds 32 (`MaxPoolSize`) the statement is disposed.
