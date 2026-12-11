@@ -7,6 +7,60 @@ namespace SatsaviDB.Compiler;
 // Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
+    private static void EnsureSingleWindowOrdering(List<Expr> windowFunctions)
+    {
+        string? ordering = null;
+        foreach (var function in windowFunctions)
+        {
+            string current = DescribeWindowOrdering(function.Over);
+            if (ordering == null)
+                ordering = current;
+            else if (!string.Equals(ordering, current, StringComparison.OrdinalIgnoreCase))
+                throw new SatsaviException(
+                    "window functions with different PARTITION BY or ORDER BY in one SELECT are not supported");
+        }
+    }
+
+    private static string DescribeWindowOrdering(WindowSpec? spec)
+    {
+        var text = new System.Text.StringBuilder();
+        if (spec?.PartitionBy != null)
+        {
+            foreach (var expr in spec.PartitionBy)
+                text.Append(StatementSerializer.ExprToSql(expr)).Append(',');
+        }
+        text.Append('|');
+        if (spec?.OrderBy != null)
+        {
+            foreach (var item in spec.OrderBy)
+                text.Append(StatementSerializer.ExprToSql(item.Expr)).Append(item.Desc ? " DESC," : ",");
+        }
+        return text.ToString();
+    }
+
+    private static void ExpandUnorderedPeerFrames(List<Expr> windowFunctions)
+    {
+        foreach (var function in windowFunctions)
+        {
+            var spec = function.Over;
+            if (spec == null || spec.OrderBy is { Count: > 0 } || spec.FrameType == WindowFrameType.Rows)
+                continue;
+            if (spec.FrameStart is not (WindowFrameBound.UnboundedPreceding or WindowFrameBound.CurrentRow) ||
+                spec.FrameEnd is not (WindowFrameBound.CurrentRow or WindowFrameBound.UnboundedFollowing))
+                continue;
+
+            function.Over = new WindowSpec
+            {
+                WindowName = spec.WindowName,
+                PartitionBy = spec.PartitionBy,
+                OrderBy = spec.OrderBy,
+                FrameType = WindowFrameType.Rows,
+                FrameStart = WindowFrameBound.UnboundedPreceding,
+                FrameEnd = WindowFrameBound.UnboundedFollowing,
+            };
+        }
+    }
+
     private static bool TryCompilePhysicalWindowSelect(
         Select sel,
         PhysicalResultShape resultShape,
@@ -20,6 +74,12 @@ internal static partial class PhysicalSelectCompiler
 
         var resultExprs = resultShape.ResultExprs;
         int nCols = resultShape.ColumnCount;
+
+        var windowFunctions = new List<Expr>(8);
+        foreach (var rc in resultExprs)
+            CollectWindowFuncExprs(rc.Expression, windowFunctions);
+        EnsureSingleWindowOrdering(windowFunctions);
+        ExpandUnorderedPeerFrames(windowFunctions);
 
         List<OrderByItem>? overOrderBy = null;
         List<Expr>? partitionBy = null;
@@ -205,25 +265,28 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.IfNot, wCondReg, wSkipLabel);
         }
 
+        int sorterKeySlots = Math.Max(nSortKey, 1);
+        if (nSortKey == 0)
+            b.AddOp2(Opcode.Null, 0, wSortBase);
         for (int k = 0; k < nPartitionBy; k++)
             ExprCompiler.Compile(partitionBy[k], wSortBase + k, ctx);
         for (int k = 0; k < nWinOrderBy; k++)
             ExprCompiler.Compile(overOrderBy[k].Expr, wSortBase + nPartitionBy + k, ctx);
 
         for (int k = 0; k < nNonWin; k++)
-            ExprCompiler.Compile(nonWinCols[k].Expression!, wSortBase + nSortKey + k, ctx);
+            ExprCompiler.Compile(nonWinCols[k].Expression!, wSortBase + sorterKeySlots + k, ctx);
 
         for (int k = 0; k < aggWinArgExprs.Count; k++)
-            ExprCompiler.Compile(aggWinArgExprs[k], wSortBase + nSortKey + nNonWin + k, ctx);
+            ExprCompiler.Compile(aggWinArgExprs[k], wSortBase + sorterKeySlots + nNonWin + k, ctx);
 
         for (int k = 0; k < lagLeadArgExprs.Count; k++)
-            ExprCompiler.Compile(lagLeadArgExprs[k], wSortBase + nSortKey + nNonWin + aggWinArgExprs.Count + k, ctx);
+            ExprCompiler.Compile(lagLeadArgExprs[k], wSortBase + sorterKeySlots + nNonWin + aggWinArgExprs.Count + k, ctx);
 
         int flnBaseOff = nNonWin + aggWinArgExprs.Count + lagLeadArgExprs.Count;
         for (int k = 0; k < firstLastNthArgExprs.Count; k++)
-            ExprCompiler.Compile(firstLastNthArgExprs[k], wSortBase + nSortKey + flnBaseOff + k, ctx);
+            ExprCompiler.Compile(firstLastNthArgExprs[k], wSortBase + sorterKeySlots + flnBaseOff + k, ctx);
         for (int k = 0; k < outerOBStoredExprs.Count; k++)
-            ExprCompiler.Compile(outerOBStoredExprs[k], wSortBase + nSortKey + outerOBStoredOffset + k, ctx);
+            ExprCompiler.Compile(outerOBStoredExprs[k], wSortBase + sorterKeySlots + outerOBStoredOffset + k, ctx);
         b.AddOp3(Opcode.SorterInsert, wSorterCur, wSortBase, Math.Max(nSortKey, 1) + nStoredData);
 
         b.ResolveLabel(wSkipLabel);

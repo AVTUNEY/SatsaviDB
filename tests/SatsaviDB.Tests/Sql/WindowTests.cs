@@ -324,7 +324,7 @@ public sealed class WindowFrameTests : IDisposable
 
         var rows = DbHelper.Column(_conn,
             "SELECT AVG(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t");
-        Assert.Equal(new[] { "15", "20", "30", "40", "45" }, rows);
+        Assert.Equal(new[] { "15.0", "20.0", "30.0", "40.0", "45.0" }, rows);
     }
 }
 
