@@ -159,6 +159,3 @@ the linked docs):
   the program runs (`DdlCompiler.CompileCreateTable`, `TriggerCompiler.Compile`,
   `DdlCompiler.CompileAlterTable`). A failing statement can leave the
   in-memory schema changed; see schema.md and statements.md.
-- `Parser.ParseOne` does not require end of input: trailing tokens are
-  ignored (`SELECT 1; SELECT 2` and `SELECT 1 garbage garbage2` both return
-  one row without error). Observed with the built library.

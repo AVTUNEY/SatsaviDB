@@ -147,17 +147,10 @@ internal sealed partial class Parser
         _tok.Expect(TokenType.Vacuum);
         var stmt = new VacuumStmt();
 
-        if (_tok.Check(TokenType.Id))
-        {
-            stmt.Schema = _tok.Peek().Value;
-            _tok.Next();
-        }
-        if (_tok.Check(TokenType.Id) &&
-            string.Equals(_tok.Peek().Value, "INTO", StringComparison.OrdinalIgnoreCase))
-        {
-            _tok.Next();
-            stmt.IntoFile = ParsePrimary();
-        }
+        if (_tok.Check(TokenType.Id) || (IsKeywordUsedAsId(_tok.Peek().Type) && !_tok.Check(TokenType.Into)))
+            stmt.Schema = ExpectName();
+        if (_tok.TryConsume(TokenType.Into))
+            stmt.IntoFile = ParseExpr();
         return stmt;
     }
 

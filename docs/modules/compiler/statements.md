@@ -172,4 +172,6 @@ All "observed" items were reproduced with the built library.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`
   passes only the schema name). `ATTACH` with a non-literal file name
   attaches `""` (`SqlStatementCompiler.CompileAttach`). `VACUUM` ignores
-  schema and INTO.
+  its schema; `VACUUM INTO` is rejected.
+- `DELETE ... ORDER BY ... LIMIT n OFFSET m` ignores the OFFSET (observed:
+  `LIMIT 2 OFFSET 1` deleted the first two rows).

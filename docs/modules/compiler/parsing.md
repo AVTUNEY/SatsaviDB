@@ -19,6 +19,20 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
 
 ## Invariants
 
+- `ParseOne` parses exactly one statement: leading/trailing `;` are allowed,
+  any other trailing token fails with SQLite's `near "X": syntax error`, and
+  a second statement after `;` fails ("only one statement can be prepared at
+  a time"; scripts go through `ParseAll`).
+- Integer literals that do not fit in `long` become REAL; `-9223372036854775808`
+  is the integer `long.MinValue` (`ParseUnary`); hex literals take at most 16
+  significant digits ("hex literal too big: 0x...") and wrap to negative
+  like SQLite (`ParseIntegerLiteral`).
+- BETWEEN bounds follow SQLite precedence (`ParseBetween`): the low bound
+  takes anything tighter than AND; the high bound takes arithmetic, bit and
+  `<`/`<=`/`>`/`>=` operators but not `=`/`!=`/IS/IN/LIKE.
+- `LIMIT a, b` means OFFSET a LIMIT b (`ParseLimitAndOffset`, SELECT, UPDATE,
+  DELETE). `END [TRANSACTION]` is COMMIT.
+
 - Resource limits are checked while parsing: SQL length (`Parser` ctor,
   `MaxSqlLength`), nesting (`EnterParseDepth` against both `MaxParserDepth`
   and `MaxExprDepth`), column count (`CheckColumnCount`), function args
@@ -125,26 +139,16 @@ compound's CTEs to a single branch.
 
 Items marked "observed" were reproduced against the built library.
 
-- No end-of-input check: `Parser.ParseOne` returns after one statement and
-  ignores the rest (observed: `SELECT 1 garbage garbage2` returns 1).
 - `StatementSerializer` cannot express what the parser drops (see the
   items below: window `EXCLUDE`, INSERT alias, CAST type arguments,
   explicit `NULLS FIRST`), and `RAISE(ROLLBACK, ...)` does not re-parse.
-- Integer literals beyond `long` become 0 (`ParsePrimary`:
-  `long.TryParse ... : 0`); SQLite makes them REAL (observed
-  `SELECT 9223372036854775808` = 0). Hex literals over 16 digits throw a raw
-  `OverflowException` from `Convert.ToInt64`.
-- `BETWEEN` bounds are parsed with `ParseBinaryExpr(9)`, so additive bounds
-  fail (observed: `5 BETWEEN 1+1 AND 9` -> "Expected And but got Plus").
 - `x NOT NULL` (two words): `ParseBinaryExpr` consumes NOT, then breaks
   without restoring it; the result is `x` (observed `SELECT 1 NOT NULL`
   returns 1).
-- `END [TRANSACTION]` is not dispatched (`ParseStatement` has no `End` case
-  although `ParseCommit` accepts it); observed parse error.
-- `VACUUM INTO 'f'` is silently ignored: `ParseVacuum` looks for an `Id`
-  token "INTO" but the tokenizer returns `TokenType.Into`; the rest is
-  dropped by the missing EOF check, and `SqlStatementCompiler` ignores
-  `VacuumStmt.IntoFile` anyway (observed: no file created).
+- `VACUUM INTO 'f'` parses (`ParseVacuum`) but `SqlStatementCompiler`
+  rejects it with "VACUUM INTO is not supported".
+- `INDEXED BY name` / `NOT INDEXED` after a FROM table are accepted and
+  ignored (`SkipIndexHint`); the index name is not checked.
 - Foreign-key actions do not parse: `ParseInlineConstraint` and
   `ParseTableConstraint` test for `TokenType.Id` "DELETE"/"UPDATE", but those
   words are keyword tokens. `REFERENCES p(id) ON DELETE CASCADE` fails with
@@ -156,7 +160,7 @@ Items marked "observed" were reproduced against the built library.
   (`ParsePrimary` and `ParseIn` accept `SELECT` and `WITH`); multi-word CAST types
   (`DOUBLE PRECISION`); `CREATE VIEW v(cols)`; column constraints after
   `GENERATED ... AS (...)`; the `AS (expr)` generated-column short form;
-  parenthesized joins; `INDEXED BY`/`NOT INDEXED`; multiple upsert clauses;
+  parenthesized joins; multiple upsert clauses;
   aliases on `DELETE`.
 - Top-level `VALUES (1),(2)` returns only the first row
   (`ParseSimpleSelect` reads one row; observed).

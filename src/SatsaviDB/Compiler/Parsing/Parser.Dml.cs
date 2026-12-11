@@ -217,13 +217,7 @@ internal sealed partial class Parser
         }
 
         if (_tok.TryConsume(TokenType.Limit))
-        {
-            stmt.Limit = ParseExpr();
-            if (_tok.TryConsume(TokenType.Offset))
-                stmt.Offset = ParseExpr();
-            else if (_tok.TryConsume(TokenType.Comma))
-                stmt.Offset = ParseExpr();
-        }
+            (stmt.Limit, stmt.Offset) = ParseLimitAndOffset();
 
         if (_tok.Check(TokenType.Returning))
         {
@@ -259,13 +253,7 @@ internal sealed partial class Parser
         }
 
         if (_tok.TryConsume(TokenType.Limit))
-        {
-            stmt.Limit = ParseExpr();
-            if (_tok.TryConsume(TokenType.Offset))
-                stmt.Offset = ParseExpr();
-            else if (_tok.TryConsume(TokenType.Comma))
-                stmt.Offset = ParseExpr();
-        }
+            (stmt.Limit, stmt.Offset) = ParseLimitAndOffset();
 
         if (_tok.Check(TokenType.Returning))
         {
