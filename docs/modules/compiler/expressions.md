@@ -1,0 +1,155 @@
+# Expression compiler
+
+**Purpose.** Compiles one AST `Expr` into VDBE instructions that leave the
+value in a target register (`ExprCompiler.Compile`), plus jump-form
+predicates for WHERE loops (`TryEmitJumpIfFalse`, `TryEmitJumpIfTrue`),
+column-cached predicate evaluation, inlined correlated subqueries and window
+function reads. It defines the engine's NULL, comparison, collation and CAST
+behavior at code-generation time.
+
+**Folder / namespace.** `src/SatsaviDB/Compiler/Expressions/`
+(`ExprCompiler.cs`, `ExprCompiler.BinaryOps.cs`,
+`ExprCompiler.Subqueries.cs`, `ExprCompiler.Aggregates.cs`), namespace
+`SatsaviDB.Compiler`. `CompileContext` (partial) is declared in
+`ExprCompiler.cs` and `ExprCompiler.BinaryOps.cs`.
+
+**Depends on / used by.** Uses `VdbeBuilder`, `Opcode`, `Mem`,
+`DatabaseSchema`, `StatementSerializer`, `QueryPlanningHelpers`. Used by
+every statement compiler and by Planning's SELECT emitters.
+
+## Invariants
+
+- `Compile(expr, targetReg, ctx)` always writes `targetReg` and returns it;
+  temporaries come from `ctx.AllocTemp` (never freed).
+- Comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) yield NULL if either side is
+  NULL, else 0/1 (`EmitComparison`). `IS`/`IS NOT` never yield NULL
+  (`EmitIsComparison`). `AND`/`OR` use `Opcode.And`/`Opcode.Or` on fully
+  evaluated operands (no short-circuit in value form).
+- `IN (list)`: NULL lhs -> NULL; match -> 1 (0 if NOT); no match with a NULL
+  in the list -> NULL; else 0 (1 if NOT). Lists of 4 or more constants build
+  an ephemeral set once per statement (`EphAdd`/`EphHas`), otherwise a chain
+  of `Eq` jumps.
+- `BETWEEN` evaluates x once and returns `(x >= lo) AND (x <= hi)`, negated
+  for NOT BETWEEN.
+- `NOCASE` is emulated: if either operand of a binary op, or any BETWEEN
+  operand, has NOCASE collation (explicit `COLLATE` or column collation via
+  `GetCollation`), both sides are passed through `lower()`. Other collations
+  are ignored.
+- CAST maps the type name with `TypeNameToAffinity` (exact names only):
+  INTEGER-family -> "D", REAL/DOUBLE/FLOAT/NUMERIC/DECIMAL -> "E",
+  TEXT-family -> "B", BLOB/NONE -> "A", anything else -> "B".
+- Column reads, in order: trigger `NEW.`/`OLD.` literals from
+  `DatabaseSchema.TriggerNewRow/OldRow`; `RowBaseReg` row-in-registers
+  (DML); `ColumnReadOverrides`; virtual generated column (recompiled from
+  `GeneratedExpr`); INTEGER PRIMARY KEY -> `Rowid`; else `Column`, followed
+  by a NULL-to-DEFAULT substitution when the column has `DefaultExpr`.
+- Subqueries: scalar, EXISTS and IN (SELECT) are either inlined
+  (`TryCompileScalarLookupInline`, `TryCompileScalarSumInline`,
+  `TryCompileScalarCountInline`, `TryCompileExistsInline`) or emitted as
+  `Opcode.SubQueryEval` with SQL text from `StatementSerializer.SelectToSql`
+  prefixed by `ctx.CtePrefix`. The executor caches the result per SQL string
+  in the frame (`VdbeExecutor.ExecuteSubquery`), so the non-inlined form is
+  only correct for uncorrelated subqueries. IN (SELECT) values are stored
+  in the set through `MemToString` in the executor; Unverified how the type
+  is kept (observed `1 IN (SELECT '1')` = 0 and `1 IN (SELECT 1.0)` = 1,
+  both matching SQLite).
+- Unknown function names compile to `Opcode.Function` with the name; no
+  compile-time existence check.
+
+## Key types
+
+| Type / member | File | Role |
+|---|---|---|
+| `ExprCompiler.Compile` | `ExprCompiler.cs` | Main switch over `ExprKind` |
+| `CompileBinary`, `EmitComparison`, `EmitIsComparison`, `CompileCase` | `ExprCompiler.BinaryOps.cs` | Operators, NULL logic, CASE |
+| `TryEmitJumpIfFalse`/`TryEmitJumpIfTrue`, `CompileWithColumnCache`, `CompileForPredicate` | `ExprCompiler.BinaryOps.cs` | Predicate fast paths (integer immediates, scaled integer columns, cached column registers, `FastColumn`) |
+| `TryCompileLikePrefix` | `ExprCompiler.cs` | `col LIKE 'abc%'` on text columns -> `Opcode.LikePrefixColumn` |
+| `TryCompile*Inline`, `TryEmitExistsJumpIf*` | `ExprCompiler.Subqueries.cs` | Correlated subquery inlining via rowid/index probes |
+| `EmitMemLiteral` | `ExprCompiler.Aggregates.cs` | Emits a `Mem` value as a literal opcode |
+| `CompileContext` | `ExprCompiler.cs` | Tables in scope `(alias, TableInfo, cursor)`, CTE map, window registers, HAVING maps, hash-join state |
+| `HashJoinCompilationState`, `HashJoinInfo` | `ExprCompiler.BinaryOps.cs` | Hash-join registration used by Planning |
+
+## Flow
+
+Planning or a statement compiler builds a `CompileContext` (builder,
+schema, `Tables`), registers cursors, then calls `Compile` or the jump
+helpers per expression. Window functions read registers prepared by the
+window emitter (`WindowCounterReg`, `WindowRankReg`, `WindowSorterCur`,
+`WindowAggRegs`, ...). In HAVING/aggregate contexts, `HavingResultExprMap`
+(by reference) and `HavingResultMap` (by `GetExprSqlKey`, i.e. serialized
+SQL) short-circuit to precomputed registers.
+
+## Process-wide state
+
+None static. `CompileContext.ExprSqlKeyCache` is per context (shared with
+child contexts created by the copy constructor).
+
+## Tests
+
+`tests/SatsaviDB.Tests/Sql/SqliteSemanticDifferentialTests.cs` (NULL,
+DISTINCT, aggregates), `SqliteDifferentialTests.cs`, `QueryTests.cs`,
+`SubqueryTests.cs`, `FunctionTests.cs`, `WindowTests.cs`, `JoinTests.cs`;
+`tests/SatsaviDB.Tests/Compiler/PhysicalPlanCompilerTests.cs`.
+
+## How to change it
+
+- New operator: parser precedence (`Parser.GetBinaryOp`), a case in
+  `CompileBinary` (and in `TryEmitJumpIfFalse`/`CanCompileBinaryWithColumnCache`
+  if it is a predicate), `StatementSerializer.ExprToSql`, and a differential
+  test with NULL operands.
+- New expression kind: `ExprKind`, parser, `Compile` switch (the `default`
+  silently emits NULL), `StatementSerializer.ExprToSql` (else views and
+  subqueries lose it), `Binder.BindExpression` (or let it throw).
+- Any SQLite-defined semantics change needs a case in
+  `SqliteSemanticDifferentialTests.cs`.
+
+## Known issues and risks
+
+All "observed" items were reproduced with the built library and differ
+from SQLite.
+
+- Unknown columns compile silently: `CompileContext.ResolveColumnFull`
+  returns `(0, 0, null)` when nothing matches. Observed:
+  `SELECT nosuchcol FROM d`, `SELECT d.nosuch FROM d` and
+  `SELECT p.name FROM c` (p not in FROM) all return column 0 of the first
+  table instead of "no such column".
+- Explicit NULL in a column with a DEFAULT reads back as the default
+  (`Compile` `ExprKind.Column`: `NotNull` jump then `Compile(DefaultExpr)`).
+  Observed: `b INTEGER DEFAULT 5`, insert NULL, `SELECT b, b IS NULL`
+  -> `5, 0`.
+- `t2.rowid` in a join reads the first table's rowid (`ExprKind.Rowid` uses
+  `ctx.Tables[0]`). Observed `SELECT c.rowid, p.rowid FROM c JOIN p ...`
+  returns 10,10.
+- Scope order in inlined subqueries: `ResolveColumnFull` walks `ctx.Tables`
+  outer-first, and inlining appends the inner table last, so an unqualified
+  name present in both resolves to the outer row. Observed
+  `SELECT (SELECT name FROM p WHERE p.id = c.pid) FROM c` returns c.name.
+- `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
+  the subquery (observed `LIMIT 0` still returns a value).
+- Simple `CASE x WHEN NULL` matches NULL: `CompileCase` uses
+  `Ne condReg, next, whenReg` (observed `CASE NULL WHEN NULL THEN 'match'`
+  -> `match`).
+- No comparison affinity: observed `TEXT` column '5' `= 5` -> 0 (SQLite 1).
+- NOCASE via `lower()` applies to arithmetic and numeric comparisons:
+  observed for `n INTEGER COLLATE NOCASE` = 9, `n < 10` -> 0 and `n + 1`
+  -> 0.0. `GetCollation` ignores the column's table qualifier (first table
+  with that column name wins). RTRIM is ignored (observed
+  `'abc ' = 'abc' COLLATE RTRIM` -> 0).
+- CAST affinity: NUMERIC/DECIMAL map to REAL (observed `CAST('5' AS
+  NUMERIC)` -> 5.0); BOOLEAN, STRING, DATETIME etc. map to TEXT (SQLite
+  uses its substring rules).
+- `MATCH` on a non-FTS operand compiles to constant 1 (observed
+  `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
+  `ExprKind`s compile to NULL.
+- Unknown functions are not rejected (observed `nosuchfunc(1)` -> NULL).
+- `NULL IN ()` returns NULL (observed; SQLite 0): the empty list still
+  takes the `IsNull lhs` path. Non-NULL `x IN ()` correctly returns 0.
+- Blob literals with invalid hex decode to zero nibbles (`CharToHex`
+  default 0); odd lengths are left-padded.
+- `ExprKind.Star` outside COUNT compiles to NULL.
+- Runtime subqueries lose serializer-dropped details (see parsing.md).
+  Observed: `c.pid IN (SELECT CAST(id AS INTEGER) FROM p)` fails with a
+  parse error.
+- Trigger `NEW`/`OLD` values are baked in as literals, so a trigger body is
+  recompiled per fired row and the plan cache is bypassed while the trigger
+  row fields are set (`SatsaviConnection.Preparation`).

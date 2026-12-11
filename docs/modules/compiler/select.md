@@ -1,0 +1,119 @@
+# Select folder: compound SELECT and facades
+
+**Purpose.** Code generation for compound selects (`UNION`, `UNION ALL`,
+`INTERSECT`, `EXCEPT`) when the physical planner does not handle them,
+plus three small helpers: the `SelectCompiler` facade, `SelectNormalizer`,
+and the window-name dictionary pool. Simple SELECT planning and code
+generation are in `Compiler/Planning/` (separate doc).
+
+**Folder / namespace.** `src/SatsaviDB/Compiler/Select/`
+(`CompoundSelectCompiler.cs`, `SelectCompilerFacade.cs`,
+`SelectQueryNormalizer.cs`, `WindowDictionaryPool.cs`), namespace
+`SatsaviDB.Compiler`.
+
+**Depends on / used by.** Uses `ExprCompiler`, `CompileContext`,
+`StatementSerializer`, `DatabaseSchema`, `SortMetadata`,
+`SqlCompilerUtilities.TryGetTopKRowCount`, `PhysicalSelectCompiler`
+helpers, and `Infrastructure/Memory/ObjectPool`. `CompoundSelectCompiler`
+is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
+(Planning) when `Select.Prior != null` and the planner rejected the query.
+`SelectNormalizer` is called from `PhysicalPlanCompiler.TryCompile`.
+`WindowDictionaryPool` is used by
+`PhysicalSelectCompiler.ResolveWindowNames` (Planning).
+
+## Invariants
+
+- A compound is a linked list: the `Select` handed in is the rightmost
+  branch; `Prior` points left; each branch's `CompoundOp` says how it joins
+  the result so far. `CompileCompound` reverses the list into `branches`.
+- ORDER BY, LIMIT and OFFSET of the compound are read from the rightmost
+  branch only. The general path temporarily nulls them on the rightmost
+  `Select` while serializing branches and restores them afterwards
+  (the AST is mutated in place during compilation).
+- The column count is taken from the first branch
+  (`branches[0].Sel.Columns.Count`); output column names come from the
+  first branch's aliases or serialized expressions.
+- ORDER BY terms are resolved to output column positions with
+  `PhysicalSelectCompiler.ResolveCompoundOrderByCol` against the first
+  branch.
+
+## Key types
+
+| Type | File | Role |
+|---|---|---|
+| `CompoundSelectCompiler` | `Select/CompoundSelectCompiler.cs` | Compound code generation with several fast paths |
+| `SelectCompiler` | `Select/SelectCompilerFacade.cs` | Compatibility facade; forwards to `SqlStatementCompiler.Compile` (used by tests) |
+| `SelectNormalizer` | `Select/SelectQueryNormalizer.cs` | `QueryOptimizer.Optimize` then `PhysicalJoinReorderRules.Apply` (both Planning) |
+| `WindowDictionaryPool`, `WindowSpecDictionary` | `Select/WindowDictionaryPool.cs` | Pooled `Dictionary<string, WindowSpec>` for named windows |
+
+## Flow (`CompileCompound`)
+
+Fast paths are tried in order; each returns early on success:
+
+1. Only `UNION ALL`, no ORDER BY, no INTERSECT/EXCEPT, every branch has a
+   FROM: `TryCompileRowidRangeUnionAll` (rowid ranges over one table), else
+   `CompileStreamingUnion` (branches streamed directly, LIMIT/OFFSET
+   applied while streaming).
+2. Only `UNION`, no ORDER BY: `TryCompileSingleColumnDirectUnionDistinct`.
+3. Two branches, `INTERSECT` / `EXCEPT`, no ORDER BY:
+   `TryCompileSingleColumnIndexProbeIntersect` /
+   `TryCompileSingleColumnIndexProbeExcept` (index probe or bounded scan).
+4. General path: open ephemeral cursor 0; for each branch emit
+   `Opcode.SubQueryEval` with SQL from
+   `StatementSerializer.SelectBranchToSql`. Modes: 1 first branch with
+   distinct accumulator, 0 append (UNION ALL), 7 UNION, 5 INTERSECT,
+   6 EXCEPT. Then either feed a sorter (`SorterOpen` with `SortMetadata`,
+   top-K limit from `TryGetTopKRowCount`) and drain with OFFSET/LIMIT, or
+   scan cursor 0 with OFFSET/LIMIT.
+
+## Process-wide state
+
+`WindowDictionaryPool._pool`: static `ObjectPool<WindowSpecDictionary>`
+(max 128, backed by a `ConcurrentBag`), shared by all connections and
+threads. Key: none (any dictionary). Reset: `WindowSpecDictionary.Reset`
+clears it on `Return`; `WindowDictionaryPool.Clear()` empties the pool
+(tests). Data can only be seen between `Rent` and `Return`, so nothing
+leaks between connections. `ResolveWindowNames` does not return the
+dictionary if an exception is thrown (harmless leak, not a correctness
+issue). Tested by `tests/SatsaviDB.Tests/Execution/WindowDictionaryPoolTests.cs`.
+
+## Tests
+
+`tests/SatsaviDB.Tests/Sql/CompoundSelectTests.cs`, `WithTiesTests.cs`,
+`LimitPushdownTests.cs`, `QueryTests.cs`;
+`tests/SatsaviDB.Tests/Compiler/SelectPipelineTests.cs`,
+`PhysicalPlanCompilerTests.cs` (uses the `SelectCompiler` facade);
+`tests/SatsaviDB.Tests/Execution/WindowDictionaryPoolTests.cs`.
+
+## How to change it
+
+- New compound fast path: add a `TryCompile*` method and call it from
+  `CompileCompound` before the general path, guarded so that ORDER BY,
+  DISTINCT and INTERSECT/EXCEPT cases it does not handle fall through. Add
+  a result test in `CompoundSelectTests.cs` and a SQLite differential case.
+- If the general path must support something the serializer drops (CTEs,
+  CAST, NOT LIKE, ...), fix `StatementSerializer` (parsing.md) or stop
+  round-tripping through SQL.
+
+## Known issues and risks
+
+All "observed" items were reproduced with the built library.
+
+- Column-count mismatch between branches is not detected; the first
+  branch's count wins. Observed: `SELECT a FROM t UNION SELECT a, b FROM t`
+  returns 4 rows and does not de-duplicate (SQLite: error).
+- The general path round-trips branches through `SelectBranchToSql`, so
+  every serializer loss applies (parsing.md). Observed:
+  `SELECT CAST(a AS TEXT) FROM t UNION SELECT 'q'` -> parse error;
+  `SELECT a FROM t WHERE b NOT LIKE 'x' UNION SELECT 9` returns the LIKE
+  row (1 instead of 2).
+- CTEs are lost: `WITH x AS (...) SELECT ... FROM x UNION ALL SELECT 2`
+  fails with "no such table: x" (observed). `WITH RECURSIVE` with a
+  compound inside the CTE body works (observed).
+- Compound ORDER BY honors only DESC flags (`descFlags`); NULLS FIRST/LAST
+  and COLLATE on ORDER BY terms are not passed to the sorter in the general
+  path (Unverified result impact; `ORDER BY 1` with a `COLLATE NOCASE`
+  branch returned `X, x, y`, which matches binary order).
+- The rightmost `Select` is mutated during compilation (ORDER BY/LIMIT
+  nulled and restored); an exception in between leaves the AST modified.
+  Unverified: whether any caller reuses the AST after a failed compile.

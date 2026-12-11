@@ -1,0 +1,39 @@
+# Architecture decision records
+
+One file per decision: `NNNN-short-title.md`, numbered in order, never renumbered. An ADR is written before
+work that needs approval (see `CLAUDE.md`) and updated with the outcome. Superseded ADRs stay, with a link
+to the replacement.
+
+## Template
+
+```
+# ADR-NNNN. Title
+
+Status: proposed | accepted | rejected | superseded by ADR-MMMM
+Date: YYYY-MM-DD
+
+## Context
+What forces the decision. Evidence, measurements, constraints.
+
+## Decision
+What we do, stated so it can be checked.
+
+## Consequences
+What gets easier or harder; migration; follow-up work (link PLAN items).
+```
+
+## Index
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-agent-rules-and-documentation.md) | Agent rules, no code comments, documentation layout | accepted |
+
+## Decisions recorded elsewhere (to backfill as ADRs when touched)
+
+| Topic | Current source |
+|---|---|
+| File format v1, schema format 4, immutable fixtures, copy-based migration | `docs/file-format-policy.md` |
+| Supported production profile, release gates, power-loss evidence rule | `docs/production-hardening.md` |
+| Writer cache 8,000 pages for scale ingest, 2,000-page default, 500-page readers | `docs/perf/scale-optimization/` (OPT-03, OPT-05) |
+| Conservative full B-tree cache refresh on externally published WAL snapshots | `docs/perf/scale-optimization/` (execution summary) |
+| Approval-required work list | `docs/PLAN.md` |

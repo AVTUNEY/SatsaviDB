@@ -1,0 +1,150 @@
+# SatsaviDB — plan and status
+
+Last reviewed: 2026-12-12 at commit `9b42b06`. Target release: `1.0.0-preview.1` (see `README.md`).
+Update this file in the same change that moves an item. Status values: not started, in progress, blocked,
+done, deferred (needs approval).
+
+## Health snapshot
+
+| Check | State |
+|---|---|
+| `dotnet build SatsaviDB.slnx -c Release` | 0 errors, 41 warnings (all in tests) |
+| Full test suite | 1,695 / 1,699 passed at `9b42b06`; failures listed under W1 |
+| CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
+| CI (`powerloss-qualification`) | Active, manual dispatch |
+| License | None. Package publication blocked |
+| Physical power-loss evidence | Not in repo; external blocker for that claim only |
+
+## W0 — Data integrity (stop-ship; verified 2026-12-12)
+
+| ID | Item | Status | Acceptance |
+|---|---|---|---|
+| W0.1 | Duplicate `CREATE TABLE t` (no IF NOT EXISTS) succeeds and writes a second catalog row; the database then fails to open ("Malformed schema: duplicate table 't'"). `DdlCompiler.CompileCreateTable`. Verified with the CLI | not started | Second CREATE fails with SQLite's error; file reopens; regression + differential test |
+| W0.2 | Schema objects lost on reopen: triggers never persisted (`TriggerCompiler.Compile` emits only `Halt`); ALTER TABLE updates only in-memory schema; views saved but `LoadSchema` reads only `table`/`index` rows; FTS tables memory-only (`docs/modules/compiler/schema.md`) | not started | Reopen tests for every DDL kind; `integrity_check` ok |
+| W0.3 | Partial and expression indexes return wrong rows: index access paths ignore `WhereExpr` (`LogicalPhysicalPlanBuilder.TryBuildIndexAccessPath`, `TryBuildOrderingIndexScan`, `TryBuildGroupingOrderedAccessPath`); `CompileCreateIndex` stores column 0 for expression columns | not started | Differential tests for partial/expression indexes under WHERE, ORDER BY, GROUP BY |
+| W0.4 | Explicit NULL in a column with DEFAULT reads back as the default (`ExprCompiler.Compile`, `ExprKind.Column`) | not started | Differential test |
+| W0.5 | Rowid varint corruption: values ≥ 2^56 or negative are written in a layout `ReadVarInt64` misreads (`BTree.WriteVarInt`). Rowid -1 reads back as -129, 2^56 as 2^57, `long.MinValue` as 0. Verified with the CLI. Likely affects any 9-byte varint; check record codec too | not started | Round-trip tests over boundary values; existing-file impact assessed against format policy |
+| W0.6 | `PRAGMA journal_mode=delete` does not leave WAL: `BTree.SetJournalMode` closes WAL without checkpoint, `-wal` never deleted, `Pager.OpenExistingWalIfPresent` re-enters WAL next transaction | not started | Mode switch checkpoints, removes `-wal`, stays in DELETE across reopen; durability gate green |
+
+## W1b — SQL correctness (compiler review, reproduced; `docs/modules/compiler/`)
+
+| ID | Item | Status |
+|---|---|---|
+| W1b.1 | Unknown column compiles to column 0 (`CompileContext.ResolveColumnFull` returns `(0,0,null)`); `SELECT nosuchcol FROM d` returns `a`. Verified with the CLI | not started |
+| W1b.2 | `JOIN … USING` and `NATURAL JOIN` return the cross product (`Binder.BindFrom` binds only `JoinOn`); untested | not started |
+| W1b.3 | `StatementSerializer` is lossy (`CAST(x AS )`, drops NOT in NOT LIKE/IN/BETWEEN, drops CTEs, drops SELECT of INSERT…SELECT); breaks views, subqueries, compound branches, trigger bodies | not started |
+| W1b.4 | FK actions do not parse: `ON DELETE CASCADE` → parse error (keywords matched as identifiers in `ParseInlineConstraint`/`ParseTableConstraint`); `PRAGMA foreign_keys` always reports 1 | not started |
+| W1b.5 | `CREATE TABLE … AS SELECT` ignores aggregates, DISTINCT, ORDER BY, LIMIT; FROM-subquery throws `NullReferenceException` and leaves the table in the schema | not started |
+| W1b.6 | Parser: trailing garbage accepted (`ParseOne` no EOF check); `VACUUM INTO` does a plain VACUUM; `x BETWEEN 1+1 AND 9` parse error; integers beyond `long` become 0; `END TRANSACTION` rejected | not started |
+| W1b.7 | FTS `NOT` / `-` queries return no rows; simple `CASE NULL WHEN NULL` matches | not started |
+
+Acceptance for every W1b item: SQLite differential test first (fails before, passes after), entry removed from
+`docs/sqlite-compatibility.md` known gaps.
+
+## W1 — Correctness and broken gates (do first)
+
+| ID | Item | Status | Acceptance |
+|---|---|---|---|
+| W1.1 | Cross-database state leak: a `:memory:` connection reads a `satsavi_master` row (`users`, rootpage 0) written by `SchemaCorruptionTests` into a different file database. Reproduces about 1 in 3 runs of `--filter "FullyQualifiedName~CommandParameterContractTests\|FullyQualifiedName~SchemaCorruptionTests"`; passes alone. Strongest lead (reproduced separately): `VdbeMem.SerialGet` sets `MemFlags.Null` without `Release`, so the Mem keeps its old `Z` buffer but loses the not-owned flag; the next text is copied into that buffer, which can be a shared entry of the thread-static `s_shortTextCache`. Repro: reader A on 'aa', connection B on the same thread scans 'aa', NULL, 'zz' → `readerA.GetString(0)` returns 'zz'. Same pattern in `Opcode.SoftNull`, `Vdbe.CloneTemplate`, `PrepareBlobWrite`, `ExecuteMakeRecord`. Not yet proven to be the `satsavi_master` failure — see `docs/modules/execution/statement-lifecycle-and-pooling.md` | not started | Root cause documented; deterministic regression test that fails before the fix; 20 consecutive full-suite runs green |
+| W1.2 | Immutable fixture `tests/SatsaviDB.Tests/Fixtures/v1.0/basic.satsavi` was deleted by restructure commit `64eab07` because `.gitignore` still allows only `SatsaviDB.Tests/Fixtures/**`. Restore bytes from `22e2c08` (SHA-256 `e80e5205…` matches `manifest.json`); fix the `.gitignore` negation to `tests/SatsaviDB.Tests/Fixtures/**/*.satsavi` | not started | `FileFormatCompatibilityTests` passes; `git check-ignore` no longer matches the fixture |
+| W1.3 | `docs/public-api-manifest.txt` was never committed | done (docs change) | `PublicApiSurfaceTests` 4/4 |
+| W1.4 | Re-enable `production-gates` and get every job green after the src/tests/tools restructure | not started | All jobs green on `main`; nightly schedule running |
+| W1.5 | Decide fate of `QueryResultCache`, `ResultSetCache` and public `GlobalConfig.EnableResultCache` (written/invalidated but never read for lookups). Never referenced at all: `HybridPageCache`, `UnmanagedPageCache`, `UnmanagedMemoryPool`, `MemoryJournal`, `StatementCache`, `MemValuePool`, `SatsaviParameterPool`, `TableAnalyzer`, `ComparerCache`, `ByteArrayPoolHelper`; global `QueryPlanCache` cleared but never filled (`docs/modules/infrastructure.md`). None is keyed by database. Also ~13 never-read `GlobalConfig` properties, write-only `StatisticsRegistry`, uncalled `ExternalSorter.GetOptimalHeapSize` (`docs/modules/api.md`) | not started | Removed or wired with per-database keys; public API change approved if needed |
+| W1.6 | CI gate gaps: `production-benchmark-gate` runs with `-SkipTiming`; no job runs `release-candidate-gate.ps1`, `scale-qualification.ps1` or `validate-powerloss-evidence.ps1`; `ext4-device-loss` job does not upload evidence; PR runs cannot lower `-SemanticIterations` (10,000 per seed). See `docs/qualification/ci.md` | not started | Gaps closed or accepted in an ADR |
+| W1.7 | Named parameters bind by insertion order, not by name; each occurrence of a repeated `@x` gets its own slot, so the second use binds NULL (`SatsaviCommand.BindParameters`; probe-confirmed) | not started | Differential test vs SQLite for named, repeated and out-of-order parameters |
+| W1.8 | Disposed commands are handed out again by `SatsaviCommandPool.RentInternal` → `ResetForReuse`; a stale reference executes the new owner's SQL (probe-confirmed) | not started | Using a disposed command throws `ObjectDisposedException` even after the pool reuses its storage |
+| W1.9 | Operation lease can be released twice (`SatsaviDataReader.Advance` error path + `ExecuteReader` catch); disposing that command clears another open reader's lease (probe-confirmed) | not started | Regression test: overlapping-operation rejection still holds after a failed re-execution |
+| W1.10 | Writer detection uses the first keyword only (`SatsaviCommand.RequiresWriterOwnership`): `REPLACE INTO`, `WITH … INSERT`, leading comments skip the writer gate and cache invalidation. Unverified whether a lower layer still serializes these writes | not started | Concurrency test with each statement form; writer gate decided from the compiled statement, not text |
+| W1.11 | Functions: multi-argument `max()`/`min()` return NULL (aggregate registration overwrites scalar; `FunctionRegistry` keyed by name only); unknown functions return NULL instead of an error; arity never checked (`FuncDef.NArg` unread), `upper()` throws `IndexOutOfRangeException` (probe-confirmed) | not started | SQLite differential tests for scalar/aggregate overloads, unknown function and wrong-arity errors |
+| W1.12 | Error reporting: WAL backpressure timeout reported as "another process owns this database's writer role" (`AcquireWriterGate`); script and SQL-transaction paths drop error codes (`TryExecuteScriptNonQuery`, `TryExecuteTclDirectNonQuery`); `SatsaviCommand.Transaction` stored but unused; `SatsaviDiagnosticKind.Recovery` never emitted | not started | Each path surfaces the correct `ResultCode` and message; tests pin them |
+
+## W1d — Wrong query results from planner fast paths (`docs/modules/planning/`)
+
+Verified against `sqlite3` on 2026-12-12: d.1, d.4, d.6. Others reproduced by the module review against the
+Release DLL. A query wrapped in `count(*)` often takes a different, correct path, so tests must assert the
+rows of the direct query.
+
+| ID | Item | Status |
+|---|---|---|
+| W1d.1 | `GROUP BY` without aggregates normalized to DISTINCT on the select list (`QueryOptimizer.NormalizeGroupByWithoutAggregates`): `SELECT a FROM g GROUP BY a,b` loses rows | not started |
+| W1d.2 | Upper-bound-only index ranges include NULL keys (`EmitIndexRangePosition`, `FilteredAggregateEmitter.TryEmitIndexedCountStar`); count-star emitter also matches `n = NULL` | not started |
+| W1d.3 | ORDER BY dropped for IN-list and LIKE-prefix index scans (`LogicalPhysicalPlanBuilder.AddIndexProperties` marks them ordered; `BuildSort` removes the sort) | not started |
+| W1d.4 | IN-list index scans return duplicate rows for repeated values (`EmitIndexMultiPointProjection`, `FilteredAggregateEmitter.EmitIndexMultiPoint`) | not started |
+| W1d.5 | Partial indexes used for full ORDER BY / DISTINCT / streaming GROUP BY (`TryFindSingleTableOrderIndex`, `FindDistinctCoveringIndex`, `AnalyzePhysicalAggregateStreamingPlan`); see W0.3 | not started |
+| W1d.6 | Index seek and index ordering ignore column collation (`COLLATE NOCASE`: 2 rows by scan, 1 with index) | not started |
+| W1d.7 | RIGHT JOIN rewrite swaps FROM items (`PhysicalJoinReorderRules.NormalizeRightJoins`): wrong column order and values; `a JOIN b RIGHT JOIN c` returns garbage | not started |
+| W1d.8 | Window functions (`TryCompilePhysicalWindowSelect`): only the first window spec is honored; `sum() OVER (PARTITION BY g)` is a running sum; `sum() OVER () … ORDER BY` returns wrong columns | not started |
+| W1d.9 | DISTINCT + OFFSET applies OFFSET before dedup (`EmitSelect`); `case_sensitive_like` LIKE-prefix rewrite loses rows (`OptimizeLikeExpr`); hash join treats `1` and `1.0` as different keys; `InlineSingleUseCtes` drops a CTE still referenced by a subquery; recursive-CTE counter fast paths ignore LIMIT and overflow | not started |
+| W1d.10 | Dead planner code: `QueryJoinPlanner`, `HashJoinBuilder`, `ExternalSorter`, `TryCompileSimpleNestedLoopJoin`, `ClauseOptimizer.IsSimpleCountStar`, `ClauseOptimizer.CanUseTopKHeap`; both compiler tiers emit the same `"physical-plan compiler"` marker so tests cannot tell which tier ran | not started |
+
+Acceptance: a SQLite differential test per shape that asserts rows (not counts), plus a test that runs the fast
+path and the general path on the same data (`CLAUDE.md` engine rules).
+
+## W1e — Execution state reuse (`docs/modules/execution/`)
+
+| ID | Item | Status |
+|---|---|---|
+| W1e.1 | Stale scalar subquery on re-execution: `ExecutionFrame.SubqueryCache` survives `ResetProgram`/`BeginExecution`; re-running `SELECT y, (SELECT max(x) FROM t) FROM u` after an insert returns the old value (reproduced) | not started |
+| W1e.2 | `BindText` after `BindBlob` on the same slot writes into the caller's `byte[]` (reproduced) | not started |
+| W1e.3 | Rowid payload cache survives `Reset` and is invalidated only by `DataChangeVersion`, which moves only for DML text run on the same connection; writes from other connections do not invalidate it (`ExecuteBtreeCursorOpen`) | not started |
+| W1e.4 | Cursor reuse in `ExecuteBtreeCursorOpen` matches root page + write flag without comparing the `BTree`; the attached-database branch replaces the cursor without closing it | not started |
+| W1e.5 | After Return, `SatsaviStatement` still references a `Vdbe` already back in `VdbeObjectPool`; `Reset`/`Column*` do not check `_disposed`; `FunctionContext` keeps the old connection and registers. Pooled commands have no ownership token (relates to W1.8) | not started |
+| W1e.6 | `CloneTemplate` resets only flags; `Mem.Release` skips Null/Int Mems, so buffer references cross executions (feeds W1.1) | not started |
+| W1e.7 | `TryCacheRecordHeader` ignores `RowHeaderUsesPayloadCache` and can overwrite a shared header (not reproduced); `GetUnmatchedOuterRow` validates but has no handler; `Step` resets `_aggCount` but not `_aggSlotIndex` (32+ aggregates); `BatchOperations`, `IndexSeekBuffer` unused | not started |
+
+Fix direction (needs a design note first): give every pooled object an ownership token and reset on rent,
+make Mem ownership transitions go through one method that always releases, and key every cache by
+connection + database identity + data version.
+
+## W1c — Storage and concurrency risks (`docs/modules/storage/`; inferred, need a test first)
+
+| ID | Item | Status |
+|---|---|---|
+| W1c.1 | `Wal.Checkpoint` copies frames into the database without syncing the WAL first; under NORMAL a power cut mid-checkpoint may tear the database | not started |
+| W1c.2 | Reader/checkpoint race: `BTree.BeginTrans` refreshes the WAL snapshot before `Pager.SharedLock` registers the reader slot; a RESTART/TRUNCATE checkpoint in between leaves the reader on a reset WAL | not started |
+| W1c.3 | Group-commit stall: leader calls `FreezeWriters(Timeout.Infinite)` after releasing the writer role; an explicit transaction holding the role delays its commit indefinitely | not started |
+| W1c.4 | `DatabaseEnvironment.Environments`, `WalIndexFile.ProcessLocks`/`Handles` compare paths case-insensitively; on Linux `a.db` and `A.db` share one writer queue | not started |
+| W1c.5 | Rollback mode writer starvation: `FileLockTable` never sets PENDING on RESERVED→EXCLUSIVE | not started |
+| W1c.6 | `WalIndexFile` creates real `-shm`, `.coord-lock`, `.writer-lock` files outside the VFS (also in DELETE mode), so `FaultFileRole.WalIndex` can never be injected | not started |
+
+Each item: write the failing test (crash-point, fault-injection or concurrency) before changing code. Any fix
+touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
+
+## W2 — Agent readiness and repo hygiene
+
+| ID | Item | Status | Acceptance |
+|---|---|---|---|
+| W2.1 | Agent rules (`CLAUDE.md`, `AGENTS.md`), doc map, module docs for every area, `CODING.md`, `PROMPTS.md`, ADR index + ADR-0001, `testing.md`, `qualification/`, perf docs split, `scripts/check-{comments,doc-sizes}.sh` | done (uncommitted) | `scripts/check-doc-sizes.sh` passes; 0 broken links |
+| W2.2 | Comment migration: 2,289 comment lines (1,992 `///` XML docs, ~290 `//` and block comments). Move reasoning into module docs/ADRs area by area, then delete; then set `GenerateDocumentationFile` to false in `Directory.Build.props` (ADR-0001) | not started | `scripts/check-comments.sh --all` passes |
+| W2.3 | README linked `docs/product-release-execution-plan.md` (never committed). Release process now documented in `docs/qualification/release-gate.md`; link fixed. Remaining dead refs: `docs/performance-audit-2026-07-17.md` (scale plan) and pre-restructure `SatsaviDB.Benchmarks/...` paths in `docs/perf/allocation-review/` (kept verbatim; noted in index) | in progress | No broken doc links |
+| W2.4 | 41 nullable / xUnit1031 warnings in tests | not started | Test project builds warning-free |
+| W2.6 | CLI (`docs/modules/console.md`): `-cmd` runs a file instead of a dot command; `.tables/.schema/.indexes/.import` interpolate unescaped user input into SQL; `.dump` emits views/triggers before their tables; failing SQL exits 0 without `--bail`. Studio runs SQL on the UI thread and uses engine internals | not started | CLI fixes with tests; Studio uses only the public API |
+| W2.5 | Unused/unlisted test code: `FileDbFixture`, `AsyncFileDbFixture` unused; `tools/SatsaviDB.{FixtureGenerator,LinqAudit,ListAudit}` not in `SatsaviDB.slnx` (audits use SDK hint paths) | not started | Removed or added to the solution and building |
+
+## W3 — Release `1.0.0-preview.1`
+
+| ID | Item | Status | Acceptance |
+|---|---|---|---|
+| W3.1 | Choose and add a license (owner decision) | blocked | `LICENSE` present; `PackageLicenseExpression` set |
+| W3.2 | Run `tools/release-candidate-gate.ps1` end to end | not started | Green report attached to release notes |
+| W3.3 | Add the release fixture directory (`docs/file-format-policy.md`) | not started | New immutable fixture + manifest committed |
+| W3.4 | Release notes wording for power-loss: "simulated crash and device-loss qualified; physical power-loss qualification pending" unless physical evidence is validated | not started | Wording matches `docs/production-hardening.md` |
+| W3.5 | Package smoke and publication | blocked on W3.1 | `tools/package-smoke.ps1` green; package pushed |
+
+## W4 — Engine follow-ups
+
+| ID | Item | Status | Acceptance |
+|---|---|---|---|
+| W4.1 | `COUNT(DISTINCT …)` is now differential-tested (`9b42b06`) but still excluded from benchmark rankings (`benchmarks/SatsaviDB.Benchmarks/Harness/Program.cs`, README) | not started | Scenario restored with matching SQLite checksum |
+| W4.2 | OPT-05 deeper B-tree traversal / indexed-write I/O amplification (`docs/perf/scale-optimization/`) | deferred (needs approval) | Design reviewed first |
+| W4.3 | Decide whether an ADO.NET provider (`DbConnection`) belongs in v1 (Dapper / EF Core reach) | not started | ADR accepted or rejected |
+| W4.4 | Items from module docs' "Known issues and risks" sections | not started | Triaged into this plan |
+
+## Approval-required work (do not start without a reviewed design)
+Public async or streaming APIs; any file/WAL/index format or checksum change; transaction, locking, visibility,
+sync or durability changes; lock-free storage structures; vectorized execution; global caches with
+transaction-specific state; bulk index construction that changes failure or visibility semantics.
+
+## Recommended order
+W0 (all) → W1.1 → W1.2 → W1.4 → W2.1 → W1.5 → W2.2 (area by area, starting with Storage so durability reasoning is
+captured first) → W2.3/W2.4 → W3 → W4.

@@ -1,0 +1,72 @@
+# Execution (VDBE)
+
+**Purpose.** Runs compiled bytecode programs (`Vdbe`) produced by the compiler. One `VdbeExecutor` interprets one program at a time: it owns the register file view, opens B-tree / ephemeral / sorter / virtual cursors, produces result rows, and halts with a result code. `SatsaviStatement` is the internal statement handle that wraps a `Vdbe` plus its executor and is pooled across commands.
+
+**Folder / namespace.** `src/SatsaviDB/Execution/**`, namespace `SatsaviDB.Execution`. The pool for statements lives in `src/SatsaviDB/Infrastructure/Memory/StatementPool.cs` (namespace `SatsaviDB.Infrastructure.Memory`).
+
+**Depends on / used by.**
+- Depends on: Storage (`BTree`, `BtCursor`, `BtCursorPool`, `PersistentIndexStore`), Functions (`FunctionRegistry`, `SatsaviContext`, `SatsaviAggContext`, `BuiltinFunctions.Copy`), Infrastructure memory pools (`MemArrayPool`, `EphemeralSetPool`, `RowSetPool`, `Utf8BufferPool`, `ObjectPool<T>`), `SatsaviConnection` (schema, `ExecutionMemory`, `DataChangeVersion`, attached databases).
+- Used by: the compiler (`VdbeBuilder` builds `Vdbe`; `SqlStatementCompiler` constructs `SatsaviStatement`), `SatsaviConnection.Prepare` / `RentCachedStatement`, `SatsaviCommand`, `SatsaviDataReader`.
+
+## Sub-documents
+
+| Doc | Covers |
+|---|---|
+| [opcodes.md](opcodes.md) | `Opcode` enum, `OpcodeCatalog`, dispatch switch, peephole fast paths, `VdbeInvariantValidator`, how to add an opcode |
+| [memory-and-records.md](memory-and-records.md) | `Mem` struct, `MemFlags` ownership bits, copy semantics, record codec, UTF-8 and string caches |
+| [cursors.md](cursors.md) | `VdbeCursor`, open/seek/scan ops, row and rowid caches, ephemeral cursors |
+| [aggregation.md](aggregation.md) | `AggStep`/`AggFinal`, `GroupAgg*`, `TableAgg`, rowid-join aggregates, aggregate pools |
+| [sorting.md](sorting.md) | `SorterState`, top-K heap, spill to temp files |
+| [joins-and-windows.md](joins-and-windows.md) | Hash join table, join fast paths, moving-sum and lag/lead window ops |
+| [virtual-tables.md](virtual-tables.md) | json_each/json_tree, table functions, FTS5 / R-tree / fts5vocab cursors |
+| [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md) | Prepare, rent, step, reset, return; exactly what state survives pooling; process-wide state |
+
+## Execution model
+
+### Program
+- `Vdbe` (`Core/VdbeTypes.cs`) holds `AOp` (array of `VdbeOp`: `Opcode`, `P1`..`P3`, `P4` union, `P5`), `NOp`, register arrays `AMem` (registers) and `AVar` (bound parameters, 1-based in the API, 0-based slots), cursor array `ApCsr`, `AColName`, `PResultRow`, `Pc`, `Rc`, `ZErrMsg`, `EVdbeState`, `Db` (the `SatsaviConnection`, typed `object?`) and `Btree`.
+- `VdbeBuilder` (`Core/VdbeBuilder.cs`) emits ops, allocates registers (`AllocReg`, register 0 is unused) and cursors (`AllocCursor`), fixes up labels and calls `VdbeInvariantValidator.Validate` in `FinalizeProgram`, which sets `EVdbeState = Ready`.
+
+### States
+`VdbeState` is `Init`, `Ready`, `Run`, `Halt`.
+- `VdbeExecutor.Step` (`Core/VdbeExecutor.Lifecycle.cs`): if `Halt`, returns `(StepResult)_v.Rc` immediately. If `Init`, sets `Pc = 0`, `Run`, zeroes `_aggCount`, calls `ExecutionFrame.BeginExecution` and optionally prints the program listing (`SatsaviConnection.VdbeListing`). `Ready` falls straight into the loop.
+- `ExecutionFrame.ResetProgram` (used by `SatsaviStatement.Reset`) sets `Pc = 0`, `Rc = 0`, `NChange = 0`, `EVdbeState = Init`, `ZErrMsg = null`.
+
+### Interpreter loop
+`VdbeExecutor.ExecuteLoop` (`Core/VdbeExecutor.cs`) reads `Pc` from the program, then runs a single `switch (op.Opcode)` over `ref VdbeOp op = ref aOp[pc]`. Jumps set `pc` and `continue`; the default path is `pc = nextPc`. Most cases delegate to `Execute*` / `ShouldJump*` helpers in the partial-class files listed in [opcodes.md](opcodes.md). Per-op trace goes to stderr when `SatsaviConnection.VdbeTrace` is set.
+
+### Registers and cursors
+- Registers are `Mem` structs mutated in place by `ref` (see [memory-and-records.md](memory-and-records.md)).
+- `ExecutionFrame` (`Core/ExecutionFrame.cs`) is the executor's per-statement scratch state: function-argument buffers by arity, hash tables, subquery cache, nested prepared statements, trigger commands, `OnceFlags`, search-key buffer, `Utf8Cache`.
+- `EnsureCursor` grows `ApCsr` on demand (`Array.Resize`, new `VdbeCursor` objects).
+
+### Result rows
+- `ResultRow` / `ResultRow2` / `ResultRow3` (`Operations/VdbeExecutor.ResultOps.cs`) shallow-copy registers into `PResultRow` (obtained from `ExecutionFrame.EnsureResultRow`, rented from `MemArrayPool`), store `Pc = nextPc` and return `StepResult.Row`.
+- Shallow copy means text/blob values in `PResultRow` alias register, cursor or cache buffers (flag `Ephem` or `Static`). They are valid only until the next `Step` on this statement. Several fast paths write straight into `PResultRow[0]` (for example `ExecuteColumn` when the next op is a one-column `ResultRow`).
+- `SatsaviStatement.Column*` read `PResultRow`. `ColumnUtf8Span` returns a span into the aliased buffer (zero copy).
+
+### Halting and errors
+- `Opcode.Halt`: on `P1 == 0` commits unless `NoAutoCommit` or the connection is in an explicit transaction; commit failure rolls back and returns `StepResult.Error` with `ZErrMsg = "commit failed: ..."`. On `P1 != 0` it rolls back and returns `Error`, with `ZErrMsg` from `P4.Z`. Deferred foreign-key halts increment `DeferredFkViolations` and continue.
+- Falling off the end of the program sets `Halt`, `Rc = 0`, returns `Done`.
+- Unknown opcode in the switch: `ZErrMsg = "Unimplemented opcode: X"`, `Halt`, `Rc = 1`, `Error`.
+- Exceptions (`SatsaviException` and others) propagate out of `Step`. Only `ResultCode.NoMem` exceptions force `EVdbeState = Halt` (`VdbeExecutor.Step` catch filter). In the `finally`, if the state is `Halt`, aggregate state, hash tables and group-agg states are cleaned.
+- `StepResult` values: `Row = 100`, `Done = 101`, `Error = 1`, `Busy = 5`, `Misuse = 21`. Public error codes come from `SatsaviStatement.ErrorCode` (`Rc & 0xFF`) and `ExtendedErrorCode` (`Rc`).
+
+## Statement lifecycle (summary)
+
+1. Prepare: `SatsaviConnection.Prepare` either compiles (`CompileStatement` returns `new SatsaviStatement(vdbe)` from the compiler) or, for cacheable SQL, clones a cached template (`Vdbe.CloneTemplate`) and calls `RentCachedStatement`, which sets `Btree`, `Db`, `Pc`, `Rc`, `NChange`, `EVdbeState = Init`, `ZErrMsg` and calls `StatementPool.Rent`.
+2. Bind: `SatsaviCommand.BindParameters` calls `BindInt64` / `BindText` / ... on `AVar`.
+3. Step: `SatsaviDataReader.Read` or `SatsaviCommand.ExecuteNonQuery/ExecuteScalar` call `Step` until `Done` or `Error`.
+4. Reset: `SatsaviStatement.Reset` ends an implicit read transaction, calls `ExecutionFrame.ResetProgram`, and zeroes `SatsaviConnection.Changes`.
+5. Return: `SatsaviCommand.ReleaseCompiled` calls `StatementPool.Return`, which calls `PrepareForPoolStorage` and stores the statement in the `[ThreadStatic]` slot or the shared stack.
+
+Full detail, including the field-by-field survival list, is in [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md).
+
+## Tests
+`tests/SatsaviDB.Tests/Execution/*` (for example `StatementPoolTests`, `ExecutionFrameTests`, `VdbeHotPathTests`, `VdbeInvariantValidatorTests`, `VdbeOpcodeCatalogTests`, `MemStructTests`, `SorterAndWindowTests`, `HashJoinTests`, `EphemeralCursorStoreTests`), plus `tests/SatsaviDB.Tests/Performance/*` allocation and regression tests and the SQL-level suites in `tests/SatsaviDB.Tests/Sql/*`.
+
+## Known issues and risks (headline)
+See each sub-doc. The most serious:
+- Cross-connection value corruption through Mems whose ownership flags are overwritten while `Z` is kept, reproduced (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)).
+- `BindText` writes into a caller-owned `byte[]` previously bound with `BindBlob`, reproduced (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)).
+- A scalar subquery result is reused across re-executions of the same prepared command, reproduced (see [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md#known-issues-and-risks)).

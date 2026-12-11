@@ -1,0 +1,152 @@
+# Pager and page cache
+
+**Purpose.** `Pager` owns the database file handle, the page cache, file
+locks, the transaction state machine, savepoints, and the choice between WAL
+and rollback journaling. It is the only component that writes database pages
+to the main file during a transaction.
+
+**Folder / namespace.** `src/SatsaviDB/Storage/Pager/` (`Pager.cs`,
+`PageCache.cs`, `PagerState.cs`, `IPagerCache.cs`, `PagerCrashInjection.cs`,
+`HybridPageCache.cs`), namespace `SatsaviDB.Storage`.
+
+**Depends on / used by.** Uses `IVirtualFileSystem`/`IVirtualFile`, `Wal`,
+`Bitvec`. Used only through `BtShared.Pager` by `BTree`, and directly by
+`SatsaviConnection` for busy timeout and lock-contention metrics.
+
+## Invariants
+
+- **No spill.** `Pager.Open` creates `new PCache()` with `xStress = null`.
+  `PCache.MakeDirty` removes a page from the LRU, `PCache.Evict` only
+  recycles the LRU head, and pinned pages (`RefCount > 0`) are not on the LRU.
+  Therefore dirty or pinned pages are never evicted; if every page is dirty or
+  pinned the cache simply grows past `_nMax`. The main file is not written
+  until commit.
+- **Main-file writers are limited to**: `Pager.WriteDirtyPages` (rollback
+  commit), `Pager.ApplyJournalRecords` (rollback and hot-journal recovery),
+  `Wal.Checkpoint` (copy-back), and `Pager.BackupTo` (reads only; writes the
+  destination).
+- **One before-image per page per transaction.** `Pager.Write` calls
+  `JournalPage` before setting `PageFlags.Writeable` and `MakeDirty`;
+  `JournalPage` skips pages already set in `_pInJournal` (`Bitvec`). See
+  [rollback-journal.md](rollback-journal.md).
+- **Page 1 carries the committed size.** Both commit paths stamp `_dbSize`
+  into header bytes 28-31 of page 1 if page 1 is dirty (`WriteDirtyPages`,
+  `WritePagesThroughWal`).
+- **Dirty list is written in page-number order.** `PCache.DirtyList` merge-sorts
+  the dirty list by `Pgno` before every commit write.
+- **Memory databases keep everything in cache.** For `OpenFlags.Memory` the
+  pager never opens a file, sets state `Reader` and lock `Exclusive` up front,
+  opens the cache non-purgeable, and uses copy-on-write snapshots
+  (`TakeWriteSnapshot` / `RestoreSnapshot`) for rollback instead of a journal.
+
+## Key types
+
+| Type | File | Role |
+|------|------|------|
+| `Pager` | `Pager.cs` | File, cache, locks, state machine, journal, WAL handle, checkpoint, backup |
+| `PagerState` | `PagerState.cs` | `Open`, `Reader`, `Writer_Locked`, `Writer_CacheClean` (unused), `Writer_Dbmod` (unused), `Writer_Finished`, `Error` |
+| `JournalMode` | `PagerState.cs` | `Delete`(0) `Persist`(1) `Off`(2) `Truncate`(3) `Memory`(4) `Wal`(5) |
+| `PagerFlags` | `PagerState.cs` | Synchronous level (OFF/NORMAL/FULL/EXTRA), `FullFsync`, `CacheSpill` (no effect) |
+| `PagerSavepoint` | `PagerState.cs` | Page-count, journal offset, `PageSnapshot` (cache write snapshot) |
+| `PgHdr` | `PageCache.cs` | One cached page: data rented from `ArrayPool<byte>.Shared`, flags, refcount, dirty/LRU links, `FileReadEpoch`, `BtPageHelper` |
+| `PCache` | `PageCache.cs` | `IPagerCache` implementation: dictionary by page number, LRU of clean unpinned pages, dirty list, write-snapshot pool (max 32) |
+| `IPagerCache` | `IPagerCache.cs` | Cache contract |
+| `HybridPageCache` | `HybridPageCache.cs` | Wrapper around `PCache` that allocates an unused `UnmanagedMemoryPool`; never instantiated |
+| `PagerCrashInjection` | `PagerCrashInjection.cs` | Test hook that throws at named `PagerCrashPoint`s |
+
+## Flow
+
+**Read path.** `Pager.SharedLock` (from `Open` state): obtain SHARED; bump
+`_fileReadEpoch`; read header state if no WAL is open
+(`ReadDatabaseHeaderState`: version, schema-format and page-size checks); open
+`<db>-wal` if it exists (switches journal mode to WAL); register a WAL reader
+slot; in rollback modes run `RecoverFromJournalIfNeeded` and re-read the
+header. `Pager.Get(pgno)`:
+- WAL open: fetch or create the cache entry; if not dirty and not loaded, read
+  from the WAL snapshot (`Wal.Read`) or else the file. Loaded pages are kept
+  until the BTree clears the cache on snapshot change.
+- No WAL: clean pages whose `FileReadEpoch` differs from the current epoch are
+  re-read from the file, so each new shared lock re-validates every page it
+  touches.
+
+**Write path.** `Pager.Write(pg)` -> `Begin` if needed (rollback: RESERVED
+lock; WAL: no file lock), snapshot capture for memory DB/savepoints, journal
+the before-image, mark writable and dirty.
+
+**Commit.** `CommitPhaseOne(noSync)` -> WAL path (see [wal.md](wal.md)) or
+rollback path (see [rollback-journal.md](rollback-journal.md)); state becomes
+`Writer_Finished`. `CommitPhaseTwo` cleans the cache, finalises the journal
+(delete/truncate/zero header), releases all locks (and the WAL reader slot),
+and returns to `Open` (`Reader` for memory DBs).
+
+**Rollback.** File DBs replay the journal (`PlaybackJournal`) — which also
+restores cached pages — then delete it; memory DBs restore the transaction
+write snapshot. `_dbSize` reverts to `_dbOrigSize`.
+
+**Savepoints.** `OpenSavepoint`/`BeginNamedSavepoint` take a `PCache` write
+snapshot; pages are copied into every open snapshot the first time they are
+written after it (`CaptureWriteSnapshots`, also from `TruncateImage` and
+`MovePage`). Rolling back restores from the snapshot, so journal playback is
+only a fallback when no snapshot exists.
+
+**Locks.** `ObtainLock` retries `IVirtualFile.Lock` on `Busy` with the busy
+handler or a sleep loop (1-5 ms steps up to `_busyTimeoutMs`), counting
+contention. `UnlockDb(None)` also disposes the WAL reader registration.
+
+**Checkpoint and backup.** `Pager.Checkpoint` takes RESERVED, refreshes the
+WAL snapshot, runs `Wal.Checkpoint`, then drops back to SHARED. `BackupTo`
+takes EXCLUSIVE, checkpoints the WAL (mode 0), fsyncs, copies the file in
+128 KiB chunks to the destination and fsyncs it.
+
+## Page cache details
+
+| Property | Value / behaviour |
+|----------|-------------------|
+| Key | `uint` page number (per pager instance) |
+| Capacity | `_nMax` default 2,000; `SatsaviConnection` sets `_pageCacheSizePages` (default 2,000) via `BTree.SetCacheSize`; `SetCacheSize` evicts down to the new limit when purgeable |
+| Eviction | LRU of clean, unpinned pages; recycled `PgHdr` reused via `PrepareForReuse` |
+| Invalidation | `Pager.ClearCache` (snapshot change, checkpoint), `InvalidateCachedPage`, `TryInvalidateIncrementalWalPages`, `Truncate` |
+| Buffers | Page data rented from `ArrayPool<byte>.Shared` and returned on drop/clear (`PgHdr.Return`) |
+| Thread-safety | None. Every member is unsynchronized; one connection (one pager) must be used by one thread at a time. Only the metric counters on `Pager` use `Interlocked` |
+| Stats | `NHit`, `NMiss`, `NWrite`, evictions, dirty count (`GetOperationalMetrics`) |
+
+## Process-wide state
+
+| Field | Holds | Cleared by | Notes |
+|-------|-------|-----------|-------|
+| `PagerCrashInjection.s_shouldCrash` | Test predicate | `PagerCrashInjection.Clear` | Global to the process: when set, every pager in the process can throw, and `Wal.Write`/`WriteBatch` switch to split header/data writes |
+
+Everything else in the pager is per instance.
+
+## Tests
+
+`tests/SatsaviDB.Tests/Storage/PageCacheLifecycleTests.cs`,
+`PageCacheTinyCacheDatabaseTests.cs`, `MemoryDatabaseStorageTests.cs`;
+`tests/SatsaviDB.Tests/Durability/PagerCrashInjectionTests.cs`,
+`PagerCrashRecoveryTests.cs`, `StorageRecoveryTests.cs`,
+`TransactionErrorHandlingTests.cs`.
+
+## How to change it
+
+- Keep main-file writes inside the listed functions; any new path that writes
+  the main file before commit breaks rollback-journal recovery.
+- Adding a crash boundary: add a `PagerCrashPoint` value and a
+  `PagerCrashInjection.MaybeCrash` call, then cover it in
+  `PagerCrashInjectionTests`/`PagerCrashRecoveryTests`.
+- Gate: `tools/durability-gate.ps1`, then `tools/storage-soak.ps1`.
+
+## Known issues and risks
+
+- **Large transactions are fully memory resident.** With no spill, every dirty
+  page stays in `PCache` until commit regardless of `cache_size`
+  (`PCache.Fetch` allocates a new `PgHdr` when `Evict` returns null).
+- `PagerFlags.CacheSpill`, `SetSpillSize`, `SetMmapLimit`, `MaxPageCount`,
+  `Sync(superJournal)` arguments and `PagerState.Writer_CacheClean` /
+  `Writer_Dbmod` have no behaviour.
+- `HybridPageCache` (and the `UnmanagedMemoryPool` it creates) is dead code:
+  no `new HybridPageCache` exists in `src/`.
+- `Pager.DataVersion` returns the page count, so it does not change when a
+  commit modifies pages without growing the file.
+- `Pager.Checkpoint` ends with `UnlockDb(LockType.Shared)` even when the pager
+  was in `Open` state, leaving a SHARED file lock held until the next
+  transaction end.

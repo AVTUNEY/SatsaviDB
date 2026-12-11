@@ -1,0 +1,154 @@
+# B-tree
+
+**Purpose.** Stores rowid tables (integer-key B+trees with data in leaves) and
+index trees (blob-key trees whose key is the whole record) inside pager pages.
+Exposes cursors for seek/scan/insert/delete, transaction entry points that
+forward to the pager, meta-value access on page 1, and `PRAGMA
+integrity_check`.
+
+**Folder / namespace.** `src/SatsaviDB/Storage/BTree/`, namespace
+`SatsaviDB.Storage`. `BTree` is a partial class split across `BTree.cs`,
+`BTree.Transactions.cs`, `BTree.PageAllocator.cs`, `BTree.CursorNav.cs`,
+`BTree.Serialization.cs`, `BTreeBalance.cs`; cursor operations are extension
+methods on `BtCursor` in `BTree.CursorExtensions.cs` (class `BtCursorExt`).
+
+**Depends on / used by.** Depends on `Pager` (pages, write intent, commit).
+Used by the VDBE cursor opcodes, `PersistentIndexStore`, and
+`SatsaviConnection` (open, checkpoint, snapshot refresh, writer attach).
+
+## Invariants
+
+- **Every mutation calls `Pager.Write` on the page first.** `BtCursorExt.Insert`,
+  `Delete`, `TryOverwriteLocalPayload`, `ReclaimEmptyLeaf`, `GrowRoot`,
+  `SplitAndInsert`, `InsertIntoInteriorPage`, `AllocatePage`, `FreePage`,
+  `BTree.UpdateMeta` all call `bt.Pager.Write(...)` before touching bytes. This
+  is what journals the before-image (rollback mode) and puts the page on the
+  dirty list.
+- **Page 1 is written whenever the freelist or page count changes** in rollback
+  mode (`AllocatePage` writes page 1 when `!Pager.UsesWal`; `FreePage` always
+  writes it). In WAL mode the page count travels in the commit frame instead.
+- **Maximum depth 20** (`BTreeConstants.MaxDepth`); `MoveToChild` returns
+  `Corrupt` beyond it; `IntegrityChecker` reports it.
+- **Freelist and overflow pointers are range-checked** against `BtShared.NPage`
+  (`AllocatePage`, `FreeCellOverflow`, `ReadOverflow`, `CheckOverflowChain`) and
+  overflow walks are bounded by `NPage` to stop cycles.
+- **Snapshot change trips every cursor.** `BTree.RefreshReadSnapshot` and
+  `RefreshWriterSnapshot` call `TripAllCursors(Abort)` and drop page 1 when the
+  WAL snapshot changes (see [concurrency-and-locking.md](concurrency-and-locking.md)).
+- **In-memory databases never clear the page cache on refresh**
+  (`RefreshReadSnapshot` returns early when `Pager.IsMemdb`): the cache is the
+  database.
+
+## Key types
+
+| Type | File | Role |
+|------|------|------|
+| `BTree` | `BTree.cs` et al. | Per-connection handle; open, meta, transactions, checkpoint, integrity check |
+| `BtShared` | `BTreeTypes.cs` | Pager, page 1, page size/usable size, local limits, `NPage`, cursor list, schema |
+| `MemPage` | `BTreeTypes.cs` | Parsed view of one page (`Data` aliases `PgHdr.Data`); cached on `PgHdr.BtPageHelper` |
+| `BtCursor` | `BTreeTypes.cs` | Path stack `ApPage`/`AiIdx`, current page/index, cached cell info |
+| `CellInfo` | `BTreeTypes.cs` | Parsed cell: key, payload size, local size, cell size |
+| `KeyInfo` | `BTreeTypes.cs` | Index comparison; `Comparer` delegate compares encoded records |
+| `BtCursorPool` | `BTreeTypes.cs` | Per-owner cursor object pool (capacity 64), not thread-safe |
+| `Bitvec` | `Bitvec.cs` | Sparse page bitmap used by the pager (`_pInJournal`, `PagerSavepoint.InSavepoint`) |
+| `RowSet` | `RowSet.cs` | Sorted, deduplicated rowid list used by execution RowSet opcodes |
+
+## Flow
+
+**Open.** `BTree.Open` maps flags to pager open flags (`OpenFlags.Memory`, or
+`ReadWrite|Create|MainDb`), calls `Pager.Open`, and sets
+`BtSharedFlags.NoWal` for memory/no-journal databases. Page 1 is parsed lazily
+by `LockBtree`, which validates the magic, reads page/usable size and
+`NPage` (header value, raised to the pager page count if larger), and computes
+local limits. On an empty file the first write transaction calls
+`InitDatabasePage` (see [file-format.md](file-format.md)).
+
+**Transactions** (`BTree.Transactions.cs`). `BeginTrans(wrflag)` refreshes the
+read snapshot (unless `AcquireStatementSnapshot` already did), takes the pager
+shared lock, and for writes calls `Pager.Begin` and then
+`RefreshReadSnapshot(forceCacheReload: true)` unless the connection was marked
+cache-safe by `DatabaseEnvironment.Attach` (`PrepareWriterBegin`). `Commit` =
+`CommitPhaseOne` + `CommitPhaseTwo`. `Rollback` trips cursors; for memory DBs
+it also drops page 1 and re-reads the page count. Savepoints forward to the
+pager. `SetJournalMode(WAL)` commits an empty write transaction then
+`Pager.OpenWal`; leaving WAL calls `Pager.CloseWal`.
+
+**Seek / scan.** `TableMoveto`, `BlobMoveto`, `TableSeekLowerBound`,
+`BlobSeekLowerBound`, `First`, `Last`, `Next`, `Previous`. Page access goes
+through `GetPage` -> `Pager.Get` -> `ParsePage`. `Payload` copies local bytes and
+follows the overflow chain.
+
+**Insert** (`BtCursorExt.Insert`). Repositions if `HasStalePageMetadata`;
+seeks unless told to use the current position; marks the leaf writable; tries
+in-place overwrite when sizes match and no overflow is involved; otherwise
+drops the old cell (freeing its overflow chain), builds the new cell
+(`BuildCellInto`, writing overflow pages first), and inserts. If the page is
+full (`ResultCode.Full`) it calls `BalanceAndInsert`.
+
+**Balance** (`BTreeBalance.cs`). Not SQLite's three-sibling balance: a full
+page is split into two. If the full page is the root, `GrowRoot` first copies
+the root into a new child and turns the root into an interior page pointing at
+it. `SplitAndInsert` collects all cells plus the new one, chooses a split
+(`ChooseLeafSplit`: append at end keeps the old page full and starts a new
+right page; insert at index 0 is symmetric; otherwise split by encoded bytes),
+rewrites the left page in place, writes the right sibling to a newly
+allocated page, and inserts a divider into the parent. For leaves the divider
+key is the first key of the right page; for interior splits the last left
+cell is promoted. Parent overflow recurses through `SplitAndInsertInterior`.
+
+**Delete.** `BtCursorExt.Delete` frees the cell's overflow chain, drops the
+cell into the freeblock chain, and if a non-root leaf becomes empty calls
+`ReclaimEmptyLeaf`, which removes the separator from the parent, frees the
+leaf, cascades up through childless parents, and may `TryCollapseRoot` (copy
+the only child back into the root when it fits). Underfull non-empty pages are
+not merged.
+
+**Drop/clear.** `DropTable` is `ClearTable` (delete every row through a
+cursor); the root page itself is not freed (`moved` is always 0).
+
+**Integrity check.** `BTree.IntegrityCheck(roots, ...)` walks each root,
+checking page range, depth, double references, header/cell-pointer bounds,
+content start, strictly increasing integer keys, child pointers and overflow
+chains. It does not verify the freelist or that every page is reachable.
+
+## Process-wide state
+
+None in this folder. `BtCursorPool` instances are owned by execution objects
+(`Execution/Core/VdbeTypes.cs`). `BtShared.Mutex` exists but is per handle.
+
+## Tests
+
+`tests/SatsaviDB.Tests/Storage/`: `BTreeIntegrityCheckTests`,
+`BTreeSeekTests`, `BlobKeyBTreeTests`, `BulkInsertTests`,
+`CompositeIndexAndBatchSeekTests`, `FreeSpaceReclamationTests`,
+`LargeRecordOverflowTests`, `MemoryDatabaseStorageTests`,
+`ProductionStorageTests`. Corruption handling:
+`tests/SatsaviDB.Tests/Durability/SchemaCorruptionTests.cs`.
+
+## How to change it
+
+- Any new mutating path must call `Pager.Write(page.DbPage)` before modifying
+  `page.Data`, and must reset `cur.HasCachedCellInfo`.
+- Cell or page-header layout changes are file-format changes: follow
+  [file-format.md](file-format.md) "How to change it".
+- Run the storage tests above, `tools/durability-gate.ps1` (crash points cover
+  pages written by balance), and `PRAGMA integrity_check` based tests.
+
+## Known issues and risks
+
+- **Rowids at or above 2^56, and all negative rowids, do not round-trip.**
+  `BTree.WriteVarInt` (`BTree.Serialization.cs`) emits up to nine 7-bit groups
+  with the least significant 7 bits last, while `ReadVarInt64` treats the ninth
+  byte as 8 full bits. Reproduced through the public API (file and
+  `:memory:`): `INSERT INTO t VALUES(-1, ...)` reads back as rowid `-129`, `-2`
+  as `-130`, `long.MinValue` as `0`, `72057594037927936` as
+  `144115188075855872`. The same writer is used for interior divider keys
+  (`BuildInteriorDividerCell`), index record headers
+  (`PersistentIndexStore`) and the execution record codec
+  (`VdbeExecutor.RecordCodec.cs`), but header/serial-type values there are
+  small. No test in `tests/` inserts a negative or very large rowid.
+- `IntegrityChecker` never walks the freelist, so leaked pages and freelist
+  cycles are not detected.
+- `DropTable` leaves the root page allocated (`BTree.DropTable`).
+- Split policy never merges underfull pages, so delete-heavy workloads leave
+  sparse pages until the leaf becomes completely empty.

@@ -1,0 +1,100 @@
+# CI workflows
+
+Two GitHub Actions workflows live in `.github/workflows/`. All jobs use
+`actions/checkout@v4` and `actions/setup-dotnet@v4` with `dotnet-version: '10.0.x'`.
+
+## Status (open issue)
+
+| Workflow | File | GitHub state | Last run |
+| --- | --- | --- | --- |
+| `production-gates` | `production-gates.yml` | `disabled_manually` | 2026-07-18 (push to `main`, success) |
+| `power-loss-qualification` | `powerloss-qualification.yml` | active | none listed by `gh run list` |
+
+Because `production-gates` is disabled, pushes, pull requests, and the nightly
+schedule run no gates. Re-enable it with `gh workflow enable production-gates`
+(Unverified: whether it was disabled deliberately, for example to save runner
+minutes, is not recorded in the repository). Until then, run
+`tools/release-candidate-gate.ps1` locally before merging.
+
+## `production-gates.yml`
+
+Triggers: `push` to `main`, every `pull_request`, `schedule` cron `17 2 * * *`
+(02:17 UTC daily), and `workflow_dispatch`.
+
+| Job | Runs on | Timeout | When | What it runs |
+| --- | --- | --- | --- | --- |
+| `package-contract` | ubuntu | 15 min | always | `dotnet restore SatsaviDB.slnx`; `tools/package-smoke.ps1 -Configuration Release -NoRestore` |
+| `native-cli` | ubuntu, macOS, Windows (`fail-fast: false`) | 20 min | always | `tools/native-cli-smoke.ps1 -Configuration Release` |
+| `durability` | ubuntu, macOS, Windows (`fail-fast: false`) | 20 min | always | Full test suite; power-cut smoke; OS-specific shared-WAL filter (below) |
+| `file-performance` | ubuntu | 15 min | always | `tools/production-benchmark-gate.ps1 -SkipTiming` |
+| `randomized-correctness` | ubuntu | 45 min | always | `tools/hardening-campaign.ps1 -NoBuild` (5 seeds x 2000 on push/PR; 100 x 10000 on schedule/dispatch) |
+| `storage-soak` | ubuntu | 75 min | schedule, dispatch | `tools/storage-soak.ps1 -DurationMinutes 60 -NoBuild` |
+| `ext4-device-loss` | ubuntu | 30 min | schedule, dispatch | Docker image build, then `tools/docker-powercut-campaign.ps1` six times |
+
+### `durability` job steps
+
+1. `dotnet restore SatsaviDB.slnx`.
+2. `dotnet test tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-restore --blame-hang --blame-hang-timeout 2m`
+   (the comment notes Windows runners can be silent for over 30 s in a valid
+   bulk-storage test).
+3. `tools/powercut-campaign.ps1 -Iterations 2 -NoBuild` for `delete`,
+   `truncate`, `wal`.
+4. Non-Windows filter: `SeededProcesses_WritersReadersAndCheckpointsPreserveEveryCommit`,
+   `SeededHardKillCampaign_AlwaysReopensWithIntegrity`,
+   `HardKill_AfterAcknowledgedCommits`, `WalIoFaultTests`, `WalIndexFileTests`.
+5. Windows filter: `WriterLock_SerializesIndependentIndexHandles`,
+   `WalCommit_FromSecondProcess_BecomesVisibleToExistingConnection`,
+   `HardKill_AfterAcknowledgedCommits`, `WalCrashRecoveryTests`,
+   `WalIoFaultTests`.
+
+### `ext4-device-loss` job
+
+Builds `tools/powercut-docker/Dockerfile` as `satsavidb-powercut:ci`, then runs
+100 cuts each with evidence in `${{ runner.temp }}/powercut`:
+
+| Filesystem | Journal | Seed |
+| --- | --- | --- |
+| ext4 | delete | 915000 |
+| ext4 | truncate | 916000 |
+| ext4 | wal | 917000 |
+| xfs | delete | 918100 |
+| xfs | truncate | 918200 |
+| xfs | wal | 918300 |
+
+The job does not upload the evidence directory.
+
+## `powerloss-qualification.yml` (`power-loss-qualification`)
+
+Trigger: `workflow_dispatch` only, input `iterations` (required, default
+`10000`, cuts per filesystem and journal mode).
+
+Job `linux-device-loss` (ubuntu, 360 min, `fail-fast: false`), matrix:
+
+| Filesystem | Journal | Seed |
+| --- | --- | --- |
+| ext4 | delete | 920100 |
+| ext4 | truncate | 920200 |
+| ext4 | wal | 920300 |
+| xfs | delete | 921100 |
+| xfs | truncate | 921200 |
+| xfs | wal | 921300 |
+
+Steps: build image `satsavidb-powercut:qualification`; run
+`tools/docker-powercut-campaign.ps1 -Filesystem <fs> -JournalMode <j> -Iterations <n> -Seed <s> -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild`;
+always upload `${{ runner.temp }}/powercut` as artifact
+`powercut-<fs>-<journal>` with 30-day retention.
+
+The output is simulated device-loss evidence. To turn it into a manifest, use
+`tools/new-device-loss-manifest.ps1` on the downloaded artifacts (see
+[powerloss.md](powerloss.md)); no workflow does this.
+
+## Gaps
+
+- `production-gates` disabled (above).
+- No workflow runs `tools/release-candidate-gate.ps1`, `tools/durability-gate.ps1`
+  (its tests are included in the `durability` job's full-suite run),
+  `tools/scale-qualification.ps1`, `tools/perf-summary.ps1`, the audit tools, or
+  any evidence validation.
+- Timing budgets in `production-benchmark-gate.ps1` are never enforced in CI
+  (`-SkipTiming`).
+- No job caches NuGet packages or publishes test results (`.trx`).

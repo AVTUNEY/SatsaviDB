@@ -1,0 +1,69 @@
+# Sources: VALUES, table-valued functions, subqueries, views and CTEs
+
+**Purpose.** Opens or materialises every FROM item that is not a plain b-tree scan: `VALUES` lists, table-valued functions (TVFs), derived tables, views, CTEs (including recursive ones), and R-tree/FTS5 virtual tables. Tier 1 has single-source projection emitters; tier 2 materialises sources into ephemeral cursors before the main loop.
+
+**Folder / namespace.** `src/SatsaviDB/Compiler/Planning/Sources/`, namespace `SatsaviDB.Compiler`.
+
+**Depends on / used by.** Used by `PhysicalPlanCompiler.TryCompile` and `PhysicalSelectCompiler.EmitSelect`. Uses `MetadataCompiler.MakeSubSelectTableInfo`/`MakeStubTable`, `StatementSerializer` (SQL text round-trip), `Parser` (views), runtime opcodes `OpenEphemeral`, `SubQueryEval`, `TvfOpen`, and R-tree filter emission (`EmitRTreeFilterIfNeeded`). `SetupDmlCtes` is also called by DML compilers.
+
+## Key types
+
+| Type / method | File | Role |
+|---|---|---|
+| `TryCompileValuesSourceProjection` | `PhysicalPlanCompiler.ValuesSource.cs` | Tier 1: `SELECT ... FROM (VALUES ...)` materialised then projected |
+| `TryCompileTableValuedFunctionCountStar`, `TryCompileTableValuedFunctionProjection` | `PhysicalPlanCompiler.TableValuedFunctionSource.cs` | Tier 1: only `json_each`, `json_tree`, `jsonb_each`, `jsonb_tree`, `generate_series`, `pragma_table_info`, `pragma_table_xinfo` (`IsSupportedPhysicalTableValuedFunction`) |
+| `TryCompileSubquerySourceProjection` | `PhysicalPlanCompiler.SubquerySource.cs` | Tier 1: projection over one derived table |
+| `TryCompileConstantDerivedTableProjection` | `CodeGeneration/PhysicalPlanCompiler.ConstantRow.cs` | Tier 1: derived table of constants, no cursor |
+| `PreparePhysicalSources` / `PhysicalSourceSetup` | `PhysicalSelectCompiler.SourceSetup.cs` | Tier 2: assigns cursors, registers tables in `CompileContext`, queues opens |
+| `MaterializePhysicalSources` | `PhysicalSelectCompiler.SourceMaterialization.cs` | Tier 2: opens tables, fills VALUES, records TVF args, emits `SubQueryEval` for derived tables and views |
+| `MaterializePhysicalCtes`, `RewriteCteSourceCursors` | `PhysicalSelectCompiler.CteMaterialization.cs` | Tier 2: CTEs into ephemeral cursors |
+| `CompileRecursiveCte`, `TryCompileRecursiveCounter*`, `SetupDmlCtes` | `PhysicalSelectCompiler.Compiler.Cte.cs` | Recursive CTE loop, arithmetic fast paths, DML CTEs |
+| `EmitRTreeFilterIfNeeded`, `ExtractRTreeBounds` | `PhysicalSelectCompiler.Compiler.RTree.cs` | Push numeric bounds from WHERE into an R-tree cursor |
+
+## Flow (tier 2)
+
+1. `PreparePhysicalSources` walks `sel.From` in order and gives each item a cursor and end label:
+   - VALUES -> synthetic `TableInfo` (`column1..N` unless `ValuesColumns`), queued in `PendingValues`.
+   - Name that matches a CTE in `sel.Ctes` -> stub table, no open (wired later).
+   - View (`table.IsView` with `ViewSql`) -> `ViewSql` is re-parsed with `Parser.ParseSelect` on every compile and queued as a sub-select.
+   - Unknown table -> `SatsaviException("no such table: ...")`.
+   - Derived table -> queued in `PendingSubSelects`. TVF -> `PendingTvfs`.
+2. `EmitSelect` jumps past the `Init`, emits `Transaction`, then `MaterializePhysicalCtes`, then `MaterializePhysicalSources`.
+3. Non-recursive CTE: `OpenEphemeral`, serialise the body with `StatementSerializer.SelectToSql` (prefixed with `WITH` and every earlier CTE so later CTEs can see them), emit `SubQueryEval cursor, sql`, then `RewriteCteSourceCursors` repoints every `CompileContext.Tables` entry whose table name or alias equals the CTE name.
+4. Recursive CTE (`CompoundOp.UnionAll`, `Prior != null`, step FROM references the CTE): `CompileRecursiveCte` opens an ephemeral cursor for the CTE and compiles the seed and step selects inline in the same program (step iteration details not traced for this doc).
+5. Derived tables and views: `SubQueryEval` with re-serialised SQL. At run time `VdbeExecutor.GetOrPrepareStatement` compiles that SQL through `SatsaviConnection.GetOrPrepareSubquery` (no plan cache) and keeps it per executor frame.
+6. TVFs inside joins are opened per outer row in the join loop (`TvfOpen` with freshly compiled args), see [joins.md](joins.md).
+
+Before any of this, `QueryOptimizer` may already have inlined a single-use CTE or flattened a simple derived table into the outer query ([access-paths.md](access-paths.md)).
+
+### Recursive counter fast paths
+`TryCompileRecursiveCounterMax`, `...Sum`, `...Projection` run first in `EmitSelect`. They match `WITH RECURSIVE c(x) AS (SELECT <int> UNION ALL SELECT x + <int> FROM c WHERE x < | <= <int>)` with exactly one CTE and an outer `SELECT max(x)`, a sum (`TryGetRecursiveCounterSumKind`, plain or squared), or a plain projection, and compute the answer at compile time (`ComputeRecursiveCounterMax`, `TryComputeRecursiveCounterSum` with `BigInteger` and range checks).
+
+## Invariants
+
+- Every source contributes exactly one `(cursor, endLabel)` to `CursorMap`, in FROM order; join code indexes `sel.From[i]` and `cursorMap[i]` in parallel.
+- Derived tables, views and CTE bodies are compiled as separate statements from SQL text, so they cannot reference outer-query columns. The serialiser must round-trip every construct they contain.
+
+## Process-wide state
+
+None in this folder.
+
+## Tests
+
+`Sql/SubqueryTests.cs`, `Compiler/QueryOptimizationTests.cs` (CTE inlining, recursive CTE), `Sql/WindowTests.cs` (recursive CTE inputs), `Sql/VirtualTableTests.cs`, `Sql/JsonStreamingCursorTests.cs`, `Sql/FtsIndexTests.cs`, `Compiler/PhysicalPlanCompilerTests.cs` (VALUES, TVF, constant derived tables).
+
+## How to change it
+
+- New TVF in tier 1: add it to `IsSupportedPhysicalTableValuedFunction` and `TryBuildSupportedTableValuedFunctionTable`; tier 2 handles any TVF the runtime knows.
+- New source kind: extend `PreparePhysicalSources` and `MaterializePhysicalSources`, `SelectPlanBuilder.BuildPhysicalSource`, and `PlanInvariantValidator.CollectOuterJoinKinds`.
+- If you add syntax that can appear inside a derived table or CTE, make sure `StatementSerializer.SelectToSql` emits it, or the materialised copy will silently differ.
+
+## Known issues and risks
+
+All reproduced with the Release build unless marked.
+- **Recursive CTE LIMIT ignored by the counter fast paths.** `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 100 LIMIT 5) SELECT max(x) FROM c` returns 100 (SQLite: 5). `TryGetRecursiveCounterSpec` never checks `Limit`/`Offset` on the step select. (The general path also returned 100 rows for `SELECT x`, so recursive-CTE LIMIT appears unsupported overall.)
+- **Counter overflow.** Seed 9223372036854775800 step 3 bound `< 9223372036854775807` returns -9223372036854775807 from `ComputeRecursiveCounterMax` (unchecked `long` arithmetic). SQLite overflows to REAL.
+- **Alias shadowing a CTE.** `WITH x AS (SELECT 1 AS a) SELECT x.a FROM t AS x` returns 1 (from the CTE) instead of t's value: `RewriteCteSourceCursors` matches on alias as well as table name.
+- **`UNION` recursive CTE unsupported.** `WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT x+1 FROM c WHERE x<3) SELECT x FROM c` fails with "no such table: c": `MaterializePhysicalCtes` only recognises `CompoundOp.UnionAll` as recursive.
+- **Inlined CTE referenced elsewhere** fails with "no such table" ([access-paths.md](access-paths.md)).
+- **Per-compile view parsing and runtime subquery compilation.** Views are re-parsed on each tier-2 compile, and every derived table/CTE body is compiled again per execution frame outside the plan cache. Performance only.

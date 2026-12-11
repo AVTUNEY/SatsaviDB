@@ -1,0 +1,117 @@
+# Binding
+
+**Purpose.** Resolves table and column names of a restricted class of
+`Select` statements against `DatabaseSchema` and produces a `BoundSelect`
+tree that the logical planner consumes. It is "binder v1": anything it does
+not understand throws, and the caller falls back to the legacy SELECT code
+generator.
+
+**Folder / namespace.** `src/SatsaviDB/Compiler/Binding/` (`Binder.cs`,
+`BoundQuery.cs`), namespace `SatsaviDB.Compiler`.
+
+**Depends on / used by.** Uses `DatabaseSchema`, `TableInfo`, `ColumnInfo`,
+`QueryPlanningHelpers.IsIntegerPrimaryKey` (Planning) and
+`StatementSerializer.ExprToSql`. Used only by `SelectPlanningPipeline.Plan`
+and `PlanWithTrace` (`Compiler/Planning/Core/SelectPlanningPipeline.cs`),
+which `PhysicalPlanCompiler.TryCompile` calls inside a
+`try/catch (SatsaviException)`.
+
+## Invariants
+
+- Binder failures are signalled only by `SatsaviException` with a message
+  starting `binder failure:` or `binder invariant validation failure:`;
+  `PhysicalPlanCompiler.TryCompile` turns that into a rejection reason and
+  falls back. Throwing any other exception type would escape the fallback.
+- Every bound `Column` expression has a non-null `BoundColumn` whose
+  `ColumnIndex` is inside the table's column list, except the hidden rowid
+  (`ColumnIndex == -1`, `BoundColumn.IsHiddenRowid`). Enforced by
+  `BoundQueryValidator.Validate` at the end of `BindSelect`.
+- At least one FROM item and one projection (`BoundQueryValidator.Validate`).
+- Binding names are unique per scope (`BindingScope.AddTable` throws on a
+  duplicate alias or table name). A table that has an alias is also
+  reachable by its real name unless that name is taken.
+- Rowid aliases `rowid`, `_rowid_`, `oid` resolve to the INTEGER PRIMARY
+  KEY column when there is one, else to the shared hidden rowid column;
+  never for `WITHOUT ROWID` tables (`BindingScope.TryResolveRowidAlias`).
+- Unqualified names that match columns in two tables throw
+  "ambiguous column" (`BindingScope.ResolveColumn`).
+
+## Key types
+
+| Type | File | Role |
+|---|---|---|
+| `Binder` | `Binding/Binder.cs` | `BindSelect(Select)`; binds FROM, projection, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT/OFFSET, then collects aggregates |
+| `BoundSelect` | `Binding/BoundQuery.cs` | Bound query: `From`, `Projections`, `GroupBy`, `Aggregates`, `OrderBy`, `Where`, `Having`, `Limit`, `Offset`, `Distinct` |
+| `BoundTable` | `Binding/BoundQuery.cs` | One FROM item; `SourceIndex`, `JoinType`, `JoinPredicate`, `BindingName` |
+| `BoundColumn` | `Binding/BoundQuery.cs` | Resolved column with index, type name, nullability |
+| `BoundExpression` | `Binding/BoundQuery.cs` | `Kind` (Literal, Column, Unary, Binary, Function, Star), `Args`, original `Source` Expr |
+| `BindingScope` | `Binding/BoundQuery.cs` | Name resolution for tables and columns |
+| `BoundQueryValidator` | `Binding/BoundQuery.cs` | Post-bind invariant checks |
+
+## Flow
+
+1. `BindFrom`: every FROM item must be a plain table name
+   (`SubSelect`, `ValuesList`, `FuncName` throw). Schema defaults to `main`.
+   Then binds each `FromItem.JoinOn` with the full scope.
+2. `BindProjection`: `*` and `t.*` expand to all columns
+   (`ExpandStar`); other columns are bound and named by alias, column name,
+   expression name, or `expr`.
+3. WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, OFFSET are bound in that order
+   with the same scope; output aliases are not visible (ORDER BY alias
+   resolution happens earlier in Planning,
+   `PhysicalPlanCompiler.ResolveOrderByOutputReferences`).
+4. `CollectAggregates` walks projections, HAVING and ORDER BY and records
+   calls whose name is in `SqlCompilerUtilities.AggNames` and that have no
+   `OVER`, de-duplicated by `ContainsSameSource`.
+
+Supported expression kinds (`BindExpression`): literals, variables (bound
+as a `Literal` with no value, name `?N` or the variable name), columns,
+rowid, `*`, unary, `IS [NOT] NULL`, binary, BETWEEN, IN list, functions,
+LIKE/GLOB/REGEXP, CASE. Anything else (`Cast`, `Subquery`, `Exists`,
+`In_Select`, `Raise`) throws "unsupported expression kind". For CASE the
+operand (`LeftExpr`) and a function `FILTER` are appended to `Args`.
+
+## Process-wide state
+
+`BindingScope.HiddenRowidColumn` is a single static `ColumnInfo` shared by
+every connection and returned from `CreateHiddenRowidColumn`. `ColumnInfo`
+has public mutable fields; nothing in this folder mutates it, and it must
+stay that way. No other static or cached state.
+
+## Tests
+
+`tests/SatsaviDB.Tests/Compiler/BinderTests.cs`,
+`SelectPipelineTests.cs`, `CompilerPipelineBoundaryTests.cs`,
+`LogicalPlanBuilderTests.cs` (bind-then-plan cases).
+
+## How to change it
+
+- To make a new expression kind eligible for the logical path: add a case
+  in `Binder.BindExpression`, make sure `LogicalPredicatePushdown`,
+  `LogicalProjectionPruner` and `LogicalPhysicalPlanBuilder` handle its
+  columns via `Args`, add a `BinderTests` case, and keep the fallback
+  behavior identical (differential test in
+  `tests/SatsaviDB.Tests/Sql/SqliteSemanticDifferentialTests.cs`).
+- To support a new FROM item kind, extend `BindFrom` and
+  `LogicalPlanBuilder.BuildFrom` together.
+
+## Known issues and risks
+
+- `USING` and `NATURAL` joins are not bound: `BindFrom` binds only
+  `FromItem.JoinOn` and never reads `JoinUsing` or `JoinType.Natural`, so the
+  logical join has no predicate. Observed: `SELECT t1.x, t2.y FROM t1 JOIN
+  t2 USING (id)`, the NATURAL JOIN form and `LEFT JOIN ... USING` all return
+  the full cross product (4 rows instead of 1/2), and `EXPLAIN QUERY PLAN`
+  shows `LOGICAL JOIN t2` with no predicate. No test in
+  `tests/SatsaviDB.Tests` uses `USING (` or `NATURAL JOIN`.
+- `ContainsSameSource` compares aggregates by `StatementSerializer.ExprToSql`,
+  which drops `DISTINCT`, so `COUNT(DISTINCT a)` and `COUNT(a)` are one
+  entry in `BoundSelect.Aggregates`. Observed results for
+  `SELECT COUNT(DISTINCT a), COUNT(a)` were still correct, so the duplicate
+  is apparently not consumed by code generation (Unverified for all
+  aggregate shapes).
+- Variables are bound as `Literal` with `LiteralValue = null`; Unverified:
+  any logical rule that treats `Literal` as a constant NULL would be wrong
+  for parameters.
+- `BoundColumn.Nullable` is `!NotNull && !PrimaryKey`, which is wrong for a
+  non-INTEGER PRIMARY KEY on a rowid table (SQLite allows NULL there).

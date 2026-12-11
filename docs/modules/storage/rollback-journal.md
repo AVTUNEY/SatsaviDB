@@ -1,0 +1,129 @@
+# Rollback journal
+
+**Purpose.** In DELETE, TRUNCATE and PERSIST journal modes, the pager saves the
+original image of each page it is about to modify into `<db>-journal`, then
+overwrites the database file in place at commit. After a crash, the journal is
+replayed to restore the pre-transaction state.
+
+**Folder / namespace.** No separate type: the code lives in
+`src/SatsaviDB/Storage/Pager/Pager.cs` (`JournalPage`, `WriteJournalHeader`,
+`SyncJournal`, `WriteDirtyPages`, `CommitPhaseOne`, `CommitPhaseTwo`,
+`DeleteJournal`, `ZeroJournalHeader`, `RecoverFromJournalIfNeeded`,
+`PlaybackJournal`, `ApplyJournalRecords`). Header constants: `JournalHeader`
+in `PagerState.cs`. Byte layout: [file-format.md](file-format.md).
+
+**Depends on / used by.** VFS (`OpenFlags.MainJournal`); file locks from
+`DefaultFile`. Used whenever `Pager._wal == null` and the journal mode is not
+`Off`.
+
+## Invariants (ordering)
+
+- **J1. Before-image first.** `Pager.Write` calls `JournalPage` before the page
+  becomes `Writeable`/dirty. The first journalled page opens the journal with
+  `Create|Exclusive|MainJournal` and writes the 28-byte header with record
+  count `-1`.
+- **J2. Main file untouched until commit.** See
+  [pager-and-cache.md](pager-and-cache.md) (no spill). Hence a crash before
+  `CommitPhaseOne` leaves the database file unchanged.
+- **J3. Commit ordering** in `Pager.CommitPhaseOne` (rollback branch):
+  1. `ObtainLock(Exclusive)` — waits for readers to release SHARED so no reader
+     can see a mix of two commits.
+  2. If synchronous != OFF: `SyncJournal` writes the real record count at
+     header offset 8, then `Sync`s the journal.
+  3. `WriteDirtyPages` writes dirty pages in page order (stamping the page
+     count into page 1).
+  4. If synchronous != OFF: `Sync` the database file.
+- **J4. Commit point = journal finalisation** in `Pager.CommitPhaseTwo`:
+  DELETE deletes the file (`IVirtualFileSystem.Delete(path, syncDir: true)`,
+  which fsyncs the directory in `DefaultVfs`), TRUNCATE truncates it to 0,
+  PERSIST zeroes the 28-byte header. Locks are released afterwards.
+- **J5. A journal is "hot" only if its record count is positive.**
+  `RecoverFromJournalIfNeeded` deletes a journal whose count is `<= 0`
+  without replay: such a journal was never synced, so (by J2/J3) the database
+  was not yet modified.
+- **J6. Records are verified before replay.** `ApplyJournalRecords` stops with
+  `Corrupt` on a zero page number, a record past end of file, or a byte-sum
+  checksum mismatch.
+
+Sync flags: `SyncType` maps FULL/EXTRA (or `FullFsync`) to `SyncFlags.Full`
+(fsync) and NORMAL to `SyncFlags.Normal`. In `DefaultFile.Sync`, `Normal` only
+flushes the .NET buffer. `DefaultVfs.Open` also opens files flagged `MainDb` or
+`MainJournal` with `FileOptions.WriteThrough`. Unverified: on Unix .NET maps
+`WriteThrough` to `O_SYNC`, which would make individual writes synchronous even
+under NORMAL.
+
+## Crash boundaries
+
+| Crash after | State on disk | Recovery outcome |
+|-------------|---------------|------------------|
+| `AfterJournalHeaderWrite`, `AfterJournalRecordWrite` | Journal with count `-1`; DB unchanged | Journal deleted, old state kept |
+| `AfterJournalSync` | Journal with real count; DB unchanged | Replay (idempotent), old state |
+| `AfterDatabasePageWrite` | DB partially updated | Replay restores old state |
+| `AfterDatabaseSync`, `BeforeJournalDelete` | DB fully updated, journal present | Replay restores old state (transaction not committed) |
+| `AfterJournalDelete` | DB updated, no journal | New state |
+
+The table assumes synchronous != OFF. With OFF, `SyncJournal` is skipped, the
+count stays `-1`, and a crash after `AfterDatabasePageWrite` is recovered by
+deleting the journal without replay (J5), leaving a torn database.
+
+These points are `PagerCrashPoint` values; tests in
+`tests/SatsaviDB.Tests/Durability/PagerCrashInjectionTests.cs`,
+`PagerCrashRecoveryTests.cs` and `RollbackJournalDurabilityTests.cs` drive
+them.
+
+## Recovery flow
+
+`Pager.SharedLock` -> (journal mode not Off/Memory/WAL)
+`RecoverFromJournalIfNeeded`:
+1. Return if `<db>-journal` does not exist or another handle holds a
+   RESERVED-or-higher lock (`IVirtualFile.CheckReservedLock`).
+2. Open read-only; empty file -> delete.
+3. Validate header magic and page size; count `<= 0` -> delete.
+4. Adopt the journal's page size; check that the count fits in the file.
+5. Set `_dbSize` from the header, replay every record into the cache (clean)
+   and the database file, increment the recovery counter, delete the journal.
+
+Recovery runs while holding only SHARED. Two connections may both replay the
+same journal; replay is idempotent. The database file is not truncated back to
+the original size, but the page count in the header bounds what is read.
+
+In-process rollback (`Pager.Rollback`) calls `PlaybackJournal`, which replays
+all complete records even when the count is still `-1`, then deletes the
+journal.
+
+## Journal modes
+
+| Mode | Value | Behaviour in code |
+|------|------:|-------------------|
+| `Delete` | 0 | Default; delete at commit |
+| `Persist` | 1 | Zero header at commit |
+| `Off` | 2 | `JournalPage` returns immediately; no recovery |
+| `Truncate` | 3 | Truncate at commit |
+| `Memory` | 4 | Recovery skipped, but `JournalPage` still writes `<db>-journal` on disk (only `Off`, `Wal` and memory DBs are excluded) |
+| `Wal` | 5 | See [wal.md](wal.md) |
+
+## Tests
+
+`tests/SatsaviDB.Tests/Durability/RollbackJournalDurabilityTests.cs`,
+`PagerCrashInjectionTests.cs`, `PagerCrashRecoveryTests.cs`,
+`StorageRecoveryTests.cs`, `FaultInjectingVfsTests.cs` (role `MainJournal`).
+
+## How to change it
+
+Keep J1-J4 ordering. Any new write to the database file in rollback mode must
+happen after `SyncJournal`. Add a `PagerCrashPoint` for any new boundary and
+run `tools/durability-gate.ps1`.
+
+## Known issues and risks
+
+- `JournalMode.Memory` writes a disk journal yet skips hot-journal recovery
+  (`RecoverFromJournalIfNeeded` returns early for `Memory`), so a crash in that
+  mode leaves an unreplayed journal on disk. `MemoryJournal`
+  (`Storage/VirtualFileSystem/MemoryJournal.cs`) exists but nothing uses it.
+- The journal checksum is a plain byte sum with no nonce (`Pager.Checksum`,
+  nonce field always 0), so a stale record from an earlier transaction in a
+  PERSIST-mode journal is not distinguished by checksum; it is excluded only
+  by the record count.
+- Replay in recovery and rollback is not followed by a database fsync before
+  the journal is deleted (`RecoverFromJournalIfNeeded`, `Pager.Rollback`);
+  durability of the restored pages relies on `WriteThrough`.
