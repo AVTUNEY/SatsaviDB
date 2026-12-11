@@ -148,7 +148,7 @@ internal static partial class BuiltinFunctions
         if ((m.Flags & MemFlags.Int) != 0 || (m.Flags & MemFlags.IntReal) != 0)
             return m.I.ToString(CultureInfo.InvariantCulture);
         if ((m.Flags & MemFlags.Real) != 0)
-            return m.R.ToString("G", CultureInfo.InvariantCulture);
+            return VdbeMem.FormatDouble(m.R);
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
             return Encoding.UTF8.GetString(m.Z, 0, m.N);
         return null;
@@ -156,41 +156,13 @@ internal static partial class BuiltinFunctions
 
     private static readonly Random _rng = new();
 
-    private static double Dbl(Mem m)
-    {
-        if ((m.Flags & MemFlags.Real) != 0) return m.R;
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-        {
-            if (System.Buffers.Text.Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out double v, out _))
-                return v;
-        }
-        return 0.0;
-    }
+    private static double Dbl(Mem m) => SqlNumericText.ValueDouble(m);
 
-    private static long Int64(Mem m)
-    {
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
-        if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-        {
-            if (System.Buffers.Text.Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long v, out _))
-                return v;
-        }
-        return 0;
-    }
+    private static long Int64(Mem m) => SqlNumericText.ValueInt64(m);
 
     private static bool IsNull(in Mem m) => (m.Flags & MemFlags.Null) != 0;
 
-    internal static double ParseDouble(in Mem m)
-    {
-        if ((m.Flags & MemFlags.Real) != 0) return m.R;
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return (double)m.I;
-        string? s = Str(m);
-        if (s != null && double.TryParse(s, System.Globalization.NumberStyles.Float,
-            CultureInfo.InvariantCulture, out double v)) return v;
-        return 0.0;
-    }
+    internal static double ParseDouble(in Mem m) => SqlNumericText.ValueDouble(m);
 
     internal static string? StrVal(in Mem m) => Str(m);
 

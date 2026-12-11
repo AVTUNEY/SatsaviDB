@@ -25,7 +25,7 @@
 
 1. `InlineSingleUseCtes`: a non-recursive CTE referenced exactly once in the top-level FROM, and nowhere else (subqueries, JOIN ON, other FROM subqueries; `ReferencedOutsideTopLevelFrom`), becomes a derived table.
 2. `ExpandViewReferences`.
-3. `FlattenSimpleDerivedTables` (derived table without DISTINCT/GROUP BY/ORDER BY/LIMIT/CTEs/windows; `CanFlattenSimpleDerivedTable`).
+3. `FlattenSimpleDerivedTables` (derived table without DISTINCT/GROUP BY/ORDER BY/LIMIT/CTEs/windows; `CanFlattenSimpleDerivedTable`). An outer `*` or `alias.*` over the derived table is replaced by the derived table's own result columns (`ExpandStarToDerivedColumns`); when that is not possible (several FROM items, or derived columns that are stars or duplicate names) the derived table is not flattened (`SelectsAllColumnsOf`). `CollapseSingleDerivedWrappers` never collapses a wrapper whose columns include a star.
 4. `PushPredicatesIntoDerivedSubqueries`.
 5. `FlattenAggregateDerivedJoins`.
 6. `CollapseSingleDerivedWrappers`.

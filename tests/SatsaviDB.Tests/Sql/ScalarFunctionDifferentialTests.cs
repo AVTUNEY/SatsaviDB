@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using Xunit;
+
+namespace SatsaviDB.Tests;
+
+public sealed class ScalarFunctionDifferentialTests : IDisposable
+{
+    private static readonly string[] Values =
+    {
+        "NULL", "0", "1", "-1", "9223372036854775807", "-9223372036854775808", "2.5", "-2.5", "0.0", "-0.0",
+        "1e308", "1.5e-7", "100.0", "123456789012.0", "'abc'", "'12'", "' 3.5 '", "'-7x'", "''", "'ÄbÇ'", "'äbç'",
+        "x'00ff41'", "x''",
+    };
+
+    private static readonly string[] SecondValues =
+    {
+        "NULL", "0", "1", "-1", "2", "2.5", "'a'", "'%s'", "9223372036854775807", "-9223372036854775808", "'1'",
+    };
+
+    private readonly SqliteDifferentialHarness _db = new();
+
+    public void Dispose() => _db.Dispose();
+
+    [Theory]
+    [InlineData("abs")]
+    [InlineData("round")]
+    [InlineData("sign")]
+    [InlineData("ceil")]
+    [InlineData("ceiling")]
+    [InlineData("floor")]
+    [InlineData("trunc")]
+    [InlineData("sqrt")]
+    [InlineData("exp")]
+    [InlineData("ln")]
+    [InlineData("log")]
+    [InlineData("log10")]
+    [InlineData("log2")]
+    [InlineData("sin")]
+    [InlineData("cos")]
+    [InlineData("tan")]
+    [InlineData("asin")]
+    [InlineData("acos")]
+    [InlineData("atan")]
+    [InlineData("sinh")]
+    [InlineData("cosh")]
+    [InlineData("tanh")]
+    [InlineData("asinh")]
+    [InlineData("acosh")]
+    [InlineData("atanh")]
+    [InlineData("degrees")]
+    [InlineData("radians")]
+    [InlineData("quote")]
+    [InlineData("hex")]
+    [InlineData("unhex")]
+    [InlineData("char")]
+    [InlineData("unicode")]
+    [InlineData("length")]
+    [InlineData("octet_length")]
+    [InlineData("lower")]
+    [InlineData("upper")]
+    [InlineData("ltrim")]
+    [InlineData("rtrim")]
+    [InlineData("trim")]
+    [InlineData("typeof")]
+    [InlineData("concat")]
+    [InlineData("unistr_quote")]
+    [InlineData("likely")]
+    [InlineData("unlikely")]
+    public void UnaryFunction_MatchesSqlite(string function)
+    {
+        var sql = new List<string>();
+        foreach (string value in Values)
+            sql.Add($"SELECT {function}({value}), typeof({function}({value}))");
+        AssertAllMatch(sql);
+    }
+
+    [Theory]
+    [InlineData("round")]
+    [InlineData("instr")]
+    [InlineData("substr")]
+    [InlineData("ltrim")]
+    [InlineData("rtrim")]
+    [InlineData("trim")]
+    [InlineData("nullif")]
+    [InlineData("ifnull")]
+    [InlineData("coalesce")]
+    [InlineData("max")]
+    [InlineData("min")]
+    [InlineData("atan2")]
+    [InlineData("pow")]
+    [InlineData("power")]
+    [InlineData("mod")]
+    [InlineData("log")]
+    [InlineData("concat")]
+    [InlineData("concat_ws")]
+    [InlineData("char")]
+    [InlineData("unhex")]
+    public void BinaryFunction_MatchesSqlite(string function)
+    {
+        var sql = new List<string>();
+        foreach (string first in Values)
+        {
+            foreach (string second in SecondValues)
+                sql.Add($"SELECT {function}({first}, {second}), typeof({function}({first}, {second}))");
+        }
+        AssertAllMatch(sql);
+    }
+
+    [Fact]
+    public void SubstrReplaceAndIif_MatchSqlite()
+    {
+        var sql = new List<string>();
+        foreach (string value in Values)
+        {
+            sql.Add($"SELECT substr({value}, 2, 1), substr({value}, -2, 5), substr({value}, 0, 2), substr({value}, 3, -2)");
+            sql.Add($"SELECT replace({value}, 'b', 'X'), typeof(replace({value}, '', 'X')), replace('abc', {value}, 'X')");
+            sql.Add($"SELECT iif({value}, 'y', 'n'), ({value}) || ''");
+        }
+        sql.Add("SELECT substr('abcdef', 4294967298), substr('abcdef', 2, 4294967298), substr('a🙂b', 2, 1)");
+        sql.Add("SELECT hex(char(65, 1114112, -1, 55296, 66)), hex(unhex('41 42', ' ')), unhex('4142', NULL)");
+        AssertAllMatch(sql);
+    }
+
+    [Fact]
+    public void Printf_MatchesSqlite()
+    {
+        var sql = new List<string>();
+        foreach (string value in Values)
+        {
+            if (value.StartsWith("x'", StringComparison.Ordinal))
+                continue;
+            sql.Add($"SELECT printf('%d|%s|%f|%g|%e|%x|%c|%q|%Q|%5.2f|%-5d|%05d|%.3s|%w', {value}, {value}, {value}, " +
+                $"{value}, {value}, {value}, {value}, {value}, {value}, {value}, {value}, {value}, {value}, {value})");
+            sql.Add($"SELECT printf('%!.15g|%!.20e|%#x|%,d|%+.3e|%10.4G|%-8s|%r', {value}, {value}, {value}, {value}, " +
+                $"{value}, {value}, {value}, {value})");
+        }
+        sql.Add("SELECT printf(''), printf('%s', ''), printf('a%yb'), printf('%n', 1), printf('%*d|%-*d|%.*f', 5, 42, 4, 7, 2, 3.14159)");
+        sql.Add("SELECT printf('%.0f|%.0f|%.1f|%.2f', 0.5, 1.5, 0.05, 0.005), printf('%!.3s|%.3s', 'ÄbÇd', 'ÄbÇd')");
+        sql.Add("SELECT printf(x'00ff41', 1), format('%5r|%r|%r', 1, 12, 113)");
+        AssertAllMatch(sql);
+    }
+
+    [Fact]
+    public void RealToText_MatchesSqlite()
+    {
+        var sql = new List<string>();
+        foreach (string value in new[] { "2.0", "-0.0", "0.1", "1.0/3", "1e15", "1e16", "1e-5", "1e300*1e10", "-1e300*1e10", "123456789012345.0", "0.1+0.2" })
+            sql.Add($"SELECT CAST({value} AS TEXT), quote({value}), ({value}) || '', length({value}), printf('%s', {value})");
+        sql.Add("SELECT CAST(NULL AS TEXT), CAST(NULL AS INTEGER), CAST(NULL AS REAL)");
+        sql.Add("SELECT unistr_quote('a' || char(10) || 'b\\c'''), unistr_quote('a\\b'), unistr_quote(char(127))");
+        AssertAllMatch(sql);
+    }
+
+    [Theory]
+    [InlineData("SELECT abs(-9223372036854775808)", "integer overflow")]
+    [InlineData("SELECT substr()", "wrong number of arguments to function substr()")]
+    [InlineData("SELECT abs()", "wrong number of arguments to function abs()")]
+    [InlineData("SELECT round(1, 2, 3)", "wrong number of arguments to function round()")]
+    public void InvalidCalls_FailLikeSqlite(string sql, string message)
+    {
+        _db.AssertSameError(sql, message);
+    }
+
+    [Theory]
+    [InlineData("SELECT sum(x) FROM s")]
+    [InlineData("SELECT g, sum(x) FROM s GROUP BY g ORDER BY g")]
+    [InlineData("SELECT sum(x) FROM s WHERE g = 1")]
+    [InlineData("SELECT sum(x), count(*) FROM s")]
+    [InlineData("SELECT (SELECT sum(x) FROM s)")]
+    public void SumIntegerOverflow_FailsLikeSqlite(string sql)
+    {
+        _db.ExecBoth("CREATE TABLE s(g, x)", "INSERT INTO s VALUES (1, 9223372036854775807), (1, 1), (2, -5)");
+        _db.AssertSameError(sql, "integer overflow");
+    }
+
+    [Theory]
+    [InlineData("SELECT total(x), avg(x) FROM s")]
+    [InlineData("SELECT g, total(x), sum(x) FROM t GROUP BY g ORDER BY g")]
+    [InlineData("SELECT sum(x) FROM t")]
+    [InlineData("SELECT typeof(sum(x)) FROM t")]
+    [InlineData("SELECT sum(x) FROM u")]
+    [InlineData("SELECT typeof(sum(x)) FROM u")]
+    [InlineData("SELECT g, sum(x), typeof(sum(x)) FROM u GROUP BY g ORDER BY g")]
+    public void SumWithoutIntegerOverflowError_MatchesSqlite(string sql)
+    {
+        _db.ExecBoth(
+            "CREATE TABLE s(g, x)", "INSERT INTO s VALUES (1, 9223372036854775807), (1, 1), (2, -5)",
+            "CREATE TABLE t(g, x)", "INSERT INTO t VALUES (1, 9223372036854775807), (1, 1), (1, 2.5), (1, 3)",
+            "CREATE TABLE u(g, x)", "INSERT INTO u VALUES (1, '12'), (1, 7), (2, 'abc'), (2, 4)");
+        _db.AssertSameRows(sql);
+    }
+
+    private string? TrySqliteError(string sql)
+    {
+        try
+        {
+            _db.QuerySqlite(sql);
+            return null;
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            string message = ex.Message;
+            int start = message.IndexOf('\'');
+            int end = message.LastIndexOf('\'');
+            return start >= 0 && end > start ? message[(start + 1)..end] : message;
+        }
+    }
+
+    private void AssertAllMatch(List<string> statements)
+    {
+        var failures = new List<string>();
+        foreach (string sql in statements)
+        {
+            try
+            {
+                string? sqliteError = TrySqliteError(sql);
+                if (sqliteError == null)
+                    _db.AssertSameRows(sql);
+                else
+                    _db.AssertSameError(sql, sqliteError);
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex.Message);
+            }
+        }
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+}

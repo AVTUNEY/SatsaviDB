@@ -15,6 +15,8 @@
 | `VOpen`, `VFilter`, `VNext`, `VColumn`, `VUpdate`, `VCreate`, `VDestroy`, `VBegin`, `VCheck`, `VInitIn`, `VRename` | `ExecuteVirtualTableMarker` | No-op |
 | `FtsInsert`, `FtsDelete`, `RTreeInsert`, `RTreeDelete`, `RTreeScan` | none | Marked Unsupported in `OpcodeCatalog`; programs using them fail validation |
 
+`Count` (`ReadCount`) answers FTS5 cursors from `FtsMatchRows` or `FtsIndex.Docs`, fts5vocab cursors from `Fts5VocabRows` and unfiltered R-tree cursors from `RTreeTable.Entries`.
+
 Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`ExecuteBtreeCursorOpen`), which looks the table up by name in `connection.Schema` and sets `FtsTable`, `Fts5VocabRows` (`FtsIndex.GetSortedVocab()`) or `RTreeTable` instead of opening a B-tree cursor. `Rewind` / `Next` / `Column` then iterate `FtsMatchRows` or `FtsTable.Docs`, `Fts5VocabRows`, `RTreeMatchRowids` or `RTreeTable.Entries` (see `CursorScanOps`, `ColumnOps`).
 
 ## JSON cursors

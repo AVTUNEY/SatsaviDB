@@ -40,7 +40,10 @@ internal static class PragmaCompiler
                         b.AddOp4Str(Opcode.String8, 0, r + 1, 0, col.Name);
                         b.AddOp4Str(Opcode.String8, 0, r + 2, 0, col.TypeName ?? "");
                         b.AddOp2(Opcode.Integer, col.NotNull ? 1 : 0, r + 3);
-                        b.AddOp2(Opcode.Null, 0, r + 4);
+                        if (col.DefaultValue != null)
+                            b.AddOp4Str(Opcode.String8, 0, r + 4, 0, col.DefaultValue);
+                        else
+                            b.AddOp2(Opcode.Null, 0, r + 4);
                         b.AddOp2(Opcode.Integer, col.PrimaryKey ? 1 : 0, r + 5);
                         b.AddOp2(Opcode.ResultRow, r, 6);
                     }

@@ -71,13 +71,6 @@ internal sealed partial class VdbeExecutor
             for (int i = 0; i < source.Length; i++)
             {
                 byte b = source[i];
-                if (b >= 0x80)
-                {
-                    string text = Encoding.UTF8.GetString(source);
-                    result.SetStringSpan(Encoding.UTF8.GetBytes(
-                        toUpper ? text.ToUpperInvariant() : text.ToLowerInvariant()));
-                    return;
-                }
                 changed |= toUpper
                     ? b >= (byte)'a' && b <= (byte)'z'
                     : b >= (byte)'A' && b <= (byte)'Z';
@@ -114,7 +107,8 @@ internal sealed partial class VdbeExecutor
             return;
         }
 
-        result.SetStringSpan(Encoding.UTF8.GetBytes(MemToInvariantString(in arg).ToLowerInvariant()));
+        string text = MemToInvariantString(in arg);
+        result.SetStringSpan(Encoding.UTF8.GetBytes(toUpper ? text.ToUpperInvariant() : text.ToLowerInvariant()));
     }
 
     private static int CountUtf8CodePoints(ReadOnlySpan<byte> utf8)
@@ -150,7 +144,7 @@ internal sealed partial class VdbeExecutor
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
             return m.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if ((m.Flags & MemFlags.Real) != 0)
-            return m.R.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
+            return VdbeMem.FormatDouble(m.R);
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
             return Encoding.UTF8.GetString(m.Z, 0, m.N);
         return string.Empty;
@@ -232,29 +226,29 @@ internal sealed partial class VdbeExecutor
 
         ReadOnlySpan<byte> source = value.Z.AsSpan(0, value.N);
         for (int i = 0; i < source.Length; i++)
-            if (source[i] >= 0x80) return false;
+            if (source[i] >= 0x80 || source[i] == 0) return false;
 
-        long start = IntVal(in registers[argumentBase + 1]);
-        long length = argumentCount == 3
-            ? IntVal(in registers[argumentBase + 2])
-            : source.Length;
-        if (start < 1)
+        ref Mem startValue = ref registers[argumentBase + 1];
+        if ((startValue.Flags & MemFlags.Int) == 0)
+            return false;
+        long p1 = startValue.I;
+        long p2 = SatsaviLimits.MaxLength;
+        if (argumentCount == 3)
         {
-            if (length > 0) length += start - 1;
-            start = 1;
+            ref Mem lengthValue = ref registers[argumentBase + 2];
+            if ((lengthValue.Flags & MemFlags.Int) == 0)
+                return false;
+            p2 = lengthValue.I;
         }
 
-        long index = start - 1;
-        if (index >= source.Length || length <= 0)
+        BuiltinFunctions.SubstrRange(ref p1, ref p2, source.Length);
+        if (p1 >= source.Length)
         {
             result.SetStringSpan(ReadOnlySpan<byte>.Empty);
             return true;
         }
-        if (index < 0 || index > int.MaxValue)
-            return false;
-
-        int offset = (int)index;
-        int count = (int)Math.Min(length, source.Length - offset);
+        int offset = (int)p1;
+        int count = (int)Math.Min(p2, source.Length - offset);
         result.SetStringSpan(source.Slice(offset, count));
         return true;
     }
@@ -278,6 +272,12 @@ internal sealed partial class VdbeExecutor
              ((toValue.Flags & MemFlags.Str) == 0 || toValue.Z == null)))
         {
             return false;
+        }
+
+        if ((fromValue.Flags & MemFlags.Null) != 0 || (toValue.Flags & MemFlags.Null) != 0)
+        {
+            result.SetNull();
+            return true;
         }
 
         ReadOnlySpan<byte> source = value.Z.AsSpan(0, value.N);

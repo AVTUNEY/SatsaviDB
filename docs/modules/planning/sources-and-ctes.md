@@ -26,6 +26,7 @@
    - VALUES -> synthetic `TableInfo` (`column1..N` unless `ValuesColumns`), queued in `PendingValues`.
    - Name that matches a CTE in `sel.Ctes` -> stub table, no open (wired later).
    - View (`table.IsView` with `ViewSql`) -> `ViewSql` is re-parsed with `Parser.ParseSelect` on every compile and queued as a sub-select.
+   - The `TableInfo` of a view or derived table comes from `MetadataCompiler.MakeSubSelectTableInfo` with the schema and the visible CTEs, so `*` and `alias.*` in its body expand to the current columns of the sources (`DerivedTableColumns.OutputNames`, USING/NATURAL columns once). `TryCompileSubquerySourceProjection` rejects derived tables whose result columns contain a star (`HasStarColumn`).
    - Unknown table -> `SatsaviException("no such table: ...")`.
    - Derived table -> queued in `PendingSubSelects`. TVF -> `PendingTvfs`.
 2. `EmitSelect` jumps past the `Init`, emits `Transaction`, then `MaterializePhysicalCtes`, then `MaterializePhysicalSources`.

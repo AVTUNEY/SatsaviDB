@@ -578,7 +578,10 @@ internal static class QueryOptimizer
 
             from.SubSelect = Optimize(from.SubSelect, caseSensitiveLike);
 
+            bool expandStar = SelectsAllColumnsOf(select.Columns, from.Alias);
             if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
+                continue;
+            if (expandStar && (select.From.Count != 1 || outputMap.Count != from.SubSelect.Columns.Count))
                 continue;
 
             var replacement = CloneFromItem(from.SubSelect.From[0], caseSensitiveLike);
@@ -589,6 +592,8 @@ internal static class QueryOptimizer
                 replacement.Alias = from.Alias;
 
             select.Columns = RewriteResultColumns(select.Columns, from.Alias, outputMap, allowUnqualified);
+            if (expandStar)
+                select.Columns = ExpandStarToDerivedColumns(select.Columns, from.SubSelect.Columns);
             select.Where = RewriteExprWithDerivedMap(select.Where, from.Alias, outputMap, allowUnqualified);
             if (from.SubSelect.Where != null)
                 select.Where = select.Where == null ? CloneExpr(from.SubSelect.Where) : And(CloneExpr(from.SubSelect.Where), select.Where);
@@ -929,6 +934,38 @@ internal static class QueryOptimizer
             select.Where = where;
         }
         return select;
+    }
+
+    private static List<ResultColumn> ExpandStarToDerivedColumns(List<ResultColumn> columns, List<ResultColumn> derivedColumns)
+    {
+        var expanded = new List<ResultColumn>(columns.Count + derivedColumns.Count);
+        foreach (var col in columns)
+        {
+            if (!col.IsStar && col.TableStar == null && col.Expression?.Kind != ExprKind.Star)
+            {
+                expanded.Add(col);
+                continue;
+            }
+
+            foreach (var derived in derivedColumns)
+                expanded.Add(new ResultColumn { Alias = derived.Alias, Expression = CloneExpr(derived.Expression!) });
+        }
+        return expanded;
+    }
+
+    private static bool SelectsAllColumnsOf(List<ResultColumn> columns, string? alias)
+    {
+        foreach (var col in columns)
+        {
+            if (col.IsStar)
+                return true;
+            string? starTable = col.TableStar ?? (col.Expression?.Kind == ExprKind.Star ? col.Expression.TableName ?? "" : null);
+            if (starTable == null)
+                continue;
+            if (starTable.Length == 0 || string.Equals(starTable, alias, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static bool CanFlattenSimpleDerivedTable(Select sub, out Dictionary<string, Expr> outputMap)
@@ -1562,7 +1599,7 @@ internal static class QueryOptimizer
     {
         foreach (var col in columns)
         {
-            if (col.IsStar || col.Expression == null)
+            if (col.IsStar || col.Expression == null || col.Expression.Kind == ExprKind.Star)
                 return false;
             if (!ReferencesOnlyDerivedOutputs(col.Expression, derivedAlias, outputMap, true))
                 return false;

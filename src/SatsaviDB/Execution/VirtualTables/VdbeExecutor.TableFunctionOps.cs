@@ -53,7 +53,7 @@ internal sealed partial class VdbeExecutor
                         row[1] = StringMem(column.Name);
                         row[2] = StringMem(column.TypeName ?? "");
                         row[3] = new Mem { Flags = MemFlags.Int, I = column.NotNull ? 1 : 0 };
-                        row[4] = new Mem { Flags = MemFlags.Null };
+                        row[4] = column.DefaultValue == null ? new Mem { Flags = MemFlags.Null } : StringMem(column.DefaultValue);
                         row[5] = new Mem { Flags = MemFlags.Int, I = column.PrimaryKey ? 1 : 0 };
                         AddSerializedEphRow(cursor.EphRows!, row);
                     }

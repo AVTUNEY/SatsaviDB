@@ -30,8 +30,8 @@ public class VirtualTableTests : IDisposable
     public void Fts5_CreateAndInsert()
     {
         DbHelper.Exec(_conn, "CREATE VIRTUAL TABLE docs USING fts5(title, body)");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (1, 'Hello World', 'This is a test document')");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (2, 'Foo Bar', 'Another document here')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Hello World', 'This is a test document')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Foo Bar', 'Another document here')");
 
         var titles = DbHelper.Column(_conn, "SELECT title FROM docs", col: 0);
         Assert.Equal(2, titles.Count);
@@ -43,9 +43,9 @@ public class VirtualTableTests : IDisposable
     public void Fts5_SelectWithMatch()
     {
         DbHelper.Exec(_conn, "CREATE VIRTUAL TABLE docs USING fts5(title, body)");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (1, 'Hello World', 'This is a test document')");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (2, 'Foo Bar', 'Another document here')");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (3, 'Test Again', 'Nothing interesting')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Hello World', 'This is a test document')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Foo Bar', 'Another document here')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Test Again', 'Nothing interesting')");
 
         var results = DbHelper.Column(_conn, "SELECT title FROM docs WHERE docs MATCH 'test'", col: 0);
         Assert.Contains("Hello World", results);
@@ -56,9 +56,9 @@ public class VirtualTableTests : IDisposable
     public void Fts5_MatchMultipleTokens()
     {
         DbHelper.Exec(_conn, "CREATE VIRTUAL TABLE docs USING fts5(title, body)");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (1, 'Hello World', 'test document')");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (2, 'Test Doc', 'test content')");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (3, 'Other', 'nothing')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Hello World', 'test document')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Test Doc', 'test content')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Other', 'nothing')");
 
         var results = DbHelper.Column(_conn, "SELECT title FROM docs WHERE docs MATCH 'test'", col: 0);
         Assert.Contains("Hello World", results);
@@ -70,8 +70,8 @@ public class VirtualTableTests : IDisposable
     public void Fts5_DeleteRemovesFromIndex()
     {
         DbHelper.Exec(_conn, "CREATE VIRTUAL TABLE docs USING fts5(title, body)");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (1, 'Hello World', 'test document')");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (2, 'Other Doc', 'nothing')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Hello World', 'test document')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Other Doc', 'nothing')");
         DbHelper.Exec(_conn, "DELETE FROM docs WHERE rowid = 1");
 
         var results = DbHelper.Column(_conn, "SELECT title FROM docs WHERE docs MATCH 'test'", col: 0);
@@ -82,10 +82,10 @@ public class VirtualTableTests : IDisposable
     public void Fts5_MatchCacheInvalidatesAfterInsert()
     {
         DbHelper.Exec(_conn, "CREATE VIRTUAL TABLE docs USING fts5(title, body)");
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (1, 'Hello World', 'test document')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Hello World', 'test document')");
 
         var before = DbHelper.Column(_conn, "SELECT title FROM docs WHERE docs MATCH 'fresh'", col: 0);
-        DbHelper.Exec(_conn, "INSERT INTO docs VALUES (2, 'Fresh Doc', 'fresh content only')");
+        DbHelper.Exec(_conn, "INSERT INTO docs VALUES ('Fresh Doc', 'fresh content only')");
         var after = DbHelper.Column(_conn, "SELECT title FROM docs WHERE docs MATCH 'fresh'", col: 0);
 
         Assert.Empty(before);

@@ -61,6 +61,62 @@ internal static class SchemaSqlRewriter
         return sql[tokens[0].Start..tokens[last].End];
     }
 
+    internal static string CatalogStatementText(string sql)
+    {
+        var tokens = Tokenize(sql);
+        int nameIndex = FindObjectNameIndex(tokens);
+        if (nameIndex < 0)
+            return TrimStatementText(sql);
+
+        bool unique = false;
+        bool isVirtual = false;
+        TokenType kind = TokenType.Table;
+        for (int i = 1; i < nameIndex; i++)
+        {
+            switch (tokens[i].Type)
+            {
+                case TokenType.Temp:
+                case TokenType.Temporary:
+                    return TrimStatementText(sql);
+                case TokenType.Unique:
+                    unique = true;
+                    break;
+                case TokenType.Virtual2:
+                    isVirtual = true;
+                    break;
+                case TokenType.Table or TokenType.View or TokenType.Index or TokenType.Trigger:
+                    kind = tokens[i].Type;
+                    break;
+            }
+        }
+
+        if (nameIndex >= 2 && tokens[nameIndex - 1].Type == TokenType.Dot &&
+            !string.Equals(tokens[nameIndex - 2].Value, "main", StringComparison.OrdinalIgnoreCase))
+        {
+            return TrimStatementText(sql);
+        }
+
+        int last = tokens.Count - 1;
+        while (last > nameIndex && tokens[last].Type == TokenType.Semi)
+            last--;
+        int end = kind == TokenType.Index && last + 1 < tokens.Count ? tokens[last + 1].Start : tokens[last].End;
+
+        string keyword = kind switch
+        {
+            TokenType.View => "VIEW",
+            TokenType.Index => "INDEX",
+            TokenType.Trigger => "TRIGGER",
+            _ => "TABLE",
+        };
+        return string.Concat(
+            "CREATE ",
+            unique ? "UNIQUE " : "",
+            isVirtual ? "VIRTUAL " : "",
+            keyword,
+            " ",
+            sql[tokens[nameIndex].Start..end]);
+    }
+
     internal static bool IsNameToken(SqlToken token)
         => token.Type == TokenType.Id || Parser.IsKeywordUsedAsId(token.Type);
 

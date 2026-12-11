@@ -4,7 +4,7 @@ using SatsaviDB.Functions;
 
 namespace SatsaviDB.Compiler;
 
-internal sealed class NameResolver
+internal sealed partial class NameResolver
 {
     private readonly DatabaseSchema _schema;
     private readonly bool _reportErrors;
@@ -96,6 +96,7 @@ internal sealed class NameResolver
 
         RewriteJoinConstraints(select.From, scope.Sources);
         ExpandStarOverCoalescedJoins(select, scope.Sources);
+        ExpandStarOverFtsTables(select, parent);
 
         foreach (FromItem item in select.From)
         {
@@ -370,6 +371,8 @@ internal sealed class NameResolver
         Scope scope = WithCtes(insert.Ctes, root);
         TableInfo? table = _schema.FindTable(insert.Table, insert.Schema ?? "main");
         Source target = TableSource(insert.Table, table);
+        if (table is { IsFts5: true })
+            BindFtsInsertColumns(insert, table);
 
         if (insert.Columns != null && target.Columns != null)
         {

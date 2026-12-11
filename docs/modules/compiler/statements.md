@@ -39,8 +39,14 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   `satsavi_master` (or `schema.satsavi_master` for attached DBs), written only
   through `CatalogWriter` (`InsertRow`, `DeleteRow`, `UpdateRow`, which
   rewrites a row in place and keeps its rowid and rootpage). `sql` is
-  `SchemaSqlRewriter.TrimStatementText(Statement.OriginalSql)` (trailing `;`
-  removed) or a reconstruction when no source text exists. Row kinds follow
+  `SchemaSqlRewriter.CatalogStatementText(Statement.OriginalSql)` or a
+  reconstruction when no source text exists. Like SQLite it is
+  `CREATE [UNIQUE] [VIRTUAL] TABLE|INDEX|VIEW|TRIGGER ` followed by the source
+  text from the object name on: `IF NOT EXISTS` and a `main.` qualifier are
+  dropped, trailing `;` removed (an index keeps the whitespace before its `;`,
+  as SQLite does). Text with `TEMP` or another schema qualifier falls back to
+  `TrimStatementText`. Rows written by older builds keep their text and load
+  unchanged. Row kinds follow
   SQLite (ADR-0005): `table` (rootpage 0 for `CREATE VIRTUAL TABLE`),
   `index`, `view` (rootpage 0), `trigger` (rootpage 0, `tbl_name` = target).
 - DDL mutates `DatabaseSchema` during compilation, not execution, but only
@@ -176,9 +182,6 @@ All "observed" items were reproduced with the built library.
 - A DDL statement that is prepared but never executed, or whose transaction
   fails at COMMIT and is rolled back, still leaves its compile-time schema
   change in memory until the next schema reload.
-- `SELECT * FROM view` returns every column of the base table instead of the
-  view's projection (observed before and after this change; explicit column
-  lists work).
 - Unverified after the serializer rewrite (`95ff132`): statement kinds other than
   INSERT/UPDATE/DELETE/SELECT in a trigger body may still throw `NotSupportedException` from
   `StatementSerializer.ToSql` when the triggering statement compiles.
@@ -225,8 +228,7 @@ All "observed" items were reproduced with the built library.
   INSERT work. `foreign_key_list` reports `id` per column and `seq` 0.
 - PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
   `PRAGMA recursive_triggers = false` reads back 1 (observed);
-  `table_info` always returns NULL `dflt_value` and `pk` as 0/1 instead of
-  the key position; `table_xinfo` is identical to `table_info`;
+  `table_info` returns `pk` as 0/1 instead of the key position; `table_xinfo` is identical to `table_info`;
   `temp_store`, `incremental_vacuum`, `data_store_directory` and the
   `analysis_limit`... `wal_hook` group are no-ops.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`

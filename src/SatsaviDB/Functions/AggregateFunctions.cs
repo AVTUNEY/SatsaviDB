@@ -171,34 +171,39 @@ internal static class AggregateFunctions
 
     private static void SumStep(SatsaviAggContext agg, Mem[] args)
     {
-        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (agg.ArgCount == 0) return;
+        StepSum(agg, in args[0]);
+    }
+
+    internal static void StepSum(SatsaviAggContext agg, in Mem arg)
+    {
+        if ((arg.Flags & MemFlags.Null) != 0) return;
         agg.Bool1 = true;
-        if ((args[0].Flags & MemFlags.Real) != 0)
+        long integer = arg.I;
+        bool isInteger = (arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        if (!isInteger && (arg.Flags & MemFlags.Real) == 0)
+            isInteger = SqlNumericText.NumericType(in arg, out integer, out _) == SqlNumericKind.Integer;
+        if (!isInteger)
         {
             agg.Bool0 = true;
-            agg.Double0 += args[0].R;
+            agg.Bool2 = false;
+            agg.Double0 += SqlNumericText.ValueDouble(in arg);
+            return;
         }
-        else if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+
+        if (!agg.Bool0 && !agg.Bool2)
         {
-            if (!agg.Bool2)
-            {
-                try { agg.Long0 = checked(agg.Long0 + args[0].I); }
-                catch (OverflowException) { agg.Bool2 = true; }
-            }
-            agg.Double0 += (double)args[0].I;
+            try { agg.Long0 = checked(agg.Long0 + integer); }
+            catch (OverflowException) { agg.Bool2 = true; }
         }
-        else
-        {
-            double v = BuiltinFunctions.ParseDouble(args[0]);
-            agg.Bool0 = true;
-            agg.Double0 += v;
-        }
+        agg.Double0 += integer;
     }
 
     private static void SumFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
         if (!agg.Bool1) { ctx.SetNull(); return; }
-        if (!agg.Bool0 && !agg.Bool2) ctx.SetInt64(agg.Long0);
+        if (agg.Bool2) { ctx.SetError("integer overflow"); return; }
+        if (!agg.Bool0) ctx.SetInt64(agg.Long0);
         else ctx.SetDouble(agg.Double0);
     }
 

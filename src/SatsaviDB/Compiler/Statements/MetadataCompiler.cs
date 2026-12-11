@@ -28,7 +28,7 @@ internal static class MetadataCompiler
         if (schema.FindIndex(cvt.Name) != null)
             throw new SatsaviException($"there is already an index named {cvt.Name}", ResultCode.Error);
 
-        string sql = SchemaSqlRewriter.TrimStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
+        string sql = SchemaSqlRewriter.CatalogStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
         var table = SchemaObjectFactory.CreateVirtualTable(cvt, sql)
             ?? throw new SatsaviException($"no such module: {cvt.ModuleName}", ResultCode.Error);
 
@@ -162,12 +162,27 @@ internal static class MetadataCompiler
     internal static TableInfo MakeStubTable(string name)
         => new TableInfo { Name = name, Schema = "main" };
 
-    internal static TableInfo MakeSubSelectTableInfo(string alias, Select subSel, List<string>? columnNames = null)
+    internal static TableInfo MakeSubSelectTableInfo(
+        string alias,
+        Select subSel,
+        List<string>? columnNames = null,
+        DatabaseSchema? schema = null,
+        IReadOnlyList<CteDefinition>? visibleCtes = null)
     {
         var ti = new TableInfo { Name = alias, Schema = "main" };
 
         var branch = subSel;
         while (branch.Prior != null) branch = branch.Prior;
+        List<string>? expanded = columnNames == null && schema != null
+            ? DerivedTableColumns.OutputNames(subSel, schema, visibleCtes)
+            : null;
+        if (expanded != null)
+        {
+            for (int i = 0; i < expanded.Count; i++)
+                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i });
+            return ti;
+        }
+
         int idx = 0;
         foreach (var col in branch.Columns)
         {
