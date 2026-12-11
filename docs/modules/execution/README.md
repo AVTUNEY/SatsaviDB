@@ -37,7 +37,7 @@
 
 ### Registers and cursors
 - Registers are `Mem` structs mutated in place by `ref` (see [memory-and-records.md](memory-and-records.md)).
-- `ExecutionFrame` (`Core/ExecutionFrame.cs`) is the executor's per-statement scratch state: function-argument buffers by arity, hash tables, subquery cache, nested prepared statements, trigger commands, `OnceFlags`, search-key buffer, `Utf8Cache`.
+- `ExecutionFrame` (`Core/ExecutionFrame.cs`) is the executor's per-statement scratch state: function-argument buffers by arity, hash tables, per-execution scalar subquery cache, nested prepared statements, trigger commands, `OnceFlags`, search-key buffer, `Utf8Cache`.
 - `EnsureCursor` grows `ApCsr` on demand (`Array.Resize`, new `VdbeCursor` objects).
 
 ### Result rows
@@ -69,4 +69,4 @@ Full detail, including the field-by-field survival list, is in [statement-lifecy
 See each sub-doc. The most serious:
 - Fixed: cross-connection value corruption through Mems whose ownership flags were overwritten while `Z` was kept (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)). Only `Dyn` buffers are writable and every type change releases.
 - Fixed: `BindText` wrote into a caller-owned `byte[]` previously bound with `BindBlob` (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)).
-- A scalar subquery result is reused across re-executions of the same prepared command, reproduced (see [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md#known-issues-and-risks)).
+- Fixed: scalar and IN subquery results were reused across re-executions of the same prepared command (see [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md#known-issues-and-risks)).

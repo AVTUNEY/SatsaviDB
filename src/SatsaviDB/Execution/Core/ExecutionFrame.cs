@@ -13,8 +13,7 @@ internal sealed class ExecutionFrame
     internal readonly Mem[]?[] FunctionArgumentsBySize = new Mem[]?[16];
     internal Dictionary<int, Mem[]>? OversizedFunctionArguments;
     internal readonly Dictionary<int, HashJoinTable> HashTables = new();
-    internal readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)>
-        SubqueryCache = new();
+    internal readonly Dictionary<string, Mem?> ScalarSubqueryCache = new();
     internal readonly Dictionary<string, SatsaviStatement> PreparedStatements = new();
     internal readonly Dictionary<string, TriggerCommandSet> TriggerCommands = new();
     internal Utf8ConversionCache? Utf8Cache;
@@ -59,6 +58,7 @@ internal sealed class ExecutionFrame
 
     internal void BeginExecution()
     {
+        ScalarSubqueryCache.Clear();
         OnceFlags = null;
         LastCompare = 0;
         Permutation = null;

@@ -70,7 +70,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 |---|---|---|
 | `Program` | **Kept** (old program) | Replaced |
 | `HashTables` | Returned to static `HashJoinTablePool`, cleared | Same |
-| `SubqueryCache` | `EphemeralStringSet`s returned, cleared | Same |
+| `ScalarSubqueryCache` | Cleared (`BeginExecution`); it owns nothing | Same |
 | `PreparedStatements` | Each disposed, cleared | Same |
 | `TriggerCommands` | Each `SatsaviCommand` disposed (back to `SatsaviCommandPool`), cleared | Same |
 | `FunctionArgumentsBySize`, `OversizedFunctionArguments`, `SearchKeyBuffer` | `Array.Clear` then returned to `MemArrayPool` | Same |
@@ -97,7 +97,7 @@ Cleared or closed: `PBtCursor` (closed into `BtCursorPool`), `PSorter` (`Release
 **Kept:** `IDb`, `EphReadIdx`, `EphScanEnd`, `ARowBuf` (bytes of the last row read), `AType` / `AOffset` array contents, `RowidExistsCacheKeys` contents (values array zeroed so entries are invalid), allocated cache arrays themselves.
 
 ### What Reset (not Return) keeps
-`ExecutionFrame.ResetProgram` releases ephemeral rows and resets sorters (only when `HasEphemeralCursors` / `HasSorterCursors`), and calls `ReleaseTransientCollections` on `AMem`. It does **not** close B-tree cursors, clear `VdbeCursor` row caches, clear `SubqueryCache`, `PreparedStatements`, `_aggSlots` / `_aggSlotIndex`, group-agg or hash-join state.
+`ExecutionFrame.ResetProgram` releases ephemeral rows and resets sorters (only when `HasEphemeralCursors` / `HasSorterCursors`), and calls `ReleaseTransientCollections` on `AMem`. It clears `ScalarSubqueryCache` (through `BeginExecution`, which `Step` also calls on every `Init`). It does **not** close B-tree cursors, clear `VdbeCursor` row caches, `PreparedStatements`, `_aggSlots` / `_aggSlotIndex`, group-agg or hash-join state.
 
 ## Process-wide state
 
@@ -121,7 +121,7 @@ Other execution-wide static pools and caches are listed in the "Process-wide sta
 
 ## Known issues and risks
 
-1. **Scalar subquery result reused across executions (reproduced).** `ExecutionFrame.SubqueryCache` is filled by `VdbeExecutor.ExecuteSubquery` (mode 2 stores `(null, row[0], true)`) and is cleared only by `CleanupForReuse`, not by `ResetProgram` or `BeginExecution`. Repro: prepare `SELECT y, (SELECT max(x) FROM t) FROM u` on one command, read (1), insert 99 into `t` through another command, re-execute the same command: still returns 1. The cached `Mem` is also a shallow alias of the subquery statement's result row.
+1. **Fixed: subquery results reused across executions.** `ExecutionFrame.ScalarSubqueryCache` (uncorrelated scalar subqueries, `SubQueryEval` mode 2) is cleared by `BeginExecution`, so each execution re-evaluates. IN subqueries (mode 4) are no longer cached by SQL text; the evaluated `EphemeralStringSet` lives only in the register's `Obj`, which `ReleaseTransientCollections` returns once. The old shared cache returned the same set to the static `EphemeralSetPool` twice on statement return (once from the cache, once from the register), so two later renters could share one set (`ExecutionStateReuseTests`). The cached scalar `Mem` is still a shallow alias of the nested statement's result row; it stays valid because that statement is not stepped again during the execution unless an EXISTS or FROM subquery with identical SQL text resets it (`GetOrPrepareStatement`; Unverified whether the serializer can produce such a pair).
 2. **Stale `_v` after Return.** `PrepareForPoolStorage` leaves `_v`, `VdbeExecutor._v` and `ExecutionFrame.Program` pointing at a `Vdbe` that has been handed back to `VdbeObjectPool`. `SatsaviStatement.Reset` and all `Column*` accessors do not check `_disposed`; calling them on a returned statement would touch a program instance possibly owned by another statement. Unverified: no internal caller was found that does this; `SatsaviDataReader` guards with `_open`.
 3. **Fixed: stale `Z` survived pooling.** `Mem.Release` drops `Z` for every type and `CloneTemplate` resets whole registers (`ExecutionStateReuseTests.CloneTemplate_ResetsEveryRegisterFieldOfAReusedClone`).
 4. **Aggregate index survives re-execution.** `VdbeExecutor.Step` (Init branch) sets `_aggCount = 0` but does not clear `_aggSlotIndex`; `TryGetAgg` consults the index first. With 32 or more accumulators (`AggIndexPromotionThreshold`), a statement reset before reaching `Halt` can reuse the previous run's `SatsaviAggContext`. Unverified by repro.

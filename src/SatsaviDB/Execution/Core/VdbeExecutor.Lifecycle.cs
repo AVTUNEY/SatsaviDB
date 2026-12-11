@@ -24,13 +24,6 @@ internal sealed partial class VdbeExecutor
         CleanupHashTables();
         CleanupGroupAggStates();
         CleanupRowidJoinGroupResultStates();
-        foreach (var entry in _frame.SubqueryCache.Values)
-        {
-            if (entry.inSet is EphemeralStringSet set)
-                EphemeralSetPool.Return(set);
-        }
-
-        _frame.SubqueryCache.Clear();
         foreach (var statement in _frame.PreparedStatements.Values)
             statement.Dispose();
         _frame.PreparedStatements.Clear();

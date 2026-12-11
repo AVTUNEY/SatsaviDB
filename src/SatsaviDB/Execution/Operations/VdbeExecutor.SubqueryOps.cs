@@ -170,9 +170,9 @@ internal sealed partial class VdbeExecutor
 
             if (mode == 4)
             {
-                if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
+                if (aMem[op.P1].Obj is HashSet<string> evaluatedSet)
                 {
-                    SetInSubqueryRegister(ref aMem[op.P1], cached.inSet);
+                    SetInSubqueryRegister(ref aMem[op.P1], evaluatedSet);
                     break;
                 }
 
@@ -188,16 +188,15 @@ internal sealed partial class VdbeExecutor
                 }
 
                 SetInSubqueryRegister(ref aMem[op.P1], inSet);
-                _frame.SubqueryCache[cacheKey] = (inSet, null, true);
                 break;
             }
 
             if (mode == 2)
             {
-                if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached2) && cached2.cached)
+                if (_frame.ScalarSubqueryCache.TryGetValue(cacheKey, out Mem? cachedScalar))
                 {
-                    if (cached2.scalarValue.HasValue)
-                        Copy(cached2.scalarValue.Value, ref aMem[op.P1]);
+                    if (cachedScalar.HasValue)
+                        Copy(cachedScalar.Value, ref aMem[op.P1]);
                     else
                         aMem[op.P1].SetNull();
                     break;
@@ -211,18 +210,18 @@ internal sealed partial class VdbeExecutor
                     if (row != null && sub2.Vdbe.NResColumn > 0)
                     {
                         Copy(row[0], ref aMem[op.P1]);
-                        _frame.SubqueryCache[cacheKey] = (null, row[0], true);
+                        _frame.ScalarSubqueryCache[cacheKey] = row[0];
                     }
                     else
                     {
                         aMem[op.P1].SetNull();
-                        _frame.SubqueryCache[cacheKey] = (null, null, true);
+                        _frame.ScalarSubqueryCache[cacheKey] = null;
                     }
                 }
                 else
                 {
                     aMem[op.P1].SetNull();
-                    _frame.SubqueryCache[cacheKey] = (null, null, true);
+                    _frame.ScalarSubqueryCache[cacheKey] = null;
                 }
                 break;
             }
