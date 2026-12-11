@@ -182,7 +182,7 @@ diagnostics on failure; `SATSAVI_WAL_STRESS_SEED` seeds its WAL stress.
 `Performance/ApiAllocationBaselineTests.PublicApi_AllocationBaselinesRemainBounded`
 measures bytes per operation with `GC.GetAllocatedBytesForCurrentThread()` (warm
 up, five samples, median) against a `limits` dictionary (for example
-`command_rent_return = 0`, `connection_open_close = 60_000`).
+`command_create_dispose = 112`, the size of one command; see ADR-0010).
 `ConfirmedPerformanceRegressionTests` and `ConcatAllocationTests` use the same
 before/after pattern. Measure on the current thread only, warm up first, and
 change a limit only with a reviewed justification.

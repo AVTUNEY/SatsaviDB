@@ -26,13 +26,17 @@ tests and benchmarks.
   records `SatsaviConnection.PlanGeneration`; `EnsureCompiled` releases the compiled statement when it
   differs (`SchemaNameCollisionTests.ReexecutingSameCreate*`).
 - One operation at a time per connection. `SatsaviConnection.EnterOperation`
-  does a CAS on `_activeOperation` and throws `InvalidOperationException`
-  ("Concurrent operations on one SatsaviConnection are not supported") when
-  already set; `ExitOperation` clears it and ends the per-query memory budget
-  (`ExecutionMemoryBudget.EndQuery`).
+  CASes a fresh nonzero lease id into `_activeOperation` and returns it, or
+  throws `InvalidOperationException` ("Concurrent operations on one
+  SatsaviConnection are not supported") when one is held. `ExitOperation(lease)`
+  ends the per-query memory budget (`ExecutionMemoryBudget.EndQuery`) and clears
+  the slot only if it still holds that id, so a late or repeated release can
+  never end another operation's lease.
 - Lease holders: `SatsaviCommand.ExecuteNonQuery` / `ExecuteScalar` (for the
   call), `SatsaviCommand.ExecuteReader` (until the reader finishes, errors, or
-  is disposed, via `ReleaseReaderOperation`), `SatsaviConnection.BackupDatabase`
+  is disposed, via `ReleaseReaderOperation`; the command keeps the lease id in
+  `_readerLease`, and a first-step error in `SatsaviDataReader.Advance` releases
+  it before `ExecuteReader` rethrows), `SatsaviConnection.BackupDatabase`
   and `SatsaviConnection.Checkpoint`. Not lease holders: `BeginTransaction`,
   `SatsaviTransaction.Commit/Rollback`, `GetStorageMetrics`,
   `GetHealthSnapshot`, `CreateCommand`.
@@ -93,12 +97,11 @@ non-critical failure runs `CleanupFailedOpen`; non-`SatsaviException`s are
 wrapped as `ResultCode.IoErr` with `Operation = "open"`.
 
 **Execute** (`SatsaviCommand`): `EnterOperation` then, if
-`RequiresWriterOwnership()` (text starts with INSERT/UPDATE/DELETE/CREATE/DROP/
-ALTER), `EnterWriterGate`; then `EnsureCompiled` calls
+`RequiresWriterOwnership()`, `EnterWriterGate`; then `EnsureCompiled` calls
 `SatsaviConnection.RefreshReadSnapshot` and recompiles if another connection changed the schema or this
 connection's `PlanGeneration` moved since the command was prepared (`ClearQueryPlanCache` increments it
 after this connection's own DDL, schema reloads and maintenance ops);
-`Prepare` uses the per-connection plan cache for non-mutation SQL
+`Prepare` uses the per-connection plan cache unless the statement writes data
 (`SatsaviConnection.Preparation.cs`, `PrepareWithPlanCache`). `ExecuteNonQuery`
 first tries three shortcuts: TCL (`TryExecuteTclDirectNonQuery`),
 `PRAGMA cache_size` (`TryExecutePragmaDirectNonQuery`) and multi-statement
@@ -111,14 +114,47 @@ transaction, i.e. rolls back; releases writer ownership; closes the B-tree;
 releases the environment), plan cache. Cleanup failures are reported as
 `SatsaviDiagnosticKind.CleanupFailed`, never thrown.
 
+### Statement classification
+
+The writer gate is taken before compilation (compiling DDL mutates the
+in-memory schema, and a program must be compiled after the writer's snapshot
+refresh), so the command classifies its text first and caches the result per
+`CommandText` (`StatementClassifier.Classify`, `StatementTraits`). The first
+keyword after whitespace and comments selects the statement kind exactly as
+`Parser.ParseStatement` dispatches; `WITH` statements and scripts are parsed
+(`Parser.ParseAll`) and classified from the AST (`ClassifyStatement`), traits
+OR-ed over all statements. `DataWrite` (INSERT/REPLACE/UPDATE/DELETE, any
+conflict clause, WITH-prefixed) and `SchemaWrite` (CREATE/DROP/ALTER) take the
+gate; a pure `DataWrite` uses a transient lease, anything with `SchemaWrite`
+retains it. `PlanAffecting` (DDL, PRAGMA, ANALYZE) and `DataWrite` drive
+`InvalidateCachesAfterExecution`. PRAGMA, ANALYZE, VACUUM and REINDEX do not
+take the gate up front (unchanged). Tests:
+`Concurrency/WriterStatementFormConcurrencyTests.cs` (each form, four
+connections, no lost updates, `integrity_check`).
+
+### Parameter binding
+
+`ParameterSlotMap.Build` scans the command text once per `CommandText` (skipping
+strings, quoted identifiers and comments, stopping at `;`) and numbers slots
+exactly like `Parser.ParsePrimary`: `?` next, `?NNN` explicit, a name its slot
+from first use (`Parser._namedVariables`). The two must stay in step.
+`SatsaviCommand.BindParameters` binds explicit/`?NNN`/named parameters first,
+then fills the rest positionally, then binds NULL to every unbound slot so no
+value survives from an earlier execution. Plan-cache keys keep variable-name
+case (`SqlNormalizer.Normalize`); write statements never reach the plan cache,
+so no extracted-literal slot can collide with a user slot.
+Tests: `Sql/ParameterBindingDifferentialTests.cs` (vs Microsoft.Data.Sqlite and
+raw slot numbering).
+
 ### Ownership and disposal
 
 - Caller owns connection, command, reader, transaction. Parameters are plain
   objects (no disposal).
-- `SatsaviConnection.CreateCommand` rents from `SatsaviCommandPool`;
-  `SatsaviCommand.Dispose` returns any command (including ones created with
-  `new`) to that pool. The pool hands the same instance out again and resets
-  `_disposed`, so a stale reference becomes live again (see Known issues).
+- `SatsaviConnection.CreateCommand` allocates a new command; commands are not
+  pooled. `Dispose` is idempotent, releases the reader, lease, writer gate and
+  compiled statement, and leaves the object permanently disposed, so a stale
+  reference always throws `ObjectDisposedException` (ADR-0010). The parameter
+  collection is created on first access and is not cleared by `Dispose`.
 - A command reuses one `SatsaviDataReader` instance across executions
   (`_cachedReader`, `Rebind`). Re-executing a command or changing
   `CommandText`/`Connection` disposes the previous reader.
@@ -131,8 +167,8 @@ releases the environment), plan cache. Cleanup failures are reported as
 each command execution, except inside an explicit transaction or for
 `:memory:` (a private memory database cannot receive commits from another
 connection, and its own DDL updates its schema synchronously). It acquires a
-statement snapshot; if WAL version or sequence moved, it invalidates
-`QueryResultCache` and calls `ReloadSchemaIfCookieChanged`: when the schema
+statement snapshot; if WAL version or sequence moved, it calls
+`ReloadSchemaIfCookieChanged`: when the schema
 cookie differs from `_observedSchemaCookie` it runs `Schema.ResetMainSchema`,
 `ClearQueryPlanCache`, `LoadSchema`, `LoadPersistedStatistics`; otherwise
 `RebaseLogicalStorageState` (clears rowid and FTS caches, marks persistent
@@ -174,6 +210,24 @@ row fails the open with `Corrupt`. Unknown row types are ignored
 | `CommitWalGroup` | B-tree group-commit hook | Releases writer, then batches WAL sync via `DatabaseEnvironment.CoordinateGroupCommit` |
 | `AutoCheckpointWalIfNeeded` | `CommitTransactionDirect` | Passive checkpoint, or schedule background checkpoint |
 
+### Error reporting
+
+- `AcquireWriterGate`: only a `Busy` from `AcquireCrossProcessWriter` becomes
+  "another process owns this database's writer role"; the WAL hard-limit
+  `Busy` from `ApplyWalBackpressure` propagates unchanged.
+- Scripts (`TryExecuteScriptNonQuery`) refresh the read snapshot first and
+  rethrow each statement's `ErrorCode`/`ExtendedErrorCode`.
+- SQL `BEGIN`/`COMMIT`/`ROLLBACK` (`TryExecuteTclDirectNonQuery`) map the API's
+  `InvalidOperationException` to SQLite's message with `ResultCode.Error` and
+  keep it as `InnerException`.
+- `SatsaviCommand.Transaction`, when set, is checked by `EnsureConnection`
+  (`SatsaviApiGuard.ValidateCommandTransaction`): same connection, still active.
+- `SatsaviDiagnosticKind.Recovery` is reported by `Open` (`ReportOpenRecovery`)
+  when the pager rolled back a hot journal while opening; later recoveries are
+  only counted (`SatsaviStorageMetrics.Recoveries`).
+- Tests: `Infrastructure/CommandErrorReportingContractTests.cs`,
+  `Durability/PagerCrashRecoveryTests.Reopen_AfterHotJournalRecovery_*`.
+
 ### Backup and restore
 
 - `BackupDatabase`: rejects an active explicit transaction
@@ -193,8 +247,7 @@ Exported types are pinned by
 fingerprint, and `docs/public-api-manifest.txt`). Everything else in this
 folder is `internal`, including `TransactionContext`, `SatsaviApiGuard`,
 `SatsaviErrorHandling`, the `internal set` accessors on many connection
-properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
-`ResultSetCache`, `Statistics`.
+properties (set by PRAGMA compilation).
 
 ## Process-wide state
 
@@ -203,10 +256,7 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 | `_stringPool` | `SatsaviConnection.cs` | Interned identifier strings | never | yes (names only) |
 | `VirtualFileSystemFactory` | `SatsaviConnection.cs` (public static) | User VFS resolver | caller | yes |
 | `VfsRegistry._list` | `Storage/VirtualFileSystem/VfsRegistry.cs` | Last VFS opened, by `Name`; every `Open` re-registers as default | `Unregister` | yes; keeps the last connection's `CountingVfs` alive |
-| `GlobalConfig._instance` | `GlobalConfig.cs` | Settings; `QueryPlanCache`, `ResultSetCache`, `StatisticsRegistry` | `Reset` | yes |
-| `StatisticsRegistry` | via `GlobalConfig.Statistics` | `TableStatistics` keyed by table name only | `GlobalConfig.Reset` | yes; write-only (no reader calls `GetTableStatistics`) |
-| `QueryResultCache` (static) | `Infrastructure/Memory/QueryResultCache.cs` | Generation counter; result dictionary | `Invalidate` from `RefreshReadSnapshot` / `InvalidateCachesAfterExecution` | never populated (see Known issues) |
-| `SatsaviCommandPool._instance`, `[ThreadStatic] _threadCommand` | `Infrastructure/Pooling/SatsaviCommandPool.cs` | Up to 32 pooled commands plus one per thread | never | instances reused across connections |
+| `GlobalConfig._instance` | `GlobalConfig.cs` | Settings only (`ThreadSafe`, `MemoryLimit`, `ExternalSortThreshold`, `TopKHeapMaxSize`) | `Reset` | yes (settings, no data) |
 | `StatementPool` (static + `[ThreadStatic]`) | `Infrastructure/Memory/StatementPool.cs` | Up to 32 statements plus one per thread | never | rebound to new `Vdbe` on rent |
 | `TransactionContext.s_nextId` | `TransactionContext.cs` | Monotonic id | never | id only |
 | `ExecutionMemoryBudget.s_globalBytes` | `Infrastructure/Memory/ExecutionMemoryBudget.cs` | Process temp-memory total vs `GlobalConfig.MemoryLimit` | `Release` | yes (accounting) |
@@ -235,65 +285,18 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
   `Directory.Build.props`). Update `docs/public-api.md`.
 - **Add a guarded state check.** Add a `Throw*` helper to `SatsaviApiGuard`
   and assert the exception type/message in a `*ContractTests.cs` file.
-- **Add a new statement kind that writes.** Make sure
-  `SatsaviCommand.RequiresWriterOwnership` and `IsDdlStatement` /
-  `IsDmlStatement` recognise it, or it will run without the up-front writer gate
-  and without cache invalidation.
+- **Add a new statement kind that writes.** Give it traits in
+  `StatementClassifier.ClassifyKeyword` and `ClassifyStatement`, or it will run
+  without the up-front writer gate and without cache invalidation.
 - **Add a diagnostic.** Add a `SatsaviDiagnosticKind` value (public API change)
   and emit it through `SatsaviConnection.ReportDiagnostic`.
 
 ## Known issues and risks
 
-- **Named parameters bind by insertion order, not name.**
-  `SatsaviCommand.BindParameters` uses `ParameterIndex` (settable only via the
-  `SatsaviParameter(int, object)` constructor) or insertion order; the name is
-  never consulted. The parser (`Parser.Expressions.cs`) gives every `@name`/
-  `:name`/`$name` occurrence a new number, so a repeated name needs a repeated
-  parameter. Probe: adding `@b` then `@a` for `WHERE a=@a AND b=@b` returned no
-  row; `@a` used twice with one parameter bound the second as NULL.
-- **Pooled command aliasing.** `SatsaviCommand.Dispose` returns the object to
-  `SatsaviCommandPool`; `RentInternal` calls `ResetForReuse`. Probe: a disposed
-  command and the next `CreateCommand` result were the same object, and
-  executing the stale reference ran the new owner's SQL.
-- **Stale operation release after a reader error.** On `Rebind` failure,
-  `SatsaviDataReader.Advance` throws without `ReleaseOperation`, and
-  `ExecuteReader`'s catch calls `ExitOperation`. The reader keeps
-  `_releaseOperation` and the command keeps `_readerConnection`, so a later
-  command dispose calls `ExitOperation` again. Probe: after a UNIQUE failure on
-  a re-executed reader, disposing that command cleared another open reader's
-  lease. A retained `_readerWriterGate` is also held until the command is
-  cleared.
-- **Writer detection is prefix-based.** `RequiresWriterOwnership` only checks
-  the leading keyword. `REPLACE INTO`, `WITH ... INSERT`, or a leading comment
-  skip the up-front gate and `InvalidateCachesAfterExecution` data flags.
-  Unverified: whether the B-tree layer still serialises such writes.
-- **WAL backpressure error is mislabelled.** `ApplyWalBackpressure` throws
-  `Busy` "WAL hard limit reached..."; the last catch in `AcquireWriterGate`
-  rethrows every `Busy` as "another process owns this database's writer role".
-- **Script and TCL paths lose error codes.** `TryExecuteScriptNonQuery` throws
-  `new SatsaviException(errMsg)` (code `Error`); `TryExecuteTclDirectNonQuery`
-  maps `InvalidOperationException` to code-1 `SatsaviException`, unlike
-  `BeginTransaction()` which throws `InvalidOperationException`. The script
-  path also skips `RefreshReadSnapshot`.
-- **`SatsaviCommand.Transaction` is ignored.** The field is only set and cleared;
-  it is never validated against the connection.
 - **Lease gaps.** Transactions and `GetStorageMetrics` (which calls
   `_btree.RefreshReadSnapshot()`) do not take the lease. Unverified: effect on
   an open reader's snapshot.
-- **Dead or write-only state.** `GlobalConfig.EnableResultCache` and
-  `ResultSetCache` are never read for lookups (only `ResultCacheTests` touch
-  them); `QueryResultCache.TryGetResult`/`CacheResult` have no callers, only
-  `Invalidate`; `GlobalConfig.QueryPlanCache` is only cleared; and
-  `StatisticsRegistry` is only written. These `GlobalConfig` properties are
-  never read: `HeapAlarmThreshold`, `HeapAlarmCallback`, `PageCacheSize`,
-  `PageCacheSlotSize`, `LookasideSize`, `LookasideSlots`, `DefaultMmapSize`,
-  `MaxMmapSize`, `WalAutoCheckpoint`, `AdaptiveMemoryThresholds`,
-  `TopKHeapMaxSize` (only read by the uncalled `ExternalSorter.GetOptimalHeapSize`),
-  `EnableIndexSeekBatching`, `IndexSeekBufferSize`, `EnableQueryPlanCache`.
-  `LogCallback` only fires through `GlobalConfig.Log`, which nothing in `src`
-  calls. `SatsaviDiagnosticKind.Recovery` is never emitted.
-- **Unreachable branch.** `Prepare` sends `INSERT`/`REPLACE` to
-  `CompileStatement` (`IsMutationSql`), so `CanExtractInsertLiterals` in
-  `PrepareWithPlanCache` only runs when a comment precedes the keyword.
+- **Inert setting.** `GlobalConfig.TopKHeapMaxSize` is read only by the uncalled
+  `ExternalSorter.GetOptimalHeapSize` (planner area, PLAN W1d.10).
 - **`HasRows` is false after exhaustion** (`!_done || _hasRow`), unlike
   ADO.NET.

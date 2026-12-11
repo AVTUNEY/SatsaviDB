@@ -1,6 +1,5 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
-using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Infrastructure.Statistics;
 
 namespace SatsaviDB;
@@ -29,7 +28,6 @@ public sealed partial class SatsaviConnection
         _observedWalSequence = sequence;
         if (!changed) return ResultCode.OK;
 
-        QueryResultCache.Invalidate();
         rc = ReloadSchemaIfCookieChanged(out schemaChanged);
         if (rc != ResultCode.OK) return rc;
         if (!schemaChanged)

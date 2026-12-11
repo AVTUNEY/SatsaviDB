@@ -123,8 +123,8 @@ run `tools/durability-gate.ps1`.
 
 - `JournalMode.Memory` writes a disk journal yet skips hot-journal recovery
   (`RecoverFromJournalIfNeeded` returns early for `Memory`), so a crash in that
-  mode leaves an unreplayed journal on disk. `MemoryJournal`
-  (`Storage/VirtualFileSystem/MemoryJournal.cs`) exists but nothing uses it.
+  mode leaves an unreplayed journal on disk. (The unused public `MemoryJournal`
+  was removed, ADR-0010.)
 - The journal checksum is a plain byte sum with no nonce (`Pager.Checksum`,
   nonce field always 0), so a stale record from an earlier transaction in a
   PERSIST-mode journal is not distinguished by checksum. It cannot be replayed

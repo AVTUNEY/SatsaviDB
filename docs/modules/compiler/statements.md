@@ -133,7 +133,7 @@ on the connection's `DatabaseSchema`.
 
 `tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `SchemaDdlErrorTests.cs`, `DmlTests.cs`,
 `InsertRegressionTests.cs`, `ConstraintTests.cs`, `UpsertTriggerTests.cs`,
-`PragmaTests.cs`, `AnalyzeCommandTests.cs`, `CommandLifecycleTests.cs`;
+`PragmaTests.cs`, `CommandLifecycleTests.cs`;
 transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format and
 reopen behaviour of every DDL kind in
 `tests/SatsaviDB.Tests/Durability/SchemaPersistenceTests.cs`.

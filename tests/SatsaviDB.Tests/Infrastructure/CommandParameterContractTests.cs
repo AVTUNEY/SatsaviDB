@@ -60,6 +60,29 @@ public sealed class CommandParameterContractTests
         Assert.Equal(2, parameters.Count);
     }
 
+    [Fact]
+    public void ValueSetter_PreservesTypedPrimitiveStorage()
+    {
+        var p = new SatsaviParameter();
+
+        p.Value = 42;
+        Assert.True(p.HasTypedValue);
+        Assert.Equal(SatsaviParameter.TypeKind.Int64, p.TypedKind);
+        Assert.Equal(42L, p.TypedI64);
+
+        p.Value = 3.5;
+        Assert.Equal(SatsaviParameter.TypeKind.Double, p.TypedKind);
+        Assert.Equal(3.5, p.TypedR8);
+
+        p.Value = "hello";
+        Assert.Equal(SatsaviParameter.TypeKind.Text, p.TypedKind);
+        Assert.Equal("hello", p.TypedStr);
+
+        p.Value = null;
+        Assert.True(p.HasTypedValue);
+        Assert.Equal(SatsaviParameter.TypeKind.Null, p.TypedKind);
+    }
+
     private static SatsaviConnection OpenWithValue(long value)
     {
         var connection = new SatsaviConnection(":memory:");

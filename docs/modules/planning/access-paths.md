@@ -59,7 +59,7 @@ None.
 
 ## Tests
 
-`Compiler/PhysicalPlanCompilerTests.cs` (rowid seek, index seek, covering cases), `Compiler/QueryOptimizationTests.cs` (rewrites, ANALYZE-driven choice), `Sql/QueryTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Sql/AnalyzeCommandTests.cs`, `Performance/ConfirmedPerformanceRegressionTests.cs`.
+`Compiler/PhysicalPlanCompilerTests.cs` (rowid seek, index seek, covering cases), `Compiler/QueryOptimizationTests.cs` (rewrites, ANALYZE-driven choice), `Sql/QueryTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Performance/ConfirmedPerformanceRegressionTests.cs`.
 
 ## How to change it
 

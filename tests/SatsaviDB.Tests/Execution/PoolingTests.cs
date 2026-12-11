@@ -78,15 +78,6 @@ public class PoolingTests : IDisposable
     }
 
     [Fact]
-    public void ComparerCache_ReturnsSameInstance()
-    {
-
-        var comparer1 = ComparerCache.OrdinalIgnoreCase;
-        var comparer2 = ComparerCache.OrdinalIgnoreCase;
-        Assert.Same(comparer1, comparer2);
-    }
-
-    [Fact]
     public void AggregateContextPool_RentAndUse()
     {
         var ctx1 = AggregateContextPool.Rent();

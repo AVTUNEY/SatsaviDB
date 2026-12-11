@@ -24,7 +24,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 | Nested subquery | `VdbeExecutor.GetOrPrepareStatement` → `SatsaviConnection.GetOrPrepareSubquery` → `CompileStatement` | Fresh; kept in `ExecutionFrame.PreparedStatements`, disposed (not pooled) by `CleanupForReuse` |
 | EXPLAIN | `PhysicalSelectCompiler.CompileExplain` → `new SatsaviStatement` | Fresh |
 
-`QueryPlanCache` is per connection (`SatsaviConnection._queryPlanCache`). `GlobalConfig.Instance.QueryPlanCache` exists but is only ever cleared, never read or populated (verified by search for `TryGetPlan` / `CachePlan`).
+`QueryPlanCache` is per connection (`SatsaviConnection._queryPlanCache`). The process-wide plan cache was removed (ADR-0010).
 
 `Vdbe.CloneTemplate` shares `AOp`, `AColName`, `PProgram`, `SortMetadata` and the template's pools (`RegPool`, `CursorPool`, `CursorArrayPool`, `CloneObjectPool`) with every clone. Clones of one template therefore share the compiled op array, including runtime writes such as `op.P4.FuncCache` and `op.P4.Blob` (`ExecuteString`).
 
@@ -72,7 +72,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 | `HashTables` | Returned to static `HashJoinTablePool`, cleared | Same |
 | `ScalarSubqueryCache` | Cleared (`BeginExecution`); it owns nothing | Same |
 | `PreparedStatements` | Each disposed, cleared | Same |
-| `TriggerCommands` | Each `SatsaviCommand` disposed (back to `SatsaviCommandPool`), cleared | Same |
+| `TriggerCommands` | Each `SatsaviCommand` disposed, cleared | Same |
 | `FunctionArgumentsBySize`, `OversizedFunctionArguments`, `SearchKeyBuffer` | `Array.Clear` then returned to `MemArrayPool` | Same |
 | `Utf8Cache` | `Clear()`; object kept | Same |
 | `OnceFlags`, `Permutation`, `LastCompare`, `HasRowidPayloadCaches` | Reset | Reset |
@@ -126,5 +126,5 @@ Other execution-wide static pools and caches are listed in the "Process-wide sta
 2. **Fixed: stale `_v` after Return.** A returned statement used to keep `_v`, `VdbeExecutor._v` and `ExecutionFrame.Program` on a `Vdbe` already back in `VdbeObjectPool`, and `Reset`/`Column*` did not check `_disposed`. Both are closed now (`ExecutionStateReuseTests.ReturnedStatement_RejectsEveryUseAndNoLongerReachesItsProgram`). `Vdbe.Detached` is process-wide but holds nothing: every path that could write to it first checks `_disposed`.
 3. **Fixed: stale `Z` survived pooling.** `Mem.Release` drops `Z` for every type and `CloneTemplate` resets whole registers (`ExecutionStateReuseTests.CloneTemplate_ResetsEveryRegisterFieldOfAReusedClone`).
 4. **Fixed: aggregate index survived re-execution.** `Step` reset `_aggCount` but not `_aggSlotIndex`; with 32 or more accumulators `TryGetAgg` returned the previous run's context. `ReleaseExecutionState` now clears both.
-5. **Command pooling has no ownership token.** `SatsaviCommand.Dispose` always calls `SatsaviCommandPool.Return(this)`, even for user-created `new SatsaviCommand()`, and `ResetForReuse` sets `_disposed = false` on rent. A second `Dispose` on a stale reference after the command was re-rented runs `ClearState` on the new owner's command and returns its `_compiled` statement to `StatementPool` while still in use. Unverified: whether tests double-dispose. Outside this folder (`Api/Commands/SatsaviCommand.cs`, `Infrastructure/Pooling/SatsaviCommandPool.cs`).
+5. **Command pooling had no ownership token (fixed).** Commands are no longer pooled; a disposed `SatsaviCommand` stays disposed (ADR-0010, `CommandLifecycleTests`).
 6. **Fixed: exceptions left the program in `Run`.** A later `Step` resumed from an older `Pc` with the failed run's aggregate contexts (`ExecutionStateReuseTests.AggregateWithManyAccumulators_StartsFromScratchAfterAFailedExecution`). Disposing a GROUP BY reader early also left the group-agg budget reserved, so the next command on the connection threw "Temporary execution memory was not released" (`ReaderDisposedBeforeTheLastGroup_ReleasesTheGroupingStateForTheNextCommand`). See README "Halting and errors".

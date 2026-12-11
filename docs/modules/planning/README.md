@@ -70,11 +70,10 @@ File: `CodeGeneration/PhysicalSelectCompiler.cs`. Order:
 
 Owned by the Api area (`Api/Connection/SatsaviConnection.Preparation.cs`, `Infrastructure/Caching/QueryPlanCache.cs`); described here only where it touches planning.
 - `Prepare` uses the cache only when `EnableQueryPlanCache`, no trigger pseudo-rows, and the SQL does not start with INSERT/UPDATE/DELETE/REPLACE.
-- Key (`BuildPlanCacheKey`): sorted table names, `stats=<StatisticsVersion>`, `like=<CaseSensitiveLike>`, normalised SQL. SELECT literals stay in the key (only INSERT literal extraction parameterises), so literal-dependent planning decisions (literal LIMIT, IN lists, LIKE prefixes) are safe to cache.
+- Key (`BuildPlanCacheKey`): sorted table names, `stats=<StatisticsVersion>`, `like=<CaseSensitiveLike>`, normalised SQL. Literals stay in the key (write statements bypass the plan cache), so literal-dependent planning decisions (literal LIMIT, IN lists, LIKE prefixes) are safe to cache.
 - What is cached is the compiled `Vdbe` (cloned with `CloneTemplate` on hit), not the plan tree.
 - Invalidation: DDL (`SatsaviCommand`, `planAffecting`), `ANALYZE`, foreign schema-cookie change (`ClearQueryPlanCache` in `SchemaCoordination`), and the `SatsaviResourceLimits` callback (constructed with `ClearQueryPlanCache` in `SatsaviConnection.Lifecycle.cs`). Index creation does not change the table-name part of the key; correctness relies on the DDL clear.
 - Runtime subqueries and CTE bodies compiled through `SubQueryEval` go through `SatsaviConnection.GetOrPrepareSubquery`, which bypasses the plan cache (they are reused per executor frame via `VdbeExecutor.GetOrPrepareStatement`).
-- `GlobalConfig.Instance.QueryPlanCache` is cleared on DDL/ANALYZE but `Prepare` never reads it. Unverified: it appears unused for lookups.
 
 ## Process-wide state in scope
 
@@ -101,7 +100,7 @@ No other static mutable fields, `[ThreadStatic]` or caches exist under `Compiler
 ## Tests
 
 - `tests/SatsaviDB.Tests/Compiler/`: `PhysicalPlanCompilerTests.cs` (tier-1 shapes; asserts the shared marker), `SelectPipelineTests.cs`, `CompilerPipelineBoundaryTests.cs`, `PlanInvariantValidatorTests.cs`, `QueryOptimizationTests.cs`, `LogicalPlanBuilderTests.cs`, `CompilerConsistencyTests.cs`.
-- `tests/SatsaviDB.Tests/Sql/`: `SqliteDifferentialTests.cs` and `SqliteSemanticDifferentialTests.cs` (compare against Microsoft.Data.Sqlite), `JoinTests.cs`, `WindowTests.cs`, `SubqueryTests.cs`, `LimitPushdownTests.cs`, `WithTiesTests.cs`, `CompoundSelectTests.cs`, `CoreGapProbeTests.cs`, `AnalyzeCommandTests.cs`.
+- `tests/SatsaviDB.Tests/Sql/`: `SqliteDifferentialTests.cs` and `SqliteSemanticDifferentialTests.cs` (compare against Microsoft.Data.Sqlite), `JoinTests.cs`, `WindowTests.cs`, `SubqueryTests.cs`, `LimitPushdownTests.cs`, `WithTiesTests.cs`, `CompoundSelectTests.cs`, `CoreGapProbeTests.cs`.
 - `tests/SatsaviDB.Tests/Execution/`: `QueryPlanCacheTests.cs`, `HashJoinTests.cs`, `SorterAndWindowTests.cs`.
 - `tests/SatsaviDB.Tests/Performance/`: `ConfirmedPerformanceRegressionTests.cs`, `ApiAllocationBaselineTests.cs`, `SorterAndPatternPerformanceTests.cs`.
 

@@ -34,6 +34,7 @@ public sealed partial class SatsaviConnection : IDisposable
     private Exception? _poisonCause;
     private string? _openedDataSource;
     private int _activeOperation;
+    private int _operationLeaseSequence;
     private long _dataChangeVersion;
     private CountingVfsMetrics? _storageIoMetrics;
     private IVirtualFileSystem? _openedVfs;
@@ -319,7 +320,6 @@ public sealed partial class SatsaviConnection : IDisposable
                 RowCount = rowCount
             };
             table.Statistics = statistics;
-            GlobalConfig.Instance.Statistics.RecordTableStatistics(statistics);
         }
     }
 
@@ -850,30 +850,42 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
 
-    internal void EnterOperation()
+    internal int EnterOperation()
     {
-        if (Interlocked.CompareExchange(ref _activeOperation, 1, 0) != 0)
+        int lease = NextOperationLease();
+        if (Interlocked.CompareExchange(ref _activeOperation, lease, 0) != 0)
             throw new InvalidOperationException(
                 "Concurrent operations on one SatsaviConnection are not supported. Use a separate connection per concurrent operation.");
         try
         {
-            // SatsaviResourceLimits validates every mutation in its setters.
-            // Rechecking all SQL limits here adds work to every prepared step
-            // without protecting an additional state transition.
             _executionMemory.BeginQuery();
         }
         catch
         {
-            Volatile.Write(ref _activeOperation, 0);
+            Interlocked.CompareExchange(ref _activeOperation, 0, lease);
             throw;
         }
+        return lease;
     }
 
-    internal void ExitOperation()
+    internal void ExitOperation(int lease)
     {
+        if (lease == 0 || Volatile.Read(ref _activeOperation) != lease)
+            return;
         _executionMemory.EndQuery();
-        Volatile.Write(ref _activeOperation, 0);
+        Interlocked.CompareExchange(ref _activeOperation, 0, lease);
     }
+
+    private int NextOperationLease()
+    {
+        int lease;
+        do
+        {
+            lease = Interlocked.Increment(ref _operationLeaseSequence);
+        } while (lease == 0);
+        return lease;
+    }
+
     internal ExecutionMemoryBudget ExecutionMemory => _executionMemory;
     internal long DataChangeVersion => _dataChangeVersion;
     internal void NoteDataChange() => _dataChangeVersion++;
@@ -956,7 +968,7 @@ public sealed partial class SatsaviConnection : IDisposable
         Directory.CreateDirectory(directory);
         string staged = Path.Combine(directory,
             $".{Path.GetFileName(fullPath)}.backup-{Guid.NewGuid():N}.tmp");
-        EnterOperation();
+        int lease = EnterOperation();
         try
         {
             var rc = _btree?.BackupTo(staged, progress, cancellationToken) ?? ResultCode.Misuse;
@@ -967,7 +979,7 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         finally
         {
-            ExitOperation();
+            ExitOperation(lease);
             DeleteRestoreArtifacts(staged);
         }
     }
@@ -1048,7 +1060,7 @@ public sealed partial class SatsaviConnection : IDisposable
         if ((uint)mode > (uint)SatsaviCheckpointMode.Truncate)
             throw new ArgumentOutOfRangeException(
                 nameof(mode), mode, "Unsupported checkpoint mode.");
-        EnterOperation();
+        int lease = EnterOperation();
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1088,7 +1100,7 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         finally
         {
-            ExitOperation();
+            ExitOperation(lease);
         }
     }
 

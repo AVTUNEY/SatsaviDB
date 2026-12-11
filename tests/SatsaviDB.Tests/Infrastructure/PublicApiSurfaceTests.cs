@@ -38,7 +38,6 @@ public sealed class PublicApiSurfaceTests
             "SatsaviDB.IO.FileControlOp",
             "SatsaviDB.IO.IVirtualFile",
             "SatsaviDB.IO.IVirtualFileSystem",
-            "SatsaviDB.IO.MemoryJournal",
             "SatsaviDB.IO.MemoryVfs",
             "SatsaviDB.IO.ShmLockFlags",
             "SatsaviDB.IO.SyncFlags",
@@ -82,7 +81,7 @@ public sealed class PublicApiSurfaceTests
     [Fact]
     public void PublicMemberSignaturesMatchBaseline()
     {
-        const string expectedFingerprint = "D1226C3C3BDB2C4859A3902F9E72E5C02FA99350921E8450AC0CD0875BCCA240";
+        const string expectedFingerprint = "73178184615A75E8E0EBB148319C8A98B1AF1BA3933D3DE50EE3935C9A309966";
         string[] signatures = BuildPublicApiSignatures();
         string actualFingerprint = Convert.ToHexString(
             SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', signatures))));

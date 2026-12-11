@@ -32,6 +32,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0004](0004-storage-ordering-fixes.md) | Storage sync and lock ordering fixes from the W1c review | accepted |
 | [0005](0005-catalog-rows-for-triggers-views-and-virtual-tables.md) | Catalog rows for triggers, views, ALTER TABLE and FTS tables | accepted |
 | [0009](0009-execution-buffer-ownership-and-reuse-validity.md) | Execution buffer ownership and reuse validity | accepted |
+| [0010](0010-public-api-cleanup.md) | Public API cleanup before 1.0.0-preview.1 | accepted |
 | [0011](0011-ado-net-provider.md) | ADO.NET provider | proposed (owner decision) |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)

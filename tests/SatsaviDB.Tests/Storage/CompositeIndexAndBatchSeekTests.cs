@@ -83,23 +83,6 @@ public sealed class CompositeIndexAndBatchSeekTests : IDisposable
         }
     }
 
-    [Fact]
-    public void TestIndexSeekBufferConfiguration()
-    {
-        Assert.True(GlobalConfig.Instance.EnableIndexSeekBatching);
-        Assert.Equal(64, GlobalConfig.Instance.IndexSeekBufferSize);
-
-        GlobalConfig.Instance.EnableIndexSeekBatching = false;
-        GlobalConfig.Instance.IndexSeekBufferSize = 128;
-
-        Assert.False(GlobalConfig.Instance.EnableIndexSeekBatching);
-        Assert.Equal(128, GlobalConfig.Instance.IndexSeekBufferSize);
-
-        GlobalConfig.Instance.Reset();
-        Assert.True(GlobalConfig.Instance.EnableIndexSeekBatching);
-        Assert.Equal(64, GlobalConfig.Instance.IndexSeekBufferSize);
-    }
-
     public void Dispose()
     {
         _conn?.Dispose();
