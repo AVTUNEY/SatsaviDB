@@ -60,7 +60,6 @@ public sealed partial class SatsaviConnection
                 return ResultCode.Busy;
             _observedExternalChangeCount = changeCount;
 
-            QueryResultCache.Invalidate();
             var rc = ReloadSchemaIfCookieChanged(out bool reloaded);
             if (rc != ResultCode.OK) return rc;
             if (reloaded)
