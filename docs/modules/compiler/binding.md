@@ -154,9 +154,6 @@ stay that way. No other static or cached state.
 
 - `BindFrom` binds only `FromItem.JoinOn`; it relies on `NameResolver`
   having rewritten `USING`/`NATURAL` into `JoinOn` (see above).
-- Found while testing USING (planner-side): a correlated
-  `EXISTS (SELECT ... FROM t2 JOIN t3 ON ... WHERE t2.id = t1.id)`
-  ignores the correlation.
 - `ContainsSameSource` compares aggregates by `StatementSerializer.ExprToSql`
   text; that text keeps DISTINCT and FILTER, so `COUNT(DISTINCT a)` and
   `COUNT(a)` are separate entries.

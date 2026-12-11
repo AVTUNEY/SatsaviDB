@@ -59,10 +59,20 @@ every statement compiler and by Planning's SELECT emitters.
 - Subqueries: scalar, EXISTS and IN (SELECT) are either inlined
   (`TryCompileScalarLookupInline`, `TryCompileScalarSumInline`,
   `TryCompileScalarCountInline`, `TryCompileExistsInline`) or emitted as
-  `Opcode.SubQueryEval` with SQL text from `StatementSerializer.SelectToSql`
-  prefixed by `ctx.CtePrefix`. The executor caches the result per SQL string
-  in the frame (`VdbeExecutor.ExecuteSubquery`), so the non-inlined form is
-  only correct for uncorrelated subqueries. IN (SELECT) values are stored
+  `Opcode.SubQueryEval` (`EmitSubqueryEval`). `CorrelatedSubqueryBinder`
+  walks the subquery with its own FROM scopes (innermost first) and replaces
+  every column that resolves only in the outer `CompileContext.Tables`, and
+  every parameter, by `?1..?N`; the AST is restored after serialisation.
+  The outer values are compiled into registers and passed as `P3` (first
+  register) and `P5` (count); the executor binds them into the nested
+  statement's variables on every evaluation and skips its per-frame result
+  caches (scalar cache, IN set) when `P5 > 0`. The SELECT's CTEs
+  (`CompileContext.VisibleCtes`, set by `MaterializePhysicalCtes`) are merged
+  into the subquery's own WITH list (inner definitions shadow outer ones);
+  DML CTEs still use `ctx.CtePrefix`. `CompoundSelectCompiler` passes branch
+  parameters the same way. The scalar `count(*)` inline falls back to a
+  full scan of the inner table inside the parent program when no index fits,
+  so correlation stays in one VDBE. IN (SELECT) values are stored
   in the set through `MemToString` in the executor; Unverified how the type
   is kept (observed `1 IN (SELECT '1')` = 0 and `1 IN (SELECT 1.0)` = 1,
   both matching SQLite).
@@ -126,18 +136,19 @@ from SQLite.
   nothing matches. Top-level statements are checked first by `NameResolver`
   (binding.md), so this only matters for SQL that skips it: runtime
   re-prepared subqueries and views.
-- Planner fast paths that read records without `ExprCompiler` still read a
-  missing field as NULL instead of the ADD COLUMN default. Observed:
-  `SELECT count(b), sum(b) FROM e` takes `Opcode.TableAgg`
-  (`PhysicalPlanCompiler.FilteredAggregateEmitter`) and counts old rows as
-  NULL. `PatchRecord` (single-column UPDATE) fails on a short record.
+- `Opcode.TableAgg` reads records directly, so its spec builders
+  (`AggregatePlanner.TryBuildTableAggSpec`, `TryBuildInt64CountSpec`,
+  `TryCompileSimpleTableAggregates`) decline columns with a missing-field
+  default (`HasMissingFieldDefault`). `PatchRecord` (single-column UPDATE)
+  fails on a short record.
 - `t2.rowid` in a join reads the first table's rowid (`ExprKind.Rowid` uses
   `ctx.Tables[0]`). Observed `SELECT c.rowid, p.rowid FROM c JOIN p ...`
   returns 10,10.
-- Scope order in inlined subqueries: `ResolveColumnFull` walks `ctx.Tables`
-  outer-first, and inlining appends the inner table last, so an unqualified
-  name present in both resolves to the outer row. Observed
-  `SELECT (SELECT name FROM p WHERE p.id = c.pid) FROM c` returns c.name.
+- Scope order: inlined subqueries push their table with
+  `PushInlineScope`; `ResolveColumn`/`ResolveColumnFull` search those
+  entries innermost first, then the remaining tables in FROM order, so the
+  inner scope wins (`EXISTS (SELECT 1 FROM t WHERE t.id > 5)` over `t`).
+  `ExprKind.Rowid` still uses `ctx.Tables[0]`.
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
 - No comparison affinity: observed `TEXT` column '5' `= 5` -> 0 (SQLite 1).

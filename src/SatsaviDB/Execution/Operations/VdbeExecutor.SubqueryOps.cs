@@ -179,9 +179,12 @@ internal sealed partial class VdbeExecutor
 
             int mode = op.P2;
             var cacheKey = sqSql;
+            bool correlated = op.P5 > 0;
 
             if (mode == 4)
             {
+                if (correlated)
+                    aMem[op.P1].ReleaseTransientCollections();
                 if (aMem[op.P1].Obj is HashSet<string> evaluatedSet)
                 {
                     SetInSubqueryRegister(ref aMem[op.P1], evaluatedSet);
@@ -191,6 +194,7 @@ internal sealed partial class VdbeExecutor
                 if (aMem[op.P1].Obj != null) break;
                 var inSet = EphemeralSetPool.Rent();
                 var inSub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                BindSubqueryArguments(inSub, aMem, op.P3, op.P5);
                 inSub.Vdbe.NoAutoCommit = true;
                 while (StepSubquery(inSub))
                 {
@@ -205,7 +209,7 @@ internal sealed partial class VdbeExecutor
 
             if (mode == 2)
             {
-                if (_frame.ScalarSubqueryCache.TryGetValue(cacheKey, out Mem? cachedScalar))
+                if (!correlated && _frame.ScalarSubqueryCache.TryGetValue(cacheKey, out Mem? cachedScalar))
                 {
                     if (cachedScalar.HasValue)
                         Copy(cachedScalar.Value, ref aMem[op.P1]);
@@ -215,6 +219,7 @@ internal sealed partial class VdbeExecutor
                 }
 
                 var sub2 = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                BindSubqueryArguments(sub2, aMem, op.P3, op.P5);
                 sub2.Vdbe.NoAutoCommit = true;
                 if (StepSubquery(sub2))
                 {
@@ -222,23 +227,27 @@ internal sealed partial class VdbeExecutor
                     if (row != null && sub2.Vdbe.NResColumn > 0)
                     {
                         Copy(row[0], ref aMem[op.P1]);
-                        _frame.ScalarSubqueryCache[cacheKey] = row[0];
+                        if (!correlated)
+                            _frame.ScalarSubqueryCache[cacheKey] = row[0];
                     }
                     else
                     {
                         aMem[op.P1].SetNull();
-                        _frame.ScalarSubqueryCache[cacheKey] = null;
+                        if (!correlated)
+                            _frame.ScalarSubqueryCache[cacheKey] = null;
                     }
                 }
                 else
                 {
                     aMem[op.P1].SetNull();
-                    _frame.ScalarSubqueryCache[cacheKey] = null;
+                    if (!correlated)
+                        _frame.ScalarSubqueryCache[cacheKey] = null;
                 }
                 break;
             }
 
             var sub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+            BindSubqueryArguments(sub, aMem, op.P3, op.P5);
             sub.Vdbe.NoAutoCommit = true;
 
             if (mode == 3)
@@ -698,6 +707,13 @@ internal sealed partial class VdbeExecutor
         int count = Math.Min(Math.Min(_v.NVar, _v.AVar.Length), Math.Min(inner.NVar, inner.AVar.Length));
         for (int i = 0; i < count; i++)
             Copy(_v.AVar[i], ref inner.AVar[i]);
+    }
+
+    private static void BindSubqueryArguments(SatsaviStatement statement, Mem[] aMem, int argBase, int argCount)
+    {
+        var variables = statement.Vdbe.AVar;
+        for (int i = 0; i < argCount && i < variables.Length; i++)
+            Copy(aMem[argBase + i], ref variables[i]);
     }
 
     private static void SetInSubqueryRegister(ref Mem register, HashSet<string> values)

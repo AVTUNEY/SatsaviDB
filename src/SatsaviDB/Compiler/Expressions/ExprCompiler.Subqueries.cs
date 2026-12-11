@@ -6,6 +6,54 @@ internal static partial class ExprCompiler
 {
     private const ushort NotExistsExistsOnly = 0x01;
 
+    private static void EmitSubqueryEval(Select subquery, int targetReg, int mode, CompileContext ctx)
+    {
+        var b = ctx.Builder;
+        var ownCtes = subquery.Ctes;
+        subquery.Ctes = MergeVisibleCtes(ctx.VisibleCtes, ownCtes);
+        string sql;
+        List<Expr> arguments;
+        try
+        {
+            sql = ctx.CtePrefix + CorrelatedSubqueryBinder.Serialize(subquery, ctx, out arguments);
+        }
+        finally
+        {
+            subquery.Ctes = ownCtes;
+        }
+
+        int argBase = 0;
+        if (arguments.Count > 0)
+        {
+            argBase = ctx.AllocTemp(arguments.Count);
+            for (int i = 0; i < arguments.Count; i++)
+                Compile(arguments[i], argBase + i, ctx);
+        }
+
+        int addr = b.AddOp4Str(Opcode.SubQueryEval, targetReg, mode, argBase, sql);
+        b.Vdbe.AOp[addr].P5 = (ushort)arguments.Count;
+    }
+
+    private static List<CteDefinition>? MergeVisibleCtes(List<CteDefinition>? visible, List<CteDefinition>? own)
+    {
+        if (visible is not { Count: > 0 })
+            return own;
+
+        var merged = new List<CteDefinition>(visible.Count + (own?.Count ?? 0));
+        foreach (var cte in visible)
+        {
+            bool shadowed = false;
+            if (own != null)
+                foreach (var inner in own)
+                    shadowed |= string.Equals(inner.Name, cte.Name, StringComparison.OrdinalIgnoreCase);
+            if (!shadowed)
+                merged.Add(cte);
+        }
+        if (own != null)
+            merged.AddRange(own);
+        return merged;
+    }
+
     private static bool TryCompileScalarLookupInline(Select innerSel, int targetReg, CompileContext ctx)
     {
         if (innerSel.Prior != null || innerSel.From.Count != 1 || innerSel.Columns.Count != 1)
@@ -54,10 +102,10 @@ internal static partial class ExprCompiler
             b.AddOp2(Opcode.MustBeInt, keyRegister, notFound);
             b.AddOp3(Opcode.NotExists, innerCursor, notFound, keyRegister);
 
-            ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+            ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
             EmitResidualWhereCheck(conjuncts, conjunct, notFound, ctx);
             Compile(resultExpression, targetReg, ctx);
-            ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+            ctx.PopInlineScope();
             b.ResolveLabel(notFound);
             return true;
         }
@@ -121,7 +169,7 @@ internal static partial class ExprCompiler
         b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, matchIdx.Name);
         b.ResolveLabel(openIndexDone);
 
-        ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+        ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
 
         b.AddOp2(Opcode.Integer, 0, targetReg);
         int seenReg = ctx.AllocTemp();
@@ -157,7 +205,7 @@ internal static partial class ExprCompiler
         b.AddOp2(Opcode.Null, 0, targetReg);
         b.ResolveLabel(doneLabel);
 
-        ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+        ctx.PopInlineScope();
         return true;
     }
 
@@ -220,7 +268,7 @@ internal static partial class ExprCompiler
             int keyReg = ctx.AllocTemp();
             Compile(outerExpr!, keyReg, ctx);
 
-            ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+            ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
 
             int exitLabel = b.MakeLabel();
             b.AddOp2(Opcode.IsNull, keyReg, exitLabel);
@@ -240,13 +288,10 @@ internal static partial class ExprCompiler
             b.AddOp2(Opcode.Next, idxCsr, loopTop);
 
             b.ResolveLabel(exitLabel);
-            ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+            ctx.PopInlineScope();
             return true;
         }
 
-        // No suitable equality index exists. Keep correlation in the parent
-        // VDBE by scanning the inner table here; executing serialized SQL in a
-        // detached statement cannot resolve outer-row column values.
         {
             var b = ctx.Builder;
             int innerCursor = b.NextCursorSlot;
@@ -256,7 +301,7 @@ internal static partial class ExprCompiler
             b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
             b.ResolveLabel(openReadDone);
 
-            ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+            ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
             b.AddOp2(Opcode.Integer, 0, targetReg);
             int exitLabel = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, innerCursor, exitLabel);
@@ -269,7 +314,7 @@ internal static partial class ExprCompiler
             b.ResolveLabel(nextLabel);
             b.AddOp2(Opcode.Next, innerCursor, loopTop);
             b.ResolveLabel(exitLabel);
-            ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+            ctx.PopInlineScope();
             return true;
         }
     }
@@ -296,7 +341,7 @@ internal static partial class ExprCompiler
         b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
         b.ResolveLabel(openReadDone);
 
-        ctx.Tables.Add((innerAlias, innerTable, innerCursor));
+        ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
 
         int foundLabel = b.MakeLabel();
         int notFoundLabel = b.MakeLabel();
@@ -399,7 +444,7 @@ internal static partial class ExprCompiler
 
         b.ResolveLabel(endLabel);
 
-        ctx.Tables.RemoveAt(ctx.Tables.Count - 1);
+        ctx.PopInlineScope();
         return true;
     }
 

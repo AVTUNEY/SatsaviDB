@@ -20,6 +20,45 @@ public sealed class PlannerSubqueryDifferentialTests : IDisposable
 
     public void Dispose() => _db.Dispose();
 
+    [Theory]
+    [InlineData("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 JOIN t3 ON t2.t1id = t3.t1id WHERE t2.t1id = t1.id)")]
+    [InlineData("SELECT id FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 JOIN t3 ON t2.t1id = t3.t1id WHERE t2.t1id = t1.id)")]
+    [InlineData("SELECT id, (SELECT count(*) FROM t2 JOIN t3 ON t2.t1id = t3.t1id WHERE t2.t1id = t1.id) FROM t1")]
+    [InlineData("SELECT id, (SELECT max(c) FROM t3 WHERE t3.t1id = t1.id AND c > 'a') FROM t1")]
+    [InlineData("SELECT id FROM t1 WHERE id IN (SELECT t1id FROM t3 WHERE t3.c > t1.a)")]
+    [InlineData("SELECT id FROM t1 WHERE id IN (SELECT t1id FROM t3 WHERE t3.c < t1.a)")]
+    [InlineData("SELECT id FROM t1 WHERE id NOT IN (SELECT t1id FROM t3 WHERE t3.c < t1.a AND t3.t1id IS NOT NULL)")]
+    [InlineData("SELECT id, (SELECT c FROM t3 WHERE t3.t1id = t1.id ORDER BY c DESC LIMIT 1) FROM t1")]
+    [InlineData("SELECT x.id, (SELECT count(*) FROM t3 WHERE t3.t1id = x.id AND EXISTS (SELECT 1 FROM t2 WHERE t2.t1id = x.id)) FROM t1 x")]
+    [InlineData("SELECT id, (SELECT sum(t3.id) FROM t3 WHERE t3.t1id = t1.id UNION ALL SELECT 0 LIMIT 1) FROM t1")]
+    [InlineData("SELECT id, (SELECT name FROM (SELECT t1.a AS name)) FROM t1")]
+    [InlineData("SELECT id, (SELECT group_concat(b) FROM t2 WHERE t2.t1id <= t1.id AND t2.b > coalesce(t1.a, '')) FROM t1")]
+    [InlineData("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t1 WHERE t1.id > 2)")]
+    [InlineData("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t1 WHERE t1.id > 5)")]
+    [InlineData("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 t1 WHERE t1.id > 11)")]
+    [InlineData("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE id > 11)")]
+    [InlineData("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE id = t1.id + 9)")]
+    [InlineData("SELECT id, (SELECT count(*) FROM t2 WHERE id > 10) FROM t1")]
+    [InlineData("WITH w AS (SELECT 1 AS v UNION ALL SELECT 3) SELECT id FROM t1 WHERE id IN (SELECT v FROM w)")]
+    [InlineData("WITH w AS (SELECT 1 AS v UNION ALL SELECT 3) SELECT id, (SELECT count(*) FROM w WHERE v <= t1.id) FROM t1")]
+    [InlineData("WITH w AS (SELECT 1 AS v) SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM w WHERE v = t1.id)")]
+    [InlineData("WITH w AS (SELECT 2 AS v) SELECT id, (WITH w AS (SELECT 3 AS v) SELECT v FROM w) FROM t1")]
+    public void CorrelatedAndScopedSubqueries_MatchSqlite(string sql)
+    {
+        _db.AssertSameRowsUnordered(sql);
+        _db.Exec("CREATE INDEX t2_t1id ON t2(t1id)", "CREATE INDEX t3_t1id ON t3(t1id)");
+        _db.AssertSameRowsUnordered(sql);
+    }
+
+    [Theory]
+    [InlineData("SELECT id FROM t1 WHERE id IN (SELECT t1id FROM t3 WHERE c > ?1) ORDER BY id", "m")]
+    [InlineData("SELECT id, (SELECT count(*) FROM t3 WHERE t3.t1id = t1.id AND c <> ?1) FROM t1 ORDER BY id", "n")]
+    [InlineData("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 JOIN t3 ON t2.t1id = t3.t1id WHERE t2.t1id = t1.id AND t3.c = ?1) ORDER BY id", "n")]
+    public void ParametersInsideSubqueries_MatchSqlite(string sql, string parameter)
+    {
+        _db.AssertSameRows(sql, parameter);
+    }
+
     [Fact]
     public void TableAggregatesOverAddedColumns_UseColumnDefaults()
     {

@@ -13,9 +13,9 @@ internal partial class CompileContext
 
     public (int cursor, int col) ResolveColumn(string? tbl, string colName)
     {
-        foreach (var (alias, table, cursor) in Tables)
+        for (int n = 0; n < Tables.Count; n++)
         {
-
+            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
                 bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
@@ -31,8 +31,9 @@ internal partial class CompileContext
 
     public (int cursor, int col, ColumnInfo? colInfo) ResolveColumnFull(string? tbl, string colName)
     {
-        foreach (var (alias, table, cursor) in Tables)
+        for (int n = 0; n < Tables.Count; n++)
         {
+            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
                 bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
@@ -45,10 +46,31 @@ internal partial class CompileContext
         return (0, 0, null);
     }
 
+    public int InlineScopeDepth;
+
+    private int ScopeOrderIndex(int n)
+    {
+        int depth = Math.Min(InlineScopeDepth, Tables.Count);
+        return n < depth ? Tables.Count - 1 - n : n - depth;
+    }
+
+    public void PushInlineScope((string? Alias, TableInfo Table, int Cursor) entry)
+    {
+        Tables.Add(entry);
+        InlineScopeDepth++;
+    }
+
+    public void PopInlineScope()
+    {
+        Tables.RemoveAt(Tables.Count - 1);
+        InlineScopeDepth--;
+    }
+
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
     public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
     public string CtePrefix = "";
+    public List<CteDefinition>? VisibleCtes;
     public int RowBaseReg = -1;
     public TableInfo? RowTable;
     public string? RowTableName;
@@ -80,8 +102,10 @@ internal partial class CompileContext
         Builder = parent.Builder;
         Schema = parent.Schema;
         Tables = parent.Tables;
+        InlineScopeDepth = parent.InlineScopeDepth;
         CteDefs = parent.CteDefs;
         CtePrefix = parent.CtePrefix;
+        VisibleCtes = parent.VisibleCtes;
         RowBaseReg = parent.RowBaseReg;
         RowTable = parent.RowTable;
         RowTableName = parent.RowTableName;
@@ -464,8 +488,7 @@ internal static partial class ExprCompiler
 
                     int setReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Null, 0, setReg);
-                    string inSql = ctx.CtePrefix + StatementSerializer.SelectToSql(expr.SubSelect!);
-                    b.AddOp4Str(Opcode.SubQueryEval, setReg, 4, 0, inSql);
+                    EmitSubqueryEval(expr.SubSelect!, setReg, 4, ctx);
 
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
@@ -833,8 +856,7 @@ internal static partial class ExprCompiler
                                          TryCompileScalarCountInline(innerSel, targetReg, ctx);
                     if (!inlinedScalar)
                     {
-                        string scalarSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
-                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 2, 0, scalarSql);
+                        EmitSubqueryEval(innerSel, targetReg, 2, ctx);
                     }
                     break;
                 }
@@ -846,8 +868,7 @@ internal static partial class ExprCompiler
                     if (!inlined)
                     {
 
-                        string existsSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
-                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 3, 0, existsSql);
+                        EmitSubqueryEval(innerSel, targetReg, 3, ctx);
                         if (expr.Negated)
                         {
                             int tmpReg = ctx.AllocTemp();

@@ -43,7 +43,7 @@ Before any of this, `QueryOptimizer` may already have inlined a single-use CTE o
 ## Invariants
 
 - Every source contributes exactly one `(cursor, endLabel)` to `CursorMap`, in FROM order; join code indexes `sel.From[i]` and `cursorMap[i]` in parallel.
-- Derived tables, views and CTE bodies are compiled as separate statements from SQL text, so they cannot reference outer-query columns. The serialiser must round-trip every construct they contain.
+- Derived tables, views and CTE bodies are compiled as separate statements from SQL text. Expression subqueries receive outer columns and parameters as bound variables (`CorrelatedSubqueryBinder`, [expressions.md](../compiler/expressions.md)) and see the SELECT's CTEs through `CompileContext.VisibleCtes`; derived tables in FROM do not. The serialiser must round-trip every construct they contain.
 
 ## Process-wide state
 
