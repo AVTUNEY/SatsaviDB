@@ -12,6 +12,8 @@ internal sealed partial class Parser
 
         bool unique = _tok.TryConsume(TokenType.Unique);
         bool temp = _tok.TryConsume(TokenType.Temp) || _tok.TryConsume(TokenType.Temporary);
+        if (temp && (_tok.Check(TokenType.Virtual2) || _tok.Check(TokenType.Index)))
+            throw new SatsaviParseException($"near \"{_tok.Peek().Value}\": syntax error", _tok.Peek().Pos);
 
         if (_tok.TryConsume(TokenType.Virtual2))
         {
@@ -162,7 +164,11 @@ internal sealed partial class Parser
             ifNotExists = true;
         }
         string name = ExpectName();
-        if (_tok.TryConsume(TokenType.Dot)) { var _ = name; name = ExpectName(); }
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            temp |= DdlCompiler.IsTempSchema(name);
+            name = ExpectName();
+        }
         _tok.Expect(TokenType.As);
         var sel = ParseSelect();
 

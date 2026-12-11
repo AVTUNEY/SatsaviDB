@@ -47,6 +47,12 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   (`CompileCreateTable`, `CompileCreateIndex`, `CompileDropTable`,
   `CompileDropIndex`, `CompileAlterTable` via `AlterPlan.SchemaChanges`,
   `TriggerCompiler.Compile`, `MetadataCompiler.Compile(CreateVirtualTableStmt)`).
+- TEMP schema objects are not implemented and are rejected before anything
+  is written: `CREATE TEMP|TEMPORARY TABLE/VIEW/TRIGGER` and `temp.`-qualified
+  CREATE (`DdlCompiler.RejectTemp`) fail with "temporary ... are not
+  supported"; `temp.`-qualified DROP/ALTER fail with "no such ...: temp.x"
+  (`RejectTempTarget`) instead of resolving to the main object.
+  `SchemaTypes`/`DatabaseSchema` have no temp namespace (`TempSchemaTests`).
 - Failed or rolled-back DDL: `SqlStatementCompiler.Compile` sets
   `Vdbe.ChangesSchema` for CREATE/DROP/ALTER of tables, views, indexes,
   triggers and virtual tables. When such a program ends in an error or throws,

@@ -15,6 +15,7 @@ internal static class MetadataCompiler
 
     internal static void Compile(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
     {
+        DdlCompiler.RejectTemp(false, cvt.Schema, "tables");
         if (schema.FindTable(cvt.Name, cvt.Schema ?? "main") != null)
         {
             if (!cvt.IfNotExists)

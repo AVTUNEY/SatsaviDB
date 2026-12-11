@@ -22,8 +22,25 @@ internal static partial class DdlCompiler
     internal static void Compile(AlterTableStmt alt, VdbeBuilder b, DatabaseSchema schema)
         => CompileAlterTable(alt, b, schema);
 
+    internal static bool IsTempSchema(string? schemaName)
+        => string.Equals(schemaName, "temp", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(schemaName, "temporary", StringComparison.OrdinalIgnoreCase);
+
+    internal static void RejectTemp(bool temp, string? schemaName, string kind)
+    {
+        if (temp || IsTempSchema(schemaName))
+            throw new SatsaviException($"temporary {kind} are not supported", ResultCode.Error);
+    }
+
+    internal static void RejectTempTarget(string? schemaName, string kind, string name)
+    {
+        if (IsTempSchema(schemaName))
+            throw new SatsaviException($"no such {kind}: {schemaName}.{name}", ResultCode.Error);
+    }
+
     private static void CompileCreateTable(CreateTableStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
+        RejectTemp(ct.Temp, ct.Schema, ct.IsView ? "views" : "tables");
         bool createsTable = EnsureTableNameAvailable(ct, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
@@ -131,6 +148,7 @@ internal static partial class DdlCompiler
 
     private static void CompileDropTable(DropTableStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
+        RejectTempTarget(dt.Schema, dt.IsView ? "view" : "table", dt.Table);
         var table = schema.FindTable(dt.Table, dt.Schema ?? "main");
         if (table == null)
         {
@@ -211,6 +229,7 @@ internal static partial class DdlCompiler
 
     private static void CompileCreateIndex(CreateIndexStmt ci, VdbeBuilder b, DatabaseSchema schema)
     {
+        RejectTemp(false, ci.Schema, "indexes");
         if (!EnsureIndexNameAvailable(ci, schema))
         {
             b.AddOp0(Opcode.Halt);
@@ -310,6 +329,7 @@ internal static partial class DdlCompiler
 
     private static void CompileDropIndex(DropIndexStmt di, VdbeBuilder b, DatabaseSchema schema)
     {
+        RejectTempTarget(di.Schema, "index", di.Index);
         var existingIndex = schema.FindIndex(di.Index);
         if (existingIndex == null)
         {

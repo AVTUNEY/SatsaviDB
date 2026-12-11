@@ -18,6 +18,7 @@ internal static partial class DdlCompiler
 
     private static void CompileAlterTable(AlterTableStmt alt, VdbeBuilder b, DatabaseSchema schema)
     {
+        RejectTempTarget(alt.Schema, "table", alt.Table);
         var table = schema.FindTable(alt.Table, alt.Schema ?? "main");
         if (table == null)
             throw new SatsaviException($"No such table: {alt.Table}");

@@ -7,6 +7,7 @@ internal static class TriggerCompiler
 {
     internal static void Compile(CreateTriggerStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
+        DdlCompiler.RejectTemp(ct.Temp, ct.Schema, "triggers");
         if (schema.TriggerExists(ct.Name, ct.Schema ?? "main"))
         {
             if (!ct.IfNotExists)
@@ -45,6 +46,7 @@ internal static class TriggerCompiler
 
     internal static void Compile(DropTriggerStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
+        DdlCompiler.RejectTempTarget(dt.Schema, "trigger", dt.Name);
         var trigger = schema.FindTrigger(dt.Name);
         if (trigger == null)
         {

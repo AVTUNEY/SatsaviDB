@@ -44,7 +44,9 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
 - `CONSTRAINT name CHECK (...)` keeps the name in `CheckExpr.Alias`
   (column and table constraints), which `ALTER TABLE ... DROP CONSTRAINT`
   matches and CHECK failures report as `table.name`.
-- `CREATE TEMP TRIGGER` sets `CreateTriggerStmt.Temp`.
+- `CREATE TEMP TRIGGER` sets `CreateTriggerStmt.Temp`; `CREATE VIEW temp.v`
+  sets `Temp` (other view qualifiers are still dropped). `CREATE TEMP INDEX`
+  and `CREATE TEMP VIRTUAL TABLE` are syntax errors, as in SQLite.
 
 ## Key types
 
