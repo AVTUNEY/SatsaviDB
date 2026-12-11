@@ -73,6 +73,14 @@ internal sealed class DatabaseEnvironment
         closeIndex?.Dispose();
     }
 
+    internal bool HasOtherConnections
+    {
+        get
+        {
+            lock (_gate) return _references > 1;
+        }
+    }
+
     internal long AcquireWriterTurn(int timeoutMilliseconds)
         => _writerQueue.Acquire(timeoutMilliseconds);
 

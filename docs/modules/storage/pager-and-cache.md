@@ -93,6 +93,11 @@ only a fallback when no snapshot exists.
 handler or a sleep loop (1-5 ms steps up to `_busyTimeoutMs`), counting
 contention. `UnlockDb(None)` also disposes the WAL reader registration.
 
+**Leaving WAL.** `LeaveWal` releases an idle read snapshot, takes SHARED ->
+RESERVED -> EXCLUSIVE, checks the local-connection probe
+(`ConfigureLocalConnectionProbe`, installed by `SatsaviConnection.Open`) and
+foreign processes, checkpoints (TRUNCATE), deletes `-wal`, and unlocks.
+
 **Checkpoint and backup.** `Pager.Checkpoint` takes RESERVED, refreshes the
 WAL snapshot, runs `Wal.Checkpoint`, then drops back to SHARED. `BackupTo`
 takes EXCLUSIVE, checkpoints the WAL (mode 0), fsyncs, copies the file in

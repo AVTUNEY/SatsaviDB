@@ -51,14 +51,26 @@ internal sealed partial class VdbeExecutor
         registers[op.P1 + 2].SetInt64(checkpointedFrames);
     }
 
+    private static SatsaviException JournalModeChangeFailure(ResultCode rc, bool leavingWal)
+    {
+        string message = rc switch
+        {
+            ResultCode.Busy => "database is locked",
+            ResultCode.Error when leavingWal => "cannot change out of wal mode from within a transaction",
+            _ => $"failed to set journal mode: {rc}",
+        };
+        return new SatsaviException(message, rc);
+    }
+
     private void ExecuteJournalMode(in VdbeOp op, Mem[] registers)
     {
         int actualMode = _v.Btree?.GetJournalMode() ?? 0;
         if (op.P3 >= 0 && op.P3 < s_journalModeNames.Length && _v.Btree != null)
         {
+            bool leavingWal = actualMode == (int)JournalMode.Wal && op.P3 != (int)JournalMode.Wal;
             var rc = _v.Btree.SetJournalMode(op.P3, out actualMode);
             if (rc != ResultCode.OK)
-                throw new SatsaviException($"failed to set journal mode: {rc}");
+                throw JournalModeChangeFailure(rc, leavingWal);
         }
 
         string mode = actualMode >= 0 && actualMode < s_journalModeNames.Length

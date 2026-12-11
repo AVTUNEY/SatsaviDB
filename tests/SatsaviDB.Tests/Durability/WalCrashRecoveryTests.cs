@@ -226,6 +226,47 @@ public sealed class WalCrashRecoveryTests
         }
     }
 
+    [Theory]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointPageWrite)]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointDbSync)]
+    [InlineData((int)PagerCrashPoint.AfterWalCheckpointHeaderWrite)]
+    public void Reopen_AfterCrashWhileLeavingWal_KeepsCommittedContent(int crashPointValue)
+    {
+        var crashPoint = (PagerCrashPoint)crashPointValue;
+        var (conn, tempDir) = OpenSeededWalDatabase();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+        SatsaviConnection? recovered = null;
+
+        try
+        {
+            DbHelper.Exec(conn, "INSERT INTO wal_crash VALUES (2, 'before-switch')");
+
+            PagerCrashInjection.Configure(point => point == crashPoint);
+            var ex = Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Query(conn, "PRAGMA journal_mode=delete"));
+            Assert.Equal(crashPoint, ex.Point);
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            recovered = DbHelper.OpenFile(dbPath);
+
+            Assert.Equal("baseline", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 1"));
+            Assert.Equal("before-switch", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+            Assert.Equal("ok", DbHelper.Scalar(recovered, "PRAGMA integrity_check"));
+            Assert.Equal("delete", DbHelper.Scalar(recovered, "PRAGMA journal_mode=delete"));
+            Assert.False(File.Exists(dbPath + "-wal"));
+            Assert.Equal("before-switch", DbHelper.Scalar(recovered, "SELECT name FROM wal_crash WHERE id = 2"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
     [Fact]
     public void Reopen_AfterWalFrameChecksumCorruption_IgnoresCorruptCommit()
     {

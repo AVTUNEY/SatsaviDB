@@ -111,6 +111,9 @@ internal sealed partial class BTree
     internal void ConfigureWalGroupCommit(Func<Wal, IO.SyncFlags, ResultCode>? coordinator)
         => Bt?.Pager?.ConfigureWalGroupCommit(coordinator);
 
+    internal void ConfigureLocalConnectionProbe(Func<bool>? sharedWithLocalConnections)
+        => Bt?.Pager?.ConfigureLocalConnectionProbe(sharedWithLocalConnections);
+
     public ResultCode SetPagerFlags(uint flags)
     {
         Bt?.Pager?.SetFlags(flags);

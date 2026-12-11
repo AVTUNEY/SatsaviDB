@@ -72,6 +72,7 @@ internal sealed class Pager : IDisposable
 
     private Wal? _wal;
     private Func<Wal, SyncFlags, ResultCode>? _walGroupCommit;
+    private Func<bool>? _sharedWithLocalConnections;
     private WalReaderRegistration? _walReaderSnapshot;
     private long _checkpointAttempts;
     private long _checkpointCompletions;
@@ -669,6 +670,8 @@ internal sealed class Pager : IDisposable
     }
     internal void ConfigureWalGroupCommit(Func<Wal, SyncFlags, ResultCode>? coordinator)
         => _walGroupCommit = coordinator;
+    internal void ConfigureLocalConnectionProbe(Func<bool>? sharedWithLocalConnections)
+        => _sharedWithLocalConnections = sharedWithLocalConnections;
     public int SetSpillSize(int n) { _pcache.SetSpillSize(n); return (int)_pageSize; }
     public void SetMmapLimit(long limit) { }
     public void Shrink() => _pcache.Shrink();
@@ -766,6 +769,40 @@ internal sealed class Pager : IDisposable
         var rc = _wal.Close();
         _wal = null;
         return rc;
+    }
+
+    public ResultCode LeaveWal()
+    {
+        if (_wal == null) return ResultCode.OK;
+        if (_state > PagerState.Reader) return ResultCode.Error;
+        ReleaseIdleReadSnapshot();
+
+        var rc = ObtainLock(LockType.Shared);
+        if (rc == ResultCode.OK) rc = ObtainLock(LockType.Reserved);
+        if (rc == ResultCode.OK) rc = ObtainLock(LockType.Exclusive);
+        try
+        {
+            if (rc != ResultCode.OK) return rc;
+            if (_sharedWithLocalConnections?.Invoke() == true || _wal.HasLiveForeignProcess)
+                return ResultCode.Busy;
+
+            rc = _wal.RefreshSnapshot();
+            if (rc != ResultCode.OK) return rc;
+            rc = _wal.Checkpoint(_fd!, (int)SatsaviCheckpointMode.Truncate, out _, out _);
+            if (rc != ResultCode.OK) return rc;
+
+            rc = CloseWal();
+            if (rc != ResultCode.OK) return rc;
+            rc = _vfs.Delete(_filename + "-wal", syncDir: true);
+            if (rc != ResultCode.OK) return rc;
+
+            _journalMode = JournalMode.Delete;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            UnlockDb(LockType.None);
+        }
     }
 
     public ResultCode Checkpoint(int mode, out int nLog, out int nCkpt,

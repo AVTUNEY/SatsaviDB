@@ -72,6 +72,42 @@ public sealed class MultiProcessSafetyTests : IDisposable
     }
 
     [Fact]
+    public void LeavingWal_WhileSecondProcessHasConnection_FailsBusyAndKeepsWal()
+    {
+        using (var setup = DbHelper.OpenFile(_dbPath))
+        {
+            Assert.Equal("wal", DbHelper.Scalar(setup, "PRAGMA journal_mode=wal"));
+        }
+
+        var readyPath = Path.Combine(_tempDir, "wal-hold-ready.txt");
+        var stopPath = Path.Combine(_tempDir, "wal-hold-stop.txt");
+        using var child = StartProbe("hold", _dbPath, readyPath, stopPath);
+        using var owner = DbHelper.OpenFile(_dbPath);
+        owner.BusyTimeout = 0;
+
+        try
+        {
+            WaitForFile(readyPath, child);
+            DbHelper.Exec(owner, "INSERT INTO items VALUES (2, 'two')");
+
+            var error = Assert.Throws<SatsaviException>(() => DbHelper.Exec(owner, "PRAGMA journal_mode=delete"));
+            Assert.Equal(ResultCode.Busy, error.ResultCode);
+            Assert.True(File.Exists(_dbPath + "-wal"));
+            Assert.Equal("wal", DbHelper.Scalar(owner, "PRAGMA journal_mode"));
+        }
+        finally
+        {
+            File.WriteAllText(stopPath, "stop");
+            if (!child.WaitForExit(5000))
+                child.Kill(entireProcessTree: true);
+        }
+
+        Assert.Equal("delete", DbHelper.Scalar(owner, "PRAGMA journal_mode=delete"));
+        Assert.False(File.Exists(_dbPath + "-wal"));
+        Assert.Equal("two", DbHelper.Scalar(owner, "SELECT value FROM items WHERE id = 2"));
+    }
+
+    [Fact]
     public void SecondProcessWriter_BlocksCurrentProcessWriter_ButAllowsReader()
     {
         var readyPath = Path.Combine(_tempDir, "writer-ready.txt");

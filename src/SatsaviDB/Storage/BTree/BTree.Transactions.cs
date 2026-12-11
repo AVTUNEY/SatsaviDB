@@ -342,8 +342,22 @@ internal sealed partial class BTree
         }
         else if (actualMode == (int)JournalMode.Wal)
         {
-            var rc = Bt.Pager.CloseWal();
+            if (InTrans == TransactionState.Write ||
+                Db is SatsaviConnection { InExplicitTransaction: true })
+                return ResultCode.Error;
+            if (InTrans == TransactionState.Read)
+            {
+                var endReadRc = Commit();
+                if (endReadRc != ResultCode.OK) return endReadRc;
+            }
+            ReleaseIdleReadSnapshot();
+            TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+            var rc = Bt.Pager.LeaveWal();
             if (rc != ResultCode.OK) return rc;
+            if (Bt.Page1?.DbPage != null)
+                Bt.Pager.Unref(Bt.Page1.DbPage);
+            Bt.Page1 = null;
+            Bt.Pager.ClearCache();
         }
 
         actualMode = Bt.Pager.SetJournalMode(mode);

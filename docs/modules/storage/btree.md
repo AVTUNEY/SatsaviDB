@@ -74,7 +74,9 @@ cache-safe by `DatabaseEnvironment.Attach` (`PrepareWriterBegin`). `Commit` =
 `CommitPhaseOne` + `CommitPhaseTwo`. `Rollback` trips cursors; for memory DBs
 it also drops page 1 and re-reads the page count. Savepoints forward to the
 pager. `SetJournalMode(WAL)` commits an empty write transaction then
-`Pager.OpenWal`; leaving WAL calls `Pager.CloseWal`.
+`Pager.OpenWal`; leaving WAL ends a statement read snapshot, trips cursors,
+calls `Pager.LeaveWal` (checkpoint and delete `-wal`, see [wal.md](wal.md)),
+then drops page 1 and clears the cache.
 
 **Seek / scan.** `TableMoveto`, `BlobMoveto`, `TableSeekLowerBound`,
 `BlobSeekLowerBound`, `First`, `Last`, `Next`, `Previous`. Page access goes

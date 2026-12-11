@@ -58,6 +58,7 @@ public sealed partial class SatsaviConnection
             {
                 _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
                 _btree?.ConfigureWalGroupCommit(CommitWalGroup);
+                _btree?.ConfigureLocalConnectionProbe(SharesDatabaseWithOtherConnections);
             }
             _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
             ValidateAndInitializeStorage(dataSource);
@@ -109,6 +110,9 @@ public sealed partial class SatsaviConnection
             ReportSuppressedCleanupFailure(cleanupException, "failed-open-cleanup");
         }
     }
+
+    private bool SharesDatabaseWithOtherConnections()
+        => _databaseEnvironment?.HasOtherConnections == true;
 
     private void OpenStorage(string dataSource)
     {

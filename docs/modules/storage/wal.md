@@ -136,6 +136,17 @@ tail under the writer lock (on `Busy`, trim the local view to the published
 frame); otherwise bump the generation and publish the scanned state. Finally
 refresh from the published baseline.
 
+## Leaving WAL mode
+
+`PRAGMA journal_mode=<rollback mode>` on a WAL database runs `Pager.LeaveWal`
+([ADR-0003](../../adr/0003-leaving-wal-mode.md)): outside any transaction,
+under a database EXCLUSIVE lock, and only when no other connection in this
+process (`DatabaseEnvironment.HasOtherConnections`) and no live foreign process
+(`Wal.HasLiveForeignProcess`) uses the database; otherwise `Busy` ("database
+is locked"). It runs a TRUNCATE checkpoint, closes the WAL and deletes
+`<db>-wal` with `syncDir: true`. Without `-wal` the next open stays in the
+rollback mode. `-shm` is kept.
+
 ## Process-wide state
 
 | Field | Key | Holds | Cleared |
@@ -173,11 +184,6 @@ more for writer/process coordination.
 
 ## Known issues and risks
 
-- **`PRAGMA journal_mode=delete` does not leave WAL.** `BTree.SetJournalMode`
-  calls `Pager.CloseWal` without checkpointing, no code deletes `<db>-wal`, and
-  the next `Pager.SharedLock` reopens it via `OpenExistingWalIfPresent`.
-  Reproduced: the pragma returns `delete`, the next `PRAGMA journal_mode`
-  returns `wal`, and a reopened connection is in WAL.
 - **No WAL fsync before checkpoint copy.** `Wal.Checkpoint` copies frames into
   the database without first syncing the WAL. Under NORMAL, frames may be
   unsynced. Unverified: power loss mid-checkpoint could then leave the
