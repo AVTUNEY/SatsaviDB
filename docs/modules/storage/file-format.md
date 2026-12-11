@@ -23,7 +23,7 @@ The `-shm` file is little-endian.
 | 19 | 1 | Read version | 1 | same |
 | 20 | 1 | Reserved bytes per page | 0 | `UsableSize = PageSize - this` |
 | 21-23 | 3 | Max/min embedded fraction, min leaf fraction | 64, 32, 32 | Not read back; local limits are computed in `ComputeLocalLimits` |
-| 24 | 4 | Change counter | 1 | Never incremented by any code path |
+| 24 | 4 | Change counter | 1 | Incremented once per rollback-mode commit that changed a page (`Pager.IncrementChangeCounter`, journal mode OFF included); WAL commits leave it unchanged, as in SQLite |
 | 28 | 4 | Database size in pages | 1 | Rewritten from `Pager._dbSize` whenever page 1 is in a commit (`WriteDirtyPages`, `WritePagesThroughWal`) and by `Wal.Checkpoint` |
 | 32 | 4 | Freelist head page | 0 | See freelist |
 | 36 | 4 | Freelist page count | 0 | Meta index 0 |
@@ -35,7 +35,7 @@ The `-shm` file is little-endian.
 | 60 | 4 | User version | 0 | Meta index 6 |
 | 64 | 4 | Incremental vacuum | 0 | Meta index 7 |
 | 68 | 4 | Application id | 0 | Meta index 8 |
-| 92 | 4 | Version-valid-for | 0 | Constant only |
+| 92 | 4 | Version-valid-for | 0 | Set to the change counter by the same rollback-mode commit |
 | 96 | 4 | Library version number | 3046000 | `SatsaviVersionOffset` |
 
 Journal mode (WAL vs rollback) is **not** recorded in the header. WAL mode is
@@ -190,7 +190,5 @@ an immutable fixture under `tests/SatsaviDB.Tests/Fixtures/<release>/`
   (`git check-ignore` confirms `basic.satsavi` is ignored).
   `FileFormatCompatibilityTests.EveryReleasedFixture_OpensReadsAndPassesIntegrityCheck`
   reads that file, so it fails on a clean checkout.
-- The change counter (offset 24) is constant, so external tools cannot use it
-  to detect modification.
 - The WAL header checksum is written but not verified by
   `Wal.RecoverFromExistingWal`.

@@ -50,6 +50,7 @@ public sealed partial class SatsaviConnection : IDisposable
     private int _cachedSchemaVersion = -1;
     private long _observedWalVersion;
     private ulong _observedWalSequence;
+    private long _observedExternalChangeCount;
     private uint _observedSchemaCookie;
     private bool _schemaChangedInTransaction;
     private string? _lastExactSelectSql;
@@ -872,6 +873,8 @@ public sealed partial class SatsaviConnection : IDisposable
     {
         if (lease == 0 || Volatile.Read(ref _activeOperation) != lease)
             return;
+        if (!InExplicitTransaction)
+            _btree?.ReleaseIdleReadSnapshot();
         _executionMemory.EndQuery();
         Interlocked.CompareExchange(ref _activeOperation, 0, lease);
     }
@@ -990,8 +993,6 @@ public sealed partial class SatsaviConnection : IDisposable
     public SatsaviStorageMetrics GetStorageMetrics()
     {
         EnsureOpen();
-        // Refresh this connection's stable pager so WAL counters describe the
-        // currently published head rather than its last statement snapshot.
         _btree?.RefreshReadSnapshot();
         var pager = _btree?.Bt?.Pager;
         var storage = pager?.OperationalMetrics() ?? default;
@@ -1155,7 +1156,6 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         catch
         {
-            // Observability hooks must never alter database behavior.
         }
     }
 

@@ -151,7 +151,6 @@ public sealed class SatsaviCommand : IDisposable
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !UsesTransientWriterLease,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
@@ -202,7 +201,6 @@ public sealed class SatsaviCommand : IDisposable
         {
         if (!BypassOperationLease && RequiresWriterOwnership())
             writerGate = Connection!.EnterWriterGate(
-                retainForConnection: !UsesTransientWriterLease && !IsPragma,
                 attachSharedStorage: !IsPragma);
         if (_compiled != null)
         {
@@ -443,7 +441,6 @@ public sealed class SatsaviCommand : IDisposable
 
     private bool IsMultiStatement => (Traits & StatementTraits.MultiStatement) != 0;
 
-    private bool UsesTransientWriterLease => StatementClassifier.UsesTransientWriterLease(Traits);
 
     private bool RequiresWriterOwnership() => StatementClassifier.RequiresWriter(Traits);
 
@@ -487,7 +484,6 @@ public sealed class SatsaviCommand : IDisposable
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !UsesTransientWriterLease,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);

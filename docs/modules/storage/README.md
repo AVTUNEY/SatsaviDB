@@ -88,8 +88,10 @@ Each is detailed, with enforcing code, in the linked doc.
 4. **WAL before copy, data before WAL reset.** `Wal.Checkpoint` fsyncs the WAL
    before copying frames, fsyncs the database file before rewriting the WAL
    header, and never resets while a reader slot is live.
-5. **Recovery trusts only checksummed commit frames / journal records.**
-   `Wal.RecoverFromExistingWal`, `Pager.RecoverFromJournalIfNeeded`.
+5. **Recovery trusts only checksummed commit frames / journal records,** and
+   journal playback is synced before the journal is removed.
+   `Wal.RecoverFromExistingWal`, `Pager.RecoverFromJournalIfNeeded`,
+   `Pager.Rollback`.
 6. **One writer per database.** In-process FIFO ticket, then the cross-process
    writer lock, then (rollback mode) the database RESERVED lock. See
    [concurrency-and-locking.md](concurrency-and-locking.md).

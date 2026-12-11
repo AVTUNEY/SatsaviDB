@@ -32,19 +32,17 @@ public sealed partial class SatsaviConnection
         ReleaseWriterOwnership();
     }
 
-    internal IDisposable EnterWriterGate(
-        bool retainForConnection = false,
-        bool attachSharedStorage = true)
+    internal IDisposable EnterWriterGate(bool attachSharedStorage = true)
     {
         if (_openedDataSource is not { } path || path == ":memory:")
             return NoopDisposable.Instance;
         if (_writerOwnership != null)
-            return !InExplicitTransaction && !retainForConnection
-                ? new ReleaseWriterOnDispose(this)
-                : NoopDisposable.Instance;
+            return InExplicitTransaction
+                ? NoopDisposable.Instance
+                : new ReleaseWriterOnDispose(this);
         var lease = AcquireWriterGate(path);
         bool attachedSharedStorage = false;
-        bool retainsLease = InExplicitTransaction || retainForConnection;
+        bool retainsLease = InExplicitTransaction;
         try
         {
             bool requiresLogicalRebase = true;
@@ -120,7 +118,7 @@ public sealed partial class SatsaviConnection
         }
         _observedWalVersion = _btree.WalSnapshotVersion;
         _observedWalSequence = _btree.WalSnapshotSequence;
-        var schemaRc = ReloadSchemaIfCookieChanged(out bool schemaChanged);
+        var schemaRc = ReloadSchemaForWriter(out bool schemaChanged);
         if (schemaRc != ResultCode.OK)
             throw new SatsaviException($"Cannot read the schema of '{path}' for writing.", schemaRc);
         if (rebaseLogicalState || schemaChanged)
