@@ -870,7 +870,7 @@ public class QueryOptimizationTests : IDisposable
         var results = new List<(int, string)>();
         while (reader.Read())
         {
-            results.Add((reader.GetInt32(0), reader.GetString(1)));
+            results.Add((reader.GetInt32(0), reader.GetString(1)!));
         }
 
         Assert.Equal(4, results.Count);

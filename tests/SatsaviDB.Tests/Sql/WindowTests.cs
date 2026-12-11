@@ -203,7 +203,7 @@ public sealed class NamedWindowTests : IDisposable
         cmd.CommandText = "SELECT ROW_NUMBER() OVER w, RANK() OVER w FROM t WINDOW w AS (ORDER BY x) ORDER BY 1";
         using var rdr = cmd.ExecuteReader();
         var rn = new List<string>(); var rk = new List<string>();
-        while (rdr.Read()) { rn.Add(rdr.GetValue(0).ToString()!); rk.Add(rdr.GetValue(1).ToString()!); }
+        while (rdr.Read()) { rn.Add(rdr.GetValue(0)!.ToString()!); rk.Add(rdr.GetValue(1)!.ToString()!); }
         Assert.Equal(new[] { "1", "2", "3", "4", "5" }, rn);
         Assert.Equal(new[] { "1", "2", "3", "4", "5" }, rk);
     }

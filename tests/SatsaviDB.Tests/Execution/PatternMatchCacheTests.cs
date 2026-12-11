@@ -167,7 +167,7 @@ public class PatternMatchCacheTests : IDisposable
     }
 
     [Fact]
-    public void Cache_ThreadSafety()
+    public async Task Cache_ThreadSafety()
     {
         PatternMatchCache.Clear();
 
@@ -191,7 +191,7 @@ public class PatternMatchCacheTests : IDisposable
             });
         }
 
-        Task.WaitAll(tasks);
+        await Task.WhenAll(tasks);
 
         var (hits, misses, size) = PatternMatchCache.GetStats();
         Assert.True(size > 0);
@@ -200,7 +200,7 @@ public class PatternMatchCacheTests : IDisposable
     }
 
     [Fact]
-    public void Cache_GlobThreadSafety()
+    public async Task Cache_GlobThreadSafety()
     {
         PatternMatchCache.Clear();
 
@@ -223,7 +223,7 @@ public class PatternMatchCacheTests : IDisposable
             });
         }
 
-        Task.WaitAll(tasks);
+        await Task.WhenAll(tasks);
 
         var (hits, misses, size) = PatternMatchCache.GetStats();
         Assert.True(size > 0);

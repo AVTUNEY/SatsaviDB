@@ -45,7 +45,7 @@ public class HashJoinTableTests : IDisposable
         var result = table.Lookup(key);
         Assert.NotNull(result);
         Assert.Single(result);
-        Assert.Equal(42, result[0].Values[0]);
+        Assert.Equal(42, result[0].Values![0]);
     }
 
     [Fact]
@@ -427,8 +427,8 @@ public class HashJoinIntegrationTests : IDisposable
         {
             results.Add((
                 reader.GetInt32(0),
-                reader.GetString(1),
-                reader.GetString(2)
+                reader.GetString(1)!,
+                reader.GetString(2)!
             ));
         }
 
@@ -464,8 +464,8 @@ public class HashJoinIntegrationTests : IDisposable
             results.Add((
                 reader.GetInt32(0),
                 reader.GetInt32(1),
-                reader.GetString(2),
-                reader.GetString(3)
+                reader.GetString(2)!,
+                reader.GetString(3)!
             ));
         }
 
@@ -540,7 +540,7 @@ public class HashJoinIntegrationTests : IDisposable
         Assert.Equal(1L, result2);
 
 
-        Assert.True((long)result2 == 1L);
+        Assert.True((long)result2! == 1L);
     }
 
     [Fact]
@@ -658,7 +658,7 @@ public class HashJoinIntegrationTests : IDisposable
         using var refreshed = query.ExecuteReader();
         var labels = new List<string>();
         while (refreshed.Read())
-            labels.Add(refreshed.GetString(1));
+            labels.Add(refreshed.GetString(1)!);
         Assert.Equal(3, labels.Count(label => label == "new-one"));
         Assert.Equal(3, labels.Count(label => label == "old-two"));
     }
@@ -881,7 +881,7 @@ public class HashJoinIntegrationTests : IDisposable
         var results = new List<(string, string)>();
         while (reader.Read())
         {
-            results.Add((reader.GetString(0), reader.GetString(1)));
+            results.Add((reader.GetString(0)!, reader.GetString(1)!));
         }
 
 
@@ -923,7 +923,7 @@ public class HashJoinIntegrationTests : IDisposable
             results.Add((
                 reader.GetInt32(0),
                 reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1),
-                reader.GetString(2),
+                reader.GetString(2)!,
                 t2Data
             ));
         }
@@ -1074,7 +1074,7 @@ public class LeftJoinHashJoinTests : IDisposable
         cmd.CommandText = "SELECT A.id, B.data FROM A LEFT JOIN B ON A.id = B.id ORDER BY A.id";
         using var r = cmd.ExecuteReader();
         var rows = new List<(int, object?)>();
-        while (r.Read()) rows.Add((r.GetInt32(0), r.IsDBNull(1) ? null : (object)r.GetString(1)));
+        while (r.Read()) rows.Add((r.GetInt32(0), r.IsDBNull(1) ? null : (object?)r.GetString(1)));
 
         Assert.Equal(4, rows.Count);
         Assert.Equal((1, (object?)"b1"), rows[0]);
@@ -1102,7 +1102,7 @@ public class LeftJoinHashJoinTests : IDisposable
         cmd.CommandText = "SELECT A.id, B.data FROM A LEFT JOIN B ON A.id = B.id WHERE A.id = 1 ORDER BY B.data";
         using var r = cmd.ExecuteReader();
         var rows = new List<(int, string)>();
-        while (r.Read()) rows.Add((r.GetInt32(0), r.GetString(1)));
+        while (r.Read()) rows.Add((r.GetInt32(0), r.GetString(1)!));
 
         Assert.Equal(2, rows.Count);
         Assert.Equal((1, "b1"), rows[0]);
@@ -1121,7 +1121,7 @@ public class LeftJoinHashJoinTests : IDisposable
         cmd.CommandText = "SELECT A.id, C.x FROM A LEFT JOIN C ON A.id = C.id ORDER BY A.id";
         using var r = cmd.ExecuteReader();
         var rows = new List<(int, object?)>();
-        while (r.Read()) rows.Add((r.GetInt32(0), r.IsDBNull(1) ? null : (object)r.GetString(1)));
+        while (r.Read()) rows.Add((r.GetInt32(0), r.IsDBNull(1) ? null : (object?)r.GetString(1)));
 
         Assert.Equal(4, rows.Count);
         Assert.All(rows, row => Assert.Null(row.Item2));
@@ -1154,7 +1154,7 @@ public class LeftJoinHashJoinTests : IDisposable
         cmd.CommandText = "SELECT A.val, B.id FROM A RIGHT JOIN B ON A.id = B.id ORDER BY B.id";
         using var r = cmd.ExecuteReader();
         var rows = new List<(object?, int)>();
-        while (r.Read()) rows.Add((r.IsDBNull(0) ? null : (object)r.GetString(0), r.GetInt32(1)));
+        while (r.Read()) rows.Add((r.IsDBNull(0) ? null : (object?)r.GetString(0), r.GetInt32(1)));
 
         Assert.Equal(3, rows.Count);
         Assert.Equal(("a1", 1), rows[0]);

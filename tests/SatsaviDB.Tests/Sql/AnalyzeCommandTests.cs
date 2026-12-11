@@ -31,7 +31,7 @@ public class AnalyzeCommandTests
     }
 
     [Fact]
-    public void Statistics_Registry_Is_Threadsafe()
+    public async Task Statistics_Registry_Is_Threadsafe()
     {
 
         var stats = GlobalConfig.Instance.Statistics;
@@ -49,7 +49,7 @@ public class AnalyzeCommandTests
                 stats.RecordTableStatistics(tableStat);
             });
         }
-        Task.WaitAll(tasks);
+        await Task.WhenAll(tasks);
 
 
         for (int i = 0; i < 10; i++)

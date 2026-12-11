@@ -154,7 +154,7 @@ public class StatementPoolTests : IDisposable
     }
 
     [Fact]
-    public void Pool_ThreadSafety_ConcurrentQueries()
+    public async Task Pool_ThreadSafety_ConcurrentQueries()
     {
         StatementPool.Clear();
 
@@ -177,7 +177,7 @@ public class StatementPoolTests : IDisposable
             });
         }
 
-        Task.WaitAll(tasks);
+        await Task.WhenAll(tasks);
 
         var (pooled, _, _, _) = StatementPool.GetStats();
         Assert.True(pooled >= 0, "Pool should be functional");
@@ -307,7 +307,7 @@ public class StatementPoolTests : IDisposable
             cmd.CommandText = "SELECT val FROM t WHERE id = ?";
             cmd.Parameters.AddWithValue("@id", 1);
             var result = cmd.ExecuteScalar();
-            Assert.Equal(100L, (long)result);
+            Assert.Equal(100L, (long)result!);
         }
     }
 
@@ -372,7 +372,7 @@ public class StatementPoolTests : IDisposable
             cmd.CommandText = "SELECT COUNT(*) FROM t WHERE value > 100";
             var result = cmd.ExecuteScalar();
 
-            Assert.True((long)result > 0);
+            Assert.True((long)result! > 0);
         }
     }
 
@@ -442,7 +442,7 @@ public class StatementPoolTests : IDisposable
                 int prevValue = 0;
                 while (reader.Read())
                 {
-                    int currentValue = (int)(long)reader.GetValue(0);
+                    int currentValue = (int)(long)reader.GetValue(0)!;
                     Assert.True(currentValue >= prevValue, $"Values not ordered: {prevValue} -> {currentValue}");
                     prevValue = currentValue;
                     i_out++;

@@ -181,7 +181,7 @@ public class QueryResultCacheTests : IDisposable
     {
         QueryResultCache.Clear();
 
-        QueryResultCache.CacheResult("SELECT * FROM table", null, 1);
+        QueryResultCache.CacheResult("SELECT * FROM table", null!, 1);
 
         Assert.False(QueryResultCache.TryGetResult("SELECT * FROM table", out _, out _));
     }
@@ -294,7 +294,7 @@ public class QueryResultCacheTests : IDisposable
     }
 
     [Fact]
-    public void Cache_ThreadSafety()
+    public async Task Cache_ThreadSafety()
     {
         QueryResultCache.Clear();
 
@@ -316,7 +316,7 @@ public class QueryResultCacheTests : IDisposable
             });
         }
 
-        Task.WaitAll(tasks);
+        await Task.WhenAll(tasks);
 
         var (hits, misses, _, size) = QueryResultCache.GetStats();
         Assert.True(size > 0);
@@ -325,7 +325,7 @@ public class QueryResultCacheTests : IDisposable
     }
 
     [Fact]
-    public void Cache_ConcurrentInvalidation()
+    public async Task Cache_ConcurrentInvalidation()
     {
         QueryResultCache.Clear();
 
@@ -354,7 +354,7 @@ public class QueryResultCacheTests : IDisposable
             });
         }
 
-        Task.WaitAll(tasks);
+        await Task.WhenAll(tasks);
 
         var (_, _, invalidations, _) = QueryResultCache.GetStats();
         Assert.True(invalidations > 0);
@@ -407,8 +407,8 @@ public class QueryResultCacheTests : IDisposable
 
         var rows = new List<object[]>
         {
-            new object[] { 1, "text", 3.14, true, (object)null },
-            new object[] { 2, "more", 2.71, false, (object)null }
+            new object[] { 1, "text", 3.14, true, null! },
+            new object[] { 2, "more", 2.71, false, null! }
         };
 
         QueryResultCache.CacheResult("SELECT id, name, value, flag, optional FROM mixed", rows, 5);
