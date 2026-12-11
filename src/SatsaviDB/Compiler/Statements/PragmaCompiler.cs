@@ -74,8 +74,8 @@ internal static class PragmaCompiler
                         b.AddOp4Str(Opcode.String8, 0, r + 2, 0, fk.ParentTable);
                         b.AddOp4Str(Opcode.String8, 0, r + 3, 0, fromCol);
                         b.AddOp4Str(Opcode.String8, 0, r + 4, 0, fk.ParentColName ?? "");
-                        b.AddOp4Str(Opcode.String8, 0, r + 5, 0, fk.OnUpdate.ToString().ToUpperInvariant());
-                        b.AddOp4Str(Opcode.String8, 0, r + 6, 0, fk.OnDelete.ToString().ToUpperInvariant());
+                        b.AddOp4Str(Opcode.String8, 0, r + 5, 0, ForeignKeyActionText(fk.OnUpdate));
+                        b.AddOp4Str(Opcode.String8, 0, r + 6, 0, ForeignKeyActionText(fk.OnDelete));
                         b.AddOp4Str(Opcode.String8, 0, r + 7, 0, "NONE");
                         b.AddOp2(Opcode.ResultRow, r, 8);
                     }
@@ -182,9 +182,12 @@ internal static class PragmaCompiler
 
             case "foreign_keys":
                 {
+                    int r = b.AllocReg();
                     if (pr.Value != null)
                     {
-
+                        int enabled = PragmaBooleanValue(pr.Value as Expr) ? 1 : 0;
+                        b.AddOp2(Opcode.Integer, enabled, r);
+                        b.AddOp4Str(Opcode.SetDbFlag, enabled, r, 0, "foreign_keys");
                         b.AddOp0(Opcode.Halt);
                         b.SetNumCols(0);
                     }
@@ -192,8 +195,7 @@ internal static class PragmaCompiler
                     {
                         b.SetNumCols(1);
                         b.SetColName(0, 0, "foreign_keys");
-                        int r = b.AllocReg();
-                        b.AddOp2(Opcode.Integer, 1, r);
+                        b.AddOp4Str(Opcode.GetDbFlag, 0, r, 0, "foreign_keys");
                         b.AddOp2(Opcode.ResultRow, r, 1);
                         b.AddOp0(Opcode.Halt);
                     }
@@ -836,4 +838,27 @@ internal static class PragmaCompiler
         };
     }
 
+
+    private static string ForeignKeyActionText(FkAction action) => action switch
+    {
+        FkAction.Cascade => "CASCADE",
+        FkAction.SetNull => "SET NULL",
+        FkAction.SetDefault => "SET DEFAULT",
+        FkAction.Restrict => "RESTRICT",
+        _ => "NO ACTION",
+    };
+
+    private static bool PragmaBooleanValue(Expr? value)
+    {
+        if (value == null)
+            return false;
+        if (value.Kind == ExprKind.Lit_Int)
+            return value.IntVal != 0;
+        string text = (value.Kind == ExprKind.Lit_String ? value.StrVal : value.Name) ?? string.Empty;
+        if (long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long number))
+            return number != 0;
+        return text.Equals("on", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("yes", StringComparison.OrdinalIgnoreCase);
+    }
 }

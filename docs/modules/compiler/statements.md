@@ -194,8 +194,16 @@ All "observed" items were reproduced with the built library.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
-- PRAGMA gaps: `foreign_keys` always reports 1 and ignores writes;
-  boolean flags treat any string other than `"0"` as on, so
+- Foreign keys: `PRAGMA foreign_keys` reads and sets
+  `DatabaseSchema.ForeignKeysEnabled` (default ON, SQLite's default is OFF;
+  a no-op inside a transaction, as in SQLite; a change clears the plan cache)
+  and the DML compilers skip FK code when it is OFF. Parent-side actions are
+  not enforced: with ON, `DELETE`/`UPDATE` of a referenced parent row neither
+  cascades nor sets NULL/DEFAULT, and RESTRICT / NO ACTION did not stop
+  `DELETE FROM p WHERE id = 3` (observed with a rowid-equality delete);
+  only the UPDATE of a referenced key raised an error. Child-side checks on
+  INSERT work. `foreign_key_list` reports `id` per column and `seq` 0.
+- PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
   `PRAGMA recursive_triggers = false` reads back 1 (observed);
   `table_info` always returns NULL `dflt_value` and `pk` as 0/1 instead of
   the key position; `table_xinfo` is identical to `table_info`;

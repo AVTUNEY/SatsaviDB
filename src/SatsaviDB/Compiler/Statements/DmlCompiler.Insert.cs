@@ -506,7 +506,10 @@ internal static partial class DmlCompiler
     }
 
     private static void EmitForeignKeyInsertCheck(TableInfo? table, int baseReg, int nextCursor, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-        => PhysicalSelectCompiler.EmitForeignKeyInsertCheck(table, baseReg, nextCursor, ctx, b, schema);
+    {
+        if (schema.ForeignKeysEnabled)
+            PhysicalSelectCompiler.EmitForeignKeyInsertCheck(table, baseReg, nextCursor, ctx, b, schema);
+    }
 
     private static bool IsIntegerPrimaryKey(ColumnInfo col)
         => PhysicalSelectCompiler.IsIntegerPrimaryKey(col);

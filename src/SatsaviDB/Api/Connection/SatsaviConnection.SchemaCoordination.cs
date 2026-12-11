@@ -69,6 +69,14 @@ public sealed partial class SatsaviConnection
         }
     }
 
+    internal void SetForeignKeysEnabled(bool enabled)
+    {
+        if (InExplicitTransaction || Schema.ForeignKeysEnabled == enabled)
+            return;
+        Schema.ForeignKeysEnabled = enabled;
+        ClearQueryPlanCache();
+    }
+
     internal void NoteSchemaChanged()
     {
         if (InExplicitTransaction || _currentTransaction?.IsActive == true)

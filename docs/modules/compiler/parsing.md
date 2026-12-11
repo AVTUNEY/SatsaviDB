@@ -44,6 +44,10 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
 - `CONSTRAINT name CHECK (...)` keeps the name in `CheckExpr.Alias`
   (column and table constraints), which `ALTER TABLE ... DROP CONSTRAINT`
   matches and CHECK failures report as `table.name`.
+- Foreign-key actions: `ON DELETE|UPDATE` accept the keyword tokens
+  (`Parser.IsKeyword`), and `ParseFkActionKind` parses CASCADE, RESTRICT,
+  SET NULL, SET DEFAULT and NO ACTION; anything else is a parse error
+  (`ForeignKeyClauseTests`).
 - `CREATE TEMP TRIGGER` sets `CreateTriggerStmt.Temp`; `CREATE VIEW temp.v`
   sets `Temp` (other view qualifiers are still dropped). `CREATE TEMP INDEX`
   and `CREATE TEMP VIRTUAL TABLE` are syntax errors, as in SQLite.
@@ -140,11 +144,7 @@ Items marked "observed" were reproduced against the built library.
   token "INTO" but the tokenizer returns `TokenType.Into`; the rest is
   dropped by the missing EOF check, and `SqlStatementCompiler` ignores
   `VacuumStmt.IntoFile` anyway (observed: no file created).
-- Foreign-key actions do not parse: `ParseInlineConstraint` and
-  `ParseTableConstraint` test for `TokenType.Id` "DELETE"/"UPDATE", but those
-  words are keyword tokens. `REFERENCES p(id) ON DELETE CASCADE` fails with
-  "Expected RParen but got Delete" (observed). `ParseFkActionKind` has the
-  same problem for SET NULL / SET DEFAULT (`TokenType.Set`).
+- `MATCH name` after REFERENCES is not accepted.
 - `TryConflictClause` consumes `ON` even when no `CONFLICT` follows.
 - Unsupported grammar (parse error, observed or by code): row values
   `(a,b) = (1,2)`; `WITH`/`VALUES` as a parenthesized expression subquery

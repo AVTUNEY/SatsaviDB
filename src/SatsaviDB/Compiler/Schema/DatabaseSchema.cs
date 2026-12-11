@@ -15,6 +15,7 @@ internal class DatabaseSchema
         new(StringComparer.OrdinalIgnoreCase);
 
     public int SchemaVersion { get; private set; }
+    public bool ForeignKeysEnabled { get; set; } = true;
     public int StatisticsVersion { get; private set; }
 
     public SatsaviDB.Execution.Mem[]? TriggerNewRow { get; set; }
