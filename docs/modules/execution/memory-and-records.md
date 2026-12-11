@@ -62,7 +62,7 @@ SQLite-compatible: varint header size, varint serial types, then values (`VdbeEx
 - The short-text cache arrays are thread-local in ownership but can be referenced by Mems that later run on another thread or belong to another connection.
 
 ## Tests
-`tests/SatsaviDB.Tests/Execution/MemStructTests.cs`, `MemValuePoolTests.cs`, `MemArrayPoolTests.cs`, `EphemeralRowListTests.cs`, `EphemeralCursorStoreTests.cs`, `EphemeralRecordArenaTests.cs`, `Utf8ConversionCacheTests.cs`, `StringInterningTests.cs`, `VdbeHotPathTests.cs`; `Performance/ConcatAllocationTests.cs`, `ApiAllocationBaselineTests.cs`.
+`tests/SatsaviDB.Tests/Execution/MemStructTests.cs`, `MemArrayPoolTests.cs`, `EphemeralRowListTests.cs`, `EphemeralCursorStoreTests.cs`, `EphemeralRecordArenaTests.cs`, `Utf8ConversionCacheTests.cs`, `StringInterningTests.cs`, `VdbeHotPathTests.cs`; `Performance/ConcatAllocationTests.cs`, `ApiAllocationBaselineTests.cs`.
 
 ## How to change it
 - To give a Mem a buffer it does not own, set `Ephem` or `Static`. Use `SetString`/`SetBlob` only for arrays that nobody else references.

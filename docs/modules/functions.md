@@ -178,6 +178,3 @@ Per-connection (not static): the last parsed `JsonDocument`
 - **Culture.** `CurrentDate`/`CurrentTime`/`CurrentTimestamp` call
   `DateTime.ToString("yyyy-MM-dd...")` without `CultureInfo.InvariantCulture`.
   Unverified: output under cultures with non-Gregorian default calendars.
-- **Dead helper.** `QueryResultCache.IsLikelyDeterministic` keeps its own
-  volatile-function list (`s_volatileFunctions`) but the cache is never
-  populated (see `docs/modules/api.md`).

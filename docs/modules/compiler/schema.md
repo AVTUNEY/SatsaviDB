@@ -100,7 +100,7 @@ connection's `TableInfo` (see virtual-tables.md).
 ## Tests
 
 `tests/SatsaviDB.Tests/Compiler/DatabaseSchemaTriggerLookupTests.cs`;
-`tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `AnalyzeCommandTests.cs`;
+`tests/SatsaviDB.Tests/Sql/DdlTests.cs`;
 index structures in `tests/SatsaviDB.Tests/Storage/`; cross-connection
 schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
 

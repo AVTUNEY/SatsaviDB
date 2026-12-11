@@ -42,10 +42,34 @@ misuse is `ResultCode.Error` with the cause as `InnerException`, and a WAL
 hard-limit timeout is no longer reported as a foreign writer. Tests:
 `CommandErrorReportingContractTests`, `PagerCrashRecoveryTests`.
 
+### Dead caches and inert settings removed (W1.5)
+Removed after checking for references in `src/` (including Console and
+Desktop), `tests/`, `benchmarks/`, `tools/` and `samples/`:
+- Public: `SatsaviDB.IO.MemoryJournal` (never used by the engine);
+  `GlobalConfig.EnableResultCache`, `EnableQueryPlanCache`, `WalAutoCheckpoint`,
+  `PageCacheSize`, `PageCacheSlotSize`, `LookasideSize`, `LookasideSlots`,
+  `DefaultMmapSize`, `MaxMmapSize`, `HeapAlarmThreshold`, `HeapAlarmCallback`,
+  `AdaptiveMemoryThresholds`, `EnableIndexSeekBatching`, `IndexSeekBufferSize`,
+  `LogCallback` and both `Log` overloads. None was read by the engine, so
+  setting them had no effect; the engine never logged through `LogCallback`.
+- Internal: `QueryResultCache`, `ResultSetCache`, `GlobalConfig.QueryPlanCache`
+  and `StatisticsRegistry` (written or cleared, never read; process-wide and not
+  keyed by database), and the unreferenced `StatementCache`, `MemValuePool`,
+  `SatsaviParameterPool`, `UnmanagedPageCache`, `UnmanagedMemoryPool`,
+  `HybridPageCache`, `TableAnalyzer`, `ComparerCache`, `ByteArrayPoolHelper`,
+  `ColumnStatistics`. Tests that only exercised them were deleted; the
+  read-after-write checks in `ResultCacheTests` were kept as
+  `ReadAfterWriteTests`.
+- Kept: `GlobalConfig.TopKHeapMaxSize` (read by `ExternalSorter`, whose fate is
+  PLAN W1d.10), `ThreadSafe`/`Initialize`/`IsInitialized` (they change mutex
+  mode when called), and the `SatsaviLimits` constants.
+
 ## Consequences
 - Code that kept using a command after `Dispose` now gets
   `ObjectDisposedException` instead of silently sharing state.
 - Applications that create a command per query allocate one more object per
   query; reuse a prepared command on hot paths.
+- Callers that set a removed `GlobalConfig` property or used `MemoryJournal`
+  no longer compile; none of them changed behaviour.
 - A command whose `Transaction` was set to a committed or foreign transaction
   now fails instead of running outside it.

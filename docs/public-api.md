@@ -52,7 +52,7 @@ Any change to the surface must update those baselines deliberately.
 
 **Namespace `SatsaviDB.IO`** (VFS extension point): `IVirtualFileSystem`,
 `IVirtualFile`, `DefaultVfs`, `MemoryVfs`, `CountingVfs`, `CountingVfsMetrics`,
-`CountingVfsSnapshot`, `MemoryJournal`, `VfsRegistry`, `FileControlOp`,
+`CountingVfsSnapshot`, `VfsRegistry`, `FileControlOp`,
 `AccessType`, `SyncFlags`, `ShmLockFlags`, `DeviceCharacteristics`.
 
 ## Connection
@@ -285,16 +285,16 @@ otherwise clamped 0 to 100) and `GroupCommitMaxBatchSize` (clamped 1 to 4096).
 ## GlobalConfig
 
 `GlobalConfig.Instance` is a process-wide singleton; `Reset()` restores
-defaults. Settings the engine actually reads:
+defaults. It holds settings only, never data:
 
 | Property | Effect |
 |---|---|
 | `MemoryLimit` | Process-wide temporary-memory cap (0 = none) |
 | `ExternalSortThreshold` | Sort bytes before spilling to temp storage (default 4 MiB; 0 disables) |
 | `ThreadSafe` | Read only by `Initialize()` (sets mutex mode); nothing in the engine calls `Initialize()` |
+| `TopKHeapMaxSize` | Not read by the engine today |
 
-The other public properties (`TopKHeapMaxSize`, read only by the uncalled
-`ExternalSorter.GetOptimalHeapSize`; `EnableResultCache`, `EnableQueryPlanCache`,
-`WalAutoCheckpoint`, page-cache, lookaside, mmap, heap-alarm, index-seek) are
-not read by the engine; use per-connection settings and PRAGMAs instead.
-`LogCallback` fires only through `GlobalConfig.Log`.
+Settings that did nothing (`EnableResultCache`, `EnableQueryPlanCache`,
+`WalAutoCheckpoint`, page-cache, lookaside, mmap, heap-alarm, index-seek,
+`LogCallback`/`Log`) were removed (ADR-0010); use per-connection settings and
+PRAGMAs.

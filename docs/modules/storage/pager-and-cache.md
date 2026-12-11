@@ -6,8 +6,8 @@ and rollback journaling. It is the only component that writes database pages
 to the main file during a transaction.
 
 **Folder / namespace.** `src/SatsaviDB/Storage/Pager/` (`Pager.cs`,
-`PageCache.cs`, `PagerState.cs`, `IPagerCache.cs`, `PagerCrashInjection.cs`,
-`HybridPageCache.cs`), namespace `SatsaviDB.Storage`.
+`PageCache.cs`, `PagerState.cs`, `IPagerCache.cs`, `PagerCrashInjection.cs`),
+namespace `SatsaviDB.Storage`.
 
 **Depends on / used by.** Uses `IVirtualFileSystem`/`IVirtualFile`, `Wal`,
 `Bitvec`. Used only through `BtShared.Pager` by `BTree`, and directly by
@@ -51,7 +51,6 @@ to the main file during a transaction.
 | `PgHdr` | `PageCache.cs` | One cached page: data rented from `ArrayPool<byte>.Shared`, flags, refcount, dirty/LRU links, `FileReadEpoch`, `BtPageHelper` |
 | `PCache` | `PageCache.cs` | `IPagerCache` implementation: dictionary by page number, LRU of clean unpinned pages, dirty list, write-snapshot pool (max 32) |
 | `IPagerCache` | `IPagerCache.cs` | Cache contract |
-| `HybridPageCache` | `HybridPageCache.cs` | Wrapper around `PCache` that allocates an unused `UnmanagedMemoryPool`; never instantiated |
 | `PagerCrashInjection` | `PagerCrashInjection.cs` | Test hook that throws at named `PagerCrashPoint`s |
 
 ## Flow
@@ -143,8 +142,6 @@ Everything else in the pager is per instance.
 - `PagerFlags.CacheSpill`, `SetSpillSize`, `SetMmapLimit`, `MaxPageCount`,
   `Sync(superJournal)` arguments and `PagerState.Writer_CacheClean` /
   `Writer_Dbmod` have no behaviour.
-- `HybridPageCache` (and the `UnmanagedMemoryPool` it creates) is dead code:
-  no `new HybridPageCache` exists in `src/`.
 - `Pager.DataVersion` returns the page count, so it does not change when a
   commit modifies pages without growing the file.
 - `Pager.Checkpoint` ends with `UnlockDb(LockType.Shared)` even when the pager

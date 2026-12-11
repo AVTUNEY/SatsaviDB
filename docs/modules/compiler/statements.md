@@ -84,7 +84,7 @@ on the connection's `DatabaseSchema`.
 
 `tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `DmlTests.cs`,
 `InsertRegressionTests.cs`, `ConstraintTests.cs`, `UpsertTriggerTests.cs`,
-`PragmaTests.cs`, `AnalyzeCommandTests.cs`, `CommandLifecycleTests.cs`;
+`PragmaTests.cs`, `CommandLifecycleTests.cs`;
 transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format in
 `tests/SatsaviDB.Tests/Durability/`.
 

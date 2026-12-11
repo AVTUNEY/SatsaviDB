@@ -1,17 +1,16 @@
 using System;
 using Xunit;
 using SatsaviDB;
-using SatsaviDB.Infrastructure;
 
 namespace SatsaviDB.Tests;
 
-public sealed class ResultCacheTests : IDisposable
+public sealed class ReadAfterWriteTests : IDisposable
 {
     private readonly SatsaviConnection _conn;
     private readonly string _tempPath;
     private int _tableCounter = 0;
 
-    public ResultCacheTests()
+    public ReadAfterWriteTests()
     {
         _tempPath = Path.Combine(Path.GetTempPath(), $"satsavi_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempPath);
@@ -39,26 +38,7 @@ public sealed class ResultCacheTests : IDisposable
     }
 
     [Fact]
-    public void ResultCache_IsAvailable()
-    {
-        var cache = GlobalConfig.Instance.ResultSetCache;
-        Assert.NotNull(cache);
-        Assert.True(GlobalConfig.Instance.EnableResultCache);
-    }
-
-    [Fact]
-    public void ResultCache_Stats_TrackHitsAndMisses()
-    {
-        GlobalConfig.Instance.ResultSetCache.Clear();
-
-        var (hits, misses, rate, size) = GlobalConfig.Instance.ResultSetCache.GetStats();
-        Assert.Equal(0, hits);
-        Assert.Equal(0, misses);
-        Assert.Equal(0, size);
-    }
-
-    [Fact]
-    public void ResultCache_ClearedOnInsert()
+    public void Read_SeesOwnWriteAfterOnInsert()
     {
         string table1 = $"t{++_tableCounter}";
         DropTableIfExists(table1);
@@ -67,8 +47,6 @@ public sealed class ResultCacheTests : IDisposable
         {
             cmd.ExecuteNonQuery();
         }
-
-        GlobalConfig.Instance.ResultSetCache.Clear();
 
         using (var cmd = new SatsaviCommand($"INSERT INTO {table1} VALUES (1);", _conn))
         {
@@ -87,7 +65,7 @@ public sealed class ResultCacheTests : IDisposable
     }
 
     [Fact]
-    public void ResultCache_ClearedOnUpdate()
+    public void Read_SeesOwnWriteAfterOnUpdate()
     {
         string table1 = $"t{++_tableCounter}";
         DropTableIfExists(table1);
@@ -119,7 +97,7 @@ public sealed class ResultCacheTests : IDisposable
     }
 
     [Fact]
-    public void ResultCache_ClearedOnDelete()
+    public void Read_SeesOwnWriteAfterOnDelete()
     {
         string table1 = $"t{++_tableCounter}";
         DropTableIfExists(table1);
@@ -151,7 +129,7 @@ public sealed class ResultCacheTests : IDisposable
     }
 
     [Fact]
-    public void ResultCache_ClearedOnDdl()
+    public void Read_SeesOwnWriteAfterOnDdl()
     {
         string table1 = $"t{++_tableCounter}";
         string table2 = $"t{++_tableCounter}";
@@ -162,8 +140,6 @@ public sealed class ResultCacheTests : IDisposable
         {
             cmd.ExecuteNonQuery();
         }
-
-        GlobalConfig.Instance.ResultSetCache.Clear();
 
         using (var cmd = new SatsaviCommand($"CREATE TABLE {table2} (id INT);", _conn))
         {

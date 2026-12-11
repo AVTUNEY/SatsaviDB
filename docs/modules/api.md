@@ -166,7 +166,7 @@ raw slot numbering).
 `SatsaviConnection.SchemaCoordination.cs`: `RefreshReadSnapshot` runs before
 each command execution, except inside an explicit transaction or for
 `:memory:`. It acquires a statement snapshot; if WAL version or sequence moved,
-it invalidates `QueryResultCache`, re-reads the schema cookie and either
+it re-reads the schema cookie and either
 reloads schema (`Schema.ResetMainSchema`, `ClearQueryPlanCache`, `LoadSchema`,
 `LoadPersistedStatistics`) or calls `RebaseLogicalStorageState` (clears rowid
 and FTS caches, marks persistent indexes stale). Persistent indexes are
@@ -225,8 +225,7 @@ Exported types are pinned by
 fingerprint, and `docs/public-api-manifest.txt`). Everything else in this
 folder is `internal`, including `TransactionContext`, `SatsaviApiGuard`,
 `SatsaviErrorHandling`, the `internal set` accessors on many connection
-properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
-`ResultSetCache`, `Statistics`.
+properties (set by PRAGMA compilation).
 
 ## Process-wide state
 
@@ -235,9 +234,7 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 | `_stringPool` | `SatsaviConnection.cs` | Interned identifier strings | never | yes (names only) |
 | `VirtualFileSystemFactory` | `SatsaviConnection.cs` (public static) | User VFS resolver | caller | yes |
 | `VfsRegistry._list` | `Storage/VirtualFileSystem/VfsRegistry.cs` | Last VFS opened, by `Name`; every `Open` re-registers as default | `Unregister` | yes; keeps the last connection's `CountingVfs` alive |
-| `GlobalConfig._instance` | `GlobalConfig.cs` | Settings; `QueryPlanCache`, `ResultSetCache`, `StatisticsRegistry` | `Reset` | yes |
-| `StatisticsRegistry` | via `GlobalConfig.Statistics` | `TableStatistics` keyed by table name only | `GlobalConfig.Reset` | yes; write-only (no reader calls `GetTableStatistics`) |
-| `QueryResultCache` (static) | `Infrastructure/Memory/QueryResultCache.cs` | Generation counter; result dictionary | `Invalidate` from `RefreshReadSnapshot` / `InvalidateCachesAfterExecution` | never populated (see Known issues) |
+| `GlobalConfig._instance` | `GlobalConfig.cs` | Settings only (`ThreadSafe`, `MemoryLimit`, `ExternalSortThreshold`, `TopKHeapMaxSize`) | `Reset` | yes (settings, no data) |
 | `StatementPool` (static + `[ThreadStatic]`) | `Infrastructure/Memory/StatementPool.cs` | Up to 32 statements plus one per thread | never | rebound to new `Vdbe` on rent |
 | `TransactionContext.s_nextId` | `TransactionContext.cs` | Monotonic id | never | id only |
 | `ExecutionMemoryBudget.s_globalBytes` | `Infrastructure/Memory/ExecutionMemoryBudget.cs` | Process temp-memory total vs `GlobalConfig.MemoryLimit` | `Release` | yes (accounting) |
@@ -277,17 +274,7 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 - **Lease gaps.** Transactions and `GetStorageMetrics` (which calls
   `_btree.RefreshReadSnapshot()`) do not take the lease. Unverified: effect on
   an open reader's snapshot.
-- **Dead or write-only state.** `GlobalConfig.EnableResultCache` and
-  `ResultSetCache` are never read for lookups (only `ResultCacheTests` touch
-  them); `QueryResultCache.TryGetResult`/`CacheResult` have no callers, only
-  `Invalidate`; `GlobalConfig.QueryPlanCache` is only cleared; and
-  `StatisticsRegistry` is only written. These `GlobalConfig` properties are
-  never read: `HeapAlarmThreshold`, `HeapAlarmCallback`, `PageCacheSize`,
-  `PageCacheSlotSize`, `LookasideSize`, `LookasideSlots`, `DefaultMmapSize`,
-  `MaxMmapSize`, `WalAutoCheckpoint`, `AdaptiveMemoryThresholds`,
-  `TopKHeapMaxSize` (only read by the uncalled `ExternalSorter.GetOptimalHeapSize`),
-  `EnableIndexSeekBatching`, `IndexSeekBufferSize`, `EnableQueryPlanCache`.
-  `LogCallback` only fires through `GlobalConfig.Log`, which nothing in `src`
-  calls.
+- **Inert setting.** `GlobalConfig.TopKHeapMaxSize` is read only by the uncalled
+  `ExternalSorter.GetOptimalHeapSize` (planner area, PLAN W1d.10).
 - **`HasRows` is false after exhaustion** (`!_done || _hasRow`), unlike
   ADO.NET.

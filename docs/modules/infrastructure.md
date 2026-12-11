@@ -60,14 +60,10 @@ detail by the execution/API docs; it is summarised here only.
 | Cache | File | Owner / lifetime | Key | Capacity / eviction | Invalidation | Thread-safety |
 |-------|------|------------------|-----|---------------------|--------------|---------------|
 | `QueryPlanCache` (per connection) | `Caching/QueryPlanCache.cs` | `SatsaviConnection._queryPlanCache` | Normalized SQL | 256, LRU | `ClearQueryPlanCache` on schema change and by `SatsaviResourceLimits` callback | Lock, plus a lock-free hit path for the owning connection |
-| `GlobalConfig.Instance.QueryPlanCache` | same | Process | Normalized SQL | 256 | `Clear()` from `SatsaviCommand`, `VdbeExecutor.MaintenanceOps`, `GlobalConfig` reset | Lock; never populated (only `Clear` is called) |
-| `ResultSetCache` | `Caching/ResultSetCache.cs` | `GlobalConfig.Instance.ResultSetCache`, process | SQL + parameter hash | 128, LRU | `GlobalConfig` reset | Lock; never read or written outside `Clear` |
-| `QueryResultCache` | `Memory/QueryResultCache.cs` | Static, process | Raw query text only | 64 entries, 10,000 rows max | Generation bump in `Invalidate()` (called from `SatsaviCommand` and `SatsaviConnection.SchemaCoordination`) | Lock; `TryGetResult`/`CacheResult` have no callers |
 | `PatternMatchCache` | `Memory/PatternMatchCache.cs` | Static, process | (pattern, text, LIKE/GLOB) | 256, oldest-access eviction | `Clear()` only | Lock; used by `BuiltinFunctions.GlobMatch` and default-case `LikeMatch` without ESCAPE |
 | `Utf8ConversionCache` | `Caching/Utf8ConversionCache.cs` | `ExecutionFrame.Utf8Cache` (one per executor frame, capacity 128) | UTF-8 bytes (hash + full compare) | Direct-mapped; admitted on second sighting | `ExecutionFrame` reset clears it | Lock |
 | `CollationCache` | `Caching/CollationCache.cs` | Static, process | Collation name | Unbounded intern table | `Clear()` | Lock |
 | `StringInterningPool` | `Caching/StringInterningPool.cs` | `SatsaviConnection._stringPool` is **static**: one pool for every connection | String | 256 via `Intern`, 512 via `PreloadSchemaNames` | Never cleared by the engine | Lock |
-| `StatisticsRegistry` | `Statistics/TableStatistics.cs` | `GlobalConfig.Instance.Statistics`, process | Table name, `OrdinalIgnoreCase` | Unbounded | `GlobalConfig` reset | Lock; written by `SatsaviConnection.RefreshTableStatistics`, never read |
 | `KeyInfoCache` (storage) | `Storage/Indexes/PersistentIndexStore.cs` | Static `ConditionalWeakTable` | `IndexInfo` instance | GC-driven | Collection of the `IndexInfo` | Thread-safe |
 
 ## Other helpers
@@ -86,21 +82,18 @@ detail by the execution/API docs; it is summarised here only.
 
 ## Process-wide state and cross-database sharing
 
-- No cache in this folder is keyed by database. The ones that could return
-  data (`QueryResultCache`, `ResultSetCache`) are currently never populated, so
-  no stale cross-database result can be served today. Enabling either would
-  need a database identity in the key.
+- No cache in this folder holds query results or rows. The process-wide result
+  caches (`QueryResultCache`, `ResultSetCache`) and the global plan cache were
+  removed as dead code (ADR-0010); a new one would need a database identity
+  in its key.
 - `PatternMatchCache` retains up to 256 (pattern, row text) pairs from any
   database in the process until evicted. Results are pure, so this is a data
   retention concern, not a correctness one.
 - `StringInterningPool` (static on `SatsaviConnection`) and `CollationCache`
   intern identifiers from every database opened in the process; bounded
   (pool) or unbounded (collations).
-- `StatisticsRegistry` overwrites entries for same-named tables from different
-  databases; harmless only because nothing reads it.
 - `[ThreadStatic]` slots: `StatementPool._threadStatement`,
-  `SqlNormalizer._normSb` (in `QueryPlanCache.cs`),
-  `ResultSetCache._hashSb`/`_hashParamSb`, and (storage)
+  `SqlNormalizer._normSb` (in `QueryPlanCache.cs`), and (storage)
   `VfsErrorState.t_lastError`. A pooled statement parked in a
   thread slot is released only when that thread rents again or calls `Clear`.
 
@@ -120,11 +113,14 @@ detail by the execution/API docs; it is summarised here only.
   `SatsaviConnection.SchemaCoordination` and `SatsaviCommand`.
 - Gate: performance tests above and `tools/production-benchmark-gate.ps1`.
 
-## Known issues and risks (dead or inert code)
+## Removed dead code
 
-No reference outside its own file (searched `src/`): `StatementCache`,
-`MemValuePool`, `SatsaviParameterPool`, `UnmanagedPageCache`,
-`TableAnalyzer`, `ComparerCache`, `ByteArrayPoolHelper`.
-`UnmanagedMemoryPool` is referenced only by the unused `UnmanagedPageCache`
-and `HybridPageCache`. `QueryResultCache`, `ResultSetCache` and the global
-`QueryPlanCache` are instantiated and cleared but never populated.
+ADR-0010 removed, after checking for references in `src/`, `tests/`,
+`benchmarks/`, `tools/` and `samples/`: `QueryResultCache`, `ResultSetCache`,
+`GlobalConfig.QueryPlanCache`, `StatisticsRegistry` (write-only),
+`StatementCache`, `MemValuePool`, `SatsaviParameterPool`, `UnmanagedPageCache`,
+`UnmanagedMemoryPool`, `HybridPageCache`, `TableAnalyzer`, `ComparerCache`,
+`ByteArrayPoolHelper`, `ColumnStatistics`, `SqlNormalizer.NormalizeWithParams`
+and `SatsaviCommandPool`. `TableStatistics` keeps only `TableName`/`RowCount`
+(the live copy is `TableInfo.Statistics`). `SqlNormalizer.ComputeSqlHash` has
+no caller.

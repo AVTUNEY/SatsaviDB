@@ -319,7 +319,6 @@ public sealed partial class SatsaviConnection : IDisposable
                 RowCount = rowCount
             };
             table.Statistics = statistics;
-            GlobalConfig.Instance.Statistics.RecordTableStatistics(statistics);
         }
     }
 

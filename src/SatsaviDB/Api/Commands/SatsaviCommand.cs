@@ -458,7 +458,6 @@ public sealed class SatsaviCommand : IDisposable
             var connection = executionConnection ?? Connection;
             connection?.NoteDataChange();
             connection?.InvalidateFtsCaches();
-            QueryResultCache.Invalidate();
         }
 
         if (planAffecting)
@@ -468,7 +467,6 @@ public sealed class SatsaviCommand : IDisposable
             // next statement does not discard and reload that same schema.
             var connection = executionConnection ?? Connection;
             connection?.ObserveOwnSchemaCookie();
-            GlobalConfig.Instance.QueryPlanCache.Clear();
             connection?.ClearQueryPlanCache();
             connection?.InvalidateSchemaKey();
         }

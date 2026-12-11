@@ -24,7 +24,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 | Nested subquery | `VdbeExecutor.GetOrPrepareStatement` → `SatsaviConnection.GetOrPrepareSubquery` → `CompileStatement` | Fresh; kept in `ExecutionFrame.PreparedStatements`, disposed (not pooled) by `CleanupForReuse` |
 | EXPLAIN | `PhysicalSelectCompiler.CompileExplain` → `new SatsaviStatement` | Fresh |
 
-`QueryPlanCache` is per connection (`SatsaviConnection._queryPlanCache`). `GlobalConfig.Instance.QueryPlanCache` exists but is only ever cleared, never read or populated (verified by search for `TryGetPlan` / `CachePlan`).
+`QueryPlanCache` is per connection (`SatsaviConnection._queryPlanCache`). The process-wide plan cache was removed (ADR-0010).
 
 `Vdbe.CloneTemplate` shares `AOp`, `AColName`, `PProgram`, `SortMetadata` and the template's pools (`RegPool`, `CursorPool`, `CursorArrayPool`, `CloneObjectPool`) with every clone. Clones of one template therefore share the compiled op array, including runtime writes such as `op.P4.FuncCache` and `op.P4.Blob` (`ExecuteString`).
 
