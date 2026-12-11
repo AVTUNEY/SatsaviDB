@@ -5,7 +5,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalJoinAnalysis
@@ -16,19 +15,15 @@ internal static partial class PhysicalSelectCompiler
             MatchedRegs = new int[cursorCount];
             RowidProbeExpr = new Expr?[cursorCount];
             IndexProbe = new IndexJoinProbe?[cursorCount];
-            DeferredIndexProbe = new bool[cursorCount];
             IdxProbeCursor = new int[cursorCount];
             IdxProbeKeyReg = new int[cursorCount];
             IdxProbeKeyCols = new int[cursorCount];
-            DeferredIndexProbeLoopTop = new int[cursorCount];
             InnerIndexInfo = new IndexInfo?[cursorCount];
             InnerTableInfo = new TableInfo?[cursorCount];
             InnerIndexCoversJoinBody = new bool[cursorCount];
             HashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorCount];
             HashJoinHtId = new int[cursorCount];
-            HashJoinMatchTop = new int[cursorCount];
             HashJoinMatchReg = new int[cursorCount];
-            HashJoinNoMatchLabel = new int[cursorCount];
 
             for (int i = 0; i < cursorCount; i++)
             {
@@ -36,7 +31,6 @@ internal static partial class PhysicalSelectCompiler
                 IdxProbeCursor[i] = -1;
                 IdxProbeKeyReg[i] = -1;
                 IdxProbeKeyCols[i] = 1;
-                DeferredIndexProbeLoopTop[i] = -1;
             }
         }
 
@@ -44,19 +38,15 @@ internal static partial class PhysicalSelectCompiler
         public int[] MatchedRegs { get; }
         public Expr?[] RowidProbeExpr { get; }
         public IndexJoinProbe?[] IndexProbe { get; }
-        public bool[] DeferredIndexProbe { get; }
         public int[] IdxProbeCursor { get; }
         public int[] IdxProbeKeyReg { get; }
         public int[] IdxProbeKeyCols { get; }
-        public int[] DeferredIndexProbeLoopTop { get; }
         public IndexInfo?[] InnerIndexInfo { get; }
         public TableInfo?[] InnerTableInfo { get; }
         public bool[] InnerIndexCoversJoinBody { get; }
         public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey { get; }
         public int[] HashJoinHtId { get; }
-        public int[] HashJoinMatchTop { get; }
         public int[] HashJoinMatchReg { get; }
-        public int[] HashJoinNoMatchLabel { get; }
         public int NextHashTableId { get; set; }
     }
 
@@ -125,13 +115,6 @@ internal static partial class PhysicalSelectCompiler
             if (analysis.RowidProbeExpr[i] == null && plannedJoinKind == PhysicalPlanKind.IndexedJoin)
             {
                 analysis.IndexProbe[i] = TryGetIndexJoinProbe(analysis.JoinOnConds[i], innerCursor, innerTable, ctx, schema);
-                if (analysis.IndexProbe[i] != null &&
-                    IndexProbeRefsPriorIndexProbe(analysis.IndexProbe[i]!.Value, i, cursorMap, analysis.IndexProbe, ctx))
-                {
-                    analysis.DeferredIndexProbe[i] = analysis.MatchedRegs[i] < 0;
-                    if (!analysis.DeferredIndexProbe[i])
-                        analysis.IndexProbe[i] = null;
-                }
                 if (analysis.IndexProbe[i] != null && innerTable != null)
                 {
                     analysis.InnerIndexInfo[i] = schema.FindIndex(analysis.IndexProbe[i]!.Value.IndexName);
@@ -149,7 +132,7 @@ internal static partial class PhysicalSelectCompiler
             if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
 
             var hashKey = TryGetHashJoinKey(analysis.JoinOnConds[i], cursorMap[i].cursor, ctx);
-            if (hashKey != null && !ExprRefsPriorIndexProbe(hashKey.Value.OuterKey, i, cursorMap, analysis.IndexProbe, ctx))
+            if (hashKey != null)
             {
                 analysis.HashJoinKey[i] = hashKey;
                 analysis.HashJoinHtId[i] = nextHashTableId++;

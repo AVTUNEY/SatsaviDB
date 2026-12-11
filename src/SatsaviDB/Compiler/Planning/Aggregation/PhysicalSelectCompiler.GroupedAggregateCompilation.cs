@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool EmitPhysicalGroupedAggregateSelect(
@@ -100,6 +99,8 @@ internal static partial class PhysicalSelectCompiler
             joinState.InnerIndexCoversJoinBody);
 
         int grpSkipLabel = b.MakeLabel();
+        int grpOuterAdvanceLabel = b.MakeLabel();
+        int streamingGroupRowsReg = streamingPlan.IsOuterKeyStreamingGroupBy ? ctx.AllocTemp() : -1;
         if (groupedExecution.UseJoinHashAgg)
         {
             b.AddOp4(Opcode.GroupAggOpen, groupedExecution.GroupAggStateId, 0, 0,
@@ -117,29 +118,24 @@ internal static partial class PhysicalSelectCompiler
                     CursorMap = cursorMap,
                     OuterAccess = outerAccess,
                     LoopTops = grpLoopTops,
-                    SkipLabel = grpSkipLabel,
+                    OuterAdvanceLabel = grpOuterAdvanceLabel,
                     EarlyWhere = earlyWhere,
                     IsOuterKeyStreamingGroupBy = streamingPlan.IsOuterKeyStreamingGroupBy,
+                    StreamingGroupRowsReg = streamingGroupRowsReg,
                     ResultBase = resultBase,
                     AggInfoList = aggregateShape.AggInfoList,
                     RowidProbeExpr = joinState.RowidProbeExpr,
                     IndexProbe = joinState.IndexProbe,
-                    MatchedRegs = joinState.MatchedRegs,
                     IdxProbeCursor = joinState.IdxProbeCursor,
                     IdxProbeKeyReg = joinState.IdxProbeKeyReg,
                     IdxProbeKeyCols = joinState.IdxProbeKeyCols,
                     HashJoinKey = joinState.HashJoinKey,
-                    HashJoinHtId = joinState.HashJoinHtId,
-                    HashJoinMatchReg = joinState.HashJoinMatchReg,
-                    HashJoinNoMatchLabel = joinState.HashJoinNoMatchLabel,
-                    TvfJoinInfo = tvfJoinInfo
+                    HashJoinHtId = joinState.HashJoinHtId
                 },
                 ref cursorCount);
         }
 
-        Dictionary<(int Cursor, int Column), int>? aggregateJoinColumnRegs =
-            EmitGroupedAggregateRowQualification(
-                new GroupedAggregateRowQualificationContext
+        var rowQualification = new GroupedAggregateRowQualificationContext
                 {
                     Sel = sel,
                     Builder = b,
@@ -160,12 +156,15 @@ internal static partial class PhysicalSelectCompiler
                     InnerTableInfo = joinState.InnerTableInfo,
                     InnerIndexCoversJoinBody = joinState.InnerIndexCoversJoinBody,
                     HashJoinKey = joinState.HashJoinKey,
+                    HashJoinHtId = joinState.HashJoinHtId,
                     HashJoinMatchReg = joinState.HashJoinMatchReg,
-                    HashJoinMatchTop = joinState.HashJoinMatchTop,
+                    TvfJoinInfo = tvfJoinInfo,
                     AggInfoList = aggregateShape.AggInfoList,
                     NonAggInfoList = aggregateShape.NonAggInfoList,
                     ColumnRegs = outerCoveredColumnRegs
-                });
+                };
+        Dictionary<(int Cursor, int Column), int>? aggregateJoinColumnRegs =
+            EmitGroupedAggregateRowQualification(rowQualification);
 
         EmitGroupedAggregateRow(
             new GroupedAggregateRowEmissionContext
@@ -176,6 +175,7 @@ internal static partial class PhysicalSelectCompiler
                 ResultExprs = resultExprs,
                 CursorMap = cursorMap,
                 IsOuterKeyStreamingGroupBy = streamingPlan.IsOuterKeyStreamingGroupBy,
+                StreamingGroupRowsReg = streamingGroupRowsReg,
                 UseJoinHashAgg = groupedExecution.UseJoinHashAgg,
                 ResultBase = resultBase,
                 NGroupBy = nGroupBy,
@@ -207,13 +207,10 @@ internal static partial class PhysicalSelectCompiler
             ResultExprs = resultExprs,
             CursorMap = cursorMap,
             LoopTops = grpLoopTops,
-            MatchedRegs = joinState.MatchedRegs,
-            HashJoinHtId = joinState.HashJoinHtId,
-            HashJoinMatchReg = joinState.HashJoinMatchReg,
-            HashJoinMatchTop = joinState.HashJoinMatchTop,
-            HashJoinNoMatchLabel = joinState.HashJoinNoMatchLabel,
-            IndexProbe = joinState.IndexProbe,
-            IdxProbeCursor = joinState.IdxProbeCursor,
+            LoopInputs = rowQualification.LoopInputs,
+            LoopFrame = rowQualification.LoopFrame,
+            StreamingGroupRowsReg = streamingGroupRowsReg,
+            OuterAdvanceLabel = grpOuterAdvanceLabel,
             HasOuterIndexPlan = outerAccess.IndexPlan != null,
             OuterIndexCursor = outerAccess.IndexCursor,
             OuterInValueCursor = outerAccess.InValueCursor,

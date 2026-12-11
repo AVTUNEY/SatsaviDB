@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class GroupedSorterDrainContext
@@ -84,13 +83,10 @@ internal static partial class PhysicalSelectCompiler
         public List<ResultColumn> ResultExprs = [];
         public List<(int cursor, int endLabel)> CursorMap = [];
         public List<int> LoopTops = [];
-        public int[] MatchedRegs = [];
-        public int[] HashJoinHtId = [];
-        public int[] HashJoinMatchReg = [];
-        public int[] HashJoinMatchTop = [];
-        public int[] HashJoinNoMatchLabel = [];
-        public IndexJoinProbe?[] IndexProbe = [];
-        public int[] IdxProbeCursor = [];
+        public InnerJoinLoopInputs? LoopInputs;
+        public InnerJoinLoopFrame? LoopFrame;
+        public int StreamingGroupRowsReg = -1;
+        public int OuterAdvanceLabel;
         public bool HasOuterIndexPlan;
         public int OuterIndexCursor;
         public int OuterInValueCursor;
@@ -138,22 +134,19 @@ internal static partial class PhysicalSelectCompiler
         public List<(int cursor, int endLabel)> CursorMap = [];
         public GroupedAggregateOuterAccess OuterAccess = null!;
         public List<int> LoopTops = [];
-        public int SkipLabel;
+        public int OuterAdvanceLabel;
         public Expr? EarlyWhere;
         public bool IsOuterKeyStreamingGroupBy;
+        public int StreamingGroupRowsReg = -1;
         public int ResultBase;
         public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
         public Expr?[] RowidProbeExpr = [];
         public IndexJoinProbe?[] IndexProbe = [];
-        public int[] MatchedRegs = [];
         public int[] IdxProbeCursor = [];
         public int[] IdxProbeKeyReg = [];
         public int[] IdxProbeKeyCols = [];
         public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
         public int[] HashJoinHtId = [];
-        public int[] HashJoinMatchReg = [];
-        public int[] HashJoinNoMatchLabel = [];
-        public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
     }
 
     private sealed class GroupedAggregateRowQualificationContext
@@ -177,11 +170,14 @@ internal static partial class PhysicalSelectCompiler
         public TableInfo?[] InnerTableInfo = [];
         public bool[] InnerIndexCoversJoinBody = [];
         public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
+        public int[] HashJoinHtId = [];
         public int[] HashJoinMatchReg = [];
-        public int[] HashJoinMatchTop = [];
+        public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
         public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
         public List<(int ci, int slot)> NonAggInfoList = [];
         public Dictionary<(int Cursor, int Column), int>? ColumnRegs;
+        public InnerJoinLoopInputs? LoopInputs;
+        public InnerJoinLoopFrame? LoopFrame;
     }
 
     private sealed class GroupedAggregateRowEmissionContext
@@ -192,6 +188,7 @@ internal static partial class PhysicalSelectCompiler
         public List<ResultColumn> ResultExprs = [];
         public List<(int cursor, int endLabel)> CursorMap = [];
         public bool IsOuterKeyStreamingGroupBy;
+        public int StreamingGroupRowsReg = -1;
         public bool UseJoinHashAgg;
         public int ResultBase;
         public int NGroupBy;

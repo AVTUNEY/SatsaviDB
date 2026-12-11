@@ -97,62 +97,6 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.ResultRow, projectionIsCached ? cachedBaseReg : baseReg, columnCount);
     }
 
-    private static void EmitPhysicalDirectOuterNullResult(
-        List<ResultColumn> resultExprs,
-        Expr? where,
-        int matchedReg,
-        int nullCursor,
-        int baseReg,
-        int columnCount,
-        int offsetReg,
-        int limitReg,
-        int limitHitLabel,
-        CompileContext ctx,
-        VdbeBuilder b,
-        int? preNullLabelToResolve = null,
-        int distinctSetReg = -1,
-        int distinctKeyReg = -1)
-    {
-        int afterNull = b.MakeLabel();
-        b.AddOp2(Opcode.If, matchedReg, afterNull);
-        if (preNullLabelToResolve.HasValue)
-            b.ResolveLabel(preNullLabelToResolve.Value);
-        b.AddOp2(Opcode.NullRow, nullCursor, 0);
-
-        if (where != null)
-        {
-            int nullCondReg = ctx.AllocTemp();
-            ExprCompiler.Compile(where, nullCondReg, ctx);
-            b.AddOp2(Opcode.IfNot, nullCondReg, afterNull);
-        }
-
-        for (int k = 0; k < columnCount; k++)
-            ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
-
-        if (distinctSetReg >= 0)
-        {
-            b.AddOp3(Opcode.MakeRecord, baseReg, columnCount, distinctKeyReg);
-            b.AddOp3(Opcode.EphHas, distinctSetReg, afterNull, distinctKeyReg);
-            b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
-        }
-
-        if (offsetReg >= 0)
-        {
-            int dontSkipNull = b.MakeLabel();
-            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-            b.AddOp2(Opcode.AddImm, offsetReg, -1);
-            b.AddOp2(Opcode.Goto, 0, afterNull);
-            b.ResolveLabel(dontSkipNull);
-        }
-
-        b.AddOp2(Opcode.ResultRow, baseReg, columnCount);
-
-        if (limitReg >= 0)
-            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-
-        b.ResolveLabel(afterNull);
-    }
-
     private static void EmitPhysicalOrderedResultDrain(
         Select sel,
         List<ResultColumn> resultExprs,

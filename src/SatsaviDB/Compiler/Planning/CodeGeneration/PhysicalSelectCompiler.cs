@@ -269,19 +269,15 @@ internal static partial class PhysicalSelectCompiler
             var matchedRegs = joinAnalysis.MatchedRegs;
             var rowidProbeExpr = joinAnalysis.RowidProbeExpr;
             var indexProbe = joinAnalysis.IndexProbe;
-            var deferredIndexProbe = joinAnalysis.DeferredIndexProbe;
             var idxProbeCursor = joinAnalysis.IdxProbeCursor;
             var idxProbeKeyReg = joinAnalysis.IdxProbeKeyReg;
             var idxProbeKeyCols = joinAnalysis.IdxProbeKeyCols;
-            var deferredIndexProbeLoopTop = joinAnalysis.DeferredIndexProbeLoopTop;
             var innerIndexInfo = joinAnalysis.InnerIndexInfo;
             var innerTableInfo = joinAnalysis.InnerTableInfo;
             var innerIndexCoversJoinBody = joinAnalysis.InnerIndexCoversJoinBody;
             var hashJoinKey = joinAnalysis.HashJoinKey;
             var hashJoinHtId = joinAnalysis.HashJoinHtId;
-            var hashJoinMatchTop = joinAnalysis.HashJoinMatchTop;
             var hashJoinMatchReg = joinAnalysis.HashJoinMatchReg;
-            var hashJoinNoMatchLabel = joinAnalysis.HashJoinNoMatchLabel;
 
             int baseReg = hasOrderBy ? -1 : ctx.AllocTemp(Math.Max(nCols, 1));
 
@@ -365,6 +361,29 @@ internal static partial class PhysicalSelectCompiler
             }
 
             var loopTops = new List<int>();
+            Dictionary<(int Cursor, int Column), int>? predicateColumnRegs = outerCoveredColumnRegs;
+            InnerJoinLoopFrame? joinLoopFrame = null;
+            var joinLoopInputs = new InnerJoinLoopInputs
+            {
+                JoinOnConds = joinOnConds,
+                MatchedRegs = matchedRegs,
+                RowidProbeExpr = rowidProbeExpr,
+                IndexProbe = indexProbe,
+                IdxProbeCursor = idxProbeCursor,
+                IdxProbeKeyReg = idxProbeKeyReg,
+                IdxProbeKeyCols = idxProbeKeyCols,
+                InnerIndexInfo = innerIndexInfo,
+                InnerTableInfo = innerTableInfo,
+                InnerIndexCoversJoinBody = innerIndexCoversJoinBody,
+                HashJoinKey = hashJoinKey,
+                HashJoinHtId = hashJoinHtId,
+                HashJoinMatchReg = hashJoinMatchReg,
+                TvfJoinInfo = tvfJoinInfo,
+                RTreeCursors = rTreeCursors,
+                RTreeWhere = sel.Where,
+                CoveredCacheExpressions = i => IndexProbeCacheExpressions(
+                    resultExprs, sel.OrderBy, lateWhere, indexProbe[i]!.Value.Residual, null, joinOnConds, i),
+            };
             if (cursorMap.Count > 0)
             {
                 OpenPhysicalJoinIndexProbes(joinAnalysis, cursorMap, ctx, b, ref cursorCount);
@@ -395,204 +414,8 @@ internal static partial class PhysicalSelectCompiler
                         b.AddOp2(Opcode.IfNot, earlyCondReg, outerAdvanceLabel);
                     }
                 }
-                for (int i = 1; i < cursorMap.Count; i++)
-                {
-                    if (matchedRegs[i] >= 0)
-                        b.AddOp2(Opcode.Integer, 0, matchedRegs[i]);
-                    if (tvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvfJ))
-                    {
-                        for (int ai = 0; ai < tvfJ.args.Count; ai++)
-                            ExprCompiler.Compile(tvfJ.args[ai], tvfJ.argReg + ai, ctx);
-                        if (tvfJ.args.Count == 0)
-                            b.AddOp2(Opcode.Null, 0, tvfJ.argReg);
-                        b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJ.argReg, tvfJ.args.Count, tvfJ.funcName);
-                    }
-                    EmitRTreeFilterIfNeeded(cursorMap[i].cursor, rTreeCursors, sel.Where, ctx, b);
-                    if (rowidProbeExpr[i] != null)
-                    {
-                        loopTops.Add(-1);
-                    }
-                    else if (indexProbe[i] != null)
-                    {
-                        if (deferredIndexProbe[i])
-                        {
-                            loopTops.Add(-3);
-                        }
-                        else
-                        {
-                            CompileIndexProbeKey(indexProbe[i]!.Value, idxProbeKeyReg[i], ctx, outerCoveredColumnRegs);
-                            if (matchedRegs[i] >= 0)
-                                for (int keyCol = 0; keyCol < idxProbeKeyCols[i]; keyCol++)
-                                    b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i] + keyCol, cursorMap[i].endLabel);
-                            b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], idxProbeKeyCols[i]);
-                            loopTops.Add(b.Vdbe.NOp);
-                        }
-                    }
-                    else if (hashJoinKey[i] != null)
-                    {
-                        // Hash join probe: look up first matching inner rowid for current outer key.
-                        hashJoinMatchReg[i] = ctx.AllocTemp();
-                        int probeKeyReg = ctx.AllocTemp();
-                        if (outerCoveredColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(hashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx, outerCoveredColumnRegs);
-                        else
-                            ExprCompiler.Compile(hashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx);
-                        b.AddOp3(Opcode.ProbeHashTable, hashJoinHtId[i], probeKeyReg, hashJoinMatchReg[i]);
-                        if (matchedRegs[i] >= 0)
-                        {
-                            // LEFT JOIN: no hash match → emit null row instead of skipping outer row
-                            hashJoinNoMatchLabel[i] = b.MakeLabel();
-                            b.AddOp2(Opcode.IfNot, hashJoinMatchReg[i], hashJoinNoMatchLabel[i]);
-                        }
-                        else
-                        {
-                            b.AddOp2(Opcode.IfNot, hashJoinMatchReg[i], cursorMap[i].endLabel);
-                        }
-                        loopTops.Add(-2);
-                    }
-                    else
-                    {
-                        b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
-                        loopTops.Add(b.Vdbe.NOp);
-                    }
-                }
-            }
-
-            Dictionary<(int Cursor, int Column), int>? predicateColumnRegs = outerCoveredColumnRegs;
-
-            for (int i = 1; i < cursorMap.Count; i++)
-            {
-                if (joinOnConds[i] == null)
-                {
-                    if (matchedRegs[i] >= 0)
-                        b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
-                    continue;
-                }
-                if (rowidProbeExpr[i] != null)
-                {
-                    int rowidR = ctx.AllocTemp();
-                    if (outerCoveredColumnRegs != null)
-                        ExprCompiler.CompileWithColumnCache(rowidProbeExpr[i]!, rowidR, ctx, outerCoveredColumnRegs);
-                    else
-                        ExprCompiler.Compile(rowidProbeExpr[i]!, rowidR, ctx);
-                    int rowidMissLabel = matchedRegs[i] >= 0 ? cursorMap[i].endLabel : skipLabel;
-                    b.AddOp2(Opcode.MustBeInt, rowidR, rowidMissLabel);
-                    int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, rowidMissLabel, rowidR);
-                    b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i]);
-                    if (matchedRegs[i] >= 0)
-                        b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
-                    continue;
-                }
-                if (indexProbe[i] != null)
-                {
-                    if (deferredIndexProbe[i])
-                    {
-                        CompileIndexProbeKey(indexProbe[i]!.Value, idxProbeKeyReg[i], ctx, predicateColumnRegs);
-                        for (int keyCol = 0; keyCol < idxProbeKeyCols[i]; keyCol++)
-                            b.AddOp2(Opcode.IsNull, idxProbeKeyReg[i] + keyCol, cursorMap[i].endLabel);
-                        b.AddOp4Int(Opcode.SeekGE, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], idxProbeKeyCols[i]);
-                        deferredIndexProbeLoopTop[i] = b.Vdbe.NOp;
-                    }
-                    b.AddOp4Int(Opcode.IdxGT, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], idxProbeKeyCols[i]);
-                    if (innerIndexCoversJoinBody[i] && innerIndexInfo[i] != null && innerTableInfo[i] != null)
-                    {
-                        var requiredInnerColumns = CollectReferencedTableColumnsForCache(
-                            innerTableInfo[i]!,
-                            cursorMap[i].cursor,
-                            ctx,
-                            IndexProbeCacheExpressions(resultExprs, sel.OrderBy, lateWhere, indexProbe[i]!.Value.Residual, null, joinOnConds, i));
-                        int rowidR2 = -1;
-                        if (CoveredCacheNeedsRowid(innerTableInfo[i]!, requiredInnerColumns))
-                        {
-                            rowidR2 = ctx.AllocTemp();
-                            b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
-                        }
-                        var innerCoveredRegs = EmitCoveredIndexColumnCache(
-                            innerIndexInfo[i]!,
-                            innerTableInfo[i]!,
-                            cursorMap[i].cursor,
-                            idxProbeCursor[i],
-                            rowidR2,
-                            ctx,
-                            b,
-                            requiredInnerColumns);
-                        if (predicateColumnRegs == null)
-                            predicateColumnRegs = innerCoveredRegs;
-                        else
-                            foreach (var kv in innerCoveredRegs)
-                                predicateColumnRegs[kv.Key] = kv.Value;
-                    }
-                    else
-                    {
-                        int rowidR2 = ctx.AllocTemp();
-                        b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidR2);
-                        int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidR2);
-                        b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i], innerIndexInfo[i]);
-                        if (innerIndexInfo[i] != null && innerTableInfo[i] != null)
-                        {
-                            var requiredInnerColumns = CollectReferencedTableColumnsForCache(
-                                innerTableInfo[i]!,
-                                cursorMap[i].cursor,
-                                ctx,
-                                IndexProbeCacheExpressions(resultExprs, sel.OrderBy, lateWhere, indexProbe[i]!.Value.Residual, null, joinOnConds, i));
-                            var partialInnerRegs = EmitCoveredIndexColumnCache(
-                                innerIndexInfo[i]!,
-                                innerTableInfo[i]!,
-                                cursorMap[i].cursor,
-                                idxProbeCursor[i],
-                                rowidR2,
-                                ctx,
-                                b,
-                                requiredInnerColumns);
-                            if (partialInnerRegs.Count > 0)
-                            {
-                                if (predicateColumnRegs == null)
-                                    predicateColumnRegs = partialInnerRegs;
-                                else
-                                    foreach (var kv in partialInnerRegs)
-                                        predicateColumnRegs[kv.Key] = kv.Value;
-                            }
-                        }
-                    }
-                    if (indexProbe[i]!.Value.Residual != null)
-                    {
-                        int condRr = ctx.AllocTemp();
-                        if (predicateColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(indexProbe[i]!.Value.Residual!, condRr, ctx, predicateColumnRegs);
-                        else
-                            ExprCompiler.Compile(indexProbe[i]!.Value.Residual!, condRr, ctx);
-                        b.AddOp2(Opcode.IfNot, condRr, skipLabel);
-                    }
-                    if (matchedRegs[i] >= 0)
-                        b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
-                    continue;
-                }
-                if (hashJoinKey[i] != null)
-                {
-                    hashJoinMatchTop[i] = b.Vdbe.NOp;
-                    int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, hashJoinMatchReg[i]);
-                    b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i]);
-                    if (joinOnConds[i] != null)
-                    {
-                        int condRH = ctx.AllocTemp();
-                        if (predicateColumnRegs != null)
-                            ExprCompiler.CompileWithColumnCache(joinOnConds[i]!, condRH, ctx, predicateColumnRegs);
-                        else
-                            ExprCompiler.Compile(joinOnConds[i]!, condRH, ctx);
-                        b.AddOp2(Opcode.IfNot, condRH, skipLabel);
-                    }
-                    if (matchedRegs[i] >= 0)
-                        b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
-                    continue;
-                }
-                int condR = ctx.AllocTemp();
-                if (predicateColumnRegs != null)
-                    ExprCompiler.CompileWithColumnCache(joinOnConds[i]!, condR, ctx, predicateColumnRegs);
-                else
-                    ExprCompiler.Compile(joinOnConds[i]!, condR, ctx);
-                b.AddOp2(Opcode.IfNot, condR, skipLabel);
-                if (matchedRegs[i] >= 0)
-                    b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
+                predicateColumnRegs = outerCoveredColumnRegs;
+                joinLoopFrame = EmitInnerJoinLoopHeads(joinLoopInputs, cursorMap, ctx, b, ref predicateColumnRegs);
             }
 
             if (lateWhere != null)
@@ -694,29 +517,13 @@ internal static partial class PhysicalSelectCompiler
 
                 b.ResolveLabel(skipLabel);
 
-                EmitPhysicalDirectJoinLoopTail(new PhysicalDirectJoinTailContext
+                EmitPhysicalJoinLoopTail(new PhysicalJoinLoopTailContext
                 {
-                    Sel = sel,
-                    DistinctSetReg = sel.Distinct ? distinctSetReg : -1,
-                    DistinctKeyReg = distinctKeyReg,
                     Builder = b,
-                    CompileCtx = ctx,
-                    ResultExprs = resultExprs,
                     CursorMap = cursorMap,
                     LoopTops = loopTops,
-                    MatchedRegs = matchedRegs,
-                    HashJoinHtId = hashJoinHtId,
-                    HashJoinMatchReg = hashJoinMatchReg,
-                    HashJoinMatchTop = hashJoinMatchTop,
-                    HashJoinNoMatchLabel = hashJoinNoMatchLabel,
-                    IndexProbe = indexProbe,
-                    IdxProbeCursor = idxProbeCursor,
-                    DeferredIndexProbeLoopTop = deferredIndexProbeLoopTop,
-                    BaseReg = directBaseReg,
-                    NCols = nCols,
-                    OffsetReg = offsetReg,
-                    LimitReg = limitReg,
-                    LimitHitLabel = limitHitLabel,
+                    InnerInputs = joinLoopInputs,
+                    InnerFrame = joinLoopFrame,
                     OuterAdvanceLabel = outerAdvanceLabel,
                     OuterIndexCursor = outerIndexCursor,
                     OuterInValueCursor = outerInValueCursor,
@@ -762,29 +569,13 @@ internal static partial class PhysicalSelectCompiler
 
                 b.ResolveLabel(skipLabel);
 
-                EmitPhysicalDirectJoinLoopTail(new PhysicalDirectJoinTailContext
+                EmitPhysicalJoinLoopTail(new PhysicalJoinLoopTailContext
                 {
-                    Sel = sel,
-                    DistinctSetReg = sel.Distinct ? distinctSetReg : -1,
-                    DistinctKeyReg = distinctKeyReg,
                     Builder = b,
-                    CompileCtx = ctx,
-                    ResultExprs = resultExprs,
                     CursorMap = cursorMap,
                     LoopTops = loopTops,
-                    MatchedRegs = matchedRegs,
-                    HashJoinHtId = hashJoinHtId,
-                    HashJoinMatchReg = hashJoinMatchReg,
-                    HashJoinMatchTop = hashJoinMatchTop,
-                    HashJoinNoMatchLabel = hashJoinNoMatchLabel,
-                    IndexProbe = indexProbe,
-                    IdxProbeCursor = idxProbeCursor,
-                    DeferredIndexProbeLoopTop = deferredIndexProbeLoopTop,
-                    BaseReg = baseReg,
-                    NCols = nCols,
-                    OffsetReg = offsetReg,
-                    LimitReg = limitReg,
-                    LimitHitLabel = limitHitLabel,
+                    InnerInputs = joinLoopInputs,
+                    InnerFrame = joinLoopFrame,
                     OuterAdvanceLabel = outerAdvanceLabel,
                     OuterIndexCursor = outerIndexCursor,
                     OuterInValueCursor = outerInValueCursor,
@@ -816,32 +607,28 @@ internal static partial class PhysicalSelectCompiler
             }
 
             b.ResolveLabel(skipLabel);
-            EmitPhysicalOrderedJoinLoopTail(new PhysicalOrderedJoinTailContext
+            EmitPhysicalJoinLoopTail(new PhysicalJoinLoopTailContext
             {
-                Sel = sel,
                 Builder = b,
-                CompileCtx = ctx,
-                ResultExprs = resultExprs,
                 CursorMap = cursorMap,
                 LoopTops = loopTops,
-                MatchedRegs = matchedRegs,
-                JoinOnConds = joinOnConds,
-                HashJoinHtId = hashJoinHtId,
-                HashJoinMatchReg = hashJoinMatchReg,
-                HashJoinMatchTop = hashJoinMatchTop,
-                HashJoinNoMatchLabel = hashJoinNoMatchLabel,
-                IndexProbe = indexProbe,
-                IdxProbeCursor = idxProbeCursor,
-                SorterCursor = sorterCursor,
-                SortBase = sortBase,
-                NOrderBy = nOrderBy,
-                NCols = nCols,
+                InnerInputs = joinLoopInputs,
+                InnerFrame = joinLoopFrame,
                 OuterAdvanceLabel = outerAdvanceLabel,
                 OuterIndexCursor = outerIndexCursor,
                 OuterInValueCursor = outerInValueCursor,
                 OuterInValueAdvanceLabel = outerInValueAdvanceLabel,
                 OuterInValueLoopTop = outerInValueLoopTop
             });
+
+            for (int i = 1; i < cursorMap.Count; i++)
+            {
+                if ((sel.From[i].Join & JoinType.Full) == 0)
+                    continue;
+
+                EmitPhysicalFullOuterUnmatchedRows(cursorMap[i - 1].cursor, cursorMap[i].cursor, joinOnConds[i], ctx, b,
+                    () => EmitPhysicalOrderedSorterRow(sel, resultExprs, sorterCursor, sortBase, nOrderBy, nCols, ctx, b));
+            }
 
             EmitPhysicalOrderedResultDrain(
                 sel,
