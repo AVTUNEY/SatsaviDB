@@ -93,12 +93,11 @@ non-critical failure runs `CleanupFailedOpen`; non-`SatsaviException`s are
 wrapped as `ResultCode.IoErr` with `Operation = "open"`.
 
 **Execute** (`SatsaviCommand`): `EnterOperation` then, if
-`RequiresWriterOwnership()` (text starts with INSERT/UPDATE/DELETE/CREATE/DROP/
-ALTER), `EnterWriterGate`; then `EnsureCompiled` calls
+`RequiresWriterOwnership()`, `EnterWriterGate`; then `EnsureCompiled` calls
 `SatsaviConnection.RefreshReadSnapshot` and recompiles if another connection changed the schema or this
 connection's `PlanGeneration` moved since the command was prepared (`ClearQueryPlanCache` increments it
 after this connection's own DDL, schema reloads and maintenance ops);
-`Prepare` uses the per-connection plan cache for non-mutation SQL
+`Prepare` uses the per-connection plan cache unless the statement writes data
 (`SatsaviConnection.Preparation.cs`, `PrepareWithPlanCache`). `ExecuteNonQuery`
 first tries three shortcuts: TCL (`TryExecuteTclDirectNonQuery`),
 `PRAGMA cache_size` (`TryExecutePragmaDirectNonQuery`) and multi-statement
@@ -111,6 +110,24 @@ transaction, i.e. rolls back; releases writer ownership; closes the B-tree;
 releases the environment), plan cache. Cleanup failures are reported as
 `SatsaviDiagnosticKind.CleanupFailed`, never thrown.
 
+### Statement classification
+
+The writer gate is taken before compilation (compiling DDL mutates the
+in-memory schema, and a program must be compiled after the writer's snapshot
+refresh), so the command classifies its text first and caches the result per
+`CommandText` (`StatementClassifier.Classify`, `StatementTraits`). The first
+keyword after whitespace and comments selects the statement kind exactly as
+`Parser.ParseStatement` dispatches; `WITH` statements and scripts are parsed
+(`Parser.ParseAll`) and classified from the AST (`ClassifyStatement`), traits
+OR-ed over all statements. `DataWrite` (INSERT/REPLACE/UPDATE/DELETE, any
+conflict clause, WITH-prefixed) and `SchemaWrite` (CREATE/DROP/ALTER) take the
+gate; a pure `DataWrite` uses a transient lease, anything with `SchemaWrite`
+retains it. `PlanAffecting` (DDL, PRAGMA, ANALYZE) and `DataWrite` drive
+`InvalidateCachesAfterExecution`. PRAGMA, ANALYZE, VACUUM and REINDEX do not
+take the gate up front (unchanged). Tests:
+`Concurrency/WriterStatementFormConcurrencyTests.cs` (each form, four
+connections, no lost updates, `integrity_check`).
+
 ### Parameter binding
 
 `ParameterSlotMap.Build` scans the command text once per `CommandText` (skipping
@@ -120,8 +137,8 @@ from first use (`Parser._namedVariables`). The two must stay in step.
 `SatsaviCommand.BindParameters` binds explicit/`?NNN`/named parameters first,
 then fills the rest positionally, then binds NULL to every unbound slot so no
 value survives from an earlier execution. Plan-cache keys keep variable-name
-case (`SqlNormalizer.Normalize`), and `CanExtractInsertLiterals` refuses SQL
-with variables so extracted literal slots never collide with user slots.
+case (`SqlNormalizer.Normalize`); write statements never reach the plan cache,
+so no extracted-literal slot can collide with a user slot.
 Tests: `Sql/ParameterBindingDifferentialTests.cs` (vs Microsoft.Data.Sqlite and
 raw slot numbering).
 
@@ -227,10 +244,9 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
   `Directory.Build.props`). Update `docs/public-api.md`.
 - **Add a guarded state check.** Add a `Throw*` helper to `SatsaviApiGuard`
   and assert the exception type/message in a `*ContractTests.cs` file.
-- **Add a new statement kind that writes.** Make sure
-  `SatsaviCommand.RequiresWriterOwnership` and `IsDdlStatement` /
-  `IsDmlStatement` recognise it, or it will run without the up-front writer gate
-  and without cache invalidation.
+- **Add a new statement kind that writes.** Give it traits in
+  `StatementClassifier.ClassifyKeyword` and `ClassifyStatement`, or it will run
+  without the up-front writer gate and without cache invalidation.
 - **Add a diagnostic.** Add a `SatsaviDiagnosticKind` value (public API change)
   and emit it through `SatsaviConnection.ReportDiagnostic`.
 
@@ -248,10 +264,6 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
   a re-executed reader, disposing that command cleared another open reader's
   lease. A retained `_readerWriterGate` is also held until the command is
   cleared.
-- **Writer detection is prefix-based.** `RequiresWriterOwnership` only checks
-  the leading keyword. `REPLACE INTO`, `WITH ... INSERT`, or a leading comment
-  skip the up-front gate and `InvalidateCachesAfterExecution` data flags.
-  Unverified: whether the B-tree layer still serialises such writes.
 - **WAL backpressure error is mislabelled.** `ApplyWalBackpressure` throws
   `Busy` "WAL hard limit reached..."; the last catch in `AcquireWriterGate`
   rethrows every `Busy` as "another process owns this database's writer role".
@@ -277,8 +289,5 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
   `EnableIndexSeekBatching`, `IndexSeekBufferSize`, `EnableQueryPlanCache`.
   `LogCallback` only fires through `GlobalConfig.Log`, which nothing in `src`
   calls. `SatsaviDiagnosticKind.Recovery` is never emitted.
-- **Unreachable branch.** `Prepare` sends `INSERT`/`REPLACE` to
-  `CompileStatement` (`IsMutationSql`), so `CanExtractInsertLiterals` in
-  `PrepareWithPlanCache` only runs when a comment precedes the keyword.
 - **`HasRows` is false after exhaustion** (`!_done || _hasRow`), unlike
   ADO.NET.

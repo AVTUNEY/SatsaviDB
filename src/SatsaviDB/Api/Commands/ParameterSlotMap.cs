@@ -60,23 +60,16 @@ internal sealed class ParameterSlotMap
         int i = 0;
         while (i < length)
         {
-            char c = sql[i];
-            switch (c)
+            int next = SqlTextScanner.SkipNonCode(sql, i);
+            if (next != i)
+            {
+                i = next;
+                continue;
+            }
+            switch (sql[i])
             {
                 case ';':
                     i = length;
-                    break;
-                case '-' when i + 1 < length && sql[i + 1] == '-':
-                    i = SkipLineComment(sql, i + 2);
-                    break;
-                case '/' when i + 1 < length && sql[i + 1] == '*':
-                    i = SkipBlockComment(sql, i + 2);
-                    break;
-                case '\'' or '"' or '`':
-                    i = SkipQuoted(sql, i + 1, c);
-                    break;
-                case '[':
-                    i = SkipBracketIdentifier(sql, i + 1);
                     break;
                 case '?':
                     i = ReadNumberedVariable(sql, i + 1, ref slotCount);
@@ -180,43 +173,4 @@ internal sealed class ParameterSlotMap
 
     private static bool IsVariableNameChar(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c == ':';
-
-    private static int SkipLineComment(string sql, int i)
-    {
-        while (i < sql.Length && sql[i] != '\n')
-            i++;
-        return i;
-    }
-
-    private static int SkipBlockComment(string sql, int i)
-    {
-        while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
-            i++;
-        return Math.Min(i + 2, sql.Length);
-    }
-
-    private static int SkipQuoted(string sql, int i, char quote)
-    {
-        while (i < sql.Length)
-        {
-            if (sql[i] == quote)
-            {
-                if (i + 1 < sql.Length && sql[i + 1] == quote)
-                {
-                    i += 2;
-                    continue;
-                }
-                return i + 1;
-            }
-            i++;
-        }
-        return i;
-    }
-
-    private static int SkipBracketIdentifier(string sql, int i)
-    {
-        while (i < sql.Length && sql[i] != ']')
-            i++;
-        return Math.Min(i + 1, sql.Length);
-    }
 }

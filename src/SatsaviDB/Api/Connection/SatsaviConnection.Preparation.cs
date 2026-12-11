@@ -9,6 +9,12 @@ public sealed partial class SatsaviConnection
 {
     internal SatsaviStatement Prepare(string sql)
     {
+        ArgumentNullException.ThrowIfNull(sql);
+        return Prepare(sql, StatementClassifier.Classify(sql));
+    }
+
+    internal SatsaviStatement Prepare(string sql, StatementTraits traits)
+    {
         EnsureOpen();
         ResourceLimits.Validate();
         ArgumentNullException.ThrowIfNull(sql);
@@ -18,7 +24,8 @@ public sealed partial class SatsaviConnection
                 ResultCode.TooBig);
 
         if (EnableQueryPlanCache && Schema.TriggerNewRow == null &&
-            Schema.TriggerOldRow == null && !IsMutationSql(sql))
+            Schema.TriggerOldRow == null &&
+            (traits & StatementTraits.DataWrite) == 0)
             return PrepareWithPlanCache(sql);
 
         return CompileStatement(sql, sql);
@@ -28,34 +35,22 @@ public sealed partial class SatsaviConnection
     {
         string normalized;
         string cacheKey;
-        List<object?>? extractedLiterals;
-        int explicitCount;
         bool exactSelectCacheable = IsSelectLikeSql(sql);
         if (exactSelectCacheable &&
             TryGetLastExactSelectCacheKey(sql, out normalized, out var cachedExactKey))
         {
-            extractedLiterals = null;
-            explicitCount = 0;
             cacheKey = BuildPlanCacheKey(normalized);
             if (!string.Equals(cacheKey, cachedExactKey, StringComparison.Ordinal))
                 ClearLastExactSelectCache();
         }
-        else if (!Schema.HasTriggers && CanExtractInsertLiterals(sql))
-        {
-            normalized = SqlNormalizer.NormalizeWithParams(
-                sql, out extractedLiterals, out explicitCount);
-            cacheKey = BuildPlanCacheKey(normalized);
-        }
         else
         {
             normalized = SqlNormalizer.Normalize(sql);
-            extractedLiterals = null;
-            explicitCount = 0;
             cacheKey = BuildPlanCacheKey(normalized);
         }
 
         SatsaviStatement? statement = null;
-        if (exactSelectCacheable && extractedLiterals == null &&
+        if (exactSelectCacheable &&
             TryGetLastExactSelectTemplate(sql, out var lastExactTemplate))
         {
             bool cacheHit = Volatile.Read(ref _activeOperation) != 0
@@ -69,7 +64,7 @@ public sealed partial class SatsaviConnection
 
         if (statement == null && _queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
         {
-            if (exactSelectCacheable && extractedLiterals == null)
+            if (exactSelectCacheable)
                 StoreLastExactSelectCacheEntry(sql, normalized, cacheKey, cachedVdbe!);
             statement = RentCachedStatement(cachedVdbe!);
         }
@@ -77,15 +72,10 @@ public sealed partial class SatsaviConnection
         {
             statement = CompileStatement(normalized, sql);
             _queryPlanCache.CachePlan(cacheKey, statement.Vdbe);
-            if (exactSelectCacheable && extractedLiterals == null)
+            if (exactSelectCacheable)
                 StoreLastExactSelectCacheEntry(sql, normalized, cacheKey, statement.Vdbe);
         }
 
-        if (extractedLiterals != null)
-        {
-            for (int i = 0; i < extractedLiterals.Count; i++)
-                statement.BindLiteralValue(explicitCount + i + 1, extractedLiterals[i]);
-        }
         return statement;
     }
 
@@ -212,39 +202,11 @@ public sealed partial class SatsaviConnection
         _lastExactSelectCaseSensitiveLike = false;
     }
 
-    private static bool IsMutationSql(string sql)
-    {
-        if (string.IsNullOrWhiteSpace(sql)) return false;
-        var trimmed = sql.AsSpan().TrimStart();
-        return trimmed.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("REPLACE", StringComparison.OrdinalIgnoreCase);
-    }
-
     private static bool IsSelectLikeSql(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql)) return false;
         var trimmed = sql.AsSpan().TrimStart();
         return trimmed.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("WITH", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool CanExtractInsertLiterals(string sql)
-    {
-        var tokenizer = new Tokenizer(sql);
-        var first = tokenizer.Next();
-        if (first.Type is not (TokenType.Insert or TokenType.Replace))
-            return false;
-        while (true)
-        {
-            var token = tokenizer.Next();
-            if (token.Type is TokenType.Eof or TokenType.Semi)
-                return true;
-            if (token.Type is TokenType.Select or TokenType.With or TokenType.Variable)
-                return false;
-            if (string.Equals(token.Value, "RAISE", StringComparison.OrdinalIgnoreCase))
-                return false;
-        }
     }
 }

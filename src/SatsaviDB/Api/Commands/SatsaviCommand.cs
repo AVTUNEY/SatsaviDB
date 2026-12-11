@@ -20,9 +20,7 @@ public sealed class SatsaviCommand : IDisposable
     private long _compiledPlanGeneration;
     private SatsaviDataReader? _cachedReader;
     private bool _disposed;
-    private bool _isDdlStatement;
-    private bool _isDmlStatement;
-    private bool _isConnectionLocalPragma;
+    private StatementTraits _traits;
     private Action? _releaseReaderOperationCallback;
     private IDisposable? _readerWriterGate;
     private SatsaviConnection? _readerConnection;
@@ -79,10 +77,7 @@ public sealed class SatsaviCommand : IDisposable
             {
                 _commandText = value;
                 _slotMap = null;
-                _isDdlStatement = IsDdlStatement(value);
-                _isDmlStatement = IsDmlStatement(value);
-                _isConnectionLocalPragma = value.AsSpan().TrimStart().StartsWith(
-                    "PRAGMA", StringComparison.OrdinalIgnoreCase);
+                _traits = StatementTraits.None;
                 ReleaseReader();
                 ReleaseCompiled();
             }
@@ -133,7 +128,7 @@ public sealed class SatsaviCommand : IDisposable
         EnsureConnection();
         ReleaseReader();
         ReleaseCompiled();
-        _compiled = Connection!.Prepare(CommandText);
+        _compiled = Connection!.Prepare(CommandText, Traits);
         _compiledPlanGeneration = Connection.PlanGeneration;
     }
 
@@ -153,7 +148,7 @@ public sealed class SatsaviCommand : IDisposable
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !_isDmlStatement,
+                    retainForConnection: !UsesTransientWriterLease,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
@@ -199,14 +194,14 @@ public sealed class SatsaviCommand : IDisposable
         {
         if (!BypassOperationLease && RequiresWriterOwnership())
             writerGate = Connection!.EnterWriterGate(
-                retainForConnection: !_isDmlStatement && !_isConnectionLocalPragma,
-                attachSharedStorage: !_isConnectionLocalPragma);
+                retainForConnection: !UsesTransientWriterLease && !IsPragma,
+                attachSharedStorage: !IsPragma);
         if (_compiled != null)
         {
             _compiled.InternalVdbe.Btree = Connection!.Btree;
             _compiled.InternalVdbe.Db = Connection;
         }
-        if (_compiled == null || !_isDmlStatement)
+        if (_compiled == null || !WritesData || IsMultiStatement)
         {
             if (TryExecuteTclDirectNonQuery(out int tclChanges))
                 return tclChanges;
@@ -232,7 +227,7 @@ public sealed class SatsaviCommand : IDisposable
             throw new SatsaviException(
                 errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
-        InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
+        InvalidateCachesAfterExecution(AffectsPlans, WritesData);
 
         return (int)changes;
         }
@@ -330,8 +325,9 @@ public sealed class SatsaviCommand : IDisposable
                 throw new SatsaviException(errMsg ?? "Error executing statement.");
 
             totalChanges += (int)changes;
-            invalidatePlanCaches |= IsSchemaChangingStatement(ast);
-            invalidateResultCaches |= IsSchemaChangingStatement(ast) || IsMutationStatement(ast);
+            StatementTraits traits = StatementClassifier.ClassifyStatement(ast);
+            invalidatePlanCaches |= (traits & StatementTraits.PlanAffecting) != 0;
+            invalidateResultCaches |= (traits & (StatementTraits.PlanAffecting | StatementTraits.DataWrite)) != 0;
         }
 
         InvalidateCachesAfterExecution(invalidatePlanCaches, invalidateResultCaches);
@@ -413,36 +409,20 @@ public sealed class SatsaviCommand : IDisposable
         }
     }
 
-    private static bool IsDdlStatement(string sql)
-    {
-        if (string.IsNullOrWhiteSpace(sql)) return false;
-        var trimmed = sql.AsSpan().Trim();
-        if (trimmed.Length < 6) return false;
-        return trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("DROP", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ANALYZE", StringComparison.OrdinalIgnoreCase);
-    }
+    private StatementTraits Traits
+        => _traits != StatementTraits.None ? _traits : _traits = StatementClassifier.Classify(_commandText);
 
-    private static bool IsDmlStatement(string sql)
-    {
-        if (string.IsNullOrWhiteSpace(sql)) return false;
-        var trimmed = sql.AsSpan().Trim();
-        if (trimmed.Length < 6) return false;
-        return trimmed.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
-    }
+    private bool AffectsPlans => (Traits & StatementTraits.PlanAffecting) != 0;
 
-    private bool RequiresWriterOwnership()
-    {
-        if (_isDmlStatement) return true;
-        var trimmed = _commandText.AsSpan().TrimStart();
-        return trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("DROP", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase);
-    }
+    private bool WritesData => (Traits & StatementTraits.DataWrite) != 0;
+
+    private bool IsPragma => (Traits & StatementTraits.Pragma) != 0;
+
+    private bool IsMultiStatement => (Traits & StatementTraits.MultiStatement) != 0;
+
+    private bool UsesTransientWriterLease => StatementClassifier.UsesTransientWriterLease(Traits);
+
+    private bool RequiresWriterOwnership() => StatementClassifier.RequiresWriter(Traits);
 
     private void InvalidateCachesAfterExecution(bool planAffecting, bool dataAffecting,
         SatsaviConnection? executionConnection = null)
@@ -471,13 +451,6 @@ public sealed class SatsaviCommand : IDisposable
         }
     }
 
-    private static bool IsSchemaChangingStatement(Statement stmt) =>
-        stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
-            CreateTriggerStmt or DropTriggerStmt or AlterTableStmt or PragmaStmt or AnalyzeStmt;
-
-    private static bool IsMutationStatement(Statement stmt) =>
-        stmt is InsertStmt or UpdateStmt or DeleteStmt;
-
     /// <summary>
     /// Executes the command and returns the first column of the first row, or
     /// <see langword="null"/> when no value is produced.
@@ -493,7 +466,7 @@ public sealed class SatsaviCommand : IDisposable
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !_isDmlStatement,
+                    retainForConnection: !UsesTransientWriterLease,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
@@ -502,7 +475,7 @@ public sealed class SatsaviCommand : IDisposable
             if (result == StepResult.Row)
             {
                 value = _compiled.ColumnValue(0);
-                if (_isDmlStatement)
+                if (WritesData)
                 {
                     do
                     {
@@ -520,7 +493,7 @@ public sealed class SatsaviCommand : IDisposable
                     errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
             InvalidateCachesAfterExecution(
-                _isDdlStatement, _isDmlStatement, connection);
+                AffectsPlans, WritesData, connection);
             return value;
         }
         finally
@@ -686,9 +659,7 @@ public sealed class SatsaviCommand : IDisposable
         ReleaseCompiled();
         _commandText = string.Empty;
         _slotMap = null;
-        _isDdlStatement = false;
-        _isDmlStatement = false;
-        _isConnectionLocalPragma = false;
+        _traits = StatementTraits.None;
         BypassOperationLease = false;
         _releaseReaderOperationCallback = null;
         _readerWriterGate?.Dispose();
@@ -734,7 +705,7 @@ public sealed class SatsaviCommand : IDisposable
         var connection = Interlocked.Exchange(ref _readerConnection, null);
         try
         {
-            InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
+            InvalidateCachesAfterExecution(AffectsPlans, WritesData);
         }
         finally
         {
