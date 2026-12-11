@@ -183,10 +183,7 @@ All "observed" items were reproduced with the built library.
   or ADD CHECK can leave rows that violate the stored definition.
 - ALTER TABLE and CREATE INDEX on virtual tables, and RENAME of an attached
   table, are rejected or unsupported.
-- CTAS rows are materialised with `SubQueryEval`, which stops silently when
-  the SELECT fails at run time (`VdbeExecutor.ExecuteSubquery` ignores
-  `StepResult.Error`), so a run-time error copies a prefix of the rows.
-  `INSERT ... SELECT` (`DmlCompiler.Insert`) is still the hand-written loop
+- `INSERT ... SELECT` (`DmlCompiler.Insert`) is still the hand-written loop
   CTAS used to have: aggregates, DISTINCT, ORDER BY/LIMIT and FROM
   subqueries give wrong rows or a `NullReferenceException` (observed).
 - `CREATE INDEX` on a missing column silently indexes column 0

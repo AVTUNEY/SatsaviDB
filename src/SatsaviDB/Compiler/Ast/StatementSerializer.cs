@@ -277,7 +277,7 @@ internal static class StatementSerializer
                 AppendFunction(sb, e);
                 break;
             case ExprKind.Variable:
-                sb.Append(e.VarName ?? "?" + e.VarNumber.ToString(CultureInfo.InvariantCulture));
+                sb.Append(e.VarNumber > 0 ? "?" + e.VarNumber.ToString(CultureInfo.InvariantCulture) : e.VarName ?? "?");
                 break;
             case ExprKind.IsNull:
                 sb.Append('(');

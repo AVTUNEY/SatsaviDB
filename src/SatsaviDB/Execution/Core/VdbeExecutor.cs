@@ -1928,10 +1928,12 @@ internal sealed partial class VdbeExecutor
         if (_frame.PreparedStatements.TryGetValue(key, out var stmt))
         {
             stmt.Reset();
+            BindOuterParameters(stmt);
             return stmt;
         }
         stmt = conn.GetOrPrepareSubquery(sql);
         _frame.PreparedStatements[key] = stmt;
+        BindOuterParameters(stmt);
         return stmt;
     }
 

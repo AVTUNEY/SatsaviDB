@@ -38,7 +38,7 @@ public sealed class StatementSerializerRoundTripTests
             "SELECT CASE a WHEN 1 THEN 'one' WHEN 2 THEN 'two' END FROM t",
             "SELECT count(*), count(DISTINCT a), sum(a) FILTER (WHERE a > 0), max(a, b), coalesce(a, b, 0) FROM t",
             "SELECT current_date, current_time, current_timestamp, random(), abs(-1)",
-            "SELECT ?, ?, ?7, :name, @at, $dollar FROM t WHERE a = ?2",
+            "SELECT ?, ?, ?7, ?8, ?9 FROM t WHERE a = ?2",
             "SELECT (SELECT max(b) FROM u WHERE u.a = t.a) AS m FROM t",
             "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a)",
             "SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM u)",
@@ -112,6 +112,15 @@ public sealed class StatementSerializerRoundTripTests
 
         AssertSameTree(original, reparsed, "statement", serialized);
         Assert.Equal(serialized, StatementSerializer.ToSql(reparsed));
+    }
+
+    [Fact]
+    public void NamedVariables_SerializeAsTheirParameterNumbers()
+    {
+        Statement original = new Parser("SELECT ?, ?, ?7, :name, @at, $dollar FROM t WHERE a = ?2").ParseOne();
+        string serialized = StatementSerializer.ToSql(original);
+
+        Assert.Equal("SELECT ?1, ?2, ?7, ?8, ?9, ?10 FROM t WHERE (a = ?2)", serialized);
     }
 
     [Fact]

@@ -102,8 +102,23 @@ internal static class SqlStatementCompiler
 
         vdbe.ChangesSchema = stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
             AlterTableStmt or CreateTriggerStmt or DropTriggerStmt or CreateVirtualTableStmt;
+        ReserveVariables(vdbe, stmt.VariableCount);
         b.FinalizeProgram();
         return new SatsaviStatement(vdbe);
+    }
+
+    private static void ReserveVariables(VdbeType vdbe, int count)
+    {
+        if (count <= vdbe.NVar)
+            return;
+        vdbe.NVar = count;
+        if (vdbe.AVar.Length >= count)
+            return;
+        var variables = new Mem[count];
+        vdbe.AVar.CopyTo(variables, 0);
+        for (int i = vdbe.AVar.Length; i < variables.Length; i++)
+            variables[i] = new Mem();
+        vdbe.AVar = variables;
     }
 
     private static void CompileAttach(AttachStmt att, VdbeBuilder b)

@@ -3,6 +3,7 @@ namespace SatsaviDB.Compiler;
 internal abstract class Statement
 {
     public string? OriginalSql;
+    public int VariableCount;
 }
 
 internal enum ConflictClause { None, Rollback, Abort, Fail, Ignore, Replace }
