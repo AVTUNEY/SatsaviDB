@@ -45,6 +45,18 @@ internal sealed partial class VdbeExecutor
             {
                 count = jsonState.CountRows();
             }
+            else if (cursor.FtsTable != null)
+            {
+                count = cursor.FtsMatchRows?.Count ?? cursor.FtsTable.Docs.Count;
+            }
+            else if (cursor.Fts5VocabRows != null)
+            {
+                count = cursor.Fts5VocabRows.Count;
+            }
+            else if (cursor.RTreeTable != null && cursor.RTreeMatchRowids == null)
+            {
+                count = cursor.RTreeTable.Entries.Count;
+            }
             else if (cursor.IsEphemeral && cursor.EphRows != null)
             {
                 count = cursor.EphRowCount;

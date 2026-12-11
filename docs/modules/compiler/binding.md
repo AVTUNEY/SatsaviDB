@@ -58,6 +58,15 @@ rewrite references; code generation still resolves them its own way.
   column not present in both tables". The rewrite also runs (without errors)
   for runtime re-prepares and on `CREATE VIEW` before the view SQL is
   serialized.
+- FTS5 tables keep a hidden first column named after the table (the
+  `docs MATCH` operand; content records store it as NULL, see
+  virtual-tables.md). `NameResolver.VirtualTables.cs` hides it the way
+  SQLite does: `*` and `docs.*` over an FTS5 source become explicit user
+  columns (`ExpandStarOverFtsTables`; other sources become `alias.*`; left
+  untouched when a source has no name or a USING/NATURAL join is involved),
+  and an INSERT without a column list gets the user columns as its list
+  (`BindFtsInsertColumns`), failing with "table X has N columns but M
+  values were supplied" when a VALUES row has the wrong length.
 - An unresolved bare identifier written in double quotes becomes a string
   literal (`Expr.DoubleQuoted`, SQLite's default DQS behaviour); the AST is
   rewritten in place.
