@@ -129,14 +129,36 @@ releases the environment), plan cache. Cleanup failures are reported as
 
 `SatsaviConnection.SchemaCoordination.cs`: `RefreshReadSnapshot` runs before
 each command execution, except inside an explicit transaction or for
-`:memory:`. It acquires a statement snapshot; if WAL version or sequence moved,
-it invalidates `QueryResultCache`, re-reads the schema cookie and either
-reloads schema (`Schema.ResetMainSchema`, `ClearQueryPlanCache`, `LoadSchema`,
-`LoadPersistedStatistics`) or calls `RebaseLogicalStorageState` (clears rowid
-and FTS caches, marks persistent indexes stale). Persistent indexes are
-materialised lazily by `EnsurePersistentIndexCurrent`
+`:memory:` (a private memory database cannot receive commits from another
+connection, and its own DDL updates its schema synchronously). It acquires a
+statement snapshot; if WAL version or sequence moved, it invalidates
+`QueryResultCache` and calls `ReloadSchemaIfCookieChanged`: when the schema
+cookie differs from `_observedSchemaCookie` it runs `Schema.ResetMainSchema`,
+`ClearQueryPlanCache`, `LoadSchema`, `LoadPersistedStatistics`; otherwise
+`RebaseLogicalStorageState` (clears rowid and FTS caches, marks persistent
+indexes and FTS indexes stale). `ReloadStorageForWriter` (writer gate entry)
+also calls `ReloadSchemaIfCookieChanged` before it records the new WAL
+version (failed or rolled-back DDL reloads through `RestoreSchemaAfterFailedDdl`,
+see compiler/statements.md), so a write right after another connection's DDL compiles against the
+new schema (`SchemaPersistenceTests.SecondConnectionWrite_AfterRemoteDdl_UsesNewSchema`).
+Persistent indexes are materialised lazily by `EnsurePersistentIndexCurrent`
 (`PersistentIndexStore.Load`). Own DDL calls `ObserveOwnSchemaCookie` to avoid
 reloading its own change.
+
+**Schema load** (`SatsaviConnection.SchemaLoad.cs`, `LoadSchema`): reads all
+`satsavi_master` rows with a bypassed command, then loads tables (plain rows
+need `rootpage > 0`; `CREATE VIRTUAL TABLE` rows are rebuilt with
+`SchemaObjectFactory.CreateVirtualTable`), then indexes, then UNIQUE
+autoindexes (entries rebuilt by a table scan), then views, then triggers.
+Persistent indexes (`rootpage > 0`) are only marked stale at open; their
+entries are read from the b-tree on demand (diagnostics, ANALYZE, seeks).
+Legacy `rootpage = 0` indexes are rebuilt by a scan when they are plain column
+indexes and dropped from memory otherwise (expression/partial indexes were
+never persisted). View rows written by older builds carry an unused root page;
+it is ignored, and a view row whose SQL does not parse is skipped because
+older builds ignored view rows entirely. Every other malformed or duplicate
+row fails the open with `Corrupt`. Unknown row types are ignored
+(`SchemaCorruptionTests`). Catalog format: ADR-0005.
 
 ### Writer coordination entry points
 

@@ -1233,6 +1233,7 @@ internal sealed class Vdbe
     public bool BIsReader;
     public bool ChangeCntOn;
     public bool UsesStmtJournal;
+    public bool ChangesSchema;
     public bool HasEphemeralCursors;
     public bool HasSorterCursors;
 
@@ -1313,6 +1314,7 @@ internal sealed class Vdbe
         clone.BIsReader = BIsReader;
         clone.ChangeCntOn = ChangeCntOn;
         clone.UsesStmtJournal = UsesStmtJournal;
+        clone.ChangesSchema = ChangesSchema;
         clone.HasEphemeralCursors = HasEphemeralCursors;
         clone.HasSorterCursors = HasSorterCursors;
         clone.ZSql = ZSql;

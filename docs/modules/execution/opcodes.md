@@ -7,6 +7,7 @@
 ## Instruction format
 `VdbeOp` (`Core/VdbeTypes.cs`): `Opcode`, `P1`, `P2`, `P3` (int), `P5` (ushort flags, for example `VdbeOpFlags.InsertUseCurrentPosition`, `NotExists*` cache flags), `P4Type` and `P4Union P4` (`I`, `I64`, `R`, `Z` string, `Blob`, `P` object spec, `Ai` int[], `PProgram`, `PKeyInfo`, `FuncCache`).
 Conventions follow SQLite loosely: `P2` is usually a jump target or destination register, `P1` a cursor or source register.
+`If` never jumps on NULL. `IfNot` jumps on NULL unless `P3 != 0`: WHERE/ON/HAVING code passes `P3 = 0` so UNKNOWN rejects the row; CHECK, partial-index and DDL callers pass `P3 = 1` so NULL falls through.
 
 ## Catalog
 - `Opcode` is a plain `int` enum with numeric ranges per family. `OpcodeCatalog.Classify` maps value ranges to `OpcodeFamily`: `<20` ControlFlow, `<70` Register, `<90` Comparison, `<120` Cursor, `<170` RowAndIndex, `<200` TransactionAndSchema, `<230` SetAndProgram, `<280` AggregateAndFunction, `<340` Extension, else Analytical. Highest value is 379.
@@ -33,7 +34,7 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 | `Aggregation/*`, `Sorting/*`, `Joins/*`, `Windows/*`, `VirtualTables/*` | see the matching docs |
 | `Opcodes/VdbeExecutor.ProgramOps.cs` | `SqlExec`, `Program` (sub-programs), trigger parameters, FK counters |
 
-Opcodes in the enum without a `case` in `ExecuteLoop` (verified by search): `FkCheck2`, `FtsDelete`, `FtsInsert`, `RTreeDelete`, `RTreeInsert`, `RTreeScan` (all marked Unsupported), and `GetUnmatchedOuterRow` (also marked Unsupported; the outer hash join it was meant for is not implemented).
+Opcodes in the enum without a `case` in `ExecuteLoop` (verified by search): `FkCheck2`, `FtsDelete`, `FtsInsert`, `RTreeDelete`, `RTreeInsert`, `RTreeScan` and `GetUnmatchedOuterRow` (all marked Unsupported; the outer hash join `GetUnmatchedOuterRow` was meant for is not implemented), plus `CreateVirtualTable` (no longer emitted; `MetadataCompiler` builds virtual tables at compile time), which is **not** marked Unsupported and would hit the `default` branch ("Unimplemented opcode") at run time.
 `VOpen`, `VFilter`, `VNext`, `VColumn`, `VUpdate`, `VCreate`, `VDestroy`, `VBegin`, `VCheck`, `VInitIn`, `VRename` dispatch to `ExecuteVirtualTableMarker`, which is empty.
 
 ### Peephole fast paths

@@ -7,31 +7,64 @@ internal static class TriggerCompiler
 {
     internal static void Compile(CreateTriggerStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
-        if (!ct.IfNotExists || !schema.TriggerExists(ct.Name, ct.Schema ?? "main"))
+        DdlCompiler.RejectTemp(ct.Temp, ct.Schema, "triggers");
+        if (schema.TriggerExists(ct.Name, ct.Schema ?? "main"))
         {
-            var trig = new TriggerInfo
-            {
-                Name = ct.Name,
-                Schema = ct.Schema ?? "main",
-                Timing = ct.Timing,
-                Event = ct.Event,
-                Table = ct.Table,
-                When = ct.When,
-                Body = ct.Body,
-                UpdateCols = ct.UpdateCols,
-            };
-            schema.AddTrigger(trig);
+            if (!ct.IfNotExists)
+                throw new SatsaviException($"trigger {ct.Name} already exists", ResultCode.Error);
+            b.AddOp0(Opcode.Halt);
+            b.SetNumCols(0);
+            return;
         }
+
+        var table = schema.FindTable(ct.Table, ct.Schema ?? "main")
+            ?? throw new SatsaviException($"no such table: {ct.Schema ?? "main"}.{ct.Table}", ResultCode.Error);
+        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase))
+            throw new SatsaviException("cannot create trigger on system table", ResultCode.Error);
+        if (table.IsView && ct.Timing != TriggerTiming.InsteadOf)
+            throw new SatsaviException(
+                $"cannot create {(ct.Timing == TriggerTiming.Before ? "BEFORE" : "AFTER")} trigger on view: {ct.Table}",
+                ResultCode.Error);
+        if (!table.IsView && ct.Timing == TriggerTiming.InsteadOf)
+            throw new SatsaviException($"cannot create INSTEAD OF trigger on table: {ct.Table}", ResultCode.Error);
+        if (ct.OriginalSql == null)
+            throw new SatsaviException("CREATE TRIGGER requires its source text", ResultCode.Error);
+
+        string sql = SchemaSqlRewriter.TrimStatementText(ct.OriginalSql);
+        var trigger = SchemaObjectFactory.CreateTrigger(ct, sql);
+        trigger.Table = table.Name;
+
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp3(Opcode.Transaction, 0, 1, 0);
+        CatalogWriter.InsertRow(b, 0, "trigger", ct.Name, table.Name, 0, sql);
+        CatalogWriter.EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+        schema.AddTrigger(trigger);
     }
 
     internal static void Compile(DropTriggerStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
-        if (!dt.IfExists || schema.TriggerExists(dt.Name, dt.Schema ?? "main"))
-            schema.DropTrigger(dt.Name, dt.Schema ?? "main");
+        DdlCompiler.RejectTempTarget(dt.Schema, "trigger", dt.Name);
+        var trigger = schema.FindTrigger(dt.Name);
+        if (trigger == null)
+        {
+            if (!dt.IfExists)
+                throw new SatsaviException($"no such trigger: {dt.Name}", ResultCode.Error);
+            b.AddOp0(Opcode.Halt);
+            b.SetNumCols(0);
+            return;
+        }
+
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp3(Opcode.Transaction, 0, 1, 0);
+        CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger));
+        CatalogWriter.EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+        schema.DropTrigger(trigger.Name);
     }
 
     internal static void EmitTriggers(string table, TriggerEvent evt, TriggerTiming timing,

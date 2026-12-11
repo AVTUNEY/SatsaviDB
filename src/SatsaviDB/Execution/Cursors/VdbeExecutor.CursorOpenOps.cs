@@ -64,6 +64,7 @@ internal sealed partial class VdbeExecutor
                     var vtTbl = vtOpenConn.Schema.FindTable(tblName);
                     if (vtTbl?.IsFts5 == true)
                     {
+                        vtOpenConn.EnsureFtsIndexCurrent(vtTbl);
                         cur.FtsTable = vtTbl.FtsIndex;
                         break;
                     }
@@ -76,7 +77,7 @@ internal sealed partial class VdbeExecutor
 
                     if (vtTbl?.IsFts5Vocab == true)
                     {
-                        var srcFts = vtOpenConn.Schema.FindTable(vtTbl.Fts5VocabSource ?? "");
+                        var srcFts = vtOpenConn.FindFtsTable(vtTbl.Fts5VocabSource ?? "");
                         if (srcFts?.FtsIndex != null)
                         {
                             cur.Fts5VocabRows = srcFts.FtsIndex.GetSortedVocab();

@@ -15,6 +15,7 @@ internal class DatabaseSchema
         new(StringComparer.OrdinalIgnoreCase);
 
     public int SchemaVersion { get; private set; }
+    public bool ForeignKeysEnabled { get; set; } = true;
     public int StatisticsVersion { get; private set; }
 
     public SatsaviDB.Execution.Mem[]? TriggerNewRow { get; set; }
@@ -181,6 +182,52 @@ internal class DatabaseSchema
 
     public bool TriggerExists(string name, string schema = "main")
         => _triggers.ContainsKey(name);
+
+    public TriggerInfo? FindTrigger(string name)
+        => _triggers.TryGetValue(name, out var trigger) ? trigger : null;
+
+    public IEnumerable<TriggerInfo> AllTriggers() => _triggers.Values;
+
+    public IReadOnlyList<TriggerInfo> TriggersOnTable(string table)
+        => _triggersByTable.TryGetValue(table, out var list)
+            ? list.ToArray()
+            : Array.Empty<TriggerInfo>();
+
+    internal void RenameTable(TableInfo table, string newName)
+    {
+        string oldName = table.Name;
+        _tables.Remove(oldName);
+        table.Name = newName;
+        _tables[newName] = table;
+        if (_indexesByTable.Remove(oldName, out var indexes))
+        {
+            foreach (var index in indexes)
+                index.TableName = newName;
+            _indexesByTable[newName] = indexes;
+        }
+
+        if (_triggersByTable.Remove(oldName, out var triggers))
+        {
+            foreach (var trigger in triggers)
+                trigger.Table = newName;
+            _triggersByTable[newName] = triggers;
+        }
+
+        SchemaVersion++;
+    }
+
+    internal void ReplaceTable(TableInfo current, TableInfo replacement)
+    {
+        if (_tables.TryGetValue(current.Name, out var existing) && ReferenceEquals(existing, current))
+            _tables[current.Name] = replacement;
+        SchemaVersion++;
+    }
+
+    internal void ReplaceTrigger(TriggerInfo current, TriggerInfo replacement)
+    {
+        DropTrigger(current.Name);
+        AddTrigger(replacement);
+    }
 
     public void DropTrigger(string name, string schema = "main")
     {

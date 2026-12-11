@@ -12,6 +12,8 @@ internal sealed partial class Parser
 
         bool unique = _tok.TryConsume(TokenType.Unique);
         bool temp = _tok.TryConsume(TokenType.Temp) || _tok.TryConsume(TokenType.Temporary);
+        if (temp && (_tok.Check(TokenType.Virtual2) || _tok.Check(TokenType.Index)))
+            throw new SatsaviParseException($"near \"{_tok.Peek().Value}\": syntax error", _tok.Peek().Pos);
 
         if (_tok.TryConsume(TokenType.Virtual2))
         {
@@ -22,7 +24,12 @@ internal sealed partial class Parser
         if (pk.Type == TokenType.Table) return ParseCreateTable(temp);
         if (pk.Type == TokenType.View) return ParseCreateView(temp);
         if (pk.Type == TokenType.Index) return ParseCreateIndex(unique);
-        if (pk.Type == TokenType.Trigger) return ParseCreateTrigger();
+        if (pk.Type == TokenType.Trigger)
+        {
+            var trigger = ParseCreateTrigger();
+            trigger.Temp = temp;
+            return trigger;
+        }
 
         throw new SatsaviParseException($"Expected TABLE/VIEW/INDEX/TRIGGER after CREATE", pk.Pos);
     }
@@ -157,7 +164,11 @@ internal sealed partial class Parser
             ifNotExists = true;
         }
         string name = ExpectName();
-        if (_tok.TryConsume(TokenType.Dot)) { var _ = name; name = ExpectName(); }
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            temp |= DdlCompiler.IsTempSchema(name);
+            name = ExpectName();
+        }
         _tok.Expect(TokenType.As);
         var sel = ParseSelect();
 
@@ -458,33 +469,37 @@ internal sealed partial class Parser
         }
     }
 
+    private static bool IsKeyword(Token token, TokenType type, string word)
+        => token.Type == type ||
+           (token.Type == TokenType.Id && string.Equals(token.Value, word, StringComparison.OrdinalIgnoreCase));
+
     private FkAction ParseFkActionKind()
     {
         var pk = _tok.Peek();
-        if (pk.Type == TokenType.Id)
-        {
-            string v = pk.Value.ToUpperInvariant();
-            if (v == "CASCADE") { _tok.Next(); return FkAction.Cascade; }
-            if (v == "RESTRICT") { _tok.Next(); return FkAction.Restrict; }
-            if (v == "NO") { _tok.Next(); if (_tok.Peek().Type == TokenType.Id) _tok.Next(); return FkAction.NoAction; }
-            if (v == "SET")
-            {
-                _tok.Next();
-                var pk2 = _tok.Peek();
-                if (pk2.Type == TokenType.Null) { _tok.Next(); return FkAction.SetNull; }
-                if (pk2.Type == TokenType.Default) { _tok.Next(); return FkAction.SetDefault; }
-                return FkAction.SetNull;
-            }
-        }
-        if (pk.Type == TokenType.Cascade) { _tok.Next(); return FkAction.Cascade; }
-        if (pk.Type == TokenType.Restrict) { _tok.Next(); return FkAction.Restrict; }
-        if (pk.Type == TokenType.No)
+        if (IsKeyword(pk, TokenType.Cascade, "CASCADE")) { _tok.Next(); return FkAction.Cascade; }
+        if (IsKeyword(pk, TokenType.Restrict, "RESTRICT")) { _tok.Next(); return FkAction.Restrict; }
+        if (IsKeyword(pk, TokenType.Set, "SET"))
         {
             _tok.Next();
-            if (_tok.Check(TokenType.Action) || _tok.Check(TokenType.Id)) _tok.Next();
+            var target = _tok.Peek();
+            if (target.Type == TokenType.Null) { _tok.Next(); return FkAction.SetNull; }
+            if (IsKeyword(target, TokenType.Default, "DEFAULT") || target.Type == TokenType.Default2)
+            {
+                _tok.Next();
+                return FkAction.SetDefault;
+            }
+            throw new SatsaviParseException($"Expected NULL or DEFAULT after SET, got {target.Type}", target.Pos);
+        }
+        if (IsKeyword(pk, TokenType.No, "NO"))
+        {
+            _tok.Next();
+            var action = _tok.Peek();
+            if (!IsKeyword(action, TokenType.Action, "ACTION"))
+                throw new SatsaviParseException($"Expected ACTION after NO, got {action.Type}", action.Pos);
+            _tok.Next();
             return FkAction.NoAction;
         }
-        return FkAction.NoAction;
+        throw new SatsaviParseException($"Expected a foreign key action, got {pk.Type}", pk.Pos);
     }
 
     private bool ParseFkInitialConstraint()
@@ -554,9 +569,10 @@ internal sealed partial class Parser
     {
         var pk = _tok.Peek();
 
+        string? constraintName = null;
         if (_tok.TryConsume(TokenType.Constraint))
         {
-            ExpectName();
+            constraintName = ExpectName();
             pk = _tok.Peek();
         }
 
@@ -589,6 +605,8 @@ internal sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.LParen);
             col.CheckExpr = ParseExpr();
+            if (constraintName != null)
+                col.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
         }
         else if (pk.Type == TokenType.Default)
@@ -614,8 +632,8 @@ internal sealed partial class Parser
             {
                 _tok.Next();
                 var actionPk = _tok.Peek();
-                bool isDelete = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "DELETE", StringComparison.OrdinalIgnoreCase);
-                bool isUpdate = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "UPDATE", StringComparison.OrdinalIgnoreCase);
+                bool isDelete = IsKeyword(actionPk, TokenType.Delete, "DELETE");
+                bool isUpdate = IsKeyword(actionPk, TokenType.Update, "UPDATE");
                 if (!isDelete && !isUpdate) break;
                 _tok.Next();
                 var action = ParseFkActionKind();
@@ -679,8 +697,9 @@ internal sealed partial class Parser
     {
         var tc = new TableConstraint();
 
+        string? constraintName = null;
         if (_tok.TryConsume(TokenType.Constraint))
-            ExpectName();
+            constraintName = ExpectName();
 
         var pk = _tok.Peek();
         if (pk.Type == TokenType.Primary)
@@ -709,6 +728,8 @@ internal sealed partial class Parser
             tc.Type = TableConstraint.Kind.Check;
             _tok.Expect(TokenType.LParen);
             tc.CheckExpr = ParseExpr();
+            if (constraintName != null)
+                tc.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
         }
         else if (pk.Type == TokenType.Foreign)
@@ -732,8 +753,8 @@ internal sealed partial class Parser
             {
                 _tok.Next();
                 var actionPk = _tok.Peek();
-                bool isDelete = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "DELETE", StringComparison.OrdinalIgnoreCase);
-                bool isUpdate = actionPk.Type == TokenType.Id && string.Equals(actionPk.Value, "UPDATE", StringComparison.OrdinalIgnoreCase);
+                bool isDelete = IsKeyword(actionPk, TokenType.Delete, "DELETE");
+                bool isUpdate = IsKeyword(actionPk, TokenType.Update, "UPDATE");
                 if (!isDelete && !isUpdate) break;
                 _tok.Next();
                 var action = ParseFkActionKind();

@@ -62,6 +62,7 @@ public sealed partial class SatsaviConnection
 
     internal void OnExplicitTransactionEnded()
     {
+        _schemaChangedInTransaction = false;
         InExplicitTransaction = false;
         _transactionContext = null;
         _currentTransaction?.CompleteExternally();
@@ -153,6 +154,7 @@ public sealed partial class SatsaviConnection
         SatsaviApiGuard.ThrowIfNoActiveTransaction(
             InExplicitTransaction || _currentTransaction?.IsActive == true);
 
+        bool restoreSchema = false;
         try
         {
             _transactionContext?.BeginRollback();
@@ -168,6 +170,7 @@ public sealed partial class SatsaviConnection
             }
             RollbackIndexChanges();
             _transactionContext?.MarkRolledBack();
+            restoreSchema = _schemaChangedInTransaction;
         }
         catch (SatsaviException)
         {
@@ -191,6 +194,9 @@ public sealed partial class SatsaviConnection
             OnExplicitTransactionEnded();
             ReleaseWriterOwnership();
         }
+
+        if (restoreSchema)
+            RestoreSchemaAfterFailedDdl();
     }
 
     internal void RecordIndexInsert(IndexInfo index, IndexEntry entry)
@@ -200,7 +206,10 @@ public sealed partial class SatsaviConnection
         => _transactionContext?.RecordDelete(index, entry);
 
     private void RollbackIndexChanges()
-        => _transactionContext?.RollbackIndexChanges();
+    {
+        _transactionContext?.RollbackIndexChanges();
+        MarkFtsIndexesStale();
+    }
 
     private SatsaviException CompleteFailedCommit(SatsaviException commitFailure)
     {

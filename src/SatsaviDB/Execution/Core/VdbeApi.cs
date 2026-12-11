@@ -42,7 +42,30 @@ internal sealed class SatsaviStatement : IDisposable
     public StepResult Step()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _exec.Step();
+        if (!_v.ChangesSchema)
+            return _exec.Step();
+        return StepSchemaChange();
+    }
+
+    private StepResult StepSchemaChange()
+    {
+        var connection = _v.Db as SatsaviConnection;
+        StepResult result;
+        try
+        {
+            result = _exec.Step();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            connection?.RestoreSchemaAfterFailedDdl();
+            throw;
+        }
+
+        if (result == StepResult.Error)
+            connection?.RestoreSchemaAfterFailedDdl();
+        else if (result == StepResult.Done)
+            connection?.NoteSchemaChanged();
+        return result;
     }
 
     public void Reset()

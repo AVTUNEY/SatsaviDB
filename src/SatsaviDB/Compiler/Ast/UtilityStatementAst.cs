@@ -26,6 +26,7 @@ internal class CreateTriggerStmt : Statement
     public string Name = "";
     public string? Schema;
     public bool IfNotExists;
+    public bool Temp;
     public TriggerTiming Timing;
     public TriggerEvent Event;
     public List<string>? UpdateCols;

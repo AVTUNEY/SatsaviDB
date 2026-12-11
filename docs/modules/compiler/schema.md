@@ -8,8 +8,8 @@ owned here: DDL programs write `satsavi_master` rows and the connection
 re-reads them (`SatsaviConnection.LoadSchema`).
 
 **Folder / namespace.** `src/SatsaviDB/Compiler/Schema/`
-(`DatabaseSchema.cs`, `SchemaTypes.cs`, `IndexInfo.cs`, `SortMetadata.cs`),
-namespace `SatsaviDB.Compiler`.
+(`DatabaseSchema.cs`, `SchemaTypes.cs`, `IndexInfo.cs`, `SortMetadata.cs`,
+`SchemaObjectFactory.cs`, `SchemaSqlRewriter.cs`), namespace `SatsaviDB.Compiler`.
 
 **Depends on / used by.** Uses `Execution.Mem` (index keys, trigger rows),
 `Infrastructure.Statistics.TableStatistics`, `FtsIndex`. Owned by
@@ -28,7 +28,7 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   bare name only, across all schemas.
 - `SchemaVersion` increments on `AddTable`, `RemoveTable`,
   `AddTableWithSchema`, `RemoveSchemaPrefix` (if anything removed),
-  `MarkStorageRebased` and `ResetMainSchema`. It does not change on
+  `RenameTable`, `ReplaceTable`, `MarkStorageRebased` and `ResetMainSchema`. It does not change on
   `AddIndex`, `DropIndex`, `AddTrigger` or `DropTrigger`.
   `SatsaviConnection.GetSchemaKey` uses it to rebuild the plan-cache schema
   key (table names only); index/trigger DDL relies on the command layer
@@ -51,6 +51,19 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   blob compare bytewise (no collation).
 - `TriggersForTable` filters by event and timing, and for UPDATE triggers
   with `UPDATE OF cols` by intersection with the updated columns.
+- One builder per object kind: `SchemaObjectFactory.CreateTable` (tables and
+  views; STRICT type check throws before anything is built),
+  `CreateAutoIndexes`, `CreateTrigger`, `CreateVirtualTable`. DDL compilers and
+  `SatsaviConnection.LoadSchema` both use them, so an object looks the same in
+  the creating session and after reopen.
+- `TableInfo.Sql`, `IndexInfo.Sql`, `TriggerInfo.Sql` hold the exact text of
+  the object's catalog row (`null` for autoindexes and R-tree tables).
+  `CatalogName` is set when the catalog `name` differs from the parsed name
+  (case); catalog row updates and deletes match on `CatalogWriter.NameOf`.
+- UNIQUE column and table constraints are in-memory `IndexInfo`s with
+  `IsAutoIndex = true` and `RootPage = 0`. They are not stored; `LoadSchema`
+  recreates them from the table definition and rebuilds their entries with a
+  table scan. They cannot be dropped with DROP INDEX.
 
 ## Key types
 
@@ -69,11 +82,15 @@ cross-connection refresh), `PersistentIndexStore` and the executor
 
 ## Flow
 
-- Open: `SatsaviConnection.LoadSchema` reads `satsavi_master`, handles only
-  `table` and `index` rows (`SatsaviConnection.cs`), parses each `CREATE`
-  with `Parser` (or a simple fast path) and calls `AddTable`/`AddIndex`.
-- DDL: `DdlCompiler` and `TriggerCompiler` mutate the schema while
-  compiling, then emit the program that writes `satsavi_master` (see
+- Open: `SatsaviConnection.LoadSchema` (`SatsaviConnection.SchemaLoad.cs`)
+  reads every `satsavi_master` row, then loads in passes: tables (plain and
+  `CREATE VIRTUAL`), indexes, autoindexes, views, triggers. Unknown row types
+  are ignored. Malformed table, index, virtual-table and trigger rows fail the
+  open with `Corrupt`; a view row whose SQL does not parse is skipped, as
+  older builds ignored all view rows (see api.md).
+- DDL: `DdlCompiler`, `TriggerCompiler` and `MetadataCompiler` validate
+  first, build the new objects, emit the program that writes
+  `satsavi_master`, and mutate the schema as the last compile step (see
   statements.md).
 - Cross-connection change: `SatsaviConnection.SchemaCoordination` calls
   `ResetMainSchema` (drops main tables, their indexes and triggers), clears
@@ -94,22 +111,25 @@ Cross-connection effects come only through the database file (schema
 cookie). Within one connection, `TriggerNewRow`/`TriggerOldRow`/
 `TriggerTableInfo` are ambient mutable state on the schema object; nested
 or re-entrant compilation during a trigger sees them (by design for
-`NEW`/`OLD`). `FtsIndex` and `RTreeIndex` contents live only in this
-connection's `TableInfo` (see virtual-tables.md).
+`NEW`/`OLD`). `FtsIndex` is a per-connection cache of the `<name>_content`
+table; `RTreeIndex` contents live only in this connection (see
+virtual-tables.md).
 
 ## Tests
 
 `tests/SatsaviDB.Tests/Compiler/DatabaseSchemaTriggerLookupTests.cs`;
-`tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `AnalyzeCommandTests.cs`;
+`tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `AnalyzeCommandTests.cs`,
+`SchemaDdlErrorTests.cs`; reopen and second-connection visibility in
+`tests/SatsaviDB.Tests/Durability/SchemaPersistenceTests.cs`;
 index structures in `tests/SatsaviDB.Tests/Storage/`; cross-connection
 schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
 
 ## How to change it
 
-- New per-table property: add the field to `TableInfo`, set it in both
-  `DdlCompiler.CompileCreateTable` and `SatsaviConnection.ParseCreateTable`
-  (and `TryParseSimpleCreateTable`), and add a reopen test. Today the two
-  paths differ (see below).
+- New per-table property: add the field to `TableInfo`, set it in
+  `SchemaObjectFactory.CreateTable` (and `TryParseSimpleCreateTable` if the
+  fast path can see it, otherwise make the fast path reject that syntax), and
+  add a reopen test in `Durability/SchemaPersistenceTests.cs`.
 - Anything that changes which plans are valid must bump `SchemaVersion` or
   `StatisticsVersion`, or clear the plan cache explicitly.
 
@@ -121,18 +141,8 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
 - `RemoveTable(name, schema)` and `TriggerExists`/`DropTrigger` ignore the
   `schema` argument; index and trigger names are global across attached
   databases.
-- `DdlCompiler.CompileCreateTable` never copies `CreateTableStmt.WithoutRowId`
-  into `TableInfo.WithoutRowid` (only `SatsaviConnection.ParseCreateTable`
-  does), so a `WITHOUT ROWID` table behaves as a rowid table until reopen.
-  Observed in the same session: `SELECT rowid` works (returns 0) and a
-  second insert with the same text PRIMARY KEY silently replaced the row.
-- `AddTrigger` appends to `_triggersByTable` even when the name already
-  exists, while `_triggers[name]` is overwritten; a re-created trigger name
-  fires once per definition. `DropTrigger` then removes only the latest
-  object from the list.
-- `DropIndex` does not clear `IndexInfo` state, and `DROP TABLE` does not
-  remove the table's indexes (`DdlCompiler.CompileDropTable` calls only
-  `RemoveTable`). Observed: after `DROP TABLE t` and re-creating `t`,
-  `CREATE INDEX ta ON t(a)` succeeds again and `PRAGMA index_list(t)`
-  lists `ta` twice.
+- `AddTrigger` does not check for duplicates; `TriggerCompiler` and
+  `LoadSchema` reject a duplicate name before calling it.
+- Opening a file rescans every table that has a UNIQUE constraint to rebuild
+  its autoindex, and a cross-connection schema reload repeats that scan.
 - `RTreeIndex.QueryRange` is a linear scan over a dictionary.

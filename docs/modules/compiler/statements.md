@@ -6,7 +6,9 @@ compilers also update the in-memory `DatabaseSchema` and write
 triggers, UPSERT and RETURNING.
 
 **Folder / namespace.** `src/SatsaviDB/Compiler/Statements/`
-(`DdlCompiler.cs`, `DmlCompiler.cs`, `DmlCompiler.Insert.cs`,
+(`DdlCompiler.cs`, `DdlCompiler.Alter.cs`, `DdlCompiler.CreateAsSelect.cs`,
+`CatalogWriter.cs`,
+`DmlCompiler.cs`, `DmlCompiler.Insert.cs`,
 `DmlCompiler.Update.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
 `TclCompiler.cs`, `TriggerCompiler.cs`, `MetadataCompiler.cs`); plus the
 inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
@@ -34,13 +36,55 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   (`ReadCookie`/`AddImm`/`SetCookie`), which is how other connections notice
   the change.
 - Catalog rows are 5 columns `(type, name, tbl_name, rootpage, sql)` in
-  `satsavi_master` (or `schema.satsavi_master` for attached DBs); `sql` is
-  `Statement.OriginalSql` or a reconstruction.
-- DDL mutates `DatabaseSchema` during compilation, not execution
-  (`CompileCreateTable` `AddTable`, `CompileCreateIndex` `AddIndex`,
-  `CompileDropTable` `RemoveTable`, `CompileDropIndex` `DropIndex`, all of
-  `CompileAlterTable` except the DROP COLUMN data rewrite,
-  `TriggerCompiler.Compile` `AddTrigger`/`DropTrigger`).
+  `satsavi_master` (or `schema.satsavi_master` for attached DBs), written only
+  through `CatalogWriter` (`InsertRow`, `DeleteRow`, `UpdateRow`, which
+  rewrites a row in place and keeps its rowid and rootpage). `sql` is
+  `SchemaSqlRewriter.TrimStatementText(Statement.OriginalSql)` (trailing `;`
+  removed) or a reconstruction when no source text exists. Row kinds follow
+  SQLite (ADR-0005): `table` (rootpage 0 for `CREATE VIRTUAL TABLE`),
+  `index`, `view` (rootpage 0), `trigger` (rootpage 0, `tbl_name` = target).
+- DDL mutates `DatabaseSchema` during compilation, not execution, but only
+  after every compile-time check has passed and the program is emitted
+  (`CompileCreateTable`, `CompileCreateIndex`, `CompileDropTable`,
+  `CompileDropIndex`, `CompileAlterTable` via `AlterPlan.SchemaChanges`,
+  `TriggerCompiler.Compile`, `MetadataCompiler.Compile(CreateVirtualTableStmt)`).
+- TEMP schema objects are not implemented and are rejected before anything
+  is written: `CREATE TEMP|TEMPORARY TABLE/VIEW/TRIGGER` and `temp.`-qualified
+  CREATE (`DdlCompiler.RejectTemp`) fail with "temporary ... are not
+  supported"; `temp.`-qualified DROP/ALTER fail with "no such ...: temp.x"
+  (`RejectTempTarget`) instead of resolving to the main object.
+  `SchemaTypes`/`DatabaseSchema` have no temp namespace (`TempSchemaTests`).
+- Failed or rolled-back DDL: `SqlStatementCompiler.Compile` sets
+  `Vdbe.ChangesSchema` for CREATE/DROP/ALTER of tables, views, indexes,
+  triggers and virtual tables. When such a program ends in an error or throws,
+  `SatsaviStatement.Step` calls `SatsaviConnection.RestoreSchemaAfterFailedDdl`,
+  which reloads the main schema from the (rolled back) catalog; memory-only
+  R-tree tables are kept. Successful DDL inside an explicit or API
+  transaction sets `_schemaChangedInTransaction`; ROLLBACK and ROLLBACK TO
+  then reload the same way (`SchemaDdlErrorTests`).
+- DROP TABLE/VIEW deletes the object's row plus the rows of its indexes,
+  triggers and FTS content table, destroys index b-trees, and removes the
+  same objects from memory. DROP of a missing object, DROP VIEW on a table
+  and the reverse fail with SQLite's messages (`SchemaDdlErrorTests`).
+- CTAS (`CompileCreateTableAsSelect`): the SELECT is compiled once at
+  compile time only to learn its result column names (so an invalid SELECT
+  fails before anything changes); column types follow SQLite (`INT`, `TEXT`,
+  `REAL`, `NUM` or none, from the declared type of a column reference or a
+  CAST), duplicate names get `:N`. The catalog stores the synthesized
+  `CREATE TABLE t(a INT,b,...)`, as SQLite does. The program creates the
+  b-tree, materialises the full SELECT (source text from `OriginalSql`) into
+  an ephemeral cursor with `SubQueryEval` mode 0, and inserts the rows in
+  order (`CreateTableAsSelectTests`).
+- ALTER TABLE rewrites stored SQL text the way SQLite does
+  (`SchemaSqlRewriter`, token based): RENAME TO renames the object and every
+  reference in indexes, triggers, views and REFERENCES clauses (always
+  `"quoted"`); RENAME COLUMN rewrites the column in the table, its indexes,
+  REFERENCES clauses of child tables, `NEW.`/`OLD.`/table- or
+  alias-qualified references and, for views and triggers that reference the
+  table, unqualified references; ADD COLUMN appends the source text of the
+  column definition; DROP COLUMN removes it and rewrites every row. Each
+  rewritten text is parsed before anything changes; dependents are rebuilt
+  from their new text.
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
@@ -60,8 +104,9 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 | `DmlCompiler` (partial) | INSERT (VALUES, SELECT, DEFAULT VALUES, OR conflict, UPSERT, RETURNING), UPDATE (FROM, ORDER BY/LIMIT, RETURNING), DELETE (ORDER BY/LIMIT, RETURNING, rowid fast path `CanUseRowidDeleteFastPath`), INSTEAD OF triggers on views |
 | `PragmaCompiler` | 75 named PRAGMA cases; unknown names return an empty result |
 | `TclCompiler` | BEGIN/COMMIT/ROLLBACK/SAVEPOINT/RELEASE |
-| `TriggerCompiler` | CREATE/DROP TRIGGER (schema only) and `EmitTriggers` |
-| `MetadataCompiler` | ANALYZE (`Opcode.Analyze`), REINDEX, CREATE VIRTUAL TABLE (`Opcode.CreateVirtualTable`), stub `TableInfo` builders for subqueries and table-valued functions |
+| `TriggerCompiler` | CREATE/DROP TRIGGER (catalog row + schema) and `EmitTriggers` |
+| `MetadataCompiler` | ANALYZE (`Opcode.Analyze`), REINDEX, CREATE VIRTUAL TABLE (catalog rows, FTS content b-tree), stub `TableInfo` builders for subqueries and table-valued functions |
+| `CatalogWriter` | VDBE snippets that insert, delete or rewrite one `satsavi_master` row; schema cookie increment |
 
 ## Flow (INSERT example)
 
@@ -82,11 +127,12 @@ on the connection's `DatabaseSchema`.
 
 ## Tests
 
-`tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `DmlTests.cs`,
+`tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `SchemaDdlErrorTests.cs`, `DmlTests.cs`,
 `InsertRegressionTests.cs`, `ConstraintTests.cs`, `UpsertTriggerTests.cs`,
 `PragmaTests.cs`, `AnalyzeCommandTests.cs`, `CommandLifecycleTests.cs`;
-transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format in
-`tests/SatsaviDB.Tests/Durability/`.
+transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format and
+reopen behaviour of every DDL kind in
+`tests/SatsaviDB.Tests/Durability/SchemaPersistenceTests.cs`.
 
 ## How to change it
 
@@ -96,11 +142,11 @@ transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format in
   differential check. If the PRAGMA must take effect without running a
   program, see `SatsaviCommand.TryExecutePragmaDirectNonQuery` (API, handles `cache_size`) for the
   pattern.
-- New DDL that changes persistent schema: write the catalog row in the
-  program, call `EmitSchemaCookieIncrement`, make
-  `SatsaviConnection.LoadSchema` understand the row type, and add a
-  close/reopen test. Do schema mutation only after all validation, or
-  roll it back on error.
+- New DDL that changes persistent schema: write the catalog row with
+  `CatalogWriter`, call `CatalogWriter.EmitSchemaCookieIncrement`, build the
+  object with `SchemaObjectFactory` so `SatsaviConnection.LoadSchema`
+  rebuilds it identically, mutate the schema last, and add a close/reopen
+  and second-connection test to `Durability/SchemaPersistenceTests.cs`.
 - New DML clause: extend the parser, the relevant `DmlCompiler` part,
   `StatementSerializer.InsertToSql`/`UpdateToSql`/`DeleteToSql` (trigger
   bodies use them), and add tests in `DmlTests.cs` plus
@@ -110,37 +156,36 @@ transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format in
 
 All "observed" items were reproduced with the built library.
 
-- Failed DDL leaves schema changes behind: `CREATE TABLE s(a FOO) STRICT`
-  throws after `AddTable`, and a later `SELECT * FROM s` returns the
-  `satsavi_master` rows (RootPage 0 falls back to page 1). Observed.
-- Triggers are never persisted: `TriggerCompiler.Compile` emits only `Halt`.
-  Observed: a trigger no longer fires after reopen. Duplicate trigger names
-  and `DROP TRIGGER` of a missing trigger without IF EXISTS raise no error;
-  `CREATE TRIGGER` on a missing table is accepted.
-- Views are written to `satsavi_master` with type `view`
-  (`CompileCreateTable`), but `SatsaviConnection.LoadSchema` (API) only
-  reads `table` and `index` rows. Observed: a view is "no such table"
-  after reopen. View SQL is also stored through the lossy serializer
-  (parsing.md).
+- A DDL statement that is prepared but never executed, or whose transaction
+  fails at COMMIT and is rolled back, still leaves its compile-time schema
+  change in memory until the next schema reload.
+- View SQL used at run time (`TableInfo.ViewSql`) goes through the lossy
+  serializer (parsing.md); the catalog keeps the original text.
+- `SELECT * FROM view` returns every column of the base table instead of the
+  view's projection (observed before and after this change; explicit column
+  lists work).
 - Trigger bodies are re-serialized with `StatementSerializer.ToSql`, which
   drops `INSERT ... SELECT`. Observed: after
   `CREATE TRIGGER ... BEGIN INSERT INTO logt SELECT NEW.a*10; END`, every
   insert into the table fails with "Parse error: Expected Values but got
   Eof". Statement kinds other than INSERT/UPDATE/DELETE/SELECT in a body
   throw `NotSupportedException` when the triggering statement compiles.
-- ALTER TABLE ADD COLUMN, RENAME TO, RENAME COLUMN, ALTER COLUMN, ADD/DROP
-  CONSTRAINT change only memory; the catalog `sql` is not rewritten.
-  Observed: after reopen the added column and the rename are gone.
-  `RENAME COLUMN` of a missing column is silent; `RENAME TO` does not
-  update index `TableName`, triggers, or attached-schema keys.
-  `DROP CONSTRAINT` only matches CHECKs added by `ADD CONSTRAINT` (table
-  constraint names are discarded by the parser).
-- CTAS (`CREATE TABLE ... AS SELECT`) is a hand-written nested loop in
-  `CompileCreateTable` that ignores JOIN ON, GROUP BY, aggregates, DISTINCT,
-  ORDER BY and LIMIT, and throws `NullReferenceException` for a subquery
-  FROM (after the table was added). Observed: `AS SELECT count(*) ...`
-  inserts one NULL row per source row; `... ORDER BY a LIMIT 1` copies all
-  rows.
+- RENAME COLUMN rewrites unqualified names in every view or trigger that
+  references the table, even when the name belongs to another table in the
+  same statement (SQLite resolves names first). DROP COLUMN fails if such a
+  view or trigger mentions the name at all.
+- `ALTER COLUMN ... SET/DROP NOT NULL`, `ADD [CONSTRAINT n] CHECK` and
+  `DROP CONSTRAINT` are extensions (SQLite has no such syntax). They rewrite
+  the stored definition but do not validate existing rows, so SET NOT NULL
+  or ADD CHECK can leave rows that violate the stored definition.
+- ALTER TABLE and CREATE INDEX on virtual tables, and RENAME of an attached
+  table, are rejected or unsupported.
+- CTAS rows are materialised with `SubQueryEval`, which stops silently when
+  the SELECT fails at run time (`VdbeExecutor.ExecuteSubquery` ignores
+  `StepResult.Error`), so a run-time error copies a prefix of the rows.
+  `INSERT ... SELECT` (`DmlCompiler.Insert`) is still the hand-written loop
+  CTAS used to have: aggregates, DISTINCT, ORDER BY/LIMIT and FROM
+  subqueries give wrong rows or a `NullReferenceException` (observed).
 - `CREATE INDEX` on a missing column silently indexes column 0
   (`colIdx < 0 ? 0 : colIdx`); expression index columns are also stored as
   column 0 (see logical.md for the wrong results this causes).
@@ -157,10 +202,18 @@ All "observed" items were reproduced with the built library.
   and too few VALUES are also accepted silently; `UPDATE ... SET nosuch = 1`
   is silent (observed).
 - `DELETE ... RETURNING *` returns only the first column (observed).
-- `DROP TABLE` never frees the table b-tree (no `Destroy`, unlike
-  `CompileDropIndex`) and leaves its indexes in the schema.
-- PRAGMA gaps: `foreign_keys` always reports 1 and ignores writes;
-  boolean flags treat any string other than `"0"` as on, so
+- `DROP TABLE` never frees the table b-tree (only its index b-trees are
+  destroyed).
+- Foreign keys: `PRAGMA foreign_keys` reads and sets
+  `DatabaseSchema.ForeignKeysEnabled` (default ON, SQLite's default is OFF;
+  a no-op inside a transaction, as in SQLite; a change clears the plan cache)
+  and the DML compilers skip FK code when it is OFF. Parent-side actions are
+  not enforced: with ON, `DELETE`/`UPDATE` of a referenced parent row neither
+  cascades nor sets NULL/DEFAULT, and RESTRICT / NO ACTION did not stop
+  `DELETE FROM p WHERE id = 3` (observed with a rowid-equality delete);
+  only the UPDATE of a referenced key raised an error. Child-side checks on
+  INSERT work. `foreign_key_list` reports `id` per column and `seq` 0.
+- PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
   `PRAGMA recursive_triggers = false` reads back 1 (observed);
   `table_info` always returns NULL `dflt_value` and `pk` as 0/1 instead of
   the key position; `table_xinfo` is identical to `table_info`;

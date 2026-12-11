@@ -109,6 +109,15 @@ Records inside cells use serial-type headers produced by `VdbeMem.SerialType`
 / `SerialPut` (owned by the execution layer; see the execution docs). Index
 records are described in [indexes.md](indexes.md).
 
+## Catalog (`satsavi_master`, root page 1)
+
+A table b-tree whose records are `(type, name, tbl_name, rootpage, sql)`.
+Row kinds (ADR-0005): `table` (rootpage of its b-tree; 0 when `sql` is
+`CREATE VIRTUAL TABLE`), `index`, `view` (rootpage ignored on load; 0 for new
+views), `trigger` (rootpage 0). FTS5 tables add a regular `<name>_content`
+table. UNIQUE autoindexes have no row. Other types are ignored on load.
+Schema changes increment the schema cookie (header offset 40).
+
 ## Rollback journal (`<db>-journal`)
 
 Header, 28 bytes (`JournalHeader`, written by `Pager.WriteJournalHeader`):

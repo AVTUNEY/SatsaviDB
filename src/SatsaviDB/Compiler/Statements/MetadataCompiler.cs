@@ -15,10 +15,62 @@ internal static class MetadataCompiler
 
     internal static void Compile(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
     {
-        b.AddOp4Str(Opcode.CreateVirtualTable, 0, 0, 0,
-            $"{cvt.Name}|||{cvt.ModuleName}|||{string.Join("|||", cvt.ModuleArgs)}");
+        DdlCompiler.RejectTemp(false, cvt.Schema, "tables");
+        if (schema.FindTable(cvt.Name, cvt.Schema ?? "main") != null)
+        {
+            if (!cvt.IfNotExists)
+                throw new SatsaviException($"table {cvt.Name} already exists", ResultCode.Error);
+            b.AddOp0(Opcode.Halt);
+            b.SetNumCols(0);
+            return;
+        }
+
+        if (schema.FindIndex(cvt.Name) != null)
+            throw new SatsaviException($"there is already an index named {cvt.Name}", ResultCode.Error);
+
+        string sql = SchemaSqlRewriter.TrimStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
+        var table = SchemaObjectFactory.CreateVirtualTable(cvt, sql)
+            ?? throw new SatsaviException($"no such module: {cvt.ModuleName}", ResultCode.Error);
+
+        if (table.IsRTree)
+        {
+            table.Sql = null;
+            schema.AddTable(table);
+            b.AddOp0(Opcode.Halt);
+            b.SetNumCols(0);
+            return;
+        }
+
+        TableInfo? content = null;
+        if (table.IsFts5)
+        {
+            if (schema.FindTable(table.FtsContentTable!) != null || schema.FindIndex(table.FtsContentTable!) != null)
+                throw new SatsaviException($"table {table.FtsContentTable} already exists", ResultCode.Error);
+            string contentSql = SchemaObjectFactory.FtsContentTableSql(table.FtsContentTable!, table.Columns.Count - 1);
+            content = new TableInfo { Name = table.FtsContentTable!, Sql = contentSql, PkColumnIndex = 0 };
+            content.Columns.Add(new ColumnInfo { Name = "id", TypeName = "INTEGER", PrimaryKey = true, Index = 0 });
+            for (int i = 1; i < table.Columns.Count; i++)
+                content.Columns.Add(new ColumnInfo { Name = "c" + (i - 1), Index = i });
+        }
+
+        int initAddr = b.AddOp1(Opcode.Init, 0);
+        b.JumpHere(initAddr);
+        b.AddOp3(Opcode.Transaction, 0, 1, 0);
+        CatalogWriter.InsertRow(b, 0, "table", cvt.Name, cvt.Name, 0, sql);
+        if (content != null)
+        {
+            int rootReg = b.AllocReg(1);
+            b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, content.Name);
+            CatalogWriter.InsertRow(b, 0, "table", content.Name, content.Name, rootReg, content.Sql!);
+        }
+
+        CatalogWriter.EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+
+        schema.AddTable(table);
+        if (content != null)
+            schema.AddTable(content);
     }
 
     internal static void Compile(ReindexStmt rei, VdbeBuilder b, DatabaseSchema schema)

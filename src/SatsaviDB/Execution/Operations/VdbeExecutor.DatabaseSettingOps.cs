@@ -21,6 +21,7 @@ internal sealed partial class VdbeExecutor
             case "recursive_triggers": connection.RecursiveTriggers = value; break;
             case "read_uncommitted": connection.ReadUncommitted = value; break;
             case "defer_foreign_keys": connection.DeferForeignKeys = value; break;
+            case "foreign_keys": connection.SetForeignKeysEnabled(value); break;
         }
     }
 
@@ -40,6 +41,7 @@ internal sealed partial class VdbeExecutor
             "recursive_triggers" => connection.RecursiveTriggers,
             "read_uncommitted" => connection.ReadUncommitted,
             "defer_foreign_keys" => connection.DeferForeignKeys,
+            "foreign_keys" => connection.Schema.ForeignKeysEnabled,
             _ => false,
         };
         registers[op.P2].SetInt64(value ? 1 : 0);

@@ -34,6 +34,8 @@ internal sealed class Tokenizer
         _pool = pool;
     }
 
+    internal int Position => _pos;
+
     public Token Peek()
     {
         _peeked ??= ReadNext();
