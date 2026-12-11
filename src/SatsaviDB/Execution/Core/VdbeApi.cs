@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using SatsaviDB.Storage;
 
@@ -11,7 +12,17 @@ internal sealed class SatsaviStatement : IDisposable
     private TextDecodeCache? _textDecodeCache;
     private bool _disposed;
 
-    internal Vdbe InternalVdbe => _v;
+    internal Vdbe InternalVdbe => Live;
+
+    private Vdbe Live
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _v;
+        }
+    }
 
     public SatsaviStatement(Vdbe v)
     {
@@ -36,6 +47,7 @@ internal sealed class SatsaviStatement : IDisposable
 
     public void Reset()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         EndReadTransactionIfNeeded();
         _exec.ResetExecution();
 
@@ -49,6 +61,7 @@ internal sealed class SatsaviStatement : IDisposable
         if (_disposed) return;
         _disposed = true;
         ReleaseResources();
+        Detach();
     }
 
     internal void PrepareForPoolStorage()
@@ -56,6 +69,13 @@ internal sealed class SatsaviStatement : IDisposable
         if (!_disposed)
             ReleaseResources();
         _disposed = true;
+        Detach();
+    }
+
+    private void Detach()
+    {
+        _v = Vdbe.Detached;
+        _exec.Detach();
     }
 
     private void ReleaseResources()
@@ -120,16 +140,17 @@ internal sealed class SatsaviStatement : IDisposable
     private bool TryVarSlot(int index, out int slot)
     {
         int i = index - 1;
-        if (i >= 0 && i < _v.AVar.Length) { slot = i; return true; }
+        if (i >= 0 && i < Live.AVar.Length) { slot = i; return true; }
         slot = -1; return false;
     }
 
-    public int ColumnCount => _v.NResColumn;
+    public int ColumnCount => Live.NResColumn;
 
     public string? ColumnName(int col)
     {
-        if (_v.AColName == null || col < 0 || col >= _v.NResColumn) return null;
-        var m = _v.AColName[col];
+        Vdbe program = Live;
+        if (program.AColName == null || col < 0 || col >= program.NResColumn) return null;
+        var m = program.AColName[col];
         if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
             return Encoding.UTF8.GetString(m.Z, 0, m.N);
         return null;
@@ -137,7 +158,7 @@ internal sealed class SatsaviStatement : IDisposable
 
     private bool TryColSlot(int col, out int slot)
     {
-        var row = _v.PResultRow;
+        var row = Live.PResultRow;
         if (row != null && (uint)col < (uint)row.Length) { slot = col; return true; }
         slot = -1; return false;
     }
@@ -260,14 +281,14 @@ internal sealed class SatsaviStatement : IDisposable
         return ColumnType.Null;
     }
 
-    public Vdbe Vdbe => _v;
-    public string? Sql => _v.ZSql;
-    public string? ErrMsg => _v.ZErrMsg;
-    public int ErrorCode => _v.Rc & 0xFF;
-    public int ExtendedErrorCode => _v.Rc;
-    public int LastInsertRowid => (int)_v.NChange;
-    public long Changes => _v.NChange;
-    public bool ReadOnly => _v.ReadOnly;
+    public Vdbe Vdbe => Live;
+    public string? Sql => Live.ZSql;
+    public string? ErrMsg => Live.ZErrMsg;
+    public int ErrorCode => Live.Rc & 0xFF;
+    public int ExtendedErrorCode => Live.Rc;
+    public int LastInsertRowid => (int)Live.NChange;
+    public long Changes => Live.NChange;
+    public bool ReadOnly => Live.ReadOnly;
 }
 
 internal sealed class TextDecodeCache

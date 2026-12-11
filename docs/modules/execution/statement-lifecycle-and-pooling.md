@@ -34,7 +34,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 2. **Rent.** `StatementPool.Rent` takes the `[ThreadStatic] _threadStatement` if set, else pops the shared `_pool` (under `_lock`), else `new SatsaviStatement(vdbe)`. A reused statement gets `Rebind(vdbe)`.
 3. **Bind.** `Bind*` write `Vdbe.AVar[index - 1]`; out-of-range indexes are ignored silently (`TryVarSlot`). `BindBlob` borrows the caller's array; `BindText` encodes into a rented buffer the slot owns (`Mem.PrepareTextWrite`), which goes back to `ArrayPool<byte>.Shared` when the statement is returned.
 4. **Step.** `SatsaviStatement.Step` throws `ObjectDisposedException` when `_disposed`; otherwise `VdbeExecutor.Step`.
-5. **Reset.** `SatsaviStatement.Reset` → `EndReadTransactionIfNeeded` → `VdbeExecutor.ResetExecution` (`ExecutionFrame.ResetProgram`) → `SatsaviConnection.Changes = 0`. Reset does not check `_disposed`.
+5. **Reset.** `SatsaviStatement.Reset` → `EndReadTransactionIfNeeded` → `VdbeExecutor.ResetExecution` (`ExecutionFrame.ResetProgram`) → `SatsaviConnection.Changes = 0`. Reset, `Bind*`, `Column*`, `ColumnCount`, `ColumnName`, `Vdbe`/`InternalVdbe` and the error/changes properties all throw `ObjectDisposedException` on a returned or disposed statement (private `Live` accessor).
 6. **Return.** `SatsaviCommand.ReleaseCompiled` (called from `Prepare`, `CommandText`/`Connection` setters, `EnsureCompiled` after a schema change, and `ClearState` on dispose) → `StatementPool.Return` → `PrepareForPoolStorage` → slot or stack. When the stack holds 32 (`MaxPoolSize`) the statement is disposed.
 7. **Dispose.** `SatsaviStatement.Dispose` → `ReleaseResources` once (`_disposed` guard).
 
@@ -42,7 +42,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 
 ## What PrepareForPoolStorage and Rebind do
 
-`PrepareForPoolStorage`: if not disposed, `ReleaseResources` (= `EndReadTransactionIfNeeded` + `VdbeExecutor.ReleaseStatementResources`), then `_disposed = true`.
+`PrepareForPoolStorage` (and `Dispose`): if not disposed, `ReleaseResources` (= `EndReadTransactionIfNeeded` + `VdbeExecutor.ReleaseStatementResources`), then `_disposed = true` and `Detach`, which points `_v`, `VdbeExecutor._v` and `ExecutionFrame.Program` at the empty, halted `Vdbe.Detached`. A returned statement holds no reference to the program it ran.
 `ReleaseStatementResources` = `CleanupForReuse` + `ExecutionFrame.ReleaseProgramResources`.
 `Rebind(v)`: if not disposed, `ReleaseResources`; `_v = v`; `VdbeExecutor.Rebind(v)` (= `CleanupForReuse`, `_v = v`, `ExecutionFrame.Rebind(v)` which calls `ReleaseScratchBuffers`, sets `Program`, `ResetScalarState`); `_disposed = false`.
 
@@ -50,7 +50,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 
 | Field | On Return (`PrepareForPoolStorage`) | On Rent (`Rebind`) |
 |---|---|---|
-| `_v` | **Kept.** Still points to the old `Vdbe`, which may already be back in a `VdbeObjectPool` and re-rented by another statement | Replaced |
+| `_v` | Set to `Vdbe.Detached` | Replaced |
 | `_exec` | Kept (same object) | Kept |
 | `_textDecodeCache` | **Kept** (512-slot content-verified string cache) | **Kept** |
 | `_disposed` | Set `true` | Set `false` |
@@ -59,7 +59,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 
 | Field | Return | Rent |
 |---|---|---|
-| `_v` | **Kept** (old program) | Replaced |
+| `_v` | Set to `Vdbe.Detached` | Replaced |
 | `_aggSlots`, `_aggCount`, `_aggSlotIndex` | Cleared (`ClearAggState`; contexts to `AggregateContextPool`) | Cleared again |
 | `_groupAggStates` | Cleared; states to static `s_groupAggStatePool` | Cleared again |
 | `_rowidJoinGroupResultStates` | Entries cleared; dictionary kept | Same |
@@ -68,7 +68,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 
 | Field | Return | Rent |
 |---|---|---|
-| `Program` | **Kept** (old program) | Replaced |
+| `Program` | Set to `Vdbe.Detached` | Replaced |
 | `HashTables` | Returned to static `HashJoinTablePool`, cleared | Same |
 | `ScalarSubqueryCache` | Cleared (`BeginExecution`); it owns nothing | Same |
 | `PreparedStatements` | Each disposed, cleared | Same |
@@ -76,7 +76,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 | `FunctionArgumentsBySize`, `OversizedFunctionArguments`, `SearchKeyBuffer` | `Array.Clear` then returned to `MemArrayPool` | Same |
 | `Utf8Cache` | `Clear()`; object kept | Same |
 | `OnceFlags`, `Permutation`, `LastCompare`, `HasRowidPayloadCaches` | Reset | Reset |
-| `FunctionContext` (`SatsaviContext`) | **Not reset.** Keeps `_arr` (old register array), `_idx`, `ArgCount`, `Db` (old connection) until the next `Reset(...)` call in a function op | **Not reset** |
+| `FunctionContext` (`SatsaviContext`) | Reset to an empty register array, no connection (`ResetScalarState`) | Same |
 
 ### Old Vdbe (`ReleaseProgramResources`)
 
@@ -103,11 +103,12 @@ Cleared or closed: `PBtCursor` (closed into `BtCursorPool`), `PSorter` (`Release
 
 | Item | Holds | Key / scope | Cleared by | Crosses connections? |
 |---|---|---|---|---|
-| `StatementPool._pool` | Up to 32 statements | Process | `StatementPool.Clear` (tests) | Yes, by design; statements are released first |
+| `StatementPool._pool` | Up to 32 statements | Process | `StatementPool.Clear` (tests) | Yes, by design; statements are released and detached first |
 | `StatementPool._threadStatement` `[ThreadStatic]` | 1 statement per thread | Thread | `Rent`; `Clear` only clears the calling thread's slot | Yes, any connection on that thread |
 | `StatementPool` counters | stats | Process | `Clear` resets to 0 even though other threads' slots still hold statements | n/a |
 | `TextDecodeCache` (per statement) | byte→string, verified by `SequenceEqual` | Statement | Never | Survives pooling; content-verified, so cannot return wrong text |
 | `BoxedInt64Cache.Values` | Boxed longs -1..1024 | Process, immutable | Never | Safe |
+| `Vdbe.Detached` | Nothing: empty arrays, halted, no connection or B-tree | Process | Never written | Safe; only returned or disposed statements point at it, and their accessors throw first |
 | Template pools (`VdbeObjectPool`, `VdbeRegisterPool`, `VdbeCursorArrayPool`, `BtCursorPool`) | Vdbe clones, arrays, cursors | One template and its clones, inside one connection's plan cache | GC with the template | No, unless a template were shared between connections (not observed) |
 
 Other execution-wide static pools and caches are listed in the "Process-wide state" sections of the other sub-docs.
@@ -122,7 +123,7 @@ Other execution-wide static pools and caches are listed in the "Process-wide sta
 ## Known issues and risks
 
 1. **Fixed: subquery results reused across executions.** `ExecutionFrame.ScalarSubqueryCache` (uncorrelated scalar subqueries, `SubQueryEval` mode 2) is cleared by `BeginExecution`, so each execution re-evaluates. IN subqueries (mode 4) are no longer cached by SQL text; the evaluated `EphemeralStringSet` lives only in the register's `Obj`, which `ReleaseTransientCollections` returns once. The old shared cache returned the same set to the static `EphemeralSetPool` twice on statement return (once from the cache, once from the register), so two later renters could share one set (`ExecutionStateReuseTests`). The cached scalar `Mem` is still a shallow alias of the nested statement's result row; it stays valid because that statement is not stepped again during the execution unless an EXISTS or FROM subquery with identical SQL text resets it (`GetOrPrepareStatement`; Unverified whether the serializer can produce such a pair).
-2. **Stale `_v` after Return.** `PrepareForPoolStorage` leaves `_v`, `VdbeExecutor._v` and `ExecutionFrame.Program` pointing at a `Vdbe` that has been handed back to `VdbeObjectPool`. `SatsaviStatement.Reset` and all `Column*` accessors do not check `_disposed`; calling them on a returned statement would touch a program instance possibly owned by another statement. Unverified: no internal caller was found that does this; `SatsaviDataReader` guards with `_open`.
+2. **Fixed: stale `_v` after Return.** A returned statement used to keep `_v`, `VdbeExecutor._v` and `ExecutionFrame.Program` on a `Vdbe` already back in `VdbeObjectPool`, and `Reset`/`Column*` did not check `_disposed`. Both are closed now (`ExecutionStateReuseTests.ReturnedStatement_RejectsEveryUseAndNoLongerReachesItsProgram`). `Vdbe.Detached` is process-wide but holds nothing: every path that could write to it first checks `_disposed`.
 3. **Fixed: stale `Z` survived pooling.** `Mem.Release` drops `Z` for every type and `CloneTemplate` resets whole registers (`ExecutionStateReuseTests.CloneTemplate_ResetsEveryRegisterFieldOfAReusedClone`).
 4. **Aggregate index survives re-execution.** `VdbeExecutor.Step` (Init branch) sets `_aggCount = 0` but does not clear `_aggSlotIndex`; `TryGetAgg` consults the index first. With 32 or more accumulators (`AggIndexPromotionThreshold`), a statement reset before reaching `Halt` can reuse the previous run's `SatsaviAggContext`. Unverified by repro.
 5. **Command pooling has no ownership token.** `SatsaviCommand.Dispose` always calls `SatsaviCommandPool.Return(this)`, even for user-created `new SatsaviCommand()`, and `ResetForReuse` sets `_disposed = false` on rent. A second `Dispose` on a stale reference after the command was re-rented runs `ClearState` on the new owner's command and returns its `_compiled` statement to `StatementPool` while still in use. Unverified: whether tests double-dispose. Outside this folder (`Api/Commands/SatsaviCommand.cs`, `Infrastructure/Pooling/SatsaviCommandPool.cs`).

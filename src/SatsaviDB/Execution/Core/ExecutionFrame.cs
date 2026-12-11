@@ -158,6 +158,7 @@ internal sealed class ExecutionFrame
 
     private void ResetScalarState()
     {
+        FunctionContext.Reset(Array.Empty<Mem>(), 0, 0);
         OnceFlags = null;
         Permutation = null;
         LastCompare = 0;

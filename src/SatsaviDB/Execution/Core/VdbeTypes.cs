@@ -1170,6 +1170,8 @@ internal sealed class VdbeObjectPool
 
 internal sealed class Vdbe
 {
+    internal static readonly Vdbe Detached = new() { EVdbeState = VdbeState.Halt };
+
     public object? Db;
     internal BTree? Btree;
     public int NVar;

@@ -233,6 +233,54 @@ public sealed class ExecutionStateReuseTests
         }
     }
 
+    [Fact]
+    public void ReturnedStatement_RejectsEveryUseAndNoLongerReachesItsProgram()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        DbHelper.Exec(connection, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(connection, "INSERT INTO t VALUES ('owned')");
+        SatsaviStatement statement = connection.Prepare("SELECT v FROM t");
+        Vdbe program = statement.Vdbe;
+        Assert.Equal(StepResult.Row, statement.Step());
+
+        StatementPool.Return(statement);
+
+        Assert.Throws<ObjectDisposedException>(() => statement.Reset());
+        Assert.Throws<ObjectDisposedException>(() => statement.ColumnText(0));
+        Assert.Throws<ObjectDisposedException>(() => statement.ColumnValue(0));
+        Assert.Throws<ObjectDisposedException>(() => statement.ColumnInt64(0));
+        Assert.Throws<ObjectDisposedException>(() => statement.BindText(1, "x"));
+        Assert.Throws<ObjectDisposedException>(() => statement.Vdbe);
+        Assert.Throws<ObjectDisposedException>(() => statement.Step());
+
+        SatsaviStatement rented = StatementPool.Rent(new Vdbe());
+        try
+        {
+            Assert.NotSame(program, rented.Vdbe);
+        }
+        finally
+        {
+            StatementPool.Return(rented);
+        }
+    }
+
+    [Fact]
+    public void ReleasedFrame_DropsTheFunctionContextsRegistersAndConnection()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        var frame = new ExecutionFrame(new Vdbe { AMem = new Mem[2] });
+        Mem[] registers = frame.Program.AMem;
+        frame.FunctionContext.Reset(registers, 1, 1, connection);
+
+        frame.ReleaseProgramResources();
+
+        Assert.Null(frame.FunctionContext.Db);
+        Assert.Equal(0, frame.FunctionContext.ArgCount);
+        Assert.Throws<IndexOutOfRangeException>(() => frame.FunctionContext.Result.I);
+    }
+
     private static int CountOpenCursors(BTree btree)
     {
         int count = 0;

@@ -18,6 +18,12 @@ internal sealed partial class VdbeExecutor
         _frame.Rebind(program);
     }
 
+    internal void Detach()
+    {
+        _v = Vdbe.Detached;
+        _frame.Rebind(Vdbe.Detached);
+    }
+
     internal void CleanupForReuse()
     {
         ClearAggState();
