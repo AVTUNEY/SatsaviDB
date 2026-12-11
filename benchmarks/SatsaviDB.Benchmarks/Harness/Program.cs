@@ -86,8 +86,9 @@ internal static class Program
             new("aggregate", "group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0"),
             new("aggregate", "prepared_group_by_hidden_having", "SELECT category, COUNT(*), SUM(amount) FROM bench GROUP BY category HAVING AVG(amount) > 0", PreparedStatement: true),
             new("aggregate", "aggregate_mix", "SELECT COUNT(*), AVG(amount), MIN(amount), MAX(amount), SUM(amount) FROM bench"),
-            // COUNT(DISTINCT ...) is excluded until its result semantics are qualified;
-            // timing the current row-count behavior would publish a meaningless ratio.
+            new("aggregate", "distinct_aggregate", "SELECT COUNT(DISTINCT category), COUNT(DISTINCT amount) FROM bench"),
+            new("aggregate", "prepared_distinct_aggregate", "SELECT COUNT(DISTINCT category), COUNT(DISTINCT amount) FROM bench", PreparedStatement: true),
+            new("aggregate", "group_by_count_distinct", "SELECT category, COUNT(DISTINCT amount) FROM bench GROUP BY category"),
             new("join", "join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id < 2000"),
             new("join", "rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200"),
             new("join", "prepared_rowid_range_join", "SELECT b.id, l.label FROM bench b JOIN lookup l ON b.category = l.category WHERE b.id >= 100 AND b.id < 200", PreparedStatement: true),

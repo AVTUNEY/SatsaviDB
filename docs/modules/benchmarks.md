@@ -98,9 +98,12 @@ Summarized from `benchmarks/SatsaviDB.Benchmarks/README.md`:
   the managed provider.
 - Row counts must match across samples and result checksums must match between
   engines (unordered multiset unless SQL fixes the order).
-- Do not add a workload until a cross-engine checksum sweep passes.
-  `COUNT(DISTINCT ...)` is excluded from rankings until its semantics are
-  qualified.
+- Do not add a workload until a cross-engine checksum sweep passes. The
+  `COUNT(DISTINCT ...)` scenarios (`distinct_aggregate`,
+  `prepared_distinct_aggregate`, `group_by_count_distinct`) are ranked again;
+  their checksums matched SQLite at 1,000 and 10,000 seed rows (2026-12-12).
+  To recheck: `tools/perf-summary.ps1 -Rows 1000 -Scenario
+  "distinct_aggregate,prepared_distinct_aggregate,group_by_count_distinct"`.
 - Baselines are valid only with an identical machine, runtime, settings, seed
   size, and method fingerprint. Report 10,000, 100,000, and 1,000,000 seed rows
   separately.
