@@ -18,6 +18,9 @@ internal static class SchemaSqlRewriter
         return newName;
     }
 
+    internal static string IdentifierText(string name)
+        => IsPlainIdentifier(name) ? name : QuoteIdentifier(name);
+
     private static bool IsPlainIdentifier(string name)
     {
         if (name.Length == 0 || !(char.IsAsciiLetter(name[0]) || name[0] == '_'))

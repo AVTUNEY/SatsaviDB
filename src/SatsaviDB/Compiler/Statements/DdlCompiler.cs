@@ -47,6 +47,12 @@ internal static partial class DdlCompiler
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
+        if (createsTable && !ct.IsView && ct.AsSelect != null)
+        {
+            CompileCreateTableAsSelect(ct, b, schema);
+            return;
+        }
+
         if (createsTable)
         {
             string sqlText = SchemaSqlRewriter.TrimStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
@@ -72,72 +78,6 @@ internal static partial class DdlCompiler
 
             string satsaviMasterTag = isNonMainSchema ? $"{ct.Schema}.{CatalogWriter.MasterTable}" : CatalogWriter.MasterTable;
             CatalogWriter.InsertRow(b, 0, ct.IsView ? "view" : "table", ct.Table, ct.Table, rootReg, sqlText, satsaviMasterTag);
-
-            if (!ct.IsView && ct.AsSelect != null)
-            {
-                var ctasCtx = new CompileContext { Builder = b, Schema = schema };
-                int tgtCursor = ctasCtx.NextCursor++;
-                var tgtTable = schema.FindTable(ct.Table, ct.Schema ?? "main")!;
-                b.AllocCursor(Math.Max(ctasCtx.NextCursor + ct.AsSelect.From.Count + 2, 4));
-                b.AddOp4Str(Opcode.OpenWrite, tgtCursor, 0, 0, ct.Table);
-
-                int nextSrcCursor = ctasCtx.NextCursor;
-                var srcLoopEndLabels = new List<(int cursor, int endLabel)>();
-                foreach (var fi in ct.AsSelect.From)
-                {
-                    if (fi.TableName != null)
-                    {
-                        var srcTable = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
-                        int srcCursor = nextSrcCursor++;
-                        int srcRoot = srcTable?.RootPage > 0 ? srcTable.RootPage : 1;
-                        var srcTi = srcTable ?? MetadataCompiler.MakeStubTable(fi.TableName);
-                        ctasCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCursor));
-                        b.AddOp3(Opcode.OpenRead, srcCursor, srcRoot, 0);
-                        int endLbl = b.MakeLabel();
-                        srcLoopEndLabels.Add((srcCursor, endLbl));
-                    }
-                }
-
-                var ctasResultExprs = ExpandResultColumns(ct.AsSelect.Columns, ctasCtx);
-                int nCtasCols = ctasResultExprs.Count;
-                int ctasBase = ctasCtx.AllocTemp(nCtasCols);
-                int ctasRowid = ctasCtx.AllocTemp();
-                int ctasRec = ctasCtx.AllocTemp();
-
-                var ctasLoopTops = new List<int>();
-                foreach (var (srcCursor, endLabel) in srcLoopEndLabels)
-                {
-                    b.AddOp2(Opcode.Rewind, srcCursor, endLabel);
-                    ctasLoopTops.Add(b.Vdbe.NOp);
-                }
-
-                int ctasSkipRowLabel = 0;
-                if (ct.AsSelect.Where != null)
-                {
-                    int condReg = ctasCtx.AllocTemp();
-                    ExprCompiler.Compile(ct.AsSelect.Where, condReg, ctasCtx);
-                    ctasSkipRowLabel = b.MakeLabel();
-                    b.AddOp3(Opcode.IfNot, condReg, ctasSkipRowLabel, 1);
-                }
-
-                for (int i = 0; i < nCtasCols; i++)
-                    ExprCompiler.Compile(ctasResultExprs[i].Expression!, ctasBase + i, ctasCtx);
-
-                b.AddOp3(Opcode.NewRowid, tgtCursor, ctasRowid, 0);
-                b.AddOp3(Opcode.MakeRecord, ctasBase, nCtasCols, ctasRec);
-                b.AddOp3(Opcode.Insert, tgtCursor, ctasRec, ctasRowid);
-
-                if (ct.AsSelect.Where != null)
-                    b.ResolveLabel(ctasSkipRowLabel);
-
-                for (int i = ctasLoopTops.Count - 1; i >= 0; i--)
-                {
-                    var (srcCursor2, endLabel2) = srcLoopEndLabels[i];
-                    b.AddOp2(Opcode.Next, srcCursor2, ctasLoopTops[i]);
-                    b.ResolveLabel(endLabel2);
-                }
-                b.AddOp1(Opcode.Close, tgtCursor);
-            }
 
             CatalogWriter.EmitSchemaCookieIncrement(b);
         }
@@ -363,7 +303,5 @@ internal static partial class DdlCompiler
     private static string ReconstructCreateIndexSql(CreateIndexStmt ci)
         => PhysicalSelectCompiler.ReconstructCreateIndexSql(ci);
 
-    private static List<ResultColumn> ExpandResultColumns(List<ResultColumn> cols, CompileContext ctx)
-        => PhysicalSelectCompiler.ExpandResultColumns(cols, ctx);
 
 }

@@ -6,7 +6,8 @@ compilers also update the in-memory `DatabaseSchema` and write
 triggers, UPSERT and RETURNING.
 
 **Folder / namespace.** `src/SatsaviDB/Compiler/Statements/`
-(`DdlCompiler.cs`, `DdlCompiler.Alter.cs`, `CatalogWriter.cs`,
+(`DdlCompiler.cs`, `DdlCompiler.Alter.cs`, `DdlCompiler.CreateAsSelect.cs`,
+`CatalogWriter.cs`,
 `DmlCompiler.cs`, `DmlCompiler.Insert.cs`,
 `DmlCompiler.Update.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
 `TclCompiler.cs`, `TriggerCompiler.cs`, `MetadataCompiler.cs`); plus the
@@ -65,6 +66,15 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   triggers and FTS content table, destroys index b-trees, and removes the
   same objects from memory. DROP of a missing object, DROP VIEW on a table
   and the reverse fail with SQLite's messages (`SchemaDdlErrorTests`).
+- CTAS (`CompileCreateTableAsSelect`): the SELECT is compiled once at
+  compile time only to learn its result column names (so an invalid SELECT
+  fails before anything changes); column types follow SQLite (`INT`, `TEXT`,
+  `REAL`, `NUM` or none, from the declared type of a column reference or a
+  CAST), duplicate names get `:N`. The catalog stores the synthesized
+  `CREATE TABLE t(a INT,b,...)`, as SQLite does. The program creates the
+  b-tree, materialises the full SELECT (source text from `OriginalSql`) into
+  an ephemeral cursor with `SubQueryEval` mode 0, and inserts the rows in
+  order (`CreateTableAsSelectTests`).
 - ALTER TABLE rewrites stored SQL text the way SQLite does
   (`SchemaSqlRewriter`, token based): RENAME TO renames the object and every
   reference in indexes, triggers, views and REFERENCES clauses (always
@@ -170,12 +180,12 @@ All "observed" items were reproduced with the built library.
   or ADD CHECK can leave rows that violate the stored definition.
 - ALTER TABLE and CREATE INDEX on virtual tables, and RENAME of an attached
   table, are rejected or unsupported.
-- CTAS (`CREATE TABLE ... AS SELECT`) is a hand-written nested loop in
-  `CompileCreateTable` that ignores JOIN ON, GROUP BY, aggregates, DISTINCT,
-  ORDER BY and LIMIT, and throws `NullReferenceException` for a subquery
-  FROM (after the table was added). Observed: `AS SELECT count(*) ...`
-  inserts one NULL row per source row; `... ORDER BY a LIMIT 1` copies all
-  rows.
+- CTAS rows are materialised with `SubQueryEval`, which stops silently when
+  the SELECT fails at run time (`VdbeExecutor.ExecuteSubquery` ignores
+  `StepResult.Error`), so a run-time error copies a prefix of the rows.
+  `INSERT ... SELECT` (`DmlCompiler.Insert`) is still the hand-written loop
+  CTAS used to have: aggregates, DISTINCT, ORDER BY/LIMIT and FROM
+  subqueries give wrong rows or a `NullReferenceException` (observed).
 - `CREATE INDEX` on a missing column silently indexes column 0
   (`colIdx < 0 ? 0 : colIdx`); expression index columns are also stored as
   column 0 (see logical.md for the wrong results this causes).
