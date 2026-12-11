@@ -92,15 +92,27 @@ around) `RecoverFromJournalIfNeeded`:
 3. Validate header magic and page size; count `<= 0` -> delete.
 4. Adopt the journal's page size; check that the count fits in the file.
 5. Set `_dbSize` from the header, replay every record into the cache (clean)
-   and the database file, increment the recovery counter, delete the journal.
+   and the database file, increment the recovery counter.
+6. **J7.** Sync the database file (`SyncDatabaseAfterPlayback`, skipped only
+   with synchronous OFF), then delete the journal. Without the sync a power
+   cut after the delete could keep the uncommitted pages that the replay was
+   undoing, with no journal left to undo them again (SQLite's
+   `pager_playback` syncs for the same reason).
 
 Recovery runs while holding only SHARED. Two connections may both replay the
 same journal; replay is idempotent. The database file is not truncated back to
 the original size, but the page count in the header bounds what is read.
 
 In-process rollback (`Pager.Rollback`) calls `PlaybackJournal`, which replays
-all complete records even when the count is still `-1`, then deletes the
-journal.
+all complete records even when the count is still `-1`. When the transaction
+already wrote the database file (`_dbFileModified`, set by `WriteDirtyPages`;
+only a commit that failed after that point), the rollback reopens the disk
+journal if a failed finalisation closed it (`ReopenJournalForPlayback`) and
+syncs the database after the replay (J7) before deleting the journal. If the
+replay or the sync fails, the journal is kept on disk as a hot journal
+(`KeepJournalForRecovery`) and the locks are released, so the next reader
+recovers it; the connection is poisoned by `CompleteFailedCommit`. A failed
+delete also releases the locks and leaves the (idempotent) journal behind.
 
 ## Journal modes
 
@@ -140,6 +152,3 @@ run `tools/durability-gate.ps1`.
   PERSIST-mode journal is not distinguished by checksum. It cannot be replayed
   because a PERSIST transaction truncates the journal before writing its header
   (`StartJournalForTransaction`).
-- Replay in recovery and rollback is not followed by a database fsync before
-  the journal is deleted (`RecoverFromJournalIfNeeded`, `Pager.Rollback`);
-  durability of the restored pages relies on `WriteThrough`.

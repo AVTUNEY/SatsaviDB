@@ -85,8 +85,10 @@ rollback path (see [rollback-journal.md](rollback-journal.md)); state becomes
 and returns to `Open` (`Reader` for memory DBs).
 
 **Rollback.** File DBs replay the journal (`PlaybackJournal`) — which also
-restores cached pages — then delete it; memory DBs restore the transaction
-write snapshot. `_dbSize` reverts to `_dbOrigSize`.
+restores cached pages — sync the database when the commit had already written
+it, then delete the journal (kept as a hot journal if replay or sync fails;
+see [rollback-journal.md](rollback-journal.md)); memory DBs restore the
+transaction write snapshot. `_dbSize` reverts to `_dbOrigSize`.
 
 **Savepoints.** `OpenSavepoint`/`BeginNamedSavepoint` take a `PCache` write
 snapshot; pages are copied into every open snapshot the first time they are

@@ -80,6 +80,7 @@ internal sealed class Pager : IDisposable
     private bool _dbFileVersionKnown;
     private long _externalChangeCount;
     private bool _dbModified;
+    private bool _dbFileModified;
     private bool _changeCountDone;
     private const int MaxWalReaderRegistrationAttempts = 100;
     private WalReaderRegistration? _walReaderSnapshot;
@@ -463,6 +464,7 @@ internal sealed class Pager : IDisposable
         _state = PagerState.Writer_Locked;
         _dbOrigSize = _dbSize;
         _dbModified = false;
+        _dbFileModified = false;
         _changeCountDone = false;
         if (_memDb)
             _memTransactionSnapshot = _pcache.TakeWriteSnapshot(_dbSize);
@@ -612,7 +614,11 @@ internal sealed class Pager : IDisposable
         }
         else
         {
-            rc = PlaybackJournal(wholeFile: true);
+            rc = ReopenJournalForPlayback();
+            if (rc == ResultCode.OK)
+                rc = PlaybackJournal(wholeFile: true);
+            if (rc == ResultCode.OK && _dbFileModified)
+                rc = SyncDatabaseAfterPlayback();
         }
         _pcache.CleanAll();
         _pcache.ClearWritable();
@@ -621,8 +627,10 @@ internal sealed class Pager : IDisposable
         _memTransactionSnapshot = null;
         if (!_memDb)
         {
-            var deleteRc = DeleteJournal();
-            if (deleteRc != ResultCode.OK) return deleteRc;
+            if (rc == ResultCode.OK)
+                rc = DeleteJournal();
+            else
+                KeepJournalForRecovery();
         }
         UnlockDb(LockType.None);
         ReleaseSavepointSnapshots(0);
@@ -630,6 +638,31 @@ internal sealed class Pager : IDisposable
             ? PagerState.Error
             : (_memDb ? PagerState.Reader : PagerState.Open);
         return rc;
+    }
+
+    private ResultCode ReopenJournalForPlayback()
+    {
+        if (_jfd != null || !_dbFileModified)
+            return ResultCode.OK;
+        var rc = _vfs.Access(_journalPath, AccessType.Exists, out bool exists);
+        if (rc != ResultCode.OK || !exists)
+            return rc;
+        return _vfs.Open(_journalPath, OpenFlags.ReadWrite | OpenFlags.MainJournal, out _jfd, out _);
+    }
+
+    private ResultCode SyncDatabaseAfterPlayback()
+    {
+        if ((_flags & PagerFlags.SynchronousMask) == PagerFlags.SynchronousOff)
+            return ResultCode.OK;
+        return _fd!.Sync(SyncType(_flags));
+    }
+
+    private void KeepJournalForRecovery()
+    {
+        _jfd?.Dispose();
+        _jfd = null;
+        _journalOff = 0;
+        _nRec = 0;
     }
 
     public ResultCode ExclusiveLock()
@@ -1295,6 +1328,7 @@ internal sealed class Pager : IDisposable
             if (pg.Pgno == 1 && pg.Data.Length >= DbHeader.DbSizeOffset + 4)
                 BinaryPrimitives.WriteUInt32BigEndian(pg.Data.AsSpan(DbHeader.DbSizeOffset), _dbSize);
             long offset = ((long)pg.Pgno - 1) * _pageSize;
+            _dbFileModified = true;
             var rc = _fd!.Write(pg.Data.AsSpan(0, (int)_pageSize), (int)_pageSize, offset);
             if (rc != ResultCode.OK) return rc;
             PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabasePageWrite);
@@ -1451,6 +1485,8 @@ internal sealed class Pager : IDisposable
         rc = ApplyJournalRecords(JournalHeader.Size, journalNRec, recSize, fileSize, _pageSize);
         if (rc != ResultCode.OK) return rc;
         Interlocked.Increment(ref _recoveries);
+        rc = SyncDatabaseAfterPlayback();
+        if (rc != ResultCode.OK) return rc;
 
         return DeleteJournal();
     }

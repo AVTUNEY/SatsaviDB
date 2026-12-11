@@ -149,4 +149,149 @@ public sealed class JournalPlaybackDurabilityTests : IDisposable
             catch (SatsaviException) { }
         }
     }
+
+    [Fact]
+    public void PowerLoss_AfterHotJournalRecovery_KeepsRolledBackDatabase()
+    {
+        SeedBaseline();
+        var vfs = new UnsyncedDatabaseLossVfs(new DefaultVfs(), _path);
+        SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
+        SatsaviConnection writer = DbHelper.OpenFile(_path);
+        try
+        {
+            WriteUncommittedRows(writer);
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterDatabaseSync);
+            Assert.Throws<PagerCrashInjectionException>(() => DbHelper.Exec(writer, "COMMIT"));
+            PagerCrashInjection.Clear();
+            writer.SimulateCrashCloseForTests();
+            Assert.True(File.Exists(_path + "-journal"));
+
+            using (SatsaviConnection recovering = DbHelper.OpenFile(_path))
+                Assert.Equal("1", DbHelper.Scalar(recovering, "SELECT count(*) FROM t"));
+            Assert.False(File.Exists(_path + "-journal"));
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            try { writer.Dispose(); }
+            catch (SatsaviException) { }
+        }
+
+        vfs.DiscardUnsyncedDatabaseWrites();
+        AssertBaselineAfterPowerLoss();
+    }
+
+    [Theory]
+    [InlineData("delete")]
+    [InlineData("truncate")]
+    public void PowerLoss_AfterRollbackOfFailedCommit_KeepsRolledBackDatabase(string mode)
+    {
+        FaultIoOperation finalize = mode == "delete" ? FaultIoOperation.Delete : FaultIoOperation.Truncate;
+        SeedBaseline();
+        var loss = new UnsyncedDatabaseLossVfs(new DefaultVfs(), _path);
+        var faults = new FaultInjectingVfs(loss);
+        SatsaviConnection.VirtualFileSystemFactory = _ => faults;
+        using (SatsaviConnection connection = DbHelper.OpenFile(_path))
+        {
+            Assert.Equal(mode, DbHelper.Scalar(connection, $"PRAGMA journal_mode={mode}"));
+            WriteUncommittedRows(connection);
+            faults.Arm(new FaultIoRule(finalize, FileRole: FaultFileRole.MainJournal));
+            Assert.ThrowsAny<SatsaviException>(() => DbHelper.Exec(connection, "COMMIT"));
+            Assert.True(faults.FaultInjected);
+            faults.Disarm();
+
+            Assert.Equal("1", DbHelper.Scalar(connection, "SELECT count(*) FROM t"));
+        }
+
+        loss.DiscardUnsyncedDatabaseWrites();
+        AssertBaselineAfterPowerLoss();
+    }
+
+    private void SeedBaseline()
+    {
+        using SatsaviConnection setup = DbHelper.OpenFile(_path);
+        DbHelper.Exec(setup, "CREATE TABLE t(id INTEGER PRIMARY KEY, payload TEXT)");
+        DbHelper.Exec(setup, "INSERT INTO t VALUES (1, 'baseline')");
+    }
+
+    private static void WriteUncommittedRows(SatsaviConnection connection)
+    {
+        DbHelper.Exec(connection, "BEGIN");
+        for (int id = 2; id <= 120; id++)
+            DbHelper.Exec(connection, $"INSERT INTO t VALUES ({id}, '{new string('p', 500)}')");
+        DbHelper.Exec(connection, "UPDATE t SET payload = 'uncommitted' WHERE id = 1");
+    }
+
+    private void AssertBaselineAfterPowerLoss()
+    {
+        SatsaviConnection.VirtualFileSystemFactory = null;
+        using SatsaviConnection reopened = DbHelper.OpenFile(_path);
+        Assert.Equal("ok", DbHelper.Scalar(reopened, "PRAGMA integrity_check"));
+        Assert.Equal("1", DbHelper.Scalar(reopened, "SELECT count(*) FROM t"));
+        Assert.Equal("baseline", DbHelper.Scalar(reopened, "SELECT payload FROM t WHERE id = 1"));
+    }
+
+    private sealed class UnsyncedDatabaseLossVfs(IVirtualFileSystem inner, string databasePath) : IVirtualFileSystem
+    {
+        private byte[]? _syncedImage;
+
+        public string Name => "unsynced-database-loss-" + inner.Name;
+        public int MaxPathLength => inner.MaxPathLength;
+
+        public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
+        {
+            var rc = inner.Open(path, flags, out var opened, out flagsOut);
+            bool database = path != null && Path.GetFullPath(path) == Path.GetFullPath(databasePath);
+            if (database && opened != null && _syncedImage == null)
+                _syncedImage = File.ReadAllBytes(databasePath);
+            file = opened == null ? null : database ? new SyncCapturingFile(opened, this) : opened;
+            return rc;
+        }
+
+        public void CaptureSyncedImage() => _syncedImage = File.ReadAllBytes(databasePath);
+
+        public void DiscardUnsyncedDatabaseWrites()
+        {
+            Assert.NotNull(_syncedImage);
+            File.WriteAllBytes(databasePath, _syncedImage!);
+        }
+
+        public ResultCode Delete(string path, bool syncDir) => inner.Delete(path, syncDir);
+        public ResultCode Access(string path, AccessType access, out bool result) => inner.Access(path, access, out result);
+        public ResultCode FullPathname(string path, out string fullPath) => inner.FullPathname(path, out fullPath);
+        public ResultCode Randomness(Span<byte> buf) => inner.Randomness(buf);
+        public int Sleep(int microseconds) => inner.Sleep(microseconds);
+        public ResultCode CurrentTimeInt64(out long unixMs) => inner.CurrentTimeInt64(out unixMs);
+        public int GetLastError() => inner.GetLastError();
+    }
+
+    private sealed class SyncCapturingFile(IVirtualFile inner, UnsyncedDatabaseLossVfs owner) : IVirtualFile
+    {
+        public int SectorSize => inner.SectorSize;
+        public DeviceCharacteristics DeviceCharacteristics => inner.DeviceCharacteristics;
+        public ResultCode Read(Span<byte> buf, int count, long offset) => inner.Read(buf, count, offset);
+        public ResultCode Write(ReadOnlySpan<byte> buf, int count, long offset) => inner.Write(buf, count, offset);
+        public ResultCode Truncate(long size) => inner.Truncate(size);
+
+        public ResultCode Sync(SyncFlags flags)
+        {
+            var rc = inner.Sync(flags);
+            if (rc == ResultCode.OK)
+                owner.CaptureSyncedImage();
+            return rc;
+        }
+
+        public ResultCode FileSize(out long size) => inner.FileSize(out size);
+        public ResultCode Lock(LockType lockType) => inner.Lock(lockType);
+        public ResultCode Unlock(LockType lockType) => inner.Unlock(lockType);
+        public ResultCode CheckReservedLock(out bool reserved) => inner.CheckReservedLock(out reserved);
+        public ResultCode FileControl(int op, object? arg) => inner.FileControl(op, arg);
+        public ResultCode ShmMap(int region, int regionSize, bool extend, out Memory<byte> memory) => inner.ShmMap(region, regionSize, extend, out memory);
+        public ResultCode ShmLock(int offset, int count, ShmLockFlags flags) => inner.ShmLock(offset, count, flags);
+        public void ShmBarrier() => inner.ShmBarrier();
+        public ResultCode ShmUnmap(bool deleteFlag) => inner.ShmUnmap(deleteFlag);
+        public ResultCode Fetch(long offset, int count, out Memory<byte> memory) => inner.Fetch(offset, count, out memory);
+        public ResultCode Unfetch(long offset, Memory<byte> memory) => inner.Unfetch(offset, memory);
+        public void Dispose() => inner.Dispose();
+    }
 }

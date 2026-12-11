@@ -54,3 +54,27 @@ database, and rolls back hot journals whatever the reading connection's mode.
 ### Consequences
 MEMORY no longer writes the journal file (faster, as intended) and a crash in MEMORY mode can leave the
 database torn, as in SQLite. Tests: `Durability/JournalPlaybackDurabilityTests` (in the durability gate).
+
+## 3. Sync the database after journal playback (W5.19)
+
+### Context
+Hot-journal recovery (`RecoverFromJournalIfNeeded`) and in-process rollback (`Pager.Rollback`) wrote the
+before-images back and then deleted, truncated or zeroed the journal without syncing the database. A power
+cut after the journal was gone could keep the uncommitted pages the replay had undone. With a VFS that drops
+unsynced database writes (`JournalPlaybackDurabilityTests.UnsyncedDatabaseLossVfs`) all 119 uncommitted
+rows survived recovery and power loss. A second defect: when deleting the journal failed at commit,
+`DeleteJournal` had already closed it, so the following rollback replayed nothing and the commit reported
+as failed stayed in the database even without a power cut. A failed replay also deleted the journal.
+
+### Decision
+- Recovery and rollback sync the database (`SyncDatabaseAfterPlayback`; skipped only with synchronous OFF,
+  as SQLite does) before finalising the journal. Rollback syncs only when the transaction had already
+  written the database file (`_dbFileModified`), so an ordinary ROLLBACK costs no fsync.
+- Rollback reopens the disk journal when a failed finalisation closed it.
+- If replay or sync fails, the journal stays on disk as a hot journal and the locks are released, so the next
+  reader recovers it; a failed delete during rollback also releases the locks.
+
+### Consequences
+One extra database fsync per hot-journal recovery and per rollback of a commit that failed after writing
+the database. Tests: `PowerLoss_AfterHotJournalRecovery_KeepsRolledBackDatabase`,
+`PowerLoss_AfterRollbackOfFailedCommit_KeepsRolledBackDatabase` (DELETE and TRUNCATE).
