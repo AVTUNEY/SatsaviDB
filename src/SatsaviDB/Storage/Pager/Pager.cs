@@ -420,7 +420,11 @@ internal sealed class Pager : IDisposable
         if (exclusive && _wal == null)
         {
             lrc = ObtainLock(LockType.Exclusive);
-            if (lrc != ResultCode.OK) return lrc;
+            if (lrc != ResultCode.OK)
+            {
+                _fd?.Unlock(_eLock);
+                return lrc;
+            }
         }
 
         return ResultCode.OK;

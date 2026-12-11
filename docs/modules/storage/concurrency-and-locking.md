@@ -29,7 +29,12 @@ slots in `Storage/Wal/WalIndexFile.cs`. The policy that drives them lives in
 
 `LockType`: None < Shared < Reserved < Pending < Exclusive. `FileLockTable`
 grants Shared unless Pending or Exclusive is held; Reserved unless Reserved or
-Exclusive is held; Exclusive only when this is the sole Shared holder. On
+Exclusive is held; Exclusive only when this is the sole Shared holder.
+`DefaultFile.Lock` raises RESERVED to EXCLUSIVE through PENDING, as SQLite
+does: it takes PENDING first and keeps it when EXCLUSIVE fails because readers
+are still active, so new readers get `Busy` while existing ones drain and a
+retrying writer cannot be starved. PENDING is released by `Unlock` (commit,
+rollback, or `Pager.Begin` giving up on `BEGIN EXCLUSIVE`). On
 Unix `CrossProcessFileLock` maps Shared to `flock(LOCK_SH)` on `<db>.lock`,
 Pending to `LOCK_EX` on `<db>.lock.pending`, Reserved to an exclusive open of
 `<db>.lock.writer` (`CrossProcessWriterTable`), and Exclusive to `LOCK_EX` on
@@ -169,10 +174,9 @@ multi-process writers/readers/checkpoints and hard-kill campaigns), and
   spellings of one file on a case-insensitive file system do not see each
   other's in-process locks (the cross-process `flock`/byte-range locks still
   conflict).
-- **Readers can starve a rollback-mode writer in-process.** `Pager` jumps from
-  RESERVED straight to EXCLUSIVE; `FileLockTable.TryAcquire(Exclusive)` does not
-  set `HasPending`, so new SHARED requests keep succeeding while the writer
-  retries (`Pager.ObtainLock`).
+- A COMMIT that fails with `Busy` while waiting for EXCLUSIVE keeps PENDING
+  until the transaction is retried or rolled back, so readers stay blocked in
+  the meantime (SQLite behaves the same way).
 - A group-commit leader still waits for the writer role (or for another
   writer to promote its frames) while an autocommit statement of the next
   writer runs; only retained leases promote pending batches on entry.

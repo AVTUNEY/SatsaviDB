@@ -64,6 +64,17 @@ second file failed "another connection owns this database's writer role").
 Keys now come from `DatabasePathKey.For`: the full path, upper-cased only on Windows and on macOS volumes
 that report themselves case-insensitive (`pathconf _PC_CASE_SENSITIVE`). Dictionaries compare `Ordinal`.
 
+### W1c.5 Rollback-mode writers hold PENDING while waiting for EXCLUSIVE
+`DefaultFile.Lock` went from RESERVED straight to EXCLUSIVE, and a failed attempt released everything above
+RESERVED, so new readers kept acquiring SHARED between the writer's retries. With overlapping readers the
+writer never saw zero readers and its commit failed with `Busy` ("commit failed: Busy",
+`RollbackWriterStarvationTests`). SQLite takes PENDING first and keeps it while existing readers drain.
+
+Now a RESERVED holder asking for EXCLUSIVE first takes PENDING in both `FileLockTable` and
+`CrossProcessFileLock` and keeps it when EXCLUSIVE is refused; new SHARED requests fail with `Busy` until the
+writer finishes. `Pager.Begin` drops back to RESERVED when `BEGIN EXCLUSIVE` gives up, so a failed begin does
+not keep blocking readers.
+
 ## Consequences
 - One extra WAL fsync per non-empty checkpoint. Under FULL/EXTRA the WAL is already synced at commit, so
   the fsync finds no dirty data. Checkpoints are off the commit path except for inline autocheckpoints
