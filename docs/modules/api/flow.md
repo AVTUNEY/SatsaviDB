@@ -106,8 +106,11 @@ row fails the open with `Corrupt`. Unknown row types are ignored
 - `AcquireWriterGate`: only a `Busy` from `AcquireCrossProcessWriter` becomes
   "another process owns this database's writer role"; the WAL hard-limit
   `Busy` from `ApplyWalBackpressure` propagates unchanged.
-- Scripts (`TryExecuteScriptNonQuery`) refresh the read snapshot first and
-  rethrow each statement's `ErrorCode`/`ExtendedErrorCode`.
+- Scripts (`TryExecuteScriptNonQuery`) refresh the read snapshot before compiling
+  each statement and invalidate caches after each one, exactly like a standalone
+  command, so a later statement sees another connection's DDL committed in
+  between (`ScriptSnapshotRefreshTests`); they rethrow each statement's
+  `ErrorCode`/`ExtendedErrorCode`.
 - SQL `BEGIN`/`COMMIT`/`ROLLBACK` (`TryExecuteTclDirectNonQuery`) map the API's
   `InvalidOperationException` to SQLite's message with `ResultCode.Error` and
   keep it as `InnerException`.

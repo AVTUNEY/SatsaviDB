@@ -6,24 +6,47 @@ namespace SatsaviDB.Tests;
 internal sealed class SharedLockHookVfs(IVirtualFileSystem inner) : IVirtualFileSystem
 {
     private Action? _pending;
+    private int _locksToSkip;
 
     public bool Fired { get; private set; }
     public string Name => "shared-lock-hook-" + inner.Name;
     public int MaxPathLength => inner.MaxPathLength;
 
-    public void ArmOnce(Action action)
+    public void ArmOnce(Action action, int skipSharedLocks = 0)
     {
         Fired = false;
+        _locksToSkip = skipSharedLocks;
         _pending = action;
     }
 
     public void BeforeSharedLock()
     {
+        if (Volatile.Read(ref _pending) == null)
+            return;
+        if (_locksToSkip > 0)
+        {
+            _locksToSkip--;
+            return;
+        }
+
         Action? action = Interlocked.Exchange(ref _pending, null);
         if (action == null)
             return;
         Fired = true;
         action();
+    }
+
+    public static SatsaviConnection Open(string path, SharedLockHookVfs vfs)
+    {
+        SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
+        try
+        {
+            return DbHelper.OpenFile(path);
+        }
+        finally
+        {
+            SatsaviConnection.VirtualFileSystemFactory = null;
+        }
     }
 
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
