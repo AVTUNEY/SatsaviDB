@@ -96,13 +96,8 @@ internal static partial class DmlCompiler
         for (int i = 0; i < allIndexes.Count; i++)
         {
             var idx = allIndexes[i];
-            bool match = false;
-            for (int j = 0; j < idx.ColumnExprs.Count; j++)
-                if (idx.ColumnExprs[j] != null) { match = true; break; }
-            if (!match)
-                for (int j = 0; j < idx.Columns.Count; j++)
-                    if (changedValueColSet.Contains(idx.Columns[j])) { match = true; break; }
-            if (match) updIndexes.Add(idx);
+            if (IndexDependsOnAnyColumn(idx, changedValueColSet))
+                updIndexes.Add(idx);
         }
         const int updIdxBase = 100;
         for (int ii = 0; ii < updIndexes.Count; ii++)
@@ -236,34 +231,10 @@ internal static partial class DmlCompiler
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                 updatedCols: updatedColNames);
             for (int ii = 0; ii < updIndexes.Count; ii++)
-            {
-                var idx2 = updIndexes[ii];
-                int nKeyCols = idx2.Columns.Count;
-                int oldKeyReg = ctx.AllocTemp(nKeyCols + 1);
-                for (int ki = 0; ki < nKeyCols; ki++)
-                {
-                    int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
-                    if (colIdx2 < 0 || colIdx2 >= nUpdCols2) colIdx2 = 0;
-                    b.AddOp2(Opcode.SCopy, oldRowBase2 + colIdx2, oldKeyReg + ki);
-                }
-                b.AddOp2(Opcode.SCopy, rowidReg, oldKeyReg + nKeyCols);
-                b.AddOp3(Opcode.IdxDelete, updIdxBase + ii, oldKeyReg, nKeyCols);
-            }
+                EmitIndexEntryWrite(Opcode.IdxDelete, updIdxBase + ii, updIndexes[ii], oldRowBase2, nUpdCols2, rowidReg, ctx, table, upd.Table);
             EmitPositionedUpdateInsert(b, cursor, recReg2, rowidReg);
             for (int ii = 0; ii < updIndexes.Count; ii++)
-            {
-                var idx2 = updIndexes[ii];
-                int nKeyCols = idx2.Columns.Count;
-                int newKeyReg = ctx.AllocTemp(nKeyCols + 1);
-                for (int ki = 0; ki < nKeyCols; ki++)
-                {
-                    int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
-                    if (colIdx2 < 0 || colIdx2 >= nUpdCols2) colIdx2 = 0;
-                    b.AddOp2(Opcode.SCopy, newRowBase2 + colIdx2, newKeyReg + ki);
-                }
-                b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
-                b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
-            }
+                EmitIndexEntryWrite(Opcode.IdxInsert, updIdxBase + ii, updIndexes[ii], newRowBase2, nUpdCols2, rowidReg, ctx, table, upd.Table);
             TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                 updatedCols: updatedColNames);
@@ -320,19 +291,7 @@ internal static partial class DmlCompiler
                         b.AddOp2(Opcode.SCopy, baseReg + si, newRowBase + colIdxU);
                 }
                 for (int ii = 0; ii < updIndexes.Count; ii++)
-                {
-                    var idx2 = updIndexes[ii];
-                    int nKeyCols = idx2.Columns.Count;
-                    int oldKeyReg = ctx.AllocTemp(nKeyCols + 1);
-                    for (int ki = 0; ki < nKeyCols; ki++)
-                    {
-                        int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
-                        if (colIdx2 < 0 || colIdx2 >= nUpdCols) colIdx2 = 0;
-                        b.AddOp2(Opcode.SCopy, oldRowBase + colIdx2, oldKeyReg + ki);
-                    }
-                    b.AddOp2(Opcode.SCopy, rowidReg, oldKeyReg + nKeyCols);
-                    b.AddOp3(Opcode.IdxDelete, updIdxBase + ii, oldKeyReg, nKeyCols);
-                }
+                    EmitIndexEntryWrite(Opcode.IdxDelete, updIdxBase + ii, updIndexes[ii], oldRowBase, nUpdCols, rowidReg, ctx, table, upd.Table);
                 b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
                 EmitCheckConstraints(table, newRowBase, upd.Table, ctx, b, schema);
                 if (table != null && table.IsStrict)
@@ -342,26 +301,7 @@ internal static partial class DmlCompiler
                     updatedCols: updatedColNames);
                 EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
                 for (int ii = 0; ii < updIndexes.Count; ii++)
-                {
-                    var idx2 = updIndexes[ii];
-                    int nKeyCols = idx2.Columns.Count;
-                    int newKeyReg = ctx.AllocTemp(nKeyCols + 1);
-                    var exprCtx = new CompileContext(ctx) { RowBaseReg = newRowBase, RowTable = table, RowTableName = upd.Table };
-                    for (int ki = 0; ki < nKeyCols; ki++)
-                    {
-                        var colExpr = ki < idx2.ColumnExprs.Count ? idx2.ColumnExprs[ki] : null;
-                        if (colExpr != null)
-                            ExprCompiler.Compile(colExpr, newKeyReg + ki, exprCtx);
-                        else
-                        {
-                            int colIdx2 = ki < idx2.ColumnIndexes.Count ? idx2.ColumnIndexes[ki] : ki;
-                            if (colIdx2 < 0 || colIdx2 >= nUpdCols) colIdx2 = 0;
-                            b.AddOp2(Opcode.SCopy, newRowBase + colIdx2, newKeyReg + ki);
-                        }
-                    }
-                    b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
-                    b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
-                }
+                    EmitIndexEntryWrite(Opcode.IdxInsert, updIdxBase + ii, updIndexes[ii], newRowBase, nUpdCols, rowidReg, ctx, table, upd.Table);
                 EmitForeignKeyUpdateCheck(upd.Table, rowidReg, rowidReg, ctx, b, schema);
                 TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,

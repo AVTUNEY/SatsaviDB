@@ -214,15 +214,13 @@ internal static class SchemaObjectFactory
             IsAutoIndex = true,
         };
         foreach (string column in columns)
-        {
-            index.Columns.Add(column);
-            index.ColumnIndexes.Add(table.ColumnIndex(column));
-            index.Descending.Add(false);
-            index.ColumnExprs.Add(null);
-        }
+            index.TryAddIndexedColumn(table, AutoIndexColumn(column));
 
         return index;
     }
+
+    private static IndexedColumn AutoIndexColumn(string columnName)
+        => new() { Expr = new Expr { Kind = ExprKind.Column, Name = columnName } };
 
     private static void AddSelectColumns(TableInfo table, Select select, DatabaseSchema schema)
     {

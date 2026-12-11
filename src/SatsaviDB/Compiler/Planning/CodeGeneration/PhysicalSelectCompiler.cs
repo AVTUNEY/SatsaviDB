@@ -10,7 +10,7 @@ internal static partial class PhysicalSelectCompiler
     private const ushort NotExistsExistsOnly = 0x01;
     private const ushort NotExistsPayloadCache = 0x02;
     private const ushort NotExistsPayloadCacheOnRepeat = 0x04;
-    private const string CompilerMarker = "physical-plan compiler";
+    private const string CompilerMarker = "general select compiler";
 
     internal static void EmitSelect(
         Select sel,
@@ -210,7 +210,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     return;
                 }
-                else if (TryCompilePhysicalRowidRange(
+                else if (!sel.Distinct && TryCompilePhysicalRowidRange(
                     sel,
                     resultShape,
                     qplan,
@@ -224,9 +224,10 @@ internal static partial class PhysicalSelectCompiler
                 {
                     return;
                 }
-                else if (qplan.Type == QueryPlan.PlanType.IndexEquality ||
-                         qplan.Type == QueryPlan.PlanType.IndexRange ||
-                         qplan.Type == QueryPlan.PlanType.IndexIsNull)
+                else if (!sel.Distinct &&
+                         (qplan.Type == QueryPlan.PlanType.IndexEquality ||
+                          qplan.Type == QueryPlan.PlanType.IndexRange ||
+                          qplan.Type == QueryPlan.PlanType.IndexIsNull))
                 {
                     if (TryCompilePhysicalIndexAccess(indexCodegen))
                     {
@@ -234,7 +235,7 @@ internal static partial class PhysicalSelectCompiler
                         return;
                     }
                 }
-                else if (qplan.Type == QueryPlan.PlanType.IndexMultiPoint)
+                else if (qplan.Type == QueryPlan.PlanType.IndexMultiPoint && !sel.Distinct)
                 {
                     if (TryCompilePhysicalIndexMultiPoint(indexCodegen))
                     {
@@ -662,7 +663,7 @@ internal static partial class PhysicalSelectCompiler
             else if (canSkipSorter)
             {
                 int directBaseReg = ctx.AllocTemp(Math.Max(nCols, 1));
-                if (offsetReg >= 0)
+                if (offsetReg >= 0 && !sel.Distinct)
                 {
                     int dontSkipL = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL);
@@ -681,7 +682,8 @@ internal static partial class PhysicalSelectCompiler
                     skipLabel,
                     ctx,
                     b,
-                    allowCachedThenCompiled: true);
+                    allowCachedThenCompiled: true,
+                    offsetAfterDistinctReg: sel.Distinct ? offsetReg : -1);
 
                 int limitHitLabel = -1;
                 if (limitReg >= 0)
@@ -695,6 +697,8 @@ internal static partial class PhysicalSelectCompiler
                 EmitPhysicalDirectJoinLoopTail(new PhysicalDirectJoinTailContext
                 {
                     Sel = sel,
+                    DistinctSetReg = sel.Distinct ? distinctSetReg : -1,
+                    DistinctKeyReg = distinctKeyReg,
                     Builder = b,
                     CompileCtx = ctx,
                     ResultExprs = resultExprs,
@@ -727,7 +731,7 @@ internal static partial class PhysicalSelectCompiler
             else
             {
 
-                if (offsetReg >= 0)
+                if (offsetReg >= 0 && !sel.Distinct)
                 {
                     int dontSkipL = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, offsetReg, dontSkipL);
@@ -746,7 +750,8 @@ internal static partial class PhysicalSelectCompiler
                     skipLabel,
                     ctx,
                     b,
-                    allowCachedThenCompiled: false);
+                    allowCachedThenCompiled: false,
+                    offsetAfterDistinctReg: sel.Distinct ? offsetReg : -1);
 
                 int limitHitLabel = -1;
                 if (limitReg >= 0)
@@ -760,6 +765,8 @@ internal static partial class PhysicalSelectCompiler
                 EmitPhysicalDirectJoinLoopTail(new PhysicalDirectJoinTailContext
                 {
                     Sel = sel,
+                    DistinctSetReg = sel.Distinct ? distinctSetReg : -1,
+                    DistinctKeyReg = distinctKeyReg,
                     Builder = b,
                     CompileCtx = ctx,
                     ResultExprs = resultExprs,

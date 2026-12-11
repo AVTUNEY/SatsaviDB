@@ -195,13 +195,8 @@ internal static partial class DdlCompiler
 
         foreach (var ic in ci.Columns)
         {
-            bool isExpr = ic.Expr != null && ic.Expr.Kind != ExprKind.Column;
-            string colName = isExpr ? "" : (ic.Expr?.Name ?? "");
-            idx.Columns.Add(colName);
-            int colIdx = isExpr ? -1 : table.ColumnIndex(colName);
-            idx.ColumnIndexes.Add(colIdx < 0 ? 0 : colIdx);
-            idx.Descending.Add(ic.Desc);
-            idx.ColumnExprs.Add(isExpr ? ic.Expr : null);
+            if (!idx.TryAddIndexedColumn(table, ic))
+                throw new SatsaviDB.SatsaviException($"no such column: {ic.Expr?.Name}", ResultCode.Error);
         }
 
         idx.WhereExpr = ci.Where;
@@ -235,9 +230,9 @@ internal static partial class DdlCompiler
 
         for (int ci2 = 0; ci2 < nCols; ci2++)
         {
-            var icol = ci.Columns[ci2];
-            if (icol.Expr != null && icol.Expr.Kind != ExprKind.Column)
-                ExprCompiler.Compile(icol.Expr, colsBase + ci2, ctx2);
+            var columnExpr = idx.ColumnExprs[ci2];
+            if (columnExpr != null)
+                ExprCompiler.Compile(columnExpr, colsBase + ci2, ctx2);
             else
                 ExprCompiler.EmitTableColumnRead(b, tblCsr, idx.ColumnIndexes[ci2], table, colsBase + ci2);
         }
@@ -248,7 +243,7 @@ internal static partial class DdlCompiler
         {
             int condReg = ctx2.AllocTemp();
             ExprCompiler.Compile(idx.WhereExpr, condReg, ctx2);
-            skipIdxInsert = b.AddOp3(Opcode.IfNot, condReg, 0, 1);
+            skipIdxInsert = b.AddOp3(Opcode.IfNot, condReg, 0, 0);
         }
 
         b.AddOp3(Opcode.IdxInsert, idxCsr, colsBase, nCols);

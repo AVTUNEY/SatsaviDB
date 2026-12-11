@@ -16,23 +16,24 @@
 | `QueryPlan` | `SqlCompilerQueryPlanning.cs` | Chosen access path: `Type`, `IndexName`, bounds, `IndexPrefixTerms`, `InValues`, `LikePrefixes`, `UsedTerms`, `RemainingTerms` |
 | `QueryPlanningHelpers` | `SqlCompilerQueryPlanning.cs` | `CollectWhereTerms`, `IsIntegerPrimaryKey`, `TryGetRowidJoinProbe`, `ExprRefsOnlyOuterCursors` |
 | `AccessPathPlanner` | `AccessPathPlanner.cs` | Tier-2 single-table chooser (`Plan`) |
+| `IndexUsability` | `IndexUsability.cs` | Which indexes a path may use: `IsFullColumnIndex`, `HasExpressionColumns`, `IsPartialPredicateImplied` |
 | `TableAccessEmitter`, `IndexAccessEmitter` | `PhysicalPlanCompiler.TableAccess.cs`, `.IndexAccess.cs` | Tier-1 projection emitters per `AccessKind` |
 | `CoveringIndexPlanner`, `CoveringIndexAnalyzer`, `CoveringIndexOpener`, `CoveredResidualEmitter` | `PhysicalPlanCompiler.Covering*.cs`, `.CoveredResidualEmitter.cs` | Tier-1 covering-index substitution and index-only residual checks |
 | `PhysicalSelectCompiler` access partials | `PhysicalSelectCompiler.IndexCompilation.cs`, `.RowidCompilation.cs`, `.CoveredIndexCompilation.cs`, `.AccessPlanning.cs`, `.PredicatePlanning.cs`, `.IndexedGroupCompilation.cs` | Tier-2 emitters and outer-table access for joins |
 
 ## QueryOptimizer rewrite order (`QueryOptimizer.Optimize`)
 
-1. `InlineSingleUseCtes`: a non-recursive CTE referenced exactly once in the top-level FROM becomes a derived table. Only top-level FROM items are counted.
+1. `InlineSingleUseCtes`: a non-recursive CTE referenced exactly once in the top-level FROM, and nowhere else (subqueries, JOIN ON, other FROM subqueries; `ReferencedOutsideTopLevelFrom`), becomes a derived table.
 2. `ExpandViewReferences`.
 3. `FlattenSimpleDerivedTables` (derived table without DISTINCT/GROUP BY/ORDER BY/LIMIT/CTEs/windows; `CanFlattenSimpleDerivedTable`).
 4. `PushPredicatesIntoDerivedSubqueries`.
 5. `FlattenAggregateDerivedJoins`.
 6. `CollapseSingleDerivedWrappers`.
-7. `FlattenNonCorrelatedSubqueries` -> `OptimizeWhereExpr`: strips DISTINCT from `IN (SELECT DISTINCT ...)` without LIMIT; when `caseSensitiveLike`, rewrites `col LIKE 'pre%'` to `col >= 'pre' AND col < 'pre~'` (`OptimizeLikeExpr`, `ClauseOptimizer.ConvertLikePrefixToRange`).
+7. `FlattenNonCorrelatedSubqueries` -> `OptimizeWhereExpr`: strips DISTINCT from `IN (SELECT DISTINCT ...)` without LIMIT. LIKE is never rewritten into a range (the old `'pre~'` upper bound lost rows and numbers); LIKE-prefix index plans are built by the planners, only for columns with TEXT affinity (`QueryPlanningHelpers.HasTextAffinity`), with `IncrementString` upper bounds under `case_sensitive_like` and ASCII case variants otherwise.
 8. `HoistScalarSubqueries`: renames uncorrelated scalar subqueries in WHERE to `_hoisted_scalar_N`.
 9. `OptimizeInSubqueries`: single-table outer query; rewrites one `IN (SELECT unique_col ...)` or `EXISTS` on a unique column into an extra FROM item.
 10. `PushGroupKeyHavingToWhere`: single plain table; HAVING built only from group-key columns, literals and simple operators moves to WHERE.
-11. `NormalizeGroupByWithoutAggregates`: GROUP BY without aggregates, HAVING, windows, compound -> `Distinct = true`, `GroupBy = null`.
+11. `NormalizeGroupByWithoutAggregates`: GROUP BY without aggregates, HAVING, windows, compound, whose result columns are exactly the group keys (same set of `ExprToSql` texts in both directions) -> `Distinct = true`, `GroupBy = null`. If a group key is not projected (`SELECT a ... GROUP BY a, b`) the GROUP BY is kept, because DISTINCT would merge groups.
 12. `ReorderPredicates`: `ClauseOptimizer.ReorderAndPredicates` sorts AND conjuncts by `EstimatePredicateCost`.
 
 Most steps mutate the passed `Select` (for example `PushGroupKeyHavingToWhere` assigns `select.Where`/`select.Having`).
@@ -40,7 +41,7 @@ Most steps mutate the passed `Select` (for example `PushGroupKeyHavingToWhere` a
 ## Flow: `AccessPathPlanner.Plan` (tier 2)
 
 1. If the table has a column where `IsIntegerPrimaryKey` (`PrimaryKey` and type starts with `INT`): first `=` term on it -> `RowidEquality`; else first lower and first upper bound -> `RowidRange`. This wins unconditionally over any index.
-2. Otherwise, for each index on the table (skipping partial indexes unless `PartialIndexCompatible`): build a composite prefix plan (`TryBuildCompositeIndexPlan`) and a single-column plan (`TryBuildSingleColumnIndexPlan`). Single-column priority: `=` > `IN` (all literal/param values) > `IS NULL` > range > LIKE prefix. Expression indexes match terms by lower-cased `ExprSql`.
+2. Otherwise, for each index on the table (skipping partial indexes unless `IndexUsability.IsPartialPredicateImplied`): build a composite prefix plan (`TryBuildCompositeIndexPlan`) and a single-column plan (`TryBuildSingleColumnIndexPlan`). Single-column priority: `=` > `IN` (all literal/param values) > `IS NULL` > range > LIKE prefix. Expression indexes match terms by lower-cased `ExprSql`.
 3. Score: without statistics a fixed table (`ScoreIndexPlan`: equality 1000 minus 100 per prefix column, multi-point 1200, IS NULL 1400, range 2000, LIKE 2200). With statistics, `ScoreIndexPlanWithStatistics` estimates rows from `AverageRowsPerPrefix`, literal range sampling over `IndexInfo.Entries` (`TryEstimateLiteralRangeRows`, only when `StorageCurrent`), plus type and residual penalties. Lowest score wins.
 4. Terms consumed by the path go to `UsedTerms`; other extracted terms stay in `RemainingTerms`. Conjuncts that are not `WhereTerm`s (OR, arithmetic, subqueries) are not in either list; `MarkUntrackedResidualIfNeeded` (`PhysicalSelectCompiler.PlanningUtilities.cs`) adds a synthetic remaining term so emitters know a residual exists.
 5. Emitters re-derive the residual with `RemovePlannedAccessTerms` (tier 2) or `BuildResidualPredicate` (tier 1): every top-level conjunct that textually matches a used term is dropped; the rest is evaluated per row.
@@ -49,8 +50,22 @@ Tier 1 does not use `AccessPathPlanner`; its access path comes from `LogicalPhys
 
 ## Invariants
 
+- Partial indexes (SQLite rule, conservative syntactic form): an index with a `WhereExpr` may be used only
+  when `IndexUsability.IsPartialPredicateImplied` holds. Every AND conjunct of the index predicate must equal a
+  `WhereTerm` of the query (same column, operator and literal value; `IN` lists and `BETWEEN` compared term by
+  term; bound parameters, function terms, LIKE and any explicit `COLLATE` never match), or be `col IS NOT NULL`
+  with a query term on `col` that rejects NULL (`=`, `<`, `<=`, `>`, `>=`, `IN`, LIKE prefix). Paths with no
+  WHERE (full ordered scans, DISTINCT skip-scan, unfiltered streaming GROUP BY, the `IN`/`EXISTS` uniqueness
+  proof in `QueryOptimizer.IsUniqueSingleColumn`) use only `IsFullColumnIndex` indexes.
+- Collation: index b-trees are ordered and compared in BINARY order. `IndexInfo.TryAddIndexedColumn` (used by `CREATE INDEX`, UNIQUE auto-indexes and schema load) stores a column whose effective collation (explicit `COLLATE` in the index, else the column's declared collation) is not BINARY as an expression column (`ColumnExprs[i]` = the collated column reference), so no planner uses it for seeks, ranges, ordering or grouping; it is still maintained. On the query side a comparison, IN, or BETWEEN with an explicit non-BINARY `COLLATE` on any operand is not a `WhereTerm` (`TryExtractColTerm`), tier 1 ignores collated operands (`IsColumn`, `IsComparableLiteral`) and collated ORDER BY / GROUP BY keys (`IsBinaryOrderColumn`), and tier-2 order helpers require `IsBinaryColumnReference`.
+- Expression index columns store `ColumnIndexes[i] = -1` and `Columns[i] = ""`, so column-based matchers never
+  pick them; tier 1 skips any index with an expression column. Only `AccessPathPlanner` uses them, matching
+  `ExprSql` text.
+
 - Used terms are assumed to be fully enforced by the seek/stop opcodes, so they are not re-checked (`RemovePlannedAccessTerms`, `EmitResidualPredicate`). Any mismatch between index comparison and SQL comparison (NULL, affinity, collation) therefore returns wrong rows.
-- NULL keys are skipped only by some emitters: tier-2 equality seeks and both multi-point projection emitters emit `IsNull keyReg -> skip` before `SeekGE` (`PhysicalSelectCompiler.IndexCompilation.cs`, `IndexAccessEmitter.EmitIndexMultiPointProjection`). `FilteredAggregateEmitter.TryEmitIndexedCountStar` (equality) and `FilteredAggregateEmitter.EmitIndexMultiPoint` do not, and no range emitter checks bounds or skips NULL entries.
+- Range emitters do not skip NULL index keys or check NULL bound values, so the planners only mark a range bound as used (enforced by the index, dropped from the residual) when it cannot let such rows through: a lower bound is used only if its value is a non-NULL literal (`QueryPlanningHelpers.IsNonNullLiteral`); an upper bound only if it is a non-NULL literal and a lower bound exists, because NULL keys sort first and an upper-bound-only scan starts at them. Other bounds still position the scan but stay in `RemainingTerms`, so the WHERE re-checks every row (`AccessPathPlanner.AddEnforcedRangeTerms`, `LogicalPhysicalPlanBuilder.TryBuildIndexPrefixPlan`). A comparison with a NULL literal (`n = NULL`, `n > NULL`) is never a `WhereTerm` (`TryExtractColTerm`, tier-1 `IsComparableLiteral`).
+- IN-list values are normalised once at plan time by `QueryPlanningHelpers.TryBuildDistinctInValues` (both planners): NULL literals are dropped, literals equal as index keys (`12`, `12.0`) are kept once, and a list with a bound parameter is only used when it has a single value (parameters cannot be de-duplicated at compile time). Every multi-point emitter loops over the values once, so duplicates returned rows twice. Tier 1 also sorts literal values (`LiteralExprComparer`), which is what lets it report index order for a multi-point scan.
+- Equality seeks on a bound parameter rely on the emitter skipping a NULL key: tier-2 equality seeks, both multi-point projection emitters and `FilteredAggregateEmitter.TryEmitIndexedCountStar` emit `IsNull key -> exit` before seeking.
 - `IsIntegerPrimaryKey` is the rowid-alias test everywhere in planning; it does not check `WithoutRowid` (only `ChooseJoinKind` and `TryGetRowidJoinProbe` do).
 
 ## Process-wide state
@@ -68,14 +83,13 @@ None.
 
 ## Known issues and risks
 
+- **Collation outside planning.** With or without an index, `r = 'x'` on a `COLLATE RTRIM` column ignores trailing spaces only partly, `name IN ('abc')` on a NOCASE column compares BINARY, and DISTINCT / GROUP BY on a NOCASE column keep case variants apart (expression evaluation and de-duplication, not planning). A UNIQUE index on a NOCASE column enforces BINARY uniqueness.
+
 All reproduced with the Release build unless marked.
 
-- **GROUP BY to DISTINCT drops rows.** `NormalizeGroupByWithoutAggregates` only checks that each output column is a group key, not that each group key is output. `SELECT a FROM g GROUP BY a, b` on rows (1,1),(1,2),(2,1) returns `1, 2`; SQLite returns `1, 1, 2`.
-- **Upper-bound-only index ranges return NULLs.** With an index on `n` and two NULL rows, `SELECT id FROM t WHERE n <= 13` returns ids 4,5 (NULL) as well as 1,2; `count(*) WHERE n < 20` returns 4 instead of 2. Range emitters start with `Rewind`/`SeekGE` from the index start and never skip NULL keys (`PhysicalPlanCompiler.EmitIndexRangePosition`, `PhysicalSelectCompiler.TryCompilePhysicalIndexAccess`, `FilteredAggregateEmitter.TryEmitIndexedCountStar`). Bound values are also not NULL-checked.
-- **IN-list duplicates.** `WHERE n IN (12, 12, 13)` with an index returns row 1 twice; `IN (12.0, 12)` likewise. `IndexAccessEmitter.EmitIndexMultiPointProjection`, `PhysicalSelectCompiler.TryCompilePhysicalIndexMultiPoint` and `FilteredAggregateEmitter.EmitIndexMultiPoint` loop over `InValues` with no de-duplication; `count(*) ... IN (12,12,13)` returns 3. `OpenPhysicalOuterInValueCursor` (joins) and `PlanGroupedAggregateOuterAccess` insert each value into an ephemeral table under a new rowid, so they keep duplicates too (not reproduced).
-- **Collation ignored by index seeks.** Column `name TEXT COLLATE NOCASE` with rows 'Abc','abc': `WHERE name = 'abc'` returns 2 rows by scan, 1 row after `CREATE INDEX ... (name)`. Neither `AccessPathPlanner` nor `IndexInfo` models collation.
-- **LIKE rewrite under `case_sensitive_like`.** `OptimizeLikeExpr` turns `LIKE 'ab%'` into `>= 'ab' AND < 'ab~'`. With the pragma on, rows 'ab~x' and 'abé' are lost, and `n LIKE '12%'` on an INTEGER column returns nothing (SQLite matches 123, 124). `DetectLikePrefix` also treats `\` as an escape although LIKE has no default escape.
+- **`DetectLikePrefix` treats `\` as an escape** although LIKE has no default escape (not changed).
 - **`ExprSideMatchesWhereTerm` treats `rowid` as column `id`.** A `rowid = v` conjunct is considered enforced by any used term on a column named `id` with the same value text (`PhysicalSelectCompiler.PredicatePlanning.cs`). Unverified whether a reachable query loses that residual.
 - **`IsIntegerPrimaryKey` accepts `INT PRIMARY KEY`.** SQLite treats only `INTEGER PRIMARY KEY` as a rowid alias. Probing `CREATE TABLE ip(id INT PRIMARY KEY, v)` showed rowid equal to `id`, so storage is consistent with the planner here; the divergence is from SQLite, not internal.
 - **Rowid paths win unconditionally.** `id > 5 AND email = 'x'` takes `RowidRange` even when a unique index on `email` exists (`AccessPathPlanner.Plan`). Performance only.
-- **Inlined CTE still referenced in a subquery.** `WITH x AS (...) SELECT a FROM x WHERE a IN (SELECT a FROM x)` fails with "no such table: x": `InlineSingleUseCtes` counts only top-level FROM references, then sets `select.Ctes = null`.
+- **`OptimizeInSubqueries` and self-joins.** `TryRewriteUniqueInSubqueryToJoin` / `TryRewriteUniqueExistsSubqueryToJoin` decline when the subquery's table name or alias is already used in the outer FROM: `WHERE id IN (SELECT id FROM t WHERE id > 3)` over `t` returned the cross product.
+- **CTE referenced from a subquery.** `WITH x AS (...) SELECT a FROM x WHERE a IN (SELECT a FROM x)` still fails with "no such table: x" although `InlineSingleUseCtes` no longer inlines it: subqueries are compiled as separate statements that do not see the outer CTEs (Sources area).

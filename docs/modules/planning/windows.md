@@ -25,15 +25,15 @@
 All five run inside `TryCompilePhysicalFastPath` before the general path, in the order listed above. Common guards: single base table, no WHERE/GROUP BY/HAVING/DISTINCT/outer ORDER BY/OFFSET/WITH TIES (exact set differs per method), exactly one window expression, plain column arguments. Fast paths that choose an index skip partial indexes (`index.WhereExpr != null`).
 
 ### General path (`TryCompilePhysicalWindowSelect`)
-1. Pick one window specification for the whole query: the first window function found with an OVER ORDER BY supplies `overOrderBy`; the first found with PARTITION BY supplies `partitionBy` (`FindWindowFuncWithOverOrderBy`, `FindWindowFuncWithOverPartition`).
-2. Sorter row layout: the sort keys (partition keys, then window order keys), followed by data columns numbered from 0: non-window result columns, then LAG/LEAD arguments (`lagLeadSorterCols`), then aggregate arguments (`aggWinArgCols`).
+1. Every window function in the SELECT must have the same PARTITION BY and ORDER BY (`EnsureSingleWindowOrdering`, compared as serialized SQL); otherwise compilation fails with "window functions with different PARTITION BY or ORDER BY in one SELECT are not supported". A RANGE/GROUPS frame without a window ORDER BY whose bounds are UNBOUNDED PRECEDING/CURRENT ROW .. CURRENT ROW/UNBOUNDED FOLLOWING covers the whole partition (all rows are peers), so `ExpandUnorderedPeerFrames` replaces it with ROWS UNBOUNDED PRECEDING .. UNBOUNDED FOLLOWING before planning.
+2. Sorter row layout: the sort keys (partition keys, then window order keys; one NULL placeholder key when there are none, `sorterKeySlots`), followed by data columns numbered from 0: non-window result columns, then LAG/LEAD arguments (`lagLeadSorterCols`), then aggregate arguments (`aggWinArgCols`).
 3. Scan the source and insert every row into the window sorter.
 4. Drain in sorted order, tracking partition boundaries; compute ranking functions, LAG/LEAD, NTILE/PERCENT_RANK/CUME_DIST (which need partition row counts), and aggregate windows. With a window ORDER BY, RANGE default frames extend to peers (`EmitRangeForwardPeerScan`, incremental for SUM/COUNT/TOTAL); explicit frames use `EmitFrameWindowAgg`.
 5. If the outer query has ORDER BY, results go through a second sorter.
 
 ## Invariants
 
-- The general path assumes every window function in the SELECT shares one PARTITION BY and one ORDER BY. Nothing enforces or checks this.
+- The general path supports one (PARTITION BY, ORDER BY) pair per SELECT and enforces it. Window AVG is computed as REAL and is NULL when no input value is non-NULL (`ExprCompiler`, window aggregate finalization).
 - Window and aggregate together (`resultShape.IsAggregate`) are not handled here (`TryCompilePhysicalWindowSelect` returns false); they go to the aggregate path.
 
 ## Process-wide state
@@ -53,7 +53,6 @@ All five run inside `TryCompilePhysicalFastPath` before the general path, in the
 ## Known issues and risks
 
 All reproduced with the Release build on `w(id, g, v) = (1,1,30),(2,1,10),(3,2,20)`.
-- **Only the first window spec is used.** `SELECT id, row_number() OVER (ORDER BY v), row_number() OVER (ORDER BY id DESC) FROM w ORDER BY id` returns `(1,3,3),(2,1,1),(3,2,2)`; the second column should be `3,2,1`. Cause: step 1 of the general path.
-- **Unordered window frames are computed as running values.** `sum(v) OVER (PARTITION BY g)` returns `30, 40, 20` instead of `40, 40, 20`; `count(*) OVER (PARTITION BY g)` returns `1, 2, 1` instead of `2, 2, 1`. With no window ORDER BY every row of the partition is a peer, but the peer-extension code in `TryCompilePhysicalWindowSelect` is guarded by `nWinOrderBy > 0`.
-- **`OVER ()` with an outer ORDER BY returns wrong columns.** `SELECT id, sum(v) OVER () FROM w ORDER BY id` returns `(30,1),(10,3),(20,6)`: the first column holds `v` and the second a running sum of `id`. SQLite returns `(1,60),(2,60),(3,60)`. Root cause not isolated; it is in the general path.
+- **Several window specs are rejected**, not computed (one sort pass per spec is not implemented).
+- **Window SUM over only NULL values returns 0**, not NULL: the default-frame and frame accumulators start at integer 0 (`TryCompilePhysicalWindowSelect`, `EmitFrameWindowAgg`). Reproduced for `sum(v) OVER (PARTITION BY g)` with an all-NULL partition and for the leading NULL peers of `sum(v) OVER (ORDER BY v)`.
 - **Weak test coverage.** `WindowDictionaryPoolTests.SelectCompiler_WindowFunctionQuery_ExecutesCorrectly` runs `SUM(amount) OVER (PARTITION BY year)` but asserts only `rows.Count == 3`, so the wrong values above pass.

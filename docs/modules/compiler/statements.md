@@ -85,6 +85,19 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   column definition; DROP COLUMN removes it and rewrites every row. Each
   rewritten text is parsed before anything changes; dependents are rebuilt
   from their new text.
+- Index entries are written only through `DmlCompiler.EmitIndexEntryWrite`
+  (`DmlCompiler.IndexMaintenance.cs`): the key is the table column or the
+  `IndexInfo.ColumnExprs` expression evaluated on the row registers, and a
+  partial index is touched only when its `WhereExpr` is true (false and NULL
+  both skip, `IfNot` P3=0), for insert and delete alike. UPDATE maintains every
+  index with an expression column or a `WhereExpr`, plus column indexes whose
+  columns are assigned (`IndexDependsOnAnyColumn`). `CompileCreateIndex` and
+  REINDEX apply the same predicate and expressions. Unique checks for a partial
+  index only run for rows inside the predicate. INSERT ... SELECT and
+  DEFAULT VALUES maintain indexes too; INSERT ... SELECT with a column list
+  fills only omitted columns with their defaults.
+- `IndexInfo.ColumnIndexes` holds -1 for an expression column; a plain
+  column that does not exist fails with "no such column: X".
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
@@ -185,16 +198,12 @@ All "observed" items were reproduced with the built library.
   `INSERT ... SELECT` (`DmlCompiler.Insert`) is still the hand-written loop
   CTAS used to have: aggregates, DISTINCT, ORDER BY/LIMIT and FROM
   subqueries give wrong rows or a `NullReferenceException` (observed).
-- `CREATE INDEX` on a missing column silently indexes column 0
-  (`colIdx < 0 ? 0 : colIdx`); expression index columns are also stored as
-  column 0 (see logical.md for the wrong results this causes).
-- Partial indexes are maintained as full indexes on INSERT
-  (`EmitIdxInserts`/`EmitIdxConflictChecks` never read `WhereExpr`).
-  Observed: two rows with `a = 1` under
-  `CREATE UNIQUE INDEX uq ON u(a) WHERE a > 100` raise
-  "UNIQUE constraint failed", yet `count(*)` is 2 afterwards.
-- `REINDEX` rebuilds keys from `ColumnIndexes` only, ignoring
-  `ColumnExprs` and `WhereExpr` (`MetadataCompiler.Compile(ReindexStmt)`).
+- `REINDEX` rebuilds expression and partial indexes correctly, but any
+  `REINDEX` leaves the persistent index unloadable: the next
+  `PRAGMA integrity_check` fails with "Cannot materialize persistent index"
+  (observed for a plain one-column index; `MetadataCompiler.Compile(ReindexStmt)`
+  writes record-form `IdxInsert`s after `EphClear`). Unverified which step
+  is wrong.
 - INSERT into a missing table succeeds silently: `table == null` makes
   `rootPage = 1`, so the program opens page 1 (the catalog) for write.
   Observed no error; Unverified what is written. Too few VALUES are also

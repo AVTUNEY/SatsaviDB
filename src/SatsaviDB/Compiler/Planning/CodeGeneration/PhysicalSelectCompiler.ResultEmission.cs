@@ -37,17 +37,21 @@ internal static partial class PhysicalSelectCompiler
             {
                 if (limitReg >= 0)
                     b.AddOp2(Opcode.IfNot, limitReg, skipTarget);
+                int offsetSkipLabel = 0;
                 if (offsetReg >= 0)
                 {
                     int dontSkip = b.MakeLabel();
+                    offsetSkipLabel = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                     b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                    b.AddOp2(Opcode.Goto, 0, skipTarget);
+                    b.AddOp2(Opcode.Goto, 0, offsetSkipLabel);
                     b.ResolveLabel(dontSkip);
                 }
                 b.AddOp2(Opcode.ResultRow, resultBase, nCols);
                 if (limitReg >= 0)
                     b.AddOp2(Opcode.DecrJumpZero, limitReg, skipTarget);
+                if (offsetReg >= 0)
+                    b.ResolveLabel(offsetSkipLabel);
             }
         }
 

@@ -80,6 +80,11 @@ internal static partial class PhysicalSelectCompiler
         return -1;
     }
 
+    internal static bool IsBinaryColumnReference(Expr expr)
+        => expr.Kind == ExprKind.Column &&
+           !string.IsNullOrEmpty(expr.Name) &&
+           IndexInfo.IsBinaryCollation(expr.Collation);
+
     internal static bool TryUseIndexForSingleColumnOrder(
         IndexInfo index,
         List<OrderByItem>? orderBy,
@@ -98,7 +103,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         var expr = orderBy[0].Expr;
-        if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+        if (!IsBinaryColumnReference(expr))
             return false;
         if (!string.Equals(index.Columns[0], expr.Name, StringComparison.OrdinalIgnoreCase))
             return false;
@@ -130,7 +135,7 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < orderBy.Count; i++)
         {
             var expr = orderBy[i].Expr;
-            if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+            if (!IsBinaryColumnReference(expr))
                 return false;
 
             int indexCol = prefixCount + i;
@@ -169,13 +174,16 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         var first = orderBy[0];
-        if (first.Desc || first.Expr.Kind != ExprKind.Column || first.Expr.Name == null)
+        if (first.Desc || !IsBinaryColumnReference(first.Expr))
             return false;
         if (!string.Equals(first.Expr.Name, index.Columns[0], StringComparison.OrdinalIgnoreCase))
             return false;
 
         if (orderBy.Count == 2)
         {
+            if (index.Columns.Count != 1)
+                return false;
+
             var second = orderBy[1];
             if (second.Desc || second.Expr.Kind != ExprKind.Column || second.Expr.Name == null)
                 return false;
@@ -200,7 +208,7 @@ internal static partial class PhysicalSelectCompiler
         return true;
     }
 
-    private sealed class LiteralExprComparer : IComparer<Expr>
+    internal sealed class LiteralExprComparer : IComparer<Expr>
     {
         internal static readonly LiteralExprComparer Instance = new();
 

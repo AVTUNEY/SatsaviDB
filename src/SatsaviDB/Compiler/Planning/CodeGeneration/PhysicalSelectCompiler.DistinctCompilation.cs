@@ -96,7 +96,7 @@ internal static partial class PhysicalSelectCompiler
     {
         foreach (var idx in schema.IndexesForTable(table.Name))
         {
-            if (idx.Columns.Count < distinctColNames.Count)
+            if (idx.Columns.Count < distinctColNames.Count || !IndexUsability.IsFullColumnIndex(idx))
                 continue;
 
             bool colsMatch = true;

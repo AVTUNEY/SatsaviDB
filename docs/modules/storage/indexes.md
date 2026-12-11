@@ -55,7 +55,7 @@ Two storage shapes are supported, chosen by the cursor's root page type:
 |--------|--------------|
 | `Upsert(cursor, keys, rowid)` | Encode and insert (replaces an equal key) |
 | `Delete(cursor, keys, rowid)` | Seek exact record; `NotFound` if absent |
-| `SeekPrefix(cursor, index, regs, base, count, strictGreater, out found)` | Lower-bound seek on an encoded prefix; for strict-greater on an ascending integer last column, seeks the successor value instead of walking duplicates |
+| `SeekPrefix(cursor, index, regs, base, count, strictGreater, out found)` | Lower-bound seek on an encoded prefix; for strict-greater on an ascending integer last column with magnitude below 2^52 it seeks the next double above the integer (`Math.BitIncrement`) instead of walking duplicates. Seeking integer + 1 would skip REAL keys between the two integers (`n > 12` lost 12.5) |
 | `HasPrefixConflict(cursor, index, keys, excludedRowid, out conflict)` | UNIQUE check: seek the prefix, conflict if an equal prefix belongs to another rowid |
 | `ReadCurrent`, `ReadCurrentRowid`, `CompareCurrentPrefix*` | Decode the current entry, using the local payload span without copying when possible |
 | `Load` / `LoadBounded(maxEntries)` | Clear `index.Entries` and rebuild it in sorted order from the B-tree; `LoadBounded` stops and calls `index.MarkStorageStale()` past the limit; on success `MarkStorageCurrent()` and `InvalidateExactKeyCache()` |

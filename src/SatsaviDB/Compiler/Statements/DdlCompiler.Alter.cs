@@ -484,15 +484,7 @@ internal static partial class DdlCompiler
         index.Descending.Clear();
         index.ColumnExprs.Clear();
         foreach (var column in definition.Columns)
-        {
-            bool isExpr = column.Expr != null && column.Expr.Kind != ExprKind.Column;
-            string columnName = isExpr ? "" : (column.Expr?.Name ?? "");
-            index.Columns.Add(columnName);
-            int position = isExpr ? -1 : table.ColumnIndex(columnName);
-            index.ColumnIndexes.Add(position < 0 ? 0 : position);
-            index.Descending.Add(column.Desc);
-            index.ColumnExprs.Add(isExpr ? column.Expr : null);
-        }
+            index.TryAddIndexedColumn(table, column);
 
         index.WhereExpr = definition.Where;
     }

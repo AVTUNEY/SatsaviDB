@@ -45,15 +45,18 @@ See [README.md](README.md#end-to-end-flow) for the full ordered lists. Rules tha
 7. Output: sorter insert (with optional `SorterCheck`/`SorterCheckColumnProduct` top-K pruning for literal LIMIT without OFFSET/WITH TIES), or direct projection with OFFSET countdown, DISTINCT via `MakeRecord`/`EphHas`/`EphAdd`, and `DecrJumpZero` on the limit.
 8. Loop tails (`EmitPhysicalDirectJoinLoopTail`, `EmitPhysicalOrderedJoinLoopTail`) emit LEFT JOIN null rows and `Next`; the non-sorter, non-skip branch also emits FULL JOIN unmatched rows.
 
+### DISTINCT over several index ranges
+Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitted row loop, so the unrolled multi-point and LIKE-prefix emitters would get one set per value; `TryCompile` rejects DISTINCT for those access kinds. Tier 2's `TryCompilePhysicalIndexMultiPoint` has no DISTINCT handling and is skipped for DISTINCT queries.
+
 ### LIMIT/OFFSET conventions
 - Tier 1 only compiles LIMIT/OFFSET that are non-negative integer literals and refuses `WITH TIES` (`CanCompileSimpleLimit`). When a sorter is used, limit/offset are applied in `EmitSortDrain` instead of per row.
-- Tier 2 compiles any expression into registers. OFFSET is counted down before the DISTINCT check (see known issues).
+- Tier 2 compiles any expression into registers. With DISTINCT, OFFSET is counted down after the de-duplication check (`EmitPhysicalDirectProjectionResult` `offsetAfterDistinctReg`, also in `EmitPhysicalDirectOuterNullResult`, which now de-duplicates LEFT JOIN null rows too). The single-table rowid-range, index and multi-point shortcuts have no DISTINCT handling and are skipped for DISTINCT queries; tier 1 rejects unsorted DISTINCT with OFFSET.
 
 ## Invariants
 
 - Every emitter starts with `Init`, jumps to a `Transaction`, and ends with `Halt` plus `SetNumCols`/`SetColName` (`EmitProgramHeader`, `EmitPhysicalResultMetadata`).
 - Tier-1 emitters use fixed cursor numbers (table 0, index 1, sorter 2). Tier-2 allocates cursors from `cursorCount`.
-- Both tiers emit `Noop` with P4 `"physical-plan compiler"` (`PhysicalPlanCompiler.Marker`, `PhysicalSelectCompiler.CompilerMarker`).
+- Tier 1 emits `Noop` with P4 `"physical-plan compiler"` (`PhysicalPlanCompiler.Marker`), tier 2 `"general select compiler"` (`PhysicalSelectCompiler.CompilerMarker`).
 - Column names: tier 1 uses `Alias ?? ExprToSql(expr)` per column; tier 2 uses `EmitPhysicalResultMetadata` from the expanded result list.
 
 ## Process-wide state
@@ -62,7 +65,7 @@ See [README.md](README.md#end-to-end-flow) for the full ordered lists. Rules tha
 
 ## Tests
 
-`Compiler/PhysicalPlanCompilerTests.cs` (about 76 tests of tier-1 shapes; path assertions use the shared marker), `Compiler/SelectPipelineTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Sql/QueryTests.cs`, `Sql/SqliteDifferentialTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Performance/ApiAllocationBaselineTests.cs`, `Performance/ConfirmedPerformanceRegressionTests.cs`.
+`Compiler/PhysicalPlanCompilerTests.cs` (about 76 tests of tier-1 shapes; path assertions use the tier-1 marker), `Compiler/SelectPipelineTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Sql/QueryTests.cs`, `Sql/SqliteDifferentialTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Performance/ApiAllocationBaselineTests.cs`, `Performance/ConfirmedPerformanceRegressionTests.cs`.
 
 ## How to change it
 
@@ -72,15 +75,14 @@ See [README.md](README.md#end-to-end-flow) for the full ordered lists. Rules tha
 3. Emit a complete program and return `true`; do not fall through after emitting anything.
 4. Place the call before any broader path that would also match, and after any narrower one.
 5. Tests: add SQLite differential cases (`SqliteSemanticDifferentialTests`) covering NULLs in key and payload, duplicate keys, collation, DISTINCT, ORDER BY, LIMIT/OFFSET; add an equivalence test that compares results with the shape slightly perturbed so the general path runs (for example add `+ 0` to a column); add an allocation/performance case in `Performance/` if the motivation is speed.
-6. There is no way to confirm via EXPLAIN which emitter ran (shared marker); assert on a distinctive opcode instead.
+6. EXPLAIN shows the tier (marker) but not which emitter ran; assert on a distinctive opcode instead.
 
 **Changing the generic loop**: it is one ~850-line method with label bookkeeping shared across ~20 local arrays (`PhysicalJoinAnalysis`). Change one branch at a time and run `JoinTests`, `LimitPushdownTests`, `WithTiesTests`.
 
 ## Known issues and risks
 
-- **DISTINCT with OFFSET.** In `EmitSelect` the OFFSET countdown (`IfNot offset / AddImm -1 / Goto skip`) is emitted before `EmitPhysicalDirectProjectionResult`, whose `EphHas` does the de-duplication, so duplicates consume the offset. `SELECT DISTINCT x FROM d LIMIT 10 OFFSET 1` on x = a,a,b,c returns `a,b,c`; SQLite returns `b,c`. Reproduced for scan, filtered scan and join shapes (the scan shapes may have been compiled by tier 1; its DISTINCT handling was not traced).
 - **FULL JOIN tail only in one branch.** `EmitPhysicalFullOuterUnmatchedRows` is called only in the direct, non-`canSkipSorter` branch of `EmitSelect`. The `canSkipSorter` branch and the sorter branch do not call it. Unverified whether `TrySkipSorterForRowidPreservingJoin` or the sorter tail can be reached with a FULL JOIN; a probe with `ORDER BY a.id` returned correct rows.
 - **Empty branch for composite-index ordering.** `if (matchingCompositeIndex != null) { }` in `EmitSelect` inserts nothing into a sorter and relies on `EmitPhysicalOrderedResultDrain` re-reading through `indexCursorForOrder`.
 - **Double normalisation.** `TryCompile` normalises the caller's `Select` in place; on rejection `EmitSelect` normalises it again. All rewrites must be idempotent.
-- **Dead code.** `PhysicalPlanCompiler.TryCompileSimpleNestedLoopJoin` (`Joins/PhysicalPlanCompiler.Join.cs`) has no callers; `CompileFallback` is test-only.
+- `CompileFallback` is test-only.
 - **EXPLAIN mismatch.** EXPLAIN QUERY PLAN describes the logical/`SelectPlanBuilder` plan of the un-normalised query, not the emitter that ran ([core-models.md](core-models.md)).
