@@ -27,6 +27,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-agent-rules-and-documentation.md) | Agent rules, no code comments, documentation layout | accepted |
+| [0009](0009-execution-buffer-ownership-and-reuse-validity.md) | Execution buffer ownership and reuse validity | proposed |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 
