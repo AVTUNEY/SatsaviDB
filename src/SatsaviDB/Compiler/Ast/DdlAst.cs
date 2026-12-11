@@ -16,6 +16,7 @@ internal class ColumnDef
     public string? Collation;
     public ConflictClause PkConflict;
     public Expr? CheckExpr;
+    public string? CheckText;
     public string? FkTable;
     public string? FkColumn;
     public FkAction FkOnDelete;
@@ -33,6 +34,7 @@ internal class TableConstraint
     public Kind Type;
     public List<string> Columns = new();
     public Expr? CheckExpr;
+    public string? CheckText;
     public string? FkTable;
     public List<string>? FkColumns;
     public FkAction FkOnDelete;

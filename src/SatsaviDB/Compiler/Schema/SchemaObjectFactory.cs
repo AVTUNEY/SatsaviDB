@@ -301,18 +301,45 @@ internal static class SchemaObjectFactory
         }
     }
 
+    internal static void UseCheckNamesFromSource(TableInfo table, string sql)
+    {
+        if (table.CheckExprs.Count == 0 || new Parser(sql).ParseOne() is not CreateTableStmt source)
+            return;
+        var names = new List<string?>(table.CheckExprs.Count);
+        foreach (var definition in source.Columns)
+        {
+            if (definition.CheckExpr != null)
+                names.Add(definition.CheckExpr.Alias ?? definition.CheckText);
+        }
+
+        foreach (var constraint in source.Constraints)
+        {
+            if (constraint.Type == TableConstraint.Kind.Check && constraint.CheckExpr != null)
+                names.Add(constraint.CheckExpr.Alias ?? constraint.CheckText);
+        }
+
+        if (names.Count == table.CheckExprs.Count)
+            table.CheckNames = names;
+    }
+
+    private static void AddCheck(TableInfo table, Expr check, string? sourceText)
+    {
+        table.CheckExprs.Add(check);
+        table.CheckNames.Add(check.Alias ?? (string.IsNullOrEmpty(sourceText) ? null : sourceText));
+    }
+
     private static void AddCheckConstraints(TableInfo table, CreateTableStmt ct)
     {
         foreach (var definition in ct.Columns)
         {
             if (definition.CheckExpr != null)
-                table.CheckExprs.Add(definition.CheckExpr);
+                AddCheck(table, definition.CheckExpr, definition.CheckText);
         }
 
         foreach (var constraint in ct.Constraints)
         {
             if (constraint.Type == TableConstraint.Kind.Check && constraint.CheckExpr != null)
-                table.CheckExprs.Add(constraint.CheckExpr);
+                AddCheck(table, constraint.CheckExpr, constraint.CheckText);
         }
     }
 

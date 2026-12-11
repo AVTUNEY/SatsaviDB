@@ -1,15 +1,13 @@
 using System;
 using System.Collections.Generic;
-using SatsaviDB.Infrastructure.Caching;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
-internal static partial class PhysicalSelectCompiler
+internal static partial class DmlCompiler
 {
-    internal static void EmitStrictTypeChecks(TableInfo table, int baseReg, VdbeBuilder b)
+    private static void EmitStrictTypeChecks(TableInfo table, int baseReg, VdbeBuilder b)
     {
 
         for (int ci = 0; ci < table.Columns.Count; ci++)
@@ -36,7 +34,7 @@ internal static partial class PhysicalSelectCompiler
         }
     }
 
-    internal static void EmitCheckConstraints(
+    private static void EmitCheckConstraints(
         TableInfo? table, int baseReg, string tableName,
         CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -48,7 +46,7 @@ internal static partial class PhysicalSelectCompiler
             if (!col.NotNull || col.IsGenerated) continue;
             int okLabel = b.MakeLabel();
             b.AddOp2(Opcode.NotNull, baseReg + ci, okLabel);
-            b.AddOp4Str(Opcode.Halt, 1, 0, 0,
+            b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintNotNull, 0, 0,
                 $"NOT NULL constraint failed: {tableName}.{col.Name}");
             b.ResolveLabel(okLabel);
         }
@@ -65,8 +63,9 @@ internal static partial class PhysicalSelectCompiler
         };
         checkCtx.Tables.Add((tableName, table, 0));
 
-        foreach (var checkExpr in table.CheckExprs)
+        for (int checkIndex = 0; checkIndex < table.CheckExprs.Count; checkIndex++)
         {
+            var checkExpr = table.CheckExprs[checkIndex];
             int condReg = checkCtx.AllocTemp();
             int okLabel = b.MakeLabel();
 
@@ -74,13 +73,13 @@ internal static partial class PhysicalSelectCompiler
 
             b.AddOp2(Opcode.IsNull, condReg, okLabel);
             b.AddOp2(Opcode.If, condReg, okLabel);
-            var cname = checkExpr.Alias != null ? $"{tableName}.{checkExpr.Alias}" : tableName;
-            b.AddOp4Str(Opcode.Halt, 1, 0, 0, $"CHECK constraint failed: {cname}");
+            string cname = (checkIndex < table.CheckNames.Count ? table.CheckNames[checkIndex] : null) ?? tableName;
+            b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintCheck, 0, 0, $"CHECK constraint failed: {cname}");
             b.ResolveLabel(okLabel);
         }
     }
 
-    internal static void EmitForeignKeyInsertCheck(
+    private static void EmitForeignKeyInsertCheckCore(
         TableInfo? table, int baseReg, int startCursor,
         CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -113,7 +112,7 @@ internal static partial class PhysicalSelectCompiler
             }
             else
             {
-                b.AddOp4Str(Opcode.Halt, 1, 0, 0, "FOREIGN KEY constraint failed");
+                b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintForeignKey, 0, 0, "FOREIGN KEY constraint failed");
             }
 
             b.ResolveLabel(okLabel);
@@ -121,7 +120,7 @@ internal static partial class PhysicalSelectCompiler
         }
     }
 
-    internal static void EmitForeignKeyDeleteCheck(
+    private static void EmitForeignKeyDeleteCheckCore(
         string tableName, int rowidReg,
         CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -150,7 +149,7 @@ internal static partial class PhysicalSelectCompiler
                             b.AddOp3(Opcode.Column, childCursor, fk.LocalColIndex, childFkReg);
                             int notMatchL = b.MakeLabel();
                             b.AddOp3(Opcode.Ne, childFkReg, notMatchL, rowidReg);
-                            b.AddOp4Str(Opcode.Halt, 1, 0, 0, "FOREIGN KEY constraint failed");
+                            b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintForeignKey, 0, 0, "FOREIGN KEY constraint failed");
                             b.ResolveLabel(notMatchL);
                             b.AddOp2(Opcode.Next, childCursor, loopTop);
                             b.ResolveLabel(endLabel);
@@ -209,7 +208,7 @@ internal static partial class PhysicalSelectCompiler
         }
     }
 
-    internal static void EmitForeignKeyUpdateCheck(
+    private static void EmitForeignKeyUpdateCheckCore(
         string tableName, int oldRowidReg, int newRowidReg,
         CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -238,7 +237,7 @@ internal static partial class PhysicalSelectCompiler
                             b.AddOp3(Opcode.Column, childCursor, fk.LocalColIndex, cfkReg);
                             int skipL = b.MakeLabel();
                             b.AddOp3(Opcode.Ne, cfkReg, skipL, oldRowidReg);
-                            b.AddOp4Str(Opcode.Halt, 1, 0, 0, "FOREIGN KEY constraint failed");
+                            b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintForeignKey, 0, 0, "FOREIGN KEY constraint failed");
                             b.ResolveLabel(skipL);
                             b.AddOp2(Opcode.Next, childCursor, loopTop);
                             b.ResolveLabel(endLabel);

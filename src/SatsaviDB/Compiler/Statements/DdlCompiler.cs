@@ -57,6 +57,8 @@ internal static partial class DdlCompiler
         {
             string sqlText = SchemaSqlRewriter.TrimStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
             var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText);
+            if (ct.OriginalSql != null)
+                SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: true);
 
             bool isNonMainSchema = !string.IsNullOrEmpty(ct.Schema) &&

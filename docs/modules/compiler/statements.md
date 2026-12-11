@@ -8,17 +8,18 @@ triggers, UPSERT and RETURNING.
 **Folder / namespace.** `src/SatsaviDB/Compiler/Statements/`
 (`DdlCompiler.cs`, `DdlCompiler.Alter.cs`, `DdlCompiler.CreateAsSelect.cs`,
 `CatalogWriter.cs`,
-`DmlCompiler.cs`, `DmlCompiler.Insert.cs`,
+`DmlCompiler.cs`, `DmlCompiler.Insert.cs`, `DmlCompiler.Constraints.cs`,
 `DmlCompiler.Update.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
 `TclCompiler.cs`, `TriggerCompiler.cs`, `MetadataCompiler.cs`); plus the
 inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 
 **Depends on / used by.** Uses `ExprCompiler`, `CompileContext`,
-`StatementSerializer`, `DatabaseSchema`, and many helpers in Planning's
+`StatementSerializer`, `DatabaseSchema`, and helpers in Planning's
 `PhysicalSelectCompiler` (`SetupDmlCtes`, `EmitReturningFromRegs`,
-`EmitStrictTypeChecks`, `EmitCheckConstraints`, `CollectWhereTerms`,
-`SelectQueryPlan`, `EmitForeignKeyDeleteCheck`, `ReconstructCreateTableSql`,
-`ExpandResultColumns`). Called by `SqlStatementCompiler.Compile`.
+`CollectWhereTerms`, `SelectQueryPlan`, `ReconstructCreateTableSql`,
+`ExpandResultColumns`). Constraint code (`EmitStrictTypeChecks`,
+`EmitCheckConstraints`, foreign keys) lives in `DmlCompiler.Constraints.cs`.
+Called by `SqlStatementCompiler.Compile`.
 
 ## Invariants
 
@@ -89,6 +90,12 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   `docs/modules/execution/statement-atomicity.md`). A DML compiler may set `Vdbe.SkipsStatementJournal`
   only for a program that cannot fail after its first write (`CanSkipInsertStatementJournal`, the rowid
   UPDATE/DELETE fast paths).
+- Constraint failures halt with SQLite's extended result codes (`ExtendedResultCode`): NOT NULL
+  1299, CHECK 275, FOREIGN KEY 787, INTEGER PRIMARY KEY 1555, UNIQUE index 2067 (raised by
+  `IdxInsert` through `VdbeExecutor.UniqueConstraintFailure`, message lists every index column, or
+  `index 'name'` for an expression index), STRICT type 3091 (`TypeCheck`). A CHECK failure names the
+  constraint, or its expression text as written (`TableInfo.CheckNames`, taken from the original SQL
+  by `SchemaObjectFactory.UseCheckNamesFromSource` because the parser sees normalized text).
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).

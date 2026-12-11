@@ -246,13 +246,7 @@ internal sealed partial class VdbeExecutor
                         return false;
                     }
                     if (conflict)
-                    {
-                        string colName = cur.IndexData.Columns.Count > 0
-                            ? cur.IndexData.Columns[0]
-                            : "?";
-                        throw new SatsaviException(
-                            $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
-                    }
+                        throw UniqueConstraintFailure(cur.IndexData);
                 }
                 var nativeInsertRc = PersistentIndexStore.Upsert(
                     cur.PBtCursor!, nativeKeys, rowid);
@@ -288,13 +282,7 @@ internal sealed partial class VdbeExecutor
                         var existing = cur.IndexData.Entries[chkPos];
                         if (SatsaviDB.Compiler.IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0
                             && existing.Rowid != rowid)
-                        {
-                            string colName = cur.IndexData.Columns.Count > 0
-                                ? cur.IndexData.Columns[0]
-                                : "?";
-                            throw new SatsaviDB.SatsaviException(
-                                $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
-                        }
+                            throw UniqueConstraintFailure(cur.IndexData);
                     }
                 }
             }
@@ -323,6 +311,28 @@ internal sealed partial class VdbeExecutor
 
         } while (false);
         return true;
+    }
+
+    internal static SatsaviException UniqueConstraintFailure(IndexInfo index)
+        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, ExtendedResultCode.ConstraintUnique);
+
+    internal static string UniqueConstraintMessage(IndexInfo index)
+    {
+        for (int i = 0; i < index.ColumnExprs.Count; i++)
+        {
+            if (index.ColumnExprs[i] != null)
+                return $"UNIQUE constraint failed: index '{index.Name}'";
+        }
+
+        var columns = new System.Text.StringBuilder("UNIQUE constraint failed: ");
+        for (int i = 0; i < index.Columns.Count; i++)
+        {
+            if (i > 0)
+                columns.Append(", ");
+            columns.Append(index.TableName).Append('.').Append(index.Columns[i]);
+        }
+
+        return columns.ToString();
     }
 
     private bool ExecuteIndexDelete(in VdbeOp op, Mem[] aMem)

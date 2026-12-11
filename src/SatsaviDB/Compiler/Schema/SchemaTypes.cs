@@ -41,6 +41,7 @@ internal class TableInfo
     public int RootPage;
     public List<ForeignKeyInfo> ForeignKeys = new();
     public List<Expr> CheckExprs = new();
+    public List<string?> CheckNames = new();
     public bool WithoutRowid;
     public bool IsStrict;
     public int PkColumnIndex = -1;

@@ -46,7 +46,7 @@ internal static class SqliteScriptDifferential
         {
             Match match = SqliteMessage.Match(exception.Message);
             string message = match.Success ? match.Groups["message"].Value : exception.Message;
-            return $"error: {message}";
+            return $"error {exception.SqliteErrorCode}/{exception.SqliteExtendedErrorCode}: {message}";
         }
     }
 
@@ -58,7 +58,10 @@ internal static class SqliteScriptDifferential
         }
         catch (SatsaviException exception)
         {
-            return $"error: {exception.Message}";
+            int extended = exception.SatsaviExtendedErrorCode != 0
+                ? exception.SatsaviExtendedErrorCode
+                : exception.SatsaviErrorCode;
+            return $"error {exception.SatsaviErrorCode}/{extended}: {exception.Message}";
         }
     }
 

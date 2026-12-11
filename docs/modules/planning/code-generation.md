@@ -22,7 +22,7 @@
 | `AnalyzePhysicalResultShape` | `PhysicalSelectCompiler.ResultShapeAnalysis.cs` | Expands `*`, resolves named windows, flags aggregate/window |
 | `CompileExplain` | `PhysicalSelectCompiler.Compiler.Explain.cs` | `EXPLAIN` and `EXPLAIN QUERY PLAN` |
 | Cursor helpers | `PhysicalSelectCompiler.CursorReferenceAnalysis.cs` | Whether an inner cursor is used only for rowid, etc. |
-| Unrelated hosted helpers | `...Compiler.Constraints.cs`, `...Compiler.DdlReconstruct.cs` | Used by DML/DDL compilers |
+| Unrelated hosted helpers | `...Compiler.DdlReconstruct.cs` | Used by DDL compilers |
 
 ## Flow
 

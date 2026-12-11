@@ -604,7 +604,9 @@ internal sealed partial class Parser
         {
             _tok.Next();
             _tok.Expect(TokenType.LParen);
+            int checkStart = _tok.Peek().Pos;
             col.CheckExpr = ParseExpr();
+            col.CheckText = SourceTextUntilCurrentToken(checkStart);
             if (constraintName != null)
                 col.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
@@ -727,7 +729,9 @@ internal sealed partial class Parser
             _tok.Next();
             tc.Type = TableConstraint.Kind.Check;
             _tok.Expect(TokenType.LParen);
+            int checkStart = _tok.Peek().Pos;
             tc.CheckExpr = ParseExpr();
+            tc.CheckText = SourceTextUntilCurrentToken(checkStart);
             if (constraintName != null)
                 tc.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);

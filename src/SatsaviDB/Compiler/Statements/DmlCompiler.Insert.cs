@@ -366,7 +366,7 @@ internal static partial class DmlCompiler
                     {
                         int noDupLabel = b.MakeLabel();
                         b.AddOp3(Opcode.NotFound, cursor, noDupLabel, rowidReg);
-                        b.AddOp4Str(Opcode.Halt, 1, 0, 0,
+                        b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintPrimaryKey, 0, 0,
                             $"UNIQUE constraint failed: {ins.Table}.{table.Columns[pkColIdx].Name}");
                         b.ResolveLabel(noDupLabel);
                     }
@@ -523,7 +523,7 @@ internal static partial class DmlCompiler
     private static void EmitForeignKeyInsertCheck(TableInfo? table, int baseReg, int nextCursor, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
     {
         if (schema.ForeignKeysEnabled)
-            PhysicalSelectCompiler.EmitForeignKeyInsertCheck(table, baseReg, nextCursor, ctx, b, schema);
+            EmitForeignKeyInsertCheckCore(table, baseReg, nextCursor, ctx, b, schema);
     }
 
     private static bool CanSkipInsertStatementJournal(

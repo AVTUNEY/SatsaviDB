@@ -1400,8 +1400,9 @@ internal sealed partial class VdbeExecutor
                                 4 => "BLOB",
                                 _ => "?"
                             };
-                            throw new InvalidOperationException(
-                                $"cannot store {GetMemTypeName(tcMem)} value in {typeNames2} column {op.P4.Z}");
+                            throw new SatsaviException(
+                                $"cannot store {GetMemTypeName(tcMem)} value in {typeNames2} column {op.P4.Z}",
+                                (int)ResultCode.Constraint, ExtendedResultCode.ConstraintDataType);
                         }
 
                         break;
