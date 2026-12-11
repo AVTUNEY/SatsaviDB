@@ -1295,11 +1295,8 @@ internal sealed class Vdbe
             clone.AMem = clone.RegPool.Rent(AMem.Length);
             clone.AVar = clone.RegPool.Rent(AVar.Length);
         }
-        for (int i = 0; i < clone.AMem.Length; i++)
-            clone.AMem[i].Flags = MemFlags.Null;
-
-        for (int i = 0; i < clone.AVar.Length; i++)
-            clone.AVar[i].Flags = MemFlags.Null;
+        Array.Fill(clone.AMem, new Mem());
+        Array.Fill(clone.AVar, new Mem());
 
         if (clone.ApCsr.Length != ApCsr.Length)
         {
