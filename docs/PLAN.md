@@ -118,19 +118,23 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | ID | Item | Found by | Status |
 |---|---|---|---|
 | W5.1 | WAL mode: `BEGIN; INSERT; ROLLBACK` kept the rolled-back pages in the connection's cache and the next commit persisted them (also on `main`). Fixed: WAL rollback discards the page cache | schema review | done (`integration/plan-wave1`) |
-| W5.2 | A failed UNIQUE insert still persists its row (not reproduced with a failing multi-row INSERT in WAL or DELETE mode; get the exact repro first) | schema review | not started |
+| W5.2 | A failed UNIQUE insert still persists its row (not reproduced with a failing multi-row INSERT in WAL or DELETE mode; get the exact repro first) | schema review | in progress (wave 2 DML) |
 | W5.3 | PERSIST failed with "Corrupt" after any commit; TRUNCATE/PERSIST transactions after the first wrote no journal header at offset 0 (crash recovery impossible); a second connection could not open a persisted journal. Fixed | storage review | done (`integration/plan-wave1`) |
-| W5.18 | `journal_mode=MEMORY` writes a disk journal but `RecoverFromJournalIfNeeded` skips recovery for it: a crash leaves the database torn | storage doc | not started |
-| W5.19 | Journal replay (recovery and rollback) is not followed by a database fsync before the journal is deleted | storage doc | not started |
-| W5.4 | Rollback-journal mode: a second connection keeps a stale schema (`no such table` after another connection's CREATE; its `CREATE TABLE IF NOT EXISTS` then writes a duplicate). `SatsaviConnection.RefreshReadSnapshot` detects changes only through the WAL snapshot version; rollback mode needs the header change counter (offset 24) plus cache invalidation. WAL-switch case fixed in `0a4b161` | schema review | not started |
-| W5.20 | After a DDL or non-local PRAGMA, a connection keeps the writer role (`retainForConnection: !_isDmlStatement`) until it next runs a reader (`SatsaviCommand.ExecuteReader` → `YieldWriterOwnership`) or closes; every other connection's writes fail Busy meanwhile. Release the role at the end of each autocommit statement | coordinator | not started |
-| W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | not started |
-| W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | not started |
-| W5.7 | A subquery that fails at run time returns partial results without an error | schema review | not started |
-| W5.8 | `SELECT * FROM view` returns all base-table columns; `count(*)` on FTS returns 0 | schema review | not started |
-| W5.9 | FK actions (CASCADE, SET NULL, SET DEFAULT, RESTRICT) not enforced; FKs default ON (SQLite: OFF); `PRAGMA foreign_key_list` reports `NOACTION` | schema, tooling | not started |
-| W5.10 | `quote(2.0)` returns `2`; `sum()` overflow returns REAL (SQLite: "integer overflow"); `abs(-9223372036854775808)` returns max (SQLite: error); `substr()` with no args throws `IndexOutOfRangeException` | tooling, execution | not started |
-| W5.11 | Stored schema SQL keeps a trailing `;` and `IF NOT EXISTS` (verify after W0.2) | tooling | not started |
+| W5.18 | `journal_mode=MEMORY` writes a disk journal but `RecoverFromJournalIfNeeded` skips recovery for it: a crash leaves the database torn | storage doc | in progress (wave 2 storage) |
+| W5.19 | Journal replay (recovery and rollback) is not followed by a database fsync before the journal is deleted | storage doc | in progress (wave 2 storage) |
+| W5.4 | Rollback-journal mode: a second connection keeps a stale schema (`no such table` after another connection's CREATE; its `CREATE TABLE IF NOT EXISTS` then writes a duplicate). `SatsaviConnection.RefreshReadSnapshot` detects changes only through the WAL snapshot version; rollback mode needs the header change counter (offset 24) plus cache invalidation. WAL-switch case fixed in `0a4b161` | schema review | in progress (wave 2 storage) |
+| W5.20 | After a DDL or non-local PRAGMA, a connection keeps the writer role (`retainForConnection: !_isDmlStatement`) until it next runs a reader (`SatsaviCommand.ExecuteReader` → `YieldWriterOwnership`) or closes; every other connection's writes fail Busy meanwhile. Release the role at the end of each autocommit statement | coordinator | in progress (wave 2 storage) |
+| W5.21 | Planner: `SELECT t2.* FROM t1 JOIN t2 ON …` returns NULLs; a three-table ON chain loses rows; non-inlined correlated subqueries ignore the outer row; TableAgg `count`/`sum` fast path ignores ADD COLUMN defaults | front-end review | not started (after planner wave) |
+| W5.22 | DML: single-column UPDATE fails on rows older than ADD COLUMN; `DELETE … LIMIT n OFFSET m` ignores OFFSET; `INSERT INTO t(rowid, …)` drops the rowid | front-end review | in progress (wave 2 DML) |
+| W5.23 | FTS column reads shifted by one (`SELECT title` returns body); `DEFAULT -3` does not parse in DDL | front-end review | in progress (wave 2 SQL surface) |
+| W5.24 | View SQL and run-time re-prepared subqueries are not name-checked at prepare | front-end review | not started |
+| W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | in progress (wave 2 DML) |
+| W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | in progress (wave 2 DML) |
+| W5.7 | A subquery that fails at run time returns partial results without an error | schema review | in progress (wave 2 DML) |
+| W5.8 | `SELECT * FROM view` returns all base-table columns; `count(*)` on FTS returns 0 | schema review | in progress (wave 2 SQL surface) |
+| W5.9 | FK actions (CASCADE, SET NULL, SET DEFAULT, RESTRICT) not enforced; FKs default ON (SQLite: OFF); `PRAGMA foreign_key_list` reports `NOACTION` | schema, tooling | in progress (wave 2 DML) |
+| W5.10 | `quote(2.0)` returns `2`; `sum()` overflow returns REAL (SQLite: "integer overflow"); `abs(-9223372036854775808)` returns max (SQLite: error); `substr()` with no args throws `IndexOutOfRangeException` | tooling, execution | in progress (wave 2 SQL surface) |
+| W5.11 | Stored schema SQL keeps a trailing `;` and `IF NOT EXISTS` (verify after W0.2) | tooling | in progress (wave 2 SQL surface) |
 | W5.12 | A reader whose WAL snapshot is re-taken (W1c.2) runs a statement compiled against the schema it saw before | storage review | not started |
 | W5.13 | `ExecuteOpenDuplicate` shares one B-tree cursor between two slots; cached scalar-subquery value aliases the nested result row; trigger writes do not invalidate cursor caches | execution review | not started |
 | W5.14 | RENAME COLUMN rewrites view/trigger SQL with token heuristics, not name resolution | schema review | not started |
