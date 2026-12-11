@@ -116,6 +116,7 @@ internal static class VdbeMem
             {
                 byte[] bytes = ArrayPool<byte>.Shared.Rent(written);
                 tmp.Slice(0, written).CopyTo(bytes);
+                m.Release();
                 m.Z = bytes;
                 m.N = written;
                 m.XDel = s_returnByteArrayToSharedPool;
@@ -153,6 +154,7 @@ internal static class VdbeMem
             byte[] bytes = ArrayPool<byte>.Shared.Rent(total);
             tmp.Slice(0, written).CopyTo(bytes);
             if (needsDot) { bytes[written] = (byte)'.'; bytes[written + 1] = (byte)'0'; }
+            m.Release();
             m.Z = bytes;
             m.N = total;
             m.XDel = s_returnByteArrayToSharedPool;
@@ -166,6 +168,7 @@ internal static class VdbeMem
     private static void SetStringFromSystemString(ref Mem m, string s)
     {
         byte[] bytes = Utf8BufferPool.EncodeToHybrid(s);
+        m.Release();
         m.Z = bytes;
         m.N = bytes.Length;
         m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term;
@@ -222,10 +225,7 @@ internal static class VdbeMem
                 if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
                     if (ToReal(m, out double rv)) m.SetDouble(rv);
                 if ((m.Flags & MemFlags.Int) != 0)
-                {
-                    m.R = (double)m.I;
-                    m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Real;
-                }
+                    m.SetDouble((double)m.I);
                 break;
         }
     }
@@ -406,7 +406,7 @@ internal static class VdbeMem
     {
         switch (serialType)
         {
-            case 0: m.Flags = MemFlags.Null; return 0;
+            case 0: m.SetNull(); return 0;
             case 1:
                 if (buf.Length < 1) { m.SetNull(); return 0; }
                 m.SetInt64((sbyte)buf[0]); return 1;

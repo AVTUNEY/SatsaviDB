@@ -173,6 +173,7 @@ internal sealed class PCache : IPagerCache
             recycled = Evict();
 
         pg = recycled ?? new PgHdr(_szPage, _szExtra);
+        Array.Clear(pg.Data);
         pg.Pgno = pgno;
         pg.Cache = this;
         pg.Flags = PageFlags.Clean;

@@ -186,12 +186,7 @@ internal sealed partial class VdbeExecutor
     {
         cur.ARow = data;
 
-        if (cur.RowHeaderUsesPayloadCache)
-        {
-            cur.AType = null;
-            cur.AOffset = null;
-            cur.RowHeaderUsesPayloadCache = false;
-        }
+        cur.EnsureOwnedRowHeader();
 
         ReadOnlySpan<byte> span = data;
         if (!TryReadRecordVarInt(span, 0, span.Length, out uint hdrSize, out int pos) ||
@@ -1202,6 +1197,7 @@ internal sealed partial class VdbeExecutor
 
     private static bool TryCacheRecordHeader(VdbeCursor cur, ReadOnlySpan<byte> header, int headerEnd, int pos, uint cacheCtr)
     {
+        cur.EnsureOwnedRowHeader();
         var aType = cur.AType;
         var aOffset = cur.AOffset;
         if (aType == null || aType.Length < 8)

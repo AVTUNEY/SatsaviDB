@@ -85,6 +85,7 @@ internal sealed class Pager : IDisposable
     private long _lockWaitMilliseconds;
     private long _cacheClears;
     private long _fileReadEpoch;
+    private long _contentVersion;
 
     private const long PendingByte = 0x40000000;
     private uint LockPage => (uint)(PendingByte / _pageSize + 1);
@@ -244,6 +245,8 @@ internal sealed class Pager : IDisposable
             if (rc != ResultCode.OK) goto fail;
         }
 
+        if (_wal == null)
+            _contentVersion++;
         _state = PagerState.Reader;
         return ResultCode.OK;
 
@@ -369,6 +372,7 @@ internal sealed class Pager : IDisposable
         }
 
         CaptureWriteSnapshots(pg);
+        _contentVersion++;
 
         if ((pg.Flags & PageFlags.Writeable) != 0) return ResultCode.OK;
 
@@ -550,6 +554,7 @@ internal sealed class Pager : IDisposable
     {
         if (_state < PagerState.Writer_Locked) return ResultCode.OK;
 
+        _contentVersion++;
         ResultCode rc;
         if (_memDb)
         {
@@ -627,6 +632,7 @@ internal sealed class Pager : IDisposable
             string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         if (idx < 0) return ResultCode.OK;
         var sp = _savepoints[idx];
+        _contentVersion++;
         var rc = PlaybackJournalSavepoint(sp);
         if (rc != ResultCode.OK)
             return rc;
@@ -658,6 +664,7 @@ internal sealed class Pager : IDisposable
                 return ResultCode.OK;
             case SavepointOp.Rollback:
                 var sp = _savepoints[iSavepoint];
+                _contentVersion++;
                 var rc = PlaybackJournalSavepoint(sp);
                 if (rc != ResultCode.OK)
                     return rc;
@@ -679,6 +686,7 @@ internal sealed class Pager : IDisposable
             }
         }
         _dbSize = pages;
+        _contentVersion++;
         _pcache.Truncate(pages);
     }
 
@@ -758,11 +766,13 @@ internal sealed class Pager : IDisposable
 
     public void ClearCache()
     {
+        _contentVersion++;
         Interlocked.Increment(ref _cacheClears);
         _pcache.Clear();
     }
 
     internal long CacheClearCount => Interlocked.Read(ref _cacheClears);
+    internal long ContentVersion => _contentVersion;
 
     public bool WalSupported() => !_memDb;
 
@@ -987,6 +997,7 @@ internal sealed class Pager : IDisposable
             if (pinned) return false;
         }
 
+        _contentVersion++;
         foreach (uint pgno in pages)
         {
             if (pgno == 1)
@@ -1004,6 +1015,7 @@ internal sealed class Pager : IDisposable
 
     internal void InvalidateCachedPage(uint pgno)
     {
+        _contentVersion++;
         var page = _pcache.Fetch(pgno, create: false);
         if (page == null) return;
         _pcache.Release(page);
@@ -1054,6 +1066,7 @@ internal sealed class Pager : IDisposable
                 _pcache.Release(destination);
             }
         }
+        _contentVersion++;
         _pcache.Move(pg.Pgno, newPgno);
         return ResultCode.OK;
     }

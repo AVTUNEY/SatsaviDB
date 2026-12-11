@@ -170,7 +170,8 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.SoftNull:
-                    aMem[op.P2].Flags = MemFlags.Null | MemFlags.Cleared;
+                    aMem[op.P2].SetNull();
+                    aMem[op.P2].Flags |= MemFlags.Cleared;
                     break;
 
                 case Opcode.Move:

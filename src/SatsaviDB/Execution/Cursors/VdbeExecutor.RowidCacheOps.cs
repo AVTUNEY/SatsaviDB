@@ -150,10 +150,7 @@ internal sealed partial class VdbeExecutor
         if (header == null)
             return false;
 
-        cur.AType = header.Types;
-        cur.AOffset = header.Offsets;
-        cur.NField = header.FieldCount;
-        cur.RowHeaderUsesPayloadCache = true;
+        cur.UsePayloadHeader(header);
         return true;
     }
 

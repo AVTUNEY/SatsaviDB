@@ -30,6 +30,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0002](0002-sqlite-nine-byte-varint.md) | Write nine-byte varints in the SQLite layout | accepted |
 | [0003](0003-leaving-wal-mode.md) | Leaving WAL mode checkpoints, deletes the WAL and requires sole access | accepted |
 | [0004](0004-storage-ordering-fixes.md) | Storage sync and lock ordering fixes from the W1c review | accepted |
+| [0009](0009-execution-buffer-ownership-and-reuse-validity.md) | Execution buffer ownership and reuse validity | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

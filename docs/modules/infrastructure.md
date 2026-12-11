@@ -81,7 +81,7 @@ detail by the execution/API docs; it is summarised here only.
 | `SatsaviUtil` | `Common/SatsaviUtil.cs` | Static immutable lookup table `UpperToLower` |
 | `SorterComparer` | `Common/SorterComparer.cs` | Interns collation names through `CollationCache` |
 | `Utf8Codec` | `Codecs/Utf8Codec.cs` | Static immutable `Encoding` instances |
-| `SimdComparisons` | `Simd/SimdComparisons.cs` | Stateless; used by `Execution/Opcodes/BatchOperations.cs` |
+| `SimdComparisons` | `Simd/SimdComparisons.cs` | Stateless; no callers in `src` since the unused `BatchOperations` was removed (covered by `SimdComparisonTests`) |
 | `SatsaviMutex`, `MutexFactory` | `Threading/SatsaviMutex.cs` | Static `_isMultiThreaded`, set by `GlobalConfig` (`ThreadSafe > 0`); mutexes created while it is false are permanent `NoMutex` instances |
 | `TableStatistics`, `ColumnStatistics` | `Statistics/TableStatistics.cs` | Plain records; the live copy used by planning is `TableInfo.Statistics` |
 
@@ -91,6 +91,12 @@ detail by the execution/API docs; it is summarised here only.
   data (`QueryResultCache`, `ResultSetCache`) are currently never populated, so
   no stale cross-database result can be served today. Enabling either would
   need a database identity in the key.
+- `ArrayPool<byte>.Shared` (not owned here, but used by the pager, the record
+  codec and every `Dyn` Mem) hands buffers to any connection with their old
+  contents. Consumers must never read bytes they did not write: the pager
+  zeroes page buffers in `PCache.Fetch` (PLAN W1.1, a new `:memory:` database
+  read a closed file database's catalog), and a Mem writes only into buffers it
+  owns (`Mem.PrepareOwnedBuffer`, see `docs/modules/execution/memory-and-records.md`).
 - `PatternMatchCache` retains up to 256 (pattern, row text) pairs from any
   database in the process until evicted. Results are pure, so this is a data
   retention concern, not a correctness one.
