@@ -542,6 +542,10 @@ internal sealed class Pager : IDisposable
                 case JournalMode.Persist: cleanupRc = ZeroJournalHeader(); break;
             }
             if (cleanupRc != ResultCode.OK) return cleanupRc;
+            _jfd?.Dispose();
+            _jfd = null;
+            _journalOff = 0;
+            _nRec = 0;
         }
 
         UnlockDb(LockType.None);
@@ -1143,11 +1147,15 @@ internal sealed class Pager : IDisposable
 
         if (_jfd == null)
         {
-            var jflags = OpenFlags.ReadWrite | OpenFlags.Create | OpenFlags.Exclusive | OpenFlags.MainJournal;
-            var rc = _vfs.Open(_journalPath, jflags, out _jfd, out _);
+            var rc = _vfs.Open(_journalPath, JournalOpenFlags(), out _jfd, out _);
             if (rc != ResultCode.OK) return rc;
+            _journalOff = 0;
+            _nRec = 0;
+        }
 
-            rc = WriteJournalHeader();
+        if (_journalOff == 0)
+        {
+            var rc = StartJournalForTransaction();
             if (rc != ResultCode.OK)
             {
                 _jfd?.Dispose();
@@ -1180,6 +1188,24 @@ internal sealed class Pager : IDisposable
             sp.InSavepoint.Set(pg.Pgno);
 
         return ResultCode.OK;
+    }
+
+    private OpenFlags JournalOpenFlags()
+    {
+        var flags = OpenFlags.ReadWrite | OpenFlags.Create | OpenFlags.MainJournal;
+        return _journalMode is JournalMode.Persist or JournalMode.Truncate
+            ? flags
+            : flags | OpenFlags.Exclusive;
+    }
+
+    private ResultCode StartJournalForTransaction()
+    {
+        if (_journalMode == JournalMode.Persist)
+        {
+            var truncateRc = _jfd!.Truncate(0);
+            if (truncateRc != ResultCode.OK) return truncateRc;
+        }
+        return WriteJournalHeader();
     }
 
     private ResultCode WriteJournalHeader()
@@ -1316,6 +1342,13 @@ internal sealed class Pager : IDisposable
             rc = ResultCode.Corrupt;
         if (rc != ResultCode.OK)
             return rc;
+
+        if (header.IndexOfAnyExcept((byte)0) < 0)
+        {
+            _jfd.Dispose();
+            _jfd = null;
+            return ResultCode.OK;
+        }
 
         if (!TryReadJournalHeader(header, out var journalNRec, out var journalDbSize, out var journalPageSize))
             return ResultCode.Corrupt;

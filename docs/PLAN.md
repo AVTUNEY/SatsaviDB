@@ -119,7 +119,9 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 |---|---|---|---|
 | W5.1 | WAL mode: `BEGIN; INSERT; ROLLBACK` kept the rolled-back pages in the connection's cache and the next commit persisted them (also on `main`). Fixed: WAL rollback discards the page cache | schema review | done (`integration/plan-wave1`) |
 | W5.2 | A failed UNIQUE insert still persists its row (not reproduced with a failing multi-row INSERT in WAL or DELETE mode; get the exact repro first) | schema review | not started |
-| W5.3 | `journal_mode=PERSIST`: next transaction after any commit fails "Corrupt" (zeroed journal header treated as corrupt) | storage review | not started |
+| W5.3 | PERSIST failed with "Corrupt" after any commit; TRUNCATE/PERSIST transactions after the first wrote no journal header at offset 0 (crash recovery impossible); a second connection could not open a persisted journal. Fixed | storage review | done (`integration/plan-wave1`) |
+| W5.18 | `journal_mode=MEMORY` writes a disk journal but `RecoverFromJournalIfNeeded` skips recovery for it: a crash leaves the database torn | storage doc | not started |
+| W5.19 | Journal replay (recovery and rollback) is not followed by a database fsync before the journal is deleted | storage doc | not started |
 | W5.4 | Rollback-journal mode: a second connection never sees another connection's DDL (WAL-switch case fixed in `0a4b161`) | schema review | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | not started |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | not started |

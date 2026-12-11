@@ -18,6 +18,11 @@ in `PagerState.cs`. Byte layout: [file-format.md](file-format.md).
 
 ## Invariants (ordering)
 
+- Every write transaction writes a fresh journal header at offset 0 before its first record
+  (`JournalPage` → `StartJournalForTransaction` whenever `_journalOff == 0`). TRUNCATE and PERSIST
+  close the journal handle at the end of each transaction and reset the offset; PERSIST truncates
+  the stale tail before the header. A journal whose 28-byte header is all zero is not hot
+  (`RecoverFromJournalIfNeeded`), matching SQLite. Pinned by `PersistJournalModeTests`.
 - **J1. Before-image first.** `Pager.Write` calls `JournalPage` before the page
   becomes `Writeable`/dirty. The first journalled page opens the journal with
   `Create|Exclusive|MainJournal` and writes the 28-byte header with record
@@ -116,21 +121,15 @@ run `tools/durability-gate.ps1`.
 
 ## Known issues and risks
 
-- **PERSIST mode is unusable after the first commit.** `CommitPhaseTwo` zeroes
-  the journal header, and the next `RecoverFromJournalIfNeeded` finds an
-  existing journal whose header fails `TryReadJournalHeader` and returns
-  `Corrupt` ("cannot begin transaction: Corrupt"). Reproduced: `PRAGMA
-  journal_mode=persist; CREATE TABLE t(x); INSERT INTO t VALUES(1); SELECT
-  count(*) FROM t`. SQLite treats a zeroed header as "not hot".
-
 - `JournalMode.Memory` writes a disk journal yet skips hot-journal recovery
   (`RecoverFromJournalIfNeeded` returns early for `Memory`), so a crash in that
   mode leaves an unreplayed journal on disk. `MemoryJournal`
   (`Storage/VirtualFileSystem/MemoryJournal.cs`) exists but nothing uses it.
 - The journal checksum is a plain byte sum with no nonce (`Pager.Checksum`,
   nonce field always 0), so a stale record from an earlier transaction in a
-  PERSIST-mode journal is not distinguished by checksum; it is excluded only
-  by the record count.
+  PERSIST-mode journal is not distinguished by checksum. It cannot be replayed
+  because a PERSIST transaction truncates the journal before writing its header
+  (`StartJournalForTransaction`).
 - Replay in recovery and rollback is not followed by a database fsync before
   the journal is deleted (`RecoverFromJournalIfNeeded`, `Pager.Rollback`);
   durability of the restored pages relies on `WriteThrough`.
