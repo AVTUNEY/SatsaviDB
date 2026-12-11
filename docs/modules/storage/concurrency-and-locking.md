@@ -139,7 +139,7 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 
 | Mode | When refreshed | Mechanism |
 |------|----------------|-----------|
-| WAL reader | Each read transaction / statement (`BTree.BeginTrans`, `AcquireStatementSnapshot`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock`, then the snapshot is re-validated and re-taken if a commit or checkpoint moved it in between (wal.md W9) |
+| WAL reader | Each statement (`AcquireStatementSnapshot`, before compilation) or read transaction (`BTree.BeginTrans`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock`, then the snapshot is re-validated and re-taken if a commit or checkpoint moved it in between (wal.md W9, W10) |
 | WAL writer | Writer gate (`DatabaseEnvironment.Attach`) | Adopts staged state; invalidates only changed pages when none is pinned |
 | After group commit | `ObservePromotedBatch` | If the batch included later frames, `BTree.RequireSnapshotCacheRefresh` forces a full reload next time |
 | Rollback | Every `Pager.SharedLock` | `_fileReadEpoch++`; clean pages re-read on next access; header change detection below |
@@ -171,8 +171,9 @@ and sets the snapshot-moved flag that `BTree.BeginTrans` and
 the cache. Clean data pages are still re-read once per lock epoch, so a writer
 that does not bump the counter (an older build) still cannot serve stale rows.
 
-In rollback mode `BTree.AcquireStatementSnapshot` takes SHARED at statement
-start (`AcquireRollbackReadLock`) and the statement runs under that same lock.
+`BTree.AcquireStatementSnapshot` takes SHARED (and in WAL mode the reader
+slot) at statement start (`AcquireStatementReadLock`) and the statement runs
+under that same lock.
 `SatsaviConnection.SynchronizeWithRollbackSnapshot` compares
 `ExternalChangeCount` with `_observedExternalChangeCount`; on a change it
 reloads the schema when the cookie moved, otherwise rebases logical state.
@@ -196,9 +197,10 @@ Policy code in `src/SatsaviDB/Api/Connection/`, moved here from
 each command execution, except inside an explicit transaction or for
 `:memory:` (a private memory database cannot receive commits from another
 connection, and its own DDL updates its schema synchronously). It acquires a
-statement snapshot (in rollback modes this takes SHARED and the statement runs
-under it), then `SynchronizeWithStorageSnapshot`: WAL compares snapshot
-version/sequence, rollback modes compare `Pager.ExternalChangeCount` (see
+statement snapshot (SHARED and, in WAL mode, the reader slot; the statement
+runs under it), then `SynchronizeWithStorageSnapshot`: WAL compares snapshot
+version/sequence, rollback modes compare `Pager.ExternalChangeCount`; both loop
+until the re-acquired snapshot is unchanged (see
 rollback-mode change detection above). On a change it invalidates `QueryResultCache` and calls
 `ReloadSchemaIfCookieChanged`: when the cookie differs from
 `_observedSchemaCookie`, `Schema.ResetMainSchema`, `ClearQueryPlanCache`,

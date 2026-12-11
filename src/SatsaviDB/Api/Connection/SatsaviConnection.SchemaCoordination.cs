@@ -33,19 +33,29 @@ public sealed partial class SatsaviConnection
     private ResultCode SynchronizeWithWalSnapshot(out bool schemaChanged)
     {
         schemaChanged = false;
-        var version = _btree!.WalSnapshotVersion;
-        var sequence = _btree.WalSnapshotSequence;
-        bool changed = version != _observedWalVersion ||
-            sequence != _observedWalSequence;
-        _observedWalVersion = version;
-        _observedWalSequence = sequence;
-        if (!changed) return ResultCode.OK;
+        for (int attempt = 0; ; attempt++)
+        {
+            long version = _btree!.WalSnapshotVersion;
+            ulong sequence = _btree.WalSnapshotSequence;
+            if (version == _observedWalVersion && sequence == _observedWalSequence)
+                return ResultCode.OK;
+            if (attempt == MaxSnapshotSynchronizationAttempts)
+                return ResultCode.Busy;
+            _observedWalVersion = version;
+            _observedWalSequence = sequence;
 
-        var rc = ReloadSchemaIfCookieChanged(out schemaChanged);
-        if (rc != ResultCode.OK) return rc;
-        if (!schemaChanged)
-            RebaseLogicalStorageState();
-        return ResultCode.OK;
+            var rc = ReloadSchemaIfCookieChanged(out bool reloaded);
+            if (rc != ResultCode.OK) return rc;
+            if (reloaded)
+                schemaChanged = true;
+            else
+                RebaseLogicalStorageState();
+            if (InExplicitTransaction)
+                return ResultCode.OK;
+
+            rc = _btree.AcquireStatementSnapshot();
+            if (rc != ResultCode.OK) return rc;
+        }
     }
 
     private ResultCode SynchronizeWithRollbackSnapshot(out bool schemaChanged)
