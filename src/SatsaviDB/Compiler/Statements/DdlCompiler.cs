@@ -445,7 +445,7 @@ internal static class DdlCompiler
             if (icol.Expr != null && icol.Expr.Kind != ExprKind.Column)
                 ExprCompiler.Compile(icol.Expr, colsBase + ci2, ctx2);
             else
-                b.AddOp3(Opcode.Column, tblCsr, idx.ColumnIndexes[ci2], colsBase + ci2);
+                ExprCompiler.EmitTableColumnRead(b, tblCsr, idx.ColumnIndexes[ci2], table, colsBase + ci2);
         }
         b.AddOp2(Opcode.Rowid, tblCsr, rowidReg);
 

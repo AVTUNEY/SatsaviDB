@@ -212,7 +212,7 @@ internal static partial class DmlCompiler
 
             int oldRowBase2 = ctx.AllocTemp(nUpdCols2);
             for (int ci = 0; ci < nUpdCols2; ci++)
-                b.AddOp3(Opcode.Column, cursor, ci, oldRowBase2 + ci);
+                ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, oldRowBase2 + ci);
             int newRowBase2 = ctx.AllocTemp(nUpdCols2);
             for (int ci = 0; ci < nUpdCols2; ci++)
                 b.AddOp2(Opcode.SCopy, oldRowBase2 + ci, newRowBase2 + ci);
@@ -306,7 +306,7 @@ internal static partial class DmlCompiler
                     return;
                 }
                 for (int ci = 0; ci < nUpdCols; ci++)
-                    b.AddOp3(Opcode.Column, cursor, ci, oldRowBase + ci);
+                    ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, oldRowBase + ci);
                 b.AddOp2(Opcode.Rowid, cursor, rowidReg);
                 for (int i = 0; i < upd.Sets.Count; i++)
                     ExprCompiler.Compile(upd.Sets[i].Val, baseReg + i, ctx);
@@ -624,7 +624,7 @@ internal static partial class DmlCompiler
             else if (ci == table.PkColumnIndex)
                 b.AddOp2(Opcode.SCopy, rowidReg, newRowBase + ci);
             else
-                b.AddOp3(Opcode.Column, cursor, ci, newRowBase + ci);
+                ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, newRowBase + ci);
         }
 
         b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);

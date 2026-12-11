@@ -17,7 +17,8 @@ internal sealed partial class VdbeExecutor
         do
         {
             var cur = _v.Cursor(op.P1);
-            if (nextPc < opcodeCount &&
+            if (op.P4Type != P4Type.Mem &&
+                nextPc < opcodeCount &&
                 opcodes[nextPc].Opcode == Opcode.ResultRow &&
                 opcodes[nextPc].P1 == op.P3 &&
                 opcodes[nextPc].P2 == 1 &&
@@ -166,7 +167,7 @@ internal sealed partial class VdbeExecutor
                 uint payloadSz = cur.PBtCursor.PayloadSize();
                 if (payloadSz == 0)
                 {
-                    aMem[op.P3].SetNull();
+                    SetMissingFieldValue(in op, ref aMem[op.P3]);
                     break;
                 }
 
@@ -190,11 +191,31 @@ internal sealed partial class VdbeExecutor
                 VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[col]), cur.AType[col], ref aMem[op.P3]);
             }
             else
-                aMem[op.P3].SetNull();
+                SetMissingFieldValue(in op, ref aMem[op.P3]);
             break;
 
         } while (false);
         return false;
+    }
+
+    private static void SetMissingFieldValue(in VdbeOp op, ref Mem dest)
+    {
+        if (op.P4Type != P4Type.Mem || op.P4.P is not Mem fallback)
+        {
+            dest.SetNull();
+            return;
+        }
+
+        if ((fallback.Flags & MemFlags.Int) != 0)
+            dest.SetInt64(fallback.I);
+        else if ((fallback.Flags & MemFlags.Real) != 0)
+            dest.SetDouble(fallback.R);
+        else if ((fallback.Flags & MemFlags.Str) != 0)
+            dest.SetStringSpan(fallback.Z.AsSpan(0, fallback.N));
+        else if ((fallback.Flags & MemFlags.Blob) != 0)
+            dest.SetBlobSpan(fallback.Z.AsSpan(0, fallback.N));
+        else
+            dest.SetNull();
     }
 
     private static void SetUtf8String(ref Mem destination, string value)

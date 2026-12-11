@@ -41,8 +41,18 @@ every statement compiler and by Planning's SELECT emitters.
 - Column reads, in order: trigger `NEW.`/`OLD.` literals from
   `DatabaseSchema.TriggerNewRow/OldRow`; `RowBaseReg` row-in-registers
   (DML); `ColumnReadOverrides`; virtual generated column (recompiled from
-  `GeneratedExpr`); INTEGER PRIMARY KEY -> `Rowid`; else `Column`, followed
-  by a NULL-to-DEFAULT substitution when the column has `DefaultExpr`.
+  `GeneratedExpr`); INTEGER PRIMARY KEY -> `Rowid`; else `Column` through
+  `EmitTableColumnRead` (`ExprCompiler.ColumnReads.cs`).
+- Column defaults are never applied to stored values. `EmitTableColumnRead`
+  attaches the column's constant DEFAULT (literal or negated literal, with the
+  declared type's affinity) as `P4Type.Mem`; the executor uses it only when
+  the record is shorter than the schema (rows written before
+  `ALTER TABLE ADD COLUMN`). A stored NULL reads as NULL. Non-constant
+  defaults get no P4. Predicate reads (`CompileForPredicate`) use the same
+  helper instead of `FastColumn` for such columns, and DML old-row reads and
+  the CREATE INDEX build (`DmlCompiler.*`, `DdlCompiler.CompileCreateIndex`)
+  call it too. Defaults for omitted INSERT columns are applied by
+  `DmlCompiler.CompileInsert` (statements.md).
 - Subqueries: scalar, EXISTS and IN (SELECT) are either inlined
   (`TryCompileScalarLookupInline`, `TryCompileScalarSumInline`,
   `TryCompileScalarCountInline`, `TryCompileExistsInline`) or emitted as
@@ -113,10 +123,11 @@ from SQLite.
   `SELECT nosuchcol FROM d`, `SELECT d.nosuch FROM d` and
   `SELECT p.name FROM c` (p not in FROM) all return column 0 of the first
   table instead of "no such column".
-- Explicit NULL in a column with a DEFAULT reads back as the default
-  (`Compile` `ExprKind.Column`: `NotNull` jump then `Compile(DefaultExpr)`).
-  Observed: `b INTEGER DEFAULT 5`, insert NULL, `SELECT b, b IS NULL`
-  -> `5, 0`.
+- Planner fast paths that read records without `ExprCompiler` still read a
+  missing field as NULL instead of the ADD COLUMN default. Observed:
+  `SELECT count(b), sum(b) FROM e` takes `Opcode.TableAgg`
+  (`PhysicalPlanCompiler.FilteredAggregateEmitter`) and counts old rows as
+  NULL. `PatchRecord` (single-column UPDATE) fails on a short record.
 - `t2.rowid` in a join reads the first table's rowid (`ExprKind.Rowid` uses
   `ctx.Tables[0]`). Observed `SELECT c.rowid, p.rowid FROM c JOIN p ...`
   returns 10,10.

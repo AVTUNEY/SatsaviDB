@@ -63,6 +63,10 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 | `TriggerCompiler` | CREATE/DROP TRIGGER (schema only) and `EmitTriggers` |
 | `MetadataCompiler` | ANALYZE (`Opcode.Analyze`), REINDEX, CREATE VIRTUAL TABLE (`Opcode.CreateVirtualTable`), stub `TableInfo` builders for subqueries and table-valued functions |
 
+- INSERT applies a column's DEFAULT only when the column is omitted (not
+  named in the column list, or `DEFAULT VALUES`); an explicit NULL is stored
+  as NULL (`CompileInsert` `suppliedColumns`, VALUES and SELECT sources).
+
 ## Flow (INSERT example)
 
 `CompileInsert`: Init/Transaction, resolve table (view with INSTEAD OF

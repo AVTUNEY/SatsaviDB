@@ -270,13 +270,7 @@ internal static partial class ExprCompiler
                     }
                     else
                     {
-                        b.AddOp3(Opcode.Column, cursor, col, targetReg);
-                        if (colInfo?.DefaultExpr != null && !(colInfo.IsGenerated))
-                        {
-                            int skipDefault = b.AddOp2(Opcode.NotNull, targetReg, 0);
-                            Compile(colInfo.DefaultExpr, targetReg, ctx);
-                            b.JumpHere(skipDefault);
-                        }
+                        EmitTableColumnRead(b, cursor, col, colInfo, targetReg);
                     }
                     break;
                 }

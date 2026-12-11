@@ -146,8 +146,7 @@ the linked docs):
 - Partial and expression indexes give wrong results on the logical path
   (rows silently missing or mis-ordered) (logical.md).
 - `USING` / `NATURAL` joins return the cross product (binding.md).
-- Unknown column names compile to column 0 of the first table; an explicit
-  NULL in a column with a DEFAULT reads back as the default
+- Unknown column names compile to column 0 of the first table
   (expressions.md).
 - Foreign-key `ON DELETE/ON UPDATE` actions fail to parse (parsing.md).
 - Triggers, views (on reload), ALTER TABLE changes and FTS tables are not

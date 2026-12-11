@@ -457,7 +457,10 @@ internal static partial class ExprCompiler
             return;
         }
 
-        ctx.Builder.AddOp3(Opcode.FastColumn, cursor, col, targetReg);
+        if (HasMissingFieldDefault(colInfo))
+            EmitTableColumnRead(ctx.Builder, cursor, col, colInfo, targetReg);
+        else
+            ctx.Builder.AddOp3(Opcode.FastColumn, cursor, col, targetReg);
         columnRegs?[(cursor, col)] = targetReg;
     }
 
@@ -469,13 +472,6 @@ internal static partial class ExprCompiler
     {
         if (expr.Kind == ExprKind.Column)
         {
-            var (_, _, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-            if (colInfo?.DefaultExpr != null && !colInfo.IsGenerated)
-            {
-                Compile(expr, targetReg, ctx);
-                return;
-            }
-
             CompileForPredicate(expr, targetReg, ctx, columnRegs);
             return;
         }

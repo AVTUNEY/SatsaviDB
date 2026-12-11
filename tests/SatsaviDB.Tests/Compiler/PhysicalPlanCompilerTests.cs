@@ -1577,17 +1577,19 @@ public sealed class PhysicalPlanCompilerTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE physical_default_projection (id INTEGER PRIMARY KEY, score INTEGER DEFAULT 7)");
         DbHelper.Exec(_conn, "INSERT INTO physical_default_projection(id, score) VALUES (1, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO physical_default_projection(id) VALUES (2)");
 
-        var rows = DbHelper.Query(_conn, "SELECT score, score FROM physical_default_projection");
+        var rows = DbHelper.Query(_conn, "SELECT score, score FROM physical_default_projection ORDER BY id");
 
-        Assert.Single(rows);
-        Assert.Equal(new[] { "7", "7" }, rows[0]);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "null", "null" }, rows[0]);
+        Assert.Equal(new[] { "7", "7" }, rows[1]);
 
         var explain = DbHelper.Query(_conn, "EXPLAIN SELECT score, score FROM physical_default_projection");
 
         Assert.Contains(explain, r => r[1] == "Noop" && r[5] == "physical-plan compiler");
-        Assert.Contains(explain, r => r[1] == "NotNull");
-        Assert.Contains(explain, r => r[1] == "Integer" && r[3] is "1" or "2");
+        Assert.Contains(explain, r => r[1] == "Column");
+        Assert.DoesNotContain(explain, r => r[1] == "NotNull");
     }
 
     [Fact]
