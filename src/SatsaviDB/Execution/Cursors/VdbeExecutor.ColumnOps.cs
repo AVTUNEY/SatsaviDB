@@ -198,6 +198,13 @@ internal sealed partial class VdbeExecutor
         return false;
     }
 
+    private bool IsCachedFieldNull(VdbeCursor cur, int column)
+    {
+        if (cur.CacheStatus != _v.CacheCtr || cur.AType == null)
+            return false;
+        return (uint)column >= (uint)cur.NField || cur.AType[column] == 0;
+    }
+
     private static void SetMissingFieldValue(in VdbeOp op, ref Mem dest)
     {
         if (op.P4Type != P4Type.Mem || op.P4.P is not Mem fallback)

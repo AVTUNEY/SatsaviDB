@@ -351,7 +351,7 @@ internal sealed partial class Parser
         if (t.Type == TokenType.LParen)
         {
             _tok.Next();
-            if (_tok.Check(TokenType.Select))
+            if (_tok.Check(TokenType.Select) || _tok.Check(TokenType.With))
             {
                 var sub = ParseSelect();
                 _tok.Expect(TokenType.RParen);
@@ -496,7 +496,7 @@ internal sealed partial class Parser
     private Expr ParseIn(Expr lhs, bool negated)
     {
         _tok.Expect(TokenType.LParen);
-        if (_tok.Check(TokenType.Select))
+        if (_tok.Check(TokenType.Select) || _tok.Check(TokenType.With))
         {
             var sub = ParseSelect();
             _tok.Expect(TokenType.RParen);

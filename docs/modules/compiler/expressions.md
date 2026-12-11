@@ -158,9 +158,11 @@ from SQLite.
 - Blob literals with invalid hex decode to zero nibbles (`CharToHex`
   default 0); odd lengths are left-padded.
 - `ExprKind.Star` outside COUNT compiles to NULL.
-- Runtime subqueries lose serializer-dropped details (see parsing.md).
-  Observed: `c.pid IN (SELECT CAST(id AS INTEGER) FROM p)` fails with a
-  parse error.
+- `col LIKE 'abc%'` on a text column compiles to `Opcode.LikePrefixColumn`
+  (`TryCompileLikePrefix`, P5 = NOT); it yields NULL for NULL or missing
+  fields and for a null row, so the value form matches the function path.
+  Non-text values stored in a text column count as no match (SQLite would
+  compare their text form).
 - Trigger `NEW`/`OLD` values are baked in as literals, so a trigger body is
   recompiled per fired row and the plan cache is bypassed while the trigger
   row fields are set (`SatsaviConnection.Preparation`).

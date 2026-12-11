@@ -22,6 +22,11 @@ internal static partial class BuiltinFunctions
     {
         var pa = args[0];
         var sa = args[1];
+        if (IsNull(pa) || IsNull(sa))
+        {
+            ctx.SetNull();
+            return;
+        }
         if ((pa.Flags & MemFlags.Str) != 0 && pa.Z != null
             && (sa.Flags & MemFlags.Str) != 0 && sa.Z != null)
         {
@@ -60,6 +65,11 @@ internal static partial class BuiltinFunctions
     {
         var pa = args[0];
         var sa = args[1];
+        if (IsNull(pa) || IsNull(sa) || (args.Length >= 3 && IsNull(args[2])))
+        {
+            ctx.SetNull();
+            return;
+        }
         bool caseSensitive = ctx.Db is global::SatsaviDB.SatsaviConnection conn && conn.CaseSensitiveLike;
 
         byte escByte = 0;

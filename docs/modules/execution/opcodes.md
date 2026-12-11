@@ -36,6 +36,11 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 Opcodes in the enum without a `case` in `ExecuteLoop` (verified by search): `FkCheck2`, `FtsDelete`, `FtsInsert`, `RTreeDelete`, `RTreeInsert`, `RTreeScan` (all marked Unsupported), plus `GetUnmatchedOuterRow`, which is **not** marked Unsupported and would hit the `default` branch ("Unimplemented opcode") at run time.
 `VOpen`, `VFilter`, `VNext`, `VColumn`, `VUpdate`, `VCreate`, `VDestroy`, `VBegin`, `VCheck`, `VInitIn`, `VRename` dispatch to `ExecuteVirtualTableMarker`, which is empty.
 
+### Opcode notes
+- `IfNot` jumps on NULL as well as on false when P3 is 0 (UNKNOWN rejects the row in WHERE/ON/HAVING); callers that need NULL to fall through set P3.
+- `LikePrefixColumn` writes NULL when the cursor is on a null row or the cached record header shows the field NULL or missing, else 0/1 (negated when P5 is set). Non-text values count as no match.
+- `GetOrPrepareStatement` caches the prepared statement per subquery key in `ExecutionFrame.PreparedStatements` and resets it on reuse, so correlated and uncorrelated subqueries are parsed and compiled once per frame.
+
 ### Peephole fast paths
 Several handlers inspect the *following* ops and, when they match a fixed shape, produce the row themselves and jump past them. Examples (verified): `ExecuteColumn` (next op is a one-column `ResultRow` reading the same register), `ExecuteSorterData` (next op is `ResultRow` of the same width), `TryReturnMaterializedCoveredJoinResult` (`Column`/`FastColumn`, `ResultRow2`, `Next`, `Next`), `TryReturnSimpleRowidSeekResult`, `TryReturnIndexTableResult3`, `TryReturnRowidLookupJoinResult`. `IndexCoveredResult` advances the native index cursor in reverse when its P5 direction flag is set, so a descending covered scan needs no separate `Prev` (pinned by `QueryOptimizationTests`). About 23 sites index `opcodes[nextPc...]`. A change to the code generator's op order can silently disable these paths (results stay correct, speed drops); a change to the semantics of the matched ops must be mirrored in the fast path.
 

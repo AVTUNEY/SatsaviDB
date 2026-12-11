@@ -153,9 +153,8 @@ the linked docs):
   persistent (statements.md, virtual-tables.md).
 
 - Subqueries, compound branches, views and trigger bodies are re-serialized
-  to SQL with the lossy `StatementSerializer` and re-parsed at run time. This
-  is the root cause of many wrong-result bugs listed in parsing.md,
-  expressions.md, select.md and statements.md.
+  to SQL with `StatementSerializer` and re-parsed at run time; correlated
+  references to an outer query are lost on that path (expressions.md).
 - Many statement compilers mutate `DatabaseSchema` at compile time, before
   the program runs (`DdlCompiler.CompileCreateTable`, `TriggerCompiler.Compile`,
   `DdlCompiler.CompileAlterTable`). A failing statement can leave the

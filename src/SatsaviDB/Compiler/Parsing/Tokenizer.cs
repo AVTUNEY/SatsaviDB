@@ -538,6 +538,8 @@ internal sealed class Tokenizer
             ["current_timestamp"] = TokenType.CurrentTimestamp,
         };
 
+    internal static bool IsKeyword(string text) => Keywords.ContainsKey(text);
+
     private static TokenType MapKeyword(string text)
         => Keywords.TryGetValue(text, out var tt) ? tt : TokenType.Id;
 }

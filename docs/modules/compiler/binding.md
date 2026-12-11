@@ -150,12 +150,9 @@ stay that way. No other static or cached state.
   `t1 JOIN t2 ON t1.id = t2.id JOIN t3 ON t1.id = t3.id` loses rows; a
   correlated `EXISTS (SELECT ... FROM t2 JOIN t3 ON ... WHERE t2.id = t1.id)`
   ignores the correlation.
-- `ContainsSameSource` compares aggregates by `StatementSerializer.ExprToSql`,
-  which drops `DISTINCT`, so `COUNT(DISTINCT a)` and `COUNT(a)` are one
-  entry in `BoundSelect.Aggregates`. Observed results for
-  `SELECT COUNT(DISTINCT a), COUNT(a)` were still correct, so the duplicate
-  is apparently not consumed by code generation (Unverified for all
-  aggregate shapes).
+- `ContainsSameSource` compares aggregates by `StatementSerializer.ExprToSql`
+  text; that text keeps DISTINCT and FILTER, so `COUNT(DISTINCT a)` and
+  `COUNT(a)` are separate entries.
 - Variables are bound as `Literal` with `LiteralValue = null`; Unverified:
   any logical rule that treats `Literal` as a constant NULL would be wrong
   for parameters.

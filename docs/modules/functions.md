@@ -56,6 +56,8 @@ the public API.
 
 ## NULL and type conventions
 
+- `like` and `glob` return NULL when the pattern, the subject or the ESCAPE
+  argument is NULL (`LikeFunc`, `GlobFunc`).
 - Most scalar functions return NULL when the first argument is NULL
   (`IsNull(args[0])` check at the top, for example `Abs`, `Sign`, `Math*`,
   `Length`, `Soundex`). Exceptions: `coalesce`, `ifnull`, `nullif`, `iif`,

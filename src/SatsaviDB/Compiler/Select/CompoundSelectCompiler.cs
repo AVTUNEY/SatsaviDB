@@ -97,11 +97,11 @@ internal static class CompoundSelectCompiler
 
 
             bool needsDistinctAccumulator = branches.Skip(1).Any(br => br.Op == CompoundOp.Union);
-            string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel);
+            string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel, rightmost.Ctes);
             b.AddOp4Str(Opcode.SubQueryEval, outCsr, needsDistinctAccumulator ? 1 : 0, 0, firstSql);
             for (int i = 1; i < branches.Count; i++)
             {
-                string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel);
+                string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel, rightmost.Ctes);
                 int mode = branches[i].Op == CompoundOp.Union ? 7 : 0;
                 b.AddOp4Str(Opcode.SubQueryEval, outCsr, mode, 0, branchSql);
             }
@@ -109,12 +109,12 @@ internal static class CompoundSelectCompiler
         else
         {
 
-            string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel);
+            string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel, rightmost.Ctes);
             b.AddOp4Str(Opcode.SubQueryEval, outCsr, 1, 0, firstSql);
 
             for (int i = 1; i < branches.Count; i++)
             {
-                string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel);
+                string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel, rightmost.Ctes);
                 int mode = branches[i].Op == CompoundOp.Intersect ? 5
                          : branches[i].Op == CompoundOp.Except ? 6
                          : branches[i].Op == CompoundOp.Union ? 7
@@ -327,14 +327,10 @@ internal static class CompoundSelectCompiler
             ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
         }
 
-        // haltLabel is the single exit point resolved ONCE after all branches.
         int haltLabel = b.MakeLabel();
         int baseReg = ctx.AllocTemp(nCols);
         const int streamCsr = 0;
 
-        // The rightmost branch (last in the list) carries the LIMIT/OFFSET/ORDER BY from
-        // the compound select.  Strip them before serializing each branch SQL so they don't
-        // get embedded into the sub-query for that branch (they are applied here instead).
         var rightmost = branches[^1].Sel;
         var savedLimit  = rightmost.Limit;
         var savedOffset = rightmost.Offset;
@@ -343,26 +339,22 @@ internal static class CompoundSelectCompiler
 
         for (int branchIdx = 0; branchIdx < branches.Count; branchIdx++)
         {
-            string branchSql = StatementSerializer.SelectBranchToSql(branches[branchIdx].Sel);
-            // Re-initialize the ephemeral cursor for this branch (clears rows from the previous branch).
+            string branchSql = StatementSerializer.SelectBranchToSql(branches[branchIdx].Sel, rightmost.Ctes);
             b.AddOp2(Opcode.OpenEphemeral, streamCsr, nCols);
             b.AddOp4Str(Opcode.SubQueryEval, streamCsr, 0, 0, branchSql);
 
-            // If this branch is empty, skip to the next branch.
             int nextBranchLabel = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, streamCsr, nextBranchLabel);
             int loopTop = b.Vdbe.NOp;
 
             if (offsetReg >= 0)
             {
-                // skipToNext: both the "still in offset" path and the "normal post-emit" path
-                // converge here before advancing the cursor.
                 int skipToNext = b.MakeLabel();
                 int dontSkip = b.MakeLabel();
 
-                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);  // if offset==0, jump to emit
+                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                 b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, skipToNext);          // advance cursor without emitting
+                b.AddOp2(Opcode.Goto, 0, skipToNext);
 
                 b.ResolveLabel(dontSkip);
                 for (int i = 0; i < nCols; i++)
@@ -388,7 +380,6 @@ internal static class CompoundSelectCompiler
             b.ResolveLabel(nextBranchLabel);
         }
 
-        // Restore limit/offset so they remain in the AST for any later inspection.
         rightmost.Limit  = savedLimit;
         rightmost.Offset = savedOffset;
 

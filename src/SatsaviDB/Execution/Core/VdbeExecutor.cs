@@ -374,9 +374,6 @@ internal sealed partial class VdbeExecutor
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Null) != 0)
                         {
-                            // In a WHERE/ON/HAVING context UNKNOWN rejects the
-                            // row just like false. P3 preserves the explicit
-                            // callers that request NULL to fall through.
                             if (op.P3 == 0)
                             {
                                 pc = op.P2;
@@ -869,25 +866,32 @@ internal sealed partial class VdbeExecutor
                     {
                         bool matched = false;
                         bool known = false;
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow)
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
                         if (op.P4.Z != null)
                         {
-                            var cur = _v.Cursor(op.P1);
-                            if (cur != null && !cur.NullRow)
-                            {
-                                byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
-                                bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
-                                known = TryReadTextColumnPrefixMatch(
-                                    cur,
-                                    op.P2,
-                                    prefix.AsSpan(0, prefix.Length),
-                                    caseSensitive,
-                                    _v.CacheCtr,
-                                    out matched);
-                            }
+                            byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
+                            bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
+                            known = TryReadTextColumnPrefixMatch(
+                                cur,
+                                op.P2,
+                                prefix.AsSpan(0, prefix.Length),
+                                caseSensitive,
+                                _v.CacheCtr,
+                                out matched);
                         }
 
                         if (!known)
                             matched = false;
+                        if (!matched && IsCachedFieldNull(cur, op.P2))
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
                         if (op.P5 != 0)
                             matched = !matched;
                         aMem[op.P3].SetInt64(matched ? 1 : 0);
@@ -1922,8 +1926,6 @@ internal sealed partial class VdbeExecutor
         _v.NCursor = Math.Max(_v.NCursor, idx + 1);
     }
 
-    // Returns a compiled subquery statement, reusing a cached one (reset to PC=0) when possible.
-    // This avoids repeated parse+compile for both correlated and non-correlated subqueries.
     private SatsaviStatement GetOrPrepareStatement(global::SatsaviDB.SatsaviConnection conn, string key, string sql)
     {
         if (_frame.PreparedStatements.TryGetValue(key, out var stmt))

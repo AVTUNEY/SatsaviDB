@@ -124,14 +124,11 @@ All "observed" items were reproduced with the built library.
 - Views are written to `satsavi_master` with type `view`
   (`CompileCreateTable`), but `SatsaviConnection.LoadSchema` (API) only
   reads `table` and `index` rows. Observed: a view is "no such table"
-  after reopen. View SQL is also stored through the lossy serializer
-  (parsing.md).
-- Trigger bodies are re-serialized with `StatementSerializer.ToSql`, which
-  drops `INSERT ... SELECT`. Observed: after
-  `CREATE TRIGGER ... BEGIN INSERT INTO logt SELECT NEW.a*10; END`, every
-  insert into the table fails with "Parse error: Expected Values but got
-  Eof". Statement kinds other than INSERT/UPDATE/DELETE/SELECT in a body
-  throw `NotSupportedException` when the triggering statement compiles.
+  after reopen. View SQL is stored as `StatementSerializer` output, not the
+  original text (parsing.md).
+- Statement kinds other than INSERT/UPDATE/DELETE/SELECT in a trigger body
+  throw `NotSupportedException` from `StatementSerializer.ToSql` when the
+  triggering statement compiles.
 - ALTER TABLE ADD COLUMN, RENAME TO, RENAME COLUMN, ALTER COLUMN, ADD/DROP
   CONSTRAINT change only memory; the catalog `sql` is not rewritten.
   Observed: after reopen the added column and the rename are gone.

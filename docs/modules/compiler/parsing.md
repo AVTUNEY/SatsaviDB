@@ -75,6 +75,25 @@ subqueries (`ExprCompiler` IN/scalar/EXISTS), compound branches
 and string keys for expression identity (`Binder.ContainsSameSource`,
 `CompileContext.GetExprSqlKey`, Planning aggregate code).
 
+## StatementSerializer contract
+
+`Ast/StatementSerializer.cs` must round-trip: for every SELECT, INSERT,
+UPDATE and DELETE the parser accepts, parsing the serialized text gives the
+same tree (pinned by `tests/SatsaviDB.Tests/Compiler/StatementSerializerRoundTripTests.cs`,
+which compares trees field by field over a corpus). It keeps CAST types,
+NOT on LIKE/GLOB/REGEXP/BETWEEN/IN/EXISTS, DISTINCT/FILTER/OVER on calls,
+COLLATE, ESCAPE, CTEs (`WITH` ahead of the statement or compound), WINDOW
+definitions, every join keyword, VALUES and table-function FROM items,
+NULLS LAST, LIMIT/OFFSET/WITH TIES, INSERT sources (VALUES, SELECT,
+DEFAULT VALUES), upsert and RETURNING, UPDATE FROM/ORDER BY/LIMIT.
+Identifiers are quoted only when they are not plain identifiers or are
+keywords (`QuoteIdentifier`); reals always carry a `.` or exponent;
+negative numbers are parenthesized. `ExprToSql` is also the identity key
+for expressions (aggregate de-duplication, HAVING maps, index-expression
+matching) and the fallback result-column name, so any change to its output
+changes those keys and names. `SelectBranchToSql(branch, ctes)` prefixes a
+compound's CTEs to a single branch.
+
 ## Process-wide state
 
 - `Tokenizer.Keywords`: static case-insensitive dictionary, read-only.
@@ -108,17 +127,9 @@ Items marked "observed" were reproduced against the built library.
 
 - No end-of-input check: `Parser.ParseOne` returns after one statement and
   ignores the rest (observed: `SELECT 1 garbage garbage2` returns 1).
-- `StatementSerializer` is lossy, which corrupts views and runtime
-  subqueries: `ExprToSql` emits `CAST(x AS )` (uses `e.Name`, not
-  `CastType`); drops `Negated` for LIKE/GLOB/BETWEEN/IN/EXISTS, `Distinct`
-  on aggregate calls, `Collation`, `Filter`, ESCAPE; REGEXP falls to the
-  `_` default (`?`). `SelectToSql` drops `Ctes`, `WindowDefs`, VALUES and
-  table-function FROM items, NATURAL/RIGHT/FULL/CROSS join kinds, NULLS
-  ordering, and writes `WITH TIES` before `OFFSET`. `InsertToSql` drops
-  `SelectSource`, DEFAULT VALUES, upsert and RETURNING; `UpdateToSql` drops
-  FROM/ORDER BY/LIMIT. Observed: a view with `CAST` fails on read with
-  "Expected identifier, got RParen"; a view `WHERE b NOT LIKE 'x'` returns
-  the LIKE rows; a view with a CTE fails "no such table".
+- `StatementSerializer` cannot express what the parser drops (see the
+  items below: window `EXCLUDE`, INSERT alias, CAST type arguments,
+  explicit `NULLS FIRST`), and `RAISE(ROLLBACK, ...)` does not re-parse.
 - Integer literals beyond `long` become 0 (`ParsePrimary`:
   `long.TryParse ... : 0`); SQLite makes them REAL (observed
   `SELECT 9223372036854775808` = 0). Hex literals over 16 digits throw a raw
@@ -141,20 +152,19 @@ Items marked "observed" were reproduced against the built library.
   same problem for SET NULL / SET DEFAULT (`TokenType.Set`).
 - `TryConflictClause` consumes `ON` even when no `CONFLICT` follows.
 - Unsupported grammar (parse error, observed or by code): row values
-  `(a,b) = (1,2)`; `WITH`/`VALUES` as a parenthesized expression subquery
-  (`ParsePrimary` and `ParseIn` only accept `SELECT`); multi-word CAST types
+  `(a,b) = (1,2)`; `VALUES` as a parenthesized expression subquery
+  (`ParsePrimary` and `ParseIn` accept `SELECT` and `WITH`); multi-word CAST types
   (`DOUBLE PRECISION`); `CREATE VIEW v(cols)`; column constraints after
   `GENERATED ... AS (...)`; the `AS (expr)` generated-column short form;
   parenthesized joins; `INDEXED BY`/`NOT INDEXED`; multiple upsert clauses;
   aliases on `DELETE`.
 - Top-level `VALUES (1),(2)` returns only the first row
   (`ParseSimpleSelect` reads one row; observed).
-- `WITH ... SELECT ... UNION ...` through `ParseSelect` parses only a simple
-  select after the CTEs; via `ParseWithPrefixed` the CTEs attach only to the
-  rightmost branch and the compound compiler loses them (observed
-  "no such table: x").
+- A compound's CTEs attach to the rightmost `Select` (`ParseSelect` and
+  `ParseWithPrefixed`); consumers must read them from there.
 - Window `EXCLUDE ...` is skipped token by token and ignored
-  (`ParseWindowSpecBody`).
+  (`ParseWindowSpecBody`). The `WINDOW` clause is accepted after HAVING
+  (SQLite's position) and, for compatibility, after LIMIT.
 - Silently dropped: `INSERT INTO t AS alias` alias; schema qualifier in
   `CREATE VIEW`; `CREATE UNIQUE TABLE` accepts and ignores UNIQUE.
 - Lexer leniency: unterminated string literals and quoted identifiers are

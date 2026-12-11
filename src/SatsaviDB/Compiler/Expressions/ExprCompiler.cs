@@ -897,7 +897,7 @@ internal static partial class ExprCompiler
         }
 
         var (cursor, column, colInfo) = ctx.ResolveColumnFull(lhs.TableName, lhs.Name ?? "");
-        if (!IsTextLikeColumn(colInfo))
+        if (!IsTextLikeColumn(colInfo) || HasMissingFieldDefault(colInfo))
             return false;
 
         var b = ctx.Builder;
@@ -911,8 +911,8 @@ internal static partial class ExprCompiler
             column = mapped.Column;
         }
 
-        b.AddOp4Str(Opcode.LikePrefixColumn, cursor, column, targetReg, prefix);
-        b.Vdbe.AOp[^1].P5 = (ushort)(expr.Negated ? 1 : 0);
+        int likeAddr = b.AddOp4Str(Opcode.LikePrefixColumn, cursor, column, targetReg, prefix);
+        b.Vdbe.AOp[likeAddr].P5 = (ushort)(expr.Negated ? 1 : 0);
         return true;
     }
 
