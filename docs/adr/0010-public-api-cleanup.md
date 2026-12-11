@@ -29,8 +29,23 @@ baseline `command_rent_return = 0` measured the pool and is replaced by
 unchanged (0 B/op). Tests: `CommandLifecycleTests.StaleCommandReference_*`,
 `DisposingDirectlyConstructedCommand_*`.
 
+### Command.Transaction is validated; Recovery is emitted (W1.12)
+`SatsaviCommand.Transaction` was stored and never read. Requiring it on every
+command inside a transaction (Microsoft.Data.Sqlite) would break the
+documented contract that commands join the connection's transaction, so it
+stays optional; when it is set it must belong to the command's connection and
+still be active, otherwise execution throws `InvalidOperationException`, as
+other ADO.NET providers do. `SatsaviDiagnosticKind.Recovery` is kept and now
+reported when `Open` rolls back a hot journal. Error paths keep their codes:
+script failures carry the statement's codes, SQL `BEGIN`/`COMMIT`/`ROLLBACK`
+misuse is `ResultCode.Error` with the cause as `InnerException`, and a WAL
+hard-limit timeout is no longer reported as a foreign writer. Tests:
+`CommandErrorReportingContractTests`, `PagerCrashRecoveryTests`.
+
 ## Consequences
 - Code that kept using a command after `Dispose` now gets
   `ObjectDisposedException` instead of silently sharing state.
 - Applications that create a command per query allocate one more object per
   query; reuse a prepared command on hot paths.
+- A command whose `Transaction` was set to a committed or foreign transaction
+  now fails instead of running outside it.

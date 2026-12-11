@@ -133,9 +133,10 @@ A connection becomes **poisoned** when a commit or rollback fails ambiguously.
 Every later call throws `SatsaviException` with `ResultCode.Abort` /
 `ExtendedResultCode.AbortRollback`. Dispose it and open a new connection.
 
-SQL `BEGIN` inside a transaction throws `SatsaviException` ("cannot start a
-transaction within a transaction"), while `BeginTransaction()` throws
-`InvalidOperationException`.
+SQL `BEGIN` in a transaction or `COMMIT`/`ROLLBACK` without one throw
+`SatsaviException` (SQLite's message, `ResultCode.Error`, the API's
+`InvalidOperationException` as `InnerException`). Scripts keep the failing
+statement's codes. A WAL hard-limit timeout is `Busy` "WAL hard limit ...".
 
 ## Parameters
 
@@ -199,9 +200,9 @@ using var tx = connection.BeginTransaction(TransactionIsolationLevel.Immediate);
 tx.Commit();
 ```
 
-- Only one transaction per connection. Commands do not need
-  `Command.Transaction`: the transaction belongs to the connection, and that
-  property is not checked.
+- Only one transaction per connection; commands run in it without setting
+  `Command.Transaction`. If set, it must belong to the command's connection
+  and be active, or execution throws `InvalidOperationException`.
 - `Deferred` (default) takes the writer role at the first write.
   `Immediate` and `Exclusive` take it in `BeginTransaction` and hold it until
   commit or rollback. Unverified: any behavioural difference between
@@ -294,7 +295,6 @@ defaults. Settings the engine actually reads:
 
 The other public properties (`TopKHeapMaxSize`, read only by the uncalled
 `ExternalSorter.GetOptimalHeapSize`; `EnableResultCache`, `EnableQueryPlanCache`,
-`WalAutoCheckpoint`, page-cache, lookaside, mmap, heap-alarm and index-seek
-settings) are currently not read by the engine. Use the per-connection
-equivalents (`EnableQueryPlanCache`, `PageCacheSizePages`, PRAGMAs) instead.
+`WalAutoCheckpoint`, page-cache, lookaside, mmap, heap-alarm, index-seek) are
+not read by the engine; use per-connection settings and PRAGMAs instead.
 `LogCallback` fires only through `GlobalConfig.Log`.

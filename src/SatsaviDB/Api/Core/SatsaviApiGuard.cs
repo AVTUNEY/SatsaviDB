@@ -77,6 +77,14 @@ internal static class SatsaviApiGuard
             ThrowReaderOrdinalOutOfRange(ordinal, fieldCount);
     }
 
+    internal static void ValidateCommandTransaction(SatsaviTransaction transaction, SatsaviConnection connection)
+    {
+        if (!ReferenceEquals(transaction.Connection, connection))
+            throw new InvalidOperationException(
+                "The command's transaction belongs to a different connection.");
+        ThrowIfTransactionInactive(transaction.IsActive);
+    }
+
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static void ThrowAmbiguousParameterName(string name)

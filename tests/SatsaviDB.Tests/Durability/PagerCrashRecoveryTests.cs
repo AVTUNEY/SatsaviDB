@@ -52,6 +52,52 @@ public sealed class PagerCrashRecoveryTests
     }
 
     [Fact]
+    public void Reopen_AfterHotJournalRecovery_ReportsRecoveryDiagnostic()
+    {
+        var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();
+        string dbPath = Path.Combine(tempDir, "test.satsavi");
+        SatsaviConnection? recovered = null;
+        SatsaviConnection? clean = null;
+        try
+        {
+            DbHelper.Exec(conn, "CREATE TABLE crash_diag(id INTEGER PRIMARY KEY, name TEXT)");
+            DbHelper.Exec(conn, "INSERT INTO crash_diag VALUES (1, 'baseline')");
+            conn.Dispose();
+            conn = DbHelper.OpenFile(dbPath);
+
+            PagerCrashInjection.Configure(point => point == PagerCrashPoint.AfterDatabasePageWrite);
+            Assert.Throws<PagerCrashInjectionException>(() =>
+                DbHelper.Exec(conn, "INSERT INTO crash_diag VALUES (2, 'pending')"));
+            PagerCrashInjection.Clear();
+            conn.SimulateCrashCloseForTests();
+
+            var events = new List<SatsaviDiagnosticEvent>();
+            recovered = new SatsaviConnection(dbPath) { DiagnosticListener = events.Add };
+            recovered.Open();
+            SatsaviDiagnosticEvent recovery = Assert.Single(events, e => e.Kind == SatsaviDiagnosticKind.Recovery);
+            Assert.Equal("open", recovery.Operation);
+            Assert.Equal(1L, recovered.GetStorageMetrics().Recoveries);
+            Assert.Null(DbHelper.Scalar(recovered, "SELECT name FROM crash_diag WHERE id = 2"));
+            recovered.Dispose();
+            recovered = null;
+
+            var cleanEvents = new List<SatsaviDiagnosticEvent>();
+            clean = new SatsaviConnection(dbPath) { DiagnosticListener = cleanEvents.Add };
+            clean.Open();
+            Assert.DoesNotContain(cleanEvents, e => e.Kind == SatsaviDiagnosticKind.Recovery);
+        }
+        finally
+        {
+            PagerCrashInjection.Clear();
+            recovered?.Dispose();
+            clean?.Dispose();
+            try { conn.Dispose(); }
+            catch { }
+            DbHelper.DeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    [Fact]
     public void Reopen_AfterCrashAfterJournalDelete_KeepsCommittedWrite()
     {
         var (conn, tempDir) = DbHelper.OpenFileInTempDirectory();

@@ -311,6 +311,7 @@ public sealed class SatsaviCommand : IDisposable
 
         if (HasParameters)
             throw new InvalidOperationException("Parameters are not supported for multi-statement ExecuteNonQuery scripts.");
+        RefreshSnapshot(Connection!);
 
         bool invalidatePlanCaches = false;
         bool invalidateResultCaches = false;
@@ -327,10 +328,12 @@ public sealed class SatsaviCommand : IDisposable
             var result = stmt.Step();
             long changes = stmt.Changes;
             string? errMsg = stmt.ErrMsg;
+            int errorCode = stmt.ErrorCode;
+            int extendedErrorCode = stmt.ExtendedErrorCode;
             stmt.Reset();
 
             if (result == StepResult.Error)
-                throw new SatsaviException(errMsg ?? "Error executing statement.");
+                throw new SatsaviException(errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
             totalChanges += (int)changes;
             StatementTraits traits = StatementClassifier.ClassifyStatement(ast);
@@ -388,9 +391,9 @@ public sealed class SatsaviCommand : IDisposable
                     });
                     return true;
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException ex)
                 {
-                    throw new SatsaviException("cannot start a transaction within a transaction");
+                    throw TransactionControlError("cannot start a transaction within a transaction", ex);
                 }
             case CommitStmt:
                 try
@@ -398,9 +401,9 @@ public sealed class SatsaviCommand : IDisposable
                     Connection!.CommitTransactionDirect();
                     return true;
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException ex)
                 {
-                    throw new SatsaviException("cannot commit - no transaction is active");
+                    throw TransactionControlError("cannot commit - no transaction is active", ex);
                 }
             case RollbackStmt rb when rb.Savepoint == null:
                 try
@@ -408,13 +411,23 @@ public sealed class SatsaviCommand : IDisposable
                     Connection!.RollbackTransactionDirect();
                     return true;
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException ex)
                 {
-                    throw new SatsaviException("cannot rollback - no transaction is active");
+                    throw TransactionControlError("cannot rollback - no transaction is active", ex);
                 }
             default:
                 return false;
         }
+    }
+
+    private static SatsaviException TransactionControlError(string message, InvalidOperationException cause)
+        => new(message, (int)ResultCode.Error, (int)ResultCode.Error, cause);
+
+    private static void RefreshSnapshot(SatsaviConnection connection)
+    {
+        ResultCode rc = connection.RefreshReadSnapshot(out _);
+        if (rc != ResultCode.OK)
+            throw new SatsaviException($"cannot refresh database snapshot: {rc}", rc);
     }
 
     private StatementTraits Traits
@@ -637,6 +650,8 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         var connection = SatsaviApiGuard.RequireCommandConnection(Connection);
         SatsaviApiGuard.ThrowIfConnectionClosed(connection.IsOpen);
+        if (_transaction != null)
+            SatsaviApiGuard.ValidateCommandTransaction(_transaction, connection);
     }
 
     private void ThrowIfDisposed()
@@ -666,7 +681,7 @@ public sealed class SatsaviCommand : IDisposable
         EnsureConnection();
         var snapshotRc = Connection!.RefreshReadSnapshot(out var schemaChanged);
         if (snapshotRc != ResultCode.OK)
-            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}");
+            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}", snapshotRc);
         if (schemaChanged || _compiledPlanGeneration != Connection.PlanGeneration)
             ReleaseCompiled();
         if (_compiled == null)

@@ -141,44 +141,50 @@ public sealed partial class SatsaviConnection
                     ElapsedMilliseconds(waitStarted));
                 throw;
             }
-            while (true)
+            AcquireCrossProcessWriter(environment, waitStarted);
+            try
             {
-                try
-                {
-                    environment.AcquireCrossProcessWriter();
-                    try
-                    {
-                        ApplyWalBackpressure(waitStarted);
-                        var result = new WalWriterLease(environment, writerTicket);
-                        writerTicket = -1;
-                        return result;
-                    }
-                    catch
-                    {
-                        environment.ReleaseCrossProcessWriter();
-                        throw;
-                    }
-                }
-                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
-                    waitStarted != 0 && ElapsedMilliseconds(waitStarted) < _busyTimeout)
-                {
-                    int remaining = _busyTimeout - (int)ElapsedMilliseconds(waitStarted);
-                    Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
-                }
-                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
-                {
-                    _btree?.Bt?.Pager?.RecordExternalLockContention(
-                        ElapsedMilliseconds(waitStarted));
-                    throw new SatsaviException(
-                        "another process owns this database's writer role",
-                        ResultCode.Busy);
-                }
+                ApplyWalBackpressure(waitStarted);
+                var result = new WalWriterLease(environment, writerTicket);
+                writerTicket = -1;
+                return result;
+            }
+            catch
+            {
+                environment.ReleaseCrossProcessWriter();
+                throw;
             }
         }
         finally
         {
             if (writerTicket >= 0)
                 environment.ReleaseWriterTurn(writerTicket);
+        }
+    }
+
+    private void AcquireCrossProcessWriter(DatabaseEnvironment environment, long waitStarted)
+    {
+        while (true)
+        {
+            try
+            {
+                environment.AcquireCrossProcessWriter();
+                return;
+            }
+            catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
+                waitStarted != 0 && ElapsedMilliseconds(waitStarted) < _busyTimeout)
+            {
+                int remaining = _busyTimeout - (int)ElapsedMilliseconds(waitStarted);
+                Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
+            }
+            catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+            {
+                _btree?.Bt?.Pager?.RecordExternalLockContention(
+                    ElapsedMilliseconds(waitStarted));
+                throw new SatsaviException(
+                    "another process owns this database's writer role",
+                    ResultCode.Busy);
+            }
         }
     }
 

@@ -188,6 +188,24 @@ reloading its own change.
 | `CommitWalGroup` | B-tree group-commit hook | Releases writer, then batches WAL sync via `DatabaseEnvironment.CoordinateGroupCommit` |
 | `AutoCheckpointWalIfNeeded` | `CommitTransactionDirect` | Passive checkpoint, or schedule background checkpoint |
 
+### Error reporting
+
+- `AcquireWriterGate`: only a `Busy` from `AcquireCrossProcessWriter` becomes
+  "another process owns this database's writer role"; the WAL hard-limit
+  `Busy` from `ApplyWalBackpressure` propagates unchanged.
+- Scripts (`TryExecuteScriptNonQuery`) refresh the read snapshot first and
+  rethrow each statement's `ErrorCode`/`ExtendedErrorCode`.
+- SQL `BEGIN`/`COMMIT`/`ROLLBACK` (`TryExecuteTclDirectNonQuery`) map the API's
+  `InvalidOperationException` to SQLite's message with `ResultCode.Error` and
+  keep it as `InnerException`.
+- `SatsaviCommand.Transaction`, when set, is checked by `EnsureConnection`
+  (`SatsaviApiGuard.ValidateCommandTransaction`): same connection, still active.
+- `SatsaviDiagnosticKind.Recovery` is reported by `Open` (`ReportOpenRecovery`)
+  when the pager rolled back a hot journal while opening; later recoveries are
+  only counted (`SatsaviStorageMetrics.Recoveries`).
+- Tests: `Infrastructure/CommandErrorReportingContractTests.cs`,
+  `Durability/PagerCrashRecoveryTests.Reopen_AfterHotJournalRecovery_*`.
+
 ### Backup and restore
 
 - `BackupDatabase`: rejects an active explicit transaction
@@ -256,16 +274,6 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 
 ## Known issues and risks
 
-- **WAL backpressure error is mislabelled.** `ApplyWalBackpressure` throws
-  `Busy` "WAL hard limit reached..."; the last catch in `AcquireWriterGate`
-  rethrows every `Busy` as "another process owns this database's writer role".
-- **Script and TCL paths lose error codes.** `TryExecuteScriptNonQuery` throws
-  `new SatsaviException(errMsg)` (code `Error`); `TryExecuteTclDirectNonQuery`
-  maps `InvalidOperationException` to code-1 `SatsaviException`, unlike
-  `BeginTransaction()` which throws `InvalidOperationException`. The script
-  path also skips `RefreshReadSnapshot`.
-- **`SatsaviCommand.Transaction` is ignored.** The field is only set and cleared;
-  it is never validated against the connection.
 - **Lease gaps.** Transactions and `GetStorageMetrics` (which calls
   `_btree.RefreshReadSnapshot()`) do not take the lease. Unverified: effect on
   an open reader's snapshot.
@@ -280,6 +288,6 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
   `TopKHeapMaxSize` (only read by the uncalled `ExternalSorter.GetOptimalHeapSize`),
   `EnableIndexSeekBatching`, `IndexSeekBufferSize`, `EnableQueryPlanCache`.
   `LogCallback` only fires through `GlobalConfig.Log`, which nothing in `src`
-  calls. `SatsaviDiagnosticKind.Recovery` is never emitted.
+  calls.
 - **`HasRows` is false after exhaustion** (`!_done || _hasRow`), unlike
   ADO.NET.
