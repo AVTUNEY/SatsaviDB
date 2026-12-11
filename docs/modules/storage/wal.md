@@ -32,6 +32,7 @@ Byte layouts of the WAL header, frames and `-shm` are in
 
 ## Invariants
 
+- A WAL-mode rollback discards the connection's page cache and page 1 (`BTree.Rollback` → `DiscardRolledBackWalPages`). WAL frames are written only at commit, so the cache is the only place rolled-back page images live; `Pager.Rollback` alone only marks them clean. Pinned by `RollbackVisibilityTests`.
 - A connection whose pager is still in rollback mode joins an existing `-wal` file when it refreshes its statement snapshot, not only when it takes a shared lock (`Pager.RefreshWalSnapshot` → `OpenExistingWalIfPresent`, outside write transactions). Joining moves the WAL snapshot version, which clears the page cache and reloads a changed schema before the statement compiles. Pinned by `WalSwitchSchemaVisibilityTests`.
 - **W1. Frames are durable before they are visible (FULL/EXTRA).**
   `Pager.CommitPhaseOne` with synchronous >= FULL: `WritePagesThroughWal` ->

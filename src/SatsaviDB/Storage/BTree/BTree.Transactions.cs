@@ -261,7 +261,21 @@ internal sealed partial class BTree
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
         }
+        else if (bt.Pager?.UsesWal == true)
+        {
+            DiscardRolledBackWalPages(bt);
+        }
         return rc;
+    }
+
+    private static void DiscardRolledBackWalPages(BtShared bt)
+    {
+        var pager = bt.Pager!;
+        bt.Page1?.DbPage?.Let(pager.Unref);
+        bt.Page1 = null;
+        pager.ClearCache();
+        pager.PageCount(out int pageCount);
+        bt.NPage = (uint)Math.Max(0, pageCount);
     }
 
     public ResultCode BeginStmt(int iStatement) => Bt?.Pager?.OpenSavepoint(iStatement) ?? ResultCode.OK;
