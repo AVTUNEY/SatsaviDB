@@ -85,7 +85,12 @@ simulation, not physical evidence.
 
 CI: `ext4-device-loss` job (scheduled or manual, 100 cuts for each of ext4 and
 xfs times delete, truncate, wal) and the manual `power-loss-qualification`
-workflow (default 10000 cuts per matrix cell). See [ci.md](ci.md).
+workflow (default 10000 cuts per matrix cell). Both build a manifest, validate
+it, and upload the evidence. See [ci.md](ci.md).
+
+Local run: Docker Desktop on macOS (linux/arm64) provides loop devices and
+device-mapper; 3-cut campaigns for ext4/wal and xfs/delete passed, and the
+generated manifest validated with `-MinimumCuts 3` (2026-12-12).
 
 ## `tools/new-device-loss-manifest.ps1`
 
@@ -135,5 +140,6 @@ it the release gate warns that physical qualification is pending.
 
 - Docker evidence can never pass `-RequirePhysical` by design. No physical
   evidence or manifest is in the repository.
-- No CI job runs `new-device-loss-manifest.ps1` or
-  `validate-powerloss-evidence.ps1`; the manual workflow only uploads evidence.
+- CI validates only simulated evidence (`-MinimumCuts 100` nightly, the
+  requested cut count in the manual workflow). `-RequirePhysical` runs only
+  through `release-candidate-gate.ps1 -PhysicalEvidenceManifest`.

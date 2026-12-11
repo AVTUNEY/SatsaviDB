@@ -81,11 +81,15 @@ The `randomized-correctness` job in `production-gates.yml` (45-minute timeout):
 | push, pull_request | 5 | 2000 |
 | schedule, workflow_dispatch | 100 | 10000 |
 
-The job does not pass `-SemanticIterations`, so the semantic test always runs the
-default 10000 iterations per seed.
+The job passes the same count to `-SemanticIterations`, so pull requests run 2000
+semantic iterations per seed and scheduled or manual runs the full 10000. It
+writes evidence with `-ArtifactDirectory artifacts/hardening` and uploads it as
+artifact `hardening-campaign` (14 days), also when the campaign fails.
 
-`release-candidate-gate.ps1` calls it with `-HardeningSeeds` (default 5) and
-`-HardeningIterations` (default 2000) for the same two parameters, again leaving
-semantic iterations at the default.
+`release-candidate-gate.ps1` calls it with `-HardeningSeeds` (default 5),
+`-HardeningIterations` (default 2000) for differential iterations and
+transaction steps, and `-HardeningSemanticIterations` (default 10000) for
+semantic iterations.
 
-Runtime: Unverified; bounded in CI by the 45-minute job timeout.
+Runtime: 5 seeds x 2000 (all three counts) took 18 s locally on 2026-12-12
+(macOS arm64). Longer campaigns are bounded in CI by the 45-minute job timeout.

@@ -49,6 +49,14 @@ jobs:
           -Image satsavidb-powercut:qualification
           -EvidenceDirectory ${{ runner.temp }}/powercut
           -NoBuild
+      - name: Take ownership of container-written evidence
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "${{ runner.temp }}/powercut" || true
+      - name: Build and validate simulated device-loss manifest
+        shell: pwsh
+        run: |
+          ./tools/new-device-loss-manifest.ps1 -EvidenceDirectory "${{ runner.temp }}/powercut"
+          ./tools/validate-powerloss-evidence.ps1 -Manifest "${{ runner.temp }}/powercut/manifest.json" -MinimumCuts ${{ inputs.iterations }}
       - name: Preserve campaign evidence
         if: always()
         uses: actions/upload-artifact@v4

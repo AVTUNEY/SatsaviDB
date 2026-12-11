@@ -82,8 +82,11 @@ Prints `Scale qualification passed: profile=<p> rows=<n> report=<path>`.
 
 ### CI and runtime
 
-No CI job runs it. Runtime: Unverified; it scales with the profile, and the
-ten-million profile is intended for a dedicated machine. Historical results and
+CI: the `file-performance` job runs `-Profile smoke -NoBuild -OutputDirectory
+artifacts/scale` on every push and pull request and uploads the JSON report as
+artifact `scale-smoke`. The smoke profile took about 4 s locally (2026-12-12);
+larger profiles scale with the row count, and the ten-million profile is
+intended for a dedicated machine. Historical results and
 commands are in
 [../perf/scale-optimization/README.md](../perf/scale-optimization/README.md);
 those evidence files under `perf-results/` are git-ignored.

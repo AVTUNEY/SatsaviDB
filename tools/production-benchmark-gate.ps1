@@ -4,10 +4,25 @@ param(
     [int]$Iterations = 200,
     [int]$ConcurrentOperations = 256,
     [switch]$SkipTiming,
+    [ValidateSet("Strict", "HostedRunner")]
+    [string]$TimingProfile = "Strict",
+    [string]$ResultsFile = "",
     [switch]$NoBuild
 )
 
 $ErrorActionPreference = "Stop"
+if ($SkipTiming -and $TimingProfile -ne "Strict") {
+    throw "-TimingProfile has no effect with -SkipTiming; pass only one of them."
+}
+
+$timingProfiles = @{
+    Strict = @{ LatencyScale = 1.0; ThroughputScale = 1.0; AllocationScale = 1.0 }
+    HostedRunner = @{ LatencyScale = 3.0; ThroughputScale = 0.33; AllocationScale = 1.10 }
+}
+$timingScales = $timingProfiles[$TimingProfile]
+$latencyScale = $timingScales.LatencyScale
+$throughputScale = $timingScales.ThroughputScale
+$allocationScale = if ($SkipTiming) { 1.10 } else { $timingScales.AllocationScale }
 
 if (-not $NoBuild) {
     dotnet build "benchmarks/SatsaviDB.Benchmarks/SatsaviDB.Benchmarks.csproj" -c $Configuration --no-restore -v minimal
@@ -31,6 +46,18 @@ foreach ($writerCount in 1, 2, 4, 8, 16, 32) {
         --storage file --journal wal --no-sqlite --instrument-vfs)
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $output += $writerOutput
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ResultsFile)) {
+    $resultsPath = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($ResultsFile)) {
+        $ResultsFile
+    }
+    else {
+        Join-Path (Get-Location) $ResultsFile
+    }))
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($resultsPath)) | Out-Null
+    $output | Set-Content -LiteralPath $resultsPath -Encoding utf8
+    Write-Host "Benchmark output written to $resultsPath"
 }
 
 $headers = "engine,category,scenario,run,iterations,rows,total_ms,avg_ms,p95_ms,p99_ms,rows_per_sec,allocated_bytes,gen0,gen1,gen2,vfs_read_calls,vfs_write_calls,vfs_sync_calls,vfs_full_sync_calls,vfs_bytes_read,vfs_bytes_written,vfs_max_file_size,validation_rows,validation_checksum".Split(',')
@@ -229,8 +256,9 @@ function Get-Median([double[]]$Values) {
 if (-not $SkipTiming) {
     foreach ($scenario in $p99ByScenario.Keys) {
         $median = Get-Median $p99ByScenario[$scenario]
-        if ($median -gt $limits[$scenario]) {
-            $failures += "$scenario median p99 ${median}ms exceeds $($limits[$scenario])ms"
+        $latencyLimit = $limits[$scenario] * $latencyScale
+        if ($median -gt $latencyLimit) {
+            $failures += "$scenario median p99 ${median}ms exceeds ${latencyLimit}ms ($TimingProfile)"
         }
     }
 }
@@ -240,7 +268,7 @@ foreach ($scenario in $allocationsPerCommitByScenario.Keys) {
     # Total process allocations include runtime and thread-pool bookkeeping.
     # Shared hosted runners receive limited cross-runtime headroom; controlled
     # strict runs continue to enforce the original allocation budgets exactly.
-    $allocationLimit = $allocationLimits[$scenario] * $(if ($SkipTiming) { 1.10 } else { 1.0 })
+    $allocationLimit = $allocationLimits[$scenario] * $allocationScale
     if ($median -gt $allocationLimit) {
         $failures += "$scenario median allocated $([Math]::Round($median)) bytes/commit; limit is $allocationLimit"
     }
@@ -271,9 +299,9 @@ foreach ($scenario in $queryAllocationsByScenario.Keys) {
 
 foreach ($scenario in $throughputByScenario.Keys) {
     $median = Get-Median $throughputByScenario[$scenario]
-    $minimum = $throughputLimits[$scenario]
+    $minimum = $throughputLimits[$scenario] * $throughputScale
     if ($median -lt $minimum) {
-        $failures += "$scenario median throughput $([Math]::Round($median)) commits/s is below $minimum commits/s"
+        $failures += "$scenario median throughput $([Math]::Round($median)) commits/s is below $minimum commits/s ($TimingProfile)"
     }
 }
 
@@ -295,4 +323,5 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 
-Write-Host "Production benchmark gate passed for $($rowsData.Count) measurements."
+$timingMode = if ($SkipTiming) { "timing skipped" } else { "timing profile $TimingProfile" }
+Write-Host "Production benchmark gate passed for $($rowsData.Count) measurements ($timingMode)."
