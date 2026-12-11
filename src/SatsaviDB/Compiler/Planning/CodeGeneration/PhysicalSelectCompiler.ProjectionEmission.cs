@@ -17,7 +17,8 @@ internal static partial class PhysicalSelectCompiler
         int skipLabel,
         CompileContext ctx,
         VdbeBuilder b,
-        bool allowCachedThenCompiled)
+        bool allowCachedThenCompiled,
+        int offsetAfterDistinctReg = -1)
     {
         int columnCount = resultExprs.Count;
         var projectionColumnRegs = columnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, columnCount));
@@ -79,6 +80,15 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
         }
 
+        if (offsetAfterDistinctReg >= 0)
+        {
+            int dontSkip = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, offsetAfterDistinctReg, dontSkip);
+            b.AddOp2(Opcode.AddImm, offsetAfterDistinctReg, -1);
+            b.AddOp2(Opcode.Goto, 0, skipLabel);
+            b.ResolveLabel(dontSkip);
+        }
+
         if (projectionIsTwoCached || projectionIsCachedThenCompiled)
             b.AddOp2(Opcode.ResultRow2, cachedFirstReg, cachedSecondReg);
         else if (projectionIsThreeRegs)
@@ -99,7 +109,9 @@ internal static partial class PhysicalSelectCompiler
         int limitHitLabel,
         CompileContext ctx,
         VdbeBuilder b,
-        int? preNullLabelToResolve = null)
+        int? preNullLabelToResolve = null,
+        int distinctSetReg = -1,
+        int distinctKeyReg = -1)
     {
         int afterNull = b.MakeLabel();
         b.AddOp2(Opcode.If, matchedReg, afterNull);
@@ -114,6 +126,16 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.IfNot, nullCondReg, afterNull);
         }
 
+        for (int k = 0; k < columnCount; k++)
+            ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
+
+        if (distinctSetReg >= 0)
+        {
+            b.AddOp3(Opcode.MakeRecord, baseReg, columnCount, distinctKeyReg);
+            b.AddOp3(Opcode.EphHas, distinctSetReg, afterNull, distinctKeyReg);
+            b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+        }
+
         if (offsetReg >= 0)
         {
             int dontSkipNull = b.MakeLabel();
@@ -123,8 +145,6 @@ internal static partial class PhysicalSelectCompiler
             b.ResolveLabel(dontSkipNull);
         }
 
-        for (int k = 0; k < columnCount; k++)
-            ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
         b.AddOp2(Opcode.ResultRow, baseReg, columnCount);
 
         if (limitReg >= 0)

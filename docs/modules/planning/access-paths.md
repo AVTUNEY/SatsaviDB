@@ -23,13 +23,13 @@
 
 ## QueryOptimizer rewrite order (`QueryOptimizer.Optimize`)
 
-1. `InlineSingleUseCtes`: a non-recursive CTE referenced exactly once in the top-level FROM becomes a derived table. Only top-level FROM items are counted.
+1. `InlineSingleUseCtes`: a non-recursive CTE referenced exactly once in the top-level FROM, and nowhere else (subqueries, JOIN ON, other FROM subqueries; `ReferencedOutsideTopLevelFrom`), becomes a derived table.
 2. `ExpandViewReferences`.
 3. `FlattenSimpleDerivedTables` (derived table without DISTINCT/GROUP BY/ORDER BY/LIMIT/CTEs/windows; `CanFlattenSimpleDerivedTable`).
 4. `PushPredicatesIntoDerivedSubqueries`.
 5. `FlattenAggregateDerivedJoins`.
 6. `CollapseSingleDerivedWrappers`.
-7. `FlattenNonCorrelatedSubqueries` -> `OptimizeWhereExpr`: strips DISTINCT from `IN (SELECT DISTINCT ...)` without LIMIT; when `caseSensitiveLike`, rewrites `col LIKE 'pre%'` to `col >= 'pre' AND col < 'pre~'` (`OptimizeLikeExpr`, `ClauseOptimizer.ConvertLikePrefixToRange`).
+7. `FlattenNonCorrelatedSubqueries` -> `OptimizeWhereExpr`: strips DISTINCT from `IN (SELECT DISTINCT ...)` without LIMIT. LIKE is never rewritten into a range (the old `'pre~'` upper bound lost rows and numbers); LIKE-prefix index plans are built by the planners, only for columns with TEXT affinity (`QueryPlanningHelpers.HasTextAffinity`), with `IncrementString` upper bounds under `case_sensitive_like` and ASCII case variants otherwise.
 8. `HoistScalarSubqueries`: renames uncorrelated scalar subqueries in WHERE to `_hoisted_scalar_N`.
 9. `OptimizeInSubqueries`: single-table outer query; rewrites one `IN (SELECT unique_col ...)` or `EXISTS` on a unique column into an extra FROM item.
 10. `PushGroupKeyHavingToWhere`: single plain table; HAVING built only from group-key columns, literals and simple operators moves to WHERE.
@@ -87,9 +87,9 @@ None.
 
 All reproduced with the Release build unless marked.
 
-- **LIKE rewrite under `case_sensitive_like`.** `OptimizeLikeExpr` turns `LIKE 'ab%'` into `>= 'ab' AND < 'ab~'`. With the pragma on, rows 'ab~x' and 'abé' are lost, and `n LIKE '12%'` on an INTEGER column returns nothing (SQLite matches 123, 124). `DetectLikePrefix` also treats `\` as an escape although LIKE has no default escape.
+- **`DetectLikePrefix` treats `\` as an escape** although LIKE has no default escape (not changed).
 - **`ExprSideMatchesWhereTerm` treats `rowid` as column `id`.** A `rowid = v` conjunct is considered enforced by any used term on a column named `id` with the same value text (`PhysicalSelectCompiler.PredicatePlanning.cs`). Unverified whether a reachable query loses that residual.
 - **`IsIntegerPrimaryKey` accepts `INT PRIMARY KEY`.** SQLite treats only `INTEGER PRIMARY KEY` as a rowid alias. Probing `CREATE TABLE ip(id INT PRIMARY KEY, v)` showed rowid equal to `id`, so storage is consistent with the planner here; the divergence is from SQLite, not internal.
 - **Rowid paths win unconditionally.** `id > 5 AND email = 'x'` takes `RowidRange` even when a unique index on `email` exists (`AccessPathPlanner.Plan`). Performance only.
 - **`OptimizeInSubqueries` and self-joins.** `TryRewriteUniqueInSubqueryToJoin` / `TryRewriteUniqueExistsSubqueryToJoin` decline when the subquery's table name or alias is already used in the outer FROM: `WHERE id IN (SELECT id FROM t WHERE id > 3)` over `t` returned the cross product.
-- **Inlined CTE still referenced in a subquery.** `WITH x AS (...) SELECT a FROM x WHERE a IN (SELECT a FROM x)` fails with "no such table: x": `InlineSingleUseCtes` counts only top-level FROM references, then sets `select.Ctes = null`.
+- **CTE referenced from a subquery.** `WITH x AS (...) SELECT a FROM x WHERE a IN (SELECT a FROM x)` still fails with "no such table: x" although `InlineSingleUseCtes` no longer inlines it: subqueries are compiled as separate statements that do not see the outer CTEs (Sources area).

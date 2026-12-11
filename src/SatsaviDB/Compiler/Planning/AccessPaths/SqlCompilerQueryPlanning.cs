@@ -279,6 +279,16 @@ internal static class QueryPlanningHelpers
     private static bool IsComparableOperand(Expr e)
         => e.Kind != ExprKind.Lit_Null && IsLiteralOrParam(e);
 
+    public static bool HasTextAffinity(ColumnInfo column)
+    {
+        string type = column.TypeName ?? "";
+        if (type.Contains("INT", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return type.Contains("CHAR", StringComparison.OrdinalIgnoreCase) ||
+               type.Contains("CLOB", StringComparison.OrdinalIgnoreCase) ||
+               type.Contains("TEXT", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool IsNonNullLiteral(Expr e)
         => e.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String or ExprKind.Lit_Blob;
 

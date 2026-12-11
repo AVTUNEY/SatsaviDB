@@ -69,7 +69,7 @@ None in this folder. Hash tables are rented at runtime from `HashTablePool` (Exe
 All reproduced with the Release build unless marked.
 - **LEFT JOIN followed by another join.** `b LEFT JOIN a ON .. JOIN c ON c.bid = b.id` returns the NULL-extended row of `b` joined to an unrelated `c` row, and `.. LEFT JOIN c` repeats rows (reproduced; also reached through `a RIGHT JOIN b JOIN c`). Not traced; it is in the generic join loop, not the RIGHT JOIN rewrite.
 - **RIGHT JOIN USING** returns the cross product (`USING` is not bound, see W1b.2).
-- **Hash join key equality differs from SQL.** `l.k = r.k` with `l.k = 1` and `r.k` in (1.0, 1) returns only the integer match when planned as `HashJoin`; `SELECT count(*)` over the same join returns 2 (correct). Planner side: `ChooseJoinKind` picks `HashJoin` for any `=` without an index; key hashing is in Execution.
+- **Hash join keys.** `HashJoinTable.HashMem` hashes an integral REAL like the equal integer, so `1` and `1.0` meet. Values equal only after affinity conversion (`'1'` vs `1`) or under a non-BINARY collation still hash apart and are missed (not fixed).
 - **Plan label vs execution.** `IndexedJoin` labelled for a partial index runs as a nested loop ([core-models.md](core-models.md)).
 - **Dead code.** `QueryJoinPlanner` (no references anywhere), `HashJoinBuilder` (used only by `QueryJoinPlanner` and `HashJoinTests`), `PhysicalPlanCompiler.TryCompileSimpleNestedLoopJoin` (no callers). `QueryJoinPlanner.PlanJoins` contains a local named `hashKeyy`.
 - **Unqualified columns in `JoinOrderPlanner`.** `TryGetInnerColumn` requires `expr.TableName == innerAlias`, so ON clauses with unqualified columns are never probe-able and block reordering (performance only).

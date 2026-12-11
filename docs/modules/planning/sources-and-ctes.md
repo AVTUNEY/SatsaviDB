@@ -61,8 +61,8 @@ None in this folder.
 ## Known issues and risks
 
 All reproduced with the Release build unless marked.
-- **Recursive CTE LIMIT ignored by the counter fast paths.** `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 100 LIMIT 5) SELECT max(x) FROM c` returns 100 (SQLite: 5). `TryGetRecursiveCounterSpec` never checks `Limit`/`Offset` on the step select. (The general path also returned 100 rows for `SELECT x`, so recursive-CTE LIMIT appears unsupported overall.)
-- **Counter overflow.** Seed 9223372036854775800 step 3 bound `< 9223372036854775807` returns -9223372036854775807 from `ComputeRecursiveCounterMax` (unchecked `long` arithmetic). SQLite overflows to REAL.
+- **Recursive CTE LIMIT.** The counter fast paths decline when either part has LIMIT, OFFSET or ORDER BY, and `CompileRecursiveCte` stops adding rows once a non-negative integer-literal LIMIT is reached (seed included). OFFSET and non-literal LIMIT on a recursive CTE are still ignored.
+- **Counter overflow.** Seed 9223372036854775800 step 3 bound `< 9223372036854775807` returns -9223372036854775807 from `ComputeRecursiveCounterMax`. The fast path is kept: integer `+` wraps instead of becoming REAL in the expression evaluator (`SELECT 9223372036854775806 + 3`), so the general path would loop forever.
 - **Alias shadowing a CTE.** `WITH x AS (SELECT 1 AS a) SELECT x.a FROM t AS x` returns 1 (from the CTE) instead of t's value: `RewriteCteSourceCursors` matches on alias as well as table name.
 - **`UNION` recursive CTE unsupported.** `WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT x+1 FROM c WHERE x<3) SELECT x FROM c` fails with "no such table: c": `MaterializePhysicalCtes` only recognises `CompoundOp.UnionAll` as recursive.
 - **Inlined CTE referenced elsewhere** fails with "no such table" ([access-paths.md](access-paths.md)).

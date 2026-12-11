@@ -242,6 +242,12 @@ internal class HashJoinTable
             result *= 0x00000100000001B3;
             result ^= result >> 33;
         }
+        else if ((m.Flags & MemFlags.Real) != 0 && IsIntegralInt64(m.R))
+        {
+            result ^= (ulong)(long)m.R;
+            result *= 0x00000100000001B3;
+            result ^= result >> 33;
+        }
         else if ((m.Flags & MemFlags.Real) != 0)
         {
             result ^= (ulong)BitConverter.DoubleToInt64Bits(m.R);
@@ -260,6 +266,9 @@ internal class HashJoinTable
 
         return result;
     }
+
+    private static bool IsIntegralInt64(double value)
+        => value >= -9223372036854775808.0 && value < 9223372036854775808.0 && Math.Floor(value) == value;
 
     public static ulong Hash(object? value)
     {

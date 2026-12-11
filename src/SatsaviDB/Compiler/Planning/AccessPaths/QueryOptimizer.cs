@@ -293,7 +293,7 @@ internal static class QueryOptimizer
                 }
             }
 
-            if (refCount != 1 || !CanInlineCteBody(cte.Body))
+            if (refCount != 1 || !CanInlineCteBody(cte.Body) || ReferencedOutsideTopLevelFrom(select, cte.Name))
             {
                 remaining.Add(cte);
                 continue;
@@ -318,6 +318,92 @@ internal static class QueryOptimizer
 
         select.Ctes = remaining.Count == 0 ? null : remaining;
         return select;
+    }
+
+    private static bool ReferencedOutsideTopLevelFrom(Select select, string tableName)
+    {
+        foreach (var item in select.From)
+        {
+            if (item.SubSelect != null && SelectMentionsTable(item.SubSelect, tableName))
+                return true;
+            if (ExprMentionsTable(item.JoinOn, tableName))
+                return true;
+        }
+
+        return ClausesMentionTable(select, tableName);
+    }
+
+    private static bool SelectMentionsTable(Select select, string tableName)
+    {
+        for (var current = select; current != null; current = current.Prior)
+        {
+            foreach (var item in current.From)
+            {
+                if (string.Equals(item.TableName, tableName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (item.SubSelect != null && SelectMentionsTable(item.SubSelect, tableName))
+                    return true;
+                if (ExprMentionsTable(item.JoinOn, tableName))
+                    return true;
+            }
+
+            if (ClausesMentionTable(current, tableName))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ClausesMentionTable(Select select, string tableName)
+    {
+        foreach (var column in select.Columns)
+        {
+            if (ExprMentionsTable(column.Expression, tableName))
+                return true;
+        }
+
+        if (ExprMentionsTable(select.Where, tableName) || ExprMentionsTable(select.Having, tableName))
+            return true;
+
+        if (select.GroupBy != null)
+        {
+            foreach (var expr in select.GroupBy)
+            {
+                if (ExprMentionsTable(expr, tableName))
+                    return true;
+            }
+        }
+
+        if (select.OrderBy != null)
+        {
+            foreach (var item in select.OrderBy)
+            {
+                if (ExprMentionsTable(item.Expr, tableName))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ExprMentionsTable(Expr? expr, string tableName)
+    {
+        if (expr == null)
+            return false;
+        if (expr.SubSelect != null && SelectMentionsTable(expr.SubSelect, tableName))
+            return true;
+        if (ExprMentionsTable(expr.LeftExpr, tableName) || ExprMentionsTable(expr.Filter, tableName))
+            return true;
+        if (expr.Args != null)
+        {
+            foreach (var arg in expr.Args)
+            {
+                if (ExprMentionsTable(arg, tableName))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool CanInlineCteBody(Select body)
@@ -872,13 +958,6 @@ internal static class QueryOptimizer
             case ExprKind.In_Select:
                 return OptimizeInSelectExpr(expr, select);
 
-            case ExprKind.Like when caseSensitiveLike:
-                return OptimizeLikeExpr(expr);
-
-            case ExprKind.Binary when caseSensitiveLike &&
-                                      string.Equals(expr.Name, "LIKE", StringComparison.OrdinalIgnoreCase):
-                return OptimizeLikeExpr(expr);
-
             case ExprKind.Binary when string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase):
                 if (expr.Args?.Count >= 2)
                 {
@@ -906,29 +985,6 @@ internal static class QueryOptimizer
         }
 
         return expr;
-    }
-
-    private static Expr OptimizeLikeExpr(Expr likeExpr)
-    {
-        if (likeExpr.Args?.Count != 2)
-            return likeExpr;
-
-        var patternExpr = likeExpr.Args[1];
-        if (patternExpr.Kind != ExprKind.Lit_String)
-            return likeExpr;
-
-        var pattern = patternExpr.StrVal;
-        
-        var prefixResult = ClauseOptimizer.DetectLikePrefix(pattern);
-        if (!prefixResult.HasValue || !prefixResult.Value.isPrefix)
-            return likeExpr;
-
-        var prefix = prefixResult.Value.prefix;
-        
-        // Convert LIKE 'prefix%' to >= 'prefix' AND < 'prefix~'
-        // This allows the optimizer to use range indexes
-        var converted = ClauseOptimizer.ConvertLikePrefixToRange(likeExpr, prefix);
-        return converted ?? likeExpr;
     }
 
     private static Expr OptimizeInSelectExpr(Expr expr, Select outerSelect)

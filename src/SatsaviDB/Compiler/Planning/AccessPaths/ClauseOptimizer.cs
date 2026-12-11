@@ -76,44 +76,6 @@ internal static class ClauseOptimizer
         return (true, prefix);
     }
 
-    public static Expr? ConvertLikePrefixToRange(Expr likeExpr, string prefix)
-    {
-        if (likeExpr.Args?.Count != 2)
-            return null;
-
-        var column = likeExpr.Args[0];
-
-        var geExpr = new Expr
-        {
-            Kind = ExprKind.Binary,
-            Name = ">=",
-            Args = new List<Expr> { column, new Expr { Kind = ExprKind.Lit_String, StrVal = prefix } }
-        };
-
-        var ltExpr = new Expr
-        {
-            Kind = ExprKind.Binary,
-            Name = "<",
-            Args = new List<Expr>
-            { 
-                new Expr 
-                { 
-                    Kind = column.Kind,
-                    Name = column.Name,
-                    TableName = column.TableName
-                },
-                new Expr { Kind = ExprKind.Lit_String, StrVal = prefix + "~" }
-            }
-        };
-
-        return new Expr
-        {
-            Kind = ExprKind.Binary,
-            Name = "AND",
-            Args = new List<Expr> { geExpr, ltExpr }
-        };
-    }
-
     public static int EstimatePredicateCost(Expr? expr)
     {
         if (expr == null)

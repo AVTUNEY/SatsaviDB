@@ -70,6 +70,7 @@ internal static class AccessPathPlanner
 
         QueryPlan? bestIndexPlan = null;
         int bestIndexCost = int.MaxValue;
+        var indexTerms = WithoutNonTextLikePrefixTerms(terms, table);
 
         foreach (var idx in schema.IndexesForTable(table.Name))
         {
@@ -78,7 +79,7 @@ internal static class AccessPathPlanner
             if (!IndexUsability.IsPartialPredicateImplied(idx, terms, alias))
                 continue;
 
-            if (TryBuildCompositeIndexPlan(idx, terms, alias, plan, out var compositePlan))
+            if (TryBuildCompositeIndexPlan(idx, indexTerms, alias, plan, out var compositePlan))
             {
                 int cost = ScoreIndexPlan(compositePlan, idx);
                 if (cost < bestIndexCost)
@@ -88,7 +89,7 @@ internal static class AccessPathPlanner
                 }
             }
 
-            if (TryBuildSingleColumnIndexPlan(idx, terms, alias, plan, caseSensitiveLike, out var singlePlan))
+            if (TryBuildSingleColumnIndexPlan(idx, indexTerms, alias, plan, caseSensitiveLike, out var singlePlan))
             {
                 int cost = ScoreIndexPlan(singlePlan, idx);
                 if (cost < bestIndexCost)
@@ -100,6 +101,23 @@ internal static class AccessPathPlanner
         }
 
         return bestIndexPlan ?? plan;
+    }
+
+    private static List<WhereTerm> WithoutNonTextLikePrefixTerms(List<WhereTerm> terms, TableInfo table)
+    {
+        List<WhereTerm>? filtered = null;
+        for (int i = 0; i < terms.Count; i++)
+        {
+            var term = terms[i];
+            bool keep = term.Op != "LIKE_PREFIX" ||
+                (table.FindColumn(term.ColName) is { } column && QueryPlanningHelpers.HasTextAffinity(column));
+            if (!keep && filtered == null)
+                filtered = terms.GetRange(0, i);
+            else if (keep && filtered != null)
+                filtered.Add(term);
+        }
+
+        return filtered ?? terms;
     }
 
     private static bool TryBuildSingleColumnIndexPlan(

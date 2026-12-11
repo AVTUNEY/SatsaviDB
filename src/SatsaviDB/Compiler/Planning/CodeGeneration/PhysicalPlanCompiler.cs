@@ -230,6 +230,12 @@ internal static partial class PhysicalPlanCompiler
             return false;
         }
 
+        if (executionSelect.Distinct && executionSelect.Offset != null && !needsSort)
+        {
+            rejectionReason = "DISTINCT with OFFSET must skip rows after de-duplication";
+            return false;
+        }
+
         if (executionSelect.Distinct &&
             accessKind is (AccessKind.IndexMultiPointScan or AccessKind.IndexLikePrefixRangeScan))
         {

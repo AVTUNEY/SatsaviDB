@@ -217,7 +217,7 @@ internal static class LogicalPhysicalPlanBuilder
     private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
         var child = schema != null &&
-            TryBuildGroupingOrderedAccessPath(node.Children[0], node.GroupBy, schema, out var orderedChild)
+            TryBuildGroupingOrderedAccessPath(node.Children[0], node.GroupBy, schema, caseSensitiveLike, out var orderedChild)
                 ? orderedChild
                 : BuildNode(node.Children[0], schema, caseSensitiveLike);
         var strategy = ChooseAggregateStrategy(node, child);
@@ -443,6 +443,7 @@ internal static class LogicalPhysicalPlanBuilder
         LogicalPlanNode node,
         IReadOnlyList<BoundExpression> groupBy,
         DatabaseSchema schema,
+        bool caseSensitiveLike,
         out PhysicalPlanNode physical)
     {
         physical = null!;
@@ -452,7 +453,7 @@ internal static class LogicalPhysicalPlanBuilder
         if (node.Kind == LogicalPlanKind.Filter &&
             node.Children.Count == 1 &&
             node.Children[0].Kind == LogicalPlanKind.Scan &&
-            TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, caseSensitiveLike: false, out var indexAccess) &&
+            TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, caseSensitiveLike, out var indexAccess) &&
             GroupingOrderingSatisfies(
                 indexAccess.Properties.ProvidedOrdering,
                 indexAccess.Properties.EqualityColumns,
@@ -1035,6 +1036,7 @@ internal static class LogicalPhysicalPlanBuilder
             {
                 var likePrefixTerm = FirstTerm(nullTerms, "LIKE_PREFIX");
                 if (likePrefixTerm != null &&
+                    QueryPlanningHelpers.HasTextAffinity(table.Table.Columns[nullColumn]) &&
                     TryBuildLikePrefixPlan(likePrefixTerm.Value.WhereTerm, index, caseSensitiveLike, out plan))
                 {
                     PopulateRemainingTerms(plan, predicate.Source);

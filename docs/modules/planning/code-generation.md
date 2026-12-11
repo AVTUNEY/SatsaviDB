@@ -50,7 +50,7 @@ Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitte
 
 ### LIMIT/OFFSET conventions
 - Tier 1 only compiles LIMIT/OFFSET that are non-negative integer literals and refuses `WITH TIES` (`CanCompileSimpleLimit`). When a sorter is used, limit/offset are applied in `EmitSortDrain` instead of per row.
-- Tier 2 compiles any expression into registers. OFFSET is counted down before the DISTINCT check (see known issues).
+- Tier 2 compiles any expression into registers. With DISTINCT, OFFSET is counted down after the de-duplication check (`EmitPhysicalDirectProjectionResult` `offsetAfterDistinctReg`, also in `EmitPhysicalDirectOuterNullResult`, which now de-duplicates LEFT JOIN null rows too). The single-table rowid-range, index and multi-point shortcuts have no DISTINCT handling and are skipped for DISTINCT queries; tier 1 rejects unsorted DISTINCT with OFFSET.
 
 ## Invariants
 
@@ -81,7 +81,6 @@ Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitte
 
 ## Known issues and risks
 
-- **DISTINCT with OFFSET.** In `EmitSelect` the OFFSET countdown (`IfNot offset / AddImm -1 / Goto skip`) is emitted before `EmitPhysicalDirectProjectionResult`, whose `EphHas` does the de-duplication, so duplicates consume the offset. `SELECT DISTINCT x FROM d LIMIT 10 OFFSET 1` on x = a,a,b,c returns `a,b,c`; SQLite returns `b,c`. Reproduced for scan, filtered scan and join shapes (the scan shapes may have been compiled by tier 1; its DISTINCT handling was not traced).
 - **FULL JOIN tail only in one branch.** `EmitPhysicalFullOuterUnmatchedRows` is called only in the direct, non-`canSkipSorter` branch of `EmitSelect`. The `canSkipSorter` branch and the sorter branch do not call it. Unverified whether `TrySkipSorterForRowidPreservingJoin` or the sorter tail can be reached with a FULL JOIN; a probe with `ORDER BY a.id` returned correct rows.
 - **Empty branch for composite-index ordering.** `if (matchingCompositeIndex != null) { }` in `EmitSelect` inserts nothing into a sorter and relies on `EmitPhysicalOrderedResultDrain` re-reading through `indexCursorForOrder`.
 - **Double normalisation.** `TryCompile` normalises the caller's `Select` in place; on rejection `EmitSelect` normalises it again. All rewrites must be idempotent.

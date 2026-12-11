@@ -9,6 +9,8 @@ internal static partial class PhysicalSelectCompiler
     private sealed class PhysicalDirectJoinTailContext
     {
         public Select Sel = null!;
+        public int DistinctSetReg = -1;
+        public int DistinctKeyReg = -1;
         public VdbeBuilder Builder = null!;
         public CompileContext CompileCtx = null!;
         public List<ResultColumn> ResultExprs = [];
@@ -76,7 +78,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     EmitPhysicalDirectOuterNullResult(tail.ResultExprs, tail.Sel.Where, tail.MatchedRegs[i],
                         cursor, tail.BaseReg, tail.NCols, tail.OffsetReg, tail.LimitReg, tail.LimitHitLabel,
-                        tail.CompileCtx, b, tail.HashJoinNoMatchLabel[i]);
+                        tail.CompileCtx, b, tail.HashJoinNoMatchLabel[i], tail.DistinctSetReg, tail.DistinctKeyReg);
                 }
                 b.ResolveLabel(endLabel);
                 continue;
@@ -89,7 +91,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     EmitPhysicalDirectOuterNullResult(tail.ResultExprs, tail.Sel.Where, tail.MatchedRegs[i],
                         cursor, tail.BaseReg, tail.NCols, tail.OffsetReg, tail.LimitReg, tail.LimitHitLabel,
-                        tail.CompileCtx, b);
+                        tail.CompileCtx, b, null, tail.DistinctSetReg, tail.DistinctKeyReg);
                 }
                 continue;
             }
@@ -121,7 +123,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 EmitPhysicalDirectOuterNullResult(tail.ResultExprs, tail.Sel.Where, tail.MatchedRegs[i],
                     cursor, tail.BaseReg, tail.NCols, tail.OffsetReg, tail.LimitReg, tail.LimitHitLabel,
-                    tail.CompileCtx, b);
+                    tail.CompileCtx, b, null, tail.DistinctSetReg, tail.DistinctKeyReg);
             }
         }
     }
