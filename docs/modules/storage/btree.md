@@ -29,6 +29,9 @@ Used by the VDBE cursor opcodes, `PersistentIndexStore`, and
   writes it). In WAL mode the page count travels in the commit frame instead.
 - **Maximum depth 20** (`BTreeConstants.MaxDepth`); `MoveToChild` returns
   `Corrupt` beyond it; `IntegrityChecker` reports it.
+- **Every varint writer goes through `BTree.WriteVarInt`** (cells, interior
+  dividers, record and index headers) and round-trips every `ulong` through
+  `BTree.ReadVarInt64`; `VarIntRoundTripTests` pins the boundaries.
 - **Freelist and overflow pointers are range-checked** against `BtShared.NPage`
   (`AllocatePage`, `FreeCellOverflow`, `ReadOverflow`, `CheckOverflowChain`) and
   overflow walks are bounded by `NPage` to stop cycles.
@@ -108,8 +111,9 @@ cursor); the root page itself is not freed (`moved` is always 0).
 
 **Integrity check.** `BTree.IntegrityCheck(roots, ...)` walks each root,
 checking page range, depth, double references, header/cell-pointer bounds,
-content start, strictly increasing integer keys, child pointers and overflow
-chains. It does not verify the freelist or that every page is reachable.
+content start, strictly increasing integer keys within a page (the first key
+on a page is not compared, so `long.MinValue` is valid), child pointers and
+overflow chains. It does not verify the freelist or that every page is reachable.
 
 ## Process-wide state
 
@@ -122,7 +126,7 @@ None in this folder. `BtCursorPool` instances are owned by execution objects
 `BTreeSeekTests`, `BlobKeyBTreeTests`, `BulkInsertTests`,
 `CompositeIndexAndBatchSeekTests`, `FreeSpaceReclamationTests`,
 `LargeRecordOverflowTests`, `MemoryDatabaseStorageTests`,
-`ProductionStorageTests`. Corruption handling:
+`ProductionStorageTests`, `VarIntRoundTripTests` (boundary rowids and keys). Corruption handling:
 `tests/SatsaviDB.Tests/Durability/SchemaCorruptionTests.cs`.
 
 ## How to change it
@@ -136,17 +140,9 @@ None in this folder. `BtCursorPool` instances are owned by execution objects
 
 ## Known issues and risks
 
-- **Rowids at or above 2^56, and all negative rowids, do not round-trip.**
-  `BTree.WriteVarInt` (`BTree.Serialization.cs`) emits up to nine 7-bit groups
-  with the least significant 7 bits last, while `ReadVarInt64` treats the ninth
-  byte as 8 full bits. Reproduced through the public API (file and
-  `:memory:`): `INSERT INTO t VALUES(-1, ...)` reads back as rowid `-129`, `-2`
-  as `-130`, `long.MinValue` as `0`, `72057594037927936` as
-  `144115188075855872`. The same writer is used for interior divider keys
-  (`BuildInteriorDividerCell`), index record headers
-  (`PersistentIndexStore`) and the execution record codec
-  (`VdbeExecutor.RecordCodec.cs`), but header/serial-type values there are
-  small. No test in `tests/` inserts a negative or very large rowid.
+- Files written before ADR-0002 that hold a negative or `>= 2^56` rowid keep
+  the old, wrongly encoded 9-byte varints; they decode to a different rowid
+  and are not repaired on open ([ADR-0002](../../adr/0002-sqlite-nine-byte-varint.md)).
 - `IntegrityChecker` never walks the freelist, so leaked pages and freelist
   cycles are not detected.
 - `DropTable` leaves the root page allocated (`BTree.DropTable`).

@@ -68,10 +68,12 @@ clears the chain.
 
 ## Cells
 
-Varints (`BTree.ReadVarInt*`, `BTree.WriteVarInt`) are 1-9 bytes,
-big-endian 7-bit groups with the high bit as continuation; the reader treats a
-9th byte as 8 full bits. See [btree.md](btree.md), "Known issues", for a
-writer mismatch above 2^56.
+Varints (`BTree.ReadVarInt*`, `BTree.WriteVarInt`) are SQLite varints: 1-9
+bytes, big-endian 7-bit groups with the high bit as continuation. Values above
+`2^56 - 1` (including every negative rowid) take 9 bytes: eight 7-bit groups
+with the continuation bit for bits 8-63, then the low 8 bits as a full byte
+(`BTree.WriteNineByteVarInt`). Older builds wrote that 9-byte form wrongly; see
+[ADR-0002](../../adr/0002-sqlite-nine-byte-varint.md).
 
 | Page kind | Cell layout (`BuildCellInto`, `ParseCell`) |
 |-----------|---------------------------------------------|

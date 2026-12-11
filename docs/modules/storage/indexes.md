@@ -95,8 +95,7 @@ change or a rebuild path.
   `Compiler/Schema/IndexInfo.cs`), so persistent index order is binary for text
   even on `COLLATE NOCASE`/`RTRIM` columns. Unverified: whether the planner
   avoids such indexes for collated comparisons.
-- Index record headers are written with `BTree.WriteVarInt`; header lengths and
-  serial types are small, so the large-value varint bug in [btree.md](btree.md)
-  does not affect them. The rowid inside a blob-key record is encoded by
-  `SerialPut`; integer-key index trees store the rowid as the cell key and are
-  affected by that bug.
+- Integer-key index trees written before ADR-0002 that hold a negative or
+  `>= 2^56` rowid keep the old wrongly encoded cell key
+  ([ADR-0002](../../adr/0002-sqlite-nine-byte-varint.md)); blob-key records
+  encode the rowid with `SerialPut` and were never affected.
