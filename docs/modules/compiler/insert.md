@@ -15,7 +15,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   (`table t has no column named x`), generated target column, VALUES rows of different length
   (`all VALUES must have the same number of terms`), and a value count that does not match the targets
   (`table t has N columns but M values were supplied` without a column list, `M values for N columns` with one).
-  FTS5 and R-tree tables keep the old lenient mapping (extra hidden columns).
+  An FTS5 table's first column is its hidden table-named column; it is never a default target, so positional
+  VALUES fill the declared columns (they used to shift by one).
 - Targets (`ResolveInsertTargets`): the column list, or every non-generated column. `rowid`, `oid` and `_rowid_`
   that do not name a real column target the rowid itself (`ExplicitRowidTarget`).
 - Every source runs the same per-row body (`InsertCompilation.EmitRow`): VALUES rows inline; `INSERT ... SELECT`

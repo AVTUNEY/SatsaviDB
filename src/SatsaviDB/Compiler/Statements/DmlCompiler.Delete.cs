@@ -57,7 +57,14 @@ internal static partial class DmlCompiler
             }
         }
 
-        if (table?.IsFts5 == true || table?.IsRTree == true)
+        if (table == null)
+            throw new SatsaviException($"no such table: {QualifiedTableName(del.Schema, del.Table)}");
+        if (table.IsView)
+            throw new SatsaviException($"cannot modify {del.Table} because it is a view");
+        if (!table.IsFts5 && !table.IsRTree && table.RootPage <= 0)
+            throw new SatsaviException($"table {del.Table} may not be modified");
+
+        if (table.IsFts5 || table.IsRTree)
             b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, del.Table);
         else
         {

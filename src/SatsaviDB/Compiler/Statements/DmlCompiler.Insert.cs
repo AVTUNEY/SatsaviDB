@@ -33,9 +33,7 @@ internal static partial class DmlCompiler
         string? selectSql = ins.SelectSource != null
             ? StatementSerializer.SelectWithCtesToSql(ins.Ctes, ins.SelectSource)
             : null;
-        CheckInsertValueCount(ins, table, targets, selectSql, schema);
-        if ((table.IsFts5 || table.IsRTree) && ins.Values is { Count: > 0 } && ins.Values[0].Count < targets.Count)
-            targets.RemoveRange(ins.Values[0].Count, targets.Count - ins.Values[0].Count);
+        CheckInsertValueCount(ins, targets, selectSql, schema);
 
         var insert = new InsertCompilation(ins, table, targets, b, schema);
         insert.OpenCursors();
@@ -99,7 +97,7 @@ internal static partial class DmlCompiler
         var targets = new List<int>();
         if (ins.Columns == null)
         {
-            for (int i = 0; i < table.Columns.Count; i++)
+            for (int i = table.IsFts5 ? 1 : 0; i < table.Columns.Count; i++)
             {
                 if (!table.Columns[i].IsGenerated)
                     targets.Add(i);
@@ -134,7 +132,7 @@ internal static partial class DmlCompiler
            string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
            string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase);
 
-    private static void CheckInsertValueCount(InsertStmt ins, TableInfo table, List<int> targets, string? selectSql, DatabaseSchema schema)
+    private static void CheckInsertValueCount(InsertStmt ins, List<int> targets, string? selectSql, DatabaseSchema schema)
     {
         int supplied;
         if (ins.Values is { Count: > 0 })
@@ -155,7 +153,7 @@ internal static partial class DmlCompiler
             return;
         }
 
-        if (supplied == targets.Count || table.IsFts5 || table.IsRTree)
+        if (supplied == targets.Count)
             return;
         throw new SatsaviException(ins.Columns == null
             ? $"table {ins.Table} has {targets.Count} columns but {supplied} values were supplied"

@@ -74,6 +74,18 @@ internal static partial class DmlCompiler
             }
         }
 
+        if (table == null)
+            throw new SatsaviException($"no such table: {QualifiedTableName(upd.Schema, upd.Table)}");
+        if (table.IsView)
+            throw new SatsaviException($"cannot modify {upd.Table} because it is a view");
+        if (table.IsFts5 || table.IsRTree)
+        {
+            CompileVirtualTableUpdate(upd, table, b, schema);
+            return;
+        }
+        if (table.RootPage <= 0)
+            throw new SatsaviException($"table {upd.Table} may not be modified");
+
         {
             bool updIsAttached = table != null &&
                                  !string.IsNullOrEmpty(table.Schema) &&
@@ -605,6 +617,68 @@ internal static partial class DmlCompiler
         }
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(upd.Returning != null ? upd.Returning.Count : 0);
+    }
+
+    private static void CompileVirtualTableUpdate(UpdateStmt upd, TableInfo table, VdbeBuilder b, DatabaseSchema schema)
+    {
+        const int tableCursor = 0;
+        const int pendingCursor = 91;
+        int columnCount = table.Columns.Count;
+        var setColumns = new int[upd.Sets.Count];
+        for (int i = 0; i < upd.Sets.Count; i++)
+        {
+            setColumns[i] = table.ColumnIndex(upd.Sets[i].Col);
+            if (setColumns[i] < 0)
+                throw new SatsaviException($"no such column: {upd.Sets[i].Col}");
+            if (table.IsFts5 && setColumns[i] == 0)
+                throw new SatsaviException($"cannot UPDATE the hidden column of {upd.Table}");
+        }
+
+        b.AllocCursor(pendingCursor + 1);
+        b.AddOp4Str(Opcode.OpenWrite, tableCursor, 0, 0, upd.Table);
+        b.AddOp2(Opcode.OpenEphemeral, pendingCursor, columnCount + 1);
+        var ctx = new CompileContext { Builder = b, Schema = schema };
+        ctx.Tables.Add((upd.Alias ?? upd.Table, table, tableCursor));
+        int rowReg = ctx.AllocTemp(columnCount + 1);
+        int valuesReg = ctx.AllocTemp(Math.Max(upd.Sets.Count, 1));
+        int recordReg = ctx.AllocTemp();
+        int pendingRowid = ctx.AllocTemp();
+
+        int scanEnd = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, tableCursor, scanEnd);
+        int scanTop = b.Vdbe.NOp;
+        int skip = b.MakeLabel();
+        if (upd.Where != null)
+        {
+            int whereReg = ctx.AllocTemp();
+            ExprCompiler.Compile(upd.Where, whereReg, ctx);
+            b.AddOp2(Opcode.IfNot, whereReg, skip);
+        }
+        for (int i = 0; i < upd.Sets.Count; i++)
+            ExprCompiler.Compile(upd.Sets[i].Val, valuesReg + i, ctx);
+        for (int i = 0; i < columnCount; i++)
+            b.AddOp3(Opcode.Column, tableCursor, i, rowReg + i);
+        for (int i = 0; i < upd.Sets.Count; i++)
+            b.AddOp2(Opcode.SCopy, valuesReg + i, rowReg + setColumns[i]);
+        b.AddOp2(Opcode.Rowid, tableCursor, rowReg + columnCount);
+        b.AddOp3(Opcode.MakeRecord, rowReg, columnCount + 1, recordReg);
+        b.AddOp3(Opcode.NewRowid, pendingCursor, pendingRowid, 0);
+        b.AddOp3(Opcode.Insert, pendingCursor, recordReg, pendingRowid);
+        b.ResolveLabel(skip);
+        b.AddOp2(Opcode.Next, tableCursor, scanTop);
+        b.ResolveLabel(scanEnd);
+
+        int writeEnd = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, pendingCursor, writeEnd);
+        int writeTop = b.Vdbe.NOp;
+        for (int i = 0; i <= columnCount; i++)
+            b.AddOp3(Opcode.Column, pendingCursor, i, rowReg + i);
+        b.AddOp3(Opcode.MakeRecord, rowReg, columnCount, recordReg);
+        b.AddOp3(Opcode.Insert, tableCursor, recordReg, rowReg + columnCount);
+        b.AddOp2(Opcode.Next, pendingCursor, writeTop);
+        b.ResolveLabel(writeEnd);
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(0);
     }
 
     private static void EmitRowidFastUpdateBody(UpdateStmt upd, VdbeBuilder b, CompileContext ctx, TableInfo table,

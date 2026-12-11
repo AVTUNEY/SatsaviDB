@@ -96,6 +96,12 @@ Called by `SqlStatementCompiler.Compile`.
   `index 'name'` for an expression index), STRICT type 3091 (`TypeCheck`). A CHECK failure names the
   constraint, or its expression text as written (`TableInfo.CheckNames`, taken from the original SQL
   by `SchemaObjectFactory.UseCheckNamesFromSource` because the parser sees normalized text).
+- UPDATE and DELETE fail at prepare for a missing table, for a view without a matching INSTEAD OF
+  trigger (`cannot modify v because it is a view`) and for any other table without a root page; they
+  used to open root page 1 and rewrite or delete `satsavi_master` rows. UPDATE on FTS5 and R-tree tables
+  (`CompileVirtualTableUpdate`) collects the new rows (columns plus rowid) into ephemeral cursor 91 and
+  then writes each with `Insert` at its rowid, which replaces the document; the FTS5 hidden column cannot
+  be assigned.
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
