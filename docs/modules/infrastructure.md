@@ -81,7 +81,7 @@ detail by the execution/API docs; it is summarised here only.
 | `SatsaviUtil` | `Common/SatsaviUtil.cs` | Static immutable lookup table `UpperToLower` |
 | `SorterComparer` | `Common/SorterComparer.cs` | Interns collation names through `CollationCache` |
 | `Utf8Codec` | `Codecs/Utf8Codec.cs` | Static immutable `Encoding` instances |
-| `SimdComparisons` | `Simd/SimdComparisons.cs` | Stateless; used by `Execution/Opcodes/BatchOperations.cs` |
+| `SimdComparisons` | `Simd/SimdComparisons.cs` | Stateless; no callers in `src` since the unused `BatchOperations` was removed (covered by `SimdComparisonTests`) |
 | `SatsaviMutex`, `MutexFactory` | `Threading/SatsaviMutex.cs` | Static `_isMultiThreaded`, set by `GlobalConfig` (`ThreadSafe > 0`); mutexes created while it is false are permanent `NoMutex` instances |
 | `TableStatistics`, `ColumnStatistics` | `Statistics/TableStatistics.cs` | Plain records; the live copy used by planning is `TableInfo.Statistics` |
 

@@ -406,6 +406,8 @@ internal sealed class VdbeCursor
     public byte[]? RowidColumnCacheValid;
     public int RowidColumnCacheColumn = -1;
     public bool RowHeaderUsesPayloadCache;
+    private uint[]? _ownedAType;
+    private uint[]? _ownedAOffset;
     public long ReadCacheDataVersion = -1;
     internal BTree? ReadCacheBtree;
     internal long BtCursorContentVersion = -1;
@@ -472,6 +474,30 @@ internal sealed class VdbeCursor
     {
         PSorter?.ReleaseBuffers();
         PSorter = null;
+    }
+
+    internal void UsePayloadHeader(RowidPayloadHeader header)
+    {
+        if (!RowHeaderUsesPayloadCache)
+        {
+            _ownedAType = AType;
+            _ownedAOffset = AOffset;
+        }
+        AType = header.Types;
+        AOffset = header.Offsets;
+        NField = header.FieldCount;
+        RowHeaderUsesPayloadCache = true;
+    }
+
+    internal void EnsureOwnedRowHeader()
+    {
+        if (!RowHeaderUsesPayloadCache)
+            return;
+        AType = _ownedAType;
+        AOffset = _ownedAOffset;
+        _ownedAType = null;
+        _ownedAOffset = null;
+        RowHeaderUsesPayloadCache = false;
     }
 
     internal void CloseBtreeCursor(BtCursorPool pool)
@@ -547,7 +573,7 @@ internal sealed class VdbeCursor
         if (RowidPayloadCacheHeaders != null)
             Array.Clear(RowidPayloadCacheHeaders);
         ClearRowidColumnCache();
-        RowHeaderUsesPayloadCache = false;
+        EnsureOwnedRowHeader();
         ReadCacheDataVersion = -1;
         ReadCacheBtree = null;
         BtCursorContentVersion = -1;

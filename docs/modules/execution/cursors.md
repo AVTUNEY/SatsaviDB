@@ -16,7 +16,6 @@
 | `VdbeExecutor.RowidCacheOps.cs` | rowid-exists cache, rowid payload cache, payload header cache |
 | `VdbeExecutor.RowidFastPathOps.cs`, `JoinFastPathOps.cs` | Fused seek+result and join peepholes |
 | `VdbeExecutor.CursorUtilityOps.cs` | `InvalidateCursorRowCache`, persistent-index helpers, `RowData`, `Offset` |
-| `IndexSeekBuffer` | Unused (no callers in `src`) |
 
 ## Cursor kinds (how the code tells them apart)
 Handlers test fields in a fixed order rather than switching on `ECurType`: `PVCur is JsonTableCursorState`, `FtsTable != null`, `RTreeTable != null`, `Fts5VocabRows != null`, `UsesNativePersistentIndex(cur)`, `IndexData != null` (materialised index), `IsEphemeral && EphRows != null`, finally `PBtCursor`. `ECurType` is `Sorter` for sorter cursors (`ExecuteSorterOpen`).
@@ -61,5 +60,5 @@ None owned by this folder. Cursors use `Vdbe.CursorPool` (`BtCursorPool`, per te
 ## Known issues and risks
 1. **Fixed: payload cache served stale rows to a re-executed statement.** Validity used `SatsaviConnection.DataChangeVersion`, which moved only for INSERT/UPDATE/DELETE text run through `SatsaviCommand` on the same connection; writes by another connection, by statements starting with `WITH`, `REPLACE` or a comment, or by triggers and scripts did not invalidate (`ExecutionStateReuseTests.ReexecutedJoin_*`). It now uses the pager content version above. Within one execution the caches still rely on the targeted invalidation (`InvalidateRowidPayloadCache`, `ClearRowidExistsCaches`) done by this program's own writes; a trigger body writing the same table during the execution is not covered (Unverified whether any plan caches rows of a table that its own trigger modifies).
 2. **Fixed: cursor reuse ignored the owning B-tree and page changes.** The reuse check compared only root page and write flag, so a statement whose `Vdbe.Btree` changed kept reading the old B-tree, a prepared join re-executed after `INSERT OR REPLACE` of the same rowid read the replaced cell through the rewound cursor and returned NULL, and the attached-database branch replaced `PBtCursor` without closing it, leaving one open cursor per execution on the attached B-tree (`ExecutionStateReuseTests`). `ExecuteOpenDuplicate` still shares one `PBtCursor` between two cursor slots, so both close it into the pool (Unverified whether the compiler emits `OpenDup` for B-tree cursors).
-3. **Header cache can corrupt payload headers.** See [memory-and-records.md](memory-and-records.md#known-issues-and-risks) item 4 (`TryCacheRecordHeader` ignores `RowHeaderUsesPayloadCache`).
+3. **Fixed: header cache could corrupt payload headers.** See [memory-and-records.md](memory-and-records.md#known-issues-and-risks) item 4.
 4. `TryReadColumnFromCachedOffsets` reads from `ARow` whenever it is non-null and long enough; correctness relies on every movement path clearing `ARow` or bumping `CacheCtr`. `Vdbe.CacheCtr` is reset to 0 by `CloneTemplate` but not by `ResetProgram`.

@@ -33,7 +33,7 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 | `Aggregation/*`, `Sorting/*`, `Joins/*`, `Windows/*`, `VirtualTables/*` | see the matching docs |
 | `Opcodes/VdbeExecutor.ProgramOps.cs` | `SqlExec`, `Program` (sub-programs), trigger parameters, FK counters |
 
-Opcodes in the enum without a `case` in `ExecuteLoop` (verified by search): `FkCheck2`, `FtsDelete`, `FtsInsert`, `RTreeDelete`, `RTreeInsert`, `RTreeScan` (all marked Unsupported), plus `GetUnmatchedOuterRow`, which is **not** marked Unsupported and would hit the `default` branch ("Unimplemented opcode") at run time.
+Opcodes in the enum without a `case` in `ExecuteLoop` (verified by search): `FkCheck2`, `FtsDelete`, `FtsInsert`, `RTreeDelete`, `RTreeInsert`, `RTreeScan` (all marked Unsupported), and `GetUnmatchedOuterRow` (also marked Unsupported; the outer hash join it was meant for is not implemented).
 `VOpen`, `VFilter`, `VNext`, `VColumn`, `VUpdate`, `VCreate`, `VDestroy`, `VBegin`, `VCheck`, `VInitIn`, `VRename` dispatch to `ExecuteVirtualTableMarker`, which is empty.
 
 ### Peephole fast paths
@@ -69,7 +69,6 @@ To add an opcode:
 7. Emit it from the compiler through `VdbeBuilder`; add catalog/validator tests and a SQL-level test.
 
 ## Known issues and risks
-- `GetUnmatchedOuterRow` passes validation but has no handler (see above).
 - `op.P4.FuncCache` and `op.P4.Blob` are written at run time into `AOp`, which is shared by all clones of a cached plan (`Vdbe.CloneTemplate`). The values are deterministic (`FunctionRegistry.Lookup` result, UTF-8 of `P4.Z`) so concurrent writes race benignly. Unverified: whether two clones of one template ever run on different threads at once.
 - `ExecuteSorterOpen` scans the whole `AOp` array on every open to detect `SorterRow` (cost O(NOp) per open).
-- `BatchOperations` (`Opcodes/BatchOperations.cs`) and `IndexSeekBuffer` (`Cursors/IndexSeekBuffer.cs`) have no callers in `src` (verified by search).
+- `BatchOperations` and `IndexSeekBuffer` had no callers and were removed.

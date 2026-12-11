@@ -9,7 +9,7 @@
 - `ExecuteAggregateStep`: resolves `FuncDef` (cached in `op.P4.FuncCache`), finds or rents a `SatsaviAggContext` (`AggregateContextPool.Rent`, `SetAgg`), tries `TryStepAggFast` by `AggFastKind`, else copies args (bitwise) into a frame buffer and calls `Step`.
 - `ExecuteAggregateFinal`: tries `TryFinalAggFast`, else `FunctionContext.Reset(registers, result, 0)` (no `Db` passed) and `Final`; then `RemoveAgg` (returns the context to the pool). If no context exists it rents a temporary one so empty-input aggregates still produce a value.
 - `AggInverse` (inline in `ExecuteLoop`) calls `FuncDef.Inverse` for sliding windows.
-- Cleared by `ClearAggState` on `Halt` (in `Step`'s `finally`) and on pool return (`CleanupForReuse`).
+- Cleared by `ClearAggState` on `Halt` (in `Step`'s `finally`), on every new execution and reset (`ReleaseExecutionState`), after a non-NoMem exception, and on pool return (`CleanupForReuse`).
 
 ## Hash GROUP BY (`GroupAgg*`)
 - One `GroupAggState` per `GroupAggSpec.StateId` in `VdbeExecutor._groupAggStates`. It holds `Buckets` (`Dictionary<RowFingerprint, GroupAggEntry>` with a `CollisionNext` chain), `IntegerBuckets` (single integer key fast path), `Entries` (insertion order) and the memory budget.
@@ -45,6 +45,6 @@
 - New per-statement aggregate state: put it on `VdbeExecutor`, clean it in `CleanupForReuse` and in the `Halt` branch of `Step`'s `finally`.
 
 ## Known issues and risks
-1. `VdbeExecutor.Step` (Init branch) sets `_aggCount = 0` without returning the contexts or clearing `_aggSlotIndex`. Contexts from a run that was reset before `Halt` are dropped (not pooled), and once 32 or more accumulators exist the stale index can return the previous run's context from `TryGetAgg`. Unverified by repro.
+1. Fixed: `Step` (Init branch) used to set only `_aggCount = 0`, so after a failed or reset run the stale `_aggSlotIndex` (32 or more accumulators) returned the previous run's contexts. See [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md#known-issues-and-risks).
 2. `ExecuteAggregateFinal` calls `FunctionContext.Reset(registers, resultRegister, 0)` without the connection, so `SatsaviContext.Db` is `null` inside `Final` on this path, whereas `LoadGroupAgg` passes `_v.Db`.
 3. `GroupAggFuncSpec.ResolvedFunction` is written lazily at run time on a spec object shared by all clones of a cached plan; the value is deterministic.

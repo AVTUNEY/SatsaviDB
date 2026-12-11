@@ -281,6 +281,79 @@ public sealed class ExecutionStateReuseTests
         Assert.Throws<IndexOutOfRangeException>(() => frame.FunctionContext.Result.I);
     }
 
+    [Fact]
+    public void AggregateWithManyAccumulators_StartsFromScratchAfterAFailedExecution()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        DbHelper.Exec(connection, "CREATE TABLE t(v INTEGER, p TEXT)");
+        DbHelper.Exec(connection, "INSERT INTO t VALUES (1, 'a'), (2, 'a')");
+        DbHelper.Exec(connection, $"INSERT INTO t VALUES (3, '{new string('a', 60_000)}')");
+        string accumulators = string.Join(", ", Enumerable.Range(0, 33).Select(static i => $"total(v + {i})"));
+        using SatsaviCommand query = connection.CreateCommand($"SELECT {accumulators}, total('a' LIKE p) FROM t");
+        query.Prepare();
+        Assert.Throws<SatsaviException>(() => query.ExecuteScalar());
+
+        DbHelper.Exec(connection, "DELETE FROM t WHERE v = 3");
+
+        Assert.Equal(3.0, query.ExecuteScalar());
+    }
+
+    [Fact]
+    public void ReaderDisposedBeforeTheLastGroup_ReleasesTheGroupingStateForTheNextCommand()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        DbHelper.Exec(connection, "CREATE TABLE t(g INTEGER, v INTEGER)");
+        DbHelper.Exec(connection, "INSERT INTO t VALUES (1, 1), (1, 2), (2, 10), (3, 100)");
+        using SatsaviCommand grouped = connection.CreateCommand("SELECT g, group_concat(v) FROM t GROUP BY g");
+        using (SatsaviDataReader reader = grouped.ExecuteReader())
+            Assert.True(reader.Read());
+
+        Assert.Equal(4L, connection.ExecuteScalar("SELECT count(*) FROM t"));
+        using (SatsaviDataReader again = grouped.ExecuteReader())
+        {
+            Assert.True(again.Read());
+            Assert.Equal("1,2", again.GetString(1));
+        }
+    }
+
+    [Fact]
+    public void RowidJoin_KeepsCachedPayloadHeadersIntactWhenOtherRowsAreDecoded()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        DbHelper.Exec(connection, "CREATE TABLE customers(id INTEGER PRIMARY KEY, code INTEGER, name TEXT, tag TEXT)");
+        DbHelper.Exec(connection, "CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER)");
+        DbHelper.Exec(connection, "INSERT INTO customers VALUES (1, 7, 'a', 'first'), (2, 70000, 'bbbbbbbbbbbbbbbb', 'second')");
+        int[] sequence = [1, 1, 1, 1, 2, 1, 1, 2, 2, 1];
+        for (int i = 0; i < sequence.Length; i++)
+            DbHelper.Exec(connection, $"INSERT INTO orders VALUES ({i + 1}, {sequence[i]})");
+
+        string expected = string.Join(",", sequence.Select(static id => id == 1 ? "first" : "second"));
+        Assert.Equal(expected, connection.ExecuteScalar(
+            "SELECT group_concat(c.tag, ',') FROM orders o JOIN customers c ON c.id = o.customer_id"));
+    }
+
+    [Fact]
+    public void CursorLeavingACachedPayloadHeader_GetsItsOwnHeaderArraysBack()
+    {
+        uint[] ownTypes = new uint[16];
+        uint[] ownOffsets = new uint[16];
+        var cursor = new VdbeCursor { AType = ownTypes, AOffset = ownOffsets };
+        var shared = new RowidPayloadHeader([13, 15], [2, 3], 2);
+
+        cursor.UsePayloadHeader(shared);
+        Assert.Same(shared.Types, cursor.AType);
+        cursor.EnsureOwnedRowHeader();
+
+        Assert.Same(ownTypes, cursor.AType);
+        Assert.Same(ownOffsets, cursor.AOffset);
+        Assert.False(cursor.RowHeaderUsesPayloadCache);
+        Assert.Equal(new uint[] { 13, 15 }, shared.Types);
+        Assert.Equal(new uint[] { 2, 3 }, shared.Offsets);
+    }
+
     private static int CountOpenCursors(BTree btree)
     {
         int count = 0;

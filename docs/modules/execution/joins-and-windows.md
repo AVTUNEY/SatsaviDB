@@ -15,9 +15,9 @@
 
 - Buckets are keyed by the 64-bit hash only (`Dictionary<ulong, BucketState>` plus `_next` chain). The table stores rowids, not key values; the program must re-seek the inner row and re-check the join predicate. Unverified: that every emitted program re-checks the key after `ProbeHashTable`.
 - Rows (`RowData[]`) and chains (`int[]`) come from `ArrayPool<T>.Shared`; `RowData.Values` (unused by the ops above, `Values = null`) would come from `ArrayPool<object?>.Shared`.
-- Outer-join bookkeeping (`IsOuterJoin`, `MatchedRows`, `GetUnmatchedRows`) exists on `HashJoinTable`, but `Opcode.GetUnmatchedOuterRow` has no handler in `ExecuteLoop`.
+- Outer-join bookkeeping (`IsOuterJoin`, `MatchedRows`, `GetUnmatchedRows`) exists on `HashJoinTable`, but `Opcode.GetUnmatchedOuterRow` has no handler in `ExecuteLoop`; `OpcodeCatalog` marks it Unsupported, so `VdbeInvariantValidator` rejects a program that contains it.
 - `HashJoinTablePool.Return` calls `HashJoinTable.Clear` (releases values, buckets, budget, match cursor, matched set) before pooling.
-- Cleanup: `CleanupHashTables` on `Halt` (`VdbeExecutor.Step` `finally`) and in `CleanupForReuse`. Not on `ResetProgram`.
+- Cleanup: `CleanupHashTables` on `Halt` (`VdbeExecutor.Step` `finally`), at the start of every execution, on `Reset`, after an exception (`ReleaseExecutionState`) and in `CleanupForReuse`.
 
 ## Join fast paths
 These peepholes recognise fixed op sequences after a seek and produce the row directly (see [opcodes.md](opcodes.md#peephole-fast-paths)):
@@ -53,6 +53,6 @@ When the operator returns `Done`, `ExecuteLoop` jumps to `P3` (or the next op). 
 
 ## Known issues and risks
 1. Rowid 0 is indistinguishable from "no match": `ProbeFirst` / `ProbeNext` return 0 when there is no (further) match, and `ExecuteProbeHashTable` stores that value directly. Unverified: whether generated code treats 0 as end-of-matches (if so, inner rows with rowid 0 never join).
-2. `ExecuteBuildHashTable` skips building when a table with the same id already exists. Hash tables are not cleared by `ExecutionFrame.ResetProgram`, so a statement reset before `Halt` and re-executed starts with the previous run's rows. Unverified whether `AddRowToHashTable` is guarded by `Once` in generated code.
+2. `ExecuteBuildHashTable` skips building when a table with the same id already exists. Hash tables are released whenever an execution starts or is reset, so a re-executed statement never sees the previous run's rows.
 3. `MovingSumRowsRuntimeState.Sum` uses unchecked `long` addition; SQLite's `sum()` raises "integer overflow" instead.
-4. Outer hash joins: `GetUnmatchedOuterRow` is declared but unimplemented (falls to the `default` "Unimplemented opcode" error).
+4. Outer hash joins: `GetUnmatchedOuterRow` is declared but unimplemented; it is marked Unsupported so it fails validation instead of reaching the `default` "Unimplemented opcode" branch at run time.

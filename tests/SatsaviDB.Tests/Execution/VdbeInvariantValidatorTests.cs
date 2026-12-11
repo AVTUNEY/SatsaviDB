@@ -47,6 +47,16 @@ public sealed class VdbeInvariantValidatorTests
     }
 
     [Fact]
+    public void Validate_RejectsOuterJoinOpcodeWithoutAHandler()
+    {
+        var vdbe = NewProgram(nMem: 0, nCursor: 0,
+            new VdbeOp { Opcode = Opcode.GetUnmatchedOuterRow });
+
+        var ex = Assert.Throws<SatsaviException>(() => VdbeInvariantValidator.Validate(vdbe));
+        Assert.Contains("unsupported opcode", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Validate_ValidatesNestedSubProgram()
     {
         var sub = new SubProgram

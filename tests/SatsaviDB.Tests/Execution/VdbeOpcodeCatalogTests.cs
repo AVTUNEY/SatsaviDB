@@ -34,6 +34,7 @@ public sealed class VdbeOpcodeCatalogTests
     [InlineData((int)Opcode.FtsInsert)]
     [InlineData((int)Opcode.RTreeScan)]
     [InlineData((int)Opcode.FkCheck2)]
+    [InlineData((int)Opcode.GetUnmatchedOuterRow)]
     public void UnsupportedMetadataIsCentralized(int opcode)
         => Assert.False(OpcodeCatalog.Get((Opcode)opcode).Supported);
 }
