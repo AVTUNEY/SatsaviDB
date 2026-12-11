@@ -5,13 +5,18 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <SdkRoslynDirectory>$([System.IO.Path]::GetFullPath('$(MSBuildSDKsPath)/../Roslyn/bincore'))</SdkRoslynDirectory>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Microsoft.CodeAnalysis">
-      <HintPath>$(MSBuildSDKsPath)\..\Roslyn\bincore\Microsoft.CodeAnalysis.dll</HintPath>
+      <HintPath>$(SdkRoslynDirectory)/Microsoft.CodeAnalysis.dll</HintPath>
     </Reference>
     <Reference Include="Microsoft.CodeAnalysis.CSharp">
-      <HintPath>$(MSBuildSDKsPath)\..\Roslyn\bincore\Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <HintPath>$(SdkRoslynDirectory)/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
     </Reference>
   </ItemGroup>
+  <Target Name="RequireSdkRoslyn" BeforeTargets="ResolveAssemblyReferences"
+          Condition="!Exists('$(SdkRoslynDirectory)/Microsoft.CodeAnalysis.CSharp.dll')">
+    <Error Text="$(MSBuildProjectName) compiles against the Roslyn assemblies shipped with the .NET SDK, but $(SdkRoslynDirectory) does not contain Microsoft.CodeAnalysis.CSharp.dll." />
+  </Target>
 </Project>

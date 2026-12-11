@@ -61,10 +61,12 @@ by the root `.gitignore`, so evidence is never committed.
 | `tools/SatsaviDB.LinqAudit` | `dotnet run --project tools/SatsaviDB.LinqAudit -- <repo-root> <output.md>` | Roslyn report of `System.Linq.Enumerable` call sites in `src`, `tests`, `benchmarks`, `tools` |
 | `tools/SatsaviDB.ListAudit` | `dotnet run --project tools/SatsaviDB.ListAudit -- <repo-root> <output.md>` | Roslyn report of `List<T>` references and allocations in the same roots |
 
-The two audit tools reference Roslyn through
-`$(MSBuildSDKsPath)\..\Roslyn\bincore\` hint paths and are not in
-`SatsaviDB.slnx`. FixtureGenerator is not in the solution either. No CI job
-runs them.
+All three are in `SatsaviDB.slnx`, so the release build compiles them. The two
+audit tools compile against the Roslyn assemblies shipped with the SDK
+(`$(MSBuildSDKsPath)/../Roslyn/bincore`, property `SdkRoslynDirectory`); a
+`RequireSdkRoslyn` target fails the build with a clear message if an SDK
+layout lacks them. This avoids a new NuGet dependency. No CI job runs the
+tools themselves.
 
 ## Open issues
 

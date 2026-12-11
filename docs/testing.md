@@ -93,10 +93,9 @@ dotnet test tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-build \
 | `Exec`, `Scalar`, `Query`, `Column` | Run SQL; `Query` returns `List<string[]>` with `"null"`, invariant numbers, `G15` doubles with `.0`, `(blob)` |
 | `ScalarTimeout`, `ColumnTimeout` | Same with a 3 s default timeout; throw `TimeoutException` to catch hangs |
 
-`tests/SatsaviDB.Tests/Infrastructure/FileDbFixture.cs` defines `FileDbFixture`
-(`IDisposable`) and `AsyncFileDbFixture` (`IAsyncLifetime`), both exposing
-`Connection` over a temp directory. No test currently derives from or injects
-them (no `IClassFixture<>` or `: FileDbFixture` in the test tree).
+There are no shared xUnit class fixtures; the unused `FileDbFixture` and
+`AsyncFileDbFixture` were removed. Add one only together with the tests that
+inject it.
 
 ## Test isolation rules
 
@@ -232,9 +231,9 @@ and backup/restore. Generate a new fixture with
 
 ## Known gaps
 
-- `tests/SatsaviDB.Tests/Fixtures/v1.0/basic.satsavi` is missing. It was deleted in
-  commit `64eab07` (repo restructure), and `.gitignore` still whitelists the old
-  path `!SatsaviDB.Tests/Fixtures/**/*.satsavi`, so `*.satsavi` ignores the new
-  location. Unverified: `FileFormatCompatibilityTests` fails until the file is restored.
-- `docs/public-api-manifest.txt` has never been committed (no git history), so
-  `HumanReadableManifestMatchesExportedSurface` fails on a clean checkout.
+- None recorded. The restored `Fixtures/v1.0/basic.satsavi` and the committed
+  `docs/public-api-manifest.txt` make `FileFormatCompatibilityTests` and
+  `PublicApiSurfaceTests` pass on a clean checkout (verified 2026-12-12).
+- `tests/SatsaviDB.Tests` builds without warnings. Keep it that way: use
+  `async Task` tests with `await` instead of `Task.Wait`/`WaitAll` (xUnit1031),
+  and annotate nullable reader values explicitly.
