@@ -311,7 +311,6 @@ public sealed class SatsaviCommand : IDisposable
         bool invalidateResultCaches = false;
         foreach (var ast in statements)
         {
-            NameResolver.Resolve(ast, Connection!.Schema);
             using var stmt = SqlStatementCompiler.Compile(
                 ast,
                 Connection!.Schema,

@@ -38,14 +38,16 @@ SQL is re-prepared through `SatsaviConnection.GetOrPrepareSubquery`).
 SQL text
   -> Tokenizer (Parsing/Tokenizer.cs)              tokens, optional interning
   -> Parser.ParseOne (Parsing/Parser*.cs)          AST: Statement subclasses (Ast/*.cs)
-  -> NameResolver.Resolve (Binding/NameResolver.cs) no such column / ambiguous errors
-  -> SqlStatementCompiler.Compile                  dispatch on AST type
+  -> SqlStatementCompiler.Compile                  NameResolver.Resolve, then dispatch on AST type
        Select  -> PhysicalPlanCompiler.Compile     (Planning, see below)
        others  -> DdlCompiler / DmlCompiler / PragmaCompiler / TclCompiler /
                   TriggerCompiler / MetadataCompiler / inline ATTACH etc.
   -> VdbeBuilder.FinalizeProgram                   SatsaviStatement(vdbe)
 ```
 
+- `SqlCompilationPipeline` owns the parse-to-code-generation boundary;
+  attaching the program to a database and plan-cache policy stay with the
+  connection.
 - `SqlCompilationPipeline.Compile` = `Parse` + `Generate`. `Parse` wraps
   `SatsaviParseException` into `SatsaviException("Parse error: ...")` with
   the parser's `ResultCode`, and stores `Statement.OriginalSql`. `Generate`

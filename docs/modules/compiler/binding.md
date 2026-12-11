@@ -24,12 +24,14 @@ raises "no such column: X", "no such column: T.X", "ambiguous column name:
 X" and "table T has no column named X" (INSERT column list). It does not
 rewrite references; code generation still resolves them its own way.
 
-- Called from `SqlCompilationPipeline.Compile` (all prepares, including
-  trigger bodies) and `SatsaviCommand.TryExecuteScriptNonQuery` (per
-  statement, just before it runs). Runtime re-prepares through
+- Called first in `SqlStatementCompiler.Compile`, so every prepare
+  (including trigger bodies and each statement of a
+  `SatsaviCommand.TryExecuteScriptNonQuery` script, just before it runs)
+  goes through it. Runtime re-prepares through
   `SatsaviConnection.GetOrPrepareSubquery` (serialized subqueries, compound
-  branches) run it with `reportErrors: false` because their outer scope is
-  gone; they get the rewrites but no errors.
+  branches) pass `reportNameErrors: false` because their outer scope is
+  gone; they get the rewrites but no errors. Running it twice on one AST
+  is harmless (EXPLAIN compiles its inner statement again).
 - Covers SELECT (all clauses, subqueries, CTEs, compound branches), INSERT
   (column list, VALUES, SELECT source, upsert, RETURNING), UPDATE, DELETE,
   CREATE TABLE ... AS SELECT and EXPLAIN. CREATE VIEW is not checked

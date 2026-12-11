@@ -22,7 +22,8 @@ every statement compiler and by Planning's SELECT emitters.
 - `Compile(expr, targetReg, ctx)` always writes `targetReg` and returns it;
   temporaries come from `ctx.AllocTemp` (never freed).
 - Comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) yield NULL if either side is
-  NULL, else 0/1 (`EmitComparison`). `IS`/`IS NOT` never yield NULL
+  NULL, else 0/1 (`EmitComparison`). UNKNOWN is not false: it matters when
+  the result feeds NOT, AND, OR or CASE, or is projected as a value. `IS`/`IS NOT` never yield NULL
   (`EmitIsComparison`). `AND`/`OR` use `Opcode.And`/`Opcode.Or` on fully
   evaluated operands (no short-circuit in value form).
 - `IN (list)`: NULL lhs -> NULL; match -> 1 (0 if NOT); no match with a NULL

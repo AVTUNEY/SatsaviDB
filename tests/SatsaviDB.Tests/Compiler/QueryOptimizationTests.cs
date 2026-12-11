@@ -233,9 +233,6 @@ public class QueryOptimizationTests : IDisposable
         Assert.DoesNotContain("SorterOpen", opcodes);
         Assert.DoesNotContain("SorterInsert", opcodes);
         Assert.Contains("OpenIndex", opcodes);
-        // The fused covering-result opcode advances the native index cursor in
-        // reverse when its P5 direction flag is set, so no standalone Prev is
-        // required in this plan.
         Assert.Contains("IndexCoveredResult", opcodes);
     }
 

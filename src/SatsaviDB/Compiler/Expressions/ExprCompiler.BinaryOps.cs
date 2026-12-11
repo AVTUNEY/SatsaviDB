@@ -118,9 +118,6 @@ internal static partial class ExprCompiler
         int trueL = b.MakeLabel();
         int doneL = b.MakeLabel();
 
-        // SQL comparisons involving NULL evaluate to UNKNOWN, not false. This
-        // matters when the comparison is consumed by NOT, AND, OR, CASE, or is
-        // projected as a value rather than used directly as a row filter.
         b.AddOp2(Opcode.IsNull, lReg, nullL);
         b.AddOp2(Opcode.IsNull, rReg, nullL);
         b.AddOp3(cmpOp, lReg, trueL, rReg);

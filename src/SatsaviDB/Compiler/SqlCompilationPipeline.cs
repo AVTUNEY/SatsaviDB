@@ -3,10 +3,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-/// <summary>
-/// Owns the parse-to-code-generation boundary. Runtime database attachment and
-/// plan-cache policy remain connection responsibilities.
-/// </summary>
 internal static class SqlCompilationPipeline
 {
     internal static SatsaviStatement Compile(
@@ -20,8 +16,7 @@ internal static class SqlCompilationPipeline
     {
         Statement syntax = Parse(
             sqlToCompile, originalSql, stringPool, resourceLimits);
-        NameResolver.Resolve(syntax, schema, reportErrors: resolveNames);
-        return Generate(syntax, sqlToCompile, schema, stringPool, caseSensitiveLike);
+        return Generate(syntax, sqlToCompile, schema, stringPool, caseSensitiveLike, resolveNames);
     }
 
     internal static Statement Parse(
@@ -50,10 +45,11 @@ internal static class SqlCompilationPipeline
         string sqlToCompile,
         DatabaseSchema schema,
         StringInterningPool? stringPool,
-        bool caseSensitiveLike)
+        bool caseSensitiveLike,
+        bool resolveNames = true)
     {
         SatsaviStatement statement = SqlStatementCompiler.Compile(
-            syntax, schema, stringPool, caseSensitiveLike);
+            syntax, schema, stringPool, caseSensitiveLike, resolveNames);
         statement.Vdbe.ZSql = sqlToCompile;
         return statement;
     }

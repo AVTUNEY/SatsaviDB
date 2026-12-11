@@ -10,8 +10,10 @@ internal static class SqlStatementCompiler
         Statement stmt,
         DatabaseSchema schema,
         StringInterningPool? pool = null,
-        bool caseSensitiveLike = false)
+        bool caseSensitiveLike = false,
+        bool reportNameErrors = true)
     {
+        NameResolver.Resolve(stmt, schema, reportNameErrors);
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);
 
