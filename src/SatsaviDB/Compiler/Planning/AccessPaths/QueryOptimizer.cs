@@ -1080,6 +1080,8 @@ internal static class QueryOptimizer
         var subExpr = sub.Columns[0].Expression;
         if (subExpr == null || subExpr.Kind != ExprKind.Column || subExpr.Name == null)
             return false;
+        if (BuildOuterTableNameSet(outer).Contains(subFrom.Alias ?? subFrom.TableName))
+            return false;
 
         var subTable = schema.FindTable(subFrom.TableName, subFrom.SchemaName ?? "main");
         if (subTable == null || !IsUniqueSingleColumn(subTable, subExpr.Name, schema))
@@ -1150,6 +1152,8 @@ internal static class QueryOptimizer
 
         string subAlias = subFrom.Alias ?? subFrom.TableName;
         var outerTables = BuildOuterTableNameSet(outer);
+        if (outerTables.Contains(subAlias))
+            return false;
         var subConjuncts = SplitConjuncts(sub.Where);
         for (int i = 0; i < subConjuncts.Count; i++)
         {

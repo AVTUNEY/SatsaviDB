@@ -201,6 +201,64 @@ internal static class QueryPlanningHelpers
         return null;
     }
 
+    public static bool TryBuildDistinctInValues(IReadOnlyList<Expr> values, out List<Expr> distinct)
+    {
+        distinct = new List<Expr>(values.Count);
+        bool hasParameter = false;
+        foreach (var value in values)
+        {
+            if (value.Collation != null || !IsLiteralOrParam(value))
+                return false;
+            if (value.Kind == ExprKind.Lit_Null)
+                continue;
+            if (value.Kind == ExprKind.Variable)
+            {
+                hasParameter = true;
+                distinct.Add(value);
+                continue;
+            }
+
+            bool duplicate = false;
+            foreach (var kept in distinct)
+            {
+                if (SameIndexKeyLiteral(kept, value))
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+
+            if (!duplicate)
+                distinct.Add(value);
+        }
+
+        return distinct.Count > 0 && (!hasParameter || distinct.Count == 1);
+    }
+
+    private static bool SameIndexKeyLiteral(Expr left, Expr right)
+    {
+        if (left.Kind == ExprKind.Variable || right.Kind == ExprKind.Variable)
+            return false;
+
+        if (left.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float &&
+            right.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float)
+        {
+            if (left.Kind == ExprKind.Lit_Int && right.Kind == ExprKind.Lit_Int)
+                return left.IntVal == right.IntVal;
+            if (left.Kind == ExprKind.Lit_Float && right.Kind == ExprKind.Lit_Float)
+                return left.FloatVal.Equals(right.FloatVal);
+
+            long integer = left.Kind == ExprKind.Lit_Int ? left.IntVal : right.IntVal;
+            double real = left.Kind == ExprKind.Lit_Float ? left.FloatVal : right.FloatVal;
+            return real >= -9223372036854775808.0 && real < 9223372036854775808.0 &&
+                   Math.Floor(real) == real && (long)real == integer;
+        }
+
+        return left.Kind == right.Kind &&
+               left.Kind is ExprKind.Lit_String or ExprKind.Lit_Blob &&
+               string.Equals(left.StrVal, right.StrVal, StringComparison.Ordinal);
+    }
+
     private static bool IsComparableOperand(Expr e)
         => e.Kind != ExprKind.Lit_Null && IsLiteralOrParam(e);
 

@@ -236,7 +236,8 @@ internal static partial class PhysicalSelectCompiler
                         bool matches = true;
                         for (int i = 0; i < gbCols.Count; i++)
                         {
-                            if (!string.Equals(idx.Columns[i], gbCols[i], StringComparison.OrdinalIgnoreCase))
+                            if (!string.Equals(idx.Columns[i], gbCols[i], StringComparison.OrdinalIgnoreCase) ||
+                                (requestedAggOrderBy && idx.Descending[i]))
                             {
                                 matches = false;
                                 break;
@@ -287,7 +288,10 @@ internal static partial class PhysicalSelectCompiler
                                 if (!string.Equals(
                                         idx.Columns[prefixCount + i],
                                         sel.GroupBy![i].Name,
-                                        StringComparison.OrdinalIgnoreCase))
+                                        StringComparison.OrdinalIgnoreCase) ||
+                                    (requestedAggOrderBy &&
+                                     prefixCount + i < idx.Descending.Count &&
+                                     idx.Descending[prefixCount + i]))
                                 {
                                     matches = false;
                                     break;

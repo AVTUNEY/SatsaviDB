@@ -564,6 +564,13 @@ internal static class LogicalPhysicalPlanBuilder
     private static void AddIndexProperties(PhysicalPlanNode node, IndexInfo index, TableInfo table)
     {
         node.Properties.ReadsFromIndex = true;
+        bool scansInIndexOrder = node.Kind switch
+        {
+            PhysicalPlanKind.IndexLikePrefixRangeScan => false,
+            PhysicalPlanKind.IndexMultiPointScan =>
+                AreSortableInValues(node.AccessPath?.InValues) && IsAscendingIndex(index),
+            _ => true,
+        };
 
         for (int i = 0; i < index.Columns.Count; i++)
         {
@@ -572,7 +579,14 @@ internal static class LogicalPhysicalPlanBuilder
                 string.Equals(c.Name, columnName, StringComparison.OrdinalIgnoreCase));
             var column = new PhysicalColumnReference(table.Name, columnName, columnIndex);
             AddCoveredColumn(node, column);
-            node.Properties.ProvidedOrdering.Add(new PhysicalOrdering { Column = column });
+            if (scansInIndexOrder)
+            {
+                node.Properties.ProvidedOrdering.Add(new PhysicalOrdering
+                {
+                    Column = column,
+                    Descending = i < index.Descending.Count && index.Descending[i],
+                });
+            }
         }
 
         if (node.AccessPath?.IndexPrefixTerms != null)
@@ -921,7 +935,8 @@ internal static class LogicalPhysicalPlanBuilder
         for (int i = 0; i < orderBy.Count; i++)
         {
             var expression = orderBy[i].Expression;
-            if (expression.Column == null || orderBy[i].Descending)
+            if (expression.Column == null || orderBy[i].Descending ||
+                (i < index.Descending.Count && index.Descending[i]))
                 return false;
 
             if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
@@ -1324,10 +1339,41 @@ internal static class LogicalPhysicalPlanBuilder
         if (inExpr.Kind != ExprKind.In_List || inExpr.Args == null || inExpr.Args.Count <= 1)
             return false;
 
+        var listedValues = new List<Expr>(inExpr.Args.Count - 1);
         for (int i = 1; i < inExpr.Args.Count; i++)
-            values.Add(inExpr.Args[i]);
+            listedValues.Add(inExpr.Args[i]);
 
-        return values.Count > 0;
+        if (!QueryPlanningHelpers.TryBuildDistinctInValues(listedValues, out values))
+            return false;
+
+        if (AreSortableInValues(values))
+            values.Sort(PhysicalSelectCompiler.LiteralExprComparer.Instance);
+        return true;
+    }
+
+    private static bool AreSortableInValues(List<Expr>? values)
+    {
+        if (values == null)
+            return false;
+
+        foreach (var value in values)
+        {
+            if (value.Kind is not (ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsAscendingIndex(IndexInfo index)
+    {
+        foreach (bool descending in index.Descending)
+        {
+            if (descending)
+                return false;
+        }
+
+        return true;
     }
 
     private static bool TryBuildLikePrefixPlan(WhereTerm likePrefixTerm, IndexInfo index, bool caseSensitiveLike, out QueryPlan plan)

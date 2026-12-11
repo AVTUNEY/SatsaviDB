@@ -176,6 +176,9 @@ internal static partial class PhysicalSelectCompiler
 
         if (orderBy.Count == 2)
         {
+            if (index.Columns.Count != 1)
+                return false;
+
             var second = orderBy[1];
             if (second.Desc || second.Expr.Kind != ExprKind.Column || second.Expr.Name == null)
                 return false;
@@ -200,7 +203,7 @@ internal static partial class PhysicalSelectCompiler
         return true;
     }
 
-    private sealed class LiteralExprComparer : IComparer<Expr>
+    internal sealed class LiteralExprComparer : IComparer<Expr>
     {
         internal static readonly LiteralExprComparer Instance = new();
 

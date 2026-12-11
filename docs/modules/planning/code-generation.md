@@ -45,6 +45,9 @@ See [README.md](README.md#end-to-end-flow) for the full ordered lists. Rules tha
 7. Output: sorter insert (with optional `SorterCheck`/`SorterCheckColumnProduct` top-K pruning for literal LIMIT without OFFSET/WITH TIES), or direct projection with OFFSET countdown, DISTINCT via `MakeRecord`/`EphHas`/`EphAdd`, and `DecrJumpZero` on the limit.
 8. Loop tails (`EmitPhysicalDirectJoinLoopTail`, `EmitPhysicalOrderedJoinLoopTail`) emit LEFT JOIN null rows and `Next`; the non-sorter, non-skip branch also emits FULL JOIN unmatched rows.
 
+### DISTINCT over several index ranges
+Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitted row loop, so the unrolled multi-point and LIKE-prefix emitters would get one set per value; `TryCompile` rejects DISTINCT for those access kinds. Tier 2's `TryCompilePhysicalIndexMultiPoint` has no DISTINCT handling and is skipped for DISTINCT queries.
+
 ### LIMIT/OFFSET conventions
 - Tier 1 only compiles LIMIT/OFFSET that are non-negative integer literals and refuses `WITH TIES` (`CanCompileSimpleLimit`). When a sorter is used, limit/offset are applied in `EmitSortDrain` instead of per row.
 - Tier 2 compiles any expression into registers. OFFSET is counted down before the DISTINCT check (see known issues).

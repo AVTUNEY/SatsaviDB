@@ -111,6 +111,70 @@ public sealed class PlannerFastPathDifferentialTests : IDisposable
         Assert.True(SqliteDifferentialPair.RowsEqual(scanned, indexed));
     }
 
+    [Theory]
+    [InlineData("SELECT id FROM ft WHERE n IN (12, 12, 13) ORDER BY id")]
+    [InlineData("SELECT id FROM ft WHERE n IN (12, 12, 13)")]
+    [InlineData("SELECT id FROM ft WHERE n IN (12.0, 12) ORDER BY id")]
+    [InlineData("SELECT count(*) FROM ft WHERE n IN (12, 12, 13)")]
+    [InlineData("SELECT sum(id) FROM ft WHERE n IN (12, 12, 13)")]
+    [InlineData("SELECT id FROM ft WHERE n IN (13, 12, 13) ORDER BY n DESC, id")]
+    [InlineData("SELECT id FROM ft WHERE n IN (NULL, 12) ORDER BY id")]
+    [InlineData("SELECT count(*) FROM ft WHERE n IN (NULL, 12, NULL)")]
+    [InlineData("SELECT id FROM ft WHERE n = 12 OR n = 13 OR n = 12 ORDER BY id")]
+    [InlineData("SELECT a.id FROM ft a JOIN ft b ON a.id = b.id WHERE a.n IN (12, 12, 13) ORDER BY 1")]
+    [InlineData("SELECT a.n, count(*) FROM ft a JOIN ft b ON a.id = b.id WHERE a.n IN (12, 12, 13) GROUP BY a.n ORDER BY 1")]
+    [InlineData("SELECT id FROM ft WHERE s IN ('b', 'b') ORDER BY id")]
+    [InlineData("SELECT DISTINCT g FROM ft WHERE n IN (13, 12)")]
+    [InlineData("SELECT DISTINCT g FROM ft WHERE g IN (3, 1) ORDER BY g")]
+    [InlineData("SELECT DISTINCT g FROM ft WHERE g IN (3, 1, 3) ORDER BY g DESC")]
+    [InlineData("SELECT DISTINCT h FROM ft WHERE g IN (3, 1)")]
+    [InlineData("SELECT DISTINCT substr(s, 1, 1) FROM ft WHERE s LIKE 'ab%'")]
+    public void InListIndexScans_DoNotRepeatRows(string sql)
+    {
+        AssertWithAndWithoutIndexes(sql, "CREATE INDEX ft_n ON ft(n)", "CREATE INDEX ft_s ON ft(s)", "CREATE INDEX ft_g ON ft(g)");
+    }
+
+    [Theory]
+    [InlineData("SELECT id, n FROM ft WHERE n IN (13, 12, 7) ORDER BY n, id")]
+    [InlineData("SELECT id, n FROM ft WHERE n IN (13, 12, 7) ORDER BY n DESC, id")]
+    [InlineData("SELECT n FROM ft WHERE n IN (13, 12, 7) ORDER BY n LIMIT 2")]
+    [InlineData("SELECT s FROM ft WHERE s LIKE 'ab%' ORDER BY s")]
+    [InlineData("SELECT s FROM ft WHERE s LIKE 'ab%' ORDER BY s DESC")]
+    [InlineData("SELECT s FROM ft WHERE s LIKE 'ab%' ORDER BY s LIMIT 2")]
+    [InlineData("SELECT id, n FROM ft WHERE id % 2 = 0 ORDER BY n, id")]
+    [InlineData("SELECT DISTINCT g FROM ft WHERE id % 2 = 0 ORDER BY g")]
+    [InlineData("SELECT n FROM ft WHERE id IN (SELECT id FROM ft WHERE id > 3) ORDER BY n, id")]
+    [InlineData("SELECT n FROM ft WHERE id IN (SELECT id FROM ft WHERE id > 3)")]
+    [InlineData("SELECT DISTINCT g FROM ft WHERE id IN (SELECT id FROM ft WHERE id > 3) ORDER BY g")]
+    [InlineData("SELECT g, id FROM ft WHERE g IN (3, 1) ORDER BY g, id")]
+    [InlineData("SELECT g, h FROM ft WHERE g IN (3, 1, 2) ORDER BY g, h")]
+    public void IndexScans_KeepRequestedOrderAndFilter(string sql)
+    {
+        AssertWithAndWithoutIndexes(sql, "CREATE INDEX ft_n ON ft(n)", "CREATE INDEX ft_s ON ft(s)", "CREATE INDEX ft_gh ON ft(g, h)");
+    }
+
+    [Theory]
+    [InlineData("SELECT n, count(*) FROM ft WHERE n <> 12 GROUP BY n ORDER BY n")]
+    [InlineData("SELECT n, count(*) FROM ft WHERE n > 12 GROUP BY n ORDER BY n")]
+    [InlineData("SELECT n FROM ft WHERE n > 7 ORDER BY n, id")]
+    [InlineData("SELECT n FROM ft WHERE n > 12 ORDER BY n DESC")]
+    [InlineData("SELECT h, count(*) FROM ft WHERE g = 1 GROUP BY h ORDER BY h")]
+    [InlineData("SELECT h FROM ft WHERE g = 1 ORDER BY h, id")]
+    [InlineData("SELECT g, h FROM ft ORDER BY g, h, id")]
+    public void DescendingIndexes_KeepRequestedOrder(string sql)
+    {
+        AssertWithAndWithoutIndexes(sql, "CREATE INDEX ft_nd ON ft(n DESC)", "CREATE INDEX ft_g_hd ON ft(g, h DESC)");
+    }
+
+    [Fact]
+    public void InListIndexScan_MatchesScanPathOnSameData()
+    {
+        _pair.Exec("CREATE INDEX ft_n ON ft(n)");
+        var indexed = _pair.QuerySatsavi("SELECT id FROM ft WHERE n IN (12, 12.0, 13, 13) ORDER BY id");
+        var scanned = _pair.QuerySatsavi("SELECT id FROM ft WHERE +n IN (12, 12.0, 13, 13) ORDER BY id");
+        Assert.True(SqliteDifferentialPair.RowsEqual(scanned, indexed));
+    }
+
     private void AssertWithAndWithoutIndexes(string sql, params string[] indexes)
     {
         if (sql.Contains("ORDER BY", StringComparison.Ordinal))

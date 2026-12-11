@@ -234,7 +234,7 @@ internal static partial class PhysicalSelectCompiler
                         return;
                     }
                 }
-                else if (qplan.Type == QueryPlan.PlanType.IndexMultiPoint)
+                else if (qplan.Type == QueryPlan.PlanType.IndexMultiPoint && !sel.Distinct)
                 {
                     if (TryCompilePhysicalIndexMultiPoint(indexCodegen))
                     {

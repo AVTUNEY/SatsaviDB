@@ -95,7 +95,7 @@ internal static partial class PhysicalSelectCompiler
             orderPlanning.CanSkipSorter = true;
         }
 
-        if (!allColumnsSimple || orderByColumns.Count == 0 || orderPlanning.CanSkipSorter)
+        if (!allColumnsSimple || orderByColumns.Count == 0 || orderPlanning.CanSkipSorter || sel.Where != null)
             return;
 
         foreach (var idx in schema.IndexesForTable(tInfo.Name))

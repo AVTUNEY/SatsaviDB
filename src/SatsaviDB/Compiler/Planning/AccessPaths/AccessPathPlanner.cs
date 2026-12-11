@@ -152,11 +152,11 @@ internal static class AccessPathPlanner
         if (inTerm != null)
         {
             var inListExpr = inTerm.Value.ValueExpr;
-            var values = new List<Expr>();
+            var listedValues = new List<Expr>();
             if (inListExpr.Args != null)
                 for (int vi = 1; vi < inListExpr.Args.Count; vi++)
-                    values.Add(inListExpr.Args[vi]);
-            if (values.Count > 0)
+                    listedValues.Add(inListExpr.Args[vi]);
+            if (QueryPlanningHelpers.TryBuildDistinctInValues(listedValues, out var values))
             {
                 indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexMultiPoint, idx.Name);
                 indexPlan.EqualityTerm = inTerm;

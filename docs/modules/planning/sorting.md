@@ -40,6 +40,10 @@
 
 - A sorter is keyed `[ORDER BY values..., result columns...]`; drains copy the tail into the result row.
 - Index order is trusted to equal SQL order. Nothing checks collation, `NullsLast`, or that the scan covers a single contiguous index range before skipping the sorter (see issues).
+- Tier 1 (`LogicalPhysicalPlanBuilder.AddIndexProperties`) reports the index order, with each column's `Descending` flag, only for scans that read the index in key order: seeks and ranges, and multi-point scans whose values are sorted literals on an all-ascending index. LIKE-prefix scans (one range per case variant) report no order. `IndexOrderingSatisfies` rejects descending index columns.
+- `TryFindSingleTableOrderIndex` sets `MatchingCompositeIndex` only when the query has no WHERE: `EmitPhysicalOrderedResultDrain` re-reads the whole index and never evaluates WHERE (the generic loop inserts nothing into the sorter for this case).
+- `TryOrderLiteralInValuesForIndexOrder` accepts `ORDER BY col, rowid` only for one-column indexes; in a composite index the rows of one IN value are ordered by the next index column, not by rowid.
+- Tier-2 streaming GROUP BY with an ORDER BY equal to the GROUP BY needs the group columns ascending in the index (`AnalyzePhysicalAggregateStreamingPlan`).
 - `TryFindSingleTableOrderIndex` only picks an index without expression columns whose partial predicate (if any) the WHERE implies (`IsOrderIndexUsable`); `FindDistinctCoveringIndex` only picks `IndexUsability.IsFullColumnIndex` indexes.
 
 ## Process-wide state
@@ -58,8 +62,6 @@
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **Tier 1 drops ORDER BY for IN-list scans.** Index on `n`: `SELECT id, n FROM t WHERE n IN (13, 12) ORDER BY n` returns `(2,13),(1,12)`. `LogicalPhysicalPlanBuilder.AddIndexProperties` marks every index access node, including `IndexMultiPointScan`, as providing index order, so `BuildSort` drops the `Sort` node and `needsSort` is false in `EmitIndexMultiPointProjection`. `CanStreamIndexMultiPointInOrder` is never reached.
-- **Tier 1 drops ORDER BY for LIKE-prefix scans.** Index on `s`: `SELECT s FROM t WHERE s LIKE 'ab%' ORDER BY s` returns `abz, Abb, aBm, ABa` (one range per case variant, concatenated). SQLite returns `ABa, Abb, aBm, abz`. Same cause.
 - **Collation ignored.** On a `COLLATE NOCASE` column, adding an index changes `ORDER BY name` output to binary order.
 - **NULLS FIRST/LAST ignored.** `ORDER BY n NULLS LAST` returns the NULL row first with and without an index. `OrderByItem.NullsLast` is copied by `QueryOptimizer` and `Binder` but no sorter setup or order check reads it. Wider than planning, but every planner order check would also need it.
 - **Case-sensitive column match.** `TryFindSingleTableOrderIndex` compares `idx.Columns[i] != orderByColumns[i]` with ordinal case-sensitive `!=`, unlike the rest of the planner (`OrdinalIgnoreCase`). Performance only.
