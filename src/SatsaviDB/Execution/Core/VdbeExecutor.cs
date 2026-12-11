@@ -832,7 +832,7 @@ internal sealed partial class VdbeExecutor
                         string? affStr = op.P4.Z;
                         if (srcReg != dstReg)
                             ShallowCopy(aMem[srcReg], ref aMem[dstReg]);
-                        if (!string.IsNullOrEmpty(affStr))
+                        if (!string.IsNullOrEmpty(affStr) && (aMem[dstReg].Flags & MemFlags.Null) == 0)
                         {
                             var aff = affStr[0] switch
                             {

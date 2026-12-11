@@ -76,7 +76,13 @@ the public API.
 - `DISTINCT` aggregates keep exact `Mem` values (`AggregateFunctions.DistinctValueSet`)
   so equality matches the engine's; hash buckets keep lookups O(1) and an
   equality check inside a bucket keeps hash collisions from dropping values.
-- `printf`/`format` treat missing arguments as NULL (0 for `%d`, empty for `%s`).
+- `printf`/`format` are `SqlPrintf` (`SqlPrintf.cs`), a port of SQLite's
+  `sqlite3_str_vappendf` for SQL arguments: flags `- + space # ! 0 ,`, width,
+  precision, `*`, conversions `d i u x X o p r c s z q Q w e E f g G % n`; an
+  unknown conversion stops the output; missing arguments read as NULL. Reals
+  are decoded the way `sqlite3FpDecode` does (Dekker double-double scaling to a
+  19-digit integer, at most 16 significant digits, 26 with `!`). The format
+  text ends at its first NUL byte; an empty result with nothing appended is NULL.
 
 - `like` and `glob` return NULL when the pattern, the subject or the ESCAPE
   argument is NULL (`LikeFunc`, `GlobFunc`).
@@ -85,18 +91,40 @@ the public API.
   `Length`, `Soundex`). Exceptions: `coalesce`, `ifnull`, `nullif`, `iif`,
   `typeof` (returns `"null"`), `concat` (skips NULLs), `concat_ws` (skips NULL
   values, but a NULL separator gives NULL), `randomblob`, `zeroblob`.
-- Numeric coercion helpers in `BuiltinFunctions.cs`: `Dbl` and `Int64` parse
-  text with `Utf8Parser` and fall back to `0`; `ParseDouble` uses invariant
-  culture. `Str` formats integers and reals invariantly and decodes blobs as
-  UTF-8.
-- Integer vs real follows the storage flags: `MemFlags.Int`/`IntReal` give
-  integer results where SQLite does (`abs`, `sign`, `sum`). Math functions
-  (`ceil`, `floor`, `trunc`, `round`, ...) always return REAL.
+- Numeric coercion follows `sqlite3_value_double`/`_int64`/`_numeric_type`
+  (`SqlNumericText.cs`): `Dbl`, `Int64` and `ParseDouble` read the longest
+  numeric prefix of text or blob bytes after leading spaces (`'-7x'` is -7,
+  `'abc'` is 0), reals convert to integers with saturation, and `NumericType`
+  classifies text as INTEGER/REAL only when the whole value (spaces allowed)
+  is a number. `Str` formats reals with `VdbeMem.FormatDouble`, SQLite's
+  `%!.15g` (`2.0`, `1.0e+15`, `-0.0` as `0.0`).
+- Math functions (`Math1`, `Math2`, `MathLogOf`) return NULL unless every
+  argument has a numeric type, and NULL for a NaN result or a logarithm of a
+  value <= 0 (`log(B, X)` also needs `ln(B) > 0`). `ceil`/`floor`/`trunc`
+  return an INTEGER argument unchanged; `sign` returns an INTEGER; `mod`
+  returns REAL. `abs(-9223372036854775808)` fails with "integer overflow".
+  `round` returns NULL for a NULL digit count, rounds through `%.Nf` text like
+  SQLite and leaves values beyond 2^52 untouched.
+- String functions follow SQLite's byte rules: `substr` counts UTF-8
+  characters for text and bytes for blobs and uses SQLite's start/length
+  arithmetic (`SubstrRange`, shared with the executor's ASCII fast path);
+  `lower`/`upper` fold ASCII only; one-argument `trim` removes spaces only;
+  `replace` and the trim functions return NULL for a NULL argument; `char`
+  maps out-of-range code points to U+FFFD; `unhex` returns NULL for an odd
+  digit pair or a character not in the pass set; `hex(NULL)` is `''`;
+  `quote(real)` is `%!0.15g`, or `%!0.20e` when that does not round-trip;
+  `unistr_quote` quotes like `quote` and wraps text with control characters in
+  `unistr('...')`; scalar `min` keeps the last of equal values, `max` the first.
 - `MemCompare` orders NULL < numeric < text < blob, compares text as raw
   UTF-8 bytes (binary collation) and blobs bytewise. It is used by
   `nullif`, `min`/`max` and DISTINCT sets.
-- `sum` keeps an exact `long` until overflow (`checked` add), then switches to
-  the `double` accumulator. `total` always returns REAL. `avg` returns REAL.
+- `sum` (`AggregateFunctions.StepSum`, shared by the executor fast paths)
+  keeps an exact `long` while every value is an integer (text that is an
+  integer counts as one). An integer overflow in that phase sets the overflow
+  flag; a later non-integer value clears it, as in SQLite's `sumStep`. The
+  final step fails with "integer overflow" while the flag is set
+  (`VdbeExecutor.SumIntegerOverflow` in the fused, rowid-join and group fast
+  paths). `total` and `avg` never fail and return REAL.
   Aggregates over zero non-NULL rows: `sum` returns NULL, `total` 0.0,
   `count` 0.
 - Date/time functions use UTC (`DateTime.UtcNow` for `now`,
@@ -119,6 +147,8 @@ the public API.
 | `DateTimeFunctions` | `DateTimeFunctions.cs` | date, time, datetime, julianday, unixepoch, strftime, timediff, current_* |
 | `JsonFunctions` | `JsonFunctions.cs` | json/jsonb families (jsonb names alias the text-JSON implementations) |
 | `JsonValueWriter` | `JsonValueWriter.cs` | `Utf8JsonWriter`-based serialisation helpers |
+| `SqlNumericText` | `SqlNumericText.cs` | SQLite text-to-number rules for function arguments |
+| `SqlPrintf` | `SqlPrintf.cs` | SQLite `printf` formatter over UTF-8 bytes |
 
 ## Flow
 
@@ -152,6 +182,7 @@ Per-connection (not static): the last parsed `JsonDocument`
 `Sql/JsonStreamingCursorTests.cs`, `Sql/WindowTests.cs`,
 `Sql/SqliteDifferentialTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`,
 `Sql/CoreGapProbeTests.cs`, `Sql/FtsIndexTests.cs`,
+`Sql/ScalarFunctionDifferentialTests.cs` (function x value matrix against SQLite),
 `Execution/PatternMatchCacheTests.cs`,
 `Performance/SorterAndPatternPerformanceTests.cs`.
 
@@ -185,9 +216,13 @@ Per-connection (not static): the last parsed `JsonDocument`
   fail to parse (`LIKE`/`GLOB` are keyword tokens); SQLite accepts them.
 - Functions that SQLite does not have (`first`, `last`, `char_length`,
   `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
-- **SQLite divergences.** `Abs` maps `long.MinValue` to `long.MaxValue`
-  instead of raising integer overflow. `SumStep` silently switches to REAL
-  on overflow instead of raising. `Round` clamps digits to 0..30.
+- **SQLite divergences found by `ScalarFunctionDifferentialTests` and not yet
+  fixed.** `like(a, b)`/`glob(a, b)` call syntax does not parse;
+  `likelihood` does not check its constant; `json_extract` accepts malformed
+  paths; `json_array_length(number)` is NULL (SQLite 0); date functions reject
+  Julian day numbers below 1,000,000 and years before 1; `sum`/`total`/`avg`
+  over reals add naively (SQLite uses Kahan-Babuska-Neumaier summation).
+- `round` clamps digits to 0..30 (as SQLite does).
 - **Shared `Random`.** `BuiltinFunctions._rng` is a static `System.Random`
   used from any thread (`FnRandom`, `RandomBlob`); `System.Random` instances
   are not thread-safe.
