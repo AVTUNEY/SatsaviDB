@@ -265,6 +265,38 @@ internal sealed class Wal
         finally { RecordTicks(ref _publishTicks, publishStarted); }
     }
 
+    internal bool PublishedCovers(uint frame)
+    {
+        if (_sharedIndex == null) return true;
+        var published = _sharedIndex.ReadState();
+        return published.Generation == _generation && published.Salt1 == _salt1 &&
+            published.Salt2 == _salt2 && published.CommittedFrame >= frame;
+    }
+
+    internal bool TryGetPendingStagedFrame(out uint frame)
+    {
+        frame = 0;
+        if (_sharedIndex == null) return false;
+        var staged = _sharedIndex.ReadStagedState();
+        if (staged.IsEmpty ||
+            staged.OwnerProcessId != unchecked((uint)Environment.ProcessId) ||
+            staged.BasePublishedSequence != _sharedIndex.ReadState().Sequence)
+            return false;
+        frame = staged.CommittedFrame;
+        return true;
+    }
+
+    internal ResultCode PromotePendingStagedBatch()
+    {
+        if (_sharedIndex == null || !TryGetPendingStagedFrame(out _))
+            return ResultCode.OK;
+        var rc = Sync(SyncFlags.Full);
+        if (rc != ResultCode.OK) return rc;
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+        _sharedIndex.TryPromoteLatestStaged(out _);
+        return ResultCode.OK;
+    }
+
     internal ResultCode ObservePromotedBatch(
         uint requiredFrame,
         out bool includesLaterFrames)

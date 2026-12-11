@@ -955,6 +955,9 @@ internal sealed class Pager : IDisposable
         return ResultCode.OK;
     }
 
+    internal ResultCode PromotePendingWalCommits()
+        => _wal?.PromotePendingStagedBatch() ?? ResultCode.OK;
+
     public ResultCode RefreshWalWriterSnapshot()
     {
         if (_wal == null) return ResultCode.OK;

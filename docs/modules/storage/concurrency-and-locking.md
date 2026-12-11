@@ -93,10 +93,21 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
   `GroupCommitMaxBatchSize` (default 64, clamped 1-4096). The leader spins for
   the collection window (`GroupCommitDelayMilliseconds`, default -1 = adaptive:
   0, 100 or 500 microseconds for <2, 2-7, >=8 waiting writers), then
-  `FreezeWriters(Timeout.Infinite)`, closes the batch, runs
-  `Wal.SynchronizeAndPromoteLatest` (one fsync, promote newest staged state,
-  verify it covers the leader's frame), and wakes followers with the same
-  result. Each participant then calls `Wal.ObservePromotedBatch`.
+  `DatabaseEnvironment.FreezeWritersUnlessPromoted`: it queues for the writer
+  role (FIFO) but stops waiting once the published head covers its frame
+  (`Wal.PublishedCovers`, polled every 1 ms). It closes the batch and runs
+  `SynchronizeAndPromoteBatch`: with the role, `Wal.SynchronizeAndPromoteLatest`
+  (one fsync, promote newest staged state, verify it covers the leader's
+  frame); without it, it promotes nothing itself and only re-queues if an
+  own-process staged state is still pending. Followers get the same result.
+  Each participant then calls `Wal.ObservePromotedBatch`.
+- A connection that takes the writer role for an explicit transaction (or
+  any retained lease) first completes a pending own-process staged batch
+  (`DatabaseEnvironment.Attach(promotePendingCommits: true)` ->
+  `Wal.PromotePendingStagedBatch`: WAL `Sync(Full)`, then
+  `TryPromoteLatestStaged`). So a commit never waits for the whole
+  transaction of the writer queued behind it
+  ([ADR-0004](../../adr/0004-storage-ordering-fixes.md)).
 
 ## Multi-process coordination
 
@@ -153,10 +164,8 @@ multi-process writers/readers/checkpoints and hard-kill campaigns), and
   RESERVED straight to EXCLUSIVE; `FileLockTable.TryAcquire(Exclusive)` does not
   set `HasPending`, so new SHARED requests keep succeeding while the writer
   retries (`Pager.ObtainLock`).
-- Unverified: a group-commit leader calls `FreezeWriters(Timeout.Infinite)`
-  after releasing its writer role. If the next writer is inside an explicit
-  transaction that retains the role, the leader's `Commit` waits for that whole
-  transaction; if the application makes that transaction wait for the first
-  commit, they deadlock.
+- A group-commit leader still waits for the writer role (or for another
+  writer to promote its frames) while an autocommit statement of the next
+  writer runs; only retained leases promote pending batches on entry.
 - Unverified: pid reuse makes `IsProcessAlive` treat a crashed process's slot
   (process, reader or staged owner) as live.

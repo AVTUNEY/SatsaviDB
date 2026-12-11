@@ -10,6 +10,7 @@ internal sealed class DatabaseEnvironment
         new(StringComparer.OrdinalIgnoreCase);
     private static readonly object RegistryGate = new();
 
+    private const int PromotionPollMilliseconds = 1;
     private readonly object _gate = new();
     private readonly WriterAdmissionQueue _writerQueue = new();
     private readonly GroupCommitCoordinator _groupCommit = new();
@@ -122,6 +123,43 @@ internal sealed class DatabaseEnvironment
         }
     }
 
+    internal IDisposable FreezeWritersUnlessPromoted(Wal wal, uint requiredFrame)
+    {
+        if (!_writerQueue.TryAcquireUnless((Wal: wal, RequiredFrame: requiredFrame),
+            static item => item.Wal.PublishedCovers(item.RequiredFrame),
+            PromotionPollMilliseconds, out long writerTicket))
+            return PromotedByAnotherWriter.Instance;
+
+        WalIndexFile index;
+        lock (_gate)
+            index = _writerIndex ??= new WalIndexFile(Path);
+        try
+        {
+            index.AcquirePersistentWriterLock(Timeout.Infinite, default);
+            return new FrozenWriterLease(this, writerTicket);
+        }
+        catch
+        {
+            _writerQueue.Release(writerTicket);
+            throw;
+        }
+    }
+
+    internal ResultCode SynchronizeAndPromoteBatch(Wal wal, IO.SyncFlags flags,
+        uint requiredFrame, IDisposable freeze)
+    {
+        if (freeze is not PromotedByAnotherWriter)
+            return wal.SynchronizeAndPromoteLatest(flags, requiredFrame);
+
+        if (!wal.TryGetPendingStagedFrame(out uint stagedFrame))
+            return wal.PublishedCovers(requiredFrame) ? ResultCode.OK : ResultCode.Busy;
+
+        using var remaining = FreezeWritersUnlessPromoted(wal, stagedFrame);
+        if (remaining is PromotedByAnotherWriter)
+            return wal.PublishedCovers(requiredFrame) ? ResultCode.OK : ResultCode.Busy;
+        return wal.SynchronizeAndPromoteLatest(flags, requiredFrame);
+    }
+
     internal ResultCode CoordinateGroupCommit(
         Func<IDisposable> freezeWriters,
         Func<ResultCode> synchronizeAndPromote,
@@ -132,7 +170,7 @@ internal sealed class DatabaseEnvironment
 
     internal ResultCode CoordinateGroupCommit<TState>(TState state,
         Func<TState, IDisposable> freezeWriters,
-        Func<TState, ResultCode> synchronizeAndPromote,
+        Func<TState, IDisposable, ResultCode> synchronizeAndPromote,
         int collectionWindowMilliseconds = 2,
         int maxBatchSize = 64,
         int adaptiveCollectionWindowMicroseconds = 0)
@@ -273,8 +311,15 @@ internal sealed class DatabaseEnvironment
         }
     }
 
-    internal bool Attach(BTree connectionTree)
+    internal bool Attach(BTree connectionTree, bool promotePendingCommits = false)
     {
+        if (promotePendingCommits)
+        {
+            var promoteRc = connectionTree.PromotePendingWalCommits();
+            if (promoteRc != ResultCode.OK)
+                throw new SatsaviException("cannot complete pending commits", promoteRc);
+        }
+
         lock (_gate)
         {
             // Writer admission is already held here. A writer must build on
@@ -295,6 +340,12 @@ internal sealed class DatabaseEnvironment
                 cacheSafe: !requiresLogicalRebase && _references == 1);
             return requiresLogicalRebase;
         }
+    }
+
+    private sealed class PromotedByAnotherWriter : IDisposable
+    {
+        internal static readonly PromotedByAnotherWriter Instance = new();
+        public void Dispose() { }
     }
 
     private sealed class FrozenWriterLease(DatabaseEnvironment environment,

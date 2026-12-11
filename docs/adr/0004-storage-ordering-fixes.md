@@ -37,6 +37,22 @@ attempts it returns `Busy`. When the snapshot changed, `BTree.BeginTrans` trips 
 cache. A registered slot blocks resets and limits copies to its frame, so a snapshot that is unchanged
 after registration stays valid. This is SQLite's `walTryBeginRead` pattern (lock, then re-check the header).
 
+### W1c.3 A commit does not wait for the next writer's explicit transaction
+With FULL sync and group commit, a committing connection stages its frames, releases the writer role and,
+as batch leader, called `FreezeWriters(Timeout.Infinite)` to get the role back for the fsync and promotion.
+If the next queued writer was starting an explicit transaction, the commit returned only after that whole
+transaction ended; an application that made the second transaction wait for the first commit deadlocked.
+Reproduced by `GroupCommitStallTests` (the first COMMIT was still blocked after 3 s). SQLite never makes a
+commit wait for a later writer.
+
+Now a writer that takes the role for a retained lease (explicit transaction) first fsyncs the WAL and
+promotes any pending staged batch of this process (`Wal.PromotePendingStagedBatch`, called from
+`DatabaseEnvironment.Attach`), exactly what the leader would do under the role. The leader queues with
+`FreezeWritersUnlessPromoted` and stops waiting once the published head covers its frame; if, after the
+batch closes, an own-process staged state is still pending it queues again for that frame. Promotion still
+happens only while holding the writer role and only after a WAL fsync, so visibility and durability rules
+are unchanged. Autocommit writers keep the batching behaviour.
+
 ## Consequences
 - One extra WAL fsync per non-empty checkpoint. Under FULL/EXTRA the WAL is already synced at commit, so
   the fsync finds no dirty data. Checkpoints are off the commit path except for inline autocheckpoints

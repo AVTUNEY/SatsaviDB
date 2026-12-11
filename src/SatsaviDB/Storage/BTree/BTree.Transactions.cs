@@ -157,6 +157,9 @@ internal sealed partial class BTree
     internal void RequireSnapshotCacheRefresh()
         => _snapshotCacheRefreshRequired = true;
 
+    internal ResultCode PromotePendingWalCommits()
+        => Bt?.Pager?.PromotePendingWalCommits() ?? ResultCode.OK;
+
     public ResultCode RefreshWriterSnapshot()
     {
         var rc = RefreshReadSnapshot();

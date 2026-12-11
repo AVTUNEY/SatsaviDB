@@ -44,13 +44,15 @@ public sealed partial class SatsaviConnection
                 : NoopDisposable.Instance;
         var lease = AcquireWriterGate(path);
         bool attachedSharedStorage = false;
+        bool retainsLease = InExplicitTransaction || retainForConnection;
         try
         {
             bool requiresLogicalRebase = true;
             if (attachSharedStorage && _openedVfs != null && _btree != null &&
                 _databaseEnvironment is { } environment)
             {
-                requiresLogicalRebase = environment.Attach(_btree);
+                requiresLogicalRebase = environment.Attach(_btree,
+                    promotePendingCommits: retainsLease);
                 attachedSharedStorage = true;
             }
             ReloadStorageForWriter(path,
@@ -62,7 +64,7 @@ public sealed partial class SatsaviConnection
             lease.Dispose();
             throw;
         }
-        if (InExplicitTransaction || retainForConnection)
+        if (retainsLease)
         {
             _writerOwnership = lease;
             return NoopDisposable.Instance;
@@ -84,7 +86,8 @@ public sealed partial class SatsaviConnection
             if (_openedVfs != null && _btree != null &&
                 _databaseEnvironment is { } environment)
             {
-                requiresLogicalRebase = environment.Attach(_btree);
+                requiresLogicalRebase = environment.Attach(_btree,
+                    promotePendingCommits: true);
                 attachedSharedStorage = true;
             }
             ReloadStorageForWriter(path,
@@ -256,9 +259,10 @@ public sealed partial class SatsaviConnection
             ? environment.RecommendedGroupCommitDelayMicroseconds
             : 0;
         var rc = environment.CoordinateGroupCommit(state,
-            static item => item.Environment.FreezeWriters(Timeout.Infinite),
-            static item => item.Wal.SynchronizeAndPromoteLatest(
-                item.Flags, item.RequiredFrame),
+            static item => item.Environment.FreezeWritersUnlessPromoted(
+                item.Wal, item.RequiredFrame),
+            static (item, freeze) => item.Environment.SynchronizeAndPromoteBatch(
+                item.Wal, item.Flags, item.RequiredFrame, freeze),
             collectionWindowMilliseconds: collectionDelay,
             maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096),
             adaptiveCollectionWindowMicroseconds: adaptiveDelayMicroseconds);
