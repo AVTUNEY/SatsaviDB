@@ -33,7 +33,7 @@
 8. `HoistScalarSubqueries`: renames uncorrelated scalar subqueries in WHERE to `_hoisted_scalar_N`.
 9. `OptimizeInSubqueries`: single-table outer query; rewrites one `IN (SELECT unique_col ...)` or `EXISTS` on a unique column into an extra FROM item.
 10. `PushGroupKeyHavingToWhere`: single plain table; HAVING built only from group-key columns, literals and simple operators moves to WHERE.
-11. `NormalizeGroupByWithoutAggregates`: GROUP BY without aggregates, HAVING, windows, compound -> `Distinct = true`, `GroupBy = null`.
+11. `NormalizeGroupByWithoutAggregates`: GROUP BY without aggregates, HAVING, windows, compound, whose result columns are exactly the group keys (same set of `ExprToSql` texts in both directions) -> `Distinct = true`, `GroupBy = null`. If a group key is not projected (`SELECT a ... GROUP BY a, b`) the GROUP BY is kept, because DISTINCT would merge groups.
 12. `ReorderPredicates`: `ClauseOptimizer.ReorderAndPredicates` sorts AND conjuncts by `EstimatePredicateCost`.
 
 Most steps mutate the passed `Select` (for example `PushGroupKeyHavingToWhere` assigns `select.Where`/`select.Having`).
@@ -82,7 +82,6 @@ None.
 
 All reproduced with the Release build unless marked.
 
-- **GROUP BY to DISTINCT drops rows.** `NormalizeGroupByWithoutAggregates` only checks that each output column is a group key, not that each group key is output. `SELECT a FROM g GROUP BY a, b` on rows (1,1),(1,2),(2,1) returns `1, 2`; SQLite returns `1, 1, 2`.
 - **Upper-bound-only index ranges return NULLs.** With an index on `n` and two NULL rows, `SELECT id FROM t WHERE n <= 13` returns ids 4,5 (NULL) as well as 1,2; `count(*) WHERE n < 20` returns 4 instead of 2. Range emitters start with `Rewind`/`SeekGE` from the index start and never skip NULL keys (`PhysicalPlanCompiler.EmitIndexRangePosition`, `PhysicalSelectCompiler.TryCompilePhysicalIndexAccess`, `FilteredAggregateEmitter.TryEmitIndexedCountStar`). Bound values are also not NULL-checked.
 - **IN-list duplicates.** `WHERE n IN (12, 12, 13)` with an index returns row 1 twice; `IN (12.0, 12)` likewise. `IndexAccessEmitter.EmitIndexMultiPointProjection`, `PhysicalSelectCompiler.TryCompilePhysicalIndexMultiPoint` and `FilteredAggregateEmitter.EmitIndexMultiPoint` loop over `InValues` with no de-duplication; `count(*) ... IN (12,12,13)` returns 3. `OpenPhysicalOuterInValueCursor` (joins) and `PlanGroupedAggregateOuterAccess` insert each value into an ephemeral table under a new rowid, so they keep duplicates too (not reproduced).
 - **Collation ignored by index seeks.** Column `name TEXT COLLATE NOCASE` with rows 'Abc','abc': `WHERE name = 'abc'` returns 2 rows by scan, 1 row after `CREATE INDEX ... (name)`. Neither `AccessPathPlanner` nor `IndexInfo` models collation.

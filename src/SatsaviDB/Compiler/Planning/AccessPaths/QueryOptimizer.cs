@@ -126,6 +126,7 @@ internal static class QueryOptimizer
         var groupedExprs = new HashSet<string>(
             select.GroupBy.Select(ExprKey),
             StringComparer.OrdinalIgnoreCase);
+        var outputExprs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var column in select.Columns)
         {
@@ -135,9 +136,14 @@ internal static class QueryOptimizer
                 return select;
             if (ContainsWindowCall(column.Expression))
                 return select;
-            if (!groupedExprs.Contains(ExprKey(column.Expression)))
+            string key = ExprKey(column.Expression);
+            if (!groupedExprs.Contains(key))
                 return select;
+            outputExprs.Add(key);
         }
+
+        if (!outputExprs.SetEquals(groupedExprs))
+            return select;
 
         select.Distinct = true;
         select.GroupBy = null;

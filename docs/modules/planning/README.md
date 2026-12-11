@@ -114,7 +114,6 @@ No other static mutable fields, `[ThreadStatic]` or caches exist under `Compiler
 ## Known issues (summary)
 
 Each is detailed with evidence in the sub-doc named. All were reproduced against the Release build with a scratch program.
-1. `GROUP BY a, b` with `SELECT a` is rewritten to `SELECT DISTINCT a` and loses rows ([access-paths.md](access-paths.md)).
 2. Upper-bound-only index ranges (`n < 20`) return NULL rows ([access-paths.md](access-paths.md)).
 3. `count(*) ... WHERE n = NULL` with an index on `n` counts NULL rows ([aggregation.md](aggregation.md)).
 4. Tier 1 drops `ORDER BY` for IN-list and LIKE-prefix index scans ([sorting.md](sorting.md)).

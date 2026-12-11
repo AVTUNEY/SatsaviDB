@@ -42,7 +42,9 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 ## Invariants
 
 - `TryEmitIndexedCountStar` requires `RemainingTerms.Count == 0` before using `IndexCountRange`, i.e. it trusts the index bounds to be the whole WHERE. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).
-- A GROUP BY with no aggregates never reaches this area; `QueryOptimizer.NormalizeGroupByWithoutAggregates` turns it into DISTINCT first ([access-paths.md](access-paths.md)).
+- A GROUP BY with no aggregates reaches this area only when some group key is not projected; otherwise `QueryOptimizer.NormalizeGroupByWithoutAggregates` turns it into DISTINCT first ([access-paths.md](access-paths.md)).
+- Group boundaries in the sorter-based and streaming emitters (`EmitGroupedSorterDrainLoop`, `StreamingAggregateCompilation`) compare keys with `NeNull`, so NULL keys form their own group and NULL to non-NULL is a change.
+- OFFSET in `EmitHavingAndResult` (`ResultEmission.cs`) skips only the current group's row; LIMIT exhaustion jumps to the caller's end label.
 
 ## Process-wide state
 
