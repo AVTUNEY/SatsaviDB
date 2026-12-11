@@ -460,7 +460,7 @@ internal static class StatementSerializer
             return;
         }
 
-        sb.Append(e.Name).Append('(');
+        sb.Append(SatsaviDB.Functions.FunctionRegistry.DisplayName(e.Name ?? string.Empty)).Append('(');
         if (e.Distinct)
             sb.Append("DISTINCT ");
         if (e.Args != null)

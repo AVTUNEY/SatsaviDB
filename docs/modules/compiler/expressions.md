@@ -64,8 +64,9 @@ every statement compiler and by Planning's SELECT emitters.
   in the set through `MemToString` in the executor; Unverified how the type
   is kept (observed `1 IN (SELECT '1')` = 0 and `1 IN (SELECT 1.0)` = 1,
   both matching SQLite).
-- Unknown function names compile to `Opcode.Function` with the name; no
-  compile-time existence check.
+- Function names and argument counts are checked before code generation
+  (`NameResolver.CheckFunctionCall`, functions.md); code generation emits
+  `Opcode.Function` with the name.
 
 ## Key types
 
@@ -152,7 +153,6 @@ from SQLite.
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
   `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
   `ExprKind`s compile to NULL.
-- Unknown functions are not rejected (observed `nosuchfunc(1)` -> NULL).
 - `NULL IN ()` returns NULL (observed; SQLite 0): the empty list still
   takes the `IsNull lhs` path. Non-NULL `x IN ()` correctly returns 0.
 - Blob literals with invalid hex decode to zero nibbles (`CharToHex`

@@ -141,7 +141,7 @@ internal static partial class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
-        if (args.Length >= 2 && !IsNull(args[1]))
+        if (ctx.ArgCount >= 2 && !IsNull(args[1]))
         {
             string chars = Str(args[1]) ?? "";
             var trimmed = s.AsSpan().Trim(chars.AsSpan());
@@ -154,7 +154,7 @@ internal static partial class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
-        if (args.Length >= 2 && !IsNull(args[1]))
+        if (ctx.ArgCount >= 2 && !IsNull(args[1]))
         {
             var trimmed = s.AsSpan().TrimStart((Str(args[1]) ?? "").AsSpan());
             ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
@@ -166,7 +166,7 @@ internal static partial class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
-        if (args.Length >= 2 && !IsNull(args[1]))
+        if (ctx.ArgCount >= 2 && !IsNull(args[1]))
         {
             var trimmed = s.AsSpan().TrimEnd((Str(args[1]) ?? "").AsSpan());
             ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
@@ -178,8 +178,8 @@ internal static partial class BuiltinFunctions
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
-        long start = args.Length >= 2 ? Int64(args[1]) : 1;
-        long length = args.Length >= 3 ? Int64(args[2]) : (long)s.Length;
+        long start = ctx.ArgCount >= 2 ? Int64(args[1]) : 1;
+        long length = ctx.ArgCount >= 3 ? Int64(args[2]) : (long)s.Length;
 
         if (start < 1)
         {
@@ -233,7 +233,7 @@ internal static partial class BuiltinFunctions
         try
         {
 
-            if (args.Length >= 2 && !IsNull(args[1]))
+            if (ctx.ArgCount >= 2 && !IsNull(args[1]))
             {
                 string pad = Str(args[1]) ?? "";
                 s = s.Replace(pad, "", StringComparison.Ordinal);
@@ -248,9 +248,10 @@ internal static partial class BuiltinFunctions
 
     private static void Char(SatsaviContext ctx, Mem[] args)
     {
-        var sb = new StringBuilder(args.Length);
-        foreach (var m in args)
+        var sb = new StringBuilder(ctx.ArgCount);
+        for (int argIndex = 0; argIndex < ctx.ArgCount; argIndex++)
         {
+            Mem m = args[argIndex];
             var cp = (int)Int64(m);
             sb.Append(char.ConvertFromUtf32(Math.Clamp(cp, 0, 0x10FFFF)));
         }
@@ -298,7 +299,7 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         var len = (int)Int64(args[1]);
-        string pad = args.Length > 2 ? (Str(args[2]) ?? " ") : " ";
+        string pad = ctx.ArgCount > 2 ? (Str(args[2]) ?? " ") : " ";
         if (pad.Length == 0) pad = " ";
         if (s.Length >= len) { ctx.SetText(s[..len]); return; }
         int needed = len - s.Length;
@@ -315,7 +316,7 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         var len = (int)Int64(args[1]);
-        string pad = args.Length > 2 ? (Str(args[2]) ?? " ") : " ";
+        string pad = ctx.ArgCount > 2 ? (Str(args[2]) ?? " ") : " ";
         if (pad.Length == 0) pad = " ";
         if (s.Length >= len) { ctx.SetText(s[..len]); return; }
         ctx.SetText(string.Create(len, (pad, s), static (span, state) =>
@@ -384,7 +385,7 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string needle = Str(args[0]) ?? "";
         string hay = Str(args[1]) ?? "";
-        int start = args.Length > 2 ? Math.Max(0, (int)Int64(args[2]) - 1) : 0;
+        int start = ctx.ArgCount > 2 ? Math.Max(0, (int)Int64(args[2]) - 1) : 0;
         int idx = hay.IndexOf(needle, start, StringComparison.Ordinal);
         ctx.SetInt64(idx < 0 ? 0 : idx + 1);
     }

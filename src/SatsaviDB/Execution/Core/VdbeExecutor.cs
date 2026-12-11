@@ -1838,7 +1838,7 @@ internal sealed partial class VdbeExecutor
                         var func = op.P4.FuncCache;
                         if (func == null)
                         {
-                            func = FunctionRegistry.Lookup(op.P4.Z);
+                            func = FunctionRegistry.LookupAggregate(op.P4.Z);
                             op.P4.FuncCache = func;
                         }
 

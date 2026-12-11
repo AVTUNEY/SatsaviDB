@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Functions;
 
 namespace SatsaviDB.Compiler;
 
@@ -506,6 +507,10 @@ internal sealed class NameResolver
                 ResolveSelect(expr.SubSelect!, scope);
                 return;
             case ExprKind.Function:
+                CheckFunctionCall(expr);
+                if (expr.Over == null && expr.Name != null &&
+                    FunctionRegistry.ScalarOverloadOfAggregate(expr.Name, expr.Args?.Count ?? 0) is { } scalarName)
+                    expr.Name = scalarName.ToUpperInvariant();
                 ResolveExprs(expr.Args, scope, allowAliases);
                 ResolveExpr(expr.Filter, scope, allowAliases);
                 ResolveWindow(expr.Over, scope);
@@ -517,6 +522,23 @@ internal sealed class NameResolver
             default:
                 ResolveExprs(expr.Args, scope, allowAliases);
                 return;
+        }
+    }
+
+    private void CheckFunctionCall(Expr call)
+    {
+        if (!_reportErrors || call.Name == null)
+            return;
+
+        string name = call.Name.ToLowerInvariant();
+        switch (FunctionRegistry.CheckCall(name, call.Args?.Count ?? 0, call.Over != null))
+        {
+            case FunctionCallCheck.NoSuchFunction:
+                throw new SatsaviException($"no such function: {name}");
+            case FunctionCallCheck.WrongArgumentCount:
+                throw new SatsaviException($"wrong number of arguments to function {name}()");
+            case FunctionCallCheck.WindowFunctionWithoutOver:
+                throw new SatsaviException($"misuse of window function {name}()");
         }
     }
 

@@ -21,24 +21,41 @@ the public API.
 
 ## Invariants
 
-- Registry key is the function **name only**, case-insensitive
-  (`FunctionRegistry._funcs`, `StringComparer.OrdinalIgnoreCase`).
-  `FunctionRegistry.Register` overwrites. `FuncDef.NArg` is stored but never
-  read anywhere in `src`, so arity is not validated.
+- The registry keeps overloads per name, case-insensitive
+  (`FunctionRegistry._funcs`, name -> `FuncDef[]`), like SQLite's
+  name + argument-count key. `Register` replaces only an overload with the
+  same `NArg` and kind (scalar or aggregate). `FuncDef.MinArgs`/`MaxArgs`
+  come from `NArg` (`-1` = any) and are narrowed for variadic built-ins by
+  `FunctionRegistry.s_variadicArgRanges` to SQLite's ranges (`substr` 2-3,
+  `coalesce` 2+, scalar `max`/`min` 2+, `count` 0-1, ...).
 - Registration order is fixed by the static constructor of `FunctionRegistry`:
   `BuiltinFunctions.RegisterAll`, `AggregateFunctions.RegisterAll`,
-  `DateTimeFunctions.RegisterAll`, `JsonFunctions.RegisterAll`. A later
-  registration with the same name replaces an earlier one.
-- Scalar dispatch (`VdbeExecutor.ExecuteScalarFunction`) caches the `FuncDef`
-  in `op.P4.FuncCache`. When the lookup is null or has no `Scalar` delegate,
-  it writes NULL and does not raise "no such function". Fast paths for
+  `DateTimeFunctions.RegisterAll`, `JsonFunctions.RegisterAll`, then the
+  argument ranges.
+- Calls are validated at prepare time by `NameResolver.CheckFunctionCall`
+  through `FunctionRegistry.CheckCall`: SQLite's "no such function: X",
+  "wrong number of arguments to function X()" and "misuse of window function
+  X()" (window-only functions are listed in `s_windowFunctions`).
+- `max`/`min` with two or more arguments and no OVER are renamed by
+  `NameResolver` to `__scalar_max`/`__scalar_min`, so the planner, which
+  classifies aggregates by name (`SqlCompilerUtilities.AggNames`), does not
+  treat them as aggregates. `StatementSerializer` prints them back as
+  `MAX`/`MIN` (`FunctionRegistry.DisplayName`). Scalar min/max return NULL
+  if any argument is NULL and keep the first of equal values.
+- Scalar dispatch (`VdbeExecutor.ExecuteScalarFunction`) resolves
+  `LookupScalar(name, argCount)` and caches it in `op.P4.FuncCache`;
+  aggregate ops use `LookupAggregate`. A missing scalar at run time still
+  writes NULL (the planner emits a few internal function ops that have no
+  scalar implementation, e.g. window function names). Fast paths for
   `length`/`char_length`, `lower`, `upper` and some UTF-8 functions
   (`TryFastUnaryStringFunction`, `TryFastUtf8StringFunction`) run before the
   delegate and match on name.
 - Scalar contract: `void (SatsaviContext ctx, Mem[] args)`. Write the result
   through `ctx.Set*` (or `ShallowCopyMem` into `ctx.Result`). `ctx.SetError`
-  throws `SatsaviException` (code `Error`). `args` is a rented buffer: do not
-  keep it.
+  throws `SatsaviException` (code `Error`). `args` is a rented buffer that is
+  usually longer than the call: read the count from `ctx.ArgCount`
+  (aggregates: `SatsaviAggContext.ArgCount`), never `args.Length`, and do
+  not keep the buffer.
 - Aggregate contract: `Step(SatsaviAggContext, Mem[])`,
   `Final(SatsaviAggContext, SatsaviContext)`, optional `Inverse` for sliding
   windows (count, sum, total, avg). State lives in the scalar fields of
@@ -55,6 +72,11 @@ the public API.
   `bm25`), and JSON document caching (`TryGetCachedJsonDocument`).
 
 ## NULL and type conventions
+
+- `DISTINCT` aggregates keep exact `Mem` values (`AggregateFunctions.DistinctValueSet`)
+  so equality matches the engine's; hash buckets keep lookups O(1) and an
+  equality check inside a bucket keeps hash collisions from dropping values.
+- `printf`/`format` treat missing arguments as NULL (0 for `%d`, empty for `%s`).
 
 - `like` and `glob` return NULL when the pattern, the subject or the ESCAPE
   argument is NULL (`LikeFunc`, `GlobFunc`).
@@ -112,7 +134,8 @@ enabling specialised count/sum/total/avg/min/max paths.
 
 | State | File | Holds | Cleared | Crosses DBs? |
 |---|---|---|---|---|
-| `FunctionRegistry._funcs` | `FunctionRegistry.cs` | All `FuncDef`s | never | yes; code only |
+| `FunctionRegistry._funcs` | `FunctionRegistry.cs` | All `FuncDef` overloads (arg ranges set once in the static constructor) | never | yes; code only |
+| `FunctionRegistry.s_windowFunctions`, `s_variadicArgRanges` | `FunctionRegistry.cs` | Window-only names and SQLite argument ranges | never | yes; read-only |
 | `BuiltinFunctions._rng` | `BuiltinFunctions.cs` | Shared `System.Random` for `random()`/`randomblob()` | never | yes; not thread-safe (see risks) |
 | `[ThreadStatic] _utilitySb`, `_ftsSnippetSb`, `_jsonObjSb`, `_jsonSb`, `_strftimeSb` | `BuiltinFunctions.Utility.cs`, `.Pattern.cs`, `AggregateFunctions.cs`, `JsonFunctions.cs`, `DateTimeFunctions.cs` | Scratch `StringBuilder`s | reused per call | per thread; may briefly hold text from any DB |
 | `[ThreadStatic] _pathStringCache`, `_pathStringCacheNext` | `JsonFunctions.cs` | UTF-8 JSON path bytes to string | ring overwrite | per thread; path strings only |
@@ -156,21 +179,12 @@ Per-connection (not static): the last parsed `JsonDocument`
 
 ## Known issues and risks
 
-- **Multi-argument `min()`/`max()` return NULL.** `BuiltinFunctions.RegisterAll`
-  registers scalar `min`/`max` (`ScalarMin`/`ScalarMax`), then
-  `AggregateFunctions.RegisterAll` replaces them with aggregate-only
-  `FuncDef`s (no `Scalar`). Probe: `SELECT max(1,5)` and `SELECT min(3,2,9)`
-  returned NULL. `SqlCompilerUtilities.AggNames` also treats any `min`/`max`
-  call as an aggregate. Unverified: which of the two paths produces the NULL.
-- **Unknown functions return NULL silently.** `ExecuteScalarFunction` sets
-  NULL when the lookup fails. Probe: `SELECT nosuchfunc(1)` returned NULL.
-- **No arity checking.** `FuncDef.NArg` is unused. Probe: `SELECT abs(1,2)`
-  returned 1, and `SELECT upper()` threw a raw `IndexOutOfRangeException`
-  instead of a `SatsaviException`.
-- **Duplicate registrations.** `sign` is registered twice in
-  `BuiltinFunctions.RegisterAll`. `json_valid`, `json_pretty`, `jsonb_valid`,
-  `jsonb_pretty` are each registered for two arities, and the second
-  overwrites the first (harmless only because arity is ignored).
+- **Duplicate registration.** `sign` is registered twice with the same
+  arity in `BuiltinFunctions.RegisterAll` (the second replaces the first).
+- **Function-call syntax for keyword operators.** `like(a, b)`, `glob(a, b)`
+  fail to parse (`LIKE`/`GLOB` are keyword tokens); SQLite accepts them.
+- Functions that SQLite does not have (`first`, `last`, `char_length`,
+  `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
 - **SQLite divergences.** `Abs` maps `long.MinValue` to `long.MaxValue`
   instead of raising integer overflow. `SumStep` silently switches to REAL
   on overflow instead of raising. `Round` clamps digits to 0..30.
