@@ -36,4 +36,18 @@ internal static partial class DmlCompiler
 
     private static void MarkUntrackedResidualIfNeeded(Expr? where, QueryPlan plan)
         => PhysicalSelectCompiler.MarkUntrackedResidualIfNeeded(where, plan);
+
+    private static bool IsReferencedByForeignKey(string tableName, DatabaseSchema schema)
+    {
+        foreach (var child in schema.AllTables())
+        {
+            foreach (var foreignKey in child.ForeignKeys)
+            {
+                if (string.Equals(foreignKey.ParentTable, tableName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
 }

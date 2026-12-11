@@ -514,6 +514,7 @@ internal static partial class DmlCompiler
             }
         }
 
+        b.Vdbe.SkipsStatementJournal = CanSkipInsertStatementJournal(ins, table, insIndexes, schema);
         b.AddOp0(Opcode.Halt);
         int nRetCols = ins.Returning != null ? ins.Returning.Count : 0;
         b.SetNumCols(nRetCols);
@@ -523,6 +524,25 @@ internal static partial class DmlCompiler
     {
         if (schema.ForeignKeysEnabled)
             PhysicalSelectCompiler.EmitForeignKeyInsertCheck(table, baseReg, nextCursor, ctx, b, schema);
+    }
+
+    private static bool CanSkipInsertStatementJournal(
+        InsertStmt ins, TableInfo? table, IReadOnlyList<IndexInfo> indexes, DatabaseSchema schema)
+    {
+        if (table == null || table.IsView || table.IsFts5 || table.IsRTree)
+            return false;
+        bool singleRow = ins.DefaultValues || ins.Values is { Count: 1 };
+        if (!singleRow || ins.SelectSource != null || ins.Returning is { Count: > 0 } ||
+            ins.OnConflict == ConflictClause.Replace || ins.UpsertSetClauses is { Count: > 0 } ||
+            schema.HasTriggerForTable(ins.Table, TriggerEvent.Insert))
+            return false;
+        foreach (var index in indexes)
+        {
+            if (index.Unique)
+                return false;
+        }
+
+        return true;
     }
 
     private static bool IsIntegerPrimaryKey(ColumnInfo col)

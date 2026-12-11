@@ -6,9 +6,14 @@ internal sealed partial class VdbeExecutor
 {
     private bool ExecuteTransaction(in VdbeOp op)
     {
+        int stateBefore = _v.Btree?.TxnState() ?? (int)TransactionStatePublic.None;
         var rc = _v.Btree?.BeginTrans(op.P2, out _) ?? ResultCode.OK;
         if (rc == ResultCode.OK)
+        {
+            if (op.P1 == 0)
+                BeginStatementScope(op.P2 != 0, stateBefore);
             return true;
+        }
 
         SetExecutionError(rc, $"cannot begin transaction: {rc}");
         return false;

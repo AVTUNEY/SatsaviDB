@@ -85,6 +85,10 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   column definition; DROP COLUMN removes it and rewrites every row. Each
   rewritten text is parsed before anything changes; dependents are rebuilt
   from their new text.
+- A failed statement is undone by the executor (statement savepoint or autocommit rollback,
+  `docs/modules/execution/statement-atomicity.md`). A DML compiler may set `Vdbe.SkipsStatementJournal`
+  only for a program that cannot fail after its first write (`CanSkipInsertStatementJournal`, the rowid
+  UPDATE/DELETE fast paths).
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).

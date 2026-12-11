@@ -19,6 +19,7 @@
 | [sorting.md](sorting.md) | `SorterState`, top-K heap, spill to temp files |
 | [joins-and-windows.md](joins-and-windows.md) | Hash join table, join fast paths, moving-sum and lag/lead window ops |
 | [virtual-tables.md](virtual-tables.md) | json_each/json_tree, table functions, FTS5 / R-tree / fts5vocab cursors |
+| [statement-atomicity.md](statement-atomicity.md) | Statement scope, statement savepoints, rollback of a failed statement |
 | [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md) | Prepare, rent, step, reset, return; exactly what state survives pooling; process-wide state |
 
 ## Execution model
@@ -46,10 +47,10 @@
 - `SatsaviStatement.Column*` read `PResultRow`. `ColumnUtf8Span` returns a span into the aliased buffer (zero copy).
 
 ### Halting and errors
-- `Opcode.Halt`: on `P1 == 0` commits unless `NoAutoCommit` or the connection is in an explicit transaction; commit failure rolls back and returns `StepResult.Error` with `ZErrMsg = "commit failed: ..."`. On `P1 != 0` it rolls back and returns `Error`, with `ZErrMsg` from `P4.Z`. Deferred foreign-key halts increment `DeferredFkViolations` and continue.
+- `Opcode.Halt`: on `P1 == 0` commits unless `NoAutoCommit`, the connection is in an explicit transaction, or the statement joined an already open write transaction; commit failure rolls back and returns `StepResult.Error` with `ZErrMsg = "commit failed: ..."`. On `P1 != 0` it returns `Error` with `Rc = P1` and `ZErrMsg` from `P4.Z`; `Step` then undoes the statement (see [statement-atomicity.md](statement-atomicity.md)). Deferred foreign-key halts increment `DeferredFkViolations` and continue.
 - Falling off the end of the program sets `Halt`, `Rc = 0`, returns `Done`.
 - Unknown opcode in the switch: `ZErrMsg = "Unimplemented opcode: X"`, `Halt`, `Rc = 1`, `Error`.
-- Exceptions (`SatsaviException` and others) propagate out of `Step`. A `ResultCode.NoMem` exception forces `EVdbeState = Halt`, so the `finally` releases temporary operators (aggregates, hash tables, group-agg states) and their budget before the connection's next operation. Any other non-critical exception releases the same state and resets the program (`ExecutionFrame.ResetProgram`, state `Init`), so the next `Step` starts a fresh execution, as SQLite auto-resets a statement stepped after an error.
+- Exceptions (`SatsaviException` and others) propagate out of `Step` after the statement is undone (`AbortStatementScopeAfterException`). A `ResultCode.NoMem` exception forces `EVdbeState = Halt`, so the `finally` releases temporary operators (aggregates, hash tables, group-agg states) and their budget before the connection's next operation. Any other non-critical exception releases the same state and resets the program (`ExecutionFrame.ResetProgram`, state `Init`), so the next `Step` starts a fresh execution, as SQLite auto-resets a statement stepped after an error.
 - `VdbeExecutor.Step` (`Init` branch) and `VdbeExecutor.ResetExecution` (from `SatsaviStatement.Reset`) both call `ReleaseExecutionState`: aggregate contexts and `_aggSlotIndex`, hash-join tables, group-agg states and rowid-join group results never survive into the next execution.
 - `StepResult` values: `Row = 100`, `Done = 101`, `Error = 1`, `Busy = 5`, `Misuse = 21`. Public error codes come from `SatsaviStatement.ErrorCode` (`Rc & 0xFF`) and `ExtendedErrorCode` (`Rc`).
 

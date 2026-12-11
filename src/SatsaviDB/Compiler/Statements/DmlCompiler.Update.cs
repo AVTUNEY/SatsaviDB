@@ -395,7 +395,10 @@ internal static partial class DmlCompiler
                 }
                 if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
                 if (canUseRowidFastUpdate)
+                {
                     EmitRowidFastUpdateBody(upd, b, ctx, table!, cursor, rowidReg, newRowBase, nUpdCols, recReg);
+                    b.Vdbe.SkipsStatementJournal = !IsReferencedByForeignKey(upd.Table, schema);
+                }
                 else
                     EmitUpdateBody();
                 b.ResolveLabel(exitLU);

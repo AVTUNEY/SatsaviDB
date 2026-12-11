@@ -219,7 +219,10 @@ internal static partial class DmlCompiler
                 }
                 if (delLimitReg >= 0) { b.AddOp3(Opcode.Ge, delLimitCountReg, exitLD, delLimitReg); b.AddOp2(Opcode.AddImm, delLimitCountReg, 1); }
                 if (canUseRowidFastDelete)
+                {
                     b.AddOp1(Opcode.Delete, cursor);
+                    b.Vdbe.SkipsStatementJournal = !IsReferencedByForeignKey(del.Table, schema);
+                }
                 else
                     EmitDeleteRow(cursor);
                 b.ResolveLabel(exitLD);

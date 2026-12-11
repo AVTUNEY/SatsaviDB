@@ -95,7 +95,7 @@ internal sealed partial class VdbeExecutor
                     if (op.P1 == 0)
                     {
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
-                        if (!_v.NoAutoCommit && !inExplicit)
+                        if (!_v.NoAutoCommit && !inExplicit && !_statementJoinedWriteTransaction)
                         {
                             bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;
                             var commitRc = _v.Btree?.Commit() ?? ResultCode.OK;
@@ -113,8 +113,6 @@ internal sealed partial class VdbeExecutor
                         return StepResult.Done;
                     }
 
-                    _v.Btree?.Rollback(op.P1, 0);
-                    (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkFtsIndexesStale();
                     return StepResult.Error;
 
                 case Opcode.Noop:

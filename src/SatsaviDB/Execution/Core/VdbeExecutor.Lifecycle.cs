@@ -26,6 +26,7 @@ internal sealed partial class VdbeExecutor
 
     internal void CleanupForReuse()
     {
+        CompleteStatementScope();
         ReleaseExecutionState();
         foreach (var statement in _frame.PreparedStatements.Values)
             statement.Dispose();
@@ -38,6 +39,7 @@ internal sealed partial class VdbeExecutor
 
     internal void ResetExecution()
     {
+        CompleteStatementScope();
         ReleaseExecutionState();
         _frame.ResetProgram();
     }
@@ -87,16 +89,23 @@ internal sealed partial class VdbeExecutor
 
         try
         {
-            return ExecuteLoop();
+            StepResult result = ExecuteLoop();
+            if (result == StepResult.Done)
+                CompleteStatementScope();
+            else if (result != StepResult.Row)
+                AbortStatementScope(_v.Rc);
+            return result;
         }
         catch (SatsaviException exception) when (
             exception.SatsaviErrorCode == (int)ResultCode.NoMem)
         {
             _v.EVdbeState = VdbeState.Halt;
+            AbortStatementScopeAfterException();
             throw;
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
         {
+            AbortStatementScopeAfterException();
             ReleaseExecutionState();
             _frame.ResetProgram();
             throw;
