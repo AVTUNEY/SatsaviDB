@@ -32,6 +32,7 @@ Byte layouts of the WAL header, frames and `-shm` are in
 
 ## Invariants
 
+- A connection whose pager is still in rollback mode joins an existing `-wal` file when it refreshes its statement snapshot, not only when it takes a shared lock (`Pager.RefreshWalSnapshot` → `OpenExistingWalIfPresent`, outside write transactions). Joining moves the WAL snapshot version, which clears the page cache and reloads a changed schema before the statement compiles. Pinned by `WalSwitchSchemaVisibilityTests`.
 - **W1. Frames are durable before they are visible (FULL/EXTRA).**
   `Pager.CommitPhaseOne` with synchronous >= FULL: `WritePagesThroughWal` ->
   `Wal.StageCommit` -> fsync -> promote. The fsync is `Wal.Sync` (no group

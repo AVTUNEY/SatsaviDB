@@ -961,7 +961,12 @@ internal sealed class Pager : IDisposable
 
     public ResultCode RefreshWalSnapshot()
     {
-        if (_wal == null) return ResultCode.OK;
+        if (_wal == null)
+        {
+            if (_state > PagerState.Reader) return ResultCode.OK;
+            var joinRc = OpenExistingWalIfPresent();
+            if (joinRc != ResultCode.OK || _wal == null) return joinRc;
+        }
         var rc = _wal.RefreshSnapshot();
         if (rc != ResultCode.OK) return rc;
         if (_wal.DbSize > _dbSize)
