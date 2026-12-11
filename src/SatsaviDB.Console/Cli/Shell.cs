@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -28,6 +29,7 @@ public sealed class Shell : IDisposable
     private bool _onceOut = false;
     private bool _color = true;
     private bool _interactive = false;
+    private int _errorCount;
 
 
     private string Dim(string s) => _color ? $"\x1b[2m{s}\x1b[0m" : s;
@@ -53,7 +55,8 @@ public sealed class Shell : IDisposable
                && Environment.GetEnvironmentVariable("TERM") != "dumb";
 
 
-        var initCmds = new List<string>();
+        var initFiles = new List<string>();
+        var startupCommands = new List<string>();
         var execSqls = new List<string>();
         var files = new List<string>();
         bool batch = false;
@@ -67,10 +70,11 @@ public sealed class Shell : IDisposable
                     if (++i < args.Length) execSqls.Add(args[i]);
                     break;
                 case "--init":
-                    if (++i < args.Length) initCmds.Add(args[i]);
+                    if (++i < args.Length) initFiles.Add(args[i]);
                     break;
                 case "-cmd":
-                    if (++i < args.Length) initCmds.Add(args[i]);
+                case "--cmd":
+                    if (++i < args.Length) startupCommands.Add(args[i]);
                     break;
                 case "--batch":
                 case "-b":
@@ -137,22 +141,33 @@ public sealed class Shell : IDisposable
         }
 
 
-        foreach (var path in initCmds)
-            if (!RunFile(path)) return 1;
+        foreach (var path in initFiles)
+            if (!RunFile(path)) return ExitCode();
 
 
-        foreach (var sql in execSqls)
-            if (!RunStatement(sql)) return 1;
+        foreach (var command in startupCommands)
+            if (!RunCommand(command)) return ExitCode();
 
 
-        if (execSqls.Count > 0 || batch || Console.IsInputRedirected)
+        if (execSqls.Count > 0)
+        {
+            foreach (var sql in execSqls)
+            {
+                int errorsBefore = _errorCount;
+                if (!RunCommand(sql) || _errorCount > errorsBefore) break;
+            }
+            return ExitCode();
+        }
+
+
+        if (batch || Console.IsInputRedirected)
         {
             if (Console.IsInputRedirected)
             {
                 _interactive = false;
-                return RunStream(Console.In) ? 0 : 1;
+                RunStream(Console.In);
             }
-            return 0;
+            return ExitCode();
         }
 
 
@@ -162,10 +177,32 @@ public sealed class Shell : IDisposable
 
 
 
+    private int ExitCode() => _errorCount > 0 ? 1 : 0;
+
+    private void ReportError(string message)
+    {
+        _errorCount++;
+        Console.Error.WriteLine(Red(message));
+    }
+
+    private bool RunCommand(string command)
+    {
+        string trimmed = command.Trim();
+        if (trimmed.StartsWith('.'))
+            return HandleDotCommand(trimmed) && !(_bail && _errorCount > 0);
+        return RunStatement(trimmed);
+    }
+
+    internal static string QuoteIdentifier(string identifier) =>
+        "\"" + identifier.Replace("\"", "\"\"") + "\"";
+
+    internal static string QuoteLiteral(string value) =>
+        "'" + value.Replace("'", "''") + "'";
+
     private void OpenDatabase(string path)
     {
         _conn?.Dispose();
-        _conn = new SatsaviConnection(path == ":memory:" ? path : path);
+        _conn = new SatsaviConnection(path);
         _dbPath = path;
         _conn.Open();
     }
@@ -217,7 +254,7 @@ public sealed class Shell : IDisposable
 
 
             string accumulated = sb.ToString().Trim();
-            if (accumulated.EndsWith(';'))
+            if (SqlStatementSplitter.IsComplete(accumulated))
             {
                 inSql = false;
                 RunStatement(accumulated);
@@ -231,16 +268,6 @@ public sealed class Shell : IDisposable
         return 0;
     }
 
-    private static bool IsCompleteStatement(string sql)
-    {
-
-
-        var s = sql.TrimEnd();
-        return s.EndsWith(';');
-    }
-
-
-
     private bool RunStatement(string sql)
     {
         if (_conn == null) return false;
@@ -253,17 +280,16 @@ public sealed class Shell : IDisposable
         try
         {
 
-            foreach (var stmt in SplitStatements(sql))
-            {
-                var s = stmt.Trim();
-                if (s == "") continue;
-                ExecuteOne(s);
-            }
+            var statements = SqlStatementSplitter.Split(sql, out string remainder);
+            foreach (var statement in statements)
+                ExecuteOne(statement);
+            if (remainder.Length > 0)
+                ExecuteOne(remainder);
             return true;
         }
         catch (Exception ex)
         {
-            _out.WriteLine(Red($"Error: {ex.Message}"));
+            ReportError($"Error: {ex.Message}");
             return !_bail;
         }
         finally
@@ -328,7 +354,7 @@ public sealed class Shell : IDisposable
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine(Red($"Error reading '{path}': {ex.Message}"));
+            ReportError($"Error reading '{path}': {ex.Message}");
             return false;
         }
     }
@@ -341,18 +367,14 @@ public sealed class Shell : IDisposable
         {
             string t = line.Trim();
             if (t.StartsWith("--")) continue;
-            if (t.StartsWith('.'))
+            if (t.StartsWith('.') && string.IsNullOrWhiteSpace(sb.ToString()))
             {
-                if (sb.Length > 0)
-                {
-                    if (!RunStatement(sb.ToString())) return false;
-                    sb.Clear();
-                }
-                if (!HandleDotCommand(t)) return false;
+                sb.Clear();
+                if (!HandleDotCommand(t) || (_bail && _errorCount > 0)) return false;
                 continue;
             }
             sb.AppendLine(line);
-            if (t.EndsWith(';'))
+            if (t.EndsWith(';') && SqlStatementSplitter.IsComplete(sb.ToString()))
             {
                 if (!RunStatement(sb.ToString())) return false;
                 sb.Clear();
@@ -382,7 +404,7 @@ public sealed class Shell : IDisposable
             case ".open":
                 if (parts.Length < 2) { _out.WriteLine("Usage: .open FILE"); break; }
                 try { OpenDatabase(parts[1]); _out.WriteLine(Green($"Opened {parts[1]}")); }
-                catch (Exception ex) { _out.WriteLine(Red($"Error: {ex.Message}")); }
+                catch (Exception ex) { ReportError($"Error: {ex.Message}"); }
                 break;
 
             case ".databases":
@@ -392,14 +414,14 @@ public sealed class Shell : IDisposable
             case ".tables":
                 {
                     var filter = parts.Length > 1 ? parts[1] : "%";
-                    RunStatement($"SELECT name FROM satsavi_master WHERE type='table' AND name LIKE '{filter}' ORDER BY name;");
+                    RunStatement($"SELECT name FROM satsavi_master WHERE type='table' AND name LIKE {QuoteLiteral(filter)} ORDER BY name;");
                     break;
                 }
 
             case ".schema":
                 {
                     if (parts.Length > 1)
-                        RunStatement($"SELECT sql FROM satsavi_master WHERE name='{parts[1]}' AND sql IS NOT NULL;");
+                        RunStatement($"SELECT sql FROM satsavi_master WHERE name={QuoteLiteral(parts[1])} AND sql IS NOT NULL;");
                     else
                         RunStatement("SELECT sql FROM satsavi_master WHERE sql IS NOT NULL ORDER BY type DESC, name;");
                     break;
@@ -408,7 +430,7 @@ public sealed class Shell : IDisposable
             case ".indexes":
                 {
                     if (parts.Length > 1)
-                        RunStatement($"SELECT name FROM satsavi_master WHERE type='index' AND tbl_name='{parts[1]}' ORDER BY name;");
+                        RunStatement($"SELECT name FROM satsavi_master WHERE type='index' AND tbl_name={QuoteLiteral(parts[1])} ORDER BY name;");
                     else
                         RunStatement("SELECT name FROM satsavi_master WHERE type='index' ORDER BY name;");
                     break;
@@ -488,7 +510,7 @@ public sealed class Shell : IDisposable
                         _fileOut = new StreamWriter(parts[1], append: false, Encoding.UTF8);
                         _onceOut = false;
                     }
-                    catch (Exception ex) { _out.WriteLine(Red($"Error: {ex.Message}")); }
+                    catch (Exception ex) { ReportError($"Error: {ex.Message}"); }
                 }
                 break;
 
@@ -500,7 +522,7 @@ public sealed class Shell : IDisposable
                     _fileOut = new StreamWriter(parts[1], append: false, Encoding.UTF8);
                     _onceOut = true;
                 }
-                catch (Exception ex) { _out.WriteLine(Red($"Error: {ex.Message}")); }
+                catch (Exception ex) { ReportError($"Error: {ex.Message}"); }
                 break;
 
             case ".read":
@@ -533,7 +555,7 @@ public sealed class Shell : IDisposable
                 break;
 
             case ".version":
-                _out.WriteLine("satsavi 1.0.0 — SatsaviDB pure-C# engine");
+                _out.WriteLine($"satsavi {ProductVersion} — SatsaviDB pure-C# engine");
                 break;
 
             case ".help":
@@ -542,7 +564,7 @@ public sealed class Shell : IDisposable
                 break;
 
             default:
-                _out.WriteLine(Yellow($"Unknown command: {cmd}  (try .help)"));
+                ReportError($"Error: unknown command: {cmd}  (try .help)");
                 break;
         }
         return true;
@@ -550,66 +572,29 @@ public sealed class Shell : IDisposable
 
 
 
+    private static readonly string[] DumpObjectOrder = ["index", "view", "trigger"];
+
     private void DumpDatabase(string? tableName)
     {
         if (_conn == null) return;
         var wr = CurrentWriter();
         wr.WriteLine("BEGIN TRANSACTION;");
 
-        string tableFilter = tableName != null
-            ? $"AND name = '{tableName.Replace("'", "''")}'"
-            : "";
+        string tableFilter = tableName != null ? $" AND tbl_name = {QuoteLiteral(tableName)}" : "";
 
-
-        using (var cmd = _conn.CreateCommand(
-            $"SELECT sql FROM satsavi_master WHERE sql IS NOT NULL AND type IN ('table','index','view','trigger') {tableFilter} ORDER BY type DESC, name;"))
-        using (var rdr = cmd.ExecuteReader())
+        foreach (var (table, sql) in ReadSchemaObjects("table", tableFilter))
         {
-            while (rdr.Read())
-            {
-                wr.Write(rdr.GetString(0));
-                wr.WriteLine(";");
-            }
+            wr.Write(sql);
+            wr.WriteLine(";");
+            DumpTableRows(wr, table);
         }
 
-
-        string tableQuery = tableName != null
-            ? $"SELECT name FROM satsavi_master WHERE type='table' AND name='{tableName.Replace("'", "''")}'"
-            : "SELECT name FROM satsavi_master WHERE type='table' ORDER BY name";
-
-        var tables = new List<string>();
-        using (var cmd = _conn.CreateCommand(tableQuery))
-        using (var rdr = cmd.ExecuteReader())
-            while (rdr.Read())
-            {
-                var table = rdr.GetString(0);
-                if (!string.IsNullOrEmpty(table))
-                    tables.Add(table);
-            }
-
-        foreach (var tbl in tables)
+        foreach (var type in DumpObjectOrder)
         {
-            using var cmd = _conn.CreateCommand($"SELECT * FROM \"{tbl}\";");
-            using var rdr = cmd.ExecuteReader();
-            int n = rdr.FieldCount;
-            string tEsc = tbl.Replace("\"", "\"\"");
-            while (rdr.Read())
+            foreach (var (_, sql) in ReadSchemaObjects(type, tableFilter))
             {
-                var vals = new string[n];
-                for (int i = 0; i < n; i++)
-                {
-                    if (rdr.IsDBNull(i)) { vals[i] = "NULL"; continue; }
-                    var v = rdr.GetValue(i);
-                    vals[i] = v switch
-                    {
-                        long lv => lv.ToString(),
-                        int iv => iv.ToString(),
-                        double dv => dv.ToString("G17", System.Globalization.CultureInfo.InvariantCulture),
-                        byte[] bv => $"X'{Convert.ToHexString(bv)}'",
-                        _ => $"'{(v?.ToString() ?? "").Replace("'", "''")}'"
-                    };
-                }
-                wr.WriteLine($"INSERT INTO \"{tEsc}\" VALUES({string.Join(",", vals)});");
+                wr.Write(sql);
+                wr.WriteLine(";");
             }
         }
 
@@ -617,7 +602,55 @@ public sealed class Shell : IDisposable
         MaybeCloseOnce();
     }
 
+    private List<(string Name, string Sql)> ReadSchemaObjects(string type, string tableFilter)
+    {
+        var objects = new List<(string Name, string Sql)>();
+        using var cmd = _conn!.CreateCommand(
+            $"SELECT name, sql FROM satsavi_master WHERE type = {QuoteLiteral(type)} AND sql IS NOT NULL{tableFilter} ORDER BY rowid;");
+        using var rdr = cmd.ExecuteReader();
+        while (rdr.Read())
+        {
+            string? name = rdr.GetString(0);
+            string? sql = rdr.GetString(1);
+            if (!string.IsNullOrEmpty(name) && sql != null)
+                objects.Add((name, sql.TrimEnd().TrimEnd(';').TrimEnd()));
+        }
+        return objects;
+    }
 
+    private void DumpTableRows(TextWriter wr, string table)
+    {
+        string quotedTable = QuoteIdentifier(table);
+        using var cmd = _conn!.CreateCommand($"SELECT * FROM {quotedTable};");
+        using var rdr = cmd.ExecuteReader();
+        int n = rdr.FieldCount;
+        var vals = new string[n];
+        while (rdr.Read())
+        {
+            for (int i = 0; i < n; i++)
+                vals[i] = rdr.IsDBNull(i) ? "NULL" : FormatSqlLiteral(rdr.GetValue(i));
+            wr.WriteLine($"INSERT INTO {quotedTable} VALUES({string.Join(",", vals)});");
+        }
+    }
+
+    internal static string FormatSqlLiteral(object? value) => value switch
+    {
+        null => "NULL",
+        long lv => lv.ToString(CultureInfo.InvariantCulture),
+        int iv => iv.ToString(CultureInfo.InvariantCulture),
+        double dv => FormatRealLiteral(dv),
+        byte[] bv => $"X'{Convert.ToHexString(bv)}'",
+        _ => QuoteLiteral(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "")
+    };
+
+    private static string FormatRealLiteral(double value)
+    {
+        if (double.IsNaN(value)) return "NULL";
+        if (double.IsPositiveInfinity(value)) return "1e999";
+        if (double.IsNegativeInfinity(value)) return "-1e999";
+        string text = value.ToString("R", CultureInfo.InvariantCulture);
+        return text.IndexOfAny(['.', 'E', 'e']) >= 0 ? text : text + ".0";
+    }
 
     private void ImportCsv(string path, string tableName)
     {
@@ -626,14 +659,14 @@ public sealed class Shell : IDisposable
         {
             using var sr = new StreamReader(path, Encoding.UTF8);
             string? header = sr.ReadLine();
-            if (header == null) { _out.WriteLine("Empty file."); return; }
+            if (header == null) { ReportError($"Error: {path} is empty"); return; }
 
             var cols = ParseCsvLine(header);
             int n = cols.Count;
+            string quotedTable = QuoteIdentifier(tableName);
 
-
-            var colDefs = string.Join(", ", cols.Select(c => $"\"{c.Replace("\"", "\"\"")}\" TEXT"));
-            RunStatement($"CREATE TABLE IF NOT EXISTS \"{tableName}\" ({colDefs});");
+            var colDefs = string.Join(", ", cols.Select(c => $"{QuoteIdentifier(c)} TEXT"));
+            if (!RunStatement($"CREATE TABLE IF NOT EXISTS {quotedTable} ({colDefs});")) return;
 
             long count = 0;
             string? line;
@@ -641,78 +674,19 @@ public sealed class Shell : IDisposable
             {
                 var vals = ParseCsvLine(line);
                 while (vals.Count < n) vals.Add("");
-                var escaped = vals.Take(n).Select(v => $"'{v.Replace("'", "''")}'");
-                RunStatement($"INSERT INTO \"{tableName}\" VALUES ({string.Join(",", escaped)});");
+                var escaped = vals.Take(n).Select(QuoteLiteral);
+                if (!RunStatement($"INSERT INTO {quotedTable} VALUES ({string.Join(",", escaped)});")) return;
                 count++;
             }
             _out.WriteLine(Green($"Imported {count} rows into {tableName}."));
         }
         catch (Exception ex)
         {
-            _out.WriteLine(Red($"Import error: {ex.Message}"));
+            ReportError($"Import error: {ex.Message}");
         }
     }
 
 
-
-    private static IEnumerable<string> SplitStatements(string sql)
-    {
-
-        var sb = new StringBuilder();
-        bool inStr = false;
-        char strCh = '\0';
-        bool inLine = false;
-
-        for (int i = 0; i < sql.Length; i++)
-        {
-            char c = sql[i];
-
-            if (inLine)
-            {
-                if (c == '\n') inLine = false;
-                sb.Append(c);
-                continue;
-            }
-
-            if (!inStr && c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
-            {
-                inLine = true;
-                sb.Append(c);
-                continue;
-            }
-
-            if (!inStr && (c == '\'' || c == '"'))
-            {
-                inStr = true; strCh = c;
-                sb.Append(c);
-                continue;
-            }
-
-            if (inStr)
-            {
-                sb.Append(c);
-                if (c == strCh)
-                {
-                    if (i + 1 < sql.Length && sql[i + 1] == strCh)
-                    { sb.Append(sql[++i]); }
-                    else inStr = false;
-                }
-                continue;
-            }
-
-            if (c == ';')
-            {
-                sb.Append(c);
-                var s = sb.ToString().Trim();
-                sb.Clear();
-                if (s != "") yield return s;
-            }
-            else sb.Append(c);
-        }
-
-        var last = sb.ToString().Trim();
-        if (last != "") yield return last;
-    }
 
     private static string[] SplitArgs(string line)
     {
@@ -789,9 +763,9 @@ OPTIONS
   SQL                   SQL to execute, then exit
   -e, --exec SQL        Execute SQL statement
   --init FILE           Read and execute FILE before anything else
-  -cmd DOT_CMD          Run a dot command at startup
+  -cmd COMMAND          Run a dot command or SQL before other input
   --batch, -b           Non-interactive (no prompt)
-  --bail                Stop on first error
+  --bail                Stop on first error (exit status is 1 after any error)
   --echo                Print each SQL before executing
   --timer               Show execution time
   --header / --no-header

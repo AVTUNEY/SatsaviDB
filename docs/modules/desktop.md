@@ -8,26 +8,38 @@ package.
 
 **Folder / namespace.** `src/SatsaviDB.Desktop/`, namespace
 `SatsaviDB.Desktop`. Files: `Program.cs`, `App.axaml(.cs)`,
-`MainWindow.axaml(.cs)`, `SchemaDialog.cs`, `RelationshipDiagram.cs`,
-`SatsaviDB.Desktop.csproj`.
+`MainWindow.axaml(.cs)`, `DatabaseSession.cs`, `SchemaSnapshot.cs`,
+`SchemaDialog.cs`, `RelationshipDiagram.cs`, `SatsaviDB.Desktop.csproj`.
 
 **Depends on / used by.** Avalonia 12.0.x (`Avalonia`, `Avalonia.Desktop`,
 `Avalonia.Themes.Fluent`, `Avalonia.Controls.DataGrid`,
 `Avalonia.Fonts.Inter`) and `Avalonia.AvaloniaEdit` 12.0.0. Project reference
-to `src/SatsaviDB`. It uses **engine internals**: `SatsaviConnection.Schema`
-(`DatabaseSchema`), `TableInfo`, `ColumnInfo` and foreign-key metadata from
-`SatsaviDB.Compiler`. This works because
-`src/SatsaviDB/Properties/AssemblyInfo.cs` declares
-`[assembly: InternalsVisibleTo("SatsaviDB.Desktop")]`. Included in
-`SatsaviDB.slnx`. Nothing depends on it.
+to `src/SatsaviDB`. It uses only the public API (`SatsaviConnection`,
+`SatsaviCommand`, `SatsaviDataReader`); schema comes from SQL. It builds with
+the `[assembly: InternalsVisibleTo("SatsaviDB.Desktop")]` line removed from
+`src/SatsaviDB/Properties/AssemblyInfo.cs` (checked 2026-12-12), so that line
+can be deleted. Included in `SatsaviDB.slnx`. Nothing depends on it.
 
 ## Invariants
 
-- One connection per window (`MainWindow._conn`). `Connect(path)` disposes
-  the previous connection first. `OnClosed` disposes it.
-- All SQL runs synchronously on the UI thread (`MainWindow.ExecuteQuery`,
-  `ExecuteSchemaCommandAsync`, which returns `Task.CompletedTask` after
-  doing the work synchronously).
+- One `DatabaseSession` per window (`MainWindow._session`). It owns the
+  `SatsaviConnection` and a `SemaphoreSlim(1, 1)`; `RunAsync` takes the gate
+  and runs the work on a thread-pool thread (`Task.Run`), so the connection is
+  used by one thread at a time and never on the UI thread. Opening the
+  connection (`OpenAsync`) is also off the UI thread.
+- UI controls are touched only after `await` in event handlers, which resumes
+  on Avalonia's UI synchronization context. Worker code returns plain data
+  (`QueryOutcome`, `SchemaSnapshot`) and never touches controls.
+- `ConnectAsync` cancels the running query, disposes the previous session
+  (`DisposeAsync` waits for the gate), and ignores a finished open if a newer
+  connect started (`_connectGeneration`). `OnClosed` cancels and waits up to
+  5 s for the session to close.
+- Cancellation is cooperative: `ExecuteQueryAsync` creates a
+  `CancellationTokenSource` per run, and `RunSql` checks it before execution
+  and before each row. A single long step (for example a large sort before
+  the first row) is not interrupted; the public API has no interrupt call.
+  Starting a new query cancels the previous one; results of a superseded run
+  are dropped. The connection stays usable after a cancelled query.
 - Query vs statement is decided by prefix (`StartsWithKeyword`: `SELECT`,
   `WITH`, `PRAGMA`, `EXPLAIN`, `VALUES`). Queries use `ExecuteReader`,
   anything else `ExecuteNonQuery` and then `RefreshTables`.
@@ -43,7 +55,9 @@ to `src/SatsaviDB`. It uses **engine internals**: `SatsaviConnection.Schema`
 |---|---|---|
 | `Program` | `Program.cs` | `AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont()` |
 | `App` | `App.axaml(.cs)` | Fluent dark theme, DataGrid and AvaloniaEdit styles, creates `MainWindow` |
-| `MainWindow` | `MainWindow.axaml(.cs)` | Connection bar, table/column lists with context menus, SQL editor (`TextEditor`, TSQL highlighting), results grid, CSV export |
+| `MainWindow` | `MainWindow.axaml(.cs)` | Connection bar, table/column lists with context menus, SQL editor (`TextEditor`, TSQL highlighting), Run/Cancel, results grid, CSV export |
+| `DatabaseSession` (internal) | `DatabaseSession.cs` | Owns the connection; serializes background work |
+| `SchemaSnapshot`, `TableSchema`, `ColumnSchema`, `ForeignKeySchema` (internal) | `SchemaSnapshot.cs` | Schema read with `satsavi_master`, `PRAGMA table_info` and `PRAGMA foreign_key_list` |
 | `SchemaDialog` (internal static) | `SchemaDialog.cs` | `PromptAsync` and `ConfirmAsync` modal dialogs |
 | `RelationshipDiagram`, `RelationshipDiagramWindow` (internal) | `RelationshipDiagram.cs` | Canvas of table cards in a 4-column grid with lines for foreign keys |
 
@@ -51,20 +65,23 @@ to `src/SatsaviDB`. It uses **engine internals**: `SatsaviConnection.Schema`
 
 1. Connect: the connection box text (default `:memory:`), Open... (`*.db`,
    `*.satsavi`, `*.satsavi3`) or New... (save picker, `*.satsavi`). Then
-   `new SatsaviConnection(path).Open()`. Failure shows the message in the
+   `DatabaseSession.OpenAsync(path)`. Failure shows the message in the
    status bar.
-2. `RefreshTables` lists `_conn.Schema.Tables` except `satsavi_master`, read
-   directly from the connection's in-memory schema rather than through SQL.
+2. `RefreshTablesAsync` runs `SchemaSnapshot.Read`: table names from
+   `satsavi_master` (`type = 'table'`, names starting with `satsavi_` skipped),
+   then `PRAGMA table_info` and `PRAGMA foreign_key_list` per table.
 3. Selecting a table fills the column list (PK / NOT NULL flags) and runs
    `SELECT * FROM "t" LIMIT 200`.
 4. Run (button, F5, Ctrl/Cmd+Enter) executes the selected text, or the whole
-   editor when nothing is selected. Errors are shown as a one-column grid.
+   editor when nothing is selected, in the background; Cancel stops it before
+   the next row. Errors are shown as a one-column grid.
 5. Context menus build DDL: rename table, add column (the user types the raw
    column definition), drop table (confirmed), rename/drop column (drop
    confirmed), `ALTER COLUMN ... SET/DROP NOT NULL`.
-6. Relationships opens `RelationshipDiagramWindow(_conn.Schema)`. Edges come
-   from `TableInfo.ForeignKeys` (`ParentTable`, `ParentColIdx` or
-   `ParentColName`, falling back to the parent's PK column).
+6. Relationships refreshes the snapshot and opens
+   `RelationshipDiagramWindow(_schema)`. Edges come from
+   `TableSchema.ForeignKeys` (`from` column to `ParentTable`.`ParentColumn`,
+   falling back to the parent's PK column, or column 0).
 
 ## Process-wide state
 
@@ -72,29 +89,29 @@ None in the app. Engine state applies (see `docs/modules/api.md`).
 
 ## Tests
 
-None. Manual check: `dotnet run --project src/SatsaviDB.Desktop`.
+None (no UI test harness). Manual check: `dotnet run --project src/SatsaviDB.Desktop`.
+`DatabaseSession` and `SchemaSnapshot` were exercised on 2026-12-12 by a
+throwaway console harness: work ran off the calling thread, a 200,000-row scan
+was cancelled mid-read, the connection answered the next query, and quoted
+table names and foreign keys were read correctly.
 
 ## How to change it
 
 - **New context-menu action:** add a `MenuItem` in `MainWindow.axaml` and a
   handler in `MainWindow.axaml.cs` that builds SQL with `QuoteIdentifier` and
   calls `ExecuteSchemaCommandAsync`.
-- **Use only the public API** where possible. Every use of `_conn.Schema` or
-  `SatsaviDB.Compiler` types depends on internals and breaks silently when
-  they change.
+- **Use only the public API.** Run every connection call through
+  `DatabaseSession.RunAsync`; never use the connection from the UI thread.
 
 ## Known issues and risks
 
-- **UI freezes on long queries.** Execution is synchronous on the UI thread
-  (`ExecuteQuery`). `ExecuteSchemaCommandAsync` is not actually asynchronous.
-- **Stale schema view.** `RefreshTables` reads the cached `Schema` without
-  running a statement. Changes committed by another process are not shown
-  until some SQL runs and triggers `SatsaviConnection.RefreshReadSnapshot`.
+- **Cancellation granularity.** See invariants: no public interrupt, so only
+  row boundaries are cancellation points.
+- **Engine `PRAGMA` output differs from SQLite.** `table_info` reports
+  lower-cased type names and `foreign_key_list` reports `NOACTION` rather than
+  `NO ACTION` (engine behavior, shown as is).
 - **Prefix-based query detection.** SQL with a leading comment, or DML with
   `RETURNING`, goes through `ExecuteNonQuery` and shows no rows.
-- **Internal coupling.** Depends on `InternalsVisibleTo("SatsaviDB.Desktop")`
-  and internal compiler types (`MainWindow.TableList_SelectionChanged`,
-  `RelationshipDiagram.SetSchema`).
 - **`FormatSql` is cosmetic.** Regex replace of `" KW "` with newline
   prefixes, including inside string literals.
 - The column menu's `ALTER TABLE ... ALTER COLUMN ... SET/DROP NOT NULL`
