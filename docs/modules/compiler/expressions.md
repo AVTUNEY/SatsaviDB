@@ -26,6 +26,8 @@ every statement compiler and by Planning's SELECT emitters.
   the result feeds NOT, AND, OR or CASE, or is projected as a value. `IS`/`IS NOT` never yield NULL
   (`EmitIsComparison`). `AND`/`OR` use `Opcode.And`/`Opcode.Or` on fully
   evaluated operands (no short-circuit in value form).
+- Simple `CASE x WHEN y` uses `=` semantics: a NULL operand or WHEN value
+  never matches (`CompileCase` jumps past the branch on `IsNull` before `Ne`).
 - `IN (list)`: NULL lhs -> NULL; match -> 1 (0 if NOT); no match with a NULL
   in the list -> NULL; else 0 (1 if NOT). Lists of 4 or more constants build
   an ephemeral set once per statement (`EphAdd`/`EphHas`), otherwise a chain
@@ -138,9 +140,6 @@ from SQLite.
   `SELECT (SELECT name FROM p WHERE p.id = c.pid) FROM c` returns c.name.
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
-- Simple `CASE x WHEN NULL` matches NULL: `CompileCase` uses
-  `Ne condReg, next, whenReg` (observed `CASE NULL WHEN NULL THEN 'match'`
-  -> `match`).
 - No comparison affinity: observed `TEXT` column '5' `= 5` -> 0 (SQLite 1).
 - NOCASE via `lower()` applies to arithmetic and numeric comparisons:
   observed for `n INTEGER COLLATE NOCASE` = 9, `n < 10` -> 0 and `n + 1`
