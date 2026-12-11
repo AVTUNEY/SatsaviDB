@@ -44,4 +44,39 @@ internal static partial class DmlCompiler
 
         return false;
     }
+
+    private readonly record struct DmlLimit(bool Active, int LimitReg, int CountReg, int OffsetReg, bool HasOffset);
+
+    private static DmlLimit EmitLimitSetup(Expr? limit, Expr? offset, CompileContext ctx, VdbeBuilder b)
+    {
+        if (limit == null)
+            return default;
+        int limitReg = ctx.AllocTemp();
+        ExprCompiler.Compile(limit, limitReg, ctx);
+        int zeroReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, zeroReg);
+        int nonNegative = b.MakeLabel();
+        b.AddOp3(Opcode.Ge, limitReg, nonNegative, zeroReg);
+        b.AddOp2(Opcode.Null, 0, limitReg);
+        b.ResolveLabel(nonNegative);
+        int countReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, countReg);
+        int offsetReg = 0;
+        if (offset != null)
+        {
+            offsetReg = ctx.AllocTemp();
+            ExprCompiler.Compile(offset, offsetReg, ctx);
+        }
+        return new DmlLimit(true, limitReg, countReg, offsetReg, offset != null);
+    }
+
+    private static void EmitLimitCheck(DmlLimit limit, int skipRowLabel, int exitLabel, VdbeBuilder b)
+    {
+        if (!limit.Active)
+            return;
+        if (limit.HasOffset)
+            b.AddOp3(Opcode.IfPos, limit.OffsetReg, skipRowLabel, 1);
+        b.AddOp3(Opcode.Ge, limit.CountReg, exitLabel, limit.LimitReg);
+        b.AddOp2(Opcode.AddImm, limit.CountReg, 1);
+    }
 }

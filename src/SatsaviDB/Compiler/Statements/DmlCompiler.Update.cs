@@ -151,15 +151,7 @@ internal static partial class DmlCompiler
         }
 
         bool needsSort = upd.OrderBy != null && upd.OrderBy.Count > 0;
-        int limitReg = -1;
-        int limitCountReg = -1;
-        if (upd.Limit != null)
-        {
-            limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(upd.Limit, limitReg, ctx);
-            limitCountReg = ctx.AllocTemp();
-            b.AddOp2(Opcode.Integer, 0, limitCountReg);
-        }
+        var limit = EmitLimitSetup(upd.Limit, upd.Offset, ctx, b);
 
         if (needsSort)
         {
@@ -209,11 +201,8 @@ internal static partial class DmlCompiler
             b.AddOp3(Opcode.SorterData, sorterCur, rowidReg, 1);
             b.AddOp3(Opcode.SeekRowid, cursor, sortEnd, rowidReg);
 
-            if (limitReg >= 0)
-            {
-                b.AddOp3(Opcode.Ge, limitCountReg, sortEnd, limitReg);
-                b.AddOp2(Opcode.AddImm, limitCountReg, 1);
-            }
+            int sortSkip = b.MakeLabel();
+            EmitLimitCheck(limit, sortSkip, sortEnd, b);
 
             int nCols2 = upd.Sets.Count > 0 ? upd.Sets.Count : 1;
             int nUpdCols2 = table?.Columns.Count ?? nCols2;
@@ -283,6 +272,7 @@ internal static partial class DmlCompiler
             if (upd.Returning != null && upd.Returning.Count > 0)
                 EmitReturningFromRegs(upd.Returning, newRowBase2, nUpdCols2, rowidReg, table, ctx, b);
 
+            b.ResolveLabel(sortSkip);
             b.AddOp2(Opcode.SorterNext, sorterCur, sortLoop);
             b.ResolveLabel(sortEnd);
         }
@@ -405,7 +395,7 @@ internal static partial class DmlCompiler
                     ExprCompiler.Compile(upd.Where, condRegU, ctx);
                     b.AddOp2(Opcode.IfNot, condRegU, exitLU);
                 }
-                if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, exitLU, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+                EmitLimitCheck(limit, exitLU, exitLU, b);
                 if (canUseRowidFastUpdate)
                 {
                     EmitRowidFastUpdateBody(upd, b, ctx, table!, cursor, rowidReg, newRowBase, nUpdCols, recReg);
@@ -461,11 +451,7 @@ internal static partial class DmlCompiler
                 b.AddOp3(Opcode.RowidListRead, rangeUpdateRowidsReg, drainEndLU, updateRowidReg);
                 int seekSkipLU = b.MakeLabel();
                 b.AddOp3(Opcode.SeekRowid, cursor, seekSkipLU, updateRowidReg);
-                if (limitReg >= 0)
-                {
-                    b.AddOp3(Opcode.Ge, limitCountReg, drainEndLU, limitReg);
-                    b.AddOp2(Opcode.AddImm, limitCountReg, 1);
-                }
+                EmitLimitCheck(limit, seekSkipLU, drainEndLU, b);
                 EmitUpdateBody();
                 b.ResolveLabel(seekSkipLU);
                 b.AddOp2(Opcode.Goto, 0, drainTopLU);
@@ -525,7 +511,7 @@ internal static partial class DmlCompiler
                         ExprCompiler.Compile(upd.Where, condRegU2, ctx);
                         b.AddOp2(Opcode.IfNot, condRegU2, skipLU);
                     }
-                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, scanEndLU2, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+                    EmitLimitCheck(limit, skipLU, scanEndLU2, b);
 
                     EmitUpdateBody();
 
@@ -555,7 +541,7 @@ internal static partial class DmlCompiler
                         ExprCompiler.Compile(upd.Where, condRegU2, ctx);
                         b.AddOp2(Opcode.IfNot, condRegU2, skipLU);
                     }
-                    if (limitReg >= 0) { b.AddOp3(Opcode.Ge, limitCountReg, drainEndLU2, limitReg); b.AddOp2(Opcode.AddImm, limitCountReg, 1); }
+                    EmitLimitCheck(limit, skipLU, drainEndLU2, b);
 
                     EmitUpdateBody();
 
@@ -594,16 +580,13 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condReg, skipLabel);
                 }
 
-                if (limitReg >= 0)
-                {
-                    int doneLabel = b.MakeLabel();
-                    b.AddOp3(Opcode.Ge, limitCountReg, doneLabel, limitReg);
-                    b.AddOp2(Opcode.AddImm, limitCountReg, 1);
-                }
+                int rowSkipLabel = b.MakeLabel();
+                EmitLimitCheck(limit, rowSkipLabel, endLabel, b);
 
                 EmitUpdateBody();
 
                 if (upd.Where != null) b.ResolveLabel(skipLabel);
+                b.ResolveLabel(rowSkipLabel);
 
                 for (int fi = fromActualCursors.Count - 1; fi >= 0; fi--)
                 {
@@ -781,6 +764,11 @@ internal static partial class DmlCompiler
         if (columnIndex < 0 || columnIndex == table.PkColumnIndex ||
             table.Columns[columnIndex].NotNull)
             return false;
+        for (int i = 0; i < columnIndex; i++)
+        {
+            if (table.Columns[i].DefaultExpr != null)
+                return false;
+        }
 
         string column = upd.Sets[0].Col;
         if (string.Equals(column, "rowid", StringComparison.OrdinalIgnoreCase) ||

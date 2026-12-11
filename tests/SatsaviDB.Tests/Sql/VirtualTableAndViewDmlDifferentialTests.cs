@@ -52,6 +52,20 @@ public sealed class VirtualTableAndViewDmlDifferentialTests
     }
 
     [Fact]
+    public void DeleteFromFts_RemovesEveryMatchingDocument()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE VIRTUAL TABLE f USING fts5(b)",
+            "INSERT INTO f(b) VALUES('a'), ('b'), ('c'), ('d')",
+            "DELETE FROM f WHERE b <> 'a'",
+            "SELECT rowid, b FROM f ORDER BY rowid",
+            "INSERT INTO f(b) VALUES('x'), ('y'), ('z')",
+            "DELETE FROM f",
+            "SELECT count(*) FROM f",
+            "PRAGMA integrity_check");
+    }
+
+    [Fact]
     public void PositionalInsertIntoFts_FillsTheDeclaredColumns()
     {
         SqliteScriptDifferential.AssertSameTranscript(

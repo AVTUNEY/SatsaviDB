@@ -102,6 +102,15 @@ Called by `SqlStatementCompiler.Compile`.
   (`CompileVirtualTableUpdate`) collects the new rows (columns plus rowid) into ephemeral cursor 91 and
   then writes each with `Insert` at its rowid, which replaces the document; the FTS5 hidden column cannot
   be assigned.
+- UPDATE/DELETE `LIMIT n OFFSET m` follow SQLite built with SQLITE_ENABLE_UPDATE_DELETE_LIMIT (the
+  `sqlite3` CLI; the test reference library rejects the syntax): rows are counted after WHERE, the first
+  `m` are skipped (`IfPos`), then `n` are changed; a negative LIMIT means no limit
+  (`DmlCompiler.EmitLimitSetup` / `EmitLimitCheck`).
+- A full-scan DELETE re-seeks past the deleted rowid (`SeekGT`) instead of calling `Next` after `Delete`,
+  which skipped the row after every deleted one; FTS5/R-tree cursors still use `Next`.
+- The single-column UPDATE patch (`PatchRecord`) pads a record written before `ALTER TABLE ADD COLUMN`
+  with NULLs up to the patched column; the compiler uses the patch only when no earlier column has a
+  DEFAULT (`CanUseSingleColumnRecordPatch`), since padding would otherwise store NULL over a default.
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
@@ -217,5 +226,3 @@ All "observed" items were reproduced with the built library.
   passes only the schema name). `ATTACH` with a non-literal file name
   attaches `""` (`SqlStatementCompiler.CompileAttach`). `VACUUM` ignores
   its schema; `VACUUM INTO` is rejected.
-- `DELETE ... ORDER BY ... LIMIT n OFFSET m` ignores the OFFSET (observed:
-  `LIMIT 2 OFFSET 1` deleted the first two rows).
