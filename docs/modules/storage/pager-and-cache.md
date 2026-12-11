@@ -106,7 +106,7 @@ takes EXCLUSIVE, checkpoints the WAL (mode 0), fsyncs, copies the file in
 | Capacity | `_nMax` default 2,000; `SatsaviConnection` sets `_pageCacheSizePages` (default 2,000) via `BTree.SetCacheSize`; `SetCacheSize` evicts down to the new limit when purgeable |
 | Eviction | LRU of clean, unpinned pages; recycled `PgHdr` reused via `PrepareForReuse` |
 | Invalidation | `Pager.ClearCache` (snapshot change, checkpoint), `InvalidateCachedPage`, `TryInvalidateIncrementalWalPages`, `Truncate` |
-| Buffers | Page data rented from `ArrayPool<byte>.Shared` and returned on drop/clear (`PgHdr.Return`) |
+| Buffers | Page data rented from `ArrayPool<byte>.Shared` and returned on drop/clear (`PgHdr.Return`, no clearing). `PCache.Fetch` zeroes `Data` of every new or recycled header before handing it out, because `ArrayPool<byte>.Shared` is process-wide and an in-memory pager never reads a page it has not written |
 | Thread-safety | None. Every member is unsynchronized; one connection (one pager) must be used by one thread at a time. Only the metric counters on `Pager` use `Interlocked` |
 | Stats | `NHit`, `NMiss`, `NWrite`, evictions, dirty count (`GetOperationalMetrics`) |
 
@@ -116,11 +116,17 @@ takes EXCLUSIVE, checkpoints the WAL (mode 0), fsyncs, copies the file in
 |-------|-------|-----------|-------|
 | `PagerCrashInjection.s_shouldCrash` | Test predicate | `PagerCrashInjection.Clear` | Global to the process: when set, every pager in the process can throw, and `Wal.Write`/`WriteBatch` switch to split header/data writes |
 
-Everything else in the pager is per instance.
+Everything else in the pager is per instance. Page buffers come from the
+process-wide `ArrayPool<byte>.Shared` and are returned with their contents
+intact; the zeroing in `PCache.Fetch` is what keeps one database's page bytes
+from appearing in another. Before it existed, a new `:memory:` database could
+read page 1 of a recently closed file database as its own `satsavi_master`
+(PLAN W1.1; `CrossDatabaseStateIsolationTests`).
 
 ## Tests
 
 `tests/SatsaviDB.Tests/Storage/PageCacheLifecycleTests.cs`,
+`tests/SatsaviDB.Tests/Concurrency/CrossDatabaseStateIsolationTests.cs`,
 `PageCacheTinyCacheDatabaseTests.cs`, `MemoryDatabaseStorageTests.cs`;
 `tests/SatsaviDB.Tests/Durability/PagerCrashInjectionTests.cs`,
 `PagerCrashRecoveryTests.cs`, `StorageRecoveryTests.cs`,
