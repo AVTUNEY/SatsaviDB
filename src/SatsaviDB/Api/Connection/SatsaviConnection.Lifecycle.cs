@@ -216,9 +216,6 @@ public sealed partial class SatsaviConnection
     {
         if (!_open) return;
         InvalidateFtsCaches();
-        // Closing is best-effort cleanup. Explicit Rollback() reports failures to
-        // the caller, while transaction disposal records and suppresses them so
-        // the remaining handles and process locks are still released.
         _currentTransaction?.Dispose();
         try
         {

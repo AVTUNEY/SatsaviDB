@@ -31,12 +31,17 @@ after this connection's own DDL, schema reloads and maintenance ops);
 first tries three shortcuts: TCL (`TryExecuteTclDirectNonQuery`),
 `PRAGMA cache_size` (`TryExecutePragmaDirectNonQuery`) and multi-statement
 scripts (`TryExecuteScriptNonQuery`). After success,
-`InvalidateCachesAfterExecution` bumps the data version, clears FTS and result
-caches, and on DDL clears plan caches and records the own schema cookie.
+`InvalidateCachesAfterExecution` clears FTS caches after data writes, and after
+DDL records the own schema cookie (`ObserveOwnSchemaCookie`; the compiler has
+already applied the DDL to the in-memory schema, so the next statement must not
+discard and reload it) and clears plan caches.
 
 **Dispose** (`Dispose`): JSON document cache, `Close` (disposes the active
 transaction, i.e. rolls back; releases writer ownership; closes the B-tree;
-releases the environment), plan cache. Cleanup failures are reported as
+releases the environment), plan cache. Closing is best-effort: an explicit
+`Rollback()` reports failures to the caller, while transaction disposal inside
+`Close` records and suppresses them so the remaining handles and process locks
+are still released. Cleanup failures are reported as
 `SatsaviDiagnosticKind.CleanupFailed`, never thrown.
 
 ### Statement classification

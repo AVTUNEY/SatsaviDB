@@ -448,17 +448,10 @@ public sealed class SatsaviCommand : IDisposable
             return;
 
         if (dataAffecting)
-        {
-            var connection = executionConnection ?? Connection;
-            connection?.NoteDataChange();
-            connection?.InvalidateFtsCaches();
-        }
+            (executionConnection ?? Connection)?.InvalidateFtsCaches();
 
         if (planAffecting)
         {
-            // The compiler has already applied this connection's DDL to its
-            // in-memory schema. Mark the committed cookie as observed so the
-            // next statement does not discard and reload that same schema.
             var connection = executionConnection ?? Connection;
             connection?.ObserveOwnSchemaCookie();
             connection?.ClearQueryPlanCache();

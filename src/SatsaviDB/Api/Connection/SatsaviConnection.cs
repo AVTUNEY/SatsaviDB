@@ -35,7 +35,6 @@ public sealed partial class SatsaviConnection : IDisposable
     private string? _openedDataSource;
     private int _activeOperation;
     private int _operationLeaseSequence;
-    private long _dataChangeVersion;
     private CountingVfsMetrics? _storageIoMetrics;
     private IVirtualFileSystem? _openedVfs;
     private DatabaseEnvironment? _databaseEnvironment;
@@ -890,8 +889,6 @@ public sealed partial class SatsaviConnection : IDisposable
     }
 
     internal ExecutionMemoryBudget ExecutionMemory => _executionMemory;
-    internal long DataChangeVersion => _dataChangeVersion;
-    internal void NoteDataChange() => _dataChangeVersion++;
     internal long StorageCacheClearCount => _btree?.CacheClearCount ?? 0;
     internal bool TryTakeCachedNextRowid(uint rootPage, out long rowid)
     {

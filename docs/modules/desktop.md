@@ -15,10 +15,9 @@ package.
 `Avalonia.Themes.Fluent`, `Avalonia.Controls.DataGrid`,
 `Avalonia.Fonts.Inter`) and `Avalonia.AvaloniaEdit` 12.0.0. Project reference
 to `src/SatsaviDB`. It uses only the public API (`SatsaviConnection`,
-`SatsaviCommand`, `SatsaviDataReader`); schema comes from SQL. It builds with
-the `[assembly: InternalsVisibleTo("SatsaviDB.Desktop")]` line removed from
-`src/SatsaviDB/Properties/AssemblyInfo.cs` (checked 2026-12-12), so that line
-can be deleted. Included in `SatsaviDB.slnx`. Nothing depends on it.
+`SatsaviCommand`, `SatsaviDataReader`); schema comes from SQL. The engine
+grants it no `InternalsVisibleTo`. Included in `SatsaviDB.slnx`. Nothing
+depends on it.
 
 ## Invariants
 
