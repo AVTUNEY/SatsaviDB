@@ -109,10 +109,13 @@ public sealed partial class SatsaviConnection
         return CompileStatement(sql, sql);
     }
 
+    internal long PlanGeneration { get; private set; }
+
     internal void ClearQueryPlanCache()
     {
         _queryPlanCache.Clear();
         ClearLastExactSelectCache();
+        PlanGeneration++;
     }
 
     private SatsaviStatement RentCachedStatement(Vdbe cachedVdbe)

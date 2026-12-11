@@ -17,6 +17,7 @@ namespace SatsaviDB;
 public sealed class SatsaviCommand : IDisposable
 {
     private SatsaviStatement? _compiled;
+    private long _compiledPlanGeneration;
     private SatsaviDataReader? _cachedReader;
     private bool _disposed;
     private bool _isDdlStatement;
@@ -131,6 +132,7 @@ public sealed class SatsaviCommand : IDisposable
         ReleaseReader();
         ReleaseCompiled();
         _compiled = Connection!.Prepare(CommandText);
+        _compiledPlanGeneration = Connection.PlanGeneration;
     }
 
     /// <summary>
@@ -632,7 +634,7 @@ public sealed class SatsaviCommand : IDisposable
         var snapshotRc = Connection!.RefreshReadSnapshot(out var schemaChanged);
         if (snapshotRc != ResultCode.OK)
             throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}");
-        if (schemaChanged)
+        if (schemaChanged || _compiledPlanGeneration != Connection.PlanGeneration)
             ReleaseCompiled();
         if (_compiled == null)
             Prepare();

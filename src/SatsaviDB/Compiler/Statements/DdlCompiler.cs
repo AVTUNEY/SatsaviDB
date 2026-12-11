@@ -24,12 +24,12 @@ internal static class DdlCompiler
 
     private static void CompileCreateTable(CreateTableStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
+        bool createsTable = EnsureTableNameAvailable(ct, schema);
+
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
-        bool createsTable = !ct.IfNotExists ||
-            schema.FindTable(ct.Table, ct.Schema ?? "main") == null;
         if (createsTable)
         {
 
@@ -350,10 +350,38 @@ internal static class DdlCompiler
         b.SetNumCols(0);
     }
 
+    private static bool EnsureTableNameAvailable(CreateTableStmt ct, DatabaseSchema schema)
+    {
+        var existing = schema.FindTableInSchema(ct.Table, ct.Schema ?? "main");
+        if (existing != null)
+        {
+            if (ct.IfNotExists)
+                return false;
+            string kind = existing.IsView ? "view" : "table";
+            throw new SatsaviDB.SatsaviException($"{kind} {ct.Table} already exists", ResultCode.Error);
+        }
+
+        if (schema.FindIndex(ct.Table) != null)
+            throw new SatsaviDB.SatsaviException($"there is already an index named {ct.Table}", ResultCode.Error);
+
+        return true;
+    }
+
+    private static bool EnsureIndexNameAvailable(CreateIndexStmt ci, DatabaseSchema schema)
+    {
+        if (schema.FindTableInSchema(ci.Index, ci.Schema ?? "main") != null)
+            throw new SatsaviDB.SatsaviException($"there is already a table named {ci.Index}", ResultCode.Error);
+
+        if (schema.FindIndex(ci.Index) == null)
+            return true;
+        if (ci.IfNotExists)
+            return false;
+        throw new SatsaviDB.SatsaviException($"index {ci.Index} already exists", ResultCode.Error);
+    }
+
     private static void CompileCreateIndex(CreateIndexStmt ci, VdbeBuilder b, DatabaseSchema schema)
     {
-
-        if (ci.IfNotExists && schema.FindIndex(ci.Index) != null)
+        if (!EnsureIndexNameAvailable(ci, schema))
         {
             b.AddOp0(Opcode.Halt);
             b.SetNumCols(0);

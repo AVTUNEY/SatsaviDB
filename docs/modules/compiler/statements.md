@@ -20,6 +20,13 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 
 ## Invariants
 
+- Object names are checked before any opcode is emitted, matching SQLite's messages
+  (`DdlCompiler.EnsureTableNameAvailable`, `EnsureIndexNameAvailable`): an existing table or view in the
+  same schema fails with "table X already exists" / "view X already exists" unless IF NOT EXISTS; a
+  name taken by an index fails with "there is already an index named X" even with IF NOT EXISTS; CREATE
+  INDEX on a table name fails with "there is already a table named X"; a duplicate index fails with
+  "index X already exists" unless IF NOT EXISTS. Table lookup is schema-scoped
+  (`DatabaseSchema.FindTableInSchema`); indexes are one namespace. Pinned by `SchemaNameCollisionTests`.
 - Write statements start with `Opcode.Transaction` P2=1
   (`CompileCreateTable`, `CompileDropTable`, `CompileCreateIndex`,
   `CompileDropIndex`, `CompileAlterTable`, `CompileInsert`, `ANALYZE`,
@@ -103,10 +110,6 @@ transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format in
 
 All "observed" items were reproduced with the built library.
 
-- Duplicate `CREATE TABLE` (no IF NOT EXISTS) is accepted: the schema entry
-  is replaced and a second catalog row is written. The database then fails
-  to open with `Malformed schema: duplicate table 't'` (observed). SQLite
-  raises "table t already exists".
 - Failed DDL leaves schema changes behind: `CREATE TABLE s(a FOO) STRICT`
   throws after `AddTable`, and a later `SELECT * FROM s` returns the
   `satsavi_master` rows (RootPage 0 falls back to page 1). Observed.

@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors, 41 warnings (all in tests) |
-| Full test suite | 1,695 / 1,699 passed at `9b42b06`; failures listed under W1 |
+| Full test suite | 1,695 / 1,699 at `9b42b06`; 1,715 / 1,715 on `fix/data-integrity` (W1.1 is intermittent) |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | None. Package publication blocked |
@@ -19,7 +19,9 @@ done, deferred (needs approval).
 
 | ID | Item | Status | Acceptance |
 |---|---|---|---|
-| W0.1 | Duplicate `CREATE TABLE t` (no IF NOT EXISTS) succeeds and writes a second catalog row; the database then fails to open ("Malformed schema: duplicate table 't'"). `DdlCompiler.CompileCreateTable`. Verified with the CLI | not started | Second CREATE fails with SQLite's error; file reopens; regression + differential test |
+| W0.1 | Duplicate `CREATE TABLE`/`CREATE VIEW`/`CREATE INDEX` and cross-kind name collisions were accepted and wrote a second catalog row, making the database unopenable. Fixed: SQLite-equivalent name checks in `DdlCompiler`; commands now recompile after their own connection's DDL (`PlanGeneration`), so a re-executed CREATE cannot bypass the check | done (`fix/data-integrity`) | Second CREATE fails with SQLite's error; file reopens; regression + differential test |
+| W0.7 | `TEMP`/`TEMPORARY` is parsed but ignored: temp tables are written to the main file catalog and persist; a temp table shadowing a main table made the file unopenable (now rejected with "table t already exists" by W0.1; SQLite allows it) | not started | Temp schema implemented or TEMP rejected explicitly; reopen + differential tests |
+| W0.8 | Failed DDL leaves schema changes behind: `CREATE TABLE s(a FOO) STRICT` throws after `AddTable`; later `SELECT * FROM s` returns `satsavi_master` rows (`docs/modules/compiler/statements.md`) | not started | Failed DDL leaves schema and catalog unchanged; test |
 | W0.2 | Schema objects lost on reopen: triggers never persisted (`TriggerCompiler.Compile` emits only `Halt`); ALTER TABLE updates only in-memory schema; views saved but `LoadSchema` reads only `table`/`index` rows; FTS tables memory-only (`docs/modules/compiler/schema.md`) | not started | Reopen tests for every DDL kind; `integrity_check` ok |
 | W0.3 | Partial and expression indexes return wrong rows: index access paths ignore `WhereExpr` (`LogicalPhysicalPlanBuilder.TryBuildIndexAccessPath`, `TryBuildOrderingIndexScan`, `TryBuildGroupingOrderedAccessPath`); `CompileCreateIndex` stores column 0 for expression columns | not started | Differential tests for partial/expression indexes under WHERE, ORDER BY, GROUP BY |
 | W0.4 | Explicit NULL in a column with DEFAULT reads back as the default (`ExprCompiler.Compile`, `ExprKind.Column`) | not started | Differential test |
@@ -36,6 +38,7 @@ done, deferred (needs approval).
 | W1b.4 | FK actions do not parse: `ON DELETE CASCADE` → parse error (keywords matched as identifiers in `ParseInlineConstraint`/`ParseTableConstraint`); `PRAGMA foreign_keys` always reports 1 | not started |
 | W1b.5 | `CREATE TABLE … AS SELECT` ignores aggregates, DISTINCT, ORDER BY, LIMIT; FROM-subquery throws `NullReferenceException` and leaves the table in the schema | not started |
 | W1b.6 | Parser: trailing garbage accepted (`ParseOne` no EOF check); `VACUUM INTO` does a plain VACUUM; `x BETWEEN 1+1 AND 9` parse error; integers beyond `long` become 0; `END TRANSACTION` rejected | not started |
+| W1b.8 | Identifiers are case-folded to lower case everywhere (`SELECT 1 AS Qz` returns column `qz`; SQLite keeps `Qz`); error messages and result column names differ in case. `SchemaNameCollisionTests` compares messages case-insensitively via `IdentifierCaseFoldingGap` until fixed | not started |
 | W1b.7 | FTS `NOT` / `-` queries return no rows; simple `CASE NULL WHEN NULL` matches | not started |
 
 Acceptance for every W1b item: SQLite differential test first (fails before, passes after), entry removed from
@@ -46,7 +49,7 @@ Acceptance for every W1b item: SQLite differential test first (fails before, pas
 | ID | Item | Status | Acceptance |
 |---|---|---|---|
 | W1.1 | Cross-database state leak: a `:memory:` connection reads a `satsavi_master` row (`users`, rootpage 0) written by `SchemaCorruptionTests` into a different file database. Reproduces about 1 in 3 runs of `--filter "FullyQualifiedName~CommandParameterContractTests\|FullyQualifiedName~SchemaCorruptionTests"`; passes alone. Strongest lead (reproduced separately): `VdbeMem.SerialGet` sets `MemFlags.Null` without `Release`, so the Mem keeps its old `Z` buffer but loses the not-owned flag; the next text is copied into that buffer, which can be a shared entry of the thread-static `s_shortTextCache`. Repro: reader A on 'aa', connection B on the same thread scans 'aa', NULL, 'zz' → `readerA.GetString(0)` returns 'zz'. Same pattern in `Opcode.SoftNull`, `Vdbe.CloneTemplate`, `PrepareBlobWrite`, `ExecuteMakeRecord`. Not yet proven to be the `satsavi_master` failure — see `docs/modules/execution/statement-lifecycle-and-pooling.md` | not started | Root cause documented; deterministic regression test that fails before the fix; 20 consecutive full-suite runs green |
-| W1.2 | Immutable fixture `tests/SatsaviDB.Tests/Fixtures/v1.0/basic.satsavi` was deleted by restructure commit `64eab07` because `.gitignore` still allows only `SatsaviDB.Tests/Fixtures/**`. Restore bytes from `22e2c08` (SHA-256 `e80e5205…` matches `manifest.json`); fix the `.gitignore` negation to `tests/SatsaviDB.Tests/Fixtures/**/*.satsavi` | not started | `FileFormatCompatibilityTests` passes; `git check-ignore` no longer matches the fixture |
+| W1.2 | Immutable fixture `basic.satsavi` was deleted by restructure commit `64eab07` (stale `.gitignore` negation). Restored byte-for-byte from `22e2c08` (SHA-256 `e80e5205…` matches manifest); negation fixed to `tests/SatsaviDB.Tests/Fixtures/**/*.satsavi` | done (`fix/data-integrity`) | `FileFormatCompatibilityTests` passes; `git check-ignore` no longer matches the fixture |
 | W1.3 | `docs/public-api-manifest.txt` was never committed | done (docs change) | `PublicApiSurfaceTests` 4/4 |
 | W1.4 | Re-enable `production-gates` and get every job green after the src/tests/tools restructure | not started | All jobs green on `main`; nightly schedule running |
 | W1.5 | Decide fate of `QueryResultCache`, `ResultSetCache` and public `GlobalConfig.EnableResultCache` (written/invalidated but never read for lookups). Never referenced at all: `HybridPageCache`, `UnmanagedPageCache`, `UnmanagedMemoryPool`, `MemoryJournal`, `StatementCache`, `MemValuePool`, `SatsaviParameterPool`, `TableAnalyzer`, `ComparerCache`, `ByteArrayPoolHelper`; global `QueryPlanCache` cleared but never filled (`docs/modules/infrastructure.md`). None is keyed by database. Also ~13 never-read `GlobalConfig` properties, write-only `StatisticsRegistry`, uncalled `ExternalSorter.GetOptimalHeapSize` (`docs/modules/api.md`) | not started | Removed or wired with per-database keys; public API change approved if needed |

@@ -22,6 +22,9 @@ tests and benchmarks.
 
 ## Invariants
 
+- A command never re-executes a program compiled against an older schema: `SatsaviCommand.Prepare`
+  records `SatsaviConnection.PlanGeneration`; `EnsureCompiled` releases the compiled statement when it
+  differs (`SchemaNameCollisionTests.ReexecutingSameCreate*`).
 - One operation at a time per connection. `SatsaviConnection.EnterOperation`
   does a CAS on `_activeOperation` and throws `InvalidOperationException`
   ("Concurrent operations on one SatsaviConnection are not supported") when
@@ -92,7 +95,9 @@ wrapped as `ResultCode.IoErr` with `Operation = "open"`.
 **Execute** (`SatsaviCommand`): `EnterOperation` then, if
 `RequiresWriterOwnership()` (text starts with INSERT/UPDATE/DELETE/CREATE/DROP/
 ALTER), `EnterWriterGate`; then `EnsureCompiled` calls
-`SatsaviConnection.RefreshReadSnapshot` and recompiles if the schema changed;
+`SatsaviConnection.RefreshReadSnapshot` and recompiles if another connection changed the schema or this
+connection's `PlanGeneration` moved since the command was prepared (`ClearQueryPlanCache` increments it
+after this connection's own DDL, schema reloads and maintenance ops);
 `Prepare` uses the per-connection plan cache for non-mutation SQL
 (`SatsaviConnection.Preparation.cs`, `PrepareWithPlanCache`). `ExecuteNonQuery`
 first tries three shortcuts: TCL (`TryExecuteTclDirectNonQuery`),

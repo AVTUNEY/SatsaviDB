@@ -29,6 +29,16 @@ internal class DatabaseSchema
         return null;
     }
 
+    public TableInfo? FindTableInSchema(string name, string schemaName)
+    {
+        bool isMain = string.Equals(schemaName, "main", StringComparison.OrdinalIgnoreCase);
+        string key = isMain ? name : $"{schemaName}.{name}";
+        return _tables.TryGetValue(key, out var table) &&
+               string.Equals(table.Schema, schemaName, StringComparison.OrdinalIgnoreCase)
+            ? table
+            : null;
+    }
+
     public void AddTable(TableInfo t) { _tables[t.Name] = t; SchemaVersion++; }
 
     public void RemoveTable(string name, string schema = "main")
