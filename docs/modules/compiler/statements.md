@@ -39,8 +39,14 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   `satsavi_master` (or `schema.satsavi_master` for attached DBs), written only
   through `CatalogWriter` (`InsertRow`, `DeleteRow`, `UpdateRow`, which
   rewrites a row in place and keeps its rowid and rootpage). `sql` is
-  `SchemaSqlRewriter.TrimStatementText(Statement.OriginalSql)` (trailing `;`
-  removed) or a reconstruction when no source text exists. Row kinds follow
+  `SchemaSqlRewriter.CatalogStatementText(Statement.OriginalSql)` or a
+  reconstruction when no source text exists. Like SQLite it is
+  `CREATE [UNIQUE] [VIRTUAL] TABLE|INDEX|VIEW|TRIGGER ` followed by the source
+  text from the object name on: `IF NOT EXISTS` and a `main.` qualifier are
+  dropped, trailing `;` removed (an index keeps the whitespace before its `;`,
+  as SQLite does). Text with `TEMP` or another schema qualifier falls back to
+  `TrimStatementText`. Rows written by older builds keep their text and load
+  unchanged. Row kinds follow
   SQLite (ADR-0005): `table` (rootpage 0 for `CREATE VIRTUAL TABLE`),
   `index`, `view` (rootpage 0), `trigger` (rootpage 0, `tbl_name` = target).
 - DDL mutates `DatabaseSchema` during compilation, not execution, but only

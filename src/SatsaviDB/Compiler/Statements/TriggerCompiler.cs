@@ -30,7 +30,7 @@ internal static class TriggerCompiler
         if (ct.OriginalSql == null)
             throw new SatsaviException("CREATE TRIGGER requires its source text", ResultCode.Error);
 
-        string sql = SchemaSqlRewriter.TrimStatementText(ct.OriginalSql);
+        string sql = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql);
         var trigger = SchemaObjectFactory.CreateTrigger(ct, sql);
         trigger.Table = table.Name;
 

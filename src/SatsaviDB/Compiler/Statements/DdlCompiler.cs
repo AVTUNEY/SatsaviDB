@@ -55,7 +55,7 @@ internal static partial class DdlCompiler
 
         if (createsTable)
         {
-            string sqlText = SchemaSqlRewriter.TrimStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
+            string sqlText = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
             var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText);
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: true);
 
@@ -205,7 +205,7 @@ internal static partial class DdlCompiler
         }
 
         idx.WhereExpr = ci.Where;
-        string idxSql = SchemaSqlRewriter.TrimStatementText(ci.OriginalSql ?? ReconstructCreateIndexSql(ci));
+        string idxSql = SchemaSqlRewriter.CatalogStatementText(ci.OriginalSql ?? ReconstructCreateIndexSql(ci));
         idx.Sql = idxSql;
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
