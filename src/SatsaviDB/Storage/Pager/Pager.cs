@@ -73,6 +73,8 @@ internal sealed class Pager : IDisposable
     private Wal? _wal;
     private Func<Wal, SyncFlags, ResultCode>? _walGroupCommit;
     private Func<bool>? _sharedWithLocalConnections;
+    private bool _walSnapshotMovedDuringLock;
+    private const int MaxWalReaderRegistrationAttempts = 100;
     private WalReaderRegistration? _walReaderSnapshot;
     private long _checkpointAttempts;
     private long _checkpointCompletions;
@@ -229,8 +231,8 @@ internal sealed class Pager : IDisposable
 
         if (_wal != null && _walReaderSnapshot == null)
         {
-            try { _walReaderSnapshot = _wal.RegisterReaderSnapshot(_busyTimeoutMs); }
-            catch (SatsaviException ex) { rc = (ResultCode)ex.SatsaviErrorCode; goto fail; }
+            rc = RegisterCurrentWalReader();
+            if (rc != ResultCode.OK) goto fail;
         }
 
         if (_journalMode != JournalMode.Off && _journalMode != JournalMode.Memory && _journalMode != JournalMode.Wal)
@@ -248,6 +250,33 @@ internal sealed class Pager : IDisposable
     fail:
         UnlockDb(LockType.None);
         return rc;
+    }
+
+    private ResultCode RegisterCurrentWalReader()
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { _walReaderSnapshot = _wal!.RegisterReaderSnapshot(_busyTimeoutMs); }
+            catch (SatsaviException ex) { return (ResultCode)ex.SatsaviErrorCode; }
+
+            if (!_wal.PublishedStateMovedPastSnapshot())
+                return ResultCode.OK;
+
+            _walReaderSnapshot?.Dispose();
+            _walReaderSnapshot = null;
+            if (attempt == MaxWalReaderRegistrationAttempts)
+                return ResultCode.Busy;
+            var rc = RefreshWalSnapshot();
+            if (rc != ResultCode.OK) return rc;
+            _walSnapshotMovedDuringLock = true;
+        }
+    }
+
+    internal bool ConsumeWalSnapshotMovedDuringLock()
+    {
+        bool moved = _walSnapshotMovedDuringLock;
+        _walSnapshotMovedDuringLock = false;
+        return moved;
     }
 
     public ResultCode Get(uint pgno, out PgHdr? page, PagerGetFlags getFlags = PagerGetFlags.None)

@@ -301,6 +301,16 @@ internal sealed class Wal
         => _sharedIndex?.RegisterReader(
             new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);
 
+    internal bool PublishedStateMovedPastSnapshot()
+    {
+        if (_sharedIndex == null) return false;
+        var published = _sharedIndex.ReadState();
+        return published.Generation != _generation ||
+            published.Salt1 != _salt1 ||
+            published.Salt2 != _salt2 ||
+            published.CommittedFrame > _nFrames;
+    }
+
     public uint OldestReaderFrame()
         => _sharedIndex?.OldestReaderFrame(_generation, _nFrames) ?? _nFrames;
 

@@ -63,6 +63,16 @@ Byte layouts of the WAL header, frames and `-shm` are in
 - **W7. `-shm` is a cache, not a source of truth.** It is never fsynced
   (comment in `WalIndexFile.PublishLocked`); `Wal.Open` reconciles it against
   the scanned WAL (below).
+- **W9. A reader slot is registered before its snapshot is trusted.** The
+  snapshot is read (`Wal.RefreshSnapshot`) before `Pager.SharedLock` registers
+  the slot, so `Pager.RegisterCurrentWalReader` re-reads the published state
+  after registering; if the generation or salts changed or the committed frame
+  moved past the snapshot (`Wal.PublishedStateMovedPastSnapshot`), it drops the
+  slot, refreshes, and registers again (at most 100 retries, then `Busy`).
+  `BTree.BeginTrans` then discards the page cache
+  (`ConsumeWalSnapshotMovedDuringLock`). Same idea as SQLite's
+  `walTryBeginRead` header re-check
+  ([ADR-0004](../../adr/0004-storage-ordering-fixes.md)).
 - **W8. Torn `-shm` headers are detected.** Two header copies, written with a
   zeroed-checksum-first protocol (`PublishChecksummedBlock`) and read only if
   the checksum is stable and valid (`CopyStableChecksummedBlock`).
@@ -193,10 +203,9 @@ more for writer/process coordination.
   `Path.GetFullPath(dbPath)`, so a custom or in-memory VFS still gets on-disk
   `-shm` and lock files, and `FaultInjectingVfs`'s `FaultFileRole.WalIndex` can
   never match.
-- Unverified race: `BTree.BeginTrans` refreshes the WAL snapshot before
-  `Pager.SharedLock` registers the reader slot. A Restart/Truncate checkpoint
-  that completes between the two would leave the reader with an index into
-  a reset WAL generation; nothing re-checks the generation after registration.
+- A WAL reader whose snapshot was re-taken during registration (W9) runs a
+  statement compiled against the schema it saw before; nothing re-checks the
+  schema cookie at the `Transaction` opcode.
 - Frame checksums are not chained, and the WAL header checksum is not verified
   on recovery (`RecoverFromExistingWal` checks magic and page size only).
 - Passive mode resets and truncates the WAL when no reader is registered,

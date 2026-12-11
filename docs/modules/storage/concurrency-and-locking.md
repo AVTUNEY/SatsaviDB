@@ -113,7 +113,7 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 
 | Mode | When refreshed | Mechanism |
 |------|----------------|-----------|
-| WAL reader | Each read transaction / statement (`BTree.BeginTrans`, `AcquireStatementSnapshot`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock` |
+| WAL reader | Each read transaction / statement (`BTree.BeginTrans`, `AcquireStatementSnapshot`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock`, then the snapshot is re-validated and re-taken if a commit or checkpoint moved it in between (wal.md W9) |
 | WAL writer | Writer gate (`DatabaseEnvironment.Attach`) | Adopts staged state; invalidates only changed pages when none is pinned |
 | After group commit | `ObservePromotedBatch` | If the batch included later frames, `BTree.RequireSnapshotCacheRefresh` forces a full reload next time |
 | Rollback | Every `Pager.SharedLock` | `_fileReadEpoch++`; clean pages re-read on next access |

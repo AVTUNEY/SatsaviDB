@@ -52,6 +52,8 @@ internal sealed partial class BTree
         {
             rc = bt.Pager!.SharedLock();
             if (rc != ResultCode.OK) return rc;
+            if (bt.Pager.ConsumeWalSnapshotMovedDuringLock())
+                InvalidateSnapshotCache();
         }
 
         if (wrflag != 0 && bt.InTransaction != TransactionState.Write)
@@ -139,6 +141,17 @@ internal sealed partial class BTree
         bt.Pager.ClearCache();
         _snapshotCacheRefreshRequired = false;
         return ResultCode.OK;
+    }
+
+    private void InvalidateSnapshotCache()
+    {
+        var bt = Bt!;
+        bt.Pager!.PageCount(out int pageCount);
+        bt.NPage = (uint)Math.Max(0, pageCount);
+        TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        bt.Page1 = null;
+        bt.Pager.ClearCache();
     }
 
     internal void RequireSnapshotCacheRefresh()
