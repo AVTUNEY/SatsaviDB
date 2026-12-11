@@ -612,7 +612,9 @@ internal sealed partial class Parser
         else if (pk.Type == TokenType.Default)
         {
             _tok.Next();
+            int defaultStart = _tok.Peek().Pos;
             col.DefaultExpr = ParseDefaultExpr();
+            col.DefaultText = DefaultSourceText(_sql[defaultStart..Math.Max(defaultStart, _tok.Peek().Pos)]);
         }
         else if (pk.Type == TokenType.Collate)
         {
@@ -660,6 +662,16 @@ internal sealed partial class Parser
         }
     }
 
+    private static string DefaultSourceText(string raw)
+    {
+        var tokens = SchemaSqlRewriter.Tokenize(raw);
+        if (tokens.Count == 0)
+            return raw.Trim();
+        if (tokens[0].Type == TokenType.LParen && tokens[^1].Type == TokenType.RParen && tokens.Count > 1)
+            return raw[tokens[0].End..tokens[^1].Start].Trim();
+        return raw[tokens[0].Start..tokens[^1].End];
+    }
+
     private Expr ParseDefaultExpr()
     {
         if (_tok.TryConsume(TokenType.LParen))
@@ -667,6 +679,18 @@ internal sealed partial class Parser
             var e = ParseExpr();
             _tok.Expect(TokenType.RParen);
             return e;
+        }
+        if (_tok.TryConsume(TokenType.Plus))
+            return ParsePrimary();
+        if (_tok.TryConsume(TokenType.Minus))
+        {
+            var magnitude = _tok.Peek();
+            if (magnitude.Type == TokenType.Integer && magnitude.Value.Replace("_", "") == "9223372036854775808")
+            {
+                _tok.Next();
+                return new Expr { Kind = ExprKind.Lit_Int, IntVal = long.MinValue };
+            }
+            return new Expr { Kind = ExprKind.Unary, Name = "-", Args = new List<Expr> { ParsePrimary() } };
         }
         return ParsePrimary();
     }

@@ -13,6 +13,7 @@ internal class ColumnDef
     public bool Autoincrement;
     public bool Unique;
     public Expr? DefaultExpr;
+    public string? DefaultText;
     public string? Collation;
     public ConflictClause PkConflict;
     public Expr? CheckExpr;

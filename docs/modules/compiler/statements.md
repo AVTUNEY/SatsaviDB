@@ -219,8 +219,7 @@ All "observed" items were reproduced with the built library.
   INSERT work. `foreign_key_list` reports `id` per column and `seq` 0.
 - PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
   `PRAGMA recursive_triggers = false` reads back 1 (observed);
-  `table_info` always returns NULL `dflt_value` and `pk` as 0/1 instead of
-  the key position; `table_xinfo` is identical to `table_info`;
+  `table_info` returns `pk` as 0/1 instead of the key position; `table_xinfo` is identical to `table_info`;
   `temp_store`, `incremental_vacuum`, `data_store_directory` and the
   `analysis_limit`... `wal_hook` group are no-ops.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`

@@ -65,6 +65,13 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
   (`Parser.IsKeyword`), and `ParseFkActionKind` parses CASCADE, RESTRICT,
   SET NULL, SET DEFAULT and NO ACTION; anything else is a parse error
   (`ForeignKeyClauseTests`).
+- Column `DEFAULT` follows SQLite's grammar (`ParseDefaultExpr`): a literal
+  or other primary, `+term`, `-term` (`-9223372036854775808` is the integer
+  minimum), or `(expr)`. `ColumnDef.DefaultText` keeps the source span
+  (`DefaultSourceText`: the text inside the parentheses, trimmed, or the span
+  of the tokens), which `SchemaObjectFactory.CreateTable` re-reads from the
+  catalog text so `PRAGMA table_info`/`pragma_table_info` report
+  `dflt_value` with the original case (`ColumnInfo.DefaultValue`).
 - `CREATE TEMP TRIGGER` sets `CreateTriggerStmt.Temp`; `CREATE VIEW temp.v`
   sets `Temp` (other view qualifiers are still dropped). `CREATE TEMP INDEX`
   and `CREATE TEMP VIRTUAL TABLE` are syntax errors, as in SQLite.
