@@ -85,7 +85,7 @@ can be deleted. Included in `SatsaviDB.slnx`. Nothing depends on it.
 
 ## Process-wide state
 
-None in the app. Engine state applies (see `docs/modules/api.md`).
+None in the app. Engine state applies (see `docs/modules/api/README.md`).
 
 ## Tests
 

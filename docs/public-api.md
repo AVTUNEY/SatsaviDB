@@ -3,7 +3,7 @@
 This is the supported surface of the `SatsaviDB` package, version
 `1.0.0-preview.1`. It is derived from the exported types in `src/SatsaviDB`
 and the contract tests in `tests/SatsaviDB.Tests/Infrastructure/`. Maintainer
-details live in [`docs/modules/api.md`](modules/api.md).
+details live in [`docs/modules/api/README.md`](modules/api/README.md).
 
 ## How the contract is enforced
 

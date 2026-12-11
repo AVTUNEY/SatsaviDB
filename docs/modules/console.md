@@ -108,7 +108,7 @@ are computed from the data); CSV, JSON, list and line stream rows. Colour
 ## Process-wide state
 
 None in the shell beyond `Console.Out`/`Console.In`. The engine's
-process-wide state (see `docs/modules/api.md`) applies.
+process-wide state (see `docs/modules/api/README.md`) applies.
 
 ## Tests
 

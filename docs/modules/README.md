@@ -7,7 +7,7 @@ editing it, and update it in the same change when invariants, process-wide state
 
 | Area | Doc | Source |
 |---|---|---|
-| Public API | [api.md](api.md) | `src/SatsaviDB/Api` |
+| Public API | [api/](api/README.md): [flow](api/flow.md) | `src/SatsaviDB/Api` |
 | Built-in functions | [functions.md](functions.md) | `src/SatsaviDB/Functions` |
 | Compiler front end | [compiler/](compiler/README.md): [parsing](compiler/parsing.md), [binding](compiler/binding.md), [logical](compiler/logical.md), [schema](compiler/schema.md), [statements](compiler/statements.md), [expressions](compiler/expressions.md), [select](compiler/select.md), [virtual tables](compiler/virtual-tables.md) | `src/SatsaviDB/Compiler` (except `Planning`) |
 | Planning and code generation | [planning/](planning/README.md): [access paths](planning/access-paths.md), [aggregation](planning/aggregation.md), [code generation](planning/code-generation.md), [core models](planning/core-models.md), [joins](planning/joins.md), [sorting](planning/sorting.md), [sources and CTEs](planning/sources-and-ctes.md), [windows](planning/windows.md) | `src/SatsaviDB/Compiler/Planning` |

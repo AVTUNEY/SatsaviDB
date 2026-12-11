@@ -16,7 +16,7 @@ behavior you are changing.
 
 | Area | Doc | Source |
 |---|---|---|
-| Public API (connection, command, reader, transactions, config) | [modules/api.md](modules/api.md) | `src/SatsaviDB/Api` |
+| Public API (connection, command, reader, transactions, config) | [modules/api/](modules/api/README.md) | `src/SatsaviDB/Api` |
 | Compiler front end (parse, bind, logical plan, statements) | [modules/compiler/](modules/compiler/README.md) | `src/SatsaviDB/Compiler` |
 | Query planning and code generation | [modules/planning/](modules/planning/README.md) | `src/SatsaviDB/Compiler/Planning` |
 | VDBE execution | [modules/execution/](modules/execution/README.md) | `src/SatsaviDB/Execution` |
