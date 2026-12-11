@@ -202,7 +202,8 @@ more for writer/process coordination.
 - **`-shm` bypasses the VFS.** `WalIndexFile` always creates real files next to
   `Path.GetFullPath(dbPath)`, so a custom or in-memory VFS still gets on-disk
   `-shm` and lock files, and `FaultInjectingVfs`'s `FaultFileRole.WalIndex` can
-  never match.
+  never match. A staged design is in
+  [ADR-0004](../../adr/0004-storage-ordering-fixes.md) (W1c.6).
 - A WAL reader whose snapshot was re-taken during registration (W9) runs a
   statement compiled against the schema it saw before; nothing re-checks the
   schema cookie at the `Transaction` opcode.

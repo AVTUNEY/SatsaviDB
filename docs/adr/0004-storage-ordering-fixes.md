@@ -75,6 +75,21 @@ Now a RESERVED holder asking for EXCLUSIVE first takes PENDING in both `FileLock
 writer finishes. `Pager.Begin` drops back to RESERVED when `BEGIN EXCLUSIVE` gives up, so a failed begin does
 not keep blocking readers.
 
+### W1c.6 `-shm` and its lock files outside the VFS (design only, not implemented)
+`WalIndexFile` opens `<db>-shm`, `.coord-lock` and `.writer-lock` with `FileStream`, `MemoryMappedFile`
+and libc `flock`, so `FaultInjectingVfs` (`FaultFileRole.WalIndex`) never sees them and a custom VFS still
+gets real files. Moving them behind the VFS changes how every process coordinates, so it is not done here.
+Proposed steps, each with its own review:
+1. Introduce an internal `IWalIndexStorage` (map region, barrier, byte lock acquire/release, process
+   liveness) implemented first by the current code unchanged (`FileWalIndexStorage`), and make
+   `WalIndexFile` and `DatabaseEnvironment` use only that seam. No behaviour change; fault tests can wrap it.
+2. Let `IVirtualFileSystem` opt in (for example an internal `IWalIndexProvider` checked with `is`) so
+   `MemoryVfs` provides an in-memory index and `FaultInjectingVfs` wraps the default one with
+   `FaultFileRole.WalIndex` rules. Public `IVirtualFile.Shm*` members stay unused until a public design
+   is approved.
+3. Add fault tests for map failure, lock failure and torn header writes; then decide whether DELETE mode
+   should stop creating `-shm` files at all.
+
 ## Consequences
 - One extra WAL fsync per non-empty checkpoint. Under FULL/EXTRA the WAL is already synced at commit, so
   the fsync finds no dirty data. Checkpoints are off the commit path except for inline autocheckpoints
