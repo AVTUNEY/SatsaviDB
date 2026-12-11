@@ -89,7 +89,8 @@ internal static partial class PhysicalPlanCompiler
             from.FuncArgs != null ||
             from.Join != JoinType.None ||
             from.JoinOn != null ||
-            from.JoinUsing != null)
+            from.JoinUsing != null ||
+            HasStarColumn(GetSubqueryResultShape(from.SubSelect)))
         {
             return false;
         }
@@ -145,6 +146,16 @@ internal static partial class PhysicalPlanCompiler
         if (column.Expression != null)
             return StatementSerializer.ExprToSql(column.Expression);
         return $"column{ordinal + 1}";
+    }
+
+    private static bool HasStarColumn(Select select)
+    {
+        foreach (var column in select.Columns)
+        {
+            if (column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star)
+                return true;
+        }
+        return false;
     }
 
     private static Select GetSubqueryResultShape(Select source)

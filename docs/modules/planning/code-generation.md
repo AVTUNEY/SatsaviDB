@@ -20,6 +20,7 @@
 | `EmitPhysicalDirectProjectionResult`, `EmitPhysicalOrderedResultDrain`, `EmitPhysicalFullOuterUnmatchedRows` | `PhysicalSelectCompiler.ProjectionEmission.cs` | Tier-2 row output, sorter drain, FULL JOIN tail |
 | `TryCompilePhysicalDistinctIndexShortcut` | `PhysicalSelectCompiler.DistinctCompilation.cs` | DISTINCT answered from an index |
 | `AnalyzePhysicalResultShape` | `PhysicalSelectCompiler.ResultShapeAnalysis.cs` | Expands `*`, resolves named windows, flags aggregate/window |
+| `ExpandResultColumns` | `PhysicalSelectCompiler.ResultEmission.cs` | `*` expands over every source; `alias.*` (parsed as an `ExprKind.Star` expression with `TableName`, or `ResultColumn.TableStar`) over the matching source |
 | `CompileExplain` | `PhysicalSelectCompiler.Compiler.Explain.cs` | `EXPLAIN` and `EXPLAIN QUERY PLAN` |
 | Cursor helpers | `PhysicalSelectCompiler.CursorReferenceAnalysis.cs` | Whether an inner cursor is used only for rowid, etc. |
 | Unrelated hosted helpers | `...Compiler.Constraints.cs`, `...Compiler.DdlReconstruct.cs` | Used by DML/DDL compilers |

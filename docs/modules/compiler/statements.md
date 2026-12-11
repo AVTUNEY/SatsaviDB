@@ -163,9 +163,6 @@ All "observed" items were reproduced with the built library.
 - A DDL statement that is prepared but never executed, or whose transaction
   fails at COMMIT and is rolled back, still leaves its compile-time schema
   change in memory until the next schema reload.
-- `SELECT * FROM view` returns every column of the base table instead of the
-  view's projection (observed before and after this change; explicit column
-  lists work).
 - Unverified after the serializer rewrite (`95ff132`): statement kinds other than
   INSERT/UPDATE/DELETE/SELECT in a trigger body may still throw `NotSupportedException` from
   `StatementSerializer.ToSql` when the triggering statement compiles.

@@ -145,12 +145,27 @@ internal static class MetadataCompiler
     internal static TableInfo MakeStubTable(string name)
         => new TableInfo { Name = name, Schema = "main" };
 
-    internal static TableInfo MakeSubSelectTableInfo(string alias, Select subSel, List<string>? columnNames = null)
+    internal static TableInfo MakeSubSelectTableInfo(
+        string alias,
+        Select subSel,
+        List<string>? columnNames = null,
+        DatabaseSchema? schema = null,
+        IReadOnlyList<CteDefinition>? visibleCtes = null)
     {
         var ti = new TableInfo { Name = alias, Schema = "main" };
 
         var branch = subSel;
         while (branch.Prior != null) branch = branch.Prior;
+        List<string>? expanded = columnNames == null && schema != null
+            ? DerivedTableColumns.OutputNames(subSel, schema, visibleCtes)
+            : null;
+        if (expanded != null)
+        {
+            for (int i = 0; i < expanded.Count; i++)
+                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i });
+            return ti;
+        }
+
         int idx = 0;
         foreach (var col in branch.Columns)
         {
