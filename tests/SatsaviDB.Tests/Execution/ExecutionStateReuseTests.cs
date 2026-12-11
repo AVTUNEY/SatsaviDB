@@ -1,5 +1,6 @@
 using SatsaviDB.Execution;
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Storage;
 using Xunit;
 
 namespace SatsaviDB.Tests;
@@ -158,6 +159,86 @@ public sealed class ExecutionStateReuseTests
         DbHelper.Exec(connection, "WITH v(n) AS (SELECT 'new') UPDATE customers SET name = (SELECT n FROM v) WHERE id = 1");
 
         Assert.Equal("new,new,new,new", join.ExecuteScalar());
+    }
+
+    [Fact]
+    public void ReexecutedJoin_SeesARowReplacedUnderTheSameRowid()
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        using SatsaviCommand join = PrepareRepeatedRowidJoin(connection);
+        Assert.Equal("old,old,old,old", join.ExecuteScalar());
+
+        DbHelper.Exec(connection, "INSERT OR REPLACE INTO customers VALUES (1, 'new')");
+
+        Assert.Equal("new,new,new,new", join.ExecuteScalar());
+    }
+
+    [Fact]
+    public void ReexecutedStatement_ReadsTheBtreeItIsBoundToNow()
+    {
+        using var first = new SatsaviConnection(":memory:");
+        first.Open();
+        using var second = new SatsaviConnection(":memory:");
+        second.Open();
+        DbHelper.Exec(first, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(first, "INSERT INTO t VALUES ('first')");
+        DbHelper.Exec(second, "CREATE TABLE t(v TEXT)");
+        DbHelper.Exec(second, "INSERT INTO t VALUES ('second')");
+
+        SatsaviStatement statement = first.Prepare("SELECT v FROM t");
+        try
+        {
+            Assert.Equal(StepResult.Row, statement.Step());
+            Assert.Equal("first", statement.ColumnText(0));
+            statement.Reset();
+
+            statement.Vdbe.Btree = second.Btree;
+            statement.Vdbe.Db = second;
+
+            Assert.Equal(StepResult.Row, statement.Step());
+            Assert.Equal("second", statement.ColumnText(0));
+            statement.Reset();
+        }
+        finally
+        {
+            StatementPool.Return(statement);
+        }
+    }
+
+    [Fact]
+    public void ReexecutedAttachedRead_DoesNotLeaveCursorsOpenOnTheAttachedBtree()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Attach_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using SatsaviConnection connection = DbHelper.OpenFile(Path.Combine(directory, "main.db"));
+            string attachedPath = Path.Combine(directory, "aux.db").Replace("'", "''");
+            DbHelper.Exec(connection, $"ATTACH DATABASE '{attachedPath}' AS aux");
+            DbHelper.Exec(connection, "CREATE TABLE aux.data(x INTEGER)");
+            DbHelper.Exec(connection, "INSERT INTO aux.data VALUES (99)");
+            using SatsaviCommand query = connection.CreateCommand("SELECT x FROM aux.data");
+            query.Prepare();
+
+            for (int i = 0; i < 5; i++)
+                Assert.Equal(99L, query.ExecuteScalar());
+
+            BTree attached = connection.GetAttachedBtree("aux")!;
+            Assert.InRange(CountOpenCursors(attached), 0, 1);
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    private static int CountOpenCursors(BTree btree)
+    {
+        int count = 0;
+        for (BtCursor? cursor = btree.Bt!.Cursors; cursor != null; cursor = cursor.Next)
+            count++;
+        return count;
     }
 
     private static SatsaviCommand PrepareRepeatedRowidJoin(SatsaviConnection connection)
