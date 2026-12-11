@@ -114,7 +114,7 @@ No other static mutable fields, `[ThreadStatic]` or caches exist under `Compiler
 ## Known issues (summary)
 
 Each is detailed with evidence in the sub-doc named. All were reproduced against the Release build with a scratch program.
-8. RIGHT JOIN rewriting breaks `SELECT *` and multi-table chains ([joins.md](joins.md)).
+8. A RIGHT JOIN after another join fails instead of being rewritten; LEFT JOIN followed by another join returns wrong rows ([joins.md](joins.md)).
 9. Window functions: only the first window spec is used, and unordered frames compute running values ([windows.md](windows.md)).
 10. `SELECT DISTINCT ... OFFSET n` applies OFFSET before de-duplication ([code-generation.md](code-generation.md)).
 11. With `case_sensitive_like` on, `LIKE 'ab%'` is rewritten to `>= 'ab' AND < 'ab~'` and loses rows ([access-paths.md](access-paths.md)).
