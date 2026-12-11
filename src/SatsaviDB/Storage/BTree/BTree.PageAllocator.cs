@@ -104,7 +104,7 @@ internal sealed partial class BTree
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.ChangeCounterOffset), 1);
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.DbSizeOffset), 1);
 
-        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.SchemaFormatOffset), 4);
+        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.SchemaFormatOffset), FileFormatVersion.Baseline);
 
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(DbHeader.TextEncodingOffset), 1);
 

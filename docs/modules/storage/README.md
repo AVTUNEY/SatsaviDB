@@ -58,7 +58,7 @@ mode, and none of them is deleted on close.
 
 | Doc | Covers |
 |-----|--------|
-| [file-format.md](file-format.md) | Database header, page header, cells, varints, overflow, freelist, schema format 4, journal/WAL/-shm byte layouts |
+| [file-format.md](file-format.md) | Database header, page header, cells, varints, overflow, freelist, schema formats 4 and 5, journal/WAL/-shm byte layouts |
 | [btree.md](btree.md) | `BTree`, cursors, insert/delete, split/collapse, integrity check |
 | [pager-and-cache.md](pager-and-cache.md) | `Pager` state machine, `PCache`, savepoints, commit/rollback entry points |
 | [wal.md](wal.md) | WAL frames, staging and publication, checkpoint modes, sync points, recovery |
