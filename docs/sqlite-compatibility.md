@@ -16,12 +16,12 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 
 | ID | Behavior | Current state | Evidence |
 |---|---|---|---|
-| G6 | Partial / expression indexes | Wrong rows | PLAN W0.3 |
 | G10 | FK `ON DELETE/UPDATE` actions | Parsed but not enforced; FKs default ON (SQLite: OFF) | PLAN W5.9 |
-| G16 | GROUP BY without aggregates, IN-list duplicates, NULLs in index ranges, collation in index seeks, RIGHT JOIN, window partitions, DISTINCT+OFFSET | Wrong rows | PLAN W1d |
 | G17 | Identifier case | Folded to lower case (result column names, messages) | PLAN W1b.8 |
 | G18 | `TEMP` / `TEMPORARY` objects | Rejected with an explicit error (not implemented) | PLAN W0.7 |
 | G19 | `VACUUM INTO` | Rejected with an explicit error | front-end review |
 | G20 | FTS `-term` | Excludes the term (FTS3/4 style); FTS5 reads `-` as a column filter | front-end review |
 | G21 | `INDEXED BY name` | Accepted; the index name is not checked | front-end review |
 | G22 | Rollback-mode schema visibility, INTEGER PRIMARY KEY NULL/type handling, `INSERT … SELECT` constraints | Wrong | PLAN W5.4, W5.25 |
+| G23 | RIGHT JOIN after another join; mixed window specs in one SELECT | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
+| G24 | LEFT JOIN chains, 12 vs 12.0 in DISTINCT/GROUP BY, integer overflow in `+`, collation in IN/DISTINCT/UNIQUE NOCASE | Wrong results | PLAN W5.28, W5.29, W5.31 |
