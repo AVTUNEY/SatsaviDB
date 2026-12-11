@@ -58,4 +58,24 @@ public sealed class PlannerJoinDifferentialTests : IDisposable
         _db.Exec("CREATE INDEX b_aid_y ON b(aid, y)", "CREATE INDEX c_bid_z ON c(bid, z)", "ANALYZE");
         _db.AssertSameRowsUnordered(sql);
     }
+
+    [Theory]
+    [InlineData("SELECT b.* FROM a JOIN b ON a.id = b.aid")]
+    [InlineData("SELECT b.*, a.x FROM a JOIN b ON a.id = b.aid ORDER BY b.id")]
+    [InlineData("SELECT a.*, b.y FROM a JOIN b ON a.id = b.aid")]
+    [InlineData("SELECT * FROM a JOIN b ON a.id = b.aid")]
+    [InlineData("SELECT * FROM a LEFT JOIN b ON a.id = b.aid")]
+    [InlineData("SELECT * FROM a, b WHERE a.id = b.aid")]
+    [InlineData("SELECT q.*, p.* FROM a p JOIN b q ON p.id = q.aid")]
+    [InlineData("SELECT b.* FROM a LEFT JOIN b ON a.id = b.aid")]
+    [InlineData("SELECT b.* FROM a JOIN b ON a.id = b.aid ORDER BY b.y DESC")]
+    [InlineData("SELECT DISTINCT b.* FROM a JOIN b ON a.id = b.aid")]
+    [InlineData("SELECT a.* FROM a WHERE id IN (SELECT aid FROM b)")]
+    [InlineData("SELECT a.*, count(*) FROM a JOIN b ON a.id = b.aid GROUP BY a.id")]
+    public void TableStarInJoins_MatchSqlite(string sql)
+    {
+        _db.AssertSameRowsUnordered(sql);
+        _db.Exec("CREATE INDEX b_aid ON b(aid)");
+        _db.AssertSameRowsUnordered(sql);
+    }
 }

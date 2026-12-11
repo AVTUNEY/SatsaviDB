@@ -156,7 +156,10 @@ from SQLite.
   takes the `IsNull lhs` path. Non-NULL `x IN ()` correctly returns 0.
 - Blob literals with invalid hex decode to zero nibbles (`CharToHex`
   default 0); odd lengths are left-padded.
-- `ExprKind.Star` outside COUNT compiles to NULL.
+- `ExprKind.Star` outside COUNT compiles to NULL. In a result list the
+  parser's `t.*` form (`Expr` of kind `Star` with `TableName`) and `*` are
+  expanded first (`PhysicalSelectCompiler.ExpandResultColumns`, which
+  qualifies every expanded column with its source alias or table name).
 - `col LIKE 'abc%'` on a text column compiles to `Opcode.LikePrefixColumn`
   (`TryCompileLikePrefix`, P5 = NOT); it yields NULL for NULL or missing
   fields and for a null row, so the value form matches the function path.

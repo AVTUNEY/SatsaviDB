@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitHavingAndResult(Select sel, int resultBase, int nCols,
@@ -113,33 +112,23 @@ internal static partial class PhysicalSelectCompiler
         var result = new List<ResultColumn>();
         foreach (var rc in cols)
         {
-            if (rc.IsStar)
-            {
-
-                foreach (var (_, table, _) in ctx.Tables)
-                    foreach (var col in table.Columns)
-                        result.Add(new ResultColumn
-                        {
-                            Expression = new Expr { Kind = ExprKind.Column, Name = col.Name },
-                            Alias = col.Name,
-                        });
-
-                if (ctx.Tables.Count == 0)
-                    result.Add(rc);
-            }
-            else if ((rc.TableStar ?? (rc.Expression?.Kind == ExprKind.Star ? rc.Expression.TableName : null)) is { } tableStar)
+            string? tableStar = TableStarName(rc);
+            if (tableStar != null)
             {
                 var entry = ctx.Tables.Find(t =>
                     string.Equals(t.Alias, tableStar, StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(t.Table.Name, tableStar, StringComparison.OrdinalIgnoreCase));
                 if (entry != default)
-                    foreach (var col in entry.Table.Columns)
-                        result.Add(new ResultColumn
-                        {
-                            Expression = new Expr { Kind = ExprKind.Column, TableName = tableStar, Name = col.Name },
-                            Alias = col.Name,
-                        });
+                    AddQualifiedColumns(result, tableStar, entry.Table);
                 else
+                    result.Add(rc);
+            }
+            else if (rc.IsStar || rc.Expression?.Kind == ExprKind.Star)
+            {
+                foreach (var (alias, table, _) in ctx.Tables)
+                    AddQualifiedColumns(result, alias ?? table.Name, table);
+
+                if (ctx.Tables.Count == 0)
                     result.Add(rc);
             }
             else
@@ -151,6 +140,19 @@ internal static partial class PhysicalSelectCompiler
         if (result.Count == 0)
             result.Add(new ResultColumn { Expression = new Expr { Kind = ExprKind.Lit_Null } });
         return result;
+    }
+
+    internal static string? TableStarName(ResultColumn column)
+        => column.TableStar ?? (column.Expression?.Kind == ExprKind.Star ? column.Expression.TableName : null);
+
+    private static void AddQualifiedColumns(List<ResultColumn> result, string qualifier, TableInfo table)
+    {
+        foreach (var col in table.Columns)
+            result.Add(new ResultColumn
+            {
+                Expression = new Expr { Kind = ExprKind.Column, TableName = qualifier, Name = col.Name },
+                Alias = col.Name,
+            });
     }
 
     private static string? ExprToName(Expr? e)
