@@ -770,13 +770,7 @@ internal static partial class ExprCompiler
     {
         if (e.Collation != null) return e.Collation;
         if (e.Kind == ExprKind.Column)
-        {
-            foreach (var (_, table, _) in ctx.Tables)
-            {
-                int col = table.ColumnIndex(e.Name ?? "");
-                if (col >= 0) return table.Columns[col].Collation;
-            }
-        }
+            return ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo?.Collation;
         return null;
     }
 

@@ -36,14 +36,16 @@ See [README.md](README.md#end-to-end-flow) for the full ordered lists. Rules tha
 ### Tier-2 fast-path chain (`TryCompilePhysicalFastPath`)
 `TryCompileSimpleCountStar` -> `TryCompileSimpleTableAggregates` -> `TryCompileThreeBucketCaseCount` -> (window queries) `TryCompileStreamingBoundedRowsSumWindow`, `TryCompileStreamingLagLeadDiffWindow`, `TryCompileStreamingRankDenseRankWindow`, `TryCompileStreamingPartitionedRowNumberWindow`, `TryCompileStreamingOrderedRunningWindow` -> `TryCompileIndexedCountGroupBy`. Recursive-CTE counter fast paths run earlier, before sources are opened.
 
+ORDER BY ordinals over `*`/`t.*` are replaced by the expanded column (`SelectNormalizer.ResolveOrdinalsOverStar`, also run at the start of `TryCompile`); if a source's columns are unknown, tier 1 rejects the query (`HasOrdinalOverStar`) and tier 2 resolves the ordinal after expansion (`ResolveOrderByAliases`).
+
 ### Generic non-aggregate loop (`EmitSelect`, `!isAgg` branch)
 1. Compile LIMIT and OFFSET into registers; `IfNot limit -> limitZeroLabel` exits immediately for LIMIT 0.
-2. Single-table shortcuts (DISTINCT index, ordered index, rowid equality/range, index access, multi-point, LIKE prefix). Each emits a full program and returns.
+2. Single-table shortcuts (DISTINCT index, only for BINARY columns because index order is binary; ordered index, rowid equality/range, index access, multi-point, LIKE prefix). Each emits a full program and returns.
 3. `AnalyzePhysicalJoins` ([joins.md](joins.md)); split WHERE into `earlyWhere` (only outer cursor) and `lateWhere` (`SplitWhereForCursor`); extract an FTS5 `MATCH` into an `FtsScan`.
 4. `PlanPhysicalOuterAccess` picks how the outer table is read (index, IN-value ephemeral, rowid range, or full scan).
 5. `EmitInnerJoinLoopHeads` emits one nested loop per inner cursor (rowid probe, index probe, hash probe or `Rewind`), each followed by its ON check ([joins.md](joins.md)).
 6. `lateWhere` jumps to `skipLabel`. Covered-column register caches (`predicateColumnRegs`) let predicates read index columns without touching the table.
-7. Output: sorter insert (with optional `SorterCheck`/`SorterCheckColumnProduct` top-K pruning for literal LIMIT without OFFSET/WITH TIES), or direct projection with OFFSET countdown, DISTINCT via `MakeRecord`/`EphHas`/`EphAdd`, and `DecrJumpZero` on the limit.
+7. Output: sorter insert (with optional `SorterCheck`/`SorterCheckColumnProduct` top-K pruning for literal LIMIT without OFFSET/WITH TIES), or direct projection with OFFSET countdown, DISTINCT via a key record (`DistinctKeyEmission.EmitKeyRecord`: `MakeRecord` with `DistinctKeyRecord`, so `12` and `12.0` and, per column collation, NOCASE/RTRIM variants give one key) plus `EphHas`/`EphAdd`, and `DecrJumpZero` on the limit.
 8. `EmitPhysicalJoinLoopTail` closes the inner loops (`EmitInnerJoinLoopTails`, which re-enters the body for LEFT JOIN null rows) and advances the outer cursor; the non-skip branches then emit FULL JOIN unmatched rows.
 
 ### DISTINCT over several index ranges

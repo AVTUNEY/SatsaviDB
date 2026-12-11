@@ -13,13 +13,15 @@ internal static partial class PhysicalPlanCompiler
         public readonly int SortBase;
         public readonly int OrderByCount;
         public readonly bool Distinct;
+        public readonly int[]? DistinctCollations;
 
-        public SortState(int cursor, int sortBase, int orderByCount, bool distinct = false)
+        public SortState(int cursor, int sortBase, int orderByCount, bool distinct = false, int[]? distinctCollations = null)
         {
             Cursor = cursor;
             SortBase = sortBase;
             OrderByCount = orderByCount;
             Distinct = distinct;
+            DistinctCollations = distinctCollations;
         }
 
         public bool HasSort => Cursor >= 0;
@@ -68,7 +70,8 @@ internal static partial class PhysicalPlanCompiler
         }
 
         int sortBase = ctx.AllocTemp(orderByCount + resultColumnCount);
-        return new SortState(sorterCursor, sortBase, orderByCount, select.Distinct);
+        return new SortState(sorterCursor, sortBase, orderByCount, select.Distinct,
+            select.Distinct ? DistinctKeyEmission.Collations(select.Columns, resultColumnCount, ctx) : null);
     }
 
     private static bool CanUseSorterCheck(Select select)
@@ -156,7 +159,7 @@ internal static partial class PhysicalPlanCompiler
         b.AddOp3(Opcode.SorterData, sort.Cursor, dataBase, resultColumnCount);
         if (sort.Distinct)
         {
-            b.AddOp3(Opcode.MakeRecord, dataBase, resultColumnCount, distinctKeyReg);
+            DistinctKeyEmission.EmitKeyRecord(b, dataBase, resultColumnCount, distinctKeyReg, sort.DistinctCollations);
             b.AddOp3(Opcode.EphHas, distinctSetReg, nextRowLabel, distinctKeyReg);
             b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
         }

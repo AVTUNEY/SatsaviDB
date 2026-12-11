@@ -116,5 +116,4 @@ Each is detailed with evidence in the sub-doc named. All were reproduced against
 1. A RIGHT JOIN after another join fails instead of being rewritten ([joins.md](joins.md)).
 2. Window functions with different specs in one SELECT are rejected; window SUM over only NULLs returns 0 ([windows.md](windows.md)).
 3. Recursive-CTE counter overflow wraps; a FROM alias equal to a CTE name is bound to the CTE ([sources-and-ctes.md](sources-and-ctes.md)).
-4. `SELECT count(*) FROM (SELECT DISTINCT a FROM g)` ignores the inner DISTINCT, and `count(*)` over a grouped subquery returns one row per group; `SELECT * FROM (SELECT ... AS alias ...) x` expands the base table's columns (derived-table flattening, [sources-and-ctes.md](sources-and-ctes.md)).
-5. DISTINCT and GROUP BY keep `12` and `12.0` apart (record-based de-duplication); integer `+` wraps on overflow (expression evaluation, not planning).
+5. Integer `+` wraps on overflow (expression evaluation, not planning).

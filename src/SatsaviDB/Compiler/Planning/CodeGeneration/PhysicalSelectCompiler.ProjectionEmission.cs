@@ -75,7 +75,8 @@ internal static partial class PhysicalSelectCompiler
 
         if (distinct)
         {
-            b.AddOp3(Opcode.MakeRecord, baseReg, columnCount, distinctKeyReg);
+            DistinctKeyEmission.EmitKeyRecord(b, baseReg, columnCount, distinctKeyReg,
+                DistinctKeyEmission.Collations(resultExprs, columnCount, ctx));
             b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, distinctKeyReg);
             b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
         }
@@ -176,7 +177,8 @@ internal static partial class PhysicalSelectCompiler
             if (sel.Distinct)
             {
                 distinctSkipLabel = b.MakeLabel();
-                b.AddOp3(Opcode.MakeRecord, resultBase, columnCount, distinctKeyReg);
+                DistinctKeyEmission.EmitKeyRecord(b, resultBase, columnCount, distinctKeyReg,
+                    DistinctKeyEmission.Collations(resultExprs, columnCount, ctx));
                 b.AddOp3(Opcode.EphHas, distinctSetReg, distinctSkipLabel, distinctKeyReg);
                 b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
             }
@@ -210,7 +212,8 @@ internal static partial class PhysicalSelectCompiler
             if (sel.Distinct)
             {
                 distinctSkipLabel = b.MakeLabel();
-                b.AddOp3(Opcode.MakeRecord, resultBase, columnCount, distinctKeyReg);
+                DistinctKeyEmission.EmitKeyRecord(b, resultBase, columnCount, distinctKeyReg,
+                    DistinctKeyEmission.Collations(resultExprs, columnCount, ctx));
                 b.AddOp3(Opcode.EphHas, distinctSetReg, distinctSkipLabel, distinctKeyReg);
                 b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
             }
