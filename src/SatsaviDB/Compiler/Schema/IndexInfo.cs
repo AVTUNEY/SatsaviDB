@@ -27,6 +27,54 @@ internal class IndexInfo
     private int _exactIntKeyEntryCount;
     private bool _suppressExactIntKeyCache;
 
+    internal bool TryAddIndexedColumn(TableInfo table, IndexedColumn indexed)
+    {
+        var expr = indexed.Expr;
+        Descending.Add(indexed.Desc);
+        if (expr != null && expr.Kind != ExprKind.Column)
+        {
+            AddExpressionColumn(expr);
+            return true;
+        }
+
+        string name = expr?.Name ?? "";
+        int columnIndex = table.ColumnIndex(name);
+        if (columnIndex < 0)
+        {
+            Columns.Add(name);
+            ColumnIndexes.Add(-1);
+            ColumnExprs.Add(null);
+            return false;
+        }
+
+        string? collation = expr?.Collation ?? indexed.Collation ?? table.Columns[columnIndex].Collation;
+        if (IsBinaryCollation(collation))
+        {
+            Columns.Add(name);
+            ColumnIndexes.Add(columnIndex);
+            ColumnExprs.Add(null);
+            return true;
+        }
+
+        AddExpressionColumn(new Expr
+        {
+            Kind = ExprKind.Column,
+            Name = table.Columns[columnIndex].Name,
+            Collation = collation,
+        });
+        return true;
+    }
+
+    internal static bool IsBinaryCollation(string? collation)
+        => collation == null || string.Equals(collation, "BINARY", StringComparison.OrdinalIgnoreCase);
+
+    private void AddExpressionColumn(Expr expr)
+    {
+        Columns.Add("");
+        ColumnIndexes.Add(-1);
+        ColumnExprs.Add(expr);
+    }
+
     internal void MarkStorageStale()
     {
         StorageCurrent = false;

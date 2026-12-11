@@ -670,7 +670,7 @@ internal static class LogicalPhysicalPlanBuilder
         while (requiredIndex < required.Count)
         {
             var expression = required[requiredIndex].Expression;
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return false;
 
             var requiredColumn = ToPhysicalColumn(expression.Column);
@@ -715,7 +715,7 @@ internal static class LogicalPhysicalPlanBuilder
         while (groupIndex < groupBy.Count)
         {
             var expression = groupBy[groupIndex];
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return false;
 
             var groupColumn = ToPhysicalColumn(expression.Column);
@@ -752,7 +752,7 @@ internal static class LogicalPhysicalPlanBuilder
         int providedIndex = 0;
         foreach (var expression in groupBy)
         {
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return;
 
             var groupColumn = ToPhysicalColumn(expression.Column);
@@ -911,7 +911,7 @@ internal static class LogicalPhysicalPlanBuilder
         for (int i = 0; i < groupBy.Count; i++)
         {
             var expression = groupBy[i];
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return false;
 
             if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
@@ -935,7 +935,7 @@ internal static class LogicalPhysicalPlanBuilder
         for (int i = 0; i < orderBy.Count; i++)
         {
             var expression = orderBy[i].Expression;
-            if (expression.Column == null || orderBy[i].Descending ||
+            if (expression.Column == null || !IsBinaryOrderColumn(expression) || orderBy[i].Descending ||
                 (i < index.Descending.Count && index.Descending[i]))
                 return false;
 
@@ -1514,6 +1514,7 @@ internal static class LogicalPhysicalPlanBuilder
 
     private static bool IsColumn(BoundExpression expression, BoundTable table, int columnIndex)
         => expression.Column != null &&
+           IndexInfo.IsBinaryCollation(expression.Source.Collation) &&
            expression.Column.Table.SourceIndex == table.SourceIndex &&
            expression.Column.ColumnIndex == columnIndex &&
            string.Equals(expression.Column.Table.BindingName, table.BindingName, StringComparison.OrdinalIgnoreCase);
@@ -1522,7 +1523,12 @@ internal static class LogicalPhysicalPlanBuilder
         => expression.Kind == BoundExpressionKind.Literal;
 
     private static bool IsComparableLiteral(BoundExpression expression)
-        => expression.Kind == BoundExpressionKind.Literal && expression.SourceKind != ExprKind.Lit_Null;
+        => expression.Kind == BoundExpressionKind.Literal &&
+           expression.SourceKind != ExprKind.Lit_Null &&
+           IndexInfo.IsBinaryCollation(expression.Source.Collation);
+
+    private static bool IsBinaryOrderColumn(BoundExpression expression)
+        => IndexInfo.IsBinaryCollation(expression.Source.Collation);
 
     private static string FlipComparison(string op)
         => op switch

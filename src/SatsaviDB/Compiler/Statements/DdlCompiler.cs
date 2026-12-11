@@ -184,11 +184,7 @@ internal static class DdlCompiler
                         TableName = ct.Table,
                         Unique = true,
                     };
-                    idx.Columns.Add(cd.Name);
-                    int colIdx = ti.ColumnIndex(cd.Name);
-                    idx.ColumnIndexes.Add(colIdx < 0 ? 0 : colIdx);
-                    idx.Descending.Add(false);
-                    idx.ColumnExprs.Add(null);
+                    idx.TryAddIndexedColumn(ti, AutoIndexColumn(cd.Name));
                     schema.AddIndex(idx);
                 }
             }
@@ -203,13 +199,7 @@ internal static class DdlCompiler
                         Unique = true,
                     };
                     foreach (var cn in tc.Columns)
-                    {
-                        idx.Columns.Add(cn);
-                        int colIdx = ti.ColumnIndex(cn);
-                        idx.ColumnIndexes.Add(colIdx < 0 ? 0 : colIdx);
-                        idx.Descending.Add(false);
-                        idx.ColumnExprs.Add(null);
-                    }
+                        idx.TryAddIndexedColumn(ti, AutoIndexColumn(cn));
                     schema.AddIndex(idx);
                 }
             }
@@ -350,6 +340,9 @@ internal static class DdlCompiler
         b.SetNumCols(0);
     }
 
+    private static IndexedColumn AutoIndexColumn(string columnName)
+        => new() { Expr = new Expr { Kind = ExprKind.Column, Name = columnName } };
+
     private static bool EnsureTableNameAvailable(CreateTableStmt ct, DatabaseSchema schema)
     {
         var existing = schema.FindTableInSchema(ct.Table, ct.Schema ?? "main");
@@ -402,15 +395,8 @@ internal static class DdlCompiler
 
         foreach (var ic in ci.Columns)
         {
-            bool isExpr = ic.Expr != null && ic.Expr.Kind != ExprKind.Column;
-            string colName = isExpr ? "" : (ic.Expr?.Name ?? "");
-            idx.Columns.Add(colName);
-            int colIdx = isExpr ? -1 : table.ColumnIndex(colName);
-            if (!isExpr && colIdx < 0)
-                throw new SatsaviDB.SatsaviException($"no such column: {colName}", ResultCode.Error);
-            idx.ColumnIndexes.Add(colIdx);
-            idx.Descending.Add(ic.Desc);
-            idx.ColumnExprs.Add(isExpr ? ic.Expr : null);
+            if (!idx.TryAddIndexedColumn(table, ic))
+                throw new SatsaviDB.SatsaviException($"no such column: {ic.Expr?.Name}", ResultCode.Error);
         }
 
         idx.WhereExpr = ci.Where;
@@ -443,9 +429,9 @@ internal static class DdlCompiler
 
         for (int ci2 = 0; ci2 < nCols; ci2++)
         {
-            var icol = ci.Columns[ci2];
-            if (icol.Expr != null && icol.Expr.Kind != ExprKind.Column)
-                ExprCompiler.Compile(icol.Expr, colsBase + ci2, ctx2);
+            var columnExpr = idx.ColumnExprs[ci2];
+            if (columnExpr != null)
+                ExprCompiler.Compile(columnExpr, colsBase + ci2, ctx2);
             else
                 b.AddOp3(Opcode.Column, tblCsr, idx.ColumnIndexes[ci2], colsBase + ci2);
         }

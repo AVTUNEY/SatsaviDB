@@ -74,9 +74,9 @@ internal static partial class PhysicalSelectCompiler
 
         foreach (var obItem in sel.OrderBy!)
         {
-            if (obItem.Expr.Kind == ExprKind.Column && obItem.Expr.Name != null)
+            if (IsBinaryColumnReference(obItem.Expr))
             {
-                orderByColumns.Add(obItem.Expr.Name);
+                orderByColumns.Add(obItem.Expr.Name!);
                 orderByDesc.Add(obItem.Desc);
             }
             else

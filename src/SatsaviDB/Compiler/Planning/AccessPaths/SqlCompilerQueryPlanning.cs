@@ -71,7 +71,7 @@ internal static class QueryPlanningHelpers
             if (e.Args?.Count > 1 && e.Args[1] != null) CollectWhereTermsRec(e.Args[1], result);
             return;
         }
-        if (e.Kind == ExprKind.Between && !e.Negated && e.Args?.Count == 3)
+        if (e.Kind == ExprKind.Between && !e.Negated && e.Args?.Count == 3 && !HasCollatedOperand(e))
         {
             var col = e.Args[0];
             var lower = e.Args[1];
@@ -101,6 +101,9 @@ internal static class QueryPlanningHelpers
 
     private static WhereTerm? TryExtractColTerm(Expr e)
     {
+        if (HasCollatedOperand(e))
+            return null;
+
         if (e.Kind == ExprKind.In_List && !e.Negated)
         {
             var col = e.Args?.Count > 0 ? e.Args[0] : null;
@@ -257,6 +260,20 @@ internal static class QueryPlanningHelpers
         return left.Kind == right.Kind &&
                left.Kind is ExprKind.Lit_String or ExprKind.Lit_Blob &&
                string.Equals(left.StrVal, right.StrVal, StringComparison.Ordinal);
+    }
+
+    private static bool HasCollatedOperand(Expr e)
+    {
+        if (!IndexInfo.IsBinaryCollation(e.Collation))
+            return true;
+        if (e.Args == null)
+            return false;
+        foreach (var arg in e.Args)
+        {
+            if (!IndexInfo.IsBinaryCollation(arg.Collation))
+                return true;
+        }
+        return false;
     }
 
     private static bool IsComparableOperand(Expr e)

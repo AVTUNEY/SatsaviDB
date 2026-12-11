@@ -426,16 +426,7 @@ public sealed partial class SatsaviConnection : IDisposable
             };
 
             for (int i = 0; i < ci.Columns.Count; i++)
-            {
-                var indexedColumn = ci.Columns[i];
-                bool isExpr = indexedColumn.Expr != null && indexedColumn.Expr.Kind != ExprKind.Column;
-                string colName = isExpr ? "" : (indexedColumn.Expr?.Name ?? "");
-                idx.Columns.Add(colName);
-                int colIdx = isExpr ? -1 : table.ColumnIndex(colName);
-                idx.ColumnIndexes.Add(colIdx);
-                idx.Descending.Add(indexedColumn.Desc);
-                idx.ColumnExprs.Add(isExpr ? indexedColumn.Expr : null);
-            }
+                idx.TryAddIndexedColumn(table, ci.Columns[i]);
 
             return idx;
         }

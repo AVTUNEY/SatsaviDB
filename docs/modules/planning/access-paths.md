@@ -57,6 +57,7 @@ Tier 1 does not use `AccessPathPlanner`; its access path comes from `LogicalPhys
   with a query term on `col` that rejects NULL (`=`, `<`, `<=`, `>`, `>=`, `IN`, LIKE prefix). Paths with no
   WHERE (full ordered scans, DISTINCT skip-scan, unfiltered streaming GROUP BY, the `IN`/`EXISTS` uniqueness
   proof in `QueryOptimizer.IsUniqueSingleColumn`) use only `IsFullColumnIndex` indexes.
+- Collation: index b-trees are ordered and compared in BINARY order. `IndexInfo.TryAddIndexedColumn` (used by `CREATE INDEX`, UNIQUE auto-indexes and schema load) stores a column whose effective collation (explicit `COLLATE` in the index, else the column's declared collation) is not BINARY as an expression column (`ColumnExprs[i]` = the collated column reference), so no planner uses it for seeks, ranges, ordering or grouping; it is still maintained. On the query side a comparison, IN, or BETWEEN with an explicit non-BINARY `COLLATE` on any operand is not a `WhereTerm` (`TryExtractColTerm`), tier 1 ignores collated operands (`IsColumn`, `IsComparableLiteral`) and collated ORDER BY / GROUP BY keys (`IsBinaryOrderColumn`), and tier-2 order helpers require `IsBinaryColumnReference`.
 - Expression index columns store `ColumnIndexes[i] = -1` and `Columns[i] = ""`, so column-based matchers never
   pick them; tier 1 skips any index with an expression column. Only `AccessPathPlanner` uses them, matching
   `ExprSql` text.
@@ -82,9 +83,10 @@ None.
 
 ## Known issues and risks
 
+- **Collation outside planning.** With or without an index, `r = 'x'` on a `COLLATE RTRIM` column ignores trailing spaces only partly, `name IN ('abc')` on a NOCASE column compares BINARY, and DISTINCT / GROUP BY on a NOCASE column keep case variants apart (expression evaluation and de-duplication, not planning). A UNIQUE index on a NOCASE column enforces BINARY uniqueness.
+
 All reproduced with the Release build unless marked.
 
-- **Collation ignored by index seeks.** Column `name TEXT COLLATE NOCASE` with rows 'Abc','abc': `WHERE name = 'abc'` returns 2 rows by scan, 1 row after `CREATE INDEX ... (name)`. Neither `AccessPathPlanner` nor `IndexInfo` models collation.
 - **LIKE rewrite under `case_sensitive_like`.** `OptimizeLikeExpr` turns `LIKE 'ab%'` into `>= 'ab' AND < 'ab~'`. With the pragma on, rows 'ab~x' and 'abé' are lost, and `n LIKE '12%'` on an INTEGER column returns nothing (SQLite matches 123, 124). `DetectLikePrefix` also treats `\` as an escape although LIKE has no default escape.
 - **`ExprSideMatchesWhereTerm` treats `rowid` as column `id`.** A `rowid = v` conjunct is considered enforced by any used term on a column named `id` with the same value text (`PhysicalSelectCompiler.PredicatePlanning.cs`). Unverified whether a reachable query loses that residual.
 - **`IsIntegerPrimaryKey` accepts `INT PRIMARY KEY`.** SQLite treats only `INTEGER PRIMARY KEY` as a rowid alias. Probing `CREATE TABLE ip(id INT PRIMARY KEY, v)` showed rowid equal to `id`, so storage is consistent with the planner here; the divergence is from SQLite, not internal.

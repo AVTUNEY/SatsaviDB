@@ -63,6 +63,6 @@ None in this folder. Runtime aggregate state is pooled in Execution (`AggSlotPoo
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **Collation.** On a `COLLATE NOCASE` column with 'Abc','abc','ABD', `SELECT name FROM t GROUP BY name ORDER BY 1` returns four groups with and without an index (SQLite merges 'Abc'/'abc'), which is wider than planning. Planning-specific: once an index on `name` exists the same query returns `NULL, ABD, Abc, abc`, i.e. the ORDER BY is satisfied in binary index order instead of NOCASE order.
+- **Collation.** On a `COLLATE NOCASE` column with 'Abc','abc','ABD', `SELECT name FROM t GROUP BY name ORDER BY 1` returns four groups with and without an index (SQLite merges 'Abc'/'abc'), which is wider than planning. An index on `name` no longer changes the result: indexes on non-BINARY columns are never used for order ([access-paths.md](access-paths.md)).
 - **Filtered aggregates re-check WHERE.** `FilteredAggregateEmitter.EmitWherePredicate` evaluates the whole `select.Where` per row, which is why `sum(id) WHERE n < 20` is correct while the `IndexCountRange` count above is not.
 - **Tier-1 grouped emitter ignores LIMIT only by guard.** `TryMatchGroupedAggregate` rejects LIMIT/OFFSET/HAVING/DISTINCT, and `EmitGroupedAggregate` has no code for them; loosening the matcher without adding emission would silently drop those clauses.

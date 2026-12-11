@@ -309,8 +309,16 @@ internal static class PragmaCompiler
                         for (int ci = 0; ci < idx2.Columns.Count; ci++)
                         {
                             string colN = idx2.Columns[ci];
-                            bool isExpressionColumn = ci < idx2.ColumnExprs.Count && idx2.ColumnExprs[ci] != null;
-                            int colId = isExpressionColumn ? -2 : idx2.ColumnIndexes.Count > ci ? idx2.ColumnIndexes[ci] : -1;
+                            var columnExpr = ci < idx2.ColumnExprs.Count ? idx2.ColumnExprs[ci] : null;
+                            if (columnExpr is { Kind: ExprKind.Column } && tblI != null)
+                            {
+                                colN = columnExpr.Name ?? "";
+                                columnExpr = null;
+                            }
+                            bool isExpressionColumn = columnExpr != null;
+                            int colId = isExpressionColumn ? -2
+                                : idx2.ColumnIndexes.Count > ci && idx2.ColumnIndexes[ci] >= 0 ? idx2.ColumnIndexes[ci]
+                                : tblI?.ColumnIndex(colN) ?? -1;
                             int r = b.AllocReg(3);
                             b.AddOp2(Opcode.Integer, ci, r);
                             b.AddOp2(Opcode.Integer, colId, r + 1);

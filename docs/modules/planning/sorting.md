@@ -62,7 +62,6 @@
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **Collation ignored.** On a `COLLATE NOCASE` column, adding an index changes `ORDER BY name` output to binary order.
 - **NULLS FIRST/LAST ignored.** `ORDER BY n NULLS LAST` returns the NULL row first with and without an index. `OrderByItem.NullsLast` is copied by `QueryOptimizer` and `Binder` but no sorter setup or order check reads it. Wider than planning, but every planner order check would also need it.
 - **Case-sensitive column match.** `TryFindSingleTableOrderIndex` compares `idx.Columns[i] != orderByColumns[i]` with ordinal case-sensitive `!=`, unlike the rest of the planner (`OrdinalIgnoreCase`). Performance only.
 - **`LiteralExprComparer` vs index order.** Strings are compared with `string.CompareOrdinal` (UTF-16), the index uses byte order of UTF-8; supplementary characters vs U+E000..U+FFFF can sort differently. Unverified at runtime.
