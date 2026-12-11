@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,007 / 2,007 on `integration/plan-wave1` (wave 1: storage, execution, schema, tooling merged) |
+| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,514 / 2,514 on `integration/plan-wave1` (all wave 1 + wave 2 storage) |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | None. Package publication blocked |
@@ -120,10 +120,10 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.1 | WAL mode: `BEGIN; INSERT; ROLLBACK` kept the rolled-back pages in the connection's cache and the next commit persisted them (also on `main`). Fixed: WAL rollback discards the page cache | schema review | done (`integration/plan-wave1`) |
 | W5.2 | A failed UNIQUE insert still persists its row (not reproduced with a failing multi-row INSERT in WAL or DELETE mode; get the exact repro first) | schema review | in progress (wave 2 DML) |
 | W5.3 | PERSIST failed with "Corrupt" after any commit; TRUNCATE/PERSIST transactions after the first wrote no journal header at offset 0 (crash recovery impossible); a second connection could not open a persisted journal. Fixed | storage review | done (`integration/plan-wave1`) |
-| W5.18 | `journal_mode=MEMORY` writes a disk journal but `RecoverFromJournalIfNeeded` skips recovery for it: a crash leaves the database torn | storage doc | in progress (wave 2 storage) |
-| W5.19 | Journal replay (recovery and rollback) is not followed by a database fsync before the journal is deleted | storage doc | in progress (wave 2 storage) |
-| W5.4 | Rollback-journal mode: a second connection keeps a stale schema (`no such table` after another connection's CREATE; its `CREATE TABLE IF NOT EXISTS` then writes a duplicate). `SatsaviConnection.RefreshReadSnapshot` detects changes only through the WAL snapshot version; rollback mode needs the header change counter (offset 24) plus cache invalidation. WAL-switch case fixed in `0a4b161` | schema review | in progress (wave 2 storage) |
-| W5.20 | After a DDL or non-local PRAGMA, a connection keeps the writer role (`retainForConnection: !_isDmlStatement`) until it next runs a reader (`SatsaviCommand.ExecuteReader` → `YieldWriterOwnership`) or closes; every other connection's writes fail Busy meanwhile. Release the role at the end of each autocommit statement | coordinator | in progress (wave 2 storage) |
+| W5.18 | `journal_mode=MEMORY` writes a disk journal but `RecoverFromJournalIfNeeded` skips recovery for it: a crash leaves the database torn | storage doc | done (wave 2, ADR-0013) |
+| W5.19 | Journal replay (recovery and rollback) is not followed by a database fsync before the journal is deleted | storage doc | done (wave 2, ADR-0013); also fixed: a failed journal delete at commit kept the rows of a commit reported as failed |
+| W5.4 | Rollback-journal mode: a second connection keeps a stale schema (`no such table` after another connection's CREATE; its `CREATE TABLE IF NOT EXISTS` then writes a duplicate). `SatsaviConnection.RefreshReadSnapshot` detects changes only through the WAL snapshot version; rollback mode needs the header change counter (offset 24) plus cache invalidation. WAL-switch case fixed in `0a4b161` | schema review | done (wave 2, ADR-0012) |
+| W5.20 | After a DDL or non-local PRAGMA, a connection keeps the writer role (`retainForConnection: !_isDmlStatement`) until it next runs a reader (`SatsaviCommand.ExecuteReader` → `YieldWriterOwnership`) or closes; every other connection's writes fail Busy meanwhile. Release the role at the end of each autocommit statement | coordinator | done (wave 2, ADR-0013) |
 | W5.21 | Planner: `SELECT t2.* FROM t1 JOIN t2 ON …` returns NULLs; a three-table ON chain loses rows; non-inlined correlated subqueries ignore the outer row; TableAgg `count`/`sum` fast path ignores ADD COLUMN defaults | front-end review | not started (after planner wave) |
 | W5.22 | DML: single-column UPDATE fails on rows older than ADD COLUMN; `DELETE … LIMIT n OFFSET m` ignores OFFSET; `INSERT INTO t(rowid, …)` drops the rowid | front-end review | in progress (wave 2 DML) |
 | W5.23 | FTS column reads shifted by one (`SELECT title` returns body); `DEFAULT -3` does not parse in DDL | front-end review | in progress (wave 2 SQL surface) |
@@ -136,6 +136,8 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.30 | Any REINDEX makes the next `PRAGMA integrity_check` fail ("Cannot materialize persistent index") | planner review | not started |
 | W5.31 | Collation: RTRIM, IN and DISTINCT ignore collation; a UNIQUE index on a NOCASE column enforces case-sensitive uniqueness | planner review | not started |
 | W5.32 | Performance check: parameterized ranges (`amount >= ?2 AND amount < ?3`) no longer use the `IndexCountRange` count path; re-run `ScaleQualification` | planner review | not started |
+| W5.33 | Multi-statement scripts (`TryExecuteScriptNonQuery`) skip the snapshot refresh, so a read-only script can use a stale schema | storage wave 2 | not started |
+| W5.34 | Rollback mode re-reads every page on each read lock; keep the cache when the change counter is unchanged (measure first) | storage wave 2 | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | in progress (wave 2 DML) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | in progress (wave 2 DML) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | in progress (wave 2 DML) |
