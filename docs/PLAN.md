@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,514 / 2,514 on `integration/plan-wave1` (all wave 1 + wave 2 storage) |
+| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,658 on `integration/plan-wave1` (all wave 1 + wave 2 storage and SQL surface; one load-sensitive test, W5.38) |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | None. Package publication blocked |
@@ -126,7 +126,7 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.20 | After a DDL or non-local PRAGMA, a connection keeps the writer role (`retainForConnection: !_isDmlStatement`) until it next runs a reader (`SatsaviCommand.ExecuteReader` → `YieldWriterOwnership`) or closes; every other connection's writes fail Busy meanwhile. Release the role at the end of each autocommit statement | coordinator | done (wave 2, ADR-0013) |
 | W5.21 | Planner: `SELECT t2.* FROM t1 JOIN t2 ON …` returns NULLs; a three-table ON chain loses rows; non-inlined correlated subqueries ignore the outer row; TableAgg `count`/`sum` fast path ignores ADD COLUMN defaults | front-end review | not started (after planner wave) |
 | W5.22 | DML: single-column UPDATE fails on rows older than ADD COLUMN; `DELETE … LIMIT n OFFSET m` ignores OFFSET; `INSERT INTO t(rowid, …)` drops the rowid | front-end review | in progress (wave 2 DML) |
-| W5.23 | FTS column reads shifted by one (`SELECT title` returns body); `DEFAULT -3` does not parse in DDL | front-end review | in progress (wave 2 SQL surface) |
+| W5.23 | FTS column reads shifted by one (`SELECT title` returns body); `DEFAULT -3` does not parse in DDL | front-end review | done (wave 2; FTS hidden match column was exposed, not shifted) |
 | W5.24 | View SQL and run-time re-prepared subqueries are not name-checked at prepare | front-end review | not started |
 | W5.25 | DML (verified on `main` too): `INSERT INTO nosuch …` succeeds silently; NULL into an INTEGER PRIMARY KEY fails UNIQUE instead of allocating a rowid; `'abc'` accepted into an INTEGER PRIMARY KEY; `INSERT … SELECT` overwrites an existing key; constraint failures report `Error` not `Constraint`; parameters in a CTE of `INSERT … SELECT` bind NULL | public API review | in progress (wave 2 DML) |
 | W5.26 | Concurrent `Open` can fail "Cannot validate database: Busy" | public API review | not started |
@@ -138,13 +138,18 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.32 | Performance check: parameterized ranges (`amount >= ?2 AND amount < ?3`) no longer use the `IndexCountRange` count path; re-run `ScaleQualification` | planner review | not started |
 | W5.33 | Multi-statement scripts (`TryExecuteScriptNonQuery`) skip the snapshot refresh, so a read-only script can use a stale schema | storage wave 2 | not started |
 | W5.34 | Rollback mode re-reads every page on each read lock; keep the cache when the change counter is unchanged (measure first) | storage wave 2 | not started |
+| W5.35 | Data integrity: `UPDATE` on an FTS table opens root page 1 and overwrites a `satsavi_master` row; FTS INSERT ignores an explicit rowid; INSERT with the wrong number of values is accepted | SQL surface wave 2 | in progress (wave 2 DML) |
+| W5.36 | Arithmetic/CAST: text operands treated as 0 (`1 + '1'` = 1); `MIN / -1` throws; `CAST(2.5 AS INTEGER)` stays 2.5; `CAST(x AS NUMERIC)` gives REAL; `CAST('abc' AS INTEGER)` stays text; `sum(x) OVER ()` = 0; `typeof(sum(x))` NULL | SQL surface wave 2 | in progress (wave 2 planner) |
+| W5.37 | `like()`/`glob()` as functions do not parse; `likelihood` constant unchecked; `json_extract` accepts bad paths; `json_array_length(number)` NULL (SQLite 0); date functions reject Julian days below 1,000,000; sum/total/avg use naive (not compensated) summation | SQL surface wave 2 | not started |
+| W5.38 | Test robustness: `GroupCommitCoordinatorTests.FileBackedConcurrentCommitsUseFewerDurabilityBarriersThanCommits` fails under heavy host load (passes 8/8 alone); make the assertion independent of scheduler timing | coordinator | not started |
+| W5.39 | Test dependency drift: REAL formatting is pinned to SQLite 3.50.4 (Microsoft.Data.Sqlite); the `sqlite3` 3.54 CLI prints 17 digits. Tests will change if the package is upgraded | SQL surface wave 2 | note |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | in progress (wave 2 DML) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | in progress (wave 2 DML) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | in progress (wave 2 DML) |
-| W5.8 | `SELECT * FROM view` returns all base-table columns; `count(*)` on FTS returns 0 | schema review | in progress (wave 2 SQL surface) |
+| W5.8 | `SELECT * FROM view` returns all base-table columns; `count(*)` on FTS returns 0 | schema review | done (wave 2) |
 | W5.9 | FK actions (CASCADE, SET NULL, SET DEFAULT, RESTRICT) not enforced; FKs default ON (SQLite: OFF); `PRAGMA foreign_key_list` reports `NOACTION` | schema, tooling | in progress (wave 2 DML) |
-| W5.10 | `quote(2.0)` returns `2`; `sum()` overflow returns REAL (SQLite: "integer overflow"); `abs(-9223372036854775808)` returns max (SQLite: error); `substr()` with no args throws `IndexOutOfRangeException` | tooling, execution | in progress (wave 2 SQL surface) |
-| W5.11 | Stored schema SQL keeps a trailing `;` and `IF NOT EXISTS` (verify after W0.2) | tooling | in progress (wave 2 SQL surface) |
+| W5.10 | `quote(2.0)` returns `2`; `sum()` overflow returns REAL (SQLite: "integer overflow"); `abs(-9223372036854775808)` returns max (SQLite: error); `substr()` with no args throws `IndexOutOfRangeException` | tooling, execution | done (wave 2; sweep also fixed printf, math, string functions, CAST(NULL AS TEXT)) |
+| W5.11 | Stored schema SQL keeps a trailing `;` and `IF NOT EXISTS` (verify after W0.2) | tooling | done (wave 2) |
 | W5.12 | A reader whose WAL snapshot is re-taken (W1c.2) runs a statement compiled against the schema it saw before | storage review | not started |
 | W5.13 | `ExecuteOpenDuplicate` shares one B-tree cursor between two slots; cached scalar-subquery value aliases the nested result row; trigger writes do not invalidate cursor caches | execution review | not started |
 | W5.14 | RENAME COLUMN rewrites view/trigger SQL with token heuristics, not name resolution | schema review | not started |
