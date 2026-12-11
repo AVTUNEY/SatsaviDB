@@ -32,19 +32,17 @@ public sealed partial class SatsaviConnection
         ReleaseWriterOwnership();
     }
 
-    internal IDisposable EnterWriterGate(
-        bool retainForConnection = false,
-        bool attachSharedStorage = true)
+    internal IDisposable EnterWriterGate(bool attachSharedStorage = true)
     {
         if (_openedDataSource is not { } path || path == ":memory:")
             return NoopDisposable.Instance;
         if (_writerOwnership != null)
-            return !InExplicitTransaction && !retainForConnection
-                ? new ReleaseWriterOnDispose(this)
-                : NoopDisposable.Instance;
+            return InExplicitTransaction
+                ? NoopDisposable.Instance
+                : new ReleaseWriterOnDispose(this);
         var lease = AcquireWriterGate(path);
         bool attachedSharedStorage = false;
-        bool retainsLease = InExplicitTransaction || retainForConnection;
+        bool retainsLease = InExplicitTransaction;
         try
         {
             bool requiresLogicalRebase = true;

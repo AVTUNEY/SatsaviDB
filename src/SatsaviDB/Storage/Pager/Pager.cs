@@ -476,7 +476,8 @@ internal sealed class Pager : IDisposable
             lrc = ObtainLock(LockType.Exclusive);
             if (lrc != ResultCode.OK)
             {
-                _fd?.Unlock(_eLock);
+                UnlockDb(LockType.Shared);
+                _state = PagerState.Reader;
                 return lrc;
             }
         }

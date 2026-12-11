@@ -87,7 +87,11 @@ public sealed partial class SatsaviConnection
 
         var rc = _btree?.BeginTrans(wrflag, out _) ?? ResultCode.OK;
         if (rc != ResultCode.OK)
+        {
+            _btree?.ReleaseIdleReadSnapshot();
+            ReleaseWriterOwnership();
             throw new SatsaviException($"Cannot begin transaction: {rc}.", rc);
+        }
 
         OnExplicitTransactionStarted(level);
         try

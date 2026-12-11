@@ -34,7 +34,8 @@ Exclusive is held; Exclusive only when this is the sole Shared holder.
 does: it takes PENDING first and keeps it when EXCLUSIVE fails because readers
 are still active, so new readers get `Busy` while existing ones drain and a
 retrying writer cannot be starved. PENDING is released by `Unlock` (commit,
-rollback, or `Pager.Begin` giving up on `BEGIN EXCLUSIVE`). On
+rollback, or `Pager.Begin` giving up on `BEGIN EXCLUSIVE`, which drops RESERVED
+too and returns the pager to the reader state, as SQLite does). On
 Unix `CrossProcessFileLock` maps Shared to `flock(LOCK_SH)` on `<db>.lock`,
 Pending to `LOCK_EX` on `<db>.lock.pending`, Reserved to an exclusive open of
 `<db>.lock.writer` (`CrossProcessWriterTable`), and Exclusive to `LOCK_EX` on
@@ -85,8 +86,15 @@ locks: byte 0 Reserved, byte 1 Pending, 256 shared slots from byte 2.
    staged frames); returns "logical rebase required" if the WAL advanced
    externally or a different connection wrote last; marks the begin cache-safe
    only when the same connection wrote last and it is the only reference.
-The lease is retained for explicit transactions (`_writerOwnership`) and
-released per statement otherwise (`TransientWriterLease`).
+The lease is retained for explicit transactions (`_writerOwnership`, released
+at COMMIT/ROLLBACK or when `BEGIN` fails) and released at the end of every
+autocommit statement otherwise, DDL included (`TransientWriterLease`;
+[ADR-0013](../../adr/0013-writer-role-release-and-journal-durability.md)).
+Retention for DDL dated from when a writer reopened the B-tree on every gate
+entry; today a re-entering writer rebases through `DatabaseEnvironment.Attach`
+and the schema check below, its own DDL is recorded
+(`ObserveOwnSchemaCookie`) before the lease is disposed, and group commit in
+WAL FULL already released the role mid-commit, so nothing depends on it.
 
 ## Group commit
 
@@ -108,8 +116,8 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
   frame); without it, it promotes nothing itself and only re-queues if an
   own-process staged state is still pending. Followers get the same result.
   Each participant then calls `Wal.ObservePromotedBatch`.
-- A connection that takes the writer role for an explicit transaction (or
-  any retained lease) first completes a pending own-process staged batch
+- A connection that takes the writer role for an explicit transaction first
+  completes a pending own-process staged batch
   (`DatabaseEnvironment.Attach(promotePendingCommits: true)` ->
   `Wal.PromotePendingStagedBatch`: WAL `Sync(Full)`, then
   `TryPromoteLatestStaged`). So a commit never waits for the whole
@@ -213,11 +221,11 @@ reloading its own change.
 
 | Entry point | Caller | Effect |
 |---|---|---|
-| `EnterWriterGate(retainForConnection, attachSharedStorage)` | `SatsaviCommand` execute methods | Acquire gate; transient lease for DML outside a transaction, retained for DDL or inside a transaction |
+| `EnterWriterGate(attachSharedStorage)` | `SatsaviCommand` execute methods | Acquire gate; transient lease outside a transaction (released when the statement or its reader ends), retained inside one |
 | `RetainWriterGate` | `BeginTransactionDirect` for Immediate/Exclusive | Acquire and keep until commit/rollback |
 | `AcquireWriterGate` | both above | `DatabaseEnvironment.AcquireWriterTurn` (in-process queue), `AcquireCrossProcessWriter` with busy-timeout retry, then `ApplyWalBackpressure` |
 | `ApplyWalBackpressure` | `AcquireWriterGate` | Truncate checkpoints until `WalFrameCount < WalMaxFrames` or busy timeout |
-| `YieldWriterOwnership` | `ExecuteReader`, `BackupDatabase` | Drop retained ownership when not in a transaction |
+| `YieldWriterOwnership` | `ExecuteReader`, `BackupDatabase` | Drop retained ownership when not in a transaction; a safety net, since none remains outside a transaction |
 | `CommitWalGroup` | B-tree group-commit hook | Releases writer, then batches WAL sync via `DatabaseEnvironment.CoordinateGroupCommit` |
 | `AutoCheckpointWalIfNeeded` | `CommitTransactionDirect` | Passive checkpoint, or schedule background checkpoint |
 
@@ -246,7 +254,8 @@ concurrently.
 `GroupCommitCoordinatorTests.cs`, `MultiProcessSafetyTests.cs` (uses
 `tools/SatsaviDB.MultiProcessProbe`), `TransactionIsolationAndLockingTests.cs`,
 `TransactionModelHardeningTests.cs`, `ExplicitTransactionTests.cs`,
-`TransactionTests.cs`.
+`TransactionTests.cs`, `RollbackModeChangeDetectionTests.cs`,
+`WriterRoleReleaseTests.cs`.
 
 ## How to change it
 
@@ -265,6 +274,6 @@ multi-process writers/readers/checkpoints and hard-kill campaigns), and
   the meantime (SQLite behaves the same way).
 - A group-commit leader still waits for the writer role (or for another
   writer to promote its frames) while an autocommit statement of the next
-  writer runs; only retained leases promote pending batches on entry.
+  writer runs; only explicit transactions promote pending batches on entry.
 - Unverified: pid reuse makes `IsProcessAlive` treat a crashed process's slot
   (process, reader or staged owner) as live.

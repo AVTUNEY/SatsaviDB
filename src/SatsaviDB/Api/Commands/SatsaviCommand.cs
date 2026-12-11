@@ -151,7 +151,6 @@ public sealed class SatsaviCommand : IDisposable
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !_isDmlStatement,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
@@ -197,7 +196,6 @@ public sealed class SatsaviCommand : IDisposable
         {
         if (!BypassOperationLease && RequiresWriterOwnership())
             writerGate = Connection!.EnterWriterGate(
-                retainForConnection: !_isDmlStatement && !_isConnectionLocalPragma,
                 attachSharedStorage: !_isConnectionLocalPragma);
         if (_compiled != null)
         {
@@ -491,7 +489,6 @@ public sealed class SatsaviCommand : IDisposable
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !_isDmlStatement,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);

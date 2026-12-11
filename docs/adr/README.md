@@ -34,6 +34,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0009](0009-execution-buffer-ownership-and-reuse-validity.md) | Execution buffer ownership and reuse validity | accepted |
 | [0011](0011-ado-net-provider.md) | ADO.NET provider | proposed (owner decision) |
 | [0012](0012-rollback-mode-change-detection.md) | Rollback-mode change detection through the header change counter | accepted |
+| [0013](0013-writer-role-release-and-journal-durability.md) | Writer role release per statement; rollback-journal durability fixes | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 
