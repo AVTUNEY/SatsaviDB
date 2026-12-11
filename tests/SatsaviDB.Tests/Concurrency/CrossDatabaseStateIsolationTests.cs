@@ -42,6 +42,35 @@ public sealed class CrossDatabaseStateIsolationTests : IDisposable
         Assert.Equal("ok", DbHelper.Scalar(memory, "PRAGMA integrity_check"));
     }
 
+    [Fact]
+    public void OpenReaderValue_IsNotOverwrittenWhenAnotherConnectionOnTheSameThreadDecodesNullThenText()
+    {
+        using var first = new SatsaviConnection(":memory:");
+        first.Open();
+        using var second = new SatsaviConnection(":memory:");
+        second.Open();
+        DbHelper.Exec(first, "CREATE TABLE a(v TEXT)");
+        DbHelper.Exec(first, "INSERT INTO a VALUES ('aa')");
+        DbHelper.Exec(second, "CREATE TABLE b(id INTEGER PRIMARY KEY, v TEXT)");
+        DbHelper.Exec(second, "INSERT INTO b VALUES (1, 'aa'), (2, NULL), (3, 'zz')");
+        for (int i = 0; i < 3; i++)
+            Assert.Equal("aa", DbHelper.Scalar(first, "SELECT v FROM a"));
+
+        using SatsaviCommand readerCommand = first.CreateCommand("SELECT v FROM a");
+        using SatsaviDataReader reader = readerCommand.ExecuteReader();
+        Assert.True(reader.Read());
+
+        using (SatsaviCommand scan = second.CreateCommand("SELECT v FROM b ORDER BY id"))
+        using (SatsaviDataReader scanReader = scan.ExecuteReader())
+        {
+            while (scanReader.Read())
+            {
+            }
+        }
+
+        Assert.Equal("aa", reader.GetString(0));
+    }
+
     private static byte[] ReadPageOne(string path)
     {
         byte[] header = new byte[100];

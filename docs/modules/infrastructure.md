@@ -91,6 +91,12 @@ detail by the execution/API docs; it is summarised here only.
   data (`QueryResultCache`, `ResultSetCache`) are currently never populated, so
   no stale cross-database result can be served today. Enabling either would
   need a database identity in the key.
+- `ArrayPool<byte>.Shared` (not owned here, but used by the pager, the record
+  codec and every `Dyn` Mem) hands buffers to any connection with their old
+  contents. Consumers must never read bytes they did not write: the pager
+  zeroes page buffers in `PCache.Fetch` (PLAN W1.1, a new `:memory:` database
+  read a closed file database's catalog), and a Mem writes only into buffers it
+  owns (`Mem.PrepareOwnedBuffer`, see `docs/modules/execution/memory-and-records.md`).
 - `PatternMatchCache` retains up to 256 (pattern, row text) pairs from any
   database in the process until evicted. Results are pure, so this is a data
   retention concern, not a correctness one.

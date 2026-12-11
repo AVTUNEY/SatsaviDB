@@ -672,10 +672,9 @@ internal sealed partial class VdbeExecutor
 
     private static void SetInSubqueryRegister(ref Mem register, HashSet<string> values)
     {
+        register.SetInt64((values.Count != 0 ? 1L : 0L) |
+                          (values.Contains("\0N") ? 2L : 0L));
         register.Obj = values;
-        register.I = (values.Count != 0 ? 1L : 0L) |
-                     (values.Contains("\0N") ? 2L : 0L);
-        register.Flags = MemFlags.Int;
     }
 
     private static void TruncateCompactedCompoundRows(

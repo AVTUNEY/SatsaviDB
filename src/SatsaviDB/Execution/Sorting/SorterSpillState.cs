@@ -276,12 +276,12 @@ internal sealed class SorterSpillState : IDisposable
             Span<byte> destination = value.PrepareBlobWrite(payloadLength);
             stream.ReadExactly(destination);
             BenchmarkDiagnostics.RecordTemporaryRead(payloadLength);
-            value.Flags = flags | MemFlags.Dyn;
+            value.Flags = (flags & ~(MemFlags.Static | MemFlags.Ephem)) | MemFlags.Dyn;
         }
         else
         {
             value.Release();
-            value.Flags = flags;
+            value.Flags = flags & ~(MemFlags.Dyn | MemFlags.Static | MemFlags.Ephem);
             value.Z = null;
             value.N = 0;
         }

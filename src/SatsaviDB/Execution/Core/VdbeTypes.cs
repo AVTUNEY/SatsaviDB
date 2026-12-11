@@ -105,47 +105,7 @@ internal struct Mem
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetStringSpan(ReadOnlySpan<byte> data)
     {
-        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
-        if ((Flags & NotOwnedMask) != 0)
-        {
-            if ((Flags & MemFlags.Dyn) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                data.CopyTo(Z);
-                N = data.Length;
-                Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-                Enc = 1;
-                return;
-            }
-            if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
-                data.CopyTo(ownedBuf);
-                Z = ownedBuf;
-                XDel = VdbeMem.s_returnByteArrayToSharedPool;
-                N = data.Length;
-                Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-                Enc = 1;
-                return;
-            }
-            Release();
-        }
-        else if (Z == null || Z.Length < data.Length)
-        {
-            Release();
-        }
-        else
-        {
-            data.CopyTo(Z);
-            N = data.Length;
-            Flags = MemFlags.Str | MemFlags.Term;
-            Enc = 1;
-            return;
-        }
-        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
-        data.CopyTo(buf);
-        Z = buf;
-        XDel = VdbeMem.s_returnByteArrayToSharedPool;
-        N = data.Length;
+        data.CopyTo(PrepareOwnedBuffer(data.Length));
         Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
         Enc = 1;
     }
@@ -153,79 +113,51 @@ internal struct Mem
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetBlobSpan(ReadOnlySpan<byte> data)
     {
-        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
-        if ((Flags & NotOwnedMask) != 0)
-        {
-            if ((Flags & MemFlags.Dyn) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                data.CopyTo(Z);
-                N = data.Length;
-                Flags = MemFlags.Blob | MemFlags.Dyn;
-                return;
-            }
-            if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
-                data.CopyTo(ownedBuf);
-                Z = ownedBuf;
-                XDel = VdbeMem.s_returnByteArrayToSharedPool;
-                N = data.Length;
-                Flags = MemFlags.Blob | MemFlags.Dyn;
-                return;
-            }
-            Release();
-        }
-        else if (Z == null || Z.Length < data.Length)
-        {
-            Release();
-        }
-        else
-        {
-            data.CopyTo(Z);
-            N = data.Length;
-            Flags = MemFlags.Blob;
-            return;
-        }
-        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
-        data.CopyTo(buf);
-        Z = buf;
-        XDel = VdbeMem.s_returnByteArrayToSharedPool;
-        N = data.Length;
+        data.CopyTo(PrepareOwnedBuffer(data.Length));
         Flags = MemFlags.Blob | MemFlags.Dyn;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Span<byte> PrepareBlobWrite(int length)
     {
-        const MemFlags NotWritableMask = MemFlags.Static | MemFlags.Ephem;
-        if (Z == null || Z.Length < length || (Flags & NotWritableMask) != 0)
+        Span<byte> destination = PrepareOwnedBuffer(length);
+        Flags = MemFlags.Blob | MemFlags.Dyn;
+        NZero = 0;
+        return destination;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Span<byte> PrepareOwnedBuffer(int length)
+    {
+        byte[]? buffer = Z;
+        if (buffer == null || buffer.Length < length || (Flags & MemFlags.Dyn) == 0)
         {
             Release();
-            Z = ArrayPool<byte>.Shared.Rent(length);
+            buffer = ArrayPool<byte>.Shared.Rent(length);
+            Z = buffer;
             XDel = VdbeMem.s_returnByteArrayToSharedPool;
-            Flags = MemFlags.Blob | MemFlags.Dyn;
-        }
-        else
-        {
-            Flags = MemFlags.Blob | (Flags & MemFlags.Dyn);
         }
         N = length;
-        NZero = 0;
-        return Z.AsSpan(0, length);
+        return buffer.AsSpan(0, length);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Release()
     {
-        const MemFlags BufferMask = MemFlags.Str | MemFlags.Blob | MemFlags.Dyn;
-        if ((Flags & BufferMask) == 0) return;
-        if ((Flags & MemFlags.Dyn) != 0 && XDel != null)
+        byte[]? buffer = Z;
+        if (buffer != null)
         {
-            XDel(Z);
-            XDel = null;
+            if ((Flags & MemFlags.Dyn) != 0 && XDel != null)
+                XDel(buffer);
+            Z = null;
+            N = 0;
         }
-        Z = null;
-        N = 0;
+        else if ((Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        {
+            N = 0;
+        }
+        XDel = null;
+        Flags &= ~(MemFlags.Dyn | MemFlags.Static | MemFlags.Ephem);
     }
 
     public void ReleaseRowSet()
