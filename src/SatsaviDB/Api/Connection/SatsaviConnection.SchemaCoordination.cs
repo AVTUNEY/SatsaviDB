@@ -7,6 +7,7 @@ namespace SatsaviDB;
 public sealed partial class SatsaviConnection
 {
     private const int MaxSnapshotSynchronizationAttempts = 100;
+    private bool _loadingSchema;
 
     internal void ObserveOwnSchemaCookie()
     {
@@ -21,8 +22,22 @@ public sealed partial class SatsaviConnection
             return ResultCode.OK;
 
         var rc = _btree.AcquireStatementSnapshot();
-        if (rc != ResultCode.OK) return rc;
+        if (rc != ResultCode.OK || _loadingSchema) return rc;
         return SynchronizeWithStorageSnapshot(out schemaChanged);
+    }
+
+    private void LoadSchemaAndStatistics()
+    {
+        _loadingSchema = true;
+        try
+        {
+            LoadSchema();
+            LoadPersistedStatistics();
+        }
+        finally
+        {
+            _loadingSchema = false;
+        }
     }
 
     private ResultCode SynchronizeWithStorageSnapshot(out bool schemaChanged)
@@ -131,8 +146,7 @@ public sealed partial class SatsaviConnection
 
         Schema.ResetMainSchema();
         ClearQueryPlanCache();
-        LoadSchema();
-        LoadPersistedStatistics();
+        LoadSchemaAndStatistics();
         foreach (var table in memoryOnlyTables)
         {
             if (Schema.FindTable(table.Name) == null)

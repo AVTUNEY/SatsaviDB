@@ -72,6 +72,20 @@ public sealed class WalSnapshotRetakeSchemaTests : IDisposable
         Assert.Equal(["x", "y", "10"], row);
     }
 
+    [Fact]
+    public void DdlCommittedWhileOpenLoadsSchema_OpenLoadsEachTableOnce()
+    {
+        using SatsaviConnection writer = OpenWalWriter();
+        SharedLockHookVfs vfs = new(new DefaultVfs());
+        vfs.ArmOnce(() => DbHelper.Exec(writer, "CREATE TABLE u(v)"), skipSharedLocks: 1);
+        using SatsaviConnection reader = SharedLockHookVfs.Open(_path, vfs);
+
+        Assert.True(vfs.Fired);
+        Assert.Equal("2", DbHelper.Scalar(reader, "SELECT count(*) FROM t"));
+        Assert.Equal("0", DbHelper.Scalar(reader, "SELECT count(*) FROM u"));
+        Assert.Equal("ok", DbHelper.Scalar(reader, "PRAGMA integrity_check"));
+    }
+
     private SatsaviConnection OpenWalWriter()
     {
         SatsaviConnection writer = DbHelper.OpenFile(_path);

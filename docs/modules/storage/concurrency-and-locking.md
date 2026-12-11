@@ -40,7 +40,21 @@ Unix `CrossProcessFileLock` maps Shared to `flock(LOCK_SH)` on `<db>.lock`,
 Pending to `LOCK_EX` on `<db>.lock.pending`, Reserved to an exclusive open of
 `<db>.lock.writer` (`CrossProcessWriterTable`), and Exclusive to `LOCK_EX` on
 `<db>.lock` after dropping the shared lock. On Windows it uses byte-range
-locks: byte 0 Reserved, byte 1 Pending, 256 shared slots from byte 2.
+locks: byte 0 Reserved, byte 1 Pending, 256 shared slots from byte 2. Each
+handle starts probing the shared slots at a different index
+(`_nextSharedSlot`) and tries all of them, because `FileStream.Lock` treats
+overlapping ranges of separate handles as conflicting even for two readers.
+
+On Unix, .NET takes an implicit `flock(LOCK_SH | LOCK_NB)` when a
+`FileStream` is opened for writing with a sharing mode other than `None`, and
+throws when it cannot. `CrossProcessFileLock` therefore opens `<db>.lock` and
+`<db>.lock.pending` with `open(2)` (`OpenUnlockedDescriptor`; a missing file
+is created through `FileStream` first), as `WalIndexFile.PersistentByteLock`
+does for its lock files. With `FileStream` handles, two connections opened at
+the same time each kept a shared lock on `.pending` and failed the other's
+PENDING probe in `TryAcquireShared` until the busy timeout, and an open while
+another connection held PENDING or EXCLUSIVE failed in `DefaultVfs.Open` with
+`Busy` without any retry (`ConcurrentOpenTests`).
 
 | Actor | Rollback mode | WAL mode |
 |-------|---------------|----------|
@@ -257,7 +271,10 @@ concurrently.
 `tools/SatsaviDB.MultiProcessProbe`), `TransactionIsolationAndLockingTests.cs`,
 `TransactionModelHardeningTests.cs`, `ExplicitTransactionTests.cs`,
 `TransactionTests.cs`, `RollbackModeChangeDetectionTests.cs`,
-`WriterRoleReleaseTests.cs`.
+`WriterRoleReleaseTests.cs`, `ConcurrentOpenTests.cs` (16 threads opening and
+writing a new or existing file), `WalSnapshotRetakeSchemaTests.cs` and
+`ScriptSnapshotRefreshTests.cs` (races forced through `SharedLockHookVfs`, a
+test VFS that runs an action before a chosen SHARED lock of the main file).
 
 ## How to change it
 

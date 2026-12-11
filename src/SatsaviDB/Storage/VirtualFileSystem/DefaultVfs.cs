@@ -63,7 +63,17 @@ public sealed class DefaultVfs : IVirtualFileSystem
             var stream = new FileStream(path, mode, access, share, 4096, options);
             CrossProcessFileLock? crossProcessLock = null;
             if ((flags & OpenFlags.MainDb) != 0)
-                crossProcessLock = new CrossProcessFileLock(path);
+            {
+                try
+                {
+                    crossProcessLock = new CrossProcessFileLock(path);
+                }
+                catch
+                {
+                    stream.Dispose();
+                    throw;
+                }
+            }
 
             file = new DefaultFile(path, stream, flags, crossProcessLock);
             return ResultCode.OK;
@@ -419,8 +429,9 @@ internal sealed class CrossProcessFileLock : IDisposable
     private const long SharedStart = 2;
     private const int SharedSlots = 256;
 
-    private readonly FileStream _stream;
-    private readonly FileStream? _pendingStream;
+    private readonly FileStream? _stream;
+    private readonly int _lockDescriptor = -1;
+    private readonly int _pendingDescriptor = -1;
     private readonly string _writerPath;
     private int _sharedSlot = -1;
     private bool _reserved;
@@ -431,14 +442,46 @@ internal sealed class CrossProcessFileLock : IDisposable
     {
         var lockPath = Path.GetFullPath(databasePath) + ".lock";
         _writerPath = lockPath + ".writer";
-        _stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite,
-            FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
-        if (OperatingSystem.IsWindows() && _stream.Length < SharedStart + SharedSlots)
-            _stream.SetLength(SharedStart + SharedSlots);
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
-            _pendingStream = OpenLockFile(lockPath + ".pending");
+            _stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
+            if (_stream.Length < SharedStart + SharedSlots)
+                _stream.SetLength(SharedStart + SharedSlots);
+            return;
         }
+
+        _lockDescriptor = OpenUnlockedDescriptor(lockPath);
+        try
+        {
+            _pendingDescriptor = OpenUnlockedDescriptor(lockPath + ".pending");
+        }
+        catch
+        {
+            NativeClose(_lockDescriptor);
+            throw;
+        }
+    }
+
+    private static int OpenUnlockedDescriptor(string path)
+    {
+        if (!File.Exists(path))
+        {
+            try
+            {
+                using FileStream created = new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                    FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+            }
+        }
+
+        int descriptor = NativeOpen(path, OpenReadWrite);
+        if (descriptor < 0)
+            throw new IOException(
+                $"Cannot open lock file '{path}' (errno {Marshal.GetLastPInvokeError()}).");
+        return descriptor;
     }
 
     public bool TryAcquire(LockType requested, LockType current)
@@ -514,11 +557,6 @@ internal sealed class CrossProcessFileLock : IDisposable
             TryUnlock(PendingByte, 1);
         }
 
-        // Handles opened by the same thread must not all contend for the same
-        // byte. FileStream.Lock treats overlapping ranges from separate handles
-        // as conflicting on some platforms, even when both are shared readers.
-        // Give each handle a different starting point and probe all slots so a
-        // hash collision cannot reject a valid reader while capacity remains.
         int start = (Interlocked.Increment(ref _nextSharedSlot) & int.MaxValue) % SharedSlots;
         for (int i = 0; i < SharedSlots; i++)
         {
@@ -543,12 +581,12 @@ internal sealed class CrossProcessFileLock : IDisposable
         {
             if (offset == ReservedByte)
                 return CrossProcessWriterTable.TryAcquire(_writerPath, this);
-            var stream = offset == PendingByte ? _pendingStream! : _stream;
+            int descriptor = offset == PendingByte ? _pendingDescriptor : _lockDescriptor;
             int operation = offset >= SharedStart && length == 1 ? LockShared : LockExclusive;
-            return Flock(stream.SafeFileHandle.DangerousGetHandle().ToInt32(), operation | LockNonBlocking) == 0;
+            return Flock(descriptor, operation | LockNonBlocking) == 0;
         }
 #pragma warning disable CA1416
-        try { _stream.Lock(offset, length); return true; }
+        try { _stream!.Lock(offset, length); return true; }
 #pragma warning restore CA1416
         catch (IOException exception)
         {
@@ -566,12 +604,11 @@ internal sealed class CrossProcessFileLock : IDisposable
                 CrossProcessWriterTable.Release(_writerPath, this);
                 return;
             }
-            var stream = offset == PendingByte ? _pendingStream! : _stream;
-            Flock(stream.SafeFileHandle.DangerousGetHandle().ToInt32(), LockUnlock);
+            Flock(offset == PendingByte ? _pendingDescriptor : _lockDescriptor, LockUnlock);
             return;
         }
 #pragma warning disable CA1416
-        try { _stream.Unlock(offset, length); }
+        try { _stream!.Unlock(offset, length); }
 #pragma warning restore CA1416
         catch (IOException exception) { VfsErrorState.Capture(exception); }
     }
@@ -579,14 +616,12 @@ internal sealed class CrossProcessFileLock : IDisposable
     public void Dispose()
     {
         Release(LockType.Exclusive, LockType.None);
-        _pendingStream?.Dispose();
-        _stream.Dispose();
+        if (_pendingDescriptor >= 0) NativeClose(_pendingDescriptor);
+        if (_lockDescriptor >= 0) NativeClose(_lockDescriptor);
+        _stream?.Dispose();
     }
 
-    private static FileStream OpenLockFile(string path) =>
-        new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
-            FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
-
+    private const int OpenReadWrite = 0x0002;
     private const int LockShared = 1;
     private const int LockExclusive = 2;
     private const int LockNonBlocking = 4;
@@ -594,6 +629,12 @@ internal sealed class CrossProcessFileLock : IDisposable
 
     [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
     private static extern int Flock(int fd, int operation);
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int NativeOpen(string path, int flags);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int NativeClose(int descriptor);
 }
 
 internal static class CrossProcessWriterTable

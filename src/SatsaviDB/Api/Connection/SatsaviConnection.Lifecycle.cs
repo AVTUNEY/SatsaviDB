@@ -64,8 +64,7 @@ public sealed partial class SatsaviConnection
             ValidateAndInitializeStorage(dataSource);
             if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
                 _observedSchemaCookie = 0;
-            LoadSchema();
-            LoadPersistedStatistics();
+            LoadSchemaAndStatistics();
             ReportOpenRecovery();
             if (VerifyIntegrityOnOpen &&
                 !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
@@ -156,6 +155,22 @@ public sealed partial class SatsaviConnection
 
     private void ValidateAndInitializeStorage(string dataSource)
     {
+        if (!TakeValidationLock(dataSource) || _btree == null)
+            return;
+        if (dataSource == ":memory:")
+        {
+            InitializeEmptyStorage(dataSource);
+            return;
+        }
+
+        _btree.ReleaseIdleReadSnapshot();
+        using IDisposable writerGate = AcquireWriterGate(dataSource);
+        if (TakeValidationLock(dataSource))
+            InitializeEmptyStorage(dataSource);
+    }
+
+    private bool TakeValidationLock(string dataSource)
+    {
         var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
         if (headerRc != ResultCode.OK)
         {
@@ -167,10 +182,12 @@ public sealed partial class SatsaviConnection
         }
         int openedPageCount = 0;
         _btree?.Bt?.Pager?.PageCount(out openedPageCount);
-        if (openedPageCount != 0 || _btree == null)
-            return;
+        return openedPageCount == 0;
+    }
 
-        var initializeRc = _btree.BeginTrans(1, out _);
+    private void InitializeEmptyStorage(string dataSource)
+    {
+        var initializeRc = _btree!.BeginTrans(1, out _);
         if (initializeRc == ResultCode.OK)
             initializeRc = _btree.Commit();
         if (initializeRc != ResultCode.OK)
