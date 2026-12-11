@@ -698,6 +698,11 @@ internal sealed class Wal
                     uint committedSize = BinaryPrimitives.ReadUInt32BigEndian(commitHeader[4..]);
                     if (committedSize != 0) checkpointDbSize = committedSize;
                 }
+                if (_checkpointPages.Count > 0)
+                {
+                    var walSyncRc = _fd!.Sync(SyncFlags.Full);
+                    if (walSyncRc != ResultCode.OK) return walSyncRc;
+                }
                 foreach (var (pgno, frameNo) in _checkpointPages)
                 {
                     long walOffset = FrameOffset(frameNo) + FrameHeaderSize;

@@ -45,9 +45,13 @@ Byte layouts of the WAL header, frames and `-shm` are in
   savepoint, `Wal.AbandonStagedCommit` + `Wal.SavePointUndo` truncate the file
   back to the pre-commit frame and rebuild the index; a failed group fsync runs
   `DiscardStagedBatch` (truncate to the published frame).
-- **W4. Data is synced before the WAL is recycled.** `Wal.Checkpoint` writes
-  pages, patches header bytes 28-31, then `dbFile.Sync(SyncFlags.Full)` before
-  `WriteWalHeader` (new salts) and publishing generation+1.
+- **W4. WAL synced before copy, data synced before the WAL is recycled.**
+  `Wal.Checkpoint` fsyncs the WAL before writing the first page into the
+  database (so a power cut mid-copy can always be repaired by replaying the
+  WAL, also under NORMAL/OFF where commits did not sync it), writes pages,
+  patches header bytes 28-31, then `dbFile.Sync(SyncFlags.Full)` before
+  `WriteWalHeader` (new salts) and publishing generation+1. Same order as
+  SQLite's `walCheckpoint` ([ADR-0004](../../adr/0004-storage-ordering-fixes.md)).
 - **W5. No reset while a reader might use the generation.** `Wal.Checkpoint`
   copies only frames `<= min(oldest reader frame, nFrames)` and returns before
   resetting if any reader slot of the current generation exists, or if any
@@ -87,6 +91,7 @@ Byte layouts of the WAL header, frames and `-shm` are in
 |-------|------|------|
 | Commit, FULL/EXTRA (or `FullFsync`) | WAL `Sync(Full)` before promotion | `Pager.CommitPhaseOne`, `Wal.Synchronize*` |
 | Commit, NORMAL/OFF | none | `Wal.PublishCommit` |
+| Checkpoint start | WAL `Sync(Full)` before the first page is copied (only when there are frames to copy) | `Wal.Checkpoint` |
 | Checkpoint copy | database `Sync(Full)` after copy, before reset | `Wal.Checkpoint` |
 | Checkpoint reset | WAL `Sync(Full)` after header rewrite/truncate | `Wal.Checkpoint` |
 | New WAL header on open | none | `Wal.WriteWalHeader` from `Wal.Open` |
@@ -184,10 +189,6 @@ more for writer/process coordination.
 
 ## Known issues and risks
 
-- **No WAL fsync before checkpoint copy.** `Wal.Checkpoint` copies frames into
-  the database without first syncing the WAL. Under NORMAL, frames may be
-  unsynced. Unverified: power loss mid-checkpoint could then leave the
-  database file with part of a commit while the WAL copy is lost.
 - **`-shm` bypasses the VFS.** `WalIndexFile` always creates real files next to
   `Path.GetFullPath(dbPath)`, so a custom or in-memory VFS still gets on-disk
   `-shm` and lock files, and `FaultInjectingVfs`'s `FaultFileRole.WalIndex` can
