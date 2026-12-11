@@ -43,4 +43,57 @@ public sealed class CommandLifecycleTests : IDisposable
 
         Assert.Equal(1L, second.ExecuteScalar());
     }
+
+    [Fact]
+    public void StaleCommandReference_StaysDisposedAfterNewCommandsAreCreated()
+    {
+        SatsaviCommand stale = _conn.CreateCommand("SELECT 1");
+        stale.Dispose();
+
+        var fresh = new List<SatsaviCommand>();
+        try
+        {
+            for (int i = 0; i < 64; i++)
+            {
+                SatsaviCommand command = _conn.CreateCommand($"SELECT {i + 100}");
+                Assert.NotSame(stale, command);
+                fresh.Add(command);
+            }
+
+            Assert.Throws<ObjectDisposedException>(() => stale.ExecuteScalar());
+            Assert.Throws<ObjectDisposedException>(() => stale.ExecuteNonQuery());
+            Assert.Throws<ObjectDisposedException>(() => stale.ExecuteReader());
+            Assert.Throws<ObjectDisposedException>(() => stale.CommandText = "SELECT 2");
+            Assert.Throws<ObjectDisposedException>(() => stale.Connection = _conn);
+            Assert.Throws<ObjectDisposedException>(stale.Prepare);
+            stale.Dispose();
+
+            for (int i = 0; i < fresh.Count; i++)
+            {
+                Assert.Equal($"SELECT {i + 100}", fresh[i].CommandText);
+                Assert.Same(_conn, fresh[i].Connection);
+                Assert.Equal((long)(i + 100), fresh[i].ExecuteScalar());
+            }
+        }
+        finally
+        {
+            foreach (SatsaviCommand command in fresh)
+                command.Dispose();
+        }
+    }
+
+    [Fact]
+    public void DisposingDirectlyConstructedCommand_DoesNotAffectLaterCommands()
+    {
+        var direct = new SatsaviCommand("SELECT 1", _conn);
+        direct.Parameters.AddWithValue("@unused", 1);
+        direct.Dispose();
+
+        using SatsaviCommand next = _conn.CreateCommand("SELECT 7");
+        Assert.NotSame(direct, next);
+        Assert.Empty(next.Parameters.All);
+        direct.Dispose();
+        Assert.Equal(7L, next.ExecuteScalar());
+        Assert.Throws<ObjectDisposedException>(() => direct.ExecuteScalar());
+    }
 }

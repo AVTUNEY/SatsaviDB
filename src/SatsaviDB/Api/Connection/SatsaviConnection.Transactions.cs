@@ -1,5 +1,4 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Infrastructure;
 using SatsaviDB.Storage;
 
 namespace SatsaviDB;
@@ -12,9 +11,7 @@ public sealed partial class SatsaviConnection
     public SatsaviCommand CreateCommand()
     {
         EnsureOpen();
-        var cmd = SatsaviCommandPool.Rent();
-        cmd.Connection = this;
-        return cmd;
+        return new SatsaviCommand { Connection = this };
     }
 
     /// <summary>
@@ -24,10 +21,7 @@ public sealed partial class SatsaviConnection
     {
         EnsureOpen();
         ArgumentNullException.ThrowIfNull(sql);
-        var cmd = SatsaviCommandPool.Rent();
-        cmd.CommandText = sql;
-        cmd.Connection = this;
-        return cmd;
+        return new SatsaviCommand(sql, this);
     }
 
     /// <summary>

@@ -105,8 +105,8 @@ connection.Open();
   to the end (`Read()` returns `false`) also releases it.
 - Re-executing a command, or changing its `CommandText` or `Connection`,
   invalidates its previous reader. A command reuses one reader object.
-- Do not use a command after `Dispose()`: commands are pooled and the same
-  object may be handed out by a later `CreateCommand()`.
+- Every `CreateCommand()` returns a new object. After `Dispose()` (idempotent)
+  every member that executes or reconfigures throws `ObjectDisposedException`.
 - Disposing an active transaction rolls it back. Disposing a completed one
   does nothing. Rollback failures on dispose are reported as
   `SatsaviDiagnosticKind.CleanupFailed`, not thrown.

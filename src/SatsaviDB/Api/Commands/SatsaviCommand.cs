@@ -1,5 +1,4 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Infrastructure;
 using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Execution;
 
@@ -27,6 +26,8 @@ public sealed class SatsaviCommand : IDisposable
     private SatsaviConnection? _connection;
     private SatsaviTransaction? _transaction;
     private ParameterSlotMap? _slotMap;
+    private SatsaviParameterCollection? _parameters;
+    private static readonly List<SatsaviParameter> s_noParameters = [];
     private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
@@ -117,7 +118,7 @@ public sealed class SatsaviCommand : IDisposable
     /// <summary>
     /// Gets parameters.
     /// </summary>
-    public SatsaviParameterCollection Parameters { get; } = new();
+    public SatsaviParameterCollection Parameters => _parameters ??= new();
 
     /// <summary>
     /// Compiles the current SQL text for repeated execution.
@@ -248,7 +249,7 @@ public sealed class SatsaviCommand : IDisposable
         if (trimmed.Length == 0 || trimmed.IndexOf(';') >= 0)
             return false;
 
-        if (Parameters.InternalList.Count != 0)
+        if (HasParameters)
             return false;
 
         if (!trimmed.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase))
@@ -301,7 +302,7 @@ public sealed class SatsaviCommand : IDisposable
         if (statements.Count <= 1)
             return false;
 
-        if (Parameters.InternalList.Count != 0)
+        if (HasParameters)
             throw new InvalidOperationException("Parameters are not supported for multi-statement ExecuteNonQuery scripts.");
 
         bool invalidatePlanCaches = false;
@@ -345,7 +346,7 @@ public sealed class SatsaviCommand : IDisposable
         if (trimmed.Length == 0 || trimmed.IndexOf(';') >= 0)
             return false;
 
-        if (Parameters.InternalList.Count != 0)
+        if (HasParameters)
             return false;
 
         if (!trimmed.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) &&
@@ -415,6 +416,8 @@ public sealed class SatsaviCommand : IDisposable
     private bool AffectsPlans => (Traits & StatementTraits.PlanAffecting) != 0;
 
     private bool WritesData => (Traits & StatementTraits.DataWrite) != 0;
+
+    private bool HasParameters => _parameters is { Count: > 0 };
 
     private bool IsPragma => (Traits & StatementTraits.Pragma) != 0;
 
@@ -506,7 +509,7 @@ public sealed class SatsaviCommand : IDisposable
     private void BindParameters(SatsaviStatement stmt)
     {
         ParameterSlotMap slots = _slotMap ??= ParameterSlotMap.Build(_commandText);
-        List<SatsaviParameter> list = Parameters.InternalList;
+        List<SatsaviParameter> list = _parameters?.InternalList ?? s_noParameters;
         int slotCount = slots.SlotCount;
         if (slotCount == 0)
         {
@@ -634,28 +637,9 @@ public sealed class SatsaviCommand : IDisposable
         SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
     }
 
-    internal void ResetForReuse()
+    private void ClearState()
     {
-        _disposed = false;
-    }
-
-    internal bool IsDisposedForPool => _disposed;
-
-    internal void PrepareForPoolStorage()
-    {
-        ClearState(preserveReader: true);
-        _disposed = true;
-    }
-
-    internal void PrepareForPoolDiscard()
-    {
-        ClearState(preserveReader: false);
-        _disposed = true;
-    }
-
-    private void ClearState(bool preserveReader)
-    {
-        ReleaseReader(preserveReader);
+        ReleaseReader();
         ReleaseCompiled();
         _commandText = string.Empty;
         _slotMap = null;
@@ -667,7 +651,6 @@ public sealed class SatsaviCommand : IDisposable
         _readerConnection = null;
         _connection = null;
         _transaction = null;
-        Parameters.Clear();
     }
 
     private void EnsureCompiled()
@@ -688,16 +671,13 @@ public sealed class SatsaviCommand : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        ClearState(preserveReader: true);
         _disposed = true;
-        SatsaviCommandPool.Return(this);
+        ClearState();
     }
 
-    private void ReleaseReader(bool preserveReader = false)
+    private void ReleaseReader()
     {
         _cachedReader?.Dispose();
-        if (!preserveReader)
-            _cachedReader = null;
     }
 
     private void ReleaseReaderOperation()

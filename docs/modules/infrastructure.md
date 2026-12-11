@@ -25,8 +25,8 @@ detail by the execution/API docs; it is summarised here only.
   `IPoolable.Reset`; `AggSlotArrayPool.Return` clears the array;
   `RowSetPool.Return` clears the set; `PooledRowidListPool`/`PooledRowidSetPool`
   call `ResetForPool`; `StatementPool.Return` calls
-  `SatsaviStatement.PrepareForPoolStorage`; `SatsaviCommandPool.ReturnInternal`
-  calls `PrepareForPoolStorage`. A rented object therefore never carries data
+  `SatsaviStatement.PrepareForPoolStorage`. Public API objects (commands,
+  readers, parameters) are never pooled (ADR-0010). A rented object therefore never carries data
   from a previous owner unless its reset method is incomplete.
 - **Pools are bounded.** Every static pool caps its retained count (listed
   below); large fingerprint workspaces also trim capacity on reset
@@ -44,7 +44,6 @@ detail by the execution/API docs; it is summarised here only.
 | Pool | File | Owner / lifetime | Key / shape | Cap | Reset / invalidation | Thread-safety |
 |------|------|------------------|-------------|-----|----------------------|---------------|
 | `StatementPool` | `Memory/StatementPool.cs` | Static, process | One `[ThreadStatic]` slot + shared stack of `SatsaviStatement` | 32 (+1 per thread) | `PrepareForPoolStorage` on return, `Rebind(vdbe)` on rent; `Clear()` disposes | Stack under lock; thread slot unsynchronised by design |
-| `SatsaviCommandPool` | `Pooling/SatsaviCommandPool.cs` | Static singleton `_instance`, process; pre-creates 16 commands | `[ThreadStatic]` slot + stack | 32 | `PrepareForPoolStorage` on return, `ResetForReuse` on rent | Stack locked; used by `SatsaviConnection.Transactions.cs` and `SatsaviCommand` |
 | `ObjectPool<T>` | `Memory/ObjectPool.cs` | Instance owned by each static wrapper below | `ConcurrentBag<T>` | ctor arg | `IPoolable.Reset` on return | Lock-free (`ConcurrentBag` + CAS count) |
 | `EphemeralSetPool` | `Memory/EphemeralSetPool.cs` | Static | `HashSet<string>` | 512 | `Clear` | via `ObjectPool` |
 | `EphemeralRowFingerprintSetPool` | `Memory/EphemeralRowFingerprintSetPool.cs` | Static | `HashSet<RowFingerprint>` | 2 | Clear, trim if > 200,000 slots | via `ObjectPool` |
@@ -100,9 +99,9 @@ detail by the execution/API docs; it is summarised here only.
 - `StatisticsRegistry` overwrites entries for same-named tables from different
   databases; harmless only because nothing reads it.
 - `[ThreadStatic]` slots: `StatementPool._threadStatement`,
-  `SatsaviCommandPool._threadCommand`, `SqlNormalizer._normSb` (in `QueryPlanCache.cs`),
+  `SqlNormalizer._normSb` (in `QueryPlanCache.cs`),
   `ResultSetCache._hashSb`/`_hashParamSb`, and (storage)
-  `VfsErrorState.t_lastError`. A pooled statement or command parked in a
+  `VfsErrorState.t_lastError`. A pooled statement parked in a
   thread slot is released only when that thread rents again or calls `Clear`.
 
 ## Tests

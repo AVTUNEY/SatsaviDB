@@ -11,7 +11,7 @@ public sealed class ApiAllocationBaselineTests
         var observed = new Dictionary<string, long>(StringComparer.Ordinal)
         {
             ["connection_open_close"] = MeasureConnectionOpenClose(),
-            ["command_rent_return"] = MeasureCommandRentReturn(),
+            ["command_create_dispose"] = MeasureCommandCreateDispose(),
             ["typed_parameter_updates"] = MeasureTypedParameterUpdates(),
             ["prepared_non_query"] = MeasurePreparedNonQuery(),
             ["prepared_scalar"] = MeasurePreparedScalar(),
@@ -25,7 +25,7 @@ public sealed class ApiAllocationBaselineTests
         var limits = new Dictionary<string, long>(StringComparer.Ordinal)
         {
             ["connection_open_close"] = 60_000,
-            ["command_rent_return"] = 0,
+            ["command_create_dispose"] = 112,
             ["typed_parameter_updates"] = 0,
             ["prepared_non_query"] = 300,
             ["prepared_scalar"] = 24,
@@ -50,7 +50,7 @@ public sealed class ApiAllocationBaselineTests
             connection.Open();
         }, iterations: 20);
 
-    private static long MeasureCommandRentReturn()
+    private static long MeasureCommandCreateDispose()
     {
         using var connection = OpenConnection();
         return MeasureMedian(() => connection.CreateCommand().Dispose(), iterations: 1_000);

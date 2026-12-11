@@ -146,10 +146,11 @@ raw slot numbering).
 
 - Caller owns connection, command, reader, transaction. Parameters are plain
   objects (no disposal).
-- `SatsaviConnection.CreateCommand` rents from `SatsaviCommandPool`;
-  `SatsaviCommand.Dispose` returns any command (including ones created with
-  `new`) to that pool. The pool hands the same instance out again and resets
-  `_disposed`, so a stale reference becomes live again (see Known issues).
+- `SatsaviConnection.CreateCommand` allocates a new command; commands are not
+  pooled. `Dispose` is idempotent, releases the reader, lease, writer gate and
+  compiled statement, and leaves the object permanently disposed, so a stale
+  reference always throws `ObjectDisposedException` (ADR-0010). The parameter
+  collection is created on first access and is not cleared by `Dispose`.
 - A command reuses one `SatsaviDataReader` instance across executions
   (`_cachedReader`, `Rebind`). Re-executing a command or changing
   `CommandText`/`Connection` disposes the previous reader.
@@ -215,7 +216,6 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 | `GlobalConfig._instance` | `GlobalConfig.cs` | Settings; `QueryPlanCache`, `ResultSetCache`, `StatisticsRegistry` | `Reset` | yes |
 | `StatisticsRegistry` | via `GlobalConfig.Statistics` | `TableStatistics` keyed by table name only | `GlobalConfig.Reset` | yes; write-only (no reader calls `GetTableStatistics`) |
 | `QueryResultCache` (static) | `Infrastructure/Memory/QueryResultCache.cs` | Generation counter; result dictionary | `Invalidate` from `RefreshReadSnapshot` / `InvalidateCachesAfterExecution` | never populated (see Known issues) |
-| `SatsaviCommandPool._instance`, `[ThreadStatic] _threadCommand` | `Infrastructure/Pooling/SatsaviCommandPool.cs` | Up to 32 pooled commands plus one per thread | never | instances reused across connections |
 | `StatementPool` (static + `[ThreadStatic]`) | `Infrastructure/Memory/StatementPool.cs` | Up to 32 statements plus one per thread | never | rebound to new `Vdbe` on rent |
 | `TransactionContext.s_nextId` | `TransactionContext.cs` | Monotonic id | never | id only |
 | `ExecutionMemoryBudget.s_globalBytes` | `Infrastructure/Memory/ExecutionMemoryBudget.cs` | Process temp-memory total vs `GlobalConfig.MemoryLimit` | `Release` | yes (accounting) |
@@ -252,10 +252,6 @@ properties (set by PRAGMA compilation), and `GlobalConfig.QueryPlanCache`,
 
 ## Known issues and risks
 
-- **Pooled command aliasing.** `SatsaviCommand.Dispose` returns the object to
-  `SatsaviCommandPool`; `RentInternal` calls `ResetForReuse`. Probe: a disposed
-  command and the next `CreateCommand` result were the same object, and
-  executing the stale reference ran the new owner's SQL.
 - **Stale operation release after a reader error.** On `Rebind` failure,
   `SatsaviDataReader.Advance` throws without `ReleaseOperation`, and
   `ExecuteReader`'s catch calls `ExitOperation`. The reader keeps

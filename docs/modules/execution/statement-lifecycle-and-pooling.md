@@ -72,7 +72,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 | `HashTables` | Returned to static `HashJoinTablePool`, cleared | Same |
 | `SubqueryCache` | `EphemeralStringSet`s returned, cleared | Same |
 | `PreparedStatements` | Each disposed, cleared | Same |
-| `TriggerCommands` | Each `SatsaviCommand` disposed (back to `SatsaviCommandPool`), cleared | Same |
+| `TriggerCommands` | Each `SatsaviCommand` disposed, cleared | Same |
 | `FunctionArgumentsBySize`, `OversizedFunctionArguments`, `SearchKeyBuffer` | `Array.Clear` then returned to `MemArrayPool` | Same |
 | `Utf8Cache` | `Clear()`; object kept | Same |
 | `OnceFlags`, `Permutation`, `LastCompare`, `HasRowidPayloadCaches` | Reset | Reset |
@@ -125,5 +125,5 @@ Other execution-wide static pools and caches are listed in the "Process-wide sta
 2. **Stale `_v` after Return.** `PrepareForPoolStorage` leaves `_v`, `VdbeExecutor._v` and `ExecutionFrame.Program` pointing at a `Vdbe` that has been handed back to `VdbeObjectPool`. `SatsaviStatement.Reset` and all `Column*` accessors do not check `_disposed`; calling them on a returned statement would touch a program instance possibly owned by another statement. Unverified: no internal caller was found that does this; `SatsaviDataReader` guards with `_open`.
 3. **Stale `Z` survives pooling.** `ReleaseProgramResources` relies on `Mem.Release`, which ignores Mems with `Null`/`Int` flags; `CloneTemplate` then sets only `Flags = Null`. A register can carry a `Z` pointing at another statement's, cache's or pool's buffer into the next execution. Combined with the write-through in `Mem.SetStringSpan`, this is a cross-connection corruption path (see [memory-and-records.md](memory-and-records.md#known-issues-and-risks)).
 4. **Aggregate index survives re-execution.** `VdbeExecutor.Step` (Init branch) sets `_aggCount = 0` but does not clear `_aggSlotIndex`; `TryGetAgg` consults the index first. With 32 or more accumulators (`AggIndexPromotionThreshold`), a statement reset before reaching `Halt` can reuse the previous run's `SatsaviAggContext`. Unverified by repro.
-5. **Command pooling has no ownership token.** `SatsaviCommand.Dispose` always calls `SatsaviCommandPool.Return(this)`, even for user-created `new SatsaviCommand()`, and `ResetForReuse` sets `_disposed = false` on rent. A second `Dispose` on a stale reference after the command was re-rented runs `ClearState` on the new owner's command and returns its `_compiled` statement to `StatementPool` while still in use. Unverified: whether tests double-dispose. Outside this folder (`Api/Commands/SatsaviCommand.cs`, `Infrastructure/Pooling/SatsaviCommandPool.cs`).
+5. **Command pooling had no ownership token (fixed).** Commands are no longer pooled; a disposed `SatsaviCommand` stays disposed (ADR-0010, `CommandLifecycleTests`).
 6. **Exceptions leave the program in `Run`.** Only `NoMem` forces `Halt` in `VdbeExecutor.Step`; `_v.Pc` is only stored on row return or halt, so a later `Step` after another exception resumes from an older `Pc`.
