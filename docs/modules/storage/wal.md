@@ -166,8 +166,8 @@ rollback mode. `-shm` is kept.
 
 | Field | Key | Holds | Cleared |
 |-------|-----|-------|---------|
-| `WalIndexFile.ProcessLocks` | lock-file path, `OrdinalIgnoreCase` | `SemaphoreSlim(1,1)` serialising threads of this process before `flock` | Never; one entry per lock file ever opened |
-| `PersistentByteLock.Handles` (guarded by `HandleGate`) | lock-file path, `OrdinalIgnoreCase` | Ref-counted shared descriptor | Removed when the last `PersistentByteLock` for the path is disposed |
+| `WalIndexFile.ProcessLocks` | `DatabasePathKey.For(lock-file path)`, `Ordinal` | `SemaphoreSlim(1,1)` serialising threads of this process before `flock` | Never; one entry per lock file ever opened |
+| `PersistentByteLock.Handles` (guarded by `HandleGate`) | `DatabasePathKey.For(lock-file path)`, `Ordinal` | Ref-counted shared descriptor | Removed when the last `PersistentByteLock` for the path is disposed |
 
 Each `Wal` owns its own `WalIndexFile` mapping; `DatabaseEnvironment` owns one
 more for writer/process coordination.

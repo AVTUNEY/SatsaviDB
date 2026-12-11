@@ -29,7 +29,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
         FrameMapBaseOffset + FrameMapCapacity * FrameMapEntrySize;
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProcessLocks =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.Ordinal);
 
     private readonly string _path;
     private readonly FileStream _stream;
@@ -768,24 +768,24 @@ internal sealed unsafe class WalIndexFile : IDisposable
     {
         private static readonly object HandleGate = new();
         private static readonly Dictionary<string, SharedHandle> Handles =
-            new(StringComparer.OrdinalIgnoreCase);
+            new(StringComparer.Ordinal);
 
-        private readonly string _path;
+        private readonly string _key;
         private readonly SharedHandle _handle;
         private readonly SemaphoreSlim _processLock;
         private bool _disposed;
 
         internal PersistentByteLock(string path)
         {
-            _path = path;
-            _processLock = ProcessLocks.GetOrAdd(path,
+            _key = DatabasePathKey.For(path);
+            _processLock = ProcessLocks.GetOrAdd(_key,
                 static _ => new SemaphoreSlim(1, 1));
             lock (HandleGate)
             {
-                if (!Handles.TryGetValue(path, out var handle))
+                if (!Handles.TryGetValue(_key, out var handle))
                 {
                     handle = new SharedHandle(path);
-                    Handles.Add(path, handle);
+                    Handles.Add(_key, handle);
                 }
                 else
                 {
@@ -863,10 +863,10 @@ internal sealed unsafe class WalIndexFile : IDisposable
             _disposed = true;
             lock (HandleGate)
             {
-                if (!Handles.TryGetValue(_path, out var handle)) return;
+                if (!Handles.TryGetValue(_key, out var handle)) return;
                 if (--handle.References == 0)
                 {
-                    Handles.Remove(_path);
+                    Handles.Remove(_key);
                     handle.Dispose();
                 }
             }

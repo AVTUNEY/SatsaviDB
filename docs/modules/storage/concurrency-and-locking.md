@@ -134,11 +134,20 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 
 | Field | Key | Holds | Cleared / lifetime | Cross-connection effect |
 |-------|-----|-------|--------------------|-------------------------|
-| `DatabaseEnvironment.Environments` (+ `RegistryGate`) | `Path.GetFullPath(dataSource)`, `OrdinalIgnoreCase` | Writer queue, group-commit coordinator, writer `WalIndexFile`, process registration, last writer, background-checkpoint state | Removed when the reference count reaches 0 (`Release`) | Shared by all connections to the path in the process, whatever VFS they use; never created for `:memory:` |
+| `DatabaseEnvironment.Environments` (+ `RegistryGate`) | `DatabasePathKey.For(dataSource)`, `Ordinal` (see below) | Writer queue, group-commit coordinator, writer `WalIndexFile`, process registration, last writer, background-checkpoint state | Removed when the reference count reaches 0 (`Release`) | Shared by all connections to the path in the process, whatever VFS they use; never created for `:memory:` |
 | `FileLockTable._table` | Path string exactly as given to the VFS, `Ordinal` | In-process lock state | Never removed | Only handles that spell the path identically see each other |
 | `CrossProcessWriterTable.Entries` | `<db>.lock.writer` full path | RESERVED owner + open stream | Removed on release | Per process |
 | `CrossProcessFileLock._nextSharedSlot` | - | Round-robin start for shared-slot probing | Never | Harmless counter |
-| `WalIndexFile.ProcessLocks`, `PersistentByteLock.Handles` | Lock-file path, `OrdinalIgnoreCase` | See [wal.md](wal.md) | | |
+| `WalIndexFile.ProcessLocks`, `PersistentByteLock.Handles` | `DatabasePathKey.For(lock-file path)`, `Ordinal` | See [wal.md](wal.md) | | |
+
+**Path keys.** `DatabasePathKey.For` (`Storage/Core/DatabasePathKey.cs`)
+returns the full path, upper-cased only where the file system ignores case:
+always on Windows, on macOS when `pathconf(dir, _PC_CASE_SENSITIVE)` is not 1,
+never elsewhere (Linux case-folding directories are not detected). Two
+spellings of one file therefore share an environment, and two files that
+differ only in case never do; sharing one would put both databases behind the
+first path's writer lock file and let another process write the second
+concurrently.
 
 ## Tests
 
@@ -156,10 +165,10 @@ multi-process writers/readers/checkpoints and hard-kill campaigns), and
 
 ## Known issues and risks
 
-- **Case-insensitive keys on case-sensitive file systems.** `Environments`,
-  `ProcessLocks` and `Handles` use `OrdinalIgnoreCase`; on Linux `a.db` and
-  `A.db` are different databases but share one environment (writer queue and
-  the writer `WalIndexFile` of whichever path registered first).
+- `FileLockTable._table` is still keyed by the path exactly as given, so two
+  spellings of one file on a case-insensitive file system do not see each
+  other's in-process locks (the cross-process `flock`/byte-range locks still
+  conflict).
 - **Readers can starve a rollback-mode writer in-process.** `Pager` jumps from
   RESERVED straight to EXCLUSIVE; `FileLockTable.TryAcquire(Exclusive)` does not
   set `HasPending`, so new SHARED requests keep succeeding while the writer

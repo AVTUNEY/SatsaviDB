@@ -53,6 +53,17 @@ batch closes, an own-process staged state is still pending it queues again for t
 happens only while holding the writer role and only after a WAL fsync, so visibility and durability rules
 are unchanged. Autocommit writers keep the batching behaviour.
 
+### W1c.4 Path keys follow the file system's case sensitivity
+`DatabaseEnvironment.Environments`, `WalIndexFile.ProcessLocks` and `PersistentByteLock.Handles` compared
+paths with `OrdinalIgnoreCase`. On a case-sensitive file system `a.db` and `A.db` shared one environment:
+one writer queue and the writer lock file of whichever path registered first, so a process writing `A.db`
+locked `a.db-shm.writer-lock` and another process could write `A.db` at the same time. Reproduced on a
+case-sensitive APFS image (`DatabasePathCaseTests` with `TMPDIR` on that volume: `BEGIN IMMEDIATE` on the
+second file failed "another connection owns this database's writer role").
+
+Keys now come from `DatabasePathKey.For`: the full path, upper-cased only on Windows and on macOS volumes
+that report themselves case-insensitive (`pathconf _PC_CASE_SENSITIVE`). Dictionaries compare `Ordinal`.
+
 ## Consequences
 - One extra WAL fsync per non-empty checkpoint. Under FULL/EXTRA the WAL is already synced at commit, so
   the fsync finds no dirty data. Checkpoints are off the commit path except for inline autocheckpoints
@@ -61,3 +72,5 @@ are unchanged. Autocommit writers keep the batching behaviour.
   mapped, no syscall). A reader that races a commit or checkpoint starts on the newer snapshot.
 - Acknowledged NORMAL-mode commits can still be lost on power loss (by design, W2 in
   `docs/modules/storage/wal.md`), but a checkpoint can no longer turn that loss into a torn database.
+- Linux case-folding directories are treated as case-sensitive, so one file opened under two spellings
+  there gets two environments; the OS file locks still keep its writers exclusive.

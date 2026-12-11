@@ -7,7 +7,7 @@ namespace SatsaviDB.Storage;
 internal sealed class DatabaseEnvironment
 {
     private static readonly ConcurrentDictionary<string, DatabaseEnvironment> Environments =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.Ordinal);
     private static readonly object RegistryGate = new();
 
     private const int PromotionPollMilliseconds = 1;
@@ -28,17 +28,25 @@ internal sealed class DatabaseEnvironment
     private long _walBackpressureTimeouts;
     private int _backgroundCheckpointWorker;
 
-    private DatabaseEnvironment(string path) => Path = path;
+    private DatabaseEnvironment(string key, string path)
+    {
+        _key = key;
+        Path = path;
+    }
+
+    private readonly string _key;
 
     internal string Path { get; }
 
     internal static DatabaseEnvironment Acquire(string path)
     {
-        string key = System.IO.Path.GetFullPath(path);
+        string fullPath = System.IO.Path.GetFullPath(path);
+        string key = DatabasePathKey.For(fullPath);
         lock (RegistryGate)
         {
             var environment = Environments.GetOrAdd(key,
-                static normalized => new DatabaseEnvironment(normalized));
+                static (registryKey, databasePath) => new DatabaseEnvironment(registryKey, databasePath),
+                fullPath);
             lock (environment._gate)
             {
                 if (environment._references == 0)
@@ -61,7 +69,7 @@ internal sealed class DatabaseEnvironment
             {
                 if (_references > 0) _references--;
                 if (_references != 0 || !Environments.TryRemove(
-                    new KeyValuePair<string, DatabaseEnvironment>(Path, this)))
+                    new KeyValuePair<string, DatabaseEnvironment>(_key, this)))
                     return;
 
                 closeIndex = _writerIndex;
