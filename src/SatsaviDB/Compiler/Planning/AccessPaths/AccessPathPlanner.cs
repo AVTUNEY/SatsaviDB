@@ -181,8 +181,7 @@ internal static class AccessPathPlanner
             indexPlan.UpperBound = ubTerm;
             indexPlan.LowerOp = lbTerm?.Op;
             indexPlan.UpperOp = ubTerm?.Op;
-            if (lbTerm != null) AddUsedTerm(indexPlan, lbTerm.Value);
-            if (ubTerm != null) AddUsedTerm(indexPlan, ubTerm.Value);
+            AddEnforcedRangeTerms(indexPlan, lbTerm, ubTerm);
             return true;
         }
 
@@ -237,6 +236,14 @@ internal static class AccessPathPlanner
         };
         plan.RemainingTerms.AddRange(basePlan.RemainingTerms);
         return plan;
+    }
+
+    private static void AddEnforcedRangeTerms(QueryPlan plan, WhereTerm? lower, WhereTerm? upper)
+    {
+        if (lower != null && QueryPlanningHelpers.IsNonNullLiteral(lower.Value.ValueExpr))
+            AddUsedTerm(plan, lower.Value);
+        if (upper != null && lower != null && QueryPlanningHelpers.IsNonNullLiteral(upper.Value.ValueExpr))
+            AddUsedTerm(plan, upper.Value);
     }
 
     private static void AddUsedTerm(QueryPlan plan, WhereTerm term)
@@ -481,8 +488,7 @@ internal static class AccessPathPlanner
                 compositePlan.UsedTerms.Add(t);
                 compositePlan.RemainingTerms.Remove(t);
             }
-            if (lbTerm != null) { compositePlan.UsedTerms.Add(lbTerm.Value); compositePlan.RemainingTerms.Remove(lbTerm.Value); }
-            if (ubTerm != null) { compositePlan.UsedTerms.Add(ubTerm.Value); compositePlan.RemainingTerms.Remove(ubTerm.Value); }
+            AddEnforcedRangeTerms(compositePlan, lbTerm, ubTerm);
             return true;
         }
 

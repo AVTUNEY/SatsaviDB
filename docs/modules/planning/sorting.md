@@ -23,7 +23,7 @@
 1. `TryFindSingleTableOrderIndex` (one cursor, no GROUP BY, ORDER BY all plain columns):
    - ORDER BY a single forward rowid/IPK column, no DISTINCT, no windows -> `CanSkipSorter`.
    - else the first index whose leading columns equal the ORDER BY columns with the same direction -> `MatchingCompositeIndex`; else one with all directions inverted -> same with `ReverseIndexScan`.
-2. `TrySkipSorterForRowidPreservingJoin`: joins whose output order follows the outer rowid.
+2. `TrySkipSorterForRowidPreservingJoin`: joins whose output order follows the outer rowid. The outer table must be read in rowid order: not FTS5/R-tree/view, and no index scan planned for its WHERE (`OuterScanFollowsRowidOrder` repeats `TryPlanOuterIndexScan`); otherwise `ORDER BY a.id` came out in index order.
 3. `TryUsePlannedSingleTableOrder`: uses the planned access path (equality prefix order, or ordered literal IN values) -> `PlannedIndexProvidesOrder`.
 4. `WITH TIES` resets all three flags (always sort).
 5. `SetupPhysicalOrderOutput`: no sorter when skipping; an index cursor when `MatchingCompositeIndex`; otherwise `SorterOpen` with per-key DESC flags and collations from `ExprCompiler.GetOrderByCollation`.

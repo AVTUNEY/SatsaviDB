@@ -76,7 +76,7 @@ internal static class QueryPlanningHelpers
             var col = e.Args[0];
             var lower = e.Args[1];
             var upper = e.Args[2];
-            if (col.Kind == ExprKind.Column && IsLiteralOrParam(lower) && IsLiteralOrParam(upper))
+            if (col.Kind == ExprKind.Column && IsComparableOperand(lower) && IsComparableOperand(upper))
             {
                 result.Add(new WhereTerm
                 {
@@ -169,14 +169,14 @@ internal static class QueryPlanningHelpers
         var rhs = e.Args?.Count > 1 ? e.Args[1] : null;
         if (lhs == null || rhs == null) return null;
 
-        if (lhs.Kind == ExprKind.Column && IsLiteralOrParam(rhs))
+        if (lhs.Kind == ExprKind.Column && IsComparableOperand(rhs))
         {
             string name = lhs.Name ?? "";
             string alias = lhs.TableName ?? "";
             return new WhereTerm { ColName = name, TableAlias = alias, Op = op, ValueExpr = rhs };
         }
 
-        if (rhs.Kind == ExprKind.Column && IsLiteralOrParam(lhs))
+        if (rhs.Kind == ExprKind.Column && IsComparableOperand(lhs))
         {
             string name = rhs.Name ?? "";
             string alias = rhs.TableName ?? "";
@@ -185,13 +185,13 @@ internal static class QueryPlanningHelpers
             return new WhereTerm { ColName = name, TableAlias = alias, Op = flippedOp, ValueExpr = lhs, Reversed = true };
         }
 
-        if (lhs.Kind == ExprKind.Function && IsLiteralOrParam(rhs))
+        if (lhs.Kind == ExprKind.Function && IsComparableOperand(rhs))
         {
             string exprSql = StatementSerializer.ExprToSql(lhs).ToLowerInvariant();
             return new WhereTerm { ColName = "", TableAlias = "", Op = op, ValueExpr = rhs, ExprSql = exprSql };
         }
 
-        if (rhs.Kind == ExprKind.Function && IsLiteralOrParam(lhs))
+        if (rhs.Kind == ExprKind.Function && IsComparableOperand(lhs))
         {
             string exprSql = StatementSerializer.ExprToSql(rhs).ToLowerInvariant();
             string flippedOp = op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
@@ -200,6 +200,12 @@ internal static class QueryPlanningHelpers
 
         return null;
     }
+
+    private static bool IsComparableOperand(Expr e)
+        => e.Kind != ExprKind.Lit_Null && IsLiteralOrParam(e);
+
+    public static bool IsNonNullLiteral(Expr e)
+        => e.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String or ExprKind.Lit_Blob;
 
     public static bool IsLiteralOrParam(Expr e)
         => e.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String

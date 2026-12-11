@@ -999,9 +999,9 @@ internal static class LogicalPhysicalPlanBuilder
                 };
                 foreach (var term in prefixTerms)
                     plan.UsedTerms.Add(term);
-                if (lower != null)
+                if (lower != null && QueryPlanningHelpers.IsNonNullLiteral(lower.Value.WhereTerm.ValueExpr))
                     plan.UsedTerms.Add(lower.Value.WhereTerm);
-                if (upper != null)
+                if (upper != null && lower != null && QueryPlanningHelpers.IsNonNullLiteral(upper.Value.WhereTerm.ValueExpr))
                     plan.UsedTerms.Add(upper.Value.WhereTerm);
                 PopulateRemainingTerms(plan, predicate.Source);
                 return true;
@@ -1154,13 +1154,13 @@ internal static class LogicalPhysicalPlanBuilder
 
         var left = expression.Args[0];
         var right = expression.Args[1];
-        if (IsColumn(left, table, pkIndex) && IsLiteralLike(right))
+        if (IsColumn(left, table, pkIndex) && IsComparableLiteral(right))
         {
             term = MakeRowidPredicateTerm(table, left.Column!, expression.Name!, right.Source, reversed: false);
             return true;
         }
 
-        if (IsColumn(right, table, pkIndex) && IsLiteralLike(left))
+        if (IsColumn(right, table, pkIndex) && IsComparableLiteral(left))
         {
             term = MakeRowidPredicateTerm(table, right.Column!, FlipComparison(expression.Name!), left.Source, reversed: true);
             return true;
@@ -1206,8 +1206,8 @@ internal static class LogicalPhysicalPlanBuilder
             !expression.Source.Negated &&
             expression.Args.Count == 3 &&
             IsColumn(expression.Args[0], table, columnIndex) &&
-            IsLiteralLike(expression.Args[1]) &&
-            IsLiteralLike(expression.Args[2]))
+            IsComparableLiteral(expression.Args[1]) &&
+            IsComparableLiteral(expression.Args[2]))
         {
             terms.Add(MakeIndexPredicateTerm(table, expression.Args[0].Column!, ">=", expression.Args[1].Source, reversed: false));
             terms.Add(MakeIndexPredicateTerm(table, expression.Args[0].Column!, "<=", expression.Args[2].Source, reversed: false));
@@ -1273,13 +1273,13 @@ internal static class LogicalPhysicalPlanBuilder
 
         var left = expression.Args[0];
         var right = expression.Args[1];
-        if (IsColumn(left, table, columnIndex) && IsLiteralLike(right))
+        if (IsColumn(left, table, columnIndex) && IsComparableLiteral(right))
         {
             term = MakeIndexPredicateTerm(table, left.Column!, expression.Name!, right.Source, reversed: false);
             return true;
         }
 
-        if (IsColumn(right, table, columnIndex) && IsLiteralLike(left))
+        if (IsColumn(right, table, columnIndex) && IsComparableLiteral(left))
         {
             term = MakeIndexPredicateTerm(table, right.Column!, FlipComparison(expression.Name!), left.Source, reversed: true);
             return true;
@@ -1474,6 +1474,9 @@ internal static class LogicalPhysicalPlanBuilder
 
     private static bool IsLiteralLike(BoundExpression expression)
         => expression.Kind == BoundExpressionKind.Literal;
+
+    private static bool IsComparableLiteral(BoundExpression expression)
+        => expression.Kind == BoundExpressionKind.Literal && expression.SourceKind != ExprKind.Lit_Null;
 
     private static string FlipComparison(string op)
         => op switch

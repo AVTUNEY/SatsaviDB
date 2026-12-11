@@ -114,8 +114,6 @@ No other static mutable fields, `[ThreadStatic]` or caches exist under `Compiler
 ## Known issues (summary)
 
 Each is detailed with evidence in the sub-doc named. All were reproduced against the Release build with a scratch program.
-2. Upper-bound-only index ranges (`n < 20`) return NULL rows ([access-paths.md](access-paths.md)).
-3. `count(*) ... WHERE n = NULL` with an index on `n` counts NULL rows ([aggregation.md](aggregation.md)).
 4. Tier 1 drops `ORDER BY` for IN-list and LIKE-prefix index scans ([sorting.md](sorting.md)).
 5. IN-list index scans return duplicates for repeated values ([access-paths.md](access-paths.md)).
 7. Index seeks and index order ignore column collation ([access-paths.md](access-paths.md)).

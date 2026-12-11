@@ -48,6 +48,69 @@ public sealed class PlannerFastPathDifferentialTests : IDisposable
         AssertWithAndWithoutIndexes(sql, "CREATE INDEX ft_g ON ft(g)", "CREATE INDEX ft_gh ON ft(g, h)");
     }
 
+    [Theory]
+    [InlineData("SELECT id FROM ft WHERE n <= 13 ORDER BY id")]
+    [InlineData("SELECT id FROM ft WHERE n < 20")]
+    [InlineData("SELECT id, n FROM ft WHERE n < 20 ORDER BY n, id")]
+    [InlineData("SELECT id, n FROM ft WHERE n < 20 ORDER BY n DESC, id")]
+    [InlineData("SELECT count(*) FROM ft WHERE n < 20")]
+    [InlineData("SELECT count(*) FROM ft WHERE n <= 13")]
+    [InlineData("SELECT sum(id) FROM ft WHERE n < 20")]
+    [InlineData("SELECT count(*) FROM ft WHERE n = NULL")]
+    [InlineData("SELECT id FROM ft WHERE n = NULL")]
+    [InlineData("SELECT count(*) FROM ft WHERE n > NULL")]
+    [InlineData("SELECT id FROM ft WHERE n < NULL")]
+    [InlineData("SELECT id FROM ft WHERE n BETWEEN NULL AND 20")]
+    [InlineData("SELECT id FROM ft WHERE n > 12 ORDER BY id")]
+    [InlineData("SELECT count(*) FROM ft WHERE n > 12")]
+    [InlineData("SELECT id, n FROM ft WHERE n <= 12 ORDER BY n DESC, id")]
+    [InlineData("SELECT id FROM ft WHERE n < 'zz' ORDER BY id")]
+    [InlineData("SELECT id FROM ft WHERE n = 12 AND s < 'b' ORDER BY id")]
+    [InlineData("SELECT count(*) FROM ft WHERE g = 1 AND h < 2")]
+    [InlineData("SELECT id FROM ft WHERE g = 1 AND h <= 1 ORDER BY id")]
+    [InlineData("SELECT count(*) FROM ft WHERE id > NULL")]
+    [InlineData("SELECT max(n), min(n) FROM ft WHERE n < 20")]
+    [InlineData("SELECT a.id FROM ft a JOIN ft b ON a.id = b.id WHERE a.n < 20 ORDER BY a.id")]
+    [InlineData("SELECT id FROM ft a WHERE n < 20 AND EXISTS (SELECT 1 FROM ft b WHERE b.id = a.id) ORDER BY id")]
+    public void IndexRanges_ExcludeNullKeysAndNullBounds(string sql)
+    {
+        AssertWithAndWithoutIndexes(sql, "CREATE INDEX ft_n ON ft(n)", "CREATE INDEX ft_gh ON ft(g, h)");
+    }
+
+    [Theory]
+    [InlineData("SELECT count(*) FROM ft WHERE n = ?1")]
+    [InlineData("SELECT id FROM ft WHERE n = ?1 ORDER BY id")]
+    [InlineData("SELECT count(*) FROM ft WHERE n < ?1")]
+    [InlineData("SELECT id FROM ft WHERE n > ?1 ORDER BY id")]
+    [InlineData("SELECT id FROM ft WHERE n >= ?1 AND n < 100 ORDER BY id")]
+    [InlineData("SELECT count(*) FROM ft WHERE g = ?1 AND h < 3")]
+    public void IndexSeeks_WithNullParameter_MatchSqlite(string sql)
+    {
+        _pair.Exec("CREATE INDEX ft_n ON ft(n)", "CREATE INDEX ft_gh ON ft(g, h)");
+        foreach (object? value in new object?[] { null, 12L, 12.5, "zz" })
+            _pair.AssertSameRows(sql, value);
+    }
+
+    [Fact]
+    public void IndexRangeDml_DoesNotTouchNullKeys()
+    {
+        _pair.Exec(
+            "CREATE INDEX ft_n ON ft(n)",
+            "UPDATE ft SET h = 100 WHERE n < 13",
+            "DELETE FROM ft WHERE n <= 12");
+        _pair.AssertSameRows("SELECT id, n, h FROM ft ORDER BY id");
+        _pair.AssertIntegrityOk();
+    }
+
+    [Fact]
+    public void UpperBoundRange_IndexPathMatchesScanPath()
+    {
+        _pair.Exec("CREATE INDEX ft_n ON ft(n)");
+        var indexed = _pair.QuerySatsavi("SELECT id FROM ft WHERE n < 20 ORDER BY id");
+        var scanned = _pair.QuerySatsavi("SELECT id FROM ft WHERE +n < 20 ORDER BY id");
+        Assert.True(SqliteDifferentialPair.RowsEqual(scanned, indexed));
+    }
+
     private void AssertWithAndWithoutIndexes(string sql, params string[] indexes)
     {
         if (sql.Contains("ORDER BY", StringComparison.Ordinal))

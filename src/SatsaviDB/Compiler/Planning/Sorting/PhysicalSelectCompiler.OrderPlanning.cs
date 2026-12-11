@@ -29,7 +29,7 @@ internal static partial class PhysicalSelectCompiler
         var orderPlanning = new PhysicalOrderPlanning();
 
         TryFindSingleTableOrderIndex(sel, schema, ctx, hasOrderBy, hasWindowFuncs, cursorMap, orderPlanning);
-        TrySkipSorterForRowidPreservingJoin(sel, ctx, hasOrderBy, hasWindowFuncs, cursorMap, orderPlanning);
+        TrySkipSorterForRowidPreservingJoin(sel, schema, ctx, hasOrderBy, hasWindowFuncs, caseSensitiveLike, cursorMap, orderPlanning);
         TryUsePlannedSingleTableOrder(
             sel,
             selectPlan,
@@ -160,9 +160,11 @@ internal static partial class PhysicalSelectCompiler
 
     private static void TrySkipSorterForRowidPreservingJoin(
         Select sel,
+        DatabaseSchema schema,
         CompileContext ctx,
         bool hasOrderBy,
         bool hasWindowFuncs,
+        bool caseSensitiveLike,
         List<(int cursor, int endLabel)> cursorMap,
         PhysicalOrderPlanning orderPlanning)
     {
@@ -214,8 +216,26 @@ internal static partial class PhysicalSelectCompiler
             joinsEmitAtMostOneRow = TryGetRowidJoinProbe(joinCond, innerCur, innerTi, ctx) != null;
         }
 
-        if (joinsEmitAtMostOneRow)
+        if (joinsEmitAtMostOneRow && OuterScanFollowsRowidOrder(sel, schema, ctx, caseSensitiveLike, cursorMap[0].cursor))
             orderPlanning.CanSkipSorter = true;
+    }
+
+    private static bool OuterScanFollowsRowidOrder(
+        Select sel,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        bool caseSensitiveLike,
+        int outerCursor)
+    {
+        var outerTable = FindTableForCursor(ctx, outerCursor);
+        if (outerTable == null || outerTable.IsFts5 || outerTable.IsRTree || outerTable.IsFts5Vocab || outerTable.IsView)
+            return false;
+
+        if (sel.Where == null)
+            return true;
+
+        SplitWhereForCursor(sel.Where, outerCursor, ctx, out var outerWhere, out _);
+        return !TryPlanOuterIndexScan(outerWhere, ctx, schema, caseSensitiveLike, outerCursor, out _);
     }
 
     private static void TryUsePlannedSingleTableOrder(

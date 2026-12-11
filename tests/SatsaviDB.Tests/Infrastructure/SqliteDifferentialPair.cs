@@ -62,6 +62,44 @@ internal sealed class SqliteDifferentialPair : IDisposable
             $"{sql}{Environment.NewLine}sqlite : {Format(expected)}{Environment.NewLine}satsavi: {Format(actual)}");
     }
 
+    public void AssertSameRows(string sql, object? parameter)
+    {
+        var expected = QuerySqlite(sql, parameter);
+        var actual = QuerySatsavi(sql, parameter);
+        Assert.True(
+            RowsEqual(expected, actual),
+            $"{sql} [?1={parameter ?? "NULL"}]{Environment.NewLine}sqlite : {Format(expected)}{Environment.NewLine}satsavi: {Format(actual)}");
+    }
+
+    public List<string[]> QuerySatsavi(string sql, object? parameter)
+    {
+        using var command = Satsavi.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("?1", parameter);
+        command.Prepare();
+
+        var rows = new List<string[]>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var columns = new string[reader.FieldCount];
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                columns[i] = reader.GetColumnType(i) switch
+                {
+                    ColumnType.Null => "null",
+                    ColumnType.Integer => reader.GetInt64(i).ToString(CultureInfo.InvariantCulture),
+                    ColumnType.Float => FormatDouble(reader.GetDouble(i)),
+                    ColumnType.Text => reader.GetString(i) ?? "null",
+                    ColumnType.Blob => "(blob)",
+                    _ => "null",
+                };
+            }
+            rows.Add(columns);
+        }
+        return rows;
+    }
+
     public void AssertSameRowsUnordered(string sql)
     {
         var expected = QuerySqlite(sql).Select(r => string.Join("\u001f", r)).OrderBy(r => r, StringComparer.Ordinal).ToList();
@@ -76,10 +114,14 @@ internal sealed class SqliteDifferentialPair : IDisposable
         Assert.Equal("ok", DbHelper.Scalar(Satsavi, "PRAGMA integrity_check"));
     }
 
-    public List<string[]> QuerySqlite(string sql)
+    public List<string[]> QuerySqlite(string sql) => QuerySqlite(sql, null, bindParameter: false);
+
+    public List<string[]> QuerySqlite(string sql, object? parameter, bool bindParameter = true)
     {
         using var command = _sqlite.CreateCommand();
         command.CommandText = sql;
+        if (bindParameter)
+            command.Parameters.AddWithValue("?1", parameter ?? DBNull.Value);
         var rows = new List<string[]>();
         using var reader = command.ExecuteReader();
         while (reader.Read())

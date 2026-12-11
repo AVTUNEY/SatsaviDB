@@ -26,7 +26,7 @@
 1. Grouped: GROUP BY present, no HAVING, no DISTINCT, no LIMIT/OFFSET, physical root `Project <- [Sort] <- Aggregate <- table`. Emits a full table scan with WHERE filter, `GroupAggStep` per row, and a sorter if ORDER BY maps to result columns.
 2. `count(*)` with no WHERE/ORDER/LIMIT: `Count` opcode on the table or the first non-partial index.
 3. Table aggregate with no WHERE: one `TableAgg` opcode.
-4. Filtered scalar aggregate (WHERE, no ORDER/LIMIT): optionally swap to a covering index; for `count(*)` try `TryEmitIndexedCountStar` (table-scan `TableAgg` with an int64 count spec, or `IndexCountRange` over an index seek/range); otherwise `FilteredAggregateEmitter.Emit` per access kind.
+4. Filtered scalar aggregate (WHERE, no ORDER/LIMIT): optionally swap to a covering index; for `count(*)` try `TryEmitIndexedCountStar` (table-scan `TableAgg` with an int64 count spec, or `IndexCountRange` over an index seek/range); otherwise `FilteredAggregateEmitter.Emit` per access kind. The int64 count spec is only built for a column that can hold nothing but integers and NULL (rowid alias, or INTEGER/INT in a STRICT table; `ColumnHoldsOnlyIntegers`): when the runtime meets any other value it falls back to an unfiltered `TableAgg`, which counted every row.
 
 ### Tier 2 (`CompilePhysicalAggregateSelect`)
 1. Shape analysis, join state, streaming plan, execution modes.
@@ -63,8 +63,6 @@ None in this folder. Runtime aggregate state is pooled in Execution (`AggSlotPoo
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **`= NULL` counted via index.** With an index on `n` and two NULL rows, `SELECT count(*) FROM t WHERE n = NULL` returns 2 (0 without the index). `FilteredAggregateEmitter.TryEmitIndexedCountStar` compiles the key and `SeekGE`s without an `IsNull` check, and `IndexCountRange` counts the NULL entries. The same applies to a bound parameter that is NULL.
-- **Range counts include NULLs.** `count(*) WHERE n < 20` returns 4 instead of 2 (same emitter, `else Rewind` branch). See [access-paths.md](access-paths.md).
 - **IN lists double-count.** `count(*) WHERE n IN (12, 12, 13)` returns 3 (`FilteredAggregateEmitter.EmitIndexMultiPoint` has no de-duplication and no NULL-key check).
 - **Collation.** On a `COLLATE NOCASE` column with 'Abc','abc','ABD', `SELECT name FROM t GROUP BY name ORDER BY 1` returns four groups with and without an index (SQLite merges 'Abc'/'abc'), which is wider than planning. Planning-specific: once an index on `name` exists the same query returns `NULL, ABD, Abc, abc`, i.e. the ORDER BY is satisfied in binary index order instead of NOCASE order.
 - **Filtered aggregates re-check WHERE.** `FilteredAggregateEmitter.EmitWherePredicate` evaluates the whole `select.Where` per row, which is why `sum(id) WHERE n < 20` is correct while the `IndexCountRange` count above is not.
