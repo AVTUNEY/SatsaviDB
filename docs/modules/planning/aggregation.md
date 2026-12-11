@@ -25,7 +25,7 @@
 ### Tier 1 (single base table, in order inside `TryCompile`)
 1. Grouped: GROUP BY present, no HAVING, no DISTINCT, no LIMIT/OFFSET, physical root `Project <- [Sort] <- Aggregate <- table`. Emits a full table scan with WHERE filter, `GroupAggStep` per row, and a sorter if ORDER BY maps to result columns.
 2. `count(*)` with no WHERE/ORDER/LIMIT: `Count` opcode on the table or the first non-partial index.
-3. Table aggregate with no WHERE: one `TableAgg` opcode.
+3. Table aggregate with no WHERE: one `TableAgg` opcode. `TableAgg` reads raw records, so a column with a missing-field default (added by `ALTER TABLE ADD COLUMN ... DEFAULT`) disables it.
 4. Filtered scalar aggregate (WHERE, no ORDER/LIMIT): optionally swap to a covering index; for `count(*)` try `TryEmitIndexedCountStar` (table-scan `TableAgg` with an int64 count spec, or `IndexCountRange` over an index seek/range); otherwise `FilteredAggregateEmitter.Emit` per access kind. The int64 count spec is only built for a column that can hold nothing but integers and NULL (rowid alias, or INTEGER/INT in a STRICT table; `ColumnHoldsOnlyIntegers`): when the runtime meets any other value it falls back to an unfiltered `TableAgg`, which counted every row.
 
 ### Tier 2 (`CompilePhysicalAggregateSelect`)

@@ -191,7 +191,7 @@ internal static partial class PhysicalPlanCompiler
 
             var term = terms[0];
             var column = table.FindColumn(term.ColName);
-            if (column == null || !ColumnHoldsOnlyIntegers(table, column))
+            if (column == null || !ColumnHoldsOnlyIntegers(table, column) || ExprCompiler.HasMissingFieldDefault(column))
                 return false;
 
             string op = term.Reversed ? QueryPlanningHelpers.FlipOp(term.Op) : term.Op;
