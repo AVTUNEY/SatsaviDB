@@ -2,15 +2,19 @@ param(
     [string]$Configuration = "Release",
     [int]$HardeningSeeds = 5,
     [int]$HardeningIterations = 2000,
+    [int]$HardeningSemanticIterations = 10000,
     [int]$SoakMinutes = 0,
     [string]$PhysicalEvidenceManifest = "",
     [switch]$SkipTiming,
+    [ValidateSet("Strict", "HostedRunner")]
+    [string]$TimingProfile = "Strict",
     [switch]$NoBuild
 )
 
 $ErrorActionPreference = "Stop"
 if ($HardeningSeeds -lt 1) { throw "HardeningSeeds must be at least 1." }
 if ($HardeningIterations -lt 1) { throw "HardeningIterations must be at least 1." }
+if ($HardeningSemanticIterations -lt 1) { throw "HardeningSemanticIterations must be at least 1." }
 if ($SoakMinutes -lt 0) { throw "SoakMinutes cannot be negative." }
 
 function Invoke-Gate([string]$Name, [scriptblock]$Action) {
@@ -49,6 +53,7 @@ Invoke-Gate "Randomized correctness" {
     & "$PSScriptRoot/hardening-campaign.ps1" -Configuration $Configuration `
         -NoBuild -Seeds $HardeningSeeds `
         -DifferentialIterations $HardeningIterations `
+        -SemanticIterations $HardeningSemanticIterations `
         -TransactionSteps $HardeningIterations
 }
 
@@ -59,7 +64,7 @@ Invoke-Gate "Production performance" {
     }
     else {
         & "$PSScriptRoot/production-benchmark-gate.ps1" `
-            -Configuration $Configuration -NoBuild
+            -Configuration $Configuration -NoBuild -TimingProfile $TimingProfile
     }
 }
 

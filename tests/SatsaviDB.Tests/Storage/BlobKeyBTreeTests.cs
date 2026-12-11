@@ -70,11 +70,11 @@ public sealed class BlobKeyBTreeTests
                 PersistentIndexStore.Delete(cursor!, wrongKey, 1));
             Assert.Equal(ResultCode.OK, cursor!.First(out int empty));
             Assert.Equal(0, empty);
-            Assert.Equal(ResultCode.OK, PersistentIndexStore.ReadCurrent(cursor, index, out var entry));
+            Assert.Equal(ResultCode.OK, PersistentIndexStore.ReadCurrent(cursor!, index, out var entry));
             Assert.Equal(1, entry.Rowid);
             Assert.Equal(10, entry.Keys[0].I);
 
-            cursor.Close();
+            cursor!.Close();
             Assert.Equal(ResultCode.OK, tree.Commit());
             tree.Close();
         }

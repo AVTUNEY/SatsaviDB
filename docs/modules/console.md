@@ -7,13 +7,14 @@ all SQL goes through `SatsaviConnection.CreateCommand` and `ExecuteReader`.
 
 **Folder / namespace.** `src/SatsaviDB.Console/` (assembly name `satsavi`),
 namespace `SatsaviDB.Cli`. Files: `Program.cs` (top-level
-`return Shell.Run(args);`), `Cli/Shell.cs`, `Cli/Renderer.cs`,
-`TrimmerRoots.xml`, `SatsaviDB.Console.csproj`.
+`return Shell.Run(args);`), `Cli/Shell.cs`, `Cli/SqlStatementSplitter.cs`,
+`Cli/Renderer.cs`, `TrimmerRoots.xml`, `SatsaviDB.Console.csproj`.
 
 **Depends on / used by.** Project reference to `src/SatsaviDB`, public
 API only (`SatsaviConnection`, `SatsaviCommand`, `SatsaviDataReader`).
-Included in `SatsaviDB.slnx`. No tests reference it (searched
-`tests/` for `SatsaviDB.Cli` and `Shell`).
+Included in `SatsaviDB.slnx`. `tests/SatsaviDB.Tests` references the project
+with `ReferenceOutputAssembly="false"` so `satsavi.dll` is built for
+`CliShellContractTests`.
 
 ## Invariants
 
@@ -23,9 +24,14 @@ Included in `SatsaviDB.slnx`. No tests reference it (searched
 - Every statement runs through `Shell.ExecuteOne`: `CreateCommand(sql)` then
   `ExecuteReader()`, even for DDL/DML. When `FieldCount == 0` it prints
   `_conn.Changes` (interactive mode only, when > 0).
-- Input is split into statements client-side by `Shell.SplitStatements`,
-  which knows about `'...'`/`"..."` quotes and `--` comments only (not `/* */`
-  or `CREATE TRIGGER ... BEGIN ...; END` bodies).
+- Input is split into statements client-side by `SqlStatementSplitter.Split`.
+  It skips `'...'`, `"..."`, `` `...` `` and `[...]` quoting, `--` and `/* */`
+  comments, and inside `CREATE [TEMP|TEMPORARY] TRIGGER` only a `;` right after
+  `END` ends the statement (the same rule as `sqlite3_complete`, so a
+  `CASE ... END;` inside a trigger body also ends it). `IsComplete` drives
+  when the REPL and `RunStream` execute accumulated lines.
+- Every value placed into generated SQL goes through `Shell.QuoteLiteral`
+  (single quotes doubled) or `Shell.QuoteIdentifier` (double quotes doubled).
 - Default database is `:memory:`. The first non-option argument is the
   database path; later non-option arguments are run as SQL.
 
@@ -40,28 +46,46 @@ Included in `SatsaviDB.slnx`. No tests reference it (searched
 ## Flow
 
 1. `Shell.Execute` parses options: `-e/--exec SQL`, `--init FILE`,
-   `-cmd X`, `-b/--batch`, `--bail`, `--echo`, `--timer`,
+   `-cmd/--cmd COMMAND`, `-b/--batch`, `--bail`, `--echo`, `--timer`,
    `--header/--no-header`, mode flags (`--box`, `--table`, `--csv`, `--json`,
    `--list`, `--column`, `--line`), `--separator`, `--nullvalue/--null`,
    `--version`, `-h/--help`. Unknown dash options are ignored silently.
 2. Open the database; on failure print the error and exit 1.
-3. Run each `--init`/`-cmd` value as a **file** (`RunFile`), then each exec
-   SQL (`RunStatement`).
-4. If there was exec SQL, `--batch`, or stdin is redirected: run stdin
-   (`RunStream`) when redirected, then exit. Otherwise start `Repl`.
+3. Run each `--init` file (`RunFile`), then each `-cmd` value as one command
+   (`RunCommand`: a dot command if it starts with `.`, otherwise SQL).
+4. If there are exec arguments (`-e` values and extra positional arguments),
+   run each through `RunCommand` and stop at the first error; stdin is not
+   read. Otherwise, with `--batch` or redirected stdin, run stdin
+   (`RunStream`) and exit. Otherwise start `Repl`.
 5. `Repl`: a line starting with `.` (outside a statement) is a dot command.
-   SQL accumulates until a line ends with `;` or a blank line is entered.
-6. `RunStream` (files, stdin): skips lines starting with `--`, runs dot
-   commands, flushes SQL on a trailing `;`.
-7. Errors print `Error: <message>`. `RunStatement` returns `!_bail`, so the
-   process exits 1 on error only when `--bail`/`.bail on` is set.
+   SQL accumulates until it is complete or a blank line is entered.
+6. `RunStream` (files, stdin): skips lines starting with `--`, runs a `.` line
+   as a dot command only when no SQL is pending, and executes SQL once a line
+   ends with `;` and the accumulated text is complete.
+7. Errors go to stderr through `Shell.ReportError`, which counts them. SQL
+   errors, unknown dot commands, failed `.open`/`.output`/`.once`/`.import`
+   and unreadable files all count. Exit codes follow sqlite3: exec arguments
+   stop at the first error and exit 1; stdin and `--init`/`.read` input
+   continue after an error unless `--bail`/`.bail on` is set, and the process
+   exits 1 if any error occurred. The interactive REPL always exits 0.
 
 Dot commands (`HandleDotCommand`): `.quit/.exit/.q`, `.open`, `.databases`,
 `.tables [LIKE]`, `.schema [TABLE]`, `.indexes [TABLE]`, `.mode`, `.headers`,
 `.separator`, `.nullvalue/.null`, `.width`, `.timer`, `.echo`, `.bail`,
 `.output [FILE|stdout]`, `.once FILE`, `.read FILE`, `.import FILE TABLE`,
 `.dump [TABLE]`, `.print`, `.show`, `.version`, `.help/.h`. `.tables`,
-`.schema` and `.indexes` query `satsavi_master`.
+`.schema` and `.indexes` query `satsavi_master` with the argument as a quoted
+literal; `.import` creates and fills the table through a quoted identifier.
+
+`.dump` (`Shell.DumpDatabase`) writes `BEGIN TRANSACTION;`, then each table's
+`CREATE` statement followed by its rows as `INSERT INTO "t" VALUES(...)`, then
+indexes, views and triggers, each group in `satsavi_master` rowid (creation)
+order, then `COMMIT;`. `.dump TABLE` restricts every group to
+`tbl_name = TABLE`. Stored SQL is written without its trailing `;`. Values use
+`Shell.FormatSqlLiteral`: integers as is, reals with `R` formatting and a `.0`
+when needed (infinities as `1e999`/`-1e999`, NaN as `NULL`), blobs as `X'..'`,
+text quoted. sqlite3 orders the last three groups view, trigger, index; this
+order lets triggers on views replay after the views exist.
 
 Rendering: box/table/column buffer every row before printing (column widths
 are computed from the data); CSV, JSON, list and line stream rows. Colour
@@ -88,8 +112,13 @@ process-wide state (see `docs/modules/api.md`) applies.
 
 ## Tests
 
-None. `Shell` and `Renderer` have no automated tests. Manual check:
-`dotnet run --project src/SatsaviDB.Console -- -e "SELECT 1"`.
+`tests/SatsaviDB.Tests/Infrastructure/CliShellContractTests.cs` runs the built
+`src/SatsaviDB.Console/bin/<Configuration>/net10.0/satsavi.dll` as a child
+process (stdin always redirected, `NO_COLOR=1`) and checks `-cmd`, exit codes
+with and without `--bail`, quoting in `.tables/.schema/.indexes/.import`,
+`.dump` order and replay, and multi-line trigger input. `tools/native-cli-smoke.ps1`
+also checks `-cmd` and the exit code of a failing statement on the NativeAOT
+binary. `Renderer` output modes have no tests.
 
 ## How to change it
 
@@ -103,29 +132,15 @@ None. `Shell` and `Renderer` have no automated tests. Manual check:
 
 ## Known issues and risks
 
-- **`-cmd` runs a file, not a command.** `PrintHelp` documents
-  `-cmd DOT_CMD  Run a dot command at startup`, but `Execute` adds it to
-  `initCmds`, which is run with `RunFile`.
-- **Unescaped identifiers in dot commands.** `.tables` (LIKE filter),
-  `.schema` and `.indexes` put arguments into SQL string literals without
-  doubling quotes. `.import` puts `TABLE` inside `"..."` without escaping.
-  `.dump` escapes correctly.
-- **`.dump` ordering.** Schema is emitted `ORDER BY type DESC, name`, which
-  gives view, trigger, table, index. Views and triggers come before the
-  tables they reference. Unverified: whether replaying the dump fails at
-  `CREATE TRIGGER`/`CREATE VIEW` time in this engine.
-- **SQL errors exit 0 by default.** Without `--bail`, `-e` with a failing
-  statement still returns 0.
+- **Engine gaps visible through `.dump`.** Triggers are not stored in
+  `satsavi_master` (W0.2), so `.dump` cannot emit them; views are stored but
+  not loaded on reopen, so a replayed view exists only in the catalog.
+  Stored SQL keeps the original text, including `IF NOT EXISTS`.
 - **ASCII table mode is mixed.** `RenderAsciiTable` uses `Cells`, which
   always joins with the box character `│`.
 - **CSV ignores `.separator` and `.nullvalue`** (`RenderCsv` uses `,` and an
   empty string). JSON writes `double` NaN/Infinity as bare tokens, which is
   invalid JSON (`RenderJson`, `G17` format).
-- **Version strings differ.** `--version` prints `1.0.0-preview.1`
-  (`ProductVersion`); `.version` prints `satsavi 1.0.0`.
-- **Dead code.** `Shell.IsCompleteStatement` is never called.
-- **Client-side splitting.** `SplitStatements` splits trigger bodies at the
-  inner `;`. The REPL also treats any line ending in `;` as complete, so a
-  multi-line `CREATE TRIGGER` cannot be entered interactively. Unverified:
-  whether the engine's script path (`SatsaviCommand.TryExecuteScriptNonQuery`)
-  would accept the unsplit text.
+- **Blobs render as `System.Byte[]`** in every mode (`Renderer` formats values
+  with `GetValue(i)?.ToString()`), and headers are on by default in every mode
+  (sqlite3 turns them off in list mode).

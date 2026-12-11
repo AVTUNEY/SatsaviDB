@@ -24,16 +24,16 @@ the scripts themselves.
 | `durability-gate.ps1` | Fault-injection and crash-recovery test filter | none directly (called by `release-candidate-gate.ps1`) | console only |
 | `hardening-campaign.ps1` | Seeded SQLite differential, semantic differential, transaction-model tests per seed | `randomized-correctness` | optional `-ArtifactDirectory`: `seed-<n>.trx`, `seed-<n>.log`, `qualification-summary.json`, `SHA256SUMS.txt` |
 | `storage-soak.ps1` | Shared-WAL, hard-kill, fault, recovery filter in a loop until a deadline | `storage-soak` | console only |
-| `production-benchmark-gate.ps1` | Harness scenarios with VFS instrumentation, checked against budgets | `file-performance` (`-SkipTiming`) | console only |
+| `production-benchmark-gate.ps1` | Harness scenarios with VFS instrumentation, checked against budgets | `file-performance` (`-SkipTiming`), `file-performance-timing` (`-TimingProfile HostedRunner`, advisory) | optional `-ResultsFile` |
 | `perf-summary.ps1` | SatsaviDB vs SQLite comparison report | none | `perf-results/bench-<stamp>.{log,csv,summary.csv,report.md}` |
-| `scale-qualification.ps1` | Harness `--scale` profile | none | `perf-results/scale/<profile>-*.json` |
+| `scale-qualification.ps1` | Harness `--scale` profile | `file-performance` (`smoke`) | `perf-results/scale/<profile>-*.json` |
 | `powercut-campaign.ps1` | Local kill-based power-cut protocol smoke | `durability` | temp working directory |
 | `docker-powercut-campaign.ps1` | Privileged container device-loss campaign | `ext4-device-loss`, `linux-device-loss` | `artifacts/powercut/` by default |
-| `new-device-loss-manifest.ps1` | Builds an evidence manifest from campaign output | none | `<EvidenceDirectory>/manifest.json` |
-| `validate-powerloss-evidence.ps1` | Validates an evidence manifest | none (optional step of release gate) | console only |
+| `new-device-loss-manifest.ps1` | Builds an evidence manifest from campaign output | `ext4-device-loss`, `linux-device-loss` | `<EvidenceDirectory>/manifest.json` |
+| `validate-powerloss-evidence.ps1` | Validates an evidence manifest | `ext4-device-loss`, `linux-device-loss` (simulated); release gate (`-RequirePhysical`) | console only |
 | `package-smoke.ps1` | Pack, inspect, run package-only consumer | `package-contract` | `artifacts/package-smoke/packages/` |
 | `native-cli-smoke.ps1` | NativeAOT publish and CLI smoke | `native-cli` | `artifacts/native/<rid>/` |
-| `release-candidate-gate.ps1` | Composes the gates above | none | console only |
+| `release-candidate-gate.ps1` | Composes the gates above | `release-candidate` (manual) | console only |
 
 `artifacts/`, `perf-results/`, `traces/`, and `TestResults/` are git-ignored
 by the root `.gitignore`, so evidence is never committed.
@@ -61,10 +61,12 @@ by the root `.gitignore`, so evidence is never committed.
 | `tools/SatsaviDB.LinqAudit` | `dotnet run --project tools/SatsaviDB.LinqAudit -- <repo-root> <output.md>` | Roslyn report of `System.Linq.Enumerable` call sites in `src`, `tests`, `benchmarks`, `tools` |
 | `tools/SatsaviDB.ListAudit` | `dotnet run --project tools/SatsaviDB.ListAudit -- <repo-root> <output.md>` | Roslyn report of `List<T>` references and allocations in the same roots |
 
-The two audit tools reference Roslyn through
-`$(MSBuildSDKsPath)\..\Roslyn\bincore\` hint paths and are not in
-`SatsaviDB.slnx`. FixtureGenerator is not in the solution either. No CI job
-runs them.
+All three are in `SatsaviDB.slnx`, so the release build compiles them. The two
+audit tools compile against the Roslyn assemblies shipped with the SDK
+(`$(MSBuildSDKsPath)/../Roslyn/bincore`, property `SdkRoslynDirectory`); a
+`RequireSdkRoslyn` target fails the build with a clear message if an SDK
+layout lacks them. This avoids a new NuGet dependency. No CI job runs the
+tools themselves.
 
 ## Open issues
 
@@ -73,9 +75,8 @@ runs them.
   run no gates. See [ci.md](ci.md).
 - `power-loss-qualification` is active but manual only, and `gh run list` shows
   no runs.
-- No CI job runs `durability-gate.ps1`, `release-candidate-gate.ps1`,
-  `scale-qualification.ps1`, `perf-summary.ps1`, or
-  `validate-powerloss-evidence.ps1`.
+- No CI job runs `perf-summary.ps1`; `durability-gate.ps1` and the full
+  `release-candidate-gate.ps1` run only on manual dispatch.
 - The fixture and manifest gaps listed in [../testing.md](../testing.md#known-gaps)
   make the full-suite step of the `durability` job and `release-candidate-gate.ps1`
   fail on a clean checkout. Unverified: not run here.

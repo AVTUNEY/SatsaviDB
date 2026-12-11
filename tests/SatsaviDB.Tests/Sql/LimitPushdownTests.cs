@@ -39,7 +39,7 @@ public sealed class LimitPushdownTests : IDisposable
                     results.Add((
                         reader.GetInt32(0),
                         reader.GetInt32(1),
-                        reader.GetString(2)
+                        reader.GetString(2)!
                     ));
                 }
             }
@@ -130,7 +130,7 @@ public sealed class LimitPushdownTests : IDisposable
             using (var reader = cmd.ExecuteReader())
             {
                 while (reader.Read())
-                    results.Add((reader.GetString(0), reader.GetInt32(1)));
+                    results.Add((reader.GetString(0)!, reader.GetInt32(1)));
             }
         }
 
@@ -178,7 +178,7 @@ public sealed class LimitPushdownTests : IDisposable
             using (var reader = cmd.ExecuteReader())
             {
                 while (reader.Read())
-                    results.Add(reader.GetString(0));
+                    results.Add(reader.GetString(0)!);
             }
         }
 

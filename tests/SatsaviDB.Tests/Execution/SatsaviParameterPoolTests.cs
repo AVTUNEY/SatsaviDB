@@ -162,7 +162,7 @@ namespace SatsaviDB.Tests
         }
 
         [Fact]
-        public void ThreadSafe_ConcurrentRentReturn()
+        public async Task ThreadSafe_ConcurrentRentReturn()
         {
             var tasks = new Task[10];
 
@@ -179,7 +179,7 @@ namespace SatsaviDB.Tests
                 });
             }
 
-            Task.WaitAll(tasks);
+            await Task.WhenAll(tasks);
             Assert.True(true);
         }
 

@@ -16,9 +16,9 @@ each kind of test. Release gates that wrap these tests are in
 
 - `src/SatsaviDB` (the engine; `src/SatsaviDB/Properties/AssemblyInfo.cs` grants
   `InternalsVisibleTo("SatsaviDB.Tests")`, so tests can use internal types).
-- `tools/SatsaviDB.MultiProcessProbe` and `tests/SatsaviDB.PublicApiContract`
-  with `ReferenceOutputAssembly="false"`. This only forces them to build; tests
-  launch their DLLs as child processes.
+- `tools/SatsaviDB.MultiProcessProbe`, `tests/SatsaviDB.PublicApiContract` and
+  `src/SatsaviDB.Console` with `ReferenceOutputAssembly="false"`. This only
+  forces them to build; tests launch their DLLs as child processes.
 - `Microsoft.Data.Sqlite` and `SQLitePCLRaw.bundle_e_sqlite3` as the reference
   engine for differential tests.
 - `Fixtures/**/*.satsavi` and `Fixtures/**/*.json`, copied to the output directory.
@@ -93,10 +93,9 @@ dotnet test tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-build \
 | `Exec`, `Scalar`, `Query`, `Column` | Run SQL; `Query` returns `List<string[]>` with `"null"`, invariant numbers, `G15` doubles with `.0`, `(blob)` |
 | `ScalarTimeout`, `ColumnTimeout` | Same with a 3 s default timeout; throw `TimeoutException` to catch hangs |
 
-`tests/SatsaviDB.Tests/Infrastructure/FileDbFixture.cs` defines `FileDbFixture`
-(`IDisposable`) and `AsyncFileDbFixture` (`IAsyncLifetime`), both exposing
-`Connection` over a temp directory. No test currently derives from or injects
-them (no `IClassFixture<>` or `: FileDbFixture` in the test tree).
+There are no shared xUnit class fixtures; the unused `FileDbFixture` and
+`AsyncFileDbFixture` were removed. Add one only together with the tests that
+inject it.
 
 ## Test isolation rules
 
@@ -192,7 +191,10 @@ change a limit only with a reviewed justification.
 
 `Infrastructure/*ContractTests.cs` pin public behavior: command parameters,
 connection and transaction lifecycle, data reader, error handling, VFS
-extension, and API lifecycle. `ApiCodingStandardsTests` scans `src/SatsaviDB`
+extension, and API lifecycle. `CliShellContractTests` runs the built
+`src/SatsaviDB.Console/bin/<Configuration>/net10.0/satsavi.dll` with
+`dotnet`, always with redirected stdin, and asserts stdout, stderr and the
+exit code (see `docs/modules/console.md`). `ApiCodingStandardsTests` scans `src/SatsaviDB`
 for sync-over-async patterns and checks `src/SatsaviDB/SatsaviDB.csproj` does
 not override central correctness policy.
 
@@ -229,9 +231,9 @@ and backup/restore. Generate a new fixture with
 
 ## Known gaps
 
-- `tests/SatsaviDB.Tests/Fixtures/v1.0/basic.satsavi` is missing. It was deleted in
-  commit `64eab07` (repo restructure), and `.gitignore` still whitelists the old
-  path `!SatsaviDB.Tests/Fixtures/**/*.satsavi`, so `*.satsavi` ignores the new
-  location. Unverified: `FileFormatCompatibilityTests` fails until the file is restored.
-- `docs/public-api-manifest.txt` has never been committed (no git history), so
-  `HumanReadableManifestMatchesExportedSurface` fails on a clean checkout.
+- None recorded. The restored `Fixtures/v1.0/basic.satsavi` and the committed
+  `docs/public-api-manifest.txt` make `FileFormatCompatibilityTests` and
+  `PublicApiSurfaceTests` pass on a clean checkout (verified 2026-12-12).
+- `tests/SatsaviDB.Tests` builds without warnings. Keep it that way: use
+  `async Task` tests with `await` instead of `Task.Wait`/`WaitAll` (xUnit1031),
+  and annotate nullable reader values explicitly.

@@ -106,7 +106,7 @@ public class AggSlotArrayPoolTests : IDisposable
     }
 
     [Fact]
-    public void ThreadSafety_ConcurrentRentReturn()
+    public async Task ThreadSafety_ConcurrentRentReturn()
     {
         AggSlotArrayPool.Clear();
         var errors = new List<Exception>();
@@ -128,7 +128,7 @@ public class AggSlotArrayPoolTests : IDisposable
             }
         })).ToList();
 
-        Task.WaitAll(tasks.ToArray());
+        await Task.WhenAll(tasks);
         Assert.Empty(errors);
     }
 }

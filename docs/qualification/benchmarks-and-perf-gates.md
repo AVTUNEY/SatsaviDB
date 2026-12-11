@@ -17,6 +17,8 @@ budgets. SatsaviDB only (`--no-sqlite`).
 | `-Iterations` | `200` | Iterations for the query scenarios |
 | `-ConcurrentOperations` | `256` | Total operations split across writers |
 | `-SkipTiming` | off | Skip p99 latency and throughput limits; allocation-per-commit limits get 10% headroom |
+| `-TimingProfile` | `Strict` | `Strict` enforces the budgets below exactly. `HostedRunner` multiplies p99 limits by 3, throughput minimums by 0.33 and allocation-per-commit limits by 1.10. Cannot be combined with `-SkipTiming` |
+| `-ResultsFile` | empty | Also writes the raw harness output (settings lines and CSV) to this path |
 | `-NoBuild` | off | Skip building the benchmark project |
 
 Runs:
@@ -39,7 +41,7 @@ format). Seven-run medians are compared, except where noted as every run.
 | --- | --- | --- |
 | Median p99 latency (ms), timing mode only | `indexed_point` 2; `batched_commit` 20; `checkpoint` 40; `order_by_text_prepared_step` 10; `json_extract_prepared_step` 6; `fts_match_prepared_step` 5; `union_distinct`, `except`, `group_by`, `group_by_having` 2; `update/delete_secondary_indexed` 8; `concurrent_autocommit_w1..w32` 10, 15, 30, 75, 150, 300 | upper bound |
 | Median throughput (commits/s), timing mode only | `concurrent_autocommit_w1..w32`: 300, 500, 700, 600, 400, 250 | lower bound |
-| Median allocated bytes per commit | `w1..w32`: 650, 1300, 1300, 1350, 1750, 2300 (x1.10 with `-SkipTiming`) | upper bound |
+| Median allocated bytes per commit | `w1..w32`: 650, 1300, 1300, 1350, 1750, 2300 (x1.10 with `-SkipTiming` or `-TimingProfile HostedRunner`) | upper bound |
 | Median VFS reads per commit | `w1..w32`: 2.5, 3.25, 3.25, 3.25, 5.0, 8.0 | upper bound |
 | Median syncs per commit | writers >= 4 | must be < 1 (group commit batches) |
 | Every sync is a full sync | every concurrent run | `vfs_full_sync_calls == vfs_sync_calls > 0` |
@@ -51,13 +53,23 @@ format). Seven-run medians are compared, except where noted as every run.
 | VFS reads per changed row | `update/delete_secondary_indexed` | median <= 3.5 |
 | Validation consistency | every scenario | one (`validation_rows`, `validation_checksum`) pair across runs |
 
-Pass: no failures; prints `Production benchmark gate passed for <n> measurements.`
+Pass: no failures; prints `Production benchmark gate passed for <n> measurements (<mode>).`
+where `<mode>` is `timing skipped` or `timing profile <name>`.
 Failures print `ERROR: ...` lines and exit 1. Artifacts: console only.
 
 CI: `file-performance` job in `production-gates.yml` (ubuntu, 15-minute timeout)
-runs `-SkipTiming` because hosted runners are throttled. Timing budgets are
-enforced only on a controlled machine. `release-candidate-gate.ps1` runs it with
-or without `-SkipTiming` as passed.
+runs `-SkipTiming` because hosted runners are throttled; it blocks merges. The
+separate `file-performance-timing` job runs `-TimingProfile HostedRunner
+-ResultsFile artifacts/benchmarks/timing.csv` with `continue-on-error: true`, so
+timing regressions are visible without blocking. The `Strict` budgets are
+enforced only on a controlled machine. `release-candidate-gate.ps1` passes
+`-SkipTiming` or `-TimingProfile` through.
+
+Local runs on 2026-12-12 (macOS arm64, other builds running on the same host):
+`-SkipTiming` passed; the strict run failed `concurrent_autocommit_w8` median
+allocation (1371 bytes/commit against 1350), and a `HostedRunner` run failed
+`fts_match_prepared_step` p99 (24 ms against 15 ms) while its seven runs ranged
+from 3.7 to 43.5 ms. Neither limit was changed.
 
 ## `tools/perf-summary.ps1`
 

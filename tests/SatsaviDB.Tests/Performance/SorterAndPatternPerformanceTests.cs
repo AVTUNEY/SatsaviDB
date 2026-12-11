@@ -237,7 +237,7 @@ public sealed class SorterAndPatternPerformanceTests
     }
 
     [Fact]
-    public void AdversarialWildcardPatterns_CompleteWithoutRecursiveBacktracking()
+    public async Task AdversarialWildcardPatterns_CompleteWithoutRecursiveBacktracking()
     {
         string likePattern = string.Concat(Enumerable.Repeat("%a", 2_000)) + "%z";
         string globPattern = string.Concat(Enumerable.Repeat("*a", 2_000)) + "*z";
@@ -249,6 +249,8 @@ public sealed class SorterAndPatternPerformanceTests
             Assert.False(SatsaviDB.Functions.BuiltinFunctions.GlobMatch(globPattern, text));
         });
 
-        Assert.True(task.Wait(TimeSpan.FromSeconds(3)), "Wildcard matching exceeded its bounded execution time.");
+        Task completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(3)));
+        Assert.True(completed == task, "Wildcard matching exceeded its bounded execution time.");
+        await task;
     }
 }

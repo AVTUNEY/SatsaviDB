@@ -93,10 +93,12 @@ harness rejects an undersized run instead of publishing a misleading `100k` or
 offset/point result over too few rows.
 
 Do not add a workload merely because both providers can execute its SQL text. A
-cross-engine result-checksum sweep is required first. `COUNT(DISTINCT ...)` is
-currently omitted from performance rankings because its SatsaviDB result semantics
-are not yet qualified; measuring an incorrect or non-equivalent result is not a
-performance comparison.
+cross-engine result-checksum sweep is required first; measuring an incorrect or
+non-equivalent result is not a performance comparison. `COUNT(DISTINCT ...)`
+returned to the rankings (`distinct_aggregate`, `prepared_distinct_aggregate`,
+`group_by_count_distinct`) once its NULL and DISTINCT semantics were covered by
+the SQLite semantic differential tests; the three scenarios produced matching
+SatsaviDB and SQLite result checksums at 1,000 and 10,000 seed rows.
 
 For release evidence, run separate reports at 10,000, 100,000, and 1,000,000 seed
 rows. Do not combine those sizes into one statistic or compare results produced on

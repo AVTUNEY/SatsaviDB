@@ -4,7 +4,6 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
-using SatsaviDB.Compiler;
 
 namespace SatsaviDB.Desktop;
 
@@ -43,14 +42,13 @@ internal sealed class RelationshipDiagram : UserControl
         PointerWheelChanged += Diagram_PointerWheelChanged;
     }
 
-    public void SetSchema(DatabaseSchema schema)
+    public void SetSchema(SchemaSnapshot schema)
     {
         _canvas.Children.Clear();
         _cardNodes.Clear();
         _edges.Clear();
 
         var tables = schema.Tables
-            .Where(t => !string.Equals(t.Name, "satsavi_master", StringComparison.OrdinalIgnoreCase))
             .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -73,11 +71,9 @@ internal sealed class RelationshipDiagram : UserControl
                     string.Equals(n.Table.Name, foreignKey.ParentTable, StringComparison.OrdinalIgnoreCase));
                 if (target is null) continue;
 
-                int targetColumn = foreignKey.ParentColIdx >= 0
-                    ? foreignKey.ParentColIdx
-                    : target.Table.Columns.FindIndex(c => string.Equals(
-                        c.Name, foreignKey.ParentColName, StringComparison.OrdinalIgnoreCase));
-                if (targetColumn < 0) targetColumn = Math.Max(0, target.Table.PkColumnIndex);
+                int targetColumn = target.Table.ColumnIndex(foreignKey.ParentColumn);
+                if (targetColumn < 0) targetColumn = Math.Max(0, target.Table.PrimaryKeyIndex);
+                int sourceColumn = Math.Max(0, node.Table.ColumnIndex(foreignKey.FromColumn));
 
                 var line = new Line
                 {
@@ -85,7 +81,7 @@ internal sealed class RelationshipDiagram : UserControl
                     StrokeThickness = 2,
                     Opacity = 0.82
                 };
-                var edge = new RelationEdge(node, target, foreignKey.LocalColIndex, targetColumn, line);
+                var edge = new RelationEdge(node, target, sourceColumn, targetColumn, line);
                 _edges.Add(edge);
                 _canvas.Children.Add(line);
             }
@@ -128,7 +124,8 @@ internal sealed class RelationshipDiagram : UserControl
         for (int index = 0; index < node.Table.Columns.Count; index++)
         {
             var column = node.Table.Columns[index];
-            string marker = column.PrimaryKey ? "PK" : node.Table.ForeignKeys.Any(f => f.LocalColIndex == index) ? "FK" : "  ";
+            string marker = column.PrimaryKey ? "PK" : node.Table.ForeignKeys.Any(f =>
+                string.Equals(f.FromColumn, column.Name, StringComparison.OrdinalIgnoreCase)) ? "FK" : "  ";
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("32,*,Auto"), Margin = new Thickness(8, 4) };
             row.Children.Add(new TextBlock
             {
@@ -252,9 +249,9 @@ internal sealed class RelationshipDiagram : UserControl
         }
     }
 
-    private sealed class TableNode(TableInfo table, Point position)
+    private sealed class TableNode(TableSchema table, Point position)
     {
-        public TableInfo Table { get; } = table;
+        public TableSchema Table { get; } = table;
         public Point Position { get; set; } = position;
         public Border Card { get; set; } = null!;
     }
@@ -271,7 +268,7 @@ internal sealed class RelationshipDiagramWindow : Window
 {
     private readonly RelationshipDiagram _diagram = new();
 
-    public RelationshipDiagramWindow(DatabaseSchema schema)
+    public RelationshipDiagramWindow(SchemaSnapshot schema)
     {
         Title = "SatsaviDB Relationships";
         Width = 1250;

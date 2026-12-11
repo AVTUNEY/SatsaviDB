@@ -10,9 +10,11 @@ which throws `"<Name> failed with exit code <n>."` on a non-zero exit.
 | `-Configuration` | `Release` | Passed to every step |
 | `-HardeningSeeds` | `5` | `hardening-campaign.ps1 -Seeds` |
 | `-HardeningIterations` | `2000` | `-DifferentialIterations` and `-TransactionSteps` |
+| `-HardeningSemanticIterations` | `10000` | `-SemanticIterations` |
 | `-SoakMinutes` | `0` | Runs `storage-soak.ps1` when > 0 |
 | `-PhysicalEvidenceManifest` | empty | Runs `validate-powerloss-evidence.ps1 -RequirePhysical` when set |
 | `-SkipTiming` | off | Passed to `production-benchmark-gate.ps1` |
+| `-TimingProfile` | `Strict` | Passed to `production-benchmark-gate.ps1` when timing is not skipped |
 | `-NoBuild` | off | Skip the solution build |
 
 Steps:
@@ -25,16 +27,20 @@ Steps:
 | 4 | Host NativeAOT CLI | `native-cli-smoke.ps1 -NoRestore` |
 | 5 | Durability fault injection | `durability-gate.ps1 -NoBuild` |
 | 6 | Randomized correctness | `hardening-campaign.ps1 -NoBuild` |
-| 7 | Production performance | `production-benchmark-gate.ps1 -NoBuild [-SkipTiming]` |
+| 7 | Production performance | `production-benchmark-gate.ps1 -NoBuild` with `-SkipTiming` or `-TimingProfile <p>` |
 | 8 | Storage soak (optional) | `storage-soak.ps1 -NoBuild -DurationMinutes <n>` |
 | 9 | Physical power-loss evidence (optional) | `validate-powerloss-evidence.ps1 -RequirePhysical` |
+
+Local run on 2026-12-12 (macOS arm64, `-SkipTiming`): every step passed in
+about 3 minutes, including 1725/1725 tests.
 
 Pass: all steps succeed; prints `Release-candidate automated gates passed.`
 Without `-PhysicalEvidenceManifest` it warns that physical power-loss
 qualification remains pending.
 
 Run from the repository root after `dotnet restore SatsaviDB.slnx`. Runtime is
-the sum of the steps; Unverified beyond that. No CI job runs this script; the
+the sum of the steps. CI runs it only in the `release-candidate` job (manual
+dispatch with `release_candidate: true`, `-SkipTiming`); otherwise the
 `production-gates` workflow runs the same steps as separate jobs (see
 [ci.md](ci.md)).
 
@@ -51,7 +57,10 @@ the sum of the steps; Unverified beyond that. No CI job runs this script; the
 2. Opens `SatsaviDB.<v>.nupkg` and requires `README.md`,
    `lib/net10.0/SatsaviDB.dll`, and `lib/net10.0/SatsaviDB.xml`.
 3. Restores and runs `tests/SatsaviDB.PackageConsumer` with
-   `-p:SatsaviPackageSource=<dir> -p:SatsaviPackageVersion=<v>`. The consumer
+   `-p:SatsaviPackageSource=<dir> -p:SatsaviPackageVersion=<v>` and
+   `-p:RestorePackagesPath=artifacts/package-smoke/consumer-packages`. Both
+   output folders are deleted first, so a package with the same version left in
+   the global NuGet cache is never reused. The consumer
    project fails to restore without `SatsaviPackageSource` (target
    `RequirePackageSource`), so it never builds against the project reference.
    The consumer creates, writes, reopens, and reads a database in a temp folder.
