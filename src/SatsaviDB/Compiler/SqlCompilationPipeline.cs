@@ -20,8 +20,7 @@ internal static class SqlCompilationPipeline
     {
         Statement syntax = Parse(
             sqlToCompile, originalSql, stringPool, resourceLimits);
-        if (resolveNames)
-            NameResolver.Resolve(syntax, schema);
+        NameResolver.Resolve(syntax, schema, reportErrors: resolveNames);
         return Generate(syntax, sqlToCompile, schema, stringPool, caseSensitiveLike);
     }
 

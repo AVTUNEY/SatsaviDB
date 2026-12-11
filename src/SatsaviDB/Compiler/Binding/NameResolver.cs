@@ -6,14 +6,16 @@ namespace SatsaviDB.Compiler;
 internal sealed class NameResolver
 {
     private readonly DatabaseSchema _schema;
+    private readonly bool _reportErrors;
 
-    private NameResolver(DatabaseSchema schema)
+    private NameResolver(DatabaseSchema schema, bool reportErrors)
     {
         _schema = schema;
+        _reportErrors = reportErrors;
     }
 
-    public static void Resolve(Statement statement, DatabaseSchema schema)
-        => new NameResolver(schema).ResolveStatement(statement);
+    public static void Resolve(Statement statement, DatabaseSchema schema, bool reportErrors = true)
+        => new NameResolver(schema, reportErrors).ResolveStatement(statement);
 
     private void ResolveStatement(Statement statement)
     {
@@ -32,7 +34,10 @@ internal sealed class NameResolver
             case DeleteStmt delete:
                 ResolveDelete(delete, root);
                 break;
-            case CreateTableStmt { AsSelect: not null, IsView: false } create:
+            case CreateTableStmt { AsSelect: not null } create when create.IsView:
+                new NameResolver(_schema, reportErrors: false).ResolveSelect(create.AsSelect, root);
+                break;
+            case CreateTableStmt { AsSelect: not null } create:
                 ResolveSelect(create.AsSelect, root);
                 break;
             case ExplainStmt explain when explain.Inner != null:
@@ -88,7 +93,8 @@ internal sealed class NameResolver
         foreach (FromItem item in select.From)
             scope.Sources.Add(BuildFromSource(item, scope, parent));
 
-        ApplyJoinCoalescing(select.From, scope.Sources);
+        RewriteJoinConstraints(select.From, scope.Sources);
+        ExpandStarOverCoalescedJoins(select, scope.Sources);
 
         foreach (FromItem item in select.From)
         {
@@ -162,31 +168,127 @@ internal sealed class NameResolver
         return new Source(bindingName, columns, hasRowid: !table.WithoutRowid);
     }
 
-    private static void ApplyJoinCoalescing(List<FromItem> from, List<Source> sources)
+    private void RewriteJoinConstraints(List<FromItem> from, List<Source> sources)
     {
         for (int i = 1; i < from.Count; i++)
         {
+            FromItem item = from[i];
             Source right = sources[i];
-            if (from[i].JoinUsing != null)
+            List<string>? shared = item.JoinUsing;
+            if (shared == null && (item.Join & JoinType.Natural) != 0)
+                shared = NaturalJoinColumns(sources, i);
+            if (shared == null)
+                continue;
+
+            Expr? condition = null;
+            foreach (string name in shared)
             {
-                foreach (string name in from[i].JoinUsing!)
-                    right.Coalesced.Add(name);
-            }
-            else if ((from[i].Join & JoinType.Natural) != 0 && right.Columns != null)
-            {
-                foreach (string name in right.Columns)
+                Source? left = FindUsingPartner(sources, i, name);
+                if (left == null || (right.Columns != null && !right.HasColumn(name)))
                 {
-                    for (int left = 0; left < i; left++)
-                    {
-                        if (sources[left].HasColumn(name))
-                        {
-                            right.Coalesced.Add(name);
-                            break;
-                        }
-                    }
+                    Fail($"cannot join using column {name} - column not present in both tables");
+                    return;
+                }
+                if (left.Name == null || right.Name == null)
+                    return;
+
+                right.CoalescedPartners[name] = left;
+                condition = And(condition, Equal(ColumnRef(left.Name, name), ColumnRef(right.Name, name)));
+            }
+
+            right.CoalescesWithCoalesce = (item.Join & (JoinType.Right | JoinType.Full)) != 0;
+            item.JoinOn = And(item.JoinOn, condition);
+            item.JoinUsing = null;
+            JoinType join = item.Join & ~JoinType.Natural;
+            item.Join = join == JoinType.None ? JoinType.Inner : join;
+        }
+    }
+
+    private static List<string>? NaturalJoinColumns(List<Source> sources, int rightIndex)
+    {
+        Source right = sources[rightIndex];
+        if (right.Columns == null)
+            return null;
+        var shared = new List<string>();
+        foreach (string name in right.Columns)
+        {
+            for (int left = 0; left < rightIndex; left++)
+            {
+                if (sources[left].Columns == null)
+                    return null;
+                if (sources[left].HasColumn(name))
+                {
+                    shared.Add(name);
+                    break;
                 }
             }
         }
+        return shared;
+    }
+
+    private static Source? FindUsingPartner(List<Source> sources, int rightIndex, string name)
+    {
+        Source? open = null;
+        for (int left = 0; left < rightIndex; left++)
+        {
+            Source source = sources[left];
+            if (source.Columns == null)
+                open ??= source;
+            else if (source.HasColumn(name) && !source.CoalescedPartners.ContainsKey(name))
+                return source;
+        }
+        return open;
+    }
+
+    private static void ExpandStarOverCoalescedJoins(Select select, List<Source> sources)
+    {
+        bool coalesced = false;
+        foreach (Source source in sources)
+        {
+            if (source.Columns == null || source.Name == null)
+                return;
+            coalesced |= source.CoalescedPartners.Count > 0;
+        }
+        if (!coalesced)
+            return;
+
+        var expanded = new List<ResultColumn>(select.Columns.Count);
+        foreach (ResultColumn column in select.Columns)
+        {
+            bool bareStar = column.IsStar ||
+                (column.Expression?.Kind == ExprKind.Star && column.Expression.TableName == null && column.TableStar == null);
+            if (!bareStar)
+            {
+                expanded.Add(column);
+                continue;
+            }
+
+            foreach (Source source in sources)
+            {
+                foreach (string name in source.Columns!)
+                {
+                    if (source.CoalescedPartners.ContainsKey(name))
+                        continue;
+                    expanded.Add(new ResultColumn { Expression = ColumnRef(source.Name, name), Alias = name });
+                }
+            }
+        }
+        select.Columns = expanded;
+    }
+
+    private static Expr ColumnRef(string? table, string name)
+        => new() { Kind = ExprKind.Column, TableName = table, Name = name };
+
+    private static Expr Equal(Expr left, Expr right)
+        => new() { Kind = ExprKind.Binary, Name = "=", Args = new List<Expr> { left, right } };
+
+    private static Expr And(Expr? left, Expr? right)
+    {
+        if (left == null)
+            return right!;
+        if (right == null)
+            return left;
+        return new Expr { Kind = ExprKind.Binary, Name = "AND", Args = new List<Expr> { left, right } };
     }
 
     private List<string>? CteColumns(CteDefinition cte, Scope scope)
@@ -273,7 +375,7 @@ internal sealed class NameResolver
             foreach (string column in insert.Columns)
             {
                 if (!target.HasColumn(column) && !(target.HasRowid && IsRowidAlias(column)))
-                    throw new SatsaviException($"table {insert.Table} has no column named {column}");
+                    Fail($"table {insert.Table} has no column named {column}");
             }
         }
 
@@ -348,10 +450,10 @@ internal sealed class NameResolver
         ResolveReturning(delete.Returning, scope);
     }
 
-    private static void EnsureSetColumn(Source target, string column)
+    private void EnsureSetColumn(Source target, string column)
     {
         if (target.Columns != null && !target.HasColumn(column) && !(target.HasRowid && IsRowidAlias(column)))
-            throw NoSuchColumn(column);
+            Fail($"no such column: {column}");
     }
 
     private void ResolveReturning(List<ResultColumn>? returning, Scope scope)
@@ -418,7 +520,7 @@ internal sealed class NameResolver
         }
     }
 
-    private static void ResolveColumn(Expr expr, Scope scope, bool allowAliases)
+    private void ResolveColumn(Expr expr, Scope scope, bool allowAliases)
     {
         string name = expr.Name ?? string.Empty;
         if (expr.TableName != null)
@@ -432,6 +534,7 @@ internal sealed class NameResolver
             int matches = 0;
             bool open = false;
             bool rowidSource = false;
+            Source? coalescing = null;
             foreach (Source source in current.Sources)
             {
                 if (source.QualifiedOnly)
@@ -441,18 +544,31 @@ internal sealed class NameResolver
                     open = true;
                     continue;
                 }
-                if (source.HasColumn(name) && !source.Coalesced.Contains(name))
+                if (source.CoalescedPartners.ContainsKey(name))
+                    coalescing ??= source;
+                else if (source.HasColumn(name))
                     matches++;
                 rowidSource |= source.HasRowid;
             }
 
             if (matches > 1)
-                throw new SatsaviException($"ambiguous column name: {name}");
+            {
+                Fail($"ambiguous column name: {name}");
+                return;
+            }
+            if (matches == 1 && coalescing != null)
+            {
+                QualifyCoalescedReference(expr, coalescing, name);
+                return;
+            }
             if (matches == 1 || open || (rowidSource && IsRowidAlias(name)))
                 return;
             if (allowAliases && current == scope && current.Aliases.Contains(name))
                 return;
         }
+
+        if (!_reportErrors)
+            return;
 
         if (expr.DoubleQuoted)
         {
@@ -465,7 +581,22 @@ internal sealed class NameResolver
         throw NoSuchColumn(name);
     }
 
-    private static void ResolveQualifiedColumn(string qualifier, string name, Scope scope)
+    private static void QualifyCoalescedReference(Expr expr, Source right, string name)
+    {
+        Source left = right.CoalescedPartners[name];
+        if (!right.CoalescesWithCoalesce)
+        {
+            expr.TableName = left.Name;
+            return;
+        }
+
+        expr.Kind = ExprKind.Function;
+        expr.Name = "COALESCE";
+        expr.TableName = null;
+        expr.Args = new List<Expr> { ColumnRef(left.Name, name), ColumnRef(right.Name, name) };
+    }
+
+    private void ResolveQualifiedColumn(string qualifier, string name, Scope scope)
     {
         for (Scope? current = scope; current != null; current = current.Parent)
         {
@@ -475,11 +606,18 @@ internal sealed class NameResolver
                     continue;
                 if (source.Columns == null || source.HasColumn(name) || (source.HasRowid && IsRowidAlias(name)))
                     return;
-                throw NoSuchColumn($"{qualifier}.{name}");
+                Fail($"no such column: {qualifier}.{name}");
+                return;
             }
         }
 
-        throw NoSuchColumn($"{qualifier}.{name}");
+        Fail($"no such column: {qualifier}.{name}");
+    }
+
+    private void Fail(string message)
+    {
+        if (_reportErrors)
+            throw new SatsaviException(message);
     }
 
     private static bool IsBareAliasReference(Expr expr, Scope scope)
@@ -536,7 +674,9 @@ internal sealed class NameResolver
 
         public bool HasRowid { get; }
 
-        public HashSet<string> Coalesced { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, Source> CoalescedPartners { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public bool CoalescesWithCoalesce { get; set; }
 
         public static Source Open(string? name) => new(name, null, hasRowid: true);
 

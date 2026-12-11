@@ -146,7 +146,6 @@ the linked docs):
   duplicate table" (statements.md).
 - Partial and expression indexes give wrong results on the logical path
   (rows silently missing or mis-ordered) (logical.md).
-- `USING` / `NATURAL` joins return the cross product (binding.md).
 - Foreign-key `ON DELETE/ON UPDATE` actions fail to parse (parsing.md).
 - Triggers, views (on reload), ALTER TABLE changes and FTS tables are not
   persistent (statements.md, virtual-tables.md).
