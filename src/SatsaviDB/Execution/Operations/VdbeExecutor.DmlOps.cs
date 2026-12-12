@@ -310,8 +310,11 @@ internal sealed partial class VdbeExecutor
         if (_insertedRowSetLastRowid && _v.Db is SatsaviConnection connection)
             connection.LastInsertRowid = _lastInsertRowidBeforeRow;
         _insertedRowSetLastRowid = false;
-        return new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, UniqueConstraintCode(index));
+        return UniqueConstraintException(index);
     }
+
+    internal static SatsaviException UniqueConstraintException(IndexInfo index)
+        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, UniqueConstraintCode(index));
 
     internal static int UniqueConstraintCode(IndexInfo index)
         => index.IsPrimaryKey ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintUnique;

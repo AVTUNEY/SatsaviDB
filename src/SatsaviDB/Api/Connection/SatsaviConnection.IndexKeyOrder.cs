@@ -45,7 +45,7 @@ public sealed partial class SatsaviConnection
         });
         index.InvalidateExactKeyCache();
         if (index.Unique && index.HasDuplicateKey())
-            throw VdbeExecutor.UniqueConstraintFailure(index);
+            throw VdbeExecutor.UniqueConstraintException(index);
     }
 
     private bool AppendIndexOrderError(System.Text.StringBuilder sb, IndexInfo index)
