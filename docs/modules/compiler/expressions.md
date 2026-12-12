@@ -59,7 +59,8 @@ every statement compiler and by Planning's SELECT emitters.
 - Column reads, in order: trigger `NEW.`/`OLD.` literals from
   `DatabaseSchema.TriggerNewRow/OldRow`; `RowBaseReg` row-in-registers
   (DML); `ColumnReadOverrides`; virtual generated column (recompiled from
-  `GeneratedExpr`); INTEGER PRIMARY KEY -> `Rowid`; else `Column` through
+  `GeneratedExpr`, then the declared type's storage affinity,
+  `CompileVirtualGeneratedColumn`); INTEGER PRIMARY KEY -> `Rowid`; else `Column` through
   `EmitTableColumnRead` (`ExprCompiler.ColumnReads.cs`).
 - Column defaults are never applied to stored values. `EmitTableColumnRead`
   attaches the column's constant DEFAULT (literal or negated literal, with the

@@ -133,6 +133,8 @@ internal static partial class DmlCompiler
             }
 
             EmitDefaultsAndGeneratedColumns(supplied);
+            if (!_table.IsFts5 && !_table.IsRTree)
+                ExprCompiler.EmitStorageAffinity(_b, _table, _baseReg, _columnCount);
             if (_table.IsStrict)
                 EmitStrictTypeChecks(_table, _baseReg, _b);
             EmitRowid();
@@ -426,6 +428,7 @@ internal static partial class DmlCompiler
                 if (column >= 0)
                     _b.AddOp2(Opcode.SCopy, valuesReg + i, updateBase + column);
             }
+            ExprCompiler.EmitStorageAffinity(_b, _table, updateBase, _columnCount);
 
             _b.AddOp3(Opcode.MakeRecord, updateBase, _columnCount, updateRecord);
             _b.AddOp3(Opcode.Insert, InsertTableCursor, updateRecord, _existingRowidReg);

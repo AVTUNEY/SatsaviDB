@@ -237,6 +237,8 @@ internal static partial class DmlCompiler
                 if (colIdx3 < nUpdCols2)
                     b.AddOp2(Opcode.SCopy, baseReg2 + si, newRowBase2 + colIdx3);
             }
+            if (table != null)
+                ExprCompiler.EmitStorageAffinity(b, table, newRowBase2, nUpdCols2);
             b.AddOp3(Opcode.MakeRecord, newRowBase2, nUpdCols2, recReg2);
             EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
             if (table != null && table.IsStrict)
@@ -287,6 +289,7 @@ internal static partial class DmlCompiler
                 {
                     b.AddOp2(Opcode.Rowid, cursor, rowidReg);
                     ExprCompiler.Compile(upd.Sets[0].Val, baseReg, ctx);
+                    ExprCompiler.EmitColumnStorageAffinity(b, table!, patchColumnIndex, baseReg);
                     int patchAddr = b.AddOp4Int(
                         Opcode.PatchRecord, cursor, baseReg, recReg, patchColumnIndex);
                     b.Vdbe.AOp[patchAddr].P5 = VdbeOpFlags.PatchInPlaceAndSkipInsert;
@@ -307,6 +310,8 @@ internal static partial class DmlCompiler
                     if (colIdxU < nUpdCols)
                         b.AddOp2(Opcode.SCopy, baseReg + si, newRowBase + colIdxU);
                 }
+                if (table != null)
+                    ExprCompiler.EmitStorageAffinity(b, table, newRowBase, nUpdCols);
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                     EmitIndexEntryWrite(Opcode.IdxDelete, updIdxBase + ii, updIndexes[ii], oldRowBase, nUpdCols, rowidReg, ctx, table, upd.Table);
                 b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
@@ -645,6 +650,7 @@ internal static partial class DmlCompiler
                 ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, newRowBase + ci);
         }
 
+        ExprCompiler.EmitStorageAffinity(b, table, newRowBase, nUpdCols);
         b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
         EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
     }

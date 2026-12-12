@@ -55,14 +55,12 @@ internal sealed partial class VdbeExecutor
         return str;
     }
 
-    private static string GetMemTypeName(in Mem m)
+    private static string GetStrictValueTypeName(in Mem m)
     {
-        if ((m.Flags & MemFlags.Null) != 0) return "NULL";
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return "integer";
-        if ((m.Flags & MemFlags.Real) != 0) return "real";
-        if ((m.Flags & MemFlags.Str) != 0) return "text";
-        if ((m.Flags & MemFlags.Blob) != 0) return "blob";
-        return "unknown";
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return "INT";
+        if ((m.Flags & MemFlags.Real) != 0) return "REAL";
+        if ((m.Flags & MemFlags.Str) != 0) return "TEXT";
+        return "BLOB";
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

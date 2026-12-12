@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
+using SatsaviDB.Functions;
 using SatsaviDB.Infrastructure;
 using SatsaviDB.Infrastructure.Memory;
 
@@ -214,31 +215,62 @@ internal static class VdbeMem
         switch (aff)
         {
             case Affinity.Text:
-                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) == 0)
+                if ((m.Flags & MemFlags.Str) == 0 && (m.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0)
                     Stringify(ref m, enc);
                 break;
 
             case Affinity.Numeric:
             case Affinity.Integer:
-                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
-                {
-                    if (ToInteger(m, out long iv)) { m.SetInt64(iv); break; }
-                    if (ToReal(m, out double rv)) { m.SetDouble(rv); break; }
-                }
-                if (aff == Affinity.Integer && (m.Flags & MemFlags.Real) != 0)
-                {
-                    double dv = m.R;
-                    var iv = (long)dv;
-                    if ((double)iv == dv) m.SetInt64(iv);
-                }
-                break;
-
             case Affinity.Real:
-                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
-                    if (ToReal(m, out double rv)) m.SetDouble(rv);
-                if ((m.Flags & MemFlags.Int) != 0)
-                    m.SetDouble((double)m.I);
+                ApplyNumericAffinity(ref m);
                 break;
+        }
+    }
+
+    public static void ApplyStorageAffinity(ref Mem m, Affinity aff, byte enc)
+    {
+        ApplyAffinity(ref m, aff, enc);
+        if (aff == Affinity.Real && (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            m.SetDouble(m.I);
+    }
+
+    private static void ApplyNumericAffinity(ref Mem m)
+    {
+        if ((m.Flags & MemFlags.Int) != 0)
+            return;
+        if ((m.Flags & MemFlags.IntReal) != 0)
+        {
+            m.SetInt64(m.I);
+            return;
+        }
+        if ((m.Flags & MemFlags.Real) != 0)
+        {
+            ApplyIntegerAffinity(ref m);
+            return;
+        }
+        if ((m.Flags & MemFlags.Str) == 0 || (m.Flags & MemFlags.Blob) != 0 || m.Z == null)
+            return;
+
+        switch (SqlNumericText.ClassifyText(m.Z.AsSpan(0, m.N), out long integer, out double real))
+        {
+            case SqlNumericKind.Integer:
+                m.SetInt64(integer);
+                break;
+            case SqlNumericKind.Real:
+                m.SetDouble(real);
+                ApplyIntegerAffinity(ref m);
+                break;
+        }
+    }
+
+    private static void ApplyIntegerAffinity(ref Mem m)
+    {
+        double value = m.R;
+        if (value > -9223372036854775808.0 && value < 9223372036854775808.0)
+        {
+            long integer = (long)value;
+            if (integer != long.MinValue && integer != long.MaxValue && integer == value)
+                m.SetInt64(integer);
         }
     }
 

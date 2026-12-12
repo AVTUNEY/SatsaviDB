@@ -288,7 +288,7 @@ internal static partial class ExprCompiler
                     }
                     else if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
                     {
-                        Compile(colInfo.GeneratedExpr, targetReg, ctx);
+                        CompileVirtualGeneratedColumn(colInfo, targetReg, ctx);
                     }
                     else if (colInfo != null && QueryPlanningHelpers.IsIntegerPrimaryKey(colInfo))
                     {

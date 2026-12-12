@@ -22,6 +22,12 @@ Only `Dyn` grants write access. `Mem.PrepareOwnedBuffer` is the single path that
 ## Invariants
 - `Mem.Release` drops `Z` whatever the type flags are: it calls `XDel(Z)` only when `Dyn` is set, then nulls `Z`, `N` and `XDel` and clears `Dyn`/`Static`/`Ephem`. A Mem whose type was overwritten (for example to `Null`) can therefore never keep a buffer into the next value.
 - Every type change goes through a releasing setter: `SetNull`, `SetInt64`, `SetDouble`, `SetString`, `SetBlob`, `SetStringSpan`, `SetBlobSpan`, `PrepareBlobWrite`. `VdbeMem.SerialGet` (serial type 0), `Opcode.SoftNull`, `ApplyAffinity` (Real), `SetInSubqueryRegister` and the `Stringify` helpers use them; do not assign `Flags` to change the type of a Mem that may hold `Z`.
+- `VdbeMem.ApplyAffinity` is SQLite's `applyAffinity`: TEXT stringifies INTEGER/REAL (never a blob); NUMERIC,
+  INTEGER and REAL convert text only when the whole text (spaces allowed around it) is a number
+  (`SqlNumericText.ClassifyText`), and turn an integral REAL inside the open int64 range into INTEGER; blobs are
+  never converted. `ApplyStorageAffinity` (column writes, `Opcode.Affinity` with P3 = 1, ADD COLUMN defaults)
+  additionally stores REAL-affinity integers as REAL, where SQLite keeps them as integers and applies
+  `RealAffinity` on read; the visible value is the same.
 - REAL to text (`VdbeMem.FormatDouble`, used by `Stringify`, `CAST`, `||` and the function layer) follows SQLite's `%!.15g`: 15 significant digits, `.0` added to integral values, exponent form `1.0e+15` / `1.5e-07`, `0.0` for both zeros, `Inf`/`-Inf`. `Opcode.Cast` leaves NULL unchanged.
 - `SetStringSpan` / `SetBlobSpan` / `PrepareBlobWrite` write in place only into a `Dyn` buffer that is large enough; anything else is released and replaced by a rented buffer (`Mem.PrepareOwnedBuffer`).
 - `SetString` / `SetBlob` borrow the passed array (no ownership flag), so it is never written into or returned to a pool.
@@ -34,7 +40,7 @@ Only `Dyn` grants write access. `Mem.PrepareOwnedBuffer` is the single path that
 | Type | File | Role |
 |---|---|---|
 | `Mem`, `MemFlags` | `Core/VdbeTypes.cs` | Value cell and flags |
-| `VdbeMem` | `Memory/VdbeMem.cs` | Conversions (`ToInteger`, `ToReal`, `Stringify`, `ApplyAffinity`), `Compare` (BINARY, NOCASE, RTRIM), `SerialType`, `SerialTypeLen`, `SerialPut`, `SerialGet`, short-text cache |
+| `VdbeMem` | `Memory/VdbeMem.cs` | Conversions (`ToInteger`, `ToReal`, `Stringify`, `ApplyAffinity`, `ApplyStorageAffinity`), `Compare` (BINARY, NOCASE, RTRIM), `SerialType`, `SerialTypeLen`, `SerialPut`, `SerialGet`, short-text cache |
 | `VdbeRegisterPool` | `Memory/VdbeRegisterPool.cs` | Per-template pool of `Mem[]` keyed by length, max 4 per size, `Array.Clear` on return |
 | `EphemeralCursorStore` + pool | `Records/EphemeralCursorStore.cs` | Ref-counted rows / arena / fingerprint sets of an ephemeral cursor |
 | `EphemeralRowList` + pool | `Records/EphemeralRowListPool.cs` | `List<byte[]>` that tracks which rows were rented from `ArrayPool<byte>.Shared` |
