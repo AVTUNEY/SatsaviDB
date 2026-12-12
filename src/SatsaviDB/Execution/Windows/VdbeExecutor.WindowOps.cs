@@ -40,6 +40,9 @@ internal sealed partial class VdbeExecutor
             return;
         }
 
+        if (!spec.TracksPeers)
+            return;
+
         int partitionLast = WindowRegister(registers, rowBase + WindowRowRegisters.PartitionLast);
         registers[rowBase + WindowRowRegisters.PeerStart].SetInt64(row);
         registers[rowBase + WindowRowRegisters.PeerLast].SetInt64(
@@ -79,8 +82,17 @@ internal sealed partial class VdbeExecutor
     {
         for (int i = 0; i < left.Length; i++)
         {
-            if (VdbeMem.Compare(left[i], right[i], sorter.CollationOf(keyStart + i)) != 0)
+            ref readonly Mem leftKey = ref left[i];
+            ref readonly Mem rightKey = ref right[i];
+            if ((leftKey.Flags & rightKey.Flags & MemFlags.Int) != 0)
+            {
+                if (leftKey.I != rightKey.I)
+                    return false;
+            }
+            else if (VdbeMem.Compare(in leftKey, in rightKey, sorter.CollationOf(keyStart + i)) != 0)
+            {
                 return false;
+            }
         }
 
         return true;

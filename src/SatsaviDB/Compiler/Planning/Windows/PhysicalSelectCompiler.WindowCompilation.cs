@@ -178,8 +178,9 @@ internal static partial class PhysicalSelectCompiler
                 collations[key++] = ExprCompiler.GetOrderByCollation(item.Expr, _ctx);
             }
 
+            bool isCollated = Array.Exists(collations, static collation => collation != null);
             _b.AddOp4(Opcode.SorterOpen, _sorterCursor, SorterKeySlots, 0,
-                new P4Union { Ai = descending, P = collations }, P4Type.IntArray);
+                new P4Union { Ai = descending, P = isCollated ? collations : null }, P4Type.IntArray);
         }
 
         private void EmitSourceScan(List<(int cursor, int endLabel)> cursorMap)
@@ -303,7 +304,12 @@ internal static partial class PhysicalSelectCompiler
 
             int loopTop = _b.Vdbe.NOp;
             EmitWindowOperator(Opcode.WindowRow, 0, _rowBase,
-                new WindowRowSpec { PartitionKeyCount = _partitionKeyCount, KeyCount = _keyCount });
+                new WindowRowSpec
+                {
+                    PartitionKeyCount = _partitionKeyCount,
+                    KeyCount = _keyCount,
+                    TracksPeers = _functions.Exists(ReadsPeers),
+                });
             foreach ((int frameBase, WindowFrameSpec spec) in _frameSpecs)
                 EmitWindowOperator(Opcode.WindowFrame, 0, frameBase, spec);
             foreach (Action step in functionSteps)
@@ -318,6 +324,16 @@ internal static partial class PhysicalSelectCompiler
             _b.ResolveLabel(nextRow);
             _b.AddOp2(Opcode.SorterNext, _sorterCursor, loopTop);
             _b.ResolveLabel(passEnd);
+        }
+
+        private static bool ReadsPeers(Expr function)
+        {
+            if (TryGetValueKind(function.Name, out WindowValueKind kind) && kind < WindowValueKind.FirstValue)
+                return kind is WindowValueKind.Rank or WindowValueKind.DenseRank or WindowValueKind.PercentRank or
+                    WindowValueKind.CumeDist;
+            WindowSpec window = function.Over!;
+            return window.FrameType != WindowFrameType.Rows ||
+                   window.Exclusion is WindowFrameExclusion.Group or WindowFrameExclusion.Ties;
         }
 
         private List<Action> PlanFunctions()

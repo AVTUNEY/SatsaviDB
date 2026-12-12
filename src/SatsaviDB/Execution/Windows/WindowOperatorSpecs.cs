@@ -43,6 +43,7 @@ internal sealed class WindowRowSpec
 {
     public required int PartitionKeyCount { get; init; }
     public required int KeyCount { get; init; }
+    public required bool TracksPeers { get; init; }
 }
 
 internal sealed class WindowFrameSpec
