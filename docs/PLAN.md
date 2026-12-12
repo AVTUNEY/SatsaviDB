@@ -9,10 +9,10 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 1,695 / 1,699 at `9b42b06`; 3,790 / 3,790 on `integration/plan-wave1` (waves 1–4 merged; durability, hardening (75,000 steps), production benchmark and package-smoke gates pass; 0 code comments) |
+| Full test suite | 4,547 / 4,547 at `60bfef5`; durability (173), hardening (300,000 steps), production benchmark (without timing) and package-smoke gates pass; 0 code comments |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
-| License | None. Package publication blocked |
+| License | MIT (`LICENSE`, `PackageLicenseExpression`) |
 | Physical power-loss evidence | Not in repo; external blocker for that claim only |
 
 ## W0 — Data integrity (stop-ship; verified 2026-12-12)
@@ -219,11 +219,11 @@ only by the features that need them (ADR-0016, 0022, 0023); `recursive_triggers`
 
 | ID | Item | Status | Acceptance |
 |---|---|---|---|
-| W3.1 | Choose and add a license (owner decision) | blocked | `LICENSE` present; `PackageLicenseExpression` set |
+| W3.1 | Choose and add a license (owner decision) | done (MIT) | `LICENSE` present; `PackageLicenseExpression` set |
 | W3.2 | Run `tools/release-candidate-gate.ps1` end to end | not started | Green report attached to release notes |
 | W3.3 | Add the release fixture directory (`docs/file-format-policy.md`), including a schema-format-7 file | not started | New immutable fixture + manifest committed |
 | W3.4 | Release notes wording for power-loss: "simulated crash and device-loss qualified; physical power-loss qualification pending" unless physical evidence is validated | not started | Wording matches `docs/production-hardening.md` |
-| W3.5 | Package smoke and publication | blocked on W3.1 | `tools/package-smoke.ps1` green; package pushed |
+| W3.5 | Package smoke and publication | not started (needs owner approval to publish) | `tools/package-smoke.ps1` green; package pushed |
 
 ## W4 — Engine follow-ups
 

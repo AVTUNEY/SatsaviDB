@@ -89,5 +89,4 @@ Contributor and agent rules are in [`CLAUDE.md`](CLAUDE.md); the documentation m
 
 ## Licensing
 
-Package publication is blocked until the repository owner chooses and adds an
-explicit license. Do not assume permission to redistribute an unlicensed build.
+SatsaviDB is released under the [MIT License](LICENSE).
