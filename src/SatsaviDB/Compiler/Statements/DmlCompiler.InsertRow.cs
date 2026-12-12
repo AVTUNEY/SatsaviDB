@@ -83,7 +83,7 @@ internal static partial class DmlCompiler
                 _b.AddOp3(Opcode.OpenWrite, InsertTableCursor, _table.RootPage, 0);
 
             if (_ins.SelectSource == null && _ins.Ctes is { Count: > 0 })
-                SetupDmlCtes(_ins.Ctes, Context, _b, _schema, 200);
+                SetupDmlCtes(_ins.Ctes, [], Context, _b, _schema, 200);
 
             for (int i = 0; i < Indexes.Count; i++)
                 _b.AddOp4Str(Opcode.OpenIndex, InsertIndexCursorBase + i, 0, 0, Indexes[i].Name);

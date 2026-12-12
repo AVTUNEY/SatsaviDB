@@ -25,6 +25,25 @@ internal sealed class EphemeralCursorStore
     internal HashSet<RowFingerprint>? FingerprintSet { get; set; }
     internal int ReferenceCount => Volatile.Read(ref _referenceCount);
     internal int RowCount => Arena?.Count ?? Rows.Count;
+    internal SatsaviStatement? PendingRows { get; set; }
+    internal RecursionQueue? Queue { get; set; }
+
+    internal bool HasRow(int index)
+    {
+        while (index >= RowCount)
+        {
+            if (PendingRows == null || !VdbeExecutor.ReadPendingRow(this))
+                return false;
+        }
+
+        return true;
+    }
+
+    internal void ReadAllPendingRows()
+    {
+        while (PendingRows != null)
+            VdbeExecutor.ReadPendingRow(this);
+    }
 
     internal EphemeralRecordArena EnableArena()
     {
@@ -76,6 +95,8 @@ internal sealed class EphemeralCursorStore
         if (count < 0)
             throw new InvalidOperationException("Ephemeral cursor store released more than once.");
 
+        PendingRows = null;
+        Queue = null;
         EphemeralRowListPool.Return(Rows);
         Rows = null!;
         EphemeralRecordArenaPool.Return(Arena);

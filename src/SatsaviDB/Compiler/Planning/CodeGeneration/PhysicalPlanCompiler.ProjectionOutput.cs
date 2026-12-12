@@ -10,13 +10,14 @@ internal static partial class PhysicalPlanCompiler
         IReadOnlyList<ColumnInfo> projectedColumns,
         int cursor,
         SortState sort,
+        LimitState limit,
         VdbeBuilder b,
         CompileContext ctx,
         int skipRowLabel)
     {
         if (!sort.HasSort)
         {
-            EmitProjectedColumns(select, projectedColumns, cursor, b, ctx, skipRowLabel);
+            EmitProjectedColumns(select, projectedColumns, cursor, limit, b, ctx, skipRowLabel);
             return;
         }
 
@@ -46,10 +47,14 @@ internal static partial class PhysicalPlanCompiler
         Select select,
         IReadOnlyList<ColumnInfo> projectedColumns,
         int cursor,
+        LimitState limit,
         VdbeBuilder b,
-        CompileContext? ctx = null,
-        int skipRowLabel = -1)
+        CompileContext ctx,
+        int skipRowLabel)
     {
+        if (!select.Distinct)
+            EmitOffsetSkip(limit, b, skipRowLabel);
+
         int resultBase = b.AllocReg(projectedColumns.Count);
         for (int i = 0; i < projectedColumns.Count; i++)
             EmitProjectedColumnValue(select, projectedColumns, i, cursor, resultBase + i, b, ctx);
@@ -62,6 +67,7 @@ internal static partial class PhysicalPlanCompiler
                 ProjectedDistinctCollations(select, projectedColumns, ctx));
             b.AddOp3(Opcode.EphHas, distinctSetReg, skipRowLabel, distinctKeyReg);
             b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+            EmitOffsetSkip(limit, b, skipRowLabel);
         }
 
         b.AddOp2(Opcode.ResultRow, resultBase, projectedColumns.Count);

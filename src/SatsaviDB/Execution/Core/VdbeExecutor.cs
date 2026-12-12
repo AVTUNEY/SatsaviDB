@@ -1334,6 +1334,15 @@ internal sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.EphTakeNext:
+                    if (!TakeNextRecursionRow(in op))
+                    {
+                        pc = op.P2;
+                        continue;
+                    }
+
+                    break;
+
                 case Opcode.IfSizeBetween:
                     {
                         var cur = _v.Cursor(op.P1);

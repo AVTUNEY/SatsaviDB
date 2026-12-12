@@ -333,6 +333,7 @@ internal enum Opcode
     WindowFrameOffset = 384,
     WindowAggregate = 385,
     WindowValue = 386,
+    EphTakeNext = 387,
 }
 
 internal enum P4Type : sbyte

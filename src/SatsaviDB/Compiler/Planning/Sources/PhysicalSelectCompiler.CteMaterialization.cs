@@ -8,6 +8,8 @@ namespace SatsaviDB.Compiler;
 
 internal static partial class PhysicalSelectCompiler
 {
+    private const int NoCursor = -1;
+
     private static void MaterializePhysicalCtes(
         Select sel,
         VdbeBuilder b,
@@ -23,13 +25,19 @@ internal static partial class PhysicalSelectCompiler
         var processedCteDefs = new List<CteDefinition>();
         foreach (var cte in sel.Ctes)
         {
-            bool isRecursive = cte.Body.CompoundOp is CompoundOp.UnionAll or CompoundOp.Union
-                && cte.Body.Prior != null
-                && HasSelfRef(cte.Body.From, cte.Name);
-
-            if (isRecursive)
+            bool isRecursive = IsRecursive(cte);
+            if (!ReadsTable(sel.From, cte.Name))
             {
-                CompileRecursiveCte(cte, RowsReadFromCte(sel, cte), b, schema, ctx, ref cursorCount, cursorMap);
+                ctx.CteDefs[cte.Name] = (NoCursor,
+                    MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames, schema, sel.Ctes));
+                processedCteDefs.Add(cte);
+                continue;
+            }
+
+            if (isRecursive && ReadsEveryRow(sel) && !LimitsOrOrdersRecursion(cte))
+            {
+                RecursionRows recursion = CompileRecursion(cte, null, b, schema, ctx, ref cursorCount).Rows;
+                RewriteCteSourceCursors(cte.Name, recursion.Table, recursion.Cursor, ctx, cursorMap, b);
                 processedCteDefs.Add(cte);
                 continue;
             }
@@ -39,11 +47,15 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
             var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames, schema, sel.Ctes);
-            b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, SqlReading(cte.Body, processedCteDefs));
+            if (isRecursive)
+                processedCteDefs.Add(cte);
+            Select source = WithVisibleCtes(isRecursive ? SelectAllFrom(cte.Name) : cte.Body, processedCteDefs);
+            b.AddOp4Str(Opcode.SubQueryEval, cteCursor, SubqueryMode(sel, source), 0, StatementSerializer.SelectToSql(source));
             ctx.CteDefs[cte.Name] = (cteCursor, cteTi);
 
             RewriteCteSourceCursors(cte.Name, cteTi, cteCursor, ctx, cursorMap, b);
-            processedCteDefs.Add(cte);
+            if (!isRecursive)
+                processedCteDefs.Add(cte);
         }
     }
 
@@ -67,31 +79,13 @@ internal static partial class PhysicalSelectCompiler
     }
 
     private static string SqlReading(Select body, List<CteDefinition> visibleCtes)
+        => StatementSerializer.SelectToSql(WithVisibleCtes(body, visibleCtes));
+
+    private static Select WithVisibleCtes(Select body, List<CteDefinition>? visibleCtes)
     {
         Select source = body.ShallowCopy();
         source.Ctes = ExprCompiler.MergeVisibleCtes(visibleCtes, body.Ctes);
-        return StatementSerializer.SelectToSql(source);
-    }
-
-    private static long? RowsReadFromCte(Select select, CteDefinition cte)
-    {
-        if (select.Limit is not { Kind: ExprKind.Lit_Int, IntVal: >= 0 } limit ||
-            select.Offset is not (null or { Kind: ExprKind.Lit_Int, IntVal: >= 0 }) ||
-            select.Prior != null || select.Distinct || select.Where != null || select.Having != null ||
-            select.GroupBy is { Count: > 0 } || select.OrderBy is { Count: > 0 } || select.WindowDefs != null ||
-            select.From.Count != 1 || !SqlIdentifier.Equals(select.From[0].TableName, cte.Name) ||
-            select.Ctes!.Count != 1)
-            return null;
-        foreach (ResultColumn column in select.Columns)
-        {
-            if (column.Expression is { } expression &&
-                (SqlCompilerUtilities.ContainsAggCall(expression) || HasWindowFunc(expression) ||
-                 ContainsSubquery(expression)))
-                return null;
-        }
-
-        long offset = select.Offset?.IntVal ?? 0;
-        return limit.IntVal > long.MaxValue - offset ? null : limit.IntVal + offset;
+        return source;
     }
 
     private static void RewriteCteSourceCursors(

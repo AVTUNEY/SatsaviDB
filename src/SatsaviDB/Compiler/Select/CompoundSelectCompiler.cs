@@ -42,7 +42,7 @@ internal static class CompoundSelectCompiler
         bool canStreamUnion = !hasOrderBy &&
                              !hasIntersectOrExcept &&
                              !rightmost.Distinct &&
-                             branches.All(br => br.Sel.From.Count > 0) &&
+                             (branches.All(br => br.Sel.From.Count > 0) || PhysicalSelectCompiler.ReadsRecursion(rightmost)) &&
                              branches.Skip(1).All(br => br.Op == CompoundOp.UnionAll);
 
         if (canStreamUnion && TryCompileRowidRangeUnionAll(branches, b, ctx, schema, nCols, limitExpr, offsetExpr))
@@ -385,6 +385,7 @@ internal static class CompoundSelectCompiler
         const int streamCsr = 0;
 
         var rightmost = branches[^1].Sel;
+        bool readsOnDemand = PhysicalSelectCompiler.ReadsRecursion(rightmost);
         var savedLimit  = rightmost.Limit;
         var savedOffset = rightmost.Offset;
         rightmost.Limit  = null;
@@ -393,7 +394,8 @@ internal static class CompoundSelectCompiler
         for (int branchIdx = 0; branchIdx < branches.Count; branchIdx++)
         {
             b.AddOp2(Opcode.OpenEphemeral, streamCsr, nCols);
-            EmitBranchEval(b, ctx, streamCsr, 0, branches[branchIdx].Sel, rightmost.Ctes);
+            EmitBranchEval(b, ctx, streamCsr, readsOnDemand ? VdbeExecutor.SubqueryRowsOnDemand : 0, branches[branchIdx].Sel,
+                rightmost.Ctes);
 
             int nextBranchLabel = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, streamCsr, nextBranchLabel);

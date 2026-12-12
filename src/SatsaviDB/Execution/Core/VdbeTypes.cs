@@ -318,7 +318,11 @@ internal sealed class VdbeCursor
     private EphemeralCursorStore? _ephemeralStore;
     public List<byte[]>? EphRows
     {
-        get => _ephemeralStore?.Rows;
+        get
+        {
+            _ephemeralStore?.ReadAllPendingRows();
+            return _ephemeralStore?.Rows;
+        }
         set
         {
             if (value == null)
@@ -456,7 +460,26 @@ internal sealed class VdbeCursor
 
     internal int EphemeralStoreReferenceCount => _ephemeralStore?.ReferenceCount ?? 0;
     internal bool HasEphemeralStore => _ephemeralStore != null;
-    internal int EphRowCount => _ephemeralStore?.RowCount ?? 0;
+    internal int EphRowCount
+    {
+        get
+        {
+            _ephemeralStore?.ReadAllPendingRows();
+            return _ephemeralStore?.RowCount ?? 0;
+        }
+    }
+
+    internal bool HasEphemeralRow(int index) => _ephemeralStore?.HasRow(index) == true;
+
+    internal void ReadEphemeralRowsOnDemand(SatsaviStatement source)
+        => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open.")).PendingRows = source;
+
+    internal RecursionQueue OpenRecursionQueue(int[] descending, string?[]? collations)
+    {
+        EphemeralCursorStore store = _ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open.");
+        return store.Queue ??= new RecursionQueue(descending, collations);
+    }
+
     internal bool UsesEphemeralArena => _ephemeralStore?.Arena != null;
     internal EphemeralRecordArena EnableEphemeralArena()
         => (_ephemeralStore ?? throw new InvalidOperationException("Ephemeral cursor is not open."))

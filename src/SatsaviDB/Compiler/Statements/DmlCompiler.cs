@@ -30,8 +30,8 @@ internal static partial class DmlCompiler
             throw new SatsaviException($"table {CatalogTableName(table)} may not be modified");
     }
 
-    private static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
-        => PhysicalSelectCompiler.SetupDmlCtes(ctes, ctx, b, schema, cteCursorBase);
+    private static void SetupDmlCtes(List<CteDefinition> ctes, List<FromItem> readers, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
+        => PhysicalSelectCompiler.SetupDmlCtes(ctes, readers, ctx, b, schema, cteCursorBase);
 
     private static List<ResultColumn>? ExpandReturning(List<ResultColumn>? returning, TableInfo table)
     {

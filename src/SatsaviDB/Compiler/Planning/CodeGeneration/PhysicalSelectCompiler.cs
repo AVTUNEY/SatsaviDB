@@ -38,6 +38,9 @@ internal static partial class PhysicalSelectCompiler
         if (TryCompileRecursiveCounterProjection(sel, b, ctx, initAddr))
             return;
 
+        if (TryCompileRecursionReader(sel, b, schema, ctx, initAddr))
+            return;
+
         int cursorCount = 0;
         var sourceSetup = PreparePhysicalSources(sel, b, schema, pool, ctx, ref cursorCount);
         var cursorMap = sourceSetup.CursorMap;
@@ -48,7 +51,7 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp3(Opcode.Transaction, 0, 0, 0);
 
         MaterializePhysicalCtes(sel, b, schema, ctx, ref cursorCount, cursorMap);
-        var materializedSources = MaterializePhysicalSources(sourceSetup, b, ctx, cursorMap);
+        var materializedSources = MaterializePhysicalSources(sel, sourceSetup, b, ctx, cursorMap);
         var rTreeCursors = materializedSources.RTreeCursors;
         var tvfJoinInfo = materializedSources.TvfJoinInfo;
 

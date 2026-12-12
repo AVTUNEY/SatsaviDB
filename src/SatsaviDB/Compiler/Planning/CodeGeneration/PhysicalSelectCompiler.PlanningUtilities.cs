@@ -55,10 +55,10 @@ internal static partial class PhysicalSelectCompiler
             yield return joinOnConds[i];
     }
 
-    private static bool HasSelfRef(List<FromItem> froms, string cteName)
+    private static bool ReadsTable(List<FromItem> froms, string tableName)
     {
         foreach (var f in froms)
-            if (SqlIdentifier.Equals(f.TableName, cteName))
+            if (SqlIdentifier.Equals(f.TableName, tableName))
                 return true;
         return false;
     }

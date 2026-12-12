@@ -6,6 +6,8 @@ internal static class AggregatePlacement
 {
     internal static void Check(Select select)
     {
+        foreach (FromItem item in select.From)
+            RejectAggregates(item.JoinOn, static name => $"misuse of aggregate function {name}()");
         RejectAggregates(select.Where, static name => $"misuse of aggregate function {name}()");
         if (select.GroupBy is { Count: > 0 } groupBy)
         {

@@ -42,11 +42,8 @@ internal static partial class PhysicalPlanCompiler
         return new LimitState(limitReg, offsetReg);
     }
 
-    private static void EmitLimitBeforeRow(LimitState limit, SortState sort, VdbeBuilder b, int skipRowLabel)
+    private static void EmitOffsetSkip(LimitState limit, VdbeBuilder b, int skipRowLabel)
     {
-        if (sort.HasSort)
-            return;
-
         if (limit.HasOffset)
             b.AddOp3(Opcode.IfPos, limit.OffsetReg, skipRowLabel, 1);
     }

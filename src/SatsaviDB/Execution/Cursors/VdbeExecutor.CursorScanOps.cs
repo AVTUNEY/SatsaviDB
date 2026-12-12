@@ -126,9 +126,9 @@ internal sealed partial class VdbeExecutor
                 break;
             }
 
-            if (cur.IsEphemeral && cur.EphRows != null)
+            if (cur.IsEphemeral && cur.HasEphemeralStore)
             {
-                if (cur.EphRowCount == 0)
+                if (!cur.HasEphemeralRow(0))
                 {
                     cur.NullRow = true;
                     return true;
@@ -268,11 +268,10 @@ internal sealed partial class VdbeExecutor
                 break;
             }
 
-            if (cur?.IsEphemeral == true && cur.EphRows != null)
+            if (cur?.IsEphemeral == true && cur.HasEphemeralStore)
             {
                 cur.EphReadIdx++;
-                int ephLimit = Math.Min(cur.EphScanEnd, cur.EphRowCount);
-                if (cur.EphReadIdx < ephLimit)
+                if (cur.EphReadIdx < cur.EphScanEnd && cur.HasEphemeralRow(cur.EphReadIdx))
                 {
                     cur.NullRow = false;
                     cur.LoadEphemeralRow(cur.EphReadIdx);

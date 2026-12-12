@@ -55,8 +55,7 @@ internal static partial class PhysicalPlanCompiler
                 }
             }
 
-            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-            EmitOutputColumns(select, projectedColumns, cursor, sort, Builder, ctx, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, cursor, sort, limit, Builder, ctx, skipRowLabel);
             EmitLimitAfterRow(limit, sort, Builder, endLabel);
             Builder.ResolveLabel(skipRowLabel);
             Builder.AddOp2(Opcode.Next, cursor, loopTop);
@@ -100,8 +99,7 @@ internal static partial class PhysicalPlanCompiler
                 }
             }
 
-            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-            EmitOutputColumns(select, projectedColumns, cursor, sort, Builder, ctx, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, cursor, sort, limit, Builder, ctx, skipRowLabel);
             EmitLimitAfterRow(limit, sort, Builder, endLabel);
             Builder.ResolveLabel(skipRowLabel);
             Builder.ResolveLabel(endLabel);
@@ -146,8 +144,7 @@ internal static partial class PhysicalPlanCompiler
                 }
             }
 
-            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-            EmitOutputColumns(select, projectedColumns, cursor, sort, Builder, ctx, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, cursor, sort, limit, Builder, ctx, skipRowLabel);
             EmitLimitAfterRow(limit, sort, Builder, endLabel);
             Builder.ResolveLabel(skipRowLabel);
             Builder.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, cursor, loopTop);

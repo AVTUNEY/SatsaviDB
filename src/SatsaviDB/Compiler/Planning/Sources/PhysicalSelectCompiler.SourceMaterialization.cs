@@ -14,6 +14,7 @@ internal static partial class PhysicalSelectCompiler
     }
 
     private static PhysicalMaterializedSources MaterializePhysicalSources(
+        Select reader,
         PhysicalSourceSetup sourceSetup,
         VdbeBuilder b,
         CompileContext ctx,
@@ -24,7 +25,7 @@ internal static partial class PhysicalSelectCompiler
         OpenPendingTableSources(sourceSetup, b, materialized);
         MaterializeValuesSources(sourceSetup, b, ctx);
         MaterializeTableValuedFunctions(sourceSetup, b, ctx, cursorMap, materialized);
-        MaterializeSubSelectSources(sourceSetup, b);
+        MaterializeSubSelectSources(reader, sourceSetup, b);
 
         return materialized;
     }
@@ -122,14 +123,14 @@ internal static partial class PhysicalSelectCompiler
     }
 
     private static void MaterializeSubSelectSources(
+        Select reader,
         PhysicalSourceSetup sourceSetup,
         VdbeBuilder b)
     {
         foreach (var (cursor, subSelect, visibleCtes) in sourceSetup.PendingSubSelects)
         {
-            Select source = subSelect.ShallowCopy();
-            source.Ctes = ExprCompiler.MergeVisibleCtes(visibleCtes, subSelect.Ctes);
-            b.AddOp4Str(Opcode.SubQueryEval, cursor, 0, 0, StatementSerializer.SelectToSql(source));
+            Select source = WithVisibleCtes(subSelect, visibleCtes);
+            b.AddOp4Str(Opcode.SubQueryEval, cursor, SubqueryMode(reader, source), 0, StatementSerializer.SelectToSql(source));
         }
     }
 }

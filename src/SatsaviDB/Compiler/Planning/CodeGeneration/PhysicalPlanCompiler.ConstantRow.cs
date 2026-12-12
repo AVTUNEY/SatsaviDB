@@ -33,7 +33,7 @@ internal static partial class PhysicalPlanCompiler
             b.AddOp2(Opcode.IfNot, whereReg, endLabel);
         }
 
-        EmitLimitBeforeRow(limit, new SortState(-1, -1, 0), b, endLabel);
+        EmitOffsetSkip(limit, b, endLabel);
 
         int nCols = select.Columns.Count;
         int resultBase = b.AllocReg(nCols);
@@ -67,7 +67,7 @@ internal static partial class PhysicalPlanCompiler
 
         int endLabel = b.MakeLabel();
         var limit = EmitLimitSetup(select, ctx, b, endLabel);
-        EmitLimitBeforeRow(limit, new SortState(-1, -1, 0), b, endLabel);
+        EmitOffsetSkip(limit, b, endLabel);
 
         int sourceBase = b.AllocReg(source.Columns.Count);
         var sourceColumns = new ConstantDerivedColumn[source.Columns.Count];

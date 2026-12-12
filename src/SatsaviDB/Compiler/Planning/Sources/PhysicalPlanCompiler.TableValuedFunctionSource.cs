@@ -88,8 +88,7 @@ internal static partial class PhysicalPlanCompiler
             }
         }
 
-        EmitLimitBeforeRow(limit, sort, b, skipRowLabel);
-        EmitOutputColumns(executionSelect, projectedColumns, cursor, sort, b, ctx, skipRowLabel);
+        EmitOutputColumns(executionSelect, projectedColumns, cursor, sort, limit, b, ctx, skipRowLabel);
         EmitLimitAfterRow(limit, sort, b, endLabel);
         b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.Next, cursor, loopTop);

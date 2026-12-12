@@ -455,15 +455,16 @@ internal sealed partial class Parser
 
     private Expr ParseIn(Expr lhs, bool negated)
     {
+        if (!_tok.Check(TokenType.LParen))
+            return InSelect(lhs, ParseInTable(), negated);
+
         int position = _tok.Expect(TokenType.LParen).Pos;
         bool isRow = lhs.Kind == ExprKind.Row;
         if (AtSelectStart())
         {
             var sub = ParseSelect();
             _tok.Expect(TokenType.RParen);
-            return isRow
-                ? RowInSelect(lhs, sub, negated)
-                : new Expr { Kind = ExprKind.In_Select, Args = new List<Expr> { lhs }, SubSelect = sub, Negated = negated };
+            return InSelect(lhs, sub, negated);
         }
 
         var list = new List<Expr>();
@@ -478,6 +479,28 @@ internal sealed partial class Parser
             return RowInList(lhs, list, negated, position);
         list.Insert(0, lhs);
         return new Expr { Kind = ExprKind.In_List, Args = list, Negated = negated };
+    }
+
+    private Expr InSelect(Expr lhs, Select rows, bool negated)
+        => lhs.Kind == ExprKind.Row
+            ? RowInSelect(lhs, rows, negated)
+            : new Expr { Kind = ExprKind.In_Select, Args = new List<Expr> { lhs }, SubSelect = rows, Negated = negated };
+
+    private Select ParseInTable()
+    {
+        string name = ExpectName();
+        string? schema = null;
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            schema = name;
+            name = ExpectName();
+        }
+
+        return new Select
+        {
+            Columns = [new ResultColumn { IsStar = true }],
+            From = [new FromItem { TableName = name, SchemaName = schema }],
+        };
     }
 
     private Expr ParseBetween(Expr lhs, bool negated)

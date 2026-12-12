@@ -80,7 +80,7 @@ internal static partial class DmlCompiler
         ctx.Tables.Add((del.Alias ?? del.Table, ti, cursor));
 
         if (del.Ctes != null && del.Ctes.Count > 0)
-            SetupDmlCtes(del.Ctes, ctx, b, schema, 200);
+            SetupDmlCtes(del.Ctes, [], ctx, b, schema, 200);
 
         var delIndexes = schema.IndexesForTable(ti);
         const int delIdxBase = 100;
