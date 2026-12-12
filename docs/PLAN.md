@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 1,695 / 1,699 at `9b42b06`; 3,790 / 3,790 on `integration/plan-wave1` (waves 1–4 merged; durability, hardening and production benchmark gates pass) |
+| Full test suite | 1,695 / 1,699 at `9b42b06`; 3,790 / 3,790 on `integration/plan-wave1` (waves 1–4 merged; durability, hardening (75,000 steps), production benchmark and package-smoke gates pass; 0 code comments) |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | None. Package publication blocked |
@@ -192,9 +192,9 @@ only by the features that need them (ADR-0016, 0022, 0023); `recursive_triggers`
 | ID | Item | Status | Acceptance |
 |---|---|---|---|
 | W2.1 | Agent rules (`CLAUDE.md`, `AGENTS.md`), doc map, module docs for every area, `CODING.md`, `PROMPTS.md`, ADR index + ADR-0001, `testing.md`, `qualification/`, perf docs split, `scripts/check-{comments,doc-sizes}.sh` | done | `scripts/check-doc-sizes.sh` passes; 0 broken links |
-| W2.2 | Comment migration: 2,289 comment lines (1,992 `///` XML docs, ~290 `//` and block comments). Move reasoning into module docs/ADRs area by area, then delete; then set `GenerateDocumentationFile` to false in `Directory.Build.props` (ADR-0001) | not started | `scripts/check-comments.sh --all` passes |
+| W2.2 | Comment migration: 2,289 comment lines (1,992 `///` XML docs, ~290 `//` and block comments). Move reasoning into module docs/ADRs area by area, then delete; then set `GenerateDocumentationFile` to false in `Directory.Build.props` (ADR-0001) | done (wave 4): 0 comments; XML doc generation off; public contract in `docs/public-api/`; `source-hygiene` CI job runs `check-comments.sh --all` and the IDE0005 build | `scripts/check-comments.sh --all` passes |
 | W2.3 | README linked `docs/product-release-execution-plan.md` (never committed). Release process now documented in `docs/qualification/release-gate.md`; link fixed. Remaining dead refs: `docs/performance-audit-2026-07-17.md` (scale plan) and pre-restructure `SatsaviDB.Benchmarks/...` paths in `docs/perf/allocation-review/` (kept verbatim; noted in index) | in progress | No broken doc links |
-| W2.4 | 41 nullable / xUnit1031 warnings in tests | done (wave 1) | Test project builds warning-free |
+| W2.4 | 41 nullable / xUnit1031 warnings in tests | done (test project warning-free; remaining NU1903 is the SDK's ILCompiler package advisory) | Test project builds warning-free |
 | W2.6 | CLI (`docs/modules/console.md`): `-cmd` runs a file instead of a dot command; `.tables/.schema/.indexes/.import` interpolate unescaped user input into SQL; `.dump` emits views/triggers before their tables; failing SQL exits 0 without `--bail`. Studio runs SQL on the UI thread and uses engine internals | done (wave 1) | CLI fixes with tests; Studio uses only the public API |
 | W2.5 | Unused/unlisted test code: `FileDbFixture`, `AsyncFileDbFixture` unused; `tools/SatsaviDB.{FixtureGenerator,LinqAudit,ListAudit}` not in `SatsaviDB.slnx` (audits use SDK hint paths) | done (wave 1) | Removed or added to the solution and building |
 
