@@ -7,7 +7,7 @@ Read `docs/PLAN.md` (status and next work) before starting any task, then the mo
 ## Where things are
 - Doc map: `docs/README.md`. Module docs: `docs/modules/<area>` (purpose, invariants, process-wide state, tests, recipes).
 - Conventions and reasoning: `docs/CODING.md`. Design decisions: `docs/adr/`. Ready-made task prompts: `docs/PROMPTS.md`.
-- Public API contract: `docs/public-api.md`, pinned by `docs/public-api-manifest.txt` and `PublicApiSurfaceTests`.
+- Public API contract: `docs/public-api/`, pinned by `docs/public-api-manifest.txt` and `PublicApiSurfaceTests`.
 - Test and qualification guides: `docs/testing.md`, `docs/qualification/`. Perf history: `docs/perf/`.
 
 ## Correctness priority (strict order)

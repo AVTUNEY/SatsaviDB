@@ -111,6 +111,9 @@ into the same `DatabaseSchema` under their name, [attached-databases.md](attache
 need `rootpage > 0`; `CREATE VIRTUAL TABLE` rows are rebuilt with
 `SchemaObjectFactory.CreateVirtualTable`), then indexes, then UNIQUE
 autoindexes (entries rebuilt by a table scan), then views, then triggers.
+Column and type names that repeat during one load share strings through a
+`SchemaStringCache` local to that load, so arbitrary user identifiers are not
+retained process-wide.
 Persistent indexes (`rootpage > 0`) are only marked stale at open; their
 entries are read from the b-tree on demand (diagnostics, ANALYZE, seeks).
 Legacy `rootpage = 0` indexes are rebuilt by a scan when they are plain column

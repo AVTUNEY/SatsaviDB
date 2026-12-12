@@ -22,7 +22,7 @@ owner of a behavior quickly. The WoodRun project uses the same approach successf
 - Commits and PRs read as written by an engineer, with no AI attribution.
 
 ## Consequences
-- The NuGet package will ship without XML IntelliSense docs; `docs/public-api.md` is the API reference.
+- The NuGet package will ship without XML IntelliSense docs; `docs/public-api/` is the API reference.
 - `scripts/check-comments.sh` enforces "no new comments" against `main` immediately; `--all` becomes the gate
   once migration finishes. `scripts/check-doc-sizes.sh` enforces doc sizes.
 - Module docs must be updated with behavior changes, or they rot; the definition of done requires it.

@@ -5,7 +5,7 @@ data reader, parameters, transactions, configuration, error codes and
 operational diagnostics. It owns connection lifecycle, the
 one-operation-per-connection lease, cross-connection schema refresh, writer
 admission, and backup/restore. The user-facing contract is summarised in
-[`docs/public-api.md`](../../public-api.md); this page is the maintainer view.
+[`docs/public-api/`](../../public-api/README.md); this page is the maintainer view.
 
 **Folder / namespace.** `src/SatsaviDB/Api/**`, namespace `SatsaviDB` (all
 public types). `Api/Types/CoreTypes.cs` is the exception: it declares
@@ -119,8 +119,9 @@ ATTACH, DETACH and multi-database transactions: [attached-databases.md](attached
   `PublicApiSurfaceTests` (type list and fingerprint) and regenerate
   `docs/public-api-manifest.txt` with
   `dotnet run --project tests/SatsaviDB.PublicApiContract -- --write-manifest docs/public-api-manifest.txt`.
-  Add XML docs (the engine builds with `TreatWarningsAsErrors`, see
-  `Directory.Build.props`). Update `docs/public-api.md`.
+  Do not add XML docs (ADR-0001); document the member's contract (units,
+  ranges, defaults, exceptions, ownership, threading) in the matching page of
+  `docs/public-api/`.
 - **Add a guarded state check.** Add a `Throw*` helper to `SatsaviApiGuard`
   and assert the exception type/message in a `*ContractTests.cs` file.
 - **Add a new statement kind that writes.** Give it traits in

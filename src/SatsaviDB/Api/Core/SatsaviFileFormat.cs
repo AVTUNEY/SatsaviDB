@@ -4,21 +4,11 @@ using SatsaviDB.Storage;
 
 namespace SatsaviDB;
 
-/// <summary>Read-only file-format inspection and compatibility constants.</summary>
 public static class SatsaviFileFormat
 {
-    /// <summary>
-    /// Gets magic.
-    /// </summary>
     public const string Magic = "SatsaviDB v1.0";
-    /// <summary>
-    /// Gets current schema format.
-    /// </summary>
     public const int CurrentSchemaFormat = FileFormatVersion.Current;
 
-    /// <summary>
-    /// Performs the inspect operation.
-    /// </summary>
     public static SatsaviFileFormatInfo Inspect(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

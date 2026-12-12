@@ -1,98 +1,29 @@
 namespace SatsaviDB;
 
-/// <summary>
-/// Defines the supported open flags values.
-/// </summary>
 [Flags]
 public enum OpenFlags : int
 {
-    /// <summary>
-    /// Represents the read only value.
-    /// </summary>
     ReadOnly = 0x00000001,
-    /// <summary>
-    /// Represents the read write value.
-    /// </summary>
     ReadWrite = 0x00000002,
-    /// <summary>
-    /// Represents the create value.
-    /// </summary>
     Create = 0x00000004,
-    /// <summary>
-    /// Represents the delete on close value.
-    /// </summary>
     DeleteOnClose = 0x00000008,
-    /// <summary>
-    /// Represents the exclusive value.
-    /// </summary>
     Exclusive = 0x00000010,
-    /// <summary>
-    /// Represents the auto proxy value.
-    /// </summary>
     AutoProxy = 0x00000020,
-    /// <summary>
-    /// Represents the uri value.
-    /// </summary>
     Uri = 0x00000040,
-    /// <summary>
-    /// Represents the memory value.
-    /// </summary>
     Memory = 0x00000080,
-    /// <summary>
-    /// Represents the main db value.
-    /// </summary>
     MainDb = 0x00000100,
-    /// <summary>
-    /// Represents the temp db value.
-    /// </summary>
     TempDb = 0x00000200,
-    /// <summary>
-    /// Represents the transient db value.
-    /// </summary>
     TransientDb = 0x00000400,
-    /// <summary>
-    /// Represents the main journal value.
-    /// </summary>
     MainJournal = 0x00000800,
-    /// <summary>
-    /// Represents the temp journal value.
-    /// </summary>
     TempJournal = 0x00001000,
-    /// <summary>
-    /// Represents the sub journal value.
-    /// </summary>
     SubJournal = 0x00002000,
-    /// <summary>
-    /// Represents the super journal value.
-    /// </summary>
     SuperJournal = 0x00004000,
-    /// <summary>
-    /// Represents the no mutex value.
-    /// </summary>
     NoMutex = 0x00008000,
-    /// <summary>
-    /// Represents the full mutex value.
-    /// </summary>
     FullMutex = 0x00010000,
-    /// <summary>
-    /// Represents the shared cache value.
-    /// </summary>
     SharedCache = 0x00020000,
-    /// <summary>
-    /// Represents the private cache value.
-    /// </summary>
     PrivateCache = 0x00040000,
-    /// <summary>
-    /// Represents the wal value.
-    /// </summary>
     Wal = 0x00080000,
-    /// <summary>
-    /// Represents the no follow value.
-    /// </summary>
     NoFollow = 0x01000000,
-    /// <summary>
-    /// Represents the ex res code value.
-    /// </summary>
     ExResCode = 0x02000000,
 }
 
@@ -116,34 +47,13 @@ internal enum JournalMode : int
     Truncate = 5,
 }
 
-/// <summary>
-/// Defines the supported lock type values.
-/// </summary>
 public enum LockType : int
 {
-    /// <summary>
-    /// Represents the none value.
-    /// </summary>
     None = 0,
-    /// <summary>
-    /// Represents the shared value.
-    /// </summary>
     Shared = 1,
-    /// <summary>
-    /// Represents the reserved value.
-    /// </summary>
     Reserved = 2,
-    /// <summary>
-    /// Represents the pending value.
-    /// </summary>
     Pending = 3,
-    /// <summary>
-    /// Represents the exclusive value.
-    /// </summary>
     Exclusive = 4,
-    /// <summary>
-    /// Represents the unknown value.
-    /// </summary>
     Unknown = 255,
 }
 
