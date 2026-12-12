@@ -54,8 +54,10 @@ dispatch with `release_candidate: true`, `-SkipTiming`); otherwise the
 
 1. `dotnet pack src/SatsaviDB/SatsaviDB.csproj -p:PackageVersion=<v>` into
    `artifacts/package-smoke/packages/`.
-2. Opens `SatsaviDB.<v>.nupkg` and requires `README.md`,
-   `lib/net10.0/SatsaviDB.dll`, and `lib/net10.0/SatsaviDB.xml`.
+2. Opens `SatsaviDB.<v>.nupkg` and requires `README.md` and
+   `lib/net10.0/SatsaviDB.dll`. The package has no `SatsaviDB.xml`
+   IntelliSense file: XML documentation generation is off (ADR-0001) and the
+   API reference is `docs/public-api/`.
 3. Restores and runs `tests/SatsaviDB.PackageConsumer` with
    `-p:SatsaviPackageSource=<dir> -p:SatsaviPackageVersion=<v>` and
    `-p:RestorePackagesPath=artifacts/package-smoke/consumer-packages`. Both

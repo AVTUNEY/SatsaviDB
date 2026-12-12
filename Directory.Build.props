@@ -11,6 +11,11 @@
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'SatsaviDB' Or
                             '$(MSBuildProjectName)' == 'SatsaviDB.PublicApiContract'">
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);EnableGenerateDocumentationFile</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(CheckUnusedUsings)' == 'true'">
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 </Project>
