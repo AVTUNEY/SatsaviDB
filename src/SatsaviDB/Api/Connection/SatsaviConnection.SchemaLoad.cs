@@ -30,10 +30,23 @@ public sealed partial class SatsaviConnection
         var viewRows = new List<CatalogRow>();
         var triggerRows = new List<CatalogRow>();
         var autoIndexes = new List<IndexInfo>();
-        foreach (var row in ReadCatalogRows())
+        var catalogRows = ReadCatalogRows();
+        var integerPrimaryKeyRuleTables = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in catalogRows)
+        {
+            if (string.Equals(row.Type, CatalogWriter.RowidRuleRowType, StringComparison.Ordinal))
+                integerPrimaryKeyRuleTables.Add(row.Name);
+        }
+
+        foreach (var row in catalogRows)
         {
             if (string.Equals(row.Type, "table", StringComparison.OrdinalIgnoreCase))
-                LoadTableRow(row, ref schemaStrings, autoIndexes);
+            {
+                var rowidRule = integerPrimaryKeyRuleTables.Contains(row.Name)
+                    ? RowidAliasRule.IntegerPrimaryKey
+                    : RowidAliasRule.LegacyIntegerPrefix;
+                LoadTableRow(row, rowidRule, ref schemaStrings, autoIndexes);
+            }
             else if (string.Equals(row.Type, "index", StringComparison.OrdinalIgnoreCase))
                 indexRows.Add(row);
             else if (string.Equals(row.Type, "view", StringComparison.OrdinalIgnoreCase))
@@ -81,7 +94,8 @@ public sealed partial class SatsaviConnection
         return rows;
     }
 
-    private void LoadTableRow(CatalogRow row, ref SchemaStringCache schemaStrings, List<IndexInfo> autoIndexes)
+    private void LoadTableRow(CatalogRow row, RowidAliasRule rowidRule, ref SchemaStringCache schemaStrings,
+        List<IndexInfo> autoIndexes)
     {
         if (Schema.FindTable(row.Name) != null)
             throw new SatsaviException($"Malformed schema: duplicate table '{row.Name}'.", ResultCode.Corrupt);
@@ -98,9 +112,12 @@ public sealed partial class SatsaviConnection
             throw new SatsaviException(
                 $"Malformed schema row for table '{row.Name}': invalid root page {row.RootPage}.", ResultCode.Corrupt);
 
-        if (!TryParseSimpleCreateTable(row.Sql, row.Name, row.RootPage, ref schemaStrings, out TableInfo? table) ||
-            SchemaObjectFactory.NeedsPrimaryKeyIndex(table!))
-            table = ParseCreateTable(row.Sql, row.Name, row.RootPage, autoIndexes);
+        TableInfo? table = null;
+        if (rowidRule == RowidAliasRule.LegacyIntegerPrefix &&
+            TryParseSimpleCreateTable(row.Sql, row.Name, row.RootPage, ref schemaStrings, out table))
+            SchemaObjectFactory.MarkLegacyRowidAlias(table!);
+        if (table == null || SchemaObjectFactory.NeedsPrimaryKeyIndex(table))
+            table = ParseCreateTable(row.Sql, row.Name, row.RootPage, rowidRule, autoIndexes);
         if (table == null)
             throw new SatsaviException($"Malformed schema row for table '{row.Name}'.", ResultCode.Corrupt);
         table.Sql = row.Sql;
@@ -234,14 +251,15 @@ public sealed partial class SatsaviConnection
         }
     }
 
-    private TableInfo? ParseCreateTable(string sql, string name, int rootPage, List<IndexInfo> autoIndexes)
+    private TableInfo? ParseCreateTable(string sql, string name, int rootPage, RowidAliasRule rowidRule,
+        List<IndexInfo> autoIndexes)
     {
         try
         {
             var stmt = new Parser(sql, _stringPool, ResourceLimits).ParseOne();
             if (stmt is not CreateTableStmt ct || ct.IsView) return null;
 
-            var ti = SchemaObjectFactory.CreateTable(ct, Schema, sql);
+            var ti = SchemaObjectFactory.CreateTable(ct, Schema, sql, rowidRule);
             if (ti.Name.Length == 0)
                 ti.Name = name;
             ti.Schema = ct.Schema ?? "main";

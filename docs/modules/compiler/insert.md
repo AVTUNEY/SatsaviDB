@@ -29,8 +29,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   unique-index conflicts; BEFORE triggers; `Insert`; index inserts; RETURNING; AFTER triggers.
 - Index entries are written and probed only through `EmitIndexEntryWrite`, `EmitIndexKeyFromRow` and
   `EmitSkipUnlessRowInIndex` (statements.md), so partial and expression indexes behave the same on every source.
-- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`SchemaObjectFactory.RowidAliasColumn`:
-  declared `PRIMARY KEY` on a column whose type starts with `INT`), else `NewRowid`. A NULL source
+- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`SchemaObjectFactory.RowidAliasColumn`,
+  rule per table in schema.md and ADR-0022), else `NewRowid`. A NULL source
   allocates `NewRowid` (so NULL or an omitted key gets the next rowid per row, also in multi-row VALUES and
   INSERT ... SELECT); a non-NULL source must pass `MustBeInt` or the statement halts with `datatype mismatch`
   (SQLITE_MISMATCH). The final rowid is copied back into the key column so the record stores the integer. A
@@ -64,8 +64,10 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   allocation (ADR-0019).
 - Partial unique indexes are probed and maintained as full indexes. UPSERT DO UPDATE does not run NOT NULL,
   CHECK or UPDATE triggers on the updated row.
-- `INT PRIMARY KEY` is treated as a rowid alias (SQLite aliases only `INTEGER PRIMARY KEY`); reads use the same rule.
-  See ADR-0022. Older builds' UPDATE kept the old rowid when the key changed; update.md covers such records.
+- Tables created by older builds keep their rule, so an old `INT PRIMARY KEY` table stays a rowid alias (ADR-0022).
+  Older builds' UPDATE kept the old rowid when the key changed; update.md covers such records.
+- A non-alias `INT PRIMARY KEY` does not apply integer affinity on INSERT (`'10'` stays text), so `'10'` and `10`
+  do not collide in its unique key (column affinity on INSERT is PLAN W5.44).
 
 ## Tests
 

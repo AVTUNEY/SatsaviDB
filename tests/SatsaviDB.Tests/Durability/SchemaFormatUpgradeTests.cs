@@ -8,6 +8,7 @@ public sealed class SchemaFormatUpgradeTests : IDisposable
 {
     private const int BaselineFormat = 4;
     private const int TriggerAndVirtualTableFormat = 5;
+    private const int IntegerPrimaryKeyRuleFormat = 6;
     private readonly string _tempDir;
     private readonly string _path;
 
@@ -21,9 +22,9 @@ public sealed class SchemaFormatUpgradeTests : IDisposable
     public void Dispose() => DbHelper.DeleteDirectoryRecursive(_tempDir);
 
     [Fact]
-    public void CurrentSchemaFormat_IsFive()
+    public void CurrentSchemaFormat_IsSix()
     {
-        Assert.Equal(TriggerAndVirtualTableFormat, SatsaviFileFormat.CurrentSchemaFormat);
+        Assert.Equal(IntegerPrimaryKeyRuleFormat, SatsaviFileFormat.CurrentSchemaFormat);
     }
 
     [Theory]

@@ -1,6 +1,6 @@
 # SatsaviDB file-format policy
 
-SatsaviDB database files use the `SatsaviDB v1.0` header and schema formats 4 and 5 (`FileFormatVersion.Current` = 5). A file is written with the lowest schema format that can read every catalog row it holds: 4, raised to 5 in the transaction that writes the first trigger or virtual-table row ([ADR-0016](adr/0016-schema-format-5-for-trigger-and-virtual-table-rows.md)). The engine rejects unknown read/write versions and schema formats newer than `FileFormatVersion.Current`; it never silently opens a future format.
+SatsaviDB database files use the `SatsaviDB v1.0` header and schema formats 4 to 6 (`FileFormatVersion.Current` = 6). A file is written with the lowest schema format that can read every catalog row it holds: 4, raised to 5 in the transaction that writes the first trigger or virtual-table row ([ADR-0016](adr/0016-schema-format-5-for-trigger-and-virtual-table-rows.md)), and to 6 by the first `satsavi_rowid_rule` row ([ADR-0022](adr/0022-int-primary-key-rowid-alias.md)). The engine rejects unknown read/write versions and schema formats newer than `FileFormatVersion.Current`; it never silently opens a future format.
 
 ## Compatibility rules
 

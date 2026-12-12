@@ -302,8 +302,7 @@ internal static partial class DmlCompiler
             Array.IndexOf(columns, -1) >= 0 || foreignKey.ChildColumns.Contains(-1))
             throw ForeignKeyMismatch(child, parent);
 
-        if (columns.Length == 1 && !parent.WithoutRowid && parent.Columns[columns[0]].PrimaryKey &&
-            IsIntegerPrimaryKey(parent.Columns[columns[0]]))
+        if (columns.Length == 1 && !parent.WithoutRowid && IsIntegerPrimaryKey(parent.Columns[columns[0]]))
             return new ParentKey { Parent = parent, Columns = columns, Kind = ParentLookupKind.Rowid };
 
         foreach (var index in schema.IndexesForTable(parent.Name))

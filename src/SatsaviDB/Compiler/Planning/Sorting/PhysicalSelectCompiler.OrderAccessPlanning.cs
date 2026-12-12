@@ -189,9 +189,7 @@ internal static partial class PhysicalSelectCompiler
                 return false;
             int secondColIdx = table.ColumnIndex(second.Expr.Name);
             bool rowidOrder = string.Equals(second.Expr.Name, "rowid", StringComparison.OrdinalIgnoreCase)
-                || (table.PkColumnIndex >= 0 &&
-                    string.Equals(second.Expr.Name, table.Columns[table.PkColumnIndex].Name, StringComparison.OrdinalIgnoreCase))
-                || (secondColIdx >= 0 && table.Columns[secondColIdx].PrimaryKey);
+                || (secondColIdx >= 0 && IsIntegerPrimaryKey(table.Columns[secondColIdx]));
             if (!rowidOrder)
                 return false;
         }

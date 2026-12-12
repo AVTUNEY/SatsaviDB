@@ -56,14 +56,17 @@ internal static partial class DdlCompiler
         if (createsTable)
         {
             string sqlText = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
-            var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText);
+            bool isNonMainSchema = !string.IsNullOrEmpty(ct.Schema) &&
+                                   !string.Equals(ct.Schema, "main", StringComparison.OrdinalIgnoreCase);
+            var rowidRule = isNonMainSchema
+                ? RowidAliasRule.LegacyIntegerPrefix
+                : SchemaObjectFactory.RowidRuleForNewTable(ct);
+            var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText, rowidRule);
             if (ct.OriginalSql != null)
                 SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: true);
             AutoincrementSequence.ValidateDefinition(ti);
 
-            bool isNonMainSchema = !string.IsNullOrEmpty(ct.Schema) &&
-                                   !string.Equals(ct.Schema, "main", StringComparison.OrdinalIgnoreCase);
             if (ti.Autoincrement && isNonMainSchema)
                 throw new SatsaviException("AUTOINCREMENT is not supported on attached databases");
             if (isNonMainSchema)
@@ -83,6 +86,8 @@ internal static partial class DdlCompiler
 
             string satsaviMasterTag = isNonMainSchema ? $"{ct.Schema}.{CatalogWriter.MasterTable}" : CatalogWriter.MasterTable;
             CatalogWriter.InsertRow(b, 0, ct.IsView ? "view" : "table", ct.Table, ct.Table, rootReg, sqlText, satsaviMasterTag);
+            if (rowidRule == RowidAliasRule.IntegerPrimaryKey)
+                CatalogWriter.InsertRowidRuleRow(b, 0, ct.Table);
             if (ti.Autoincrement && AutoincrementSequence.EmitCreateIfMissing(b, schema) is { } sequence)
                 schema.AddTable(sequence);
 
@@ -120,6 +125,8 @@ internal static partial class DdlCompiler
 
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
         CatalogWriter.DeleteRow(b, 0, table.IsView ? "view" : "table", CatalogWriter.NameOf(table));
+        if (table.RowidRule == RowidAliasRule.IntegerPrimaryKey)
+            CatalogWriter.DeleteRow(b, 0, CatalogWriter.RowidRuleRowType, CatalogWriter.NameOf(table));
         foreach (var index in indexes)
         {
             if (index.IsAutoIndex)
