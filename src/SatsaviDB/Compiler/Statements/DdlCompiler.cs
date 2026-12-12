@@ -52,6 +52,7 @@ internal static partial class DdlCompiler
 
         if (createsTable)
         {
+            EnsureDistinctColumnNames(ct.Columns);
             string sqlText = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
             bool isNonMainSchema = !DatabaseSchema.IsMainSchema(targetSchema);
             ct.Schema = targetSchema;
@@ -98,6 +99,16 @@ internal static partial class DdlCompiler
         b.SetNumCols(0);
     }
 
+    private static void EnsureDistinctColumnNames(List<ColumnDef> columns)
+    {
+        var names = new HashSet<string>(SqlIdentifier.Comparer);
+        foreach (ColumnDef column in columns)
+        {
+            if (!names.Add(column.Name))
+                throw new SatsaviException($"duplicate column name: {column.Name}", ResultCode.Error);
+        }
+    }
+
     private static void CompileDropTable(DropTableStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
         var table = dt.Schema != null && !schema.HasSchema(dt.Schema)
@@ -124,8 +135,13 @@ internal static partial class DdlCompiler
 
         string tableSchema = table.Schema;
         var indexes = new List<IndexInfo>(schema.IndexesForTable(table));
-        var triggers = schema.TriggersOnTable(table);
-        var contentTable = table.FtsContentTable != null ? schema.FindTable(table.FtsContentTable, tableSchema) : null;
+        var triggers = new List<TriggerInfo>(schema.TriggersOnTable(table));
+        var contentTable = table.ContentTable != null ? schema.FindTable(table.ContentTable, tableSchema) : null;
+        if (contentTable != null)
+        {
+            indexes.AddRange(schema.IndexesForTable(contentTable));
+            triggers.AddRange(schema.TriggersOnTable(contentTable));
+        }
 
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
         CatalogWriter.DeleteRow(b, 0, table.IsView ? "view" : "table", CatalogWriter.NameOf(table), tableSchema);

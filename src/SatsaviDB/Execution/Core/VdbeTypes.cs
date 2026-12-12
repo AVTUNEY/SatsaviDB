@@ -924,6 +924,11 @@ internal sealed class SorterState
             ? _spill.ReadRow(idx)
             : Buf.AsSpan(idx * Stride, Stride);
 
+    internal bool ReusesRowBuffer => _spill?.IsMerged == true;
+
+    internal string? CollationOf(int column)
+        => Collations != null && column < Collations.Length ? Collations[column] : null;
+
     internal int SpillRunCount => _spill?.TotalRunCount ?? 0;
 
     public void CompleteSort()

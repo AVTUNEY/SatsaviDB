@@ -146,6 +146,7 @@ internal static partial class PhysicalSelectCompiler
         if (spec.PartitionBy is { Count: > 0 } ||
             spec.OrderBy is not { Count: 1 } ||
             spec.OrderBy[0].Desc ||
+            spec.Exclusion != WindowFrameExclusion.None ||
             !IsRowidOrderedExpr(spec.OrderBy[0].Expr, ctx, table) ||
             spec.FrameType != WindowFrameType.Rows ||
             spec.FrameStart != WindowFrameBound.Preceding ||
@@ -470,7 +471,7 @@ internal static partial class PhysicalSelectCompiler
         bool indexOnlyWindowResult = false;
         if (orderIndex != null)
         {
-            indexOnlyWindowResult = CanUseCoveredIndexWindowResult(orderIndex, table, resultExprs, windowResultIndex, ctx);
+            indexOnlyWindowResult = windowArg == null && CanUseCoveredIndexWindowResult(orderIndex, table, resultExprs, windowResultIndex, ctx);
             scanCursor = cursorCount++;
             b.AllocCursor(scanCursor + 1);
             b.AddOp4Str(Opcode.OpenIndex, scanCursor, 0, 0, orderIndex.Name);
@@ -608,9 +609,10 @@ internal static partial class PhysicalSelectCompiler
         if (spec.PartitionBy is { Count: > 0 } ||
             spec.OrderBy == null ||
             spec.OrderBy.Count != 1 ||
-            spec.OrderBy[0].Desc)
+            spec.OrderBy[0].Desc ||
+            spec.OrderBy[0].ReversesNulls)
             return false;
-        if (fn != "ROW_NUMBER" && !IsDefaultFrame(spec))
+        if (fn != "ROW_NUMBER" && !IsRunningRowsFrame(spec))
             return false;
 
         if (fn == "ROW_NUMBER")
@@ -805,8 +807,7 @@ internal static partial class PhysicalSelectCompiler
         var spec = expr.Over;
         if (spec.PartitionBy is { Count: > 0 } ||
             spec.OrderBy is not { Count: 1 } ||
-            spec.FrameStartOffset != null ||
-            spec.FrameEndOffset != null)
+            spec.OrderBy[0].ReversesNulls)
             return false;
 
         orderBy = spec.OrderBy;
@@ -818,7 +819,7 @@ internal static partial class PhysicalSelectCompiler
         if (left is not { Count: 1 } || right is not { Count: 1 })
             return false;
         return left[0].Desc == right[0].Desc &&
-               SqlIdentifier.Equals(StatementSerializer.ExprToSql(left[0].Expr),
+               ExpressionText.Same(StatementSerializer.ExprToSql(left[0].Expr),
                    StatementSerializer.ExprToSql(right[0].Expr));
     }
 
@@ -948,7 +949,8 @@ internal static partial class PhysicalSelectCompiler
         int samePeerLabel = b.MakeLabel();
         int afterPeerLabel = b.MakeLabel();
         b.AddOp2(Opcode.If, firstRowReg, afterPeerLabel);
-        b.AddOp3(Opcode.Eq, currentKeyReg, samePeerLabel, previousKeyReg);
+        b.AddOp3(Opcode.NeNull, currentKeyReg, afterPeerLabel, previousKeyReg);
+        b.AddOp2(Opcode.Goto, 0, samePeerLabel);
         b.ResolveLabel(afterPeerLabel);
         b.AddOp2(Opcode.SCopy, rowNumberReg, rankReg);
         b.AddOp2(Opcode.AddImm, denseRankReg, 1);
@@ -1002,7 +1004,7 @@ internal static partial class PhysicalSelectCompiler
 
         foreach (var item in spec.OrderBy)
         {
-            if (item.Desc || item.Expr.Kind != ExprKind.Column || string.IsNullOrEmpty(item.Expr.Name))
+            if (item.Desc || item.ReversesNulls || item.Expr.Kind != ExprKind.Column || string.IsNullOrEmpty(item.Expr.Name))
                 return false;
         }
 

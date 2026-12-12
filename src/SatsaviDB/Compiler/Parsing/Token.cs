@@ -39,7 +39,7 @@ internal enum TokenType
     Strict,
     CurrentDate, CurrentTime, CurrentTimestamp,
     True2, False2,
-    Star, Plus, Minus, Slash, Percent, Ampersand, Pipe, Tilde, Caret,
+    Star, Plus, Minus, Slash, Percent, Ampersand, Pipe, Tilde, 
     PipePipe,
     Eq,
     Ne,
@@ -51,7 +51,7 @@ internal enum TokenType
     ArrowArrow,
     LParen, RParen, Comma, Dot, Semi, Colon,
     Variable,
-    Eof, Illegal,
+    Eof,
 }
 
 internal struct Token

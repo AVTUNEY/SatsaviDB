@@ -40,7 +40,7 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
             var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
-            MetadataCompiler.ApplyResultAffinities(cteTi, cte.Body, schema);
+            MetadataCompiler.ApplyResultTypes(cteTi, cte.Body, schema, sel.Ctes);
             string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
 
             if (processedCteDefs.Count > 0)

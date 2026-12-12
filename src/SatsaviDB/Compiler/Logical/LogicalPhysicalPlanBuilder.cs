@@ -1102,6 +1102,7 @@ internal static class LogicalPhysicalPlanBuilder
         plan.RemainingTerms.AddRange(QueryPlanningHelpers.CollectWhereTerms(predicate));
         foreach (var term in plan.UsedTerms)
             RemoveMatchingTerm(plan.RemainingTerms, term);
+        PhysicalSelectCompiler.MarkUntrackedConjuncts(predicate, plan);
     }
 
     private static void RemoveMatchingTerm(List<WhereTerm> terms, WhereTerm usedTerm)
@@ -1131,10 +1132,10 @@ internal static class LogicalPhysicalPlanBuilder
             return false;
         }
 
-        if (!SqlIdentifier.Equals(left.ExprSql ?? "", right.ExprSql ?? ""))
+        if (!ExpressionText.Same(left.ExprSql ?? "", right.ExprSql ?? ""))
             return false;
 
-        return SqlIdentifier.Equals(StatementSerializer.ExprToSql(left.ValueExpr),
+        return ExpressionText.Same(StatementSerializer.ExprToSql(left.ValueExpr),
             StatementSerializer.ExprToSql(right.ValueExpr));
     }
 

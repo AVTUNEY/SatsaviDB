@@ -425,6 +425,8 @@ internal sealed class Wal
         => _sharedIndex?.RegisterReader(
             new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);
 
+    internal bool IsResetInProgress => _sharedIndex?.IsResetInProgress() == true;
+
     internal bool PublishedStateMovedPastSnapshot()
     {
         if (_sharedIndex == null) return false;
@@ -784,19 +786,16 @@ internal sealed class Wal
     public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt,
         bool ownsWriterRole = false)
     {
-        nLog = (int)_nFrames;
-        nCkpt = 0;
+        nLog = nCkpt = 0;
+        using var checkpointWriter = TryAcquireReconciliationWriter(ownsWriterRole);
+        if (checkpointWriter == null) return ResultCode.Busy;
 
-        IDisposable? checkpointWriter = null;
-        try
-        {
-            if (!ownsWriterRole)
-                checkpointWriter = _sharedIndex?.AcquireWriter(0, default);
-        }
-        catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
-        {
-            return ResultCode.Busy;
-        }
+        var refreshRc = RefreshSnapshot();
+        if (refreshRc != ResultCode.OK) return refreshRc;
+        if (PublishedSequence != _snapshotSequence) return ResultCode.Busy;
+        nLog = (int)_nFrames;
+        bool hasStagedCommit =
+            _sharedIndex!.HasLiveStagedCommit(_connectionProbe?.ProcessCommitInFlight == true);
 
         _indexLock.EnterWriteLock();
         long lockHeldStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -862,7 +861,7 @@ internal sealed class Wal
                 if (syncRc != ResultCode.OK) return syncRc;
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointDbSync);
 
-                if (hasReaders)
+                if (hasReaders || hasStagedCommit)
                     return mode == (int)SatsaviCheckpointMode.Passive
                         ? ResultCode.OK
                         : ResultCode.Busy;
@@ -870,19 +869,12 @@ internal sealed class Wal
                 if (mode == (int)SatsaviCheckpointMode.Full)
                     return ResultCode.OK;
 
-                _index.Clear();
-                _frames.Clear();
-                _nFrames = 0;
-                _dbSize = 0;
-                var headerRc = WriteWalHeader();
-                if (headerRc != ResultCode.OK) return headerRc;
-                _generation++;
-                if (_sharedIndex != null)
-                {
-                    var published = _sharedIndex.Publish(
-                        _generation, _salt1, _salt2, 0, 0);
-                    _snapshotSequence = published.Sequence;
-                }
+                var resetRc = ResetPublishedLog(out bool readerArrived);
+                if (resetRc != ResultCode.OK) return resetRc;
+                if (readerArrived)
+                    return mode == (int)SatsaviCheckpointMode.Passive
+                        ? ResultCode.OK
+                        : ResultCode.Busy;
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
 
                 if (mode != (int)SatsaviCheckpointMode.Restart)
@@ -905,10 +897,33 @@ internal sealed class Wal
         {
             _indexLock.ExitWriteLock();
             RecordTicks(ref _writeLockTicks, lockHeldStarted);
-            checkpointWriter?.Dispose();
         }
     }
 
+
+    private ResultCode ResetPublishedLog(out bool readerArrived)
+    {
+        _sharedIndex!.BeginReset();
+        try
+        {
+            readerArrived = TryGetOldestReaderFrame(out _);
+            if (readerArrived) return ResultCode.OK;
+
+            _index.Clear();
+            _frames.Clear();
+            _nFrames = 0;
+            _dbSize = 0;
+            var rc = WriteWalHeader();
+            if (rc != ResultCode.OK) return rc;
+            _generation++;
+            _snapshotSequence = _sharedIndex.Publish(_generation, _salt1, _salt2, 0, 0).Sequence;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _sharedIndex.EndReset();
+        }
+    }
 
     private long FrameOffset(uint frameNo)
         => WalHeaderSize + ((long)(frameNo - 1)) * (_pageSize + FrameHeaderSize);

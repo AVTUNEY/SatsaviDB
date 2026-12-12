@@ -14,10 +14,10 @@ internal static partial class PhysicalSelectCompiler
         public int TotalAggSlots;
         public int TotalNonAggSlots;
         public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
-        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(SqlIdentifier.Comparer);
+        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(ExpressionText.Comparer);
         public HashSet<int> WrappedAggColSet = [];
         public int HiddenWrappedArgSlots;
-        public Dictionary<string, int> GroupKeyExprSlots = new(SqlIdentifier.Comparer);
+        public Dictionary<string, int> GroupKeyExprSlots = new(ExpressionText.Comparer);
         public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
         public Dictionary<int, int> GroupedNonAggGroupKeyMap = [];
         public int TotalStoredNonAggSlots;
@@ -108,7 +108,7 @@ internal static partial class PhysicalSelectCompiler
         List<ResultColumn> resultExprs,
         List<(int ci, string fn, int na, bool star, int slot)> aggInfoList)
     {
-        var aggExprKeySet = new HashSet<string>(SqlIdentifier.Comparer);
+        var aggExprKeySet = new HashSet<string>(ExpressionText.Comparer);
         foreach (var (ci, _, _, _, _) in aggInfoList)
             aggExprKeySet.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
         return aggExprKeySet;

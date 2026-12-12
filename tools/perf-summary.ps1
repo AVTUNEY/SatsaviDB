@@ -124,6 +124,7 @@ function Add-HarnessOutput(
 ) {
     foreach ($line in $output) {
         $script:rawLines.Add($line)
+        Add-Content -Path $rawLogPath -Value $line
         if ($line -notmatch "^(satsavi|sqlite),") { continue }
         if ($runOverride -gt 0) {
             $parts = $line.Split(',')
@@ -247,6 +248,12 @@ else {
         if ($LASTEXITCODE -ne 0) { throw "Unable to enumerate benchmark scenarios." }
         $listed = @($listOutput | ConvertFrom-Csv)
         if ($listed.Count -eq 0) { throw "Scenario filter '$Scenario' matched no benchmarks." }
+        $undersized = @($listed | Where-Object { [int]$_.minimum_rows -gt $Rows })
+        foreach ($benchmark in $undersized) {
+            Write-Host "Skipping $($benchmark.scenario): it needs at least $($benchmark.minimum_rows) rows."
+        }
+        $listed = @($listed | Where-Object { [int]$_.minimum_rows -le $Rows })
+        if ($listed.Count -eq 0) { throw "Every scenario matched by '$Scenario' needs more than $Rows rows." }
 
         $benchmarkIndex = 0
         foreach ($benchmark in $listed) {

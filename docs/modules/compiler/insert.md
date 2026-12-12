@@ -25,9 +25,9 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   behave as the SELECT does on its own) and loops over the rows. Parameters inside the SELECT are copied into
   the nested statement (see `docs/modules/execution/opcodes.md`).
 - Row order: load values; DEFAULT for every column that is not a target (an explicit NULL stays NULL);
-  column affinity; STRICT checks; rowid; every generated column (after the rowid, so an expression over the
+  column affinity; STRICT checks; BEFORE triggers; rowid; every generated column (after the rowid, so an expression over the
   INTEGER PRIMARY KEY sees the new key); NOT NULL and CHECK; foreign-key insert check; rowid conflict;
-  unique-index conflicts; BEFORE triggers; `Insert`; index inserts; RETURNING; AFTER triggers.
+  unique-index conflicts; `Insert`; index inserts; RETURNING; AFTER triggers.
 - Column affinity (`ExprCompiler.EmitStorageAffinity`, `Opcode.Affinity` with P3 = 1) converts every value
   before constraints, triggers, the record and the index keys see it, with SQLite's rules
   (`VdbeMem.ApplyStorageAffinity`): TEXT stringifies numbers, NUMERIC/INTEGER turn well-formed numeric text
@@ -62,19 +62,24 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   mode needs it (`IdxConflict` with `VdbeOpFlags.IdxConflictStoresRowid` returns the conflicting rowid).
 - NOT NULL under `OR IGNORE` skips the row, under `OR REPLACE` stores the column DEFAULT when there is one.
   CHECK under `OR IGNORE` skips the row.
-- DO UPDATE: positions on the conflicting row, evaluates DO UPDATE WHERE and every SET expression against the
-  existing row, where `excluded.x` reads the proposed row (`CompileContext.RowRequiresQualifier`), deletes the
-  old index entries, applies the SETs, writes the record at the existing rowid and inserts the new index entries.
-  A SET of the rowid alias (or a rowid name) moves the row like UPDATE does (`EmitUpsertNewRowid`: `MustBeInt`,
-  `UNIQUE constraint failed` when the new rowid exists; `EmitUpsertMove`). The write does not change
-  `last_insert_rowid()`. The alias column of an existing row is always read from the rowid.
+- DO UPDATE (`EmitUpsertUpdate`) positions on the conflicting row, evaluates DO UPDATE WHERE and every SET
+  expression against it, where `excluded.x` reads the proposed row (`CompileContext.RowRequiresQualifier`), and
+  then runs the ordinary UPDATE row body (`UpdateRowCompilation`, update.md) with conflict mode ABORT, as SQLite
+  does. `SharedRowCursors` points that body at the INSERT's table and index cursors. NOT NULL, CHECK, STRICT
+  types, UPDATE triggers, foreign keys, generated columns and rowid moves therefore behave exactly like UPDATE.
+  The write does not change `last_insert_rowid()`. Never give upsert its own row-write code again: the previous
+  copy skipped constraints and triggers.
+- The ON CONFLICT target must be the rowid key or a unique index on the same columns (`CheckUpsertTarget`); a partial
+  index matches only when the target's WHERE is the index's WHERE. The target WHERE is never a run-time filter.
+- BEFORE INSERT triggers (`EmitBeforeTriggers`) run before the rowid is allocated and before any constraint or
+  conflict check, so they fire for rows that are then ignored or turned into an update, and they may insert into
+  the same table. They read a copy of the row in which a NULL rowid alias is -1.
 
 ## Known issues and risks
 
 - A table made AUTOINCREMENT by an older build in a file without `satsavi_sequence` keeps `max(rowid) + 1`
   allocation (ADR-0019).
-- Partial unique indexes are probed and maintained as full indexes. UPSERT DO UPDATE does not run NOT NULL,
-  CHECK or UPDATE triggers on the updated row.
+- Partial unique indexes are probed and maintained as full indexes.
 - Tables created by older builds keep their rule, so an old `INT PRIMARY KEY` table stays a rowid alias (ADR-0022).
   Older builds' UPDATE kept the old rowid when the key changed; update.md covers such records.
 - A non-alias `INT PRIMARY KEY` does not apply integer affinity on INSERT (`'10'` stays text), so `'10'` and `10`
@@ -83,4 +88,4 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 ## Tests
 
 `tests/SatsaviDB.Tests/Sql/InsertSemanticsDifferentialTests.cs`, `ColumnAffinityDifferentialTests.cs`, `AutoincrementDifferentialTests.cs`, `ColumnDefaultDifferentialTests.cs`,
-`UpsertTriggerTests.cs`, `InsertRegressionTests.cs`, `StatementAtomicityDifferentialTests.cs`.
+`UpsertTriggerTests.cs`, `UpsertUpdateSemanticsDifferentialTests.cs`, `InsteadOfTriggerDifferentialTests.cs`, `InsertRegressionTests.cs`, `StatementAtomicityDifferentialTests.cs`.

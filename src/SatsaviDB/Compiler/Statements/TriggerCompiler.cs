@@ -76,8 +76,10 @@ internal static class TriggerCompiler
         schema.DropTrigger(trigger.Name, trigger.Schema);
     }
 
+    private const string IgnoreRowCall = "RAISE(IGNORE";
+
     internal static void EmitTriggers(TableInfo table, TriggerEvent evt, TriggerTiming timing,
-        DatabaseSchema schema, VdbeBuilder b,
+        DatabaseSchema schema, VdbeBuilder b, int ignoredRowLabel,
         int newRowBase = 0, int nCols = 0, int oldRowBase = 0,
         IReadOnlyList<string>? updatedCols = null)
     {
@@ -85,13 +87,18 @@ internal static class TriggerCompiler
         {
             string whenSql = trig.When != null ? StatementSerializer.ExprToSql(trig.When) : "";
             string programKey = trig.Schema + "." + trig.Name + "\x03";
+            bool mayIgnoreRow = false;
             for (int i = 0; i < trig.Body.Count; i++)
             {
                 string sql = StatementSerializer.ToSql(trig.Body[i]);
+                mayIgnoreRow |= sql.Contains(IgnoreRowCall, StringComparison.Ordinal);
                 string encoded = programKey + DatabaseSchema.KeyOf(table) + "\x01" + whenSql + "\x02" + sql;
                 int addr = b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
                 b.Vdbe.AOp[addr].P5 = TriggerStatementFlags(i, trig.Body.Count);
             }
+
+            if (mayIgnoreRow)
+                b.AddOp2(Opcode.IfTriggerIgnoredRow, 0, ignoredRowLabel);
         }
     }
 

@@ -10,7 +10,7 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 `If` never jumps on NULL. `IfNot` jumps on NULL unless `P3 != 0`: WHERE/ON/HAVING code passes `P3 = 0` so UNKNOWN rejects the row; CHECK, partial-index and DDL callers pass `P3 = 1` so NULL falls through.
 
 ## Catalog
-- `Opcode` is a plain `int` enum with numeric ranges per family. `OpcodeCatalog.Classify` maps value ranges to `OpcodeFamily`: `<20` ControlFlow, `<70` Register, `<90` Comparison, `<120` Cursor, `<170` RowAndIndex, `<200` TransactionAndSchema, `<230` SetAndProgram, `<280` AggregateAndFunction, `<340` Extension, else Analytical. Highest value is 379.
+- `Opcode` is a plain `int` enum with numeric ranges per family. `OpcodeCatalog.Classify` maps value ranges to `OpcodeFamily`: `<20` ControlFlow, `<70` Register, `<90` Comparison, `<120` Cursor, `<170` RowAndIndex, `<200` TransactionAndSchema, `<230` SetAndProgram, `<280` AggregateAndFunction, `<340` Extension, else Analytical. Highest value is 385.
 - Aliases exist: `Int = Integer = 20`, `NotUsed = Noop = 0`. `OpcodeCatalog.Build` uses `Enum.GetValues<Opcode>().Distinct()`.
 - `OpcodeTraits.DeclaresCursor`: `OpenRead`, `OpenWrite`, `OpenDup`, `OpenAutoindex`, `OpenEphemeral`, `OpenPseudo`, `ReopenIdx`, `SorterOpen`, `OpenIndex`.
 - `OpcodeTraits.Unsupported`: `FkCheck2`, `FtsInsert`, `FtsDelete`, `RTreeInsert`, `RTreeDelete`, `RTreeScan`. Programs containing them fail validation.
@@ -50,7 +50,8 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
 ### Sub-programs and nested SQL
 - `Program` (`ExecuteProgram`) builds a new `Vdbe` and `VdbeExecutor` for `P4.PProgram`, sharing `Db` and `Btree`, and steps it to completion. The nested executor's resources (cursors, `BtCursor`s) are never released explicitly.
 - `SqlExec` runs `P4.Z` through `connection.CreateCommand().ExecuteNonQuery()` (with `BypassOperationLease`) and swallows all exceptions on purpose: a nested SQL failure never halts the parent program.
-- `VCallStmt` runs trigger bodies via cached `SatsaviCommand`s (`ExecutionFrame.TriggerCommands`), passing NEW/OLD rows through `Schema.TriggerNewRow` / `TriggerOldRow`.
+- `VCallStmt` runs trigger bodies via cached `SatsaviCommand`s (`ExecutionFrame.TriggerCommands`), passing NEW/OLD rows through `Schema.TriggerNewRow` / `TriggerOldRow`, which are restored to the outer trigger's rows afterwards. WHEN is evaluated once, on the first statement of the program.
+- `IfTriggerIgnoredRow` jumps to `P2` when the trigger program that just ended ran `RAISE(IGNORE)`.
 
 ### Schema opcodes (`Operations/VdbeExecutor.SchemaOps.cs`)
 

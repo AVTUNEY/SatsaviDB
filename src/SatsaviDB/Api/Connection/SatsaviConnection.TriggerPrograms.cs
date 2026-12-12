@@ -5,6 +5,25 @@ namespace SatsaviDB;
 public sealed partial class SatsaviConnection
 {
     private List<string>? _runningTriggerPrograms;
+    private int _nestedStatementDepth;
+    private bool _rowIgnoreRequested;
+
+    internal bool IsRunningNestedStatement => _nestedStatementDepth > 0;
+
+    internal int PendingConstraintAction { get; set; }
+
+    internal void EnterNestedStatement() => _nestedStatementDepth++;
+
+    internal void LeaveNestedStatement() => _nestedStatementDepth--;
+
+    internal void RequestRowIgnore() => _rowIgnoreRequested = true;
+
+    internal bool TakeRowIgnoreRequest()
+    {
+        bool requested = _rowIgnoreRequested;
+        _rowIgnoreRequested = false;
+        return requested;
+    }
 
     internal int TriggerProgramDepth => _runningTriggerPrograms?.Count ?? 0;
 

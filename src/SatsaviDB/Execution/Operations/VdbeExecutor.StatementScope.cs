@@ -56,14 +56,40 @@ internal sealed partial class VdbeExecutor
 
     private void EndFailedStatementScope()
     {
-        int action = _haltConstraintAction;
-        _haltConstraintAction = ConstraintAction.Abort;
+        int action = TakeFailureAction();
         if (action == ConstraintAction.Fail)
             KeepFailedStatementChanges();
         else if (action == ConstraintAction.Rollback)
             RollbackTransactionAfterConstraint();
         else
             AbortStatementScope(_v.Rc);
+        PublishRowChanges(action == ConstraintAction.Fail ? _v.NChange : 0);
+    }
+
+    private int TakeFailureAction()
+    {
+        int action = _haltConstraintAction;
+        _haltConstraintAction = ConstraintAction.Abort;
+        if (_v.Db is not SatsaviConnection connection)
+            return action;
+        if (action == ConstraintAction.Abort)
+            action = connection.PendingConstraintAction;
+
+        bool nested = connection.IsRunningNestedStatement;
+        connection.PendingConstraintAction = nested ? action : ConstraintAction.Abort;
+        return nested && action == ConstraintAction.Rollback ? ConstraintAction.Abort : action;
+    }
+
+    private void EndStatementScopeAfterException()
+    {
+        if (_v.Db is SatsaviConnection { PendingConstraintAction: not ConstraintAction.Abort })
+        {
+            EndFailedStatementScope();
+            return;
+        }
+
+        AbortStatementScopeAfterException();
+        PublishRowChanges(0);
     }
 
     private void KeepFailedStatementChanges()
@@ -129,7 +155,7 @@ internal sealed partial class VdbeExecutor
         if (wroteData)
             connection?.ReloadIndexesAfterStorageRollback();
         else
-            connection?.MarkFtsIndexesStale();
+            connection?.MarkVirtualTablesStale();
     }
 
     private void CloseBtreeCursorsBeforeRollback()

@@ -64,6 +64,12 @@ internal sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsTrue(in Mem m)
+        => (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0
+            ? m.I != 0
+            : Functions.SqlNumericText.ValueDouble(m) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long IntVal(in Mem m)
     {
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
@@ -220,17 +226,17 @@ internal sealed partial class VdbeExecutor
     {
         bool aNul = (a.Flags & MemFlags.Null) != 0;
         bool bNul = (b.Flags & MemFlags.Null) != 0;
-        long ia = aNul ? 0 : IntVal(a);
-        long ib = bNul ? 0 : IntVal(b);
+        bool aTrue = !aNul && IsTrue(a);
+        bool bTrue = !bNul && IsTrue(b);
         if (isOr)
         {
-            if (ia != 0 || ib != 0) res.SetInt64(1);
+            if (aTrue || bTrue) res.SetInt64(1);
             else if (aNul || bNul) res.SetNull();
             else res.SetInt64(0);
         }
         else
         {
-            if ((!aNul && ia == 0) || (!bNul && ib == 0)) res.SetInt64(0);
+            if ((!aNul && !aTrue) || (!bNul && !bTrue)) res.SetInt64(0);
             else if (aNul || bNul) res.SetNull();
             else res.SetInt64(1);
         }

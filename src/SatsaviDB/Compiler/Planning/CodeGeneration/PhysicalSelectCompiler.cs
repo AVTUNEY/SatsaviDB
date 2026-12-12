@@ -210,7 +210,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     return;
                 }
-                else if (!sel.Distinct && TryCompilePhysicalRowidRange(
+                else if (!sel.Distinct && !hasOrderBy && TryCompilePhysicalRowidRange(
                     sel,
                     resultShape,
                     qplan,

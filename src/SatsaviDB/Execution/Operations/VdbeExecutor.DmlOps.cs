@@ -30,7 +30,7 @@ internal sealed partial class VdbeExecutor
 
             if (cur.FtsTable != null)
             {
-                if (!WriteFtsContent(cur.FtsTable, rowid, recDataBuf, recDataLen))
+                if (!WriteVirtualTableContent(cur.FtsTable.ContentTable, rowid, recDataBuf, recDataLen))
                     return false;
                 var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
                 cur.FtsTable.Remove(rowid);
@@ -44,14 +44,9 @@ internal sealed partial class VdbeExecutor
 
             if (cur.RTreeTable != null)
             {
-                var vals = DecodeRecordDoubles(recDataBuf.AsSpan(0, recDataLen));
-                if (vals.Length > 0)
-                {
-                    var coords = vals.Length > 1 ? vals[1..] : vals;
-                    cur.RTreeTable.Entries[rowid] = coords;
-                    if (rowid > cur.RTreeTable.MaxRowid) cur.RTreeTable.MaxRowid = rowid;
-                }
-
+                if (!WriteVirtualTableContent(cur.RTreeTable.ContentTable, rowid, recDataBuf, recDataLen))
+                    return false;
+                cur.RTreeTable.StoreRecord(rowid, DecodeRecordDoubles(recDataBuf.AsSpan(0, recDataLen)));
                 NoteRowInserted(in op, rowid);
 
                 break;
@@ -158,7 +153,7 @@ internal sealed partial class VdbeExecutor
             var cur = _v.Cursor(op.P1);
             if (cur?.FtsTable != null)
             {
-                if (!WriteFtsContent(cur.FtsTable, cur.FtsCurrentRowid, null, 0))
+                if (!WriteVirtualTableContent(cur.FtsTable.ContentTable, cur.FtsCurrentRowid, null, 0))
                     return false;
                 cur.FtsTable.Remove(cur.FtsCurrentRowid);
                 if (_v.Db is SatsaviConnection connFtsDel)
@@ -170,7 +165,9 @@ internal sealed partial class VdbeExecutor
 
             if (cur?.RTreeTable != null)
             {
-                cur.RTreeTable.Entries.Remove(cur.RTreeCurrentRowid);
+                if (!WriteVirtualTableContent(cur.RTreeTable.ContentTable, cur.RTreeCurrentRowid, null, 0))
+                    return false;
+                cur.RTreeTable.Remove(cur.RTreeCurrentRowid);
                 NoteRowDeleted(in op);
 
                 break;
@@ -391,17 +388,15 @@ internal sealed partial class VdbeExecutor
         return true;
     }
 
-    private bool WriteFtsContent(FtsIndex index, long rowid, byte[]? record, int recordLength)
+    private bool WriteVirtualTableContent(string? contentTable, long rowid, byte[]? record, int recordLength)
     {
-        if (index.ContentTable == null || _v.Btree == null || _v.Db is not SatsaviConnection connection)
+        if (contentTable == null || _v.Btree == null || _v.Db is not SatsaviConnection connection)
             return true;
-        var content = connection.Schema.FindTable(index.ContentTable);
-        if (content == null || content.RootPage <= 0)
-            return true;
-
-        var rc = _v.Btree.OpenCursor(out BtCursor? cursor, (uint)content.RootPage, wrFlag: true, keyInfo: null);
+        uint rootPage = connection.VirtualTableContentRoot(contentTable);
+        var rc = _v.Btree.OpenCursor(out BtCursor? cursor, rootPage, wrFlag: true, keyInfo: null);
         if (rc != ResultCode.OK || cursor == null)
-            return FailFtsContentWrite(rc);
+            return FailVirtualTableContentWrite(rc);
+        bool written = false;
         try
         {
             rc = cursor.TableMoveto(rowid, 0, out int result);
@@ -416,19 +411,22 @@ internal sealed partial class VdbeExecutor
                     NData = recordLength,
                 }, 0, 0);
             }
+            written = rc == ResultCode.OK;
         }
         finally
         {
             cursor.Close();
+            if (!written)
+                connection.MarkVirtualTablesStale();
         }
 
-        return rc == ResultCode.OK || FailFtsContentWrite(rc);
+        return written || FailVirtualTableContentWrite(rc);
     }
 
-    private bool FailFtsContentWrite(ResultCode rc)
+    private bool FailVirtualTableContentWrite(ResultCode rc)
     {
         _v.Rc = (int)rc;
-        _v.ZErrMsg = $"FTS content write failed: {rc}";
+        _v.ZErrMsg = $"virtual table content write failed: {rc}";
         return false;
     }
 }

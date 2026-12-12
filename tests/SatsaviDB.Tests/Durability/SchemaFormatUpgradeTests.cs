@@ -52,6 +52,8 @@ public sealed class SchemaFormatUpgradeTests : IDisposable
     [InlineData("delete", "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES(new.a); END")]
     [InlineData("wal", "CREATE VIRTUAL TABLE docs USING fts5(body)")]
     [InlineData("delete", "CREATE VIRTUAL TABLE docs USING fts5(body)")]
+    [InlineData("wal", "CREATE VIRTUAL TABLE boxes USING rtree(id, x0, x1)")]
+    [InlineData("delete", "CREATE VIRTUAL TABLE boxes USING rtree(id, x0, x1)")]
     public void CatalogRowOlderBuildsCannotRead_RaisesFormatInTheSameTransaction(string journalMode, string ddl)
     {
         using (SatsaviConnection connection = DbHelper.OpenFile(_path))

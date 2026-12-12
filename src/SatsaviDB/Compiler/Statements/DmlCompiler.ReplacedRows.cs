@@ -1,0 +1,113 @@
+using System;
+using System.Collections.Generic;
+using SatsaviDB.Execution;
+
+namespace SatsaviDB.Compiler;
+
+internal static partial class DmlCompiler
+{
+    private sealed class ReplacedRowEmitter
+    {
+        private readonly TableInfo _table;
+        private readonly string _tableName;
+        private readonly VdbeBuilder _b;
+        private readonly CompileContext _ctx;
+        private readonly DatabaseSchema _schema;
+        private readonly int _tableCursor;
+        private readonly Action<int, int> _deleteIndexEntries;
+        private readonly ForeignKeyEmitter? _foreignKeys;
+        private readonly bool _firesDeleteTriggers;
+        private readonly List<ReplacedRow> _rows = new();
+
+        internal ReplacedRowEmitter(TableInfo table, string tableName, VdbeBuilder b, CompileContext ctx,
+            DatabaseSchema schema, int tableCursor, Action<int, int> deleteIndexEntries)
+        {
+            _table = table;
+            _tableName = tableName;
+            _b = b;
+            _ctx = ctx;
+            _schema = schema;
+            _tableCursor = tableCursor;
+            _deleteIndexEntries = deleteIndexEntries;
+            _foreignKeys = schema.ForeignKeysEnabled && IsReferencedByForeignKey(table.Name, schema)
+                ? new ForeignKeyEmitter(b, ctx, schema)
+                : null;
+            _firesDeleteTriggers = schema.RecursiveTriggers && schema.HasTriggerForTable(table, TriggerEvent.Delete);
+        }
+
+        internal bool RunsNestedStatements => _foreignKeys != null || _firesDeleteTriggers;
+
+        internal ReplacedRow BeginSite()
+        {
+            var row = new ReplacedRow(_ctx.AllocTemp(), _ctx.AllocTemp(Math.Max(_table.Columns.Count, 1)), _ctx.AllocTemp());
+            if (_foreignKeys != null)
+            {
+                _b.AddOp2(Opcode.Integer, 0, row.DeletedReg);
+                _rows.Add(row);
+            }
+
+            return row;
+        }
+
+        internal void EmitDelete(ReplacedRow row, int rowidReg)
+        {
+            int columnCount = _table.Columns.Count;
+            int done = _b.MakeLabel();
+            _b.AddOp2(Opcode.SCopy, rowidReg, row.RowidReg);
+            EmitStoredRowRead(row);
+            if (_firesDeleteTriggers)
+            {
+                TriggerCompiler.EmitTriggers(_table, TriggerEvent.Delete, TriggerTiming.Before, _schema, _b, done,
+                    nCols: columnCount, oldRowBase: row.RowBase);
+                _b.AddOp3(Opcode.NotExists, _tableCursor, done, row.RowidReg);
+            }
+
+            _foreignKeys?.EmitParentRestrictChecks(_table, row.RowBase, 0, restrictOnly: true, onDelete: true, null);
+            _deleteIndexEntries(row.RowBase, row.RowidReg);
+            _b.AddOp2(Opcode.Delete, _tableCursor, 0);
+            if (_foreignKeys != null)
+            {
+                _b.AddOp2(Opcode.Integer, 1, row.DeletedReg);
+                _foreignKeys.EmitParentActions(_table, row.RowBase, 0, onDelete: true, null);
+            }
+
+            if (_firesDeleteTriggers)
+            {
+                TriggerCompiler.EmitTriggers(_table, TriggerEvent.Delete, TriggerTiming.After, _schema, _b, done,
+                    nCols: columnCount, oldRowBase: row.RowBase);
+            }
+
+            _b.ResolveLabel(done);
+        }
+
+        internal void EmitNoActionChecks(int newRowBase)
+        {
+            foreach (var row in _rows)
+            {
+                int notDeleted = _b.MakeLabel();
+                _b.AddOp2(Opcode.IfNot, row.DeletedReg, notDeleted);
+                _foreignKeys!.EmitParentRestrictChecks(_table, row.RowBase, newRowBase, restrictOnly: false,
+                    onDelete: true, null);
+                _b.ResolveLabel(notDeleted);
+            }
+
+            _rows.Clear();
+        }
+
+        private void EmitStoredRowRead(ReplacedRow row)
+        {
+            int rowidAlias = RowidAliasColumn(_table);
+            for (int i = 0; i < _table.Columns.Count; i++)
+            {
+                if (i == rowidAlias)
+                    _b.AddOp2(Opcode.SCopy, row.RowidReg, row.RowBase + i);
+                else
+                    ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, row.RowBase + i);
+            }
+
+            EmitGeneratedColumns(_table, row.RowBase, _tableName, _ctx, virtualOnly: true);
+        }
+    }
+
+    private readonly record struct ReplacedRow(int RowidReg, int RowBase, int DeletedReg);
+}

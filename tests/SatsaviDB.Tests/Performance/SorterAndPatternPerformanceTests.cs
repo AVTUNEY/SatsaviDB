@@ -7,6 +7,37 @@ namespace SatsaviDB.Tests;
 public sealed class SorterAndPatternPerformanceTests
 {
     [Fact]
+    public void WindowFunctions_OverASpilledSorter_MatchTheInMemoryResult()
+    {
+        const string sql =
+            "SELECT id, sum(v) OVER w, group_concat(k) OVER (w ROWS 1 PRECEDING), count(*) OVER (w GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE GROUP), " +
+            "rank() OVER w, lag(k, 2) OVER w, nth_value(id, 3) OVER (w RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE TIES) " +
+            "FROM n WINDOW w AS (PARTITION BY p ORDER BY k DESC NULLS FIRST) ORDER BY id";
+        long originalThreshold = GlobalConfig.Instance.ExternalSortThreshold;
+        using var connection = DbHelper.OpenTemporaryFile();
+        DbHelper.Exec(connection, "CREATE TABLE n(id INTEGER PRIMARY KEY, p TEXT, k TEXT, v)");
+        for (int id = 1; id <= 120; id++)
+            DbHelper.Exec(connection, $"INSERT INTO n VALUES ({id}, 'partition-{id % 4}', {(id % 11 == 0 ? "NULL" : $"'key-{id * 7 % 13}'")}, {id}.25)");
+        try
+        {
+            List<string[]> inMemory = DbHelper.Query(connection, sql);
+            BenchmarkDiagnostics.Reset();
+            BenchmarkDiagnostics.Enabled = true;
+            GlobalConfig.Instance.ExternalSortThreshold = 2 * 1024;
+            List<string[]> spilled = DbHelper.Query(connection, sql);
+
+            Assert.True(BenchmarkDiagnostics.Snapshot().SorterRuns > 1);
+            Assert.Equal(120, spilled.Count);
+            Assert.Equal(inMemory, spilled);
+        }
+        finally
+        {
+            BenchmarkDiagnostics.Enabled = false;
+            GlobalConfig.Instance.ExternalSortThreshold = originalThreshold;
+        }
+    }
+
+    [Fact]
     public void SorterState_CreatesMultipleBoundedRunsAndSupportsRandomReads()
     {
         long originalThreshold = GlobalConfig.Instance.ExternalSortThreshold;

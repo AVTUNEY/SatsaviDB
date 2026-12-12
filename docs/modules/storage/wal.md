@@ -57,7 +57,11 @@ Byte layouts of the WAL header, frames and `-shm` are in
 - **W5. No reset while a reader might use the generation.** `Wal.Checkpoint`
   copies only frames `<= min(oldest reader frame, nFrames)` and returns before
   resetting if any reader slot of the current generation exists, or if any
-  slot is mid-registration (checksum mismatch counts as frame 0).
+  slot is mid-registration (checksum mismatch counts as frame 0). It checks
+  again right before the reset, after setting the reset owner in `-shm`
+  (`WalIndexFile.BeginReset`); a reader registers, then checks that owner and
+  the published state (`Pager`), and retries when a live reset is running.
+  One of the two always sees the other, whatever the timing (ADR-0031).
 - **W6. Recovery accepts only whole, checksummed commits.**
   `Wal.RecoverFromExistingWal` scans frames until a zero page number, short
   read or checksum mismatch, and keeps only frames up to the last frame with a
@@ -105,6 +109,8 @@ Byte layouts of the WAL header, frames and `-shm` are in
 - **W8. Torn `-shm` headers are detected.** Two header copies, written with a
   zeroed-checksum-first protocol (`PublishChecksummedBlock`) and read only if
   the checksum is stable and valid (`CopyStableChecksummedBlock`).
+- `Wal.Checkpoint` refreshes its snapshot after it holds the writer lock, never before, and does not reset the WAL
+  while a reader is registered or a staged commit is live (ADR-0031). Refreshing first lost commits.
 
 ## Commit flow (FULL, single process)
 

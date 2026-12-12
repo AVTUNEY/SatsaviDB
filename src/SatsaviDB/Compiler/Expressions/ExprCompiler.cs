@@ -14,38 +14,40 @@ internal partial class CompileContext
 
     public (int cursor, int col) ResolveColumn(string? tbl, string colName)
     {
-        for (int n = 0; n < Tables.Count; n++)
-        {
-            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
-            if (tbl != null)
-            {
-                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
-                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
-                if (!matchAlias && !matchName) continue;
-            }
-            int col = table.ColumnIndex(colName);
-            if (col >= 0) return (cursor, col);
-        }
-
-        return (0, 0);
+        var (cursor, column, _) = ResolveColumnFull(tbl, colName);
+        return (cursor, column);
     }
 
     public (int cursor, int col, ColumnInfo? colInfo) ResolveColumnFull(string? tbl, string colName)
     {
-        for (int n = 0; n < Tables.Count; n++)
-        {
-            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
-            if (tbl != null)
-            {
-                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
-                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
-                if (!matchAlias && !matchName) continue;
-            }
-            int col = table.ColumnIndex(colName);
-            if (col >= 0) return (cursor, col, table.Columns[col]);
-        }
+        if (TryFindColumn(tbl, colName, matchTableName: false, out var found) ||
+            (tbl != null && TryFindColumn(tbl, colName, matchTableName: true, out found)))
+            return found;
         return (0, 0, null);
     }
+
+    private bool TryFindColumn(
+        string? qualifier, string colName, bool matchTableName, out (int Cursor, int Column, ColumnInfo? Info) found)
+    {
+        for (int n = 0; n < Tables.Count; n++)
+        {
+            var entry = Tables[ScopeOrderIndex(n)];
+            if (qualifier != null && !SourceMatches(entry.Alias, entry.Table, qualifier, matchTableName))
+                continue;
+            int column = entry.Table.ColumnIndex(colName);
+            if (column >= 0)
+            {
+                found = (entry.Cursor, column, entry.Table.Columns[column]);
+                return true;
+            }
+        }
+
+        found = default;
+        return false;
+    }
+
+    private static bool SourceMatches(string? alias, TableInfo table, string qualifier, bool matchTableName)
+        => SqlIdentifier.Equals(matchTableName ? table.Name : alias ?? table.Name, qualifier);
 
     public int InlineScopeDepth;
 
@@ -55,17 +57,20 @@ internal partial class CompileContext
            SqlIdentifier.Equals(name, "_rowid_");
 
     public bool TryResolveRowidCursor(string? tbl, out int cursor)
+        => TryFindSource(tbl, matchTableName: false, out cursor) ||
+           (tbl != null && TryFindSource(tbl, matchTableName: true, out cursor));
+
+    private bool TryFindSource(string? qualifier, bool matchTableName, out int cursor)
     {
         for (int n = 0; n < Tables.Count; n++)
         {
-            var (alias, table, candidate) = Tables[ScopeOrderIndex(n)];
-            if (tbl != null &&
-                !(alias != null && SqlIdentifier.Equals(alias, tbl)) &&
-                !SqlIdentifier.Equals(table.Name, tbl))
+            var entry = Tables[ScopeOrderIndex(n)];
+            if (qualifier != null && !SourceMatches(entry.Alias, entry.Table, qualifier, matchTableName))
                 continue;
-            cursor = candidate;
+            cursor = entry.Cursor;
             return true;
         }
+
         cursor = 0;
         return false;
     }
@@ -99,27 +104,10 @@ internal partial class CompileContext
     public string? RowTableName;
     public bool RowRequiresQualifier;
     public int NextCursor = 0;
-    public int WindowCounterReg = -1;
-    public int WindowRankReg = -1;
-    public int WindowDenseRankReg = -1;
-    public int WindowPrevKeyBase = -1;
-    public int WindowCurKeyBase = -1;
-    public int WindowNOrderBy = 0;
-    public int WindowSorterCur = -1;
-    public Dictionary<Expr, int>? WindowLagLeadSorterCols;
-    public Dictionary<Expr, int>? WindowFirstLastNthSorterCols;
-    public int WindowTotalRowsReg = -1;
-    public int WindowPartStartReg = -1;
-    public int WindowRowReg = -1;
-    public int WindowPartLastReg = -1;
-    public Dictionary<Expr, (int Start, int End)>? WindowValueFrames;
-    public int WindowCumeDistNumReg = -1;
-
-    public Dictionary<Expr, int>? WindowAggRegs;
-
     public Dictionary<string, int>? HavingResultMap;
     public Dictionary<Expr, int>? HavingResultExprMap;
     public Dictionary<Expr, string>? ExprSqlKeyCache;
+    public Dictionary<(int Cursor, int Column), int>? CachedColumns;
 
     public int AllocCursorNum() => NextCursor++;
 
@@ -138,25 +126,10 @@ internal partial class CompileContext
         RowTableName = parent.RowTableName;
         RowRequiresQualifier = parent.RowRequiresQualifier;
         NextCursor = parent.NextCursor;
-        WindowCounterReg = parent.WindowCounterReg;
-        WindowRankReg = parent.WindowRankReg;
-        WindowDenseRankReg = parent.WindowDenseRankReg;
-        WindowPrevKeyBase = parent.WindowPrevKeyBase;
-        WindowCurKeyBase = parent.WindowCurKeyBase;
-        WindowNOrderBy = parent.WindowNOrderBy;
-        WindowSorterCur = parent.WindowSorterCur;
-        WindowLagLeadSorterCols = parent.WindowLagLeadSorterCols;
-        WindowFirstLastNthSorterCols = parent.WindowFirstLastNthSorterCols;
-        WindowTotalRowsReg = parent.WindowTotalRowsReg;
-        WindowPartStartReg = parent.WindowPartStartReg;
-        WindowRowReg = parent.WindowRowReg;
-        WindowPartLastReg = parent.WindowPartLastReg;
-        WindowValueFrames = parent.WindowValueFrames;
-        WindowCumeDistNumReg = parent.WindowCumeDistNumReg;
-        WindowAggRegs = parent.WindowAggRegs;
         HavingResultMap = parent.HavingResultMap;
         HavingResultExprMap = parent.HavingResultExprMap;
         ExprSqlKeyCache = parent.ExprSqlKeyCache;
+        CachedColumns = parent.CachedColumns;
         ColumnReadOverrides = parent.ColumnReadOverrides;
     }
     public CompileContext() { }
@@ -323,6 +296,11 @@ internal static partial class ExprCompiler
                     {
                         b.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
                     }
+                    else if (ctx.CachedColumns != null &&
+                             ctx.CachedColumns.TryGetValue((cursor, col), out int cachedReg))
+                    {
+                        b.AddOp2(Opcode.SCopy, cachedReg, targetReg);
+                    }
                     else if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
                     {
                     }
@@ -422,6 +400,12 @@ internal static partial class ExprCompiler
                 {
 
                     int nVals = expr.Args!.Count - 1;
+                    if (nVals == 0)
+                    {
+                        b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+                        break;
+                    }
+
                     bool allConst = nVals >= 4 && !InListNeedsCollation(expr, ctx);
                     if (allConst)
                     {
@@ -623,146 +607,8 @@ internal static partial class ExprCompiler
                     if (TryCompileFtsAuxiliaryFunction(expr, targetReg, ctx))
                         break;
 
-                    if (expr.Over != null && ctx.WindowCounterReg >= 0 &&
-                        SqlIdentifier.Equals(expr.Name, "ROW_NUMBER"))
-                    {
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowRankReg >= 0 &&
-                        SqlIdentifier.Equals(expr.Name, "RANK"))
-                    {
-                        b.AddOp2(Opcode.SCopy, ctx.WindowRankReg, targetReg);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowDenseRankReg >= 0 &&
-                        SqlIdentifier.Equals(expr.Name, "DENSE_RANK"))
-                    {
-                        b.AddOp2(Opcode.SCopy, ctx.WindowDenseRankReg, targetReg);
-                        break;
-                    }
-
-                    if (expr.Over != null && TryCompileWindowValueFunction(expr, targetReg, ctx))
-                        break;
-
-                    if (expr.Over != null && ctx.WindowAggRegs != null &&
-                        ctx.WindowAggRegs.TryGetValue(expr, out int aggReg))
-                    {
-                        string fnUp = (expr.Name ?? "").ToUpperInvariant();
-                        if (fnUp == "AVG")
-                        {
-
-                            int sumR = aggReg;
-                            int cntR = aggReg + 1;
-                            int doneL = b.MakeLabel();
-                            int realSumR = ctx.AllocTemp();
-                            b.AddOp2(Opcode.Null, 0, targetReg);
-                            b.AddOp2(Opcode.IfNot, cntR, doneL);
-                            b.AddOp2(Opcode.SCopy, sumR, realSumR);
-                            b.AddOp1(Opcode.RealAffinity, realSumR);
-                            b.AddOp3(Opcode.Divide, realSumR, cntR, targetReg);
-                            b.ResolveLabel(doneL);
-                        }
-                        else
-                        {
-                            b.AddOp2(Opcode.SCopy, aggReg, targetReg);
-                        }
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        SqlIdentifier.Equals(expr.Name, "NTILE"))
-                    {
-                        int nTileReg = ctx.AllocTemp();
-                        int iRowReg = ctx.AllocTemp();
-                        int nSizeReg = ctx.AllocTemp();
-                        int nLargeReg = ctx.AllocTemp();
-                        int iSmallReg = ctx.AllocTemp();
-                        int tReg = ctx.AllocTemp();
-                        int zeroReg = ctx.AllocTemp();
-
-                        if (expr.Args?.Count >= 1 && expr.Args[0].Kind == ExprKind.Lit_Int)
-                            b.AddOp2(Opcode.Integer, (int)expr.Args[0].IntVal, nTileReg);
-                        else
-                            Compile(expr.Args![0], nTileReg, ctx);
-
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, iRowReg);
-                        b.AddOp2(Opcode.AddImm, iRowReg, -1);
-
-                        b.AddOp3(Opcode.Divide, ctx.WindowTotalRowsReg, nTileReg, nSizeReg);
-
-                        int ntileDoneLabel = b.MakeLabel();
-                        int ntileSmallLabel = b.MakeLabel();
-                        b.AddOp2(Opcode.Integer, 0, zeroReg);
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg);
-                        b.AddOp3(Opcode.Eq, nSizeReg, ntileDoneLabel, zeroReg);
-
-                        b.AddOp3(Opcode.Multiply, nTileReg, nSizeReg, tReg);
-                        b.AddOp3(Opcode.Subtract, ctx.WindowTotalRowsReg, tReg, nLargeReg);
-
-                        b.AddOp2(Opcode.SCopy, nSizeReg, tReg);
-                        b.AddOp2(Opcode.AddImm, tReg, 1);
-                        b.AddOp3(Opcode.Multiply, nLargeReg, tReg, iSmallReg);
-
-                        b.AddOp3(Opcode.Lt, iRowReg, ntileSmallLabel, iSmallReg);
-
-                        b.AddOp3(Opcode.Subtract, iRowReg, iSmallReg, tReg);
-                        b.AddOp3(Opcode.Divide, tReg, nSizeReg, tReg);
-                        b.AddOp3(Opcode.Add, nLargeReg, tReg, targetReg);
-                        b.AddOp2(Opcode.AddImm, targetReg, 1);
-                        b.AddOp2(Opcode.Goto, 0, ntileDoneLabel);
-
-                        b.ResolveLabel(ntileSmallLabel);
-                        b.AddOp2(Opcode.SCopy, nSizeReg, tReg);
-                        b.AddOp2(Opcode.AddImm, tReg, 1);
-                        b.AddOp3(Opcode.Divide, iRowReg, tReg, targetReg);
-                        b.AddOp2(Opcode.AddImm, targetReg, 1);
-
-                        b.ResolveLabel(ntileDoneLabel);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        SqlIdentifier.Equals(expr.Name, "CUME_DIST"))
-                    {
-                        int oneRealR = ctx.AllocTemp();
-                        int realCntReg = ctx.AllocTemp();
-                        b.AddOp4(Opcode.Real, 0, oneRealR, 0, new P4Union { R = 1.0 }, P4Type.Real);
-
-                        int numeratorReg = ctx.WindowCumeDistNumReg >= 0
-                            ? ctx.WindowCumeDistNumReg
-                            : ctx.WindowCounterReg;
-                        b.AddOp3(Opcode.Multiply, numeratorReg, oneRealR, realCntReg);
-                        b.AddOp3(Opcode.Divide, realCntReg, ctx.WindowTotalRowsReg, targetReg);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowRankReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        SqlIdentifier.Equals(expr.Name, "PERCENT_RANK"))
-                    {
-
-                        int denomReg = ctx.AllocTemp();
-                        int realNumR = ctx.AllocTemp();
-                        int oneRealR2 = ctx.AllocTemp();
-                        int doneL = b.MakeLabel();
-
-                        b.AddOp2(Opcode.SCopy, ctx.WindowTotalRowsReg, denomReg);
-                        b.AddOp2(Opcode.AddImm, denomReg, -1);
-
-                        b.AddOp4(Opcode.Real, 0, targetReg, 0, new P4Union { R = 0.0 }, P4Type.Real);
-                        b.AddOp3(Opcode.Le, denomReg, doneL, targetReg);
-
-                        b.AddOp4(Opcode.Real, 0, oneRealR2, 0, new P4Union { R = 1.0 }, P4Type.Real);
-                        b.AddOp2(Opcode.SCopy, ctx.WindowRankReg, realNumR);
-                        b.AddOp2(Opcode.AddImm, realNumR, -1);
-                        b.AddOp3(Opcode.Multiply, realNumR, oneRealR2, realNumR);
-
-                        b.AddOp3(Opcode.Divide, realNumR, denomReg, targetReg);
-                        b.ResolveLabel(doneL);
-                        break;
-                    }
+                    if (expr.Over != null)
+                        throw new SatsaviException($"misuse of window function {expr.Name}()");
 
                     int nArgs = expr.Args?.Count ?? 0;
                     int baseR = nArgs > 0 ? ctx.AllocTemp(nArgs) : 0;
@@ -841,15 +687,7 @@ internal static partial class ExprCompiler
 
             case ExprKind.Raise:
 
-                int raiseCode = expr.RaiseHow switch
-                {
-                    RaiseType.Ignore => 0,
-                    RaiseType.Rollback => 1,
-                    RaiseType.Abort => 2,
-                    RaiseType.Fail => 3,
-                    _ => 2
-                };
-                b.AddOp4Str(Opcode.Halt, raiseCode, 0, 0, expr.StrVal ?? "");
+                EmitRaise(expr, ctx);
                 b.AddOp2(Opcode.Null, 0, targetReg);
                 break;
 
@@ -859,6 +697,25 @@ internal static partial class ExprCompiler
         }
 
         return targetReg;
+    }
+
+    private static void EmitRaise(Expr expr, CompileContext ctx)
+    {
+        if (ctx.Schema.TriggerTableInfo == null)
+            throw new SatsaviException("RAISE() may only be used within a trigger-program");
+        if (expr.RaiseHow == RaiseType.Ignore)
+        {
+            ctx.Builder.AddOp2(Opcode.Halt, 0, ConstraintAction.IgnoreRow);
+            return;
+        }
+
+        int action = expr.RaiseHow switch
+        {
+            RaiseType.Fail => ConstraintAction.Fail,
+            RaiseType.Rollback => ConstraintAction.Rollback,
+            _ => ConstraintAction.Abort,
+        };
+        ctx.Builder.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintTrigger, action, 0, expr.StrVal ?? "");
     }
 
     private static bool TryCompileLikePrefix(Expr expr, int targetReg, CompileContext ctx)

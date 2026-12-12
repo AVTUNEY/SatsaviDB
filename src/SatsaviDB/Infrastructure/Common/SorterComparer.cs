@@ -52,7 +52,7 @@ namespace SatsaviDB.Infrastructure.Common
                 if (cmp != 0)
                     return (_desc.Length > k && _desc[k]) ? -cmp : cmp;
             }
-            return 0;
+            return a.CompareTo(b);
         }
     }
 }

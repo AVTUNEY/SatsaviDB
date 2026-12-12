@@ -67,7 +67,7 @@ internal static partial class PhysicalSelectCompiler
         foreach (var (ci, fn, _, _, _) in aggInfoList)
             b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
 
-        var noGrpHavingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
+        var noGrpHavingMap = new Dictionary<string, int>(ExpressionText.Comparer);
         var noGrpHavingExprMap = new Dictionary<Expr, int>();
         foreach (var (ciH, _, _, _, _) in aggInfoList)
         {
@@ -188,12 +188,12 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < nCols; i++)
         {
             if (IsAggCall(resultExprs[i].Expression) &&
-                SqlIdentifier.Equals(StatementSerializer.ExprToSql(resultExprs[i].Expression), decider))
+                ExpressionText.Same(StatementSerializer.ExprToSql(resultExprs[i].Expression), decider))
                 return resultBase + i;
         }
         for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
         {
-            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(hiddenWrappedAggs[wh].aggExpr), decider))
+            if (ExpressionText.Same(StatementSerializer.ExprToSql(hiddenWrappedAggs[wh].aggExpr), decider))
                 return noGrpHidRegs[wh];
         }
         return -1;

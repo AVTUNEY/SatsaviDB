@@ -57,7 +57,7 @@ internal static class AccessPathPlanner
                 return plan;
             }
 
-            if (lbTerm != null || ubTerm != null)
+            if (!table.IsRTree && (lbTerm != null || ubTerm != null))
             {
                 plan.Type = QueryPlan.PlanType.RowidRange;
                 plan.LowerBound = lbTerm;
@@ -149,7 +149,7 @@ internal static class AccessPathPlanner
         string? firstCollation = idx.UsesCollatedOrder ? idx.KeyCollation(0) : null;
         if (isExprIdx && firstCollation != null)
             return false;
-        string firstExprSql = isExprIdx ? SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(firstExpr)) : "";
+        string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr) : "";
 
         WhereTerm? eqTerm = null;
         WhereTerm? lbTerm = null;
@@ -161,7 +161,7 @@ internal static class AccessPathPlanner
         foreach (var t in terms)
         {
             bool colMatch = isExprIdx
-                ? t.ExprSql != null && SqlIdentifier.Equals(t.ExprSql, firstExprSql)
+                ? t.ExprSql != null && ExpressionText.Same(t.ExprSql, firstExprSql)
                 : SqlIdentifier.Equals(t.ColName, firstCol);
 
             if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !SqlIdentifier.Equals(t.TableAlias, alias)))

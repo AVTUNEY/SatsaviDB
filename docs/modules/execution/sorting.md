@@ -22,6 +22,7 @@
 - When `ExternalSortLimit` is null and the estimated in-memory bytes reach `ExternalSortThreshold`, `SpillCurrentRun` sorts the current buffer, writes it as a run, and releases the in-memory rows.
 - `CompleteSort` sorts in memory, or (if any run was spilled) spills the remainder and calls `SorterSpillState.CompleteMerge`.
 - `Reset` (called from `ExecutionFrame.ResetProgram` when `HasSorterCursors`) releases rows / spill and the heap. `ReleaseBuffers` (called from `VdbeCursor.ReleaseSorter`) additionally returns `Buf`, `SortedIdx` and pooled `Desc`.
+- Rows with equal keys keep insertion order: `SorterComparer` falls back to the row index and `SpillRunComparer` to the run ordinal.
 - `Row(idx)` returns `Buf` span, or `SorterSpillState.ReadRow` after a merge.
 
 ## Top-K heap
@@ -30,7 +31,7 @@
 ## External sort (spill)
 - `SorterSpillState.CreateTemporaryStream` creates `Path.GetTempPath()/satsavidb-sort-{Guid:N}.tmp` with `FileOptions.DeleteOnClose`, `FileMode.CreateNew`, `FileShare.Read | Delete`. Names are random per run, so concurrent connections never share a file.
 - Run format per `Mem`: 28-byte header (flags without ownership bits, `Enc`, `ESubtype`, `NZero`, `I`, `R` bits, payload length) then payload bytes (`WriteMem` / `ReadMem`).
-- Merge: k-way via `PriorityQueue<SpillRun, SpillRun>` with `SpillRunComparer`. If the program uses `SorterRow` on the cursor (detected by scanning `AOp` in `ExecuteSorterOpen`), the merge is materialised into one random-access temp file with a row-offset index; otherwise it streams and rows must be read in ascending order (`ReadStreamingRow` throws otherwise).
+- Merge: k-way via `PriorityQueue<SpillRun, SpillRun>` with `SpillRunComparer`. If the program uses `SorterRow` or `WindowRow` on the cursor (detected by scanning `AOp` in `ExecuteSorterOpen`), the merge is materialised into one random-access temp file with a row-offset index; otherwise it streams and rows must be read in ascending order (`ReadStreamingRow` throws otherwise).
 - After a merge, `ReadRow` decodes into a single reused `_loadedRow` array.
 
 ## Invariants
@@ -58,5 +59,5 @@
 ## Known issues and risks
 1. `ExecuteSorterData` (non-result path), `ExecuteSorterKeys` and `ExecuteSorterRow` use the executor `Copy`, which aliases the sorter's payload (`Ephem`). After `SorterState.Reset`/`ReleaseBuffers`, or after the next spilled `ReadRow` reuses `_loadedRow`, those registers point at buffers owned by `s_bytePool` or the next row. Combined with the flag-overwrite write-through described in [memory-and-records.md](memory-and-records.md#known-issues-and-risks), this can write into a buffer another connection's sorter has rented. Unverified by repro.
 2. `PresortedInputDetector` / `CursorOrderingInfo` have no callers outside their file (verified by search).
-3. `ExecuteSorterOpen` allocates a new `SorterState` per open and scans `AOp` for `SorterRow` each time.
+3. `ExecuteSorterOpen` allocates a new `SorterState` per open and scans `AOp` for `SorterRow`/`WindowRow` each time.
 4. The inline `Opcode.Sort` handler ignores spilled runs (`RowCount == 0` after a spill makes it jump as if empty); safe only while the compiler never emits it for sorter cursors.

@@ -32,6 +32,47 @@ internal sealed partial class VdbeExecutor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void DivideOp(in Mem a, in Mem b, ref Mem res) => ArithOp(in a, in b, ref res, '/');
 
+    private static void BitwiseOp(in Mem left, in Mem right, ref Mem result, Opcode op)
+    {
+        if (((left.Flags | right.Flags) & MemFlags.Null) != 0)
+        {
+            result.SetNull();
+            return;
+        }
+
+        long a = IntVal(left);
+        long b = IntVal(right);
+        result.SetInt64(op switch
+        {
+            Opcode.BitAnd => a & b,
+            Opcode.BitOr => a | b,
+            Opcode.ShiftLeft => ShiftLeft(a, b),
+            _ => ShiftRight(a, b),
+        });
+    }
+
+    private static void BitNotOp(in Mem operand, ref Mem result)
+    {
+        if ((operand.Flags & MemFlags.Null) != 0)
+            result.SetNull();
+        else
+            result.SetInt64(~IntVal(operand));
+    }
+
+    private static long ShiftLeft(long value, long count)
+    {
+        if (count < 0)
+            return count == long.MinValue ? ShiftRight(value, long.MaxValue) : ShiftRight(value, -count);
+        return count >= 64 ? 0 : value << (int)count;
+    }
+
+    private static long ShiftRight(long value, long count)
+    {
+        if (count < 0)
+            return count == long.MinValue ? 0 : ShiftLeft(value, -count);
+        return count >= 64 ? value >> 63 : value >> (int)count;
+    }
+
     private static bool TryIntegerArith(long a, long b, char op, ref Mem res)
     {
         long r;

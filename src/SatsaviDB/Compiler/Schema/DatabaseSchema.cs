@@ -19,6 +19,7 @@ internal class DatabaseSchema
 
     public int SchemaVersion { get; private set; }
     public bool ForeignKeysEnabled { get; set; }
+    public bool RecursiveTriggers { get; set; }
     public bool WritableSchema { get; set; }
     public int StatisticsVersion { get; private set; }
 
@@ -184,12 +185,12 @@ internal class DatabaseSchema
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
     public bool HasTriggers => _triggers.Count != 0;
 
-    internal void MarkFtsTablesStale()
+    internal void MarkVirtualTablesStale()
     {
         foreach (var table in _tables.Values)
         {
-            if (table.IsFts5)
-                table.FtsIndexStale = true;
+            if (table.ContentTable != null)
+                table.ContentCacheStale = true;
         }
     }
 

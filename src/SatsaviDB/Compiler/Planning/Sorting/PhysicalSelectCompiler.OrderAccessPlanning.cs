@@ -74,25 +74,6 @@ internal static partial class PhysicalSelectCompiler
         return result;
     }
 
-    internal static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)
-    {
-        if (obExpr.Kind == ExprKind.Lit_Int)
-            return (int)obExpr.IntVal - 1;
-        if (obExpr.Kind == ExprKind.Column)
-        {
-            for (int ci = 0; ci < cols.Count; ci++)
-            {
-                var rc = cols[ci];
-                if (rc.Alias != null && SqlIdentifier.Equals(rc.Alias, obExpr.Name))
-                    return ci;
-                if (rc.Expression?.Kind == ExprKind.Column &&
-                    SqlIdentifier.Equals(rc.Expression.Name, obExpr.Name))
-                    return ci;
-            }
-        }
-        return -1;
-    }
-
     internal static bool IsBinaryColumnReference(Expr expr)
         => expr.Kind == ExprKind.Column &&
            !string.IsNullOrEmpty(expr.Name) &&

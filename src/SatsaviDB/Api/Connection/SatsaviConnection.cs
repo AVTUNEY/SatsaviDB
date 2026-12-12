@@ -97,7 +97,7 @@ public sealed partial class SatsaviConnection : IDisposable
     public bool QueryOnly { get; internal set; }
     public bool ParserTrace { get; internal set; }
     public bool CaseSensitiveLike { get; internal set; }
-    public bool RecursiveTriggers { get; internal set; }
+    public bool RecursiveTriggers => Schema.RecursiveTriggers;
     public bool WritableSchema
     {
         get => Schema.WritableSchema;
@@ -784,17 +784,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal ExecutionMemoryBudget ExecutionMemory => _executionMemory;
     internal long StorageCacheClearCount => _btree?.CacheClearCount ?? 0;
-    internal bool TryTakeCachedNextRowid(uint rootPage, out long rowid)
-    {
-        if (_nextRowidCache.TryGetValue(rootPage, out rowid))
-        {
-            _nextRowidCache[rootPage] = rowid + 1;
-            return true;
-        }
-
-        rowid = 0;
-        return false;
-    }
+    internal bool TryGetCachedNextRowid(uint rootPage, out long rowid)
+        => _nextRowidCache.TryGetValue(rootPage, out rowid);
 
     internal void NoteInsertedRowid(uint rootPage, long rowid)
     {

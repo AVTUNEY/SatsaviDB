@@ -147,7 +147,7 @@ internal static partial class PhysicalSelectCompiler
             int probeKeyReg = ctx.AllocTemp();
             CompileWithOptionalCache(inputs.HashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx, regs);
             b.AddOp3(Opcode.ProbeHashTable, inputs.HashJoinHtId![i], probeKeyReg, matchReg);
-            b.AddOp2(Opcode.IfNot, matchReg, endLabel);
+            b.AddOp2(Opcode.IsNull, matchReg, endLabel);
             frame.TopAddr[i] = b.Vdbe.NOp;
             int notExistsOp = b.AddOp3(Opcode.NotExists, cursor, nextLabel, matchReg);
             b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(inputs.InnerTableInfo[i]);
@@ -267,7 +267,7 @@ internal static partial class PhysicalSelectCompiler
                     break;
                 case InnerJoinLoopKind.HashProbe:
                     b.AddOp2(Opcode.NextHashMatch, inputs.HashJoinHtId![i], inputs.HashJoinMatchReg![i]);
-                    b.AddOp2(Opcode.If, inputs.HashJoinMatchReg[i], frame.TopAddr[i]);
+                    b.AddOp2(Opcode.NotNull, inputs.HashJoinMatchReg[i], frame.TopAddr[i]);
                     break;
             }
 

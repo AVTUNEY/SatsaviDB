@@ -211,13 +211,13 @@ internal static class QueryPlanningHelpers
 
         if (lhs.Kind == ExprKind.Function && IsComparableOperand(rhs, exactKeys))
         {
-            string exprSql = SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(lhs));
+            string exprSql = StatementSerializer.ExprToSql(lhs);
             return new WhereTerm { ColName = "", TableAlias = "", Op = op, ValueExpr = rhs, ExprSql = exprSql };
         }
 
         if (rhs.Kind == ExprKind.Function && IsComparableOperand(lhs, exactKeys))
         {
-            string exprSql = SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(rhs));
+            string exprSql = StatementSerializer.ExprToSql(rhs);
             string flippedOp = op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
             return new WhereTerm { ColName = "", TableAlias = "", Op = flippedOp, ValueExpr = lhs, Reversed = true, ExprSql = exprSql };
         }

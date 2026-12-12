@@ -95,6 +95,8 @@ internal sealed partial class VdbeExecutor
                     if (!string.IsNullOrEmpty(op.P4.Z)) _v.ZErrMsg = op.P4.Z;
                     if (op.P1 == 0)
                     {
+                        if (op.P2 == ConstraintAction.IgnoreRow)
+                            (_v.Db as global::SatsaviDB.SatsaviConnection)?.RequestRowIgnore();
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
                         if (!_v.NoAutoCommit && !inExplicit && !_statementJoinedWriteTransaction)
                         {
@@ -113,7 +115,7 @@ internal sealed partial class VdbeExecutor
                             if (commitRc != ResultCode.OK)
                             {
                                 _v.Btree?.Rollback((int)commitRc, 0);
-                                (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkFtsIndexesStale();
+                                (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkVirtualTablesStale();
                                 _v.Rc = (int)commitRc;
                                 _v.ZErrMsg = $"commit failed: {commitRc}";
                                 return StepResult.Error;
@@ -128,6 +130,15 @@ internal sealed partial class VdbeExecutor
 
                 case Opcode.Noop:
                 case Opcode.Explain:
+                    break;
+
+                case Opcode.IfTriggerIgnoredRow:
+                    if (_triggerIgnoredRow)
+                    {
+                        _triggerIgnoredRow = false;
+                        pc = op.P2;
+                        continue;
+                    }
                     break;
 
                 case Opcode.VCallStmt:
@@ -234,23 +245,23 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.BitAnd:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) & IntVal(aMem[op.P2]));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.BitAnd);
                     break;
 
                 case Opcode.BitOr:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) | IntVal(aMem[op.P2]));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.BitOr);
                     break;
 
                 case Opcode.BitNot:
-                    aMem[op.P2].SetInt64(~IntVal(aMem[op.P1]));
+                    BitNotOp(aMem[op.P1], ref aMem[op.P2]);
                     break;
 
                 case Opcode.ShiftLeft:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) << (int)(IntVal(aMem[op.P1]) & 63));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.ShiftLeft);
                     break;
 
                 case Opcode.ShiftRight:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) >> (int)(IntVal(aMem[op.P1]) & 63));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.ShiftRight);
                     break;
 
                 case Opcode.And:
@@ -265,7 +276,7 @@ internal sealed partial class VdbeExecutor
                     {
                         ref var src = ref aMem[op.P1];
                         if ((src.Flags & MemFlags.Null) != 0) aMem[op.P2].SetNull();
-                        else aMem[op.P2].SetInt64(IntVal(src) == 0 ? 1 : 0);
+                        else aMem[op.P2].SetInt64(IsTrue(src) ? 0 : 1);
                         break;
                     }
 
@@ -372,7 +383,7 @@ internal sealed partial class VdbeExecutor
                     {
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Null) != 0) break;
-                        if (IntVal(m) != 0)
+                        if (IsTrue(m))
                         {
                             pc = op.P2;
                             continue;
@@ -393,7 +404,7 @@ internal sealed partial class VdbeExecutor
                             }
                             break;
                         }
-                        if (IntVal(m) == 0)
+                        if (!IsTrue(m))
                         {
                             pc = op.P2;
                             continue;
@@ -434,9 +445,8 @@ internal sealed partial class VdbeExecutor
                         {
                             var seekOp = aOp[nextPc];
                             var cur = _v.Cursor(seekOp.P1);
-                            if (cur?.PBtCursor != null)
+                            if (cur?.PBtCursor != null && TryRowidKey(in _v.AVar[varNo], out long rid))
                             {
-                                long rid = IntVal(_v.AVar[varNo]);
                                 var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
                                 bool exists = rc2 == ResultCode.OK && pRes == 0;
                                 InvalidateCursorRowCache(cur);
@@ -1054,6 +1064,26 @@ internal sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.WindowRow:
+                    ExecuteWindowRow(in op, (WindowRowSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowFrame:
+                    ExecuteWindowFrame(in op, (WindowFrameSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowFrameOffset:
+                    ExecuteWindowFrameOffset(in op, aMem);
+                    break;
+
+                case Opcode.WindowAggregate:
+                    ExecuteWindowAggregate(in op, (WindowAggregateSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowValue:
+                    ExecuteWindowValue(in op, (WindowValueSpec)op.P4.P!, aMem);
+                    break;
+
                 case Opcode.MovingSumRowsResult:
                     {
                         if (op.P4.P is MovingSumRowsSpec spec)
@@ -1636,7 +1666,7 @@ internal sealed partial class VdbeExecutor
                         if ((m.Flags & MemFlags.Null) != 0)
                             result = op.P3 != 0;
                         else
-                            result = IntVal(m) != 0;
+                            result = IsTrue(m);
                         if (op.P4.I != 0) result = !result;
                         aMem[op.P2].SetInt64(result ? 1 : 0);
                         break;

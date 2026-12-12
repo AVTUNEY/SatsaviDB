@@ -61,5 +61,5 @@
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **NULLS FIRST/LAST ignored.** `ORDER BY n NULLS LAST` returns the NULL row first with and without an index. `OrderByItem.NullsLast` is copied by `QueryOptimizer` and `Binder` but no sorter setup or order check reads it. Wider than planning, but every planner order check would also need it.
+- NULLS FIRST/LAST never reaches the planner for a plain SELECT, UPDATE or DELETE: the parser turns `x NULLS LAST` into `x IS NULL, x` (`NullsOrdering`, [../compiler/select.md](../compiler/select.md)), so such a query always sorts even when an index could serve it.
 - **`LiteralExprComparer` vs index order.** Strings are compared with `string.CompareOrdinal` (UTF-16), the index uses byte order of UTF-8; supplementary characters vs U+E000..U+FFFF can sort differently. Unverified at runtime.

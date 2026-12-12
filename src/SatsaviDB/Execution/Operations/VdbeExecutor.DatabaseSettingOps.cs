@@ -18,7 +18,7 @@ internal sealed partial class VdbeExecutor
             case "parser_trace": connection.ParserTrace = value; break;
             case "case_sensitive_like": connection.CaseSensitiveLike = value; break;
             case "writable_schema": connection.WritableSchema = value; break;
-            case "recursive_triggers": connection.RecursiveTriggers = value; break;
+            case "recursive_triggers": connection.SetRecursiveTriggers(value); break;
             case "read_uncommitted": connection.ReadUncommitted = value; break;
             case "defer_foreign_keys": connection.DeferForeignKeys = value; break;
             case "foreign_keys": connection.SetForeignKeysEnabled(value); break;

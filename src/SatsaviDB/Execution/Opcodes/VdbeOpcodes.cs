@@ -20,6 +20,7 @@ internal static class ConstraintAction
     internal const int Abort = 0;
     internal const int Fail = 1;
     internal const int Rollback = 2;
+    internal const int IgnoreRow = 3;
 }
 
 internal enum Opcode
@@ -328,6 +329,12 @@ internal enum Opcode
     RowidListRead = 378,
     PatchRecord = 379,
     AggSkipsBareColumns = 380,
+    IfTriggerIgnoredRow = 381,
+    WindowRow = 382,
+    WindowFrame = 383,
+    WindowFrameOffset = 384,
+    WindowAggregate = 385,
+    WindowValue = 386,
 }
 
 internal enum P4Type : sbyte
@@ -356,4 +363,5 @@ internal enum P4Type : sbyte
     TableAggSpec = -21,
     MovingSumRowsSpec = -22,
     LagLeadDiffRowsSpec = -23,
+    WindowOperatorSpec = -24,
 }

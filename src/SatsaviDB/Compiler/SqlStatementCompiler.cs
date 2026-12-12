@@ -33,7 +33,7 @@ internal static class SqlStatementCompiler
         {
             case Select sel:
                 List<string?>? names = DerivedTableColumns.OutputNameOverrides(sel, schema);
-                PhysicalPlanCompiler.Compile(sel, b, schema, pool, caseSensitiveLike);
+                PhysicalPlanCompiler.Compile(LimitedAggregate.Separate(sel), b, schema, pool, caseSensitiveLike);
                 ApplyResultColumnNames(names, b);
                 break;
             case InsertStmt ins:

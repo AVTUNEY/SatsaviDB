@@ -40,6 +40,7 @@ internal static partial class DmlCompiler
             : null;
         CheckInsertValueCount(ins, targets, selectSql, schema);
 
+        CheckUpsertTarget(ins, table, schema);
         var insert = new InsertCompilation(ins, table, targets, b, schema);
         insert.OpenCursors();
 
@@ -57,16 +58,7 @@ internal static partial class DmlCompiler
         }
         else if (selectSql != null)
         {
-            b.AllocCursor(InsertSourceCursor + 1);
-            b.AddOp2(Opcode.OpenEphemeral, InsertSourceCursor, targets.Count);
-            b.AddOp4Str(Opcode.SubQueryEval, InsertSourceCursor, 0, 0, selectSql);
-            int endLabel = b.MakeLabel();
-            b.AddOp2(Opcode.Rewind, InsertSourceCursor, endLabel);
-            int loopTop = b.Vdbe.NOp;
-            insert.EmitRow((target, register) =>
-                b.AddOp3(Opcode.Column, InsertSourceCursor, target, register));
-            b.AddOp2(Opcode.Next, InsertSourceCursor, loopTop);
-            b.ResolveLabel(endLabel);
+            EmitInsertSelectLoop(selectSql, targets.Count, b, insert.EmitRow);
         }
 
         insert.EmitSequenceStore();
@@ -75,24 +67,109 @@ internal static partial class DmlCompiler
         SetReturningColumnNames(b, ins.Returning, table);
     }
 
-    private static void CompileInsertIntoView(InsertStmt ins, TableInfo table, VdbeBuilder b, DatabaseSchema schema)
+    private static void EmitInsertSelectLoop(
+        string selectSql, int columnCount, VdbeBuilder b, Action<Action<int, int>> emitRow)
     {
+        b.AllocCursor(InsertSourceCursor + 1);
+        b.AddOp2(Opcode.OpenEphemeral, InsertSourceCursor, columnCount);
+        b.AddOp4Str(Opcode.SubQueryEval, InsertSourceCursor, 0, 0, selectSql);
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, InsertSourceCursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+        emitRow((position, register) => b.AddOp3(Opcode.Column, InsertSourceCursor, position, register));
+        b.AddOp2(Opcode.Next, InsertSourceCursor, loopTop);
+        b.ResolveLabel(endLabel);
+    }
+
+    private static void CompileInsertIntoView(InsertStmt ins, TableInfo view, VdbeBuilder b, DatabaseSchema schema)
+    {
+        var targets = ins.DefaultValues ? new List<int>() : ResolveInsertTargets(ins, view);
+        string? selectSql = ins.SelectSource != null
+            ? StatementSerializer.SelectWithCtesToSql(ins.Ctes, ins.SelectSource)
+            : null;
+        CheckInsertValueCount(ins, targets, selectSql, schema);
         var ctx = new CompileContext { Builder = b, Schema = schema };
-        int nViewCols = table.Columns.Count > 0 ? table.Columns.Count
-            : (ins.Columns?.Count > 0 ? ins.Columns.Count : ins.Values?.FirstOrDefault()?.Count ?? 0);
-        if (ins.Values != null)
+        if (selectSql == null && ins.Ctes is { Count: > 0 })
+            SetupDmlCtes(ins.Ctes, ctx, b, schema, 200);
+        int columnCount = view.Columns.Count;
+        int rowBase = ctx.AllocTemp(columnCount);
+
+        void EmitViewRow(Action<int, int> loadValue)
+        {
+            for (int i = 0; i < columnCount; i++)
+                b.AddOp2(Opcode.Null, 0, rowBase + i);
+            for (int position = 0; position < targets.Count; position++)
+            {
+                if (targets[position] != ExplicitRowidTarget)
+                    loadValue(position, rowBase + targets[position]);
+            }
+
+            int rowDone = b.MakeLabel();
+            TriggerCompiler.EmitTriggers(view, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b, rowDone,
+                newRowBase: rowBase, nCols: columnCount);
+            b.ResolveLabel(rowDone);
+        }
+
+        if (ins.DefaultValues)
+        {
+            EmitViewRow(static (_, _) => { });
+        }
+        else if (ins.Values != null)
         {
             foreach (var row in ins.Values)
-            {
-                int newReg = ctx.AllocTemp(Math.Max(nViewCols, row.Count));
-                for (int ci = 0; ci < row.Count; ci++)
-                    ExprCompiler.Compile(row[ci], newReg + ci, ctx);
-                TriggerCompiler.EmitTriggers(table, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b,
-                    newRowBase: newReg, nCols: Math.Max(nViewCols, row.Count));
-            }
+                EmitViewRow((position, register) => ExprCompiler.Compile(row[position], register, ctx));
         }
+        else if (selectSql != null)
+        {
+            EmitInsertSelectLoop(selectSql, targets.Count, b, EmitViewRow);
+        }
+
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+    }
+
+    private static bool HasUpsertTarget(InsertStmt ins) => ins.UpsertConflictCols is { Count: > 0 };
+
+    private static bool UpsertTargetIsRowid(InsertStmt ins, string keyName)
+        => ins.UpsertConflictCols!.Count == 1 &&
+           (SqlIdentifier.Equals(ins.UpsertConflictCols[0], keyName) || IsRowidName(ins.UpsertConflictCols[0]));
+
+    private static bool UpsertTargetIsIndex(InsertStmt ins, IndexInfo index)
+    {
+        var target = ins.UpsertConflictCols!;
+        if (!index.Unique || index.Columns.Count != target.Count)
+            return false;
+        foreach (string column in index.Columns)
+        {
+            if (!target.Exists(name => SqlIdentifier.Equals(name, column)))
+                return false;
+        }
+
+        return index.WhereExpr == null ||
+               (ins.UpsertConflictWhere != null && ExpressionText.Same(index.WhereExpr, ins.UpsertConflictWhere));
+    }
+
+    private static void CheckUpsertTarget(InsertStmt ins, TableInfo table, DatabaseSchema schema)
+    {
+        if (!HasUpsertTarget(ins))
+            return;
+        foreach (string column in ins.UpsertConflictCols!)
+        {
+            if (table.ColumnIndex(column) < 0 && (table.WithoutRowid || !IsRowidName(column)))
+                throw new SatsaviException($"no such column: {column}");
+        }
+
+        int rowidAlias = RowidAliasColumn(table);
+        if (!table.WithoutRowid &&
+            UpsertTargetIsRowid(ins, rowidAlias >= 0 ? table.Columns[rowidAlias].Name : "rowid"))
+            return;
+        foreach (var index in schema.IndexesForTable(table))
+        {
+            if (UpsertTargetIsIndex(ins, index))
+                return;
+        }
+
+        throw new SatsaviException("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
     }
 
     private static string QualifiedTableName(string? schemaName, string tableName)
@@ -195,6 +272,13 @@ internal static partial class DmlCompiler
 
     private static bool IsIntegerPrimaryKey(ColumnInfo col)
         => PhysicalSelectCompiler.IsIntegerPrimaryKey(col);
+
+    private static int RowidConflictCode(TableInfo table)
+    {
+        if (table.IsRTree)
+            return (int)ResultCode.Constraint;
+        return RowidAliasColumn(table) >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
+    }
 
     private static int RowidAliasColumn(TableInfo table)
         => SchemaObjectFactory.RowidAliasColumn(table);

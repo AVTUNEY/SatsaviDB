@@ -14,7 +14,7 @@ internal static partial class PhysicalSelectCompiler
         var b = tail.Builder;
         var ctx = tail.CompileCtx;
 
-        var havingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
+        var havingMap = new Dictionary<string, int>(ExpressionText.Comparer);
         var havingExprMap = new Dictionary<Expr, int>();
         foreach (var (ci, _, _, _, _) in tail.AggInfoList)
         {

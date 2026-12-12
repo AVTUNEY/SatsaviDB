@@ -7,7 +7,8 @@ and the window-name dictionary pool. Simple SELECT planning and code
 generation are in `Compiler/Planning/` (separate doc).
 
 **Folder / namespace.** `src/SatsaviDB/Compiler/Select/`
-(`CompoundSelectCompiler.cs`, `SelectCompilerFacade.cs`,
+(`CompoundSelectCompiler.cs`, `CompoundOrdering.cs`, `ResultCollations.cs`,
+`NullsOrdering.cs`, `LimitedAggregate.cs`, `SelectCompilerFacade.cs`,
 `SelectQueryNormalizer.cs`, `WindowDictionaryPool.cs`), namespace
 `SatsaviDB.Compiler`.
 
@@ -19,7 +20,7 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
 (Planning) when `Select.Prior != null` and the planner rejected the query.
 `SelectNormalizer` is called from `PhysicalPlanCompiler.TryCompile`.
 `WindowDictionaryPool` is used by
-`PhysicalSelectCompiler.ResolveWindowNames` (Planning).
+`WindowSpecResolver` (binding.md).
 
 ## Invariants
 
@@ -48,9 +49,23 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
   branches, each replaced once. Rows a UNION branch dedups out of the
   accumulated list move into the new list, which then owns them; the old
   list is cleared without returning them to the pool.
-- ORDER BY terms are resolved to output column positions with
-  `PhysicalSelectCompiler.ResolveCompoundOrderByCol` against the first
-  branch.
+- The number and names of output columns come from the first branch with `*`
+  expanded (`CompoundSelectCompiler.OutputNames`).
+- ORDER BY terms (`CompoundOrdering`): an ordinal, an output name, or an
+  expression equal to a result column of any branch, leftmost first; anything
+  else fails with SQLite's "ORDER BY term ..." messages. The collation is the
+  term's COLLATE, else the collation of the leftmost branch that has one
+  (`ResultCollations`; a plain column always has one). Reversed NULL placement
+  adds an `IS NULL` sort key.
+- A plain SELECT has no NULLS FIRST/LAST after parsing: `NullsOrdering.Expand`
+  turns `x NULLS LAST` into `x IS NULL, x` and `x DESC NULLS FIRST` into
+  `x IS NULL DESC, x DESC`, resolving ordinals and aliases first. An ordinal over
+  `*` waits for `SelectNormalizer.ResolveOrdinalsOverStar`.
+- An aggregate without GROUP BY returns one row, which the aggregate emitters
+  produce without reading LIMIT. `LimitedAggregate.Separate` drops a LIMIT that
+  keeps the row and otherwise moves LIMIT/OFFSET to an outer SELECT.
+- Derived tables, views and CTEs give their columns the collation of the
+  defining expression (`ResultCollations`, `MetadataCompiler.ApplyResultTypes`).
 
 - Every branch is serialized with the compound's CTEs
   (`StatementSerializer.SelectBranchToSql(branch, rightmost.Ctes)`), so a
@@ -106,6 +121,7 @@ issue). Tested by `tests/SatsaviDB.Tests/Execution/WindowDictionaryPoolTests.cs`
 ## Tests
 
 `tests/SatsaviDB.Tests/Sql/CompoundSelectTests.cs`, `WithTiesTests.cs`,
+`OrderByNullsAndCollationDifferentialTests.cs`, `CorrelatedSubqueryDifferentialTests.cs`,
 `LimitPushdownTests.cs`, `QueryTests.cs`;
 `tests/SatsaviDB.Tests/Compiler/SelectPipelineTests.cs`,
 `PhysicalPlanCompilerTests.cs` (uses the `SelectCompiler` facade);
@@ -129,10 +145,9 @@ All "observed" items were reproduced with the built library.
 - The general path round-trips branches through SQL text and re-prepares
   them at run time; correlated references from a branch to an outer query
   cannot be resolved there.
-- Compound ORDER BY honors only DESC flags (`descFlags`); NULLS FIRST/LAST
-  and COLLATE on ORDER BY terms are not passed to the sorter in the general
-  path (Unverified result impact; `ORDER BY 1` with a `COLLATE NOCASE`
-  branch returned `X, x, y`, which matches binary order).
+- UNION, INTERSECT and EXCEPT compare rows with BINARY collation:
+  `SELECT x FROM n UNION SELECT 'a'` over a NOCASE column keeps `A` and `a`
+  (SQLite keeps one).
 - The rightmost `Select` is mutated during compilation (ORDER BY/LIMIT
   nulled and restored); an exception in between leaves the AST modified.
   Unverified: whether any caller reuses the AST after a failed compile.

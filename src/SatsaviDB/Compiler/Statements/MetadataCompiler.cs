@@ -35,22 +35,16 @@ internal static class MetadataCompiler
         var table = SchemaObjectFactory.CreateVirtualTable(cvt, sql)
             ?? throw new SatsaviException($"no such module: {cvt.ModuleName}", ResultCode.Error);
 
-        if (table.IsRTree)
-        {
-            table.Sql = null;
-            schema.AddTable(table);
-            b.AddOp0(Opcode.Halt);
-            b.SetNumCols(0);
-            return;
-        }
-
         TableInfo? content = null;
-        if (table.IsFts5)
+        if (table.ContentTable != null)
         {
-            if (schema.FindTable(table.FtsContentTable!) != null || schema.FindIndex(table.FtsContentTable!, "main") != null)
-                throw new SatsaviException($"table {table.FtsContentTable} already exists", ResultCode.Error);
-            string contentSql = SchemaObjectFactory.FtsContentTableSql(table.FtsContentTable!, table.Columns.Count - 1);
-            content = new TableInfo { Name = table.FtsContentTable!, Sql = contentSql, PkColumnIndex = 0 };
+            if (schema.FindTable(table.ContentTable) != null || schema.FindIndex(table.ContentTable, "main") != null)
+            {
+                string shownName = table.IsRTree ? $"\"{table.ContentTable}\"" : table.ContentTable;
+                throw new SatsaviException($"table {shownName} already exists", ResultCode.Error);
+            }
+            string contentSql = SchemaObjectFactory.ContentTableSql(table.ContentTable, table.Columns.Count - 1);
+            content = new TableInfo { Name = table.ContentTable, Sql = contentSql, PkColumnIndex = 0 };
             content.Columns.Add(new ColumnInfo { Name = "id", TypeName = "INTEGER", PrimaryKey = true, IsRowidAlias = true, Index = 0 });
             for (int i = 1; i < table.Columns.Count; i++)
                 content.Columns.Add(new ColumnInfo { Name = "c" + (i - 1), Index = i });
@@ -211,6 +205,17 @@ internal static class MetadataCompiler
         {
             for (int i = 0; i < expanded.Count; i++)
                 ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i, ResultAffinity = ResultColumnAffinity(subSel, i, schema) });
+            ApplyResultCollations(ti, subSel, schema!, visibleCtes);
+            return ti;
+        }
+
+        if (columnNames is { Count: > 0 } && HasStarColumn(branch))
+        {
+            List<string> declared = DerivedTableColumns.UniqueNames(columnNames);
+            for (int idx = 0; idx < declared.Count; idx++)
+                ti.Columns.Add(new ColumnInfo { Name = declared[idx], Index = idx });
+            if (schema != null)
+                ApplyResultCollations(ti, subSel, schema, visibleCtes);
             return ti;
         }
 
@@ -227,13 +232,27 @@ internal static class MetadataCompiler
         names = DerivedTableColumns.UniqueNames(names);
         for (int idx = 0; idx < names.Count; idx++)
             ti.Columns.Add(new ColumnInfo { Name = names[idx], Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
+        if (schema != null)
+            ApplyResultCollations(ti, subSel, schema, visibleCtes);
         return ti;
     }
 
-    internal static void ApplyResultAffinities(TableInfo table, Select body, DatabaseSchema schema)
+    private static bool HasStarColumn(Select select)
+        => select.Columns.Exists(static column => column.IsStar || column.Expression?.Kind == ExprKind.Star);
+
+    internal static void ApplyResultTypes(
+        TableInfo table, Select body, DatabaseSchema schema, IReadOnlyList<CteDefinition>? visibleCtes)
     {
         for (int i = 0; i < table.Columns.Count; i++)
             table.Columns[i].ResultAffinity = ResultColumnAffinity(body, i, schema);
+        ApplyResultCollations(table, body, schema, visibleCtes);
+    }
+
+    private static void ApplyResultCollations(
+        TableInfo table, Select body, DatabaseSchema schema, IReadOnlyList<CteDefinition>? visibleCtes)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+            table.Columns[i].Collation = ResultCollations.ColumnCollation(body, i, schema, visibleCtes);
     }
 
     internal static Affinity ResultColumnAffinity(Select subSel, int column, DatabaseSchema? schema)

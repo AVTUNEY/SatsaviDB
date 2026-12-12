@@ -35,21 +35,16 @@ internal static partial class DmlCompiler
                 for (int ci = 0; ci < nCols2; ci++)
                     b.AddOp3(Opcode.Column, viewCur, ci, oldReg + ci);
                 ctx2.Tables.Add((del.Table, table, viewCur));
+                int rowDone = b.MakeLabel();
                 if (del.Where != null)
                 {
                     int condReg = ctx2.AllocTemp();
                     ExprCompiler.Compile(del.Where, condReg, ctx2);
-                    int skipLbl = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
-                        oldRowBase: oldReg, nCols: nCols2);
-                    b.ResolveLabel(skipLbl);
+                    b.AddOp2(Opcode.IfNot, condReg, rowDone);
                 }
-                else
-                {
-                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
-                        oldRowBase: oldReg, nCols: nCols2);
-                }
+                TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b, rowDone,
+                    oldRowBase: oldReg, nCols: nCols2);
+                b.ResolveLabel(rowDone);
                 b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
                 b.ResolveLabel(viewEnd);
                 b.AddOp0(Opcode.Halt);
@@ -98,19 +93,7 @@ internal static partial class DmlCompiler
 
         void EmitDeleteRow(int rowCursor)
         {
-            if (del.Returning != null && del.Returning.Count > 0)
-            {
-                int nFullCols2 = table?.Columns.Count ?? 1;
-                int colsBase2 = ctx.AllocTemp(Math.Max(nFullCols2, 1));
-                int ridReg3 = ctx.AllocTemp();
-                b.AddOp2(Opcode.Rowid, rowCursor, ridReg3);
-                for (int ci2 = 0; ci2 < nFullCols2; ci2++)
-                    ExprCompiler.EmitTableColumnRead(b, rowCursor, ci2, table, colsBase2 + ci2);
-                if (table != null)
-                    EmitGeneratedColumns(table, colsBase2, del.Table, ctx, virtualOnly: true);
-                EmitReturningFromRegs(del.Returning, colsBase2, nFullCols2, ridReg3, table, ctx, b);
-            }
-
+            int rowSkipped = b.MakeLabel();
             int nOldCols = table?.Columns.Count ?? 1;
             int delOldBase = ctx.AllocTemp(nOldCols);
             for (int ci2 = 0; ci2 < nOldCols; ci2++)
@@ -119,8 +102,10 @@ internal static partial class DmlCompiler
                 EmitGeneratedColumns(table, delOldBase, del.Table, ctx, virtualOnly: true);
             int rowidForFk2 = ctx.AllocTemp();
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
-            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.Before, schema, b, rowSkipped,
                 oldRowBase: delOldBase, nCols: nOldCols);
+            if (!ti.IsFts5 && !ti.IsRTree && schema.TriggersForTable(ti, TriggerEvent.Delete, TriggerTiming.Before).Any())
+                b.AddOp3(Opcode.NotExists, rowCursor, rowSkipped, rowidForFk2);
             var foreignKeys = schema.ForeignKeysEnabled && table != null && IsReferencedByForeignKey(del.Table, schema)
                 ? new ForeignKeyEmitter(b, ctx, schema)
                 : null;
@@ -133,8 +118,11 @@ internal static partial class DmlCompiler
             b.AddOp1(Opcode.Delete, rowCursor);
             foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);
             foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: false, onDelete: true, null);
-            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.After, schema, b,
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.After, schema, b, rowSkipped,
                 oldRowBase: delOldBase, nCols: nOldCols);
+            if (del.Returning is { Count: > 0 })
+                EmitReturningFromRegs(del.Returning, delOldBase, nOldCols, rowidForFk2, table, ctx, b);
+            b.ResolveLabel(rowSkipped);
         }
 
         if (delNeedsSort)
@@ -185,7 +173,7 @@ internal static partial class DmlCompiler
 
             int delRid = ctx.AllocTemp();
             b.AddOp3(Opcode.SorterData, delSorterCur, delRid, 1);
-            b.AddOp3(Opcode.SeekRowid, cursor, sortEndLabel, delRid);
+            b.AddOp3(Opcode.SeekRowid, cursor, sortSkipLabel, delRid);
             EmitDeleteRow(cursor);
             b.ResolveLabel(sortSkipLabel);
 

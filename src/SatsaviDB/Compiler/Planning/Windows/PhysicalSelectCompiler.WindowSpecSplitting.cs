@@ -17,12 +17,11 @@ internal static partial class PhysicalSelectCompiler
             select.GroupBy is { Count: > 0 } || select.Having != null || select.WithTies)
             return;
 
-        ResolveSplitWindowNames(select);
         var groups = GroupWindowFunctionsBySpec(select);
         if (groups.Count == 0 || !NeedsWindowSplit(select, groups.Count) || !CanSplitWindowSpecs(select))
             return;
 
-        var columns = ExpandSplitResultColumns(select, schema);
+        var columns = ExpandStarColumns(select, schema, select.Ctes);
         if (columns == null)
             return;
 
@@ -104,7 +103,7 @@ internal static partial class PhysicalSelectCompiler
             foreach (var column in select.Columns)
             {
                 if (column.Expression != null &&
-                    SqlIdentifier.Equals(StatementSerializer.ExprToSql(column.Expression), key))
+                    ExpressionText.Same(StatementSerializer.ExprToSql(column.Expression), key))
                 {
                     matchesResult = true;
                     break;
@@ -136,22 +135,6 @@ internal static partial class PhysicalSelectCompiler
         return HasColumnOutsideWindow(expr.LeftExpr);
     }
 
-    private static void ResolveSplitWindowNames(Select select)
-    {
-        if (select.WindowDefs is not { Count: > 0 })
-            return;
-        var named = new Dictionary<string, WindowSpec>(SqlIdentifier.Comparer);
-        foreach (var (name, spec) in select.WindowDefs)
-            named[name] = spec;
-        foreach (var column in select.Columns)
-            ResolveWindowNames(column.Expression, named);
-        if (select.OrderBy != null)
-        {
-            foreach (var item in select.OrderBy)
-                ResolveWindowNames(item.Expr, named);
-        }
-    }
-
     private static List<List<Expr>> GroupWindowFunctionsBySpec(Select select)
     {
         var functions = new List<Expr>();
@@ -164,7 +147,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var groups = new List<List<Expr>>();
-        var byKey = new Dictionary<string, List<Expr>>(SqlIdentifier.Comparer);
+        var byKey = new Dictionary<string, List<Expr>>(ExpressionText.Comparer);
         foreach (var function in functions)
         {
             string key = WindowPartitionAndOrderKey(function.Over!);
@@ -196,7 +179,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 text.Append(StatementSerializer.ExprToSql(item.Expr))
                     .Append(item.Desc ? " DESC" : "")
-                    .Append(item.NullsLast ? " NULLS LAST," : ",");
+                    .Append(item.ReversesNulls ? " NULLS REVERSED," : ",");
             }
         }
         return text.ToString();
@@ -264,7 +247,11 @@ internal static partial class PhysicalSelectCompiler
         return ContainsSubquery(over.FrameStartOffset) || ContainsSubquery(over.FrameEndOffset);
     }
 
-    private static List<ResultColumn>? ExpandSplitResultColumns(Select select, DatabaseSchema schema)
+    internal static bool HasStarColumn(List<ResultColumn> columns)
+        => columns.Exists(static column => column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star);
+
+    internal static List<ResultColumn>? ExpandStarColumns(
+        Select select, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes)
     {
         var columns = new List<ResultColumn>(select.Columns.Count);
         foreach (var column in select.Columns)
@@ -285,7 +272,7 @@ internal static partial class PhysicalSelectCompiler
                 string? sourceName = item.Alias ?? item.TableName ?? item.FuncName;
                 if (qualifier != null && !SqlIdentifier.Equals(sourceName, qualifier))
                     continue;
-                var names = DerivedTableColumns.SourceColumns(item, schema, select.Ctes);
+                var names = DerivedTableColumns.SourceColumns(item, schema, ctes);
                 if (names == null || sourceName == null)
                     return null;
                 foreach (var name in names)

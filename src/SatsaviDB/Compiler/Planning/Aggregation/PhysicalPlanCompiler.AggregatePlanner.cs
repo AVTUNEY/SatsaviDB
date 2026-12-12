@@ -352,7 +352,7 @@ internal static partial class PhysicalPlanCompiler
             var groupKeyResultColumns = new int[select.GroupBy.Count];
             Array.Fill(groupKeyResultColumns, -1);
             var funcs = new List<GroupAggFuncSpec>();
-            var singleArgSlots = new Dictionary<string, int>(SqlIdentifier.Comparer);
+            var singleArgSlots = new Dictionary<string, int>(ExpressionText.Comparer);
             int argSlotCount = 0;
 
             for (int i = 0; i < select.Columns.Count; i++)
@@ -444,7 +444,7 @@ internal static partial class PhysicalPlanCompiler
             string exprSql = StatementSerializer.ExprToSql(expr);
             for (int i = 0; i < select.GroupBy!.Count; i++)
             {
-                if (SqlIdentifier.Equals(exprSql, StatementSerializer.ExprToSql(select.GroupBy[i])))
+                if (ExpressionText.Same(exprSql, StatementSerializer.ExprToSql(select.GroupBy[i])))
                     return i;
             }
 
@@ -488,7 +488,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 var projection = select.Columns[i].Expression;
                 if (projection != null &&
-                    SqlIdentifier.Equals(orderSql, StatementSerializer.ExprToSql(projection)))
+                    ExpressionText.Same(orderSql, StatementSerializer.ExprToSql(projection)))
                 {
                     return i;
                 }

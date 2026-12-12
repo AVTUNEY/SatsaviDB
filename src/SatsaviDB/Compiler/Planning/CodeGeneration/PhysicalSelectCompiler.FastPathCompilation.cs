@@ -598,8 +598,8 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         string caseSql = StatementSerializer.ExprToSql(caseExpr);
-        if (!SqlIdentifier.Equals(StatementSerializer.ExprToSql(sel.GroupBy[0]), caseSql) ||
-            !SqlIdentifier.Equals(StatementSerializer.ExprToSql(sel.OrderBy[0].Expr), caseSql))
+        if (!ExpressionText.Same(StatementSerializer.ExprToSql(sel.GroupBy[0]), caseSql) ||
+            !ExpressionText.Same(StatementSerializer.ExprToSql(sel.OrderBy[0].Expr), caseSql))
             return false;
 
         var table = ctx.Tables[0].Table;

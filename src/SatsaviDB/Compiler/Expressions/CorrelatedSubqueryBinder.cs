@@ -10,6 +10,8 @@ internal static class CorrelatedSubqueryBinder
     {
         public readonly List<(string Name, TableInfo? Table)> Sources = new();
         public readonly HashSet<string> ResultAliases = new(SqlIdentifier.Comparer);
+        public List<FromItem>? DerivedSources;
+        public List<List<string>>? DerivedColumns;
         public bool HasOpenSource;
     }
 
@@ -23,6 +25,7 @@ internal static class CorrelatedSubqueryBinder
             TableName = node.TableName;
             VarNumber = node.VarNumber;
             VarName = node.VarName;
+            Collation = node.Collation;
         }
 
         public Expr Node { get; }
@@ -31,6 +34,7 @@ internal static class CorrelatedSubqueryBinder
         public string? TableName { get; }
         public int VarNumber { get; }
         public string? VarName { get; }
+        public string? Collation { get; }
 
         public void Restore()
         {
@@ -39,6 +43,7 @@ internal static class CorrelatedSubqueryBinder
             Node.TableName = TableName;
             Node.VarNumber = VarNumber;
             Node.VarName = VarName;
+            Node.Collation = Collation;
         }
     }
 
@@ -49,8 +54,9 @@ internal static class CorrelatedSubqueryBinder
         public CompileContext Outer { get; }
         public List<SavedExpr> Saved { get; } = new();
         public List<Expr> Arguments { get; } = new();
-        public Dictionary<string, int> ArgumentByKey { get; } = new(SqlIdentifier.Comparer);
+        public Dictionary<string, int> ArgumentByKey { get; } = new(ExpressionText.Comparer);
         public HashSet<string> CteNames { get; } = new(SqlIdentifier.Comparer);
+        public List<CteDefinition> Ctes { get; } = new();
         public bool IncludeTopPrior { get; init; } = true;
     }
 
@@ -86,6 +92,7 @@ internal static class CorrelatedSubqueryBinder
             foreach (var cte in select.Ctes)
             {
                 state.CteNames.Add(cte.Name);
+                state.Ctes.Add(cte);
                 RewriteSelect(cte.Body, scopes, state);
             }
         }
@@ -101,7 +108,7 @@ internal static class CorrelatedSubqueryBinder
             if (table != null && (table.IsView || state.CteNames.Contains(from.TableName!) || state.Outer.CteDefs.ContainsKey(from.TableName!)))
                 table = null;
             if (table == null)
-                scope.HasOpenSource = true;
+                (scope.DerivedSources ??= new List<FromItem>()).Add(from);
             if (name != null)
                 scope.Sources.Add((name, table));
         }
@@ -172,14 +179,14 @@ internal static class CorrelatedSubqueryBinder
         switch (expr.Kind)
         {
             case ExprKind.Column:
-                if (expr.Name != null && !ResolvesInside(expr.TableName, expr.Name, scopes) &&
+                if (expr.Name != null && !ResolvesInside(expr.TableName, expr.Name, scopes, state) &&
                     ResolvesOutside(expr.TableName, expr.Name, state.Outer))
                 {
                     BindArgument(expr, new Expr { Kind = ExprKind.Column, TableName = expr.TableName, Name = expr.Name }, state);
                 }
                 return;
             case ExprKind.Rowid:
-                if (expr.TableName != null && !ResolvesInside(expr.TableName, null, scopes) &&
+                if (expr.TableName != null && !ResolvesInside(expr.TableName, null, scopes, state) &&
                     ResolvesOutside(expr.TableName, null, state.Outer))
                 {
                     BindArgument(expr, new Expr { Kind = ExprKind.Rowid, TableName = expr.TableName }, state);
@@ -190,9 +197,15 @@ internal static class CorrelatedSubqueryBinder
                 return;
         }
 
+        Expr? collationSource = ImplicitCollationSource(expr);
+        string? implicitCollation = collationSource == null
+            ? null
+            : ExprCompiler.GetOrderByCollation(collationSource, state.Outer);
         if (expr.Args != null)
             foreach (var arg in expr.Args)
                 RewriteExpr(arg, scopes, state);
+        if (implicitCollation != null && collationSource!.Kind == ExprKind.Variable)
+            collationSource.Collation = implicitCollation;
         RewriteExpr(expr.LeftExpr, scopes, state);
         RewriteExpr(expr.Filter, scopes, state);
         RewriteWindow(expr.Over, scopes, state);
@@ -200,7 +213,40 @@ internal static class CorrelatedSubqueryBinder
             RewriteSelect(expr.SubSelect, scopes, state);
     }
 
-    private static bool ResolvesInside(string? tableName, string? columnName, List<SourceScope> scopes)
+    private static Expr? ImplicitCollationSource(Expr expr)
+    {
+        bool compares = expr.Kind is ExprKind.In_List or ExprKind.In_Select or ExprKind.Between ||
+            (expr.Kind == ExprKind.Binary && expr.Name is "=" or "!=" or "<" or "<=" or ">" or ">=" or "IS" or "IS NOT");
+        if (!compares || expr.Args!.Exists(static arg => arg.Collation != null))
+            return null;
+        if (expr.Args[0].Kind == ExprKind.Column)
+            return expr.Args[0];
+        return expr.Kind == ExprKind.Binary && expr.Args[1].Kind == ExprKind.Column ? expr.Args[1] : null;
+    }
+
+    private static void LoadDerivedColumns(SourceScope scope, RewriteState state)
+    {
+        if (scope.DerivedSources == null || scope.DerivedColumns != null)
+            return;
+
+        scope.DerivedColumns = new List<List<string>>(scope.DerivedSources.Count);
+        foreach (FromItem source in scope.DerivedSources)
+        {
+            List<string>? columns = source.FuncName == null
+                ? DerivedTableColumns.SourceColumns(source, state.Outer.Schema, state.Ctes)
+                : null;
+            if (columns == null)
+                scope.HasOpenSource = true;
+            else
+                scope.DerivedColumns.Add(columns);
+        }
+    }
+
+    private static bool IsDerivedColumn(SourceScope scope, string columnName)
+        => scope.DerivedColumns != null &&
+           scope.DerivedColumns.Exists(columns => columns.Exists(name => SqlIdentifier.Equals(name, columnName)));
+
+    private static bool ResolvesInside(string? tableName, string? columnName, List<SourceScope> scopes, RewriteState state)
     {
         for (int i = scopes.Count - 1; i >= 0; i--)
         {
@@ -210,13 +256,12 @@ internal static class CorrelatedSubqueryBinder
                 foreach (var (name, _) in scope.Sources)
                     if (SqlIdentifier.Equals(name, tableName))
                         return true;
-                foreach (var (_, table) in scope.Sources)
-                    if (table != null && SqlIdentifier.Equals(table.Name, tableName))
-                        return true;
                 continue;
             }
 
-            if (scope.HasOpenSource || IsRowidName(columnName!) && scope.Sources.Count > 0)
+            LoadDerivedColumns(scope, state);
+            if (scope.HasOpenSource || IsRowidName(columnName!) && scope.Sources.Count > 0 ||
+                IsDerivedColumn(scope, columnName!))
                 return true;
             foreach (var (_, table) in scope.Sources)
                 if (table != null && table.ColumnIndex(columnName!) >= 0)

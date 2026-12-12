@@ -112,7 +112,7 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.Next, cursorMap[0].cursor, hashLoopTop);
         b.ResolveLabel(cursorMap[0].endLabel);
 
-        var hashHavingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
+        var hashHavingMap = new Dictionary<string, int>(ExpressionText.Comparer);
         var hashHavingExprMap = new Dictionary<Expr, int>();
         BuildGroupedHavingResultMaps(sel, resultExprs, aggInfoList, groupKeyResultColumns,
             resultBase, hashHavingMap, hashHavingExprMap);
@@ -303,7 +303,7 @@ internal static partial class PhysicalSelectCompiler
         int[] groupKeyResultColumns,
         List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)>? hiddenWrappedAggs = null)
     {
-        var argSlots = new Dictionary<string, int>(SqlIdentifier.Comparer);
+        var argSlots = new Dictionary<string, int>(ExpressionText.Comparer);
         int nextArgSlot = 0;
         int hiddenCount = hiddenWrappedAggs?.Count ?? 0;
         var funcs = new GroupAggFuncSpec[aggInfoList.Count + hiddenCount];

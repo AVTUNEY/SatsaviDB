@@ -264,7 +264,7 @@ internal sealed class Binder
         var sql = StatementSerializer.ExprToSql(candidate.Source);
         foreach (var expression in expressions)
         {
-            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(expression.Source), sql))
+            if (ExpressionText.Same(StatementSerializer.ExprToSql(expression.Source), sql))
                 return true;
         }
 

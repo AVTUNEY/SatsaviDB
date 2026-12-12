@@ -325,7 +325,7 @@ internal static class DerivedTableColumns
         return ColumnNames(table);
     }
 
-    private static Select? ViewSelect(TableInfo view)
+    internal static Select? ViewSelect(TableInfo view)
     {
         if (view.Sql != null && new Parser(view.Sql).ParseOne() is CreateTableStmt { IsView: true, AsSelect: { } select })
             return select;
@@ -340,7 +340,7 @@ internal static class DerivedTableColumns
         return columns;
     }
 
-    private static IReadOnlyList<CteDefinition>? WithCtes(IReadOnlyList<CteDefinition>? outer, List<CteDefinition>? own)
+    internal static IReadOnlyList<CteDefinition>? WithCtes(IReadOnlyList<CteDefinition>? outer, List<CteDefinition>? own)
     {
         if (own == null || own.Count == 0)
             return outer;
@@ -352,7 +352,7 @@ internal static class DerivedTableColumns
         return combined;
     }
 
-    private static CteDefinition? FindCte(IReadOnlyList<CteDefinition>? ctes, string name)
+    internal static CteDefinition? FindCte(IReadOnlyList<CteDefinition>? ctes, string name)
     {
         if (ctes == null)
             return null;
@@ -364,7 +364,7 @@ internal static class DerivedTableColumns
         return null;
     }
 
-    private static IReadOnlyList<CteDefinition> CtesBefore(IReadOnlyList<CteDefinition> ctes, CteDefinition cte)
+    internal static IReadOnlyList<CteDefinition> CtesBefore(IReadOnlyList<CteDefinition> ctes, CteDefinition cte)
     {
         var before = new List<CteDefinition>();
         foreach (CteDefinition candidate in ctes)

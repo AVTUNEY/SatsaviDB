@@ -65,7 +65,7 @@ internal static partial class PhysicalPlanCompiler
                 if (column.Expression == null)
                     continue;
 
-                if (SqlIdentifier.Equals(orderSql, StatementSerializer.ExprToSql(column.Expression)))
+                if (ExpressionText.Same(orderSql, StatementSerializer.ExprToSql(column.Expression)))
                 {
                     matched = true;
                     break;
@@ -194,6 +194,7 @@ internal static partial class PhysicalPlanCompiler
         {
             Expr = expression,
             Desc = item.Desc,
+            NullsFirst = item.NullsFirst,
             NullsLast = item.NullsLast,
         };
 
