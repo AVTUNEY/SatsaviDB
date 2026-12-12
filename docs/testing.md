@@ -186,7 +186,14 @@ up, five samples, median) against a `limits` dictionary (for example
 `command_create_dispose = 112`, the size of one command; see ADR-0010).
 `ConfirmedPerformanceRegressionTests` and `ConcatAllocationTests` use the same
 before/after pattern. Measure on the current thread only, warm up first, and
-change a limit only with a reviewed justification.
+change a limit only with a reviewed justification. Keep assertions out of the
+measured loop (accumulate results, assert afterwards): xUnit 2.9's
+`Assert.Equal(int, int)` allocates 448 B per call, which once consumed most of
+`RepeatedUnpreparedSelfJoin_ReusesCursorLookupCaches`'s 1,024 B budget
+(engine 560 B + assert 448 B). The engine's own figure also moves for a while
+after warm-up: Dynamic PGO's instrumented code allocates about 48 B more per
+execution until tier-1 code is installed, and under a loaded parallel run that
+window can cover the whole measurement.
 
 ### Contract tests
 
