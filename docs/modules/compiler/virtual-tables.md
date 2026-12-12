@@ -49,9 +49,6 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
   `long.MaxValue`), as SQLite, and does not depend on deleted rows.
 - The R-tree id column is a rowid alias without a rowid b-tree:
   `AccessPathPlanner.Plan` gives id equality only, never `RowidRange`.
-- `PorterStem` applies steps 1a-5b in place on a buffer of length + 2 (step
-  1b may append `e`; every other step shortens or replaces) and allocates a
-  new string only when the word changed.
 - Column layout: `TableInfo.Columns` is `[<table name>, user columns...]`
   (`SchemaObjectFactory.CreateFtsTable`). Column 0 is the hidden MATCH
   column: `ExecuteColumn` returns the rowid for it, and column n reads
@@ -59,51 +56,41 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
   content b-tree stores that same record, so its first value is the NULL
   in the `id` slot. The binder hides column 0 from `*` and from INSERT
   without a column list (binding.md).
-- `Index(rowid, values)` first calls `Remove(rowid)`, so re-indexing a row
-  replaces its terms; `Remove` uses the stored per-document tokens
-  (`_docTokens`) when present.
-- Tokens: maximal runs of letters, digits or `_`, lower-cased with
-  `char.ToLowerInvariant`, then `PorterStem` (`Tokenize`). Query terms are
-  stemmed the same way (`MatchingTokens`); a trailing `*` is a prefix match
-  on the stemmed prefix.
-- Every mutation calls `InvalidateCaches` (vocab list and matching-token
-  cache). The caches are also versioned by `Inverted.Count`.
-- `AvgDocLength`, `DocLengths` and per-document term frequencies are kept
-  current for `Bm25Score`.
-- Query grammar follows FTS5 precedence (`ParseOr` -> `ParseAnd` ->
-  `ParseNot` -> `ParseAtom`): `OR` lowest, `AND` (also implicit), then binary
-  `NOT` (`a NOT b` = rows matching a and not b, left-associative); quoted
-  phrases and `( )`. A leading `NOT` fails with FTS5's
-  `fts5: syntax error near "NOT"`. `-term` excludes term from the rows
-  matched so far (FTS3/4 syntax; FTS5 reads `-` as a column filter, so this
-  is a known difference). `Not` nodes with no left side mean "all rows".
-  Negated terms are not collected for highlighting or BM25 (`CollectTerms`).
-- Column filters follow FTS5: `col : atom`, `{c1 c2} : atom` and `- col : atom` /
-  `-{...} : atom` (every column except those) restrict the next term, phrase or
-  parenthesised group (`TryParseColumnFilter`, `RestrictToColumns` pushes the set
-  down to every term and phrase). `TokenizeQuery` splits `:`, `{` and `}` into
-  their own tokens. Filter sets hold `Docs` indexes (content column + 1, slot 0 is
-  the hidden column); a term is checked against `_docTokens` of those columns
-  (`DocumentHasTokenInColumns`). An unknown column fails with
-  `no such column: X`. A `-` followed by a column filter is a column negation,
-  otherwise the FTS3 exclusion above.
-- `PorterStem` works on a char buffer with two spare slots (step 1b may
-  append `e`; every other step shortens or rewrites in place), applies steps
-  1a, 1b, 1c, 2-4 (`ApplyStepRulesSpan`, `ApplyStep4Span`), 5a and 5b, and
-  returns the input string unchanged when nothing was stripped.
-  `SpanEndsWith` is an ordinal, case-sensitive suffix test.
+- `Index(rowid, values, record)` first calls `Remove(rowid)`, so re-indexing a row
+  replaces its terms. `values` is the text of each column (null for NULL) and
+  `record` the stored row, which column reads decode, so numbers and NULL keep
+  their type.
+- `_postings` maps term -> rowid -> positions (`column << 32 | token`, ascending).
+  UNINDEXED columns (`UnindexedColumns`) have no terms.
+- `FtsTokenizer` ports `unicode61` (default; `remove_diacritics`, `tokenchars`,
+  `separators`), `ascii`, `porter` (wraps either) and `trigram`
+  (`case_sensitive`). Nothing is stemmed unless the table says
+  `tokenize = 'porter'`. `PorterStemmer` follows FTS5's rules; it was compared
+  with FTS5 on 234,454 words. `categories` is accepted and ignored.
+- `FtsOptions.Parse` reads the module arguments. `CREATE VIRTUAL TABLE` uses
+  `strict: true` and reports FTS5's errors; loading a schema uses
+  `strict: false`, so a file made by an older version always opens.
+- `FtsQueryParser` follows `fts5parse.y`: `OR` < `AND` < `NOT`, implicit AND
+  between phrases, `+`, `*`, `^`, `NEAR(...)`, column filters. Operators are
+  upper case. A phrase without tokens is dropped beside other phrases and
+  matches nothing alone (`FtsNodeKind.Nothing`).
+- `FtsIndex.Rows` evaluates the tree as rowid sets; `Matches` evaluates it for
+  one row and collects phrase positions. `Match` returns ascending rowids (`FtsMatches`), which the connection caches. `KeepNearPositions` ports
+  `fts5ExprNearIsMatch`. Rows are scanned in rowid order.
+- `Rank` is FTS5's bm25: per phrase `ln((N - n + 0.5) / (n + 0.5))`, at least
+  1e-6, with column weights. The weights of the last query are cached until the
+  index changes (`ForgetDerivedState`).
 
 ## Key types
 
 | Type / member | Role |
 |---|---|
-| `FtsIndex.Inverted` | term -> `SortedSet<long>` of rowids |
-| `FtsIndex.Docs` | rowid -> original column values |
+| `FtsIndex.Docs` | rowid -> text of each column |
 | `Index`, `Remove` | Maintain the index for one row |
-| `Match(query)` | Rowid set for a query |
-| `Bm25Score`, `FindMatchPositions`, `ParseQueryTerms` | Ranking and highlight support |
+| `Match(query)`, `FindPhraseInstances`, `Rank` | Rowid set, positions and score for a query |
+| `FtsTokenizer`, `PorterStemmer`, `FtsOptions`, `FtsQueryParser` | Splitting, stemming, table options, query syntax |
+| `FtsAuxiliaryFunctions` | Binds `rank`, `bm25`, `highlight`, `snippet` to the MATCH of their table |
 | `GetSortedVocab` | `(term, doc, cnt)` rows for `fts5vocab` |
-| `Tokenize`, `PorterStem` | Static tokenizer and stemmer |
 | `RTreeIndex` (`Schema/SchemaTypes.cs`) | Cache of an R-tree table: id -> coordinates, linear range filter |
 
 ## Flow
@@ -129,19 +116,19 @@ name or alias (also `d.d`) searches every column; a user column (`title`,
 `FROM d('q')` is rewritten by `FtsMatchTarget.RewriteTableFunctionCalls` (called
 from `NameResolver.ResolveSimpleSelect`) to `FROM d` plus `d MATCH 'q'` in WHERE
 (in ON for a LEFT JOIN).
-`highlight(d, ...)`/`snippet(d, ...)` whose first argument names an FTS table
-in scope compile to `fts_highlight`/`fts_snippet` with the table name and the
-row's rowid (`ExprCompiler.TryCompileFtsAuxiliaryFunction`). They use the last
-MATCH query of the connection (`LastFtsQuery`), phrase instances from
-`FtsIndex.FindPhraseInstances` (stemmed tokens, prefix terms, phrases and
-column filters) and port FTS5's `fts5HighlightCb`/`fts5SnippetFunction`
-(coalesced instances, best-scoring window of N tokens, sentence starts after
-`.`/`:`, ellipses), `BuiltinFunctions.FtsAuxiliary.cs`.
+`FtsAuxiliaryFunctions.Bind` (called from `NameResolver.ResolveSimpleSelect`)
+rewrites `highlight`, `snippet`, `bm25` and the `rank` column of an FTS table to
+`FTS_HIGHLIGHT(d, query, ...)` and so on, where `query` is the MATCH of that table
+in the same SELECT (several are joined with AND) or NULL.
+`TryCompileFtsAuxiliaryFunction` adds the row's rowid. Without a MATCH `rank` is
+NULL, `bm25` is 0 and `highlight` returns the plain text. The functions are in
+`BuiltinFunctions.FtsAuxiliary.cs` and port `fts5HighlightCb`/`fts5SnippetFunction`.
+`INSERT INTO d(d) VALUES ('optimize' | 'rebuild' | 'integrity-check' | 'merge')`
+does nothing; other commands fail with `SQL logic error`.
 
 ## Process-wide state
 
-No statics with data (`_step2Rules`, `_step3Rules`, `_step4Suffixes` are
-read-only stemmer tables). Instance state is mutable and has no locking;
+No statics with data (`PorterStemmer` has read-only suffix tables). Instance state is mutable and has no locking;
 Unverified: safe only because a connection runs one operation at a time.
 
 ## Tests
@@ -153,11 +140,8 @@ connection), `Durability/RTreeCrashRecoveryTests.cs` (crash points and I/O fault
 
 ## How to change it
 
-- Tokenizer or stemmer change: update `Tokenize`/`PorterStem` and make sure
-  `EvalPhrase` and `MatchingTokens` normalize the same way; add cases to
-  `FtsIndexTests.cs`.
-- New query operator: extend `TokenizeQuery`, `ParseQuery`, `QueryNode`,
-  `EvalQuery`, `CollectTerms`; test through `VirtualTableTests.cs`.
+- Any full-text change: run `tools/query-comparison/compare_fts.py 1 1500` and add
+  the case to `FtsSearchDifferentialTests.cs`.
 - A new persistent module: set `TableInfo.ContentTable` in `SchemaObjectFactory`,
   write rows through `WriteVirtualTableContent`, add a rebuild branch to
   `EnsureVirtualTableCurrent` and the content table's suffix to
@@ -186,7 +170,12 @@ connection), `Durability/RTreeCrashRecoveryTests.cs` (crash points and I/O fault
 - An aliased FTS table accepts `x MATCH 'q'` (SQLite fails with
   `no such column: x`). LEFT JOIN with FTS conditions in ON does not filter
   the FTS side (observed, also before the column-filter change).
-- `highlight`/`snippet` read `LastFtsQuery`, connection state set by the most
-  recent MATCH; two FTS MATCH terms in one statement highlight with the last one.
+- Ranking and highlighting of queries with NOT, or OR with phrases, NEAR or
+  column filters, can differ: FTS5 also counts phrases of a side that did not
+  match when its scan stands on the same row.
+- An invalid MATCH query on an empty table returns no rows instead of an error
+  when the plan scans the table (`SELECT count(*)`).
+- `content=`, `detail=`, `prefix=`, `columnsize=` are accepted and ignored;
+  `rank MATCH 'bm25(...)'` and fts5vocab types other than `row` are not supported.
 - `EvalPhrase` lower-cases phrase terms that `Tokenize` has already
   stemmed and lower-cased; harmless but redundant.

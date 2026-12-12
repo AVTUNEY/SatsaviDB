@@ -4,829 +4,423 @@ namespace SatsaviDB.Compiler;
 
 internal readonly record struct FtsPhraseInstance(int Phrase, int Column, int Token, int Length);
 
-internal readonly record struct FtsToken(int Start, int End, string Stem);
-
-internal class FtsIndex
+internal sealed class FtsIndex
 {
-    public List<string> ContentColumns = new();
-    public string? ContentTable;
-    public Dictionary<string, SortedSet<long>> Inverted =
-        new(SqlIdentifier.Comparer);
-    public Dictionary<long, string[]> Docs = new();
-    private readonly Dictionary<long, string[][]> _docTokens = new();
-    private readonly Dictionary<long, Dictionary<string, int>> _docTermFrequencies = new();
-    public Dictionary<long, int> DocLengths = new();
-    public double AvgDocLength;
-    private int _totalDocLength;
-    public long MaxRowid;
+    private const int ColumnShift = 32;
+    private const double TermSaturation = 1.2;
+    private const double LengthNormalization = 0.75;
+    private const double LeastFrequencyWeight = 1e-6;
 
-    private List<(string term, long doc, long cnt)>? _sortedVocabCache;
-    private int _vocabCacheVersion = -1;
-    private readonly Dictionary<string, string[]> _matchingTokenCache =
-        new(SqlIdentifier.Comparer);
-    private int _matchingTokenCacheVersion = -1;
+    public List<string> ContentColumns = new();
+    public HashSet<int> UnindexedColumns = new();
+    public string? ContentTable;
+    public FtsTokenizer Tokenizer = FtsTokenizer.Default;
+    public Dictionary<long, string?[]> Docs = new();
+    public Dictionary<long, int> DocLengths = new();
+
+    private readonly Dictionary<string, Dictionary<long, List<long>>> _postings = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, byte[]> _records = new();
+    private readonly SortedSet<long> _rowids = new();
+    private readonly Dictionary<long, HashSet<string>> _termsOfDocument = new();
+    private long _totalTokens;
+    private string[]? _sortedTerms;
+    private FtsQuery? _lastQuery;
+    private double[]? _lastQueryWeights;
+
+    public long MaxRowid => _rowids.Count == 0 ? 0 : _rowids.Max;
+
+    public long[] Rowids() => _rowids.ToArray();
 
     public List<(string term, long doc, long cnt)> GetSortedVocab()
     {
-        if (_sortedVocabCache != null && _vocabCacheVersion == Inverted.Count)
-            return _sortedVocabCache;
-        var list = new List<(string term, long doc, long cnt)>(Inverted.Count);
-        foreach (var kv in Inverted)
-            list.Add((kv.Key, (long)kv.Value.Count, (long)kv.Value.Count));
-        list.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.term, b.term));
-        _sortedVocabCache = list;
-        _vocabCacheVersion = Inverted.Count;
-        return list;
+        var rows = new List<(string term, long doc, long cnt)>(_postings.Count);
+        foreach (string term in SortedTerms())
+        {
+            long count = 0;
+            foreach (List<long> positions in _postings[term].Values)
+                count += positions.Count;
+            rows.Add((term, _postings[term].Count, count));
+        }
+        return rows;
     }
 
-    public void Index(long rowid, string[] vals)
+    public void Index(long rowid, string?[] values, byte[]? record = null)
     {
         Remove(rowid);
-
-        Docs[rowid] = vals;
-        if (rowid > MaxRowid) MaxRowid = rowid;
-        var tokenizedCols = new string[vals.Length][];
-        var termFrequencies = new Dictionary<string, int>(SqlIdentifier.Comparer);
-        int tokCount = 0;
-        for (int i = 0; i < vals.Length; i++)
+        Docs[rowid] = values;
+        if (record != null)
+            _records[rowid] = record;
+        _rowids.Add(rowid);
+        var terms = new HashSet<string>(StringComparer.Ordinal);
+        int length = 0;
+        for (int column = 0; column < values.Length; column++)
         {
-            var val = vals[i];
-            if (val == null) continue;
-            var tokens = TokenizeToArray(val);
-            tokenizedCols[i] = tokens;
-            foreach (var token in tokens)
+            if (values[column] == null || UnindexedColumns.Contains(column))
+                continue;
+            List<FtsToken> tokens = Tokenizer.Tokenize(values[column]);
+            for (int i = 0; i < tokens.Count; i++)
             {
-                if (!Inverted.TryGetValue(token, out var set))
-                    Inverted[token] = set = new SortedSet<long>();
-                set.Add(rowid);
-                termFrequencies[token] = termFrequencies.TryGetValue(token, out var freq) ? freq + 1 : 1;
-                tokCount++;
+                if (!_postings.TryGetValue(tokens[i].Text, out Dictionary<long, List<long>>? documents))
+                    _postings[tokens[i].Text] = documents = new Dictionary<long, List<long>>();
+                if (!documents.TryGetValue(rowid, out List<long>? positions))
+                    documents[rowid] = positions = new List<long>();
+                positions.Add(((long)column << ColumnShift) | (uint)i);
+                terms.Add(tokens[i].Text);
             }
+            length += tokens.Count;
         }
-        _docTokens[rowid] = tokenizedCols;
-        _docTermFrequencies[rowid] = termFrequencies;
-        DocLengths[rowid] = tokCount;
-        _totalDocLength += tokCount;
-        AvgDocLength = DocLengths.Count == 0 ? 0 : (double)_totalDocLength / DocLengths.Count;
-        InvalidateCaches();
+
+        _termsOfDocument[rowid] = terms;
+        DocLengths[rowid] = length;
+        _totalTokens += length;
+        ForgetDerivedState();
     }
 
     public void Remove(long rowid)
     {
-        if (!Docs.TryGetValue(rowid, out var vals)) return;
-        Docs.Remove(rowid);
-        _docTermFrequencies.Remove(rowid);
-        if (DocLengths.TryGetValue(rowid, out var prevLen))
-        {
-            _totalDocLength -= prevLen;
-            DocLengths.Remove(rowid);
-        }
-        if (_docTokens.TryGetValue(rowid, out var tokenizedVals))
-        {
-            foreach (var tokens in tokenizedVals)
-            {
-                if (tokens == null) continue;
-                foreach (var token in tokens)
-                {
-                    if (Inverted.TryGetValue(token, out var set))
-                    {
-                        set.Remove(rowid);
-                        if (set.Count == 0)
-                            Inverted.Remove(token);
-                    }
-                }
-            }
-        }
-        else
-        {
-            foreach (var val in vals)
-            {
-                if (val == null) continue;
-                foreach (var token in Tokenize(val))
-                {
-                    if (Inverted.TryGetValue(token, out var set))
-                    {
-                        set.Remove(rowid);
-                        if (set.Count == 0)
-                            Inverted.Remove(token);
-                    }
-                }
-            }
-        }
-        _docTokens.Remove(rowid);
-        AvgDocLength = DocLengths.Count == 0 ? 0 : (double)_totalDocLength / DocLengths.Count;
-        InvalidateCaches();
-    }
-
-    public HashSet<long> Match(string query)
-    {
-        var parsed = ParseQuery(query);
-        if (parsed == null) return new HashSet<long>();
-        return EvalQuery(parsed);
-    }
-
-    public double Bm25Score(long rowid, IEnumerable<string> queryTerms, double k1 = 1.2, double b = 0.75)
-    {
-        double score = 0.0;
-        int docLen = DocLengths.TryGetValue(rowid, out var dl) ? dl : 0;
-        int N = Docs.Count;
-        if (N == 0) return 0.0;
-        if (!_docTermFrequencies.TryGetValue(rowid, out var termFrequencies))
-            return 0.0;
-        foreach (var term in queryTerms)
-        {
-            var matchingTokens = MatchingTokens(term);
-            int tf = 0;
-            int df = 0;
-            foreach (var tok in matchingTokens)
-            {
-                if (termFrequencies.TryGetValue(tok, out var termCount))
-                    tf += termCount;
-                if (Inverted.TryGetValue(tok, out var s)) df += s.Count;
-            }
-            if (df == 0 || tf == 0) continue;
-            double idf = Math.Log((N - df + 0.5) / (df + 0.5) + 1.0);
-            double normTf = tf * (k1 + 1) / (tf + k1 * (1 - b + b * docLen / Math.Max(1, AvgDocLength)));
-            score += idf * normTf;
-        }
-        return -score;
-    }
-
-    public List<(int col, int start, int end)> FindMatchPositions(long rowid, IEnumerable<string> queryTerms)
-    {
-        var result = new List<(int col, int start, int end)>(16);
-        if (!Docs.TryGetValue(rowid, out var vals)) return result;
-        var termSet = new HashSet<string>(SqlIdentifier.Comparer);
-        foreach (var qt in queryTerms)
-            foreach (var t in MatchingTokens(qt)) termSet.Add(t);
-
-        for (int ci = 0; ci < vals.Length; ci++)
-        {
-            var val = vals[ci];
-            if (val == null) continue;
-            int start = -1;
-            for (int i = 0; i <= val.Length; i++)
-            {
-                bool isAlpha = i < val.Length && (char.IsLetterOrDigit(val[i]) || val[i] == '_');
-                if (isAlpha && start < 0) start = i;
-                else if (!isAlpha && start >= 0)
-                {
-                    var _tlen = i - start;
-                    var tok = string.Create(_tlen, (val, start), static (span, s) =>
-                    {
-                        for (int j = 0; j < span.Length; j++)
-                            span[j] = char.ToLowerInvariant(s.val[s.start + j]);
-                    });
-                    if (termSet.Contains(tok))
-                        result.Add((ci, start, i));
-                    start = -1;
-                }
-            }
-        }
-        return result;
-    }
-
-    public List<FtsPhraseInstance> FindPhraseInstances(long rowid, string query)
-    {
-        var instances = new List<FtsPhraseInstance>();
-        if (!Docs.TryGetValue(rowid, out var values))
-            return instances;
-        var phrases = new List<(string[] Terms, bool Stemmed, HashSet<int>? Columns)>();
-        CollectPhrases(ParseQuery(query), phrases);
-        for (int column = 1; column < values.Length; column++)
-        {
-            var tokens = TokenizeWithOffsets(values[column]);
-            for (int phrase = 0; phrase < phrases.Count; phrase++)
-            {
-                var (terms, stemmed, columns) = phrases[phrase];
-                if (terms.Length == 0 || (columns != null && !columns.Contains(column)))
-                    continue;
-                for (int start = 0; start + terms.Length <= tokens.Count; start++)
-                {
-                    bool matched = true;
-                    for (int k = 0; k < terms.Length && matched; k++)
-                        matched = TokenMatchesTerm(tokens[start + k].Stem, terms[k], stemmed);
-                    if (matched)
-                        instances.Add(new FtsPhraseInstance(phrase, column, start, terms.Length));
-                }
-            }
-        }
-
-        instances.Sort(static (a, b) => a.Column != b.Column ? a.Column.CompareTo(b.Column) : a.Token.CompareTo(b.Token));
-        return instances;
-    }
-
-    public static List<FtsToken> TokenizeWithOffsets(string? text)
-    {
-        var tokens = new List<FtsToken>();
-        if (string.IsNullOrEmpty(text))
-            return tokens;
-        int start = -1;
-        for (int i = 0; i <= text.Length; i++)
-        {
-            bool isWordChar = i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_');
-            if (isWordChar && start < 0)
-            {
-                start = i;
-            }
-            else if (!isWordChar && start >= 0)
-            {
-                tokens.Add(new FtsToken(start, i, PorterStem(text[start..i].ToLowerInvariant())));
-                start = -1;
-            }
-        }
-
-        return tokens;
-    }
-
-    private static bool TokenMatchesTerm(string stem, string term, bool stemmed)
-    {
-        if (stemmed)
-            return string.Equals(stem, term, StringComparison.Ordinal);
-        if (term.EndsWith("*", StringComparison.Ordinal))
-            return stem.StartsWith(PorterStem(term[..^1].ToLowerInvariant()), StringComparison.Ordinal);
-        return string.Equals(stem, PorterStem(term.ToLowerInvariant()), StringComparison.Ordinal);
-    }
-
-    private static void CollectPhrases(QueryNode? node, List<(string[] Terms, bool Stemmed, HashSet<int>? Columns)> phrases)
-    {
-        if (node == null)
+        if (!Docs.Remove(rowid))
             return;
-        if (node.Kind == QueryNodeKind.Term)
+        foreach (string term in _termsOfDocument[rowid])
         {
-            phrases.Add((new[] { node.Term! }, false, node.Columns));
-            return;
+            Dictionary<long, List<long>> documents = _postings[term];
+            documents.Remove(rowid);
+            if (documents.Count == 0)
+                _postings.Remove(term);
         }
-        if (node.Kind == QueryNodeKind.Phrase)
-        {
-            phrases.Add((node.PhraseTerms!.ToArray(), true, node.Columns));
-            return;
-        }
-        CollectPhrases(node.Left, phrases);
-        if (node.Kind != QueryNodeKind.Not)
-            CollectPhrases(node.Right, phrases);
+
+        _termsOfDocument.Remove(rowid);
+        _records.Remove(rowid);
+        _rowids.Remove(rowid);
+        _totalTokens -= DocLengths[rowid];
+        DocLengths.Remove(rowid);
+        ForgetDerivedState();
     }
 
-    public List<string> ParseQueryTerms(string query)
+    internal bool TryGetRecord(long rowid, out byte[]? record) => _records.TryGetValue(rowid, out record);
+
+    private void ForgetDerivedState()
     {
-        var terms = new List<string>();
-        var node = ParseQuery(query);
-        CollectTerms(node, terms);
-        return terms;
+        _sortedTerms = null;
+        _lastQueryWeights = null;
     }
 
-    private static void CollectTerms(QueryNode? node, List<string> terms)
+    private FtsQuery Parse(string query)
     {
-        if (node == null) return;
-        if (node.Kind == QueryNodeKind.Term) { terms.Add(node.Term!); return; }
-        CollectTerms(node.Left, terms);
-        if (node.Kind != QueryNodeKind.Not)
-            CollectTerms(node.Right, terms);
+        if (_lastQuery?.Text != query)
+        {
+            _lastQuery = FtsQueryParser.Parse(query, Tokenizer, ContentColumns);
+            _lastQueryWeights = null;
+        }
+        return _lastQuery;
     }
 
-    private IReadOnlyList<string> MatchingTokens(string term)
+    public FtsMatches Match(string query)
     {
-        if (_matchingTokenCacheVersion != Inverted.Count)
-        {
-            _matchingTokenCache.Clear();
-            _matchingTokenCacheVersion = Inverted.Count;
-        }
-        if (_matchingTokenCache.TryGetValue(term, out var cached))
-            return cached;
-
-        string[] result;
-        if (term.EndsWith("*", StringComparison.Ordinal))
-        {
-            var prefix = PorterStem(term[..^1].ToLowerInvariant());
-            var matches = new List<string>();
-            foreach (var k in Inverted.Keys)
-                if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    matches.Add(k);
-            result = matches.ToArray();
-        }
-        else
-        {
-            var stemmed = PorterStem(term.ToLowerInvariant());
-            result = Inverted.ContainsKey(stemmed) ? new[] { stemmed } : Array.Empty<string>();
-        }
-        _matchingTokenCache[term] = result;
-        return result;
+        long[] rowids = Rows(Parse(query).Root).ToArray();
+        Array.Sort(rowids);
+        return new FtsMatches(rowids);
     }
 
-    private HashSet<long> EvalQuery(QueryNode node)
+    private HashSet<long> Rows(FtsNode node)
     {
         switch (node.Kind)
         {
-            case QueryNodeKind.Term:
-                {
-                    var result = new HashSet<long>();
-                    foreach (var tok in MatchingTokens(node.Term!))
-                    {
-                        if (!Inverted.TryGetValue(tok, out var set))
-                            continue;
-                        if (node.Columns == null)
-                        {
-                            result.UnionWith(set);
-                            continue;
-                        }
-
-                        foreach (long rowid in set)
-                        {
-                            if (DocumentHasTokenInColumns(rowid, tok, node.Columns))
-                                result.Add(rowid);
-                        }
-                    }
-                    return result;
-                }
-            case QueryNodeKind.Phrase:
-                return EvalPhrase(node.PhraseTerms!, node.Columns);
-            case QueryNodeKind.And:
-                {
-                    var left = EvalQuery(node.Left!);
-                    left.IntersectWith(EvalQuery(node.Right!));
-                    return left;
-                }
-            case QueryNodeKind.Or:
-                {
-                    var left = EvalQuery(node.Left!);
-                    left.UnionWith(EvalQuery(node.Right!));
-                    return left;
-                }
-            case QueryNodeKind.Not:
-                {
-                    var left = node.Left == null ? new HashSet<long>(Docs.Keys) : EvalQuery(node.Left);
-                    if (node.Right != null)
-                        left.ExceptWith(EvalQuery(node.Right));
-                    return left;
-                }
+            case FtsNodeKind.Phrases:
+                return RowsWithPhrases(node);
+            case FtsNodeKind.And:
+            {
+                HashSet<long> rows = Rows(node.Children[0]);
+                for (int i = 1; i < node.Children.Count && rows.Count > 0; i++)
+                    rows.IntersectWith(Rows(node.Children[i]));
+                return rows;
+            }
+            case FtsNodeKind.Or:
+            {
+                HashSet<long> rows = Rows(node.Children[0]);
+                for (int i = 1; i < node.Children.Count; i++)
+                    rows.UnionWith(Rows(node.Children[i]));
+                return rows;
+            }
+            case FtsNodeKind.Not:
+            {
+                HashSet<long> rows = Rows(node.Children[0]);
+                rows.ExceptWith(Rows(node.Children[1]));
+                return rows;
+            }
             default:
                 return new HashSet<long>();
         }
     }
 
-    private bool DocumentHasTokenInColumns(long rowid, string token, HashSet<int> columns)
+    private HashSet<long> RowsWithPhrases(FtsNode node)
     {
-        if (!_docTokens.TryGetValue(rowid, out var tokenizedVals))
-            return false;
-        foreach (int column in columns)
-        {
-            if (column >= tokenizedVals.Length || tokenizedVals[column] == null)
-                continue;
-            foreach (string candidate in tokenizedVals[column])
-            {
-                if (SqlIdentifier.Equals(candidate, token))
-                    return true;
-            }
-        }
-
-        return false;
-    }
-
-    private HashSet<long> EvalPhrase(List<string> terms, HashSet<int>? columns)
-    {
-        var phraseTerms = new List<string>(terms.Count);
         HashSet<long>? candidates = null;
-        foreach (var t in terms)
+        foreach (FtsPhrase phrase in node.Phrases)
         {
-            var normalized = t.ToLowerInvariant();
-            phraseTerms.Add(normalized);
-            if (!Inverted.TryGetValue(normalized, out var set))
-                return new HashSet<long>();
-            if (candidates == null)
-                candidates = new HashSet<long>(set);
-            else
-                candidates.IntersectWith(set);
-        }
-        if (candidates == null || candidates.Count == 0)
-            return new HashSet<long>();
-
-        var result = new HashSet<long>();
-        foreach (var rowid in candidates)
-        {
-            if (!_docTokens.TryGetValue(rowid, out var tokenizedVals)) continue;
-            for (int column = 0; column < tokenizedVals.Length; column++)
+            foreach (FtsTerm term in phrase.Terms)
             {
-                var tokens = tokenizedVals[column];
-                if (tokens == null || tokens.Length == 0 || (columns != null && !columns.Contains(column))) continue;
-                for (int i = 0; i <= tokens.Length - phraseTerms.Count; i++)
+                HashSet<long> rows = RowsWithTerm(term);
+                if (candidates == null)
+                    candidates = rows;
+                else
+                    candidates.IntersectWith(rows);
+                if (candidates.Count == 0)
+                    return candidates;
+            }
+        }
+
+        candidates!.RemoveWhere(rowid => PhrasePositions(node, rowid) == null);
+        return candidates;
+    }
+
+    private HashSet<long> RowsWithTerm(FtsTerm term)
+    {
+        var rows = new HashSet<long>();
+        foreach (string text in IndexedTerms(term))
+            rows.UnionWith(_postings[text].Keys);
+        return rows;
+    }
+
+    private string[] SortedTerms()
+    {
+        if (_sortedTerms == null)
+        {
+            _sortedTerms = _postings.Keys.ToArray();
+            Array.Sort(_sortedTerms, CompareUtf8);
+        }
+        return _sortedTerms;
+    }
+
+    private static int CompareUtf8(string left, string right)
+    {
+        int length = Math.Min(left.Length, right.Length);
+        for (int i = 0; i < length; i++)
+        {
+            if (left[i] == right[i])
+                continue;
+            bool leftSurrogate = char.IsSurrogate(left[i]);
+            return leftSurrogate != char.IsSurrogate(right[i]) ? (leftSurrogate ? 1 : -1) : left[i].CompareTo(right[i]);
+        }
+        return left.Length.CompareTo(right.Length);
+    }
+
+    private IEnumerable<string> IndexedTerms(FtsTerm term)
+    {
+        if (!term.IsPrefix)
+        {
+            if (_postings.ContainsKey(term.Text))
+                yield return term.Text;
+            yield break;
+        }
+
+        string[] terms = SortedTerms();
+        int low = Array.BinarySearch(terms, term.Text, Comparer<string>.Create(CompareUtf8));
+        for (int i = low < 0 ? ~low : low; i < terms.Length && terms[i].StartsWith(term.Text, StringComparison.Ordinal); i++)
+            yield return terms[i];
+    }
+
+    private List<long> TermPositions(FtsTerm term, long rowid)
+    {
+        List<long>? positions = null;
+        bool merged = false;
+        foreach (string text in IndexedTerms(term))
+        {
+            if (!_postings[text].TryGetValue(rowid, out List<long>? found))
+                continue;
+            if (positions == null)
+            {
+                positions = found;
+                continue;
+            }
+            positions = merged ? positions : new List<long>(positions);
+            positions.AddRange(found);
+            merged = true;
+        }
+        if (merged)
+            positions!.Sort();
+        return positions ?? new List<long>();
+    }
+
+    private List<long> PositionsOf(FtsPhrase phrase, HashSet<int>? columns, long rowid)
+    {
+        var result = new List<long>();
+        List<long> starts = TermPositions(phrase.Terms[0], rowid);
+        var following = new List<long>[phrase.Terms.Count];
+        for (int i = 1; i < following.Length; i++)
+            following[i] = TermPositions(phrase.Terms[i], rowid);
+
+        foreach (long start in starts)
+        {
+            if ((columns != null && !columns.Contains((int)(start >> ColumnShift))) || (phrase.IsFirstInColumn && (uint)start != 0))
+                continue;
+            bool matches = true;
+            for (int i = 1; i < following.Length && matches; i++)
+                matches = following[i].BinarySearch(start + i) >= 0;
+            if (matches)
+                result.Add(start);
+        }
+        return result;
+    }
+
+    private List<long>[]? PhrasePositions(FtsNode node, long rowid)
+    {
+        var positions = new List<long>[node.Phrases.Count];
+        for (int i = 0; i < positions.Length; i++)
+        {
+            positions[i] = PositionsOf(node.Phrases[i], node.Columns, rowid);
+            if (positions[i].Count == 0)
+                return null;
+        }
+        return positions.Length == 1 ? positions : KeepNearPositions(node, positions);
+    }
+
+    private static List<long>[]? KeepNearPositions(FtsNode node, List<long>[] positions)
+    {
+        int count = positions.Length;
+        var next = new int[count];
+        var kept = new List<long>[count];
+        for (int i = 0; i < count; i++)
+            kept[i] = new List<long>();
+
+        while (true)
+        {
+            if (!MoveIntoRange(node, positions, next))
+                break;
+            int advanced = 0;
+            for (int i = 0; i < count; i++)
+            {
+                long position = positions[i][next[i]];
+                if (kept[i].Count == 0 || kept[i][^1] != position)
+                    kept[i].Add(position);
+                if (Upcoming(positions[i], next[i]) < Upcoming(positions[advanced], next[advanced]))
+                    advanced = i;
+            }
+            if (++next[advanced] >= positions[advanced].Count)
+                break;
+        }
+        return kept[0].Count > 0 ? kept : null;
+    }
+
+    private static long Upcoming(List<long> positions, int current)
+        => current + 1 < positions.Count ? positions[current + 1] : long.MaxValue;
+
+    private static bool MoveIntoRange(FtsNode node, List<long>[] positions, int[] next)
+    {
+        long last = positions[0][next[0]];
+        bool inRange;
+        do
+        {
+            inRange = true;
+            for (int i = 0; i < positions.Length; i++)
+            {
+                long first = last - node.Phrases[i].Terms.Count - node.Distance;
+                long position = positions[i][next[i]];
+                if (position >= first && position <= last)
+                    continue;
+                inRange = false;
+                while (positions[i][next[i]] < first)
                 {
-                    bool match = true;
-                    for (int j = 0; j < phraseTerms.Count; j++)
-                        if (!SqlIdentifier.Equals(tokens[i + j], phraseTerms[j]))
-                        { match = false; break; }
-                    if (match) { result.Add(rowid); goto nextDoc; }
+                    if (++next[i] >= positions[i].Count)
+                        return false;
                 }
+                last = Math.Max(last, positions[i][next[i]]);
             }
-        nextDoc:;
         }
-        return result;
-    }
-
-    private void InvalidateCaches()
-    {
-        _sortedVocabCache = null;
-        _vocabCacheVersion = -1;
-        _matchingTokenCache.Clear();
-        _matchingTokenCacheVersion = -1;
-    }
-
-    private static string[] TokenizeToArray(string text)
-    {
-        if (string.IsNullOrEmpty(text))
-            return Array.Empty<string>();
-
-        var tokens = new List<string>();
-        foreach (var token in Tokenize(text))
-            tokens.Add(token);
-        return tokens.ToArray();
-    }
-
-    private enum QueryNodeKind { Term, Phrase, And, Or, Not }
-    private class QueryNode
-    {
-        public QueryNodeKind Kind;
-        public string? Term;
-        public List<string>? PhraseTerms;
-        public QueryNode? Left, Right;
-        public HashSet<int>? Columns;
-    }
-
-    private QueryNode? ParseQuery(string query)
-    {
-        var tokens = TokenizeQuery(query);
-        int pos = 0;
-        return ParseOr(tokens, ref pos);
-    }
-
-    private QueryNode? ParseOr(List<string> toks, ref int pos)
-    {
-        var left = ParseAnd(toks, ref pos);
-        while (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "OR"))
-        {
-            pos++;
-            var right = ParseAnd(toks, ref pos);
-            left = new QueryNode { Kind = QueryNodeKind.Or, Left = left, Right = right };
-        }
-        return left;
-    }
-
-    private QueryNode? ParseAnd(List<string> toks, ref int pos)
-    {
-        var left = ParseExclusion(null, toks, ref pos);
-        while (pos < toks.Count &&
-               !SqlIdentifier.Equals(toks[pos], "OR") &&
-               toks[pos] != ")")
-        {
-            if (toks[pos] == "-" && !IsColumnFilterAt(toks, pos + 1))
-            {
-                left = ParseExclusion(left, toks, ref pos);
-                continue;
-            }
-            if (SqlIdentifier.Equals(toks[pos], "AND")) pos++;
-            var right = ParseNot(toks, ref pos);
-            if (right == null) break;
-            left = left == null ? right : new QueryNode { Kind = QueryNodeKind.And, Left = left, Right = right };
-        }
-        return left;
-    }
-
-    private QueryNode? ParseExclusion(QueryNode? left, List<string> toks, ref int pos)
-    {
-        if (pos >= toks.Count || toks[pos] != "-" || IsColumnFilterAt(toks, pos + 1))
-            return left ?? ParseNot(toks, ref pos);
-        pos++;
-        var excluded = ParseAtom(toks, ref pos);
-        return new QueryNode { Kind = QueryNodeKind.Not, Left = left, Right = excluded };
-    }
-
-    private QueryNode? ParseNot(List<string> toks, ref int pos)
-    {
-        if (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "NOT"))
-            throw new SatsaviException("fts5: syntax error near \"NOT\"");
-
-        var left = ParseAtom(toks, ref pos);
-        while (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "NOT"))
-        {
-            pos++;
-            var right = ParseAtom(toks, ref pos);
-            left = new QueryNode { Kind = QueryNodeKind.Not, Left = left, Right = right };
-        }
-        return left;
-    }
-
-    private QueryNode? ParseAtom(List<string> toks, ref int pos)
-    {
-        if (pos >= toks.Count) return null;
-        if (TryParseColumnFilter(toks, ref pos, out var columns))
-        {
-            var filtered = ParseAtom(toks, ref pos);
-            RestrictToColumns(filtered, columns);
-            return filtered;
-        }
-        if (toks[pos] == "(")
-        {
-            pos++;
-            var inner = ParseOr(toks, ref pos);
-            if (pos < toks.Count && toks[pos] == ")") pos++;
-            return inner;
-        }
-        if (toks[pos].StartsWith("\"", StringComparison.Ordinal))
-        {
-            var phrase = toks[pos].Trim('"');
-            pos++;
-            var phraseTerms = new List<string>();
-            foreach (var pt in Tokenize(phrase)) phraseTerms.Add(pt);
-            return new QueryNode { Kind = QueryNodeKind.Phrase, PhraseTerms = phraseTerms };
-        }
-        var t = toks[pos++];
-        return new QueryNode { Kind = QueryNodeKind.Term, Term = t };
-    }
-
-    private static bool IsColumnFilterAt(List<string> toks, int pos)
-    {
-        if (pos >= toks.Count)
-            return false;
-        if (toks[pos] == "{")
-            return true;
-        return pos + 1 < toks.Count && toks[pos + 1] == ":" && IsBareword(toks[pos]);
-    }
-
-    private static bool IsBareword(string token)
-        => token.Length > 0 && token[0] != '"' && token is not ("(" or ")" or "-" or ":" or "{" or "}");
-
-    private bool TryParseColumnFilter(List<string> toks, ref int pos, out HashSet<int> columns)
-    {
-        columns = new HashSet<int>();
-        bool negated = toks[pos] == "-";
-        int start = negated ? pos + 1 : pos;
-        if (!IsColumnFilterAt(toks, start))
-            return false;
-
-        var names = new List<string>();
-        int next = start;
-        if (toks[next] == "{")
-        {
-            next++;
-            while (next < toks.Count && toks[next] != "}")
-                names.Add(toks[next++]);
-            next++;
-        }
-        else
-        {
-            names.Add(toks[next++]);
-        }
-
-        if (next >= toks.Count || toks[next] != ":")
-            throw new SatsaviException("fts5: syntax error near \"" + (next < toks.Count ? toks[next] : "") + "\"");
-        pos = next + 1;
-
-        var named = new HashSet<int>();
-        foreach (string name in names)
-        {
-            int index = ContentColumns.FindIndex(column => SqlIdentifier.Equals(column, name));
-            if (index < 0)
-                throw new SatsaviException($"no such column: {name}");
-            named.Add(index + 1);
-        }
-
-        if (!negated)
-        {
-            columns = named;
-            return true;
-        }
-
-        for (int column = 1; column <= ContentColumns.Count; column++)
-        {
-            if (!named.Contains(column))
-                columns.Add(column);
-        }
-
+        while (!inRange);
         return true;
     }
 
-    private static void RestrictToColumns(QueryNode? node, HashSet<int> columns)
+    private bool Matches(FtsNode node, long rowid, List<FtsPhraseInstance> instances)
     {
-        if (node == null)
-            return;
-        if (node.Kind is QueryNodeKind.Term or QueryNodeKind.Phrase)
+        int before = instances.Count;
+        switch (node.Kind)
         {
-            if (node.Columns == null)
-                node.Columns = new HashSet<int>(columns);
-            else
-                node.Columns.IntersectWith(columns);
-            return;
-        }
-
-        RestrictToColumns(node.Left, columns);
-        RestrictToColumns(node.Right, columns);
-    }
-
-    private static List<string> TokenizeQuery(string query)
-    {
-        var result = new List<string>();
-        int i = 0;
-        while (i < query.Length)
-        {
-            if (char.IsWhiteSpace(query[i])) { i++; continue; }
-            if (query[i] == '"')
+            case FtsNodeKind.Phrases:
             {
-                int end = query.IndexOf('"', i + 1);
-                if (end < 0) end = query.Length;
-                result.Add(query[i..(end + 1)]);
-                i = end + 1;
-                continue;
-            }
-            if (query[i] is '(' or ')' or '-' or ':' or '{' or '}')
-            {
-                result.Add(query[i].ToString());
-                i++;
-                continue;
-            }
-            int start = i;
-            while (i < query.Length && !char.IsWhiteSpace(query[i]) &&
-                   query[i] is not ('(' or ')' or ':' or '{' or '}' or '"'))
-                i++;
-            result.Add(query[start..i]);
-        }
-        return result;
-    }
-
-    public static IEnumerable<string> Tokenize(string text)
-    {
-        if (string.IsNullOrEmpty(text)) yield break;
-        var start = -1;
-        for (var i = 0; i <= text.Length; i++)
-        {
-            var isAlpha = i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_');
-            if (isAlpha && start < 0) start = i;
-            else if (!isAlpha && start >= 0)
-            {
-                var _tlen2 = i - start;
-                yield return PorterStem(string.Create(_tlen2, (text, start), static (span, s) =>
-                {
-                    for (int j = 0; j < span.Length; j++)
-                        span[j] = char.ToLowerInvariant(s.text[s.start + j]);
-                }));
-                start = -1;
-            }
-        }
-    }
-
-    public static string PorterStem(string word)
-    {
-        if (word.Length <= 2) return word;
-        Span<char> buf = word.Length + 2 <= 80
-            ? stackalloc char[word.Length + 2]
-            : new char[word.Length + 2];
-        word.AsSpan().CopyTo(buf);
-        int wlen = word.Length;
-
-        if (SpanEndsWith(buf, wlen, "sses")) wlen -= 2;
-        else if (SpanEndsWith(buf, wlen, "ies")) wlen -= 2;
-        else if (!SpanEndsWith(buf, wlen, "ss") && SpanEndsWith(buf, wlen, "s") && wlen > 2) wlen--;
-
-        bool step1bDone = false;
-        if (SpanEndsWith(buf, wlen, "eed") && MeasureM(buf[..(wlen - 3)]) > 0)
-        { wlen--; }
-        else if (SpanEndsWith(buf, wlen, "ed") && ContainsVowel(buf[..(wlen - 2)]))
-        { wlen -= 2; step1bDone = true; }
-        else if (SpanEndsWith(buf, wlen, "ing") && ContainsVowel(buf[..(wlen - 3)]))
-        { wlen -= 3; step1bDone = true; }
-
-        if (step1bDone)
-        {
-            if (SpanEndsWith(buf, wlen, "at") || SpanEndsWith(buf, wlen, "bl") || SpanEndsWith(buf, wlen, "iz"))
-                buf[wlen++] = 'e';
-            else if (wlen > 1 && IsDoubleConsonant(buf[..wlen]) &&
-                     !SpanEndsWith(buf, wlen, "l") && !SpanEndsWith(buf, wlen, "s") && !SpanEndsWith(buf, wlen, "z"))
-                wlen--;
-            else if (MeasureM(buf[..wlen]) == 1 && EndsWithCvc(buf[..wlen]))
-                buf[wlen++] = 'e';
-        }
-
-        if (SpanEndsWith(buf, wlen, "y") && ContainsVowel(buf[..(wlen - 1)]))
-            buf[wlen - 1] = 'i';
-
-        wlen = ApplyStepRulesSpan(buf, wlen, _step2Rules, minM: 0);
-        wlen = ApplyStepRulesSpan(buf, wlen, _step3Rules, minM: 0);
-        wlen = ApplyStep4Span(buf, wlen);
-
-        if (SpanEndsWith(buf, wlen, "e"))
-        {
-            int stemLen = wlen - 1;
-            int m = MeasureM(buf[..stemLen]);
-            if (m > 1 || (m == 1 && !EndsWithCvc(buf[..stemLen])))
-                wlen = stemLen;
-        }
-
-        if (MeasureM(buf[..wlen]) > 1 && IsDoubleConsonant(buf[..wlen]) && buf[wlen - 1] == 'l')
-            wlen--;
-
-        var result = buf[..wlen];
-        return result.SequenceEqual(word.AsSpan()) ? word : new string(result);
-    }
-
-    private static bool SpanEndsWith(Span<char> buf, int len, string suffix)
-        => len >= suffix.Length && buf[(len - suffix.Length)..len].SequenceEqual(suffix.AsSpan());
-
-    private static int ApplyStepRulesSpan(Span<char> buf, int wlen, (string suffix, string replacement)[] rules, int minM)
-    {
-        if (wlen < 4) return wlen;
-        foreach (var (suffix, replacement) in rules)
-        {
-            if (!SpanEndsWith(buf, wlen, suffix)) continue;
-            int stemLen = wlen - suffix.Length;
-            if (MeasureM(buf[..stemLen]) > minM)
-            {
-                replacement.AsSpan().CopyTo(buf[stemLen..]);
-                return stemLen + replacement.Length;
-            }
-        }
-        return wlen;
-    }
-
-    private static int ApplyStep4Span(Span<char> buf, int wlen)
-    {
-        foreach (var suffix in _step4Suffixes)
-        {
-            if (!SpanEndsWith(buf, wlen, suffix)) continue;
-            int stemLen = wlen - suffix.Length;
-            if (suffix == "ion")
-            {
-                if (stemLen > 0 && (buf[stemLen - 1] == 's' || buf[stemLen - 1] == 't') &&
-                    MeasureM(buf[..stemLen]) > 1)
-                    return stemLen;
-            }
-            else if (MeasureM(buf[..stemLen]) > 1)
-                return stemLen;
-        }
-        return wlen;
-    }
-
-    private static bool IsVowel(char c) => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
-
-    private static bool ContainsVowel(ReadOnlySpan<char> s)
-    {
-        for (int i = 0; i < s.Length; i++)
-        {
-            char c = s[i];
-            if (i == 0 ? IsVowel(c) : (IsVowel(c) || (c == 'y' && !IsVowel(s[i - 1]))))
+                List<long>[]? positions = PhrasePositions(node, rowid);
+                if (positions == null)
+                    return false;
+                for (int i = 0; i < positions.Length; i++)
+                    AddInstances(node.Phrases[i], positions[i], instances);
                 return true;
+            }
+            case FtsNodeKind.And:
+                foreach (FtsNode child in node.Children)
+                {
+                    if (Matches(child, rowid, instances))
+                        continue;
+                    instances.RemoveRange(before, instances.Count - before);
+                    return false;
+                }
+                return true;
+            case FtsNodeKind.Or:
+            {
+                bool matched = false;
+                foreach (FtsNode child in node.Children)
+                    matched |= Matches(child, rowid, instances);
+                return matched;
+            }
+            case FtsNodeKind.Not:
+                if (!Matches(node.Children[0], rowid, instances))
+                    return false;
+                if (!Matches(node.Children[1], rowid, new List<FtsPhraseInstance>()))
+                    return true;
+                instances.RemoveRange(before, instances.Count - before);
+                return false;
+            default:
+                return false;
         }
-        return false;
     }
 
-    private static bool IsConsonant(ReadOnlySpan<char> s, int i)
+    private static void AddInstances(FtsPhrase phrase, List<long> positions, List<FtsPhraseInstance> instances)
     {
-        char c = s[i];
-        if (IsVowel(c)) return false;
-        if (c == 'y') return i == 0 || !IsConsonant(s, i - 1);
-        return true;
+        foreach (long position in positions)
+            instances.Add(new FtsPhraseInstance(phrase.Ordinal, (int)(position >> ColumnShift), (int)(uint)position, phrase.Terms.Count));
     }
 
-    private static int MeasureM(ReadOnlySpan<char> s)
+    public List<FtsPhraseInstance> FindPhraseInstances(long rowid, string? query)
     {
-        int m = 0, i = 0, len = s.Length;
-        while (i < len && IsConsonant(s, i)) i++;
-        while (i < len)
+        var instances = new List<FtsPhraseInstance>();
+        if (query == null || !Docs.ContainsKey(rowid))
+            return instances;
+        Matches(Parse(query).Root, rowid, instances);
+        instances.Sort(static (a, b) =>
+            a.Column != b.Column ? a.Column.CompareTo(b.Column) :
+            a.Token != b.Token ? a.Token.CompareTo(b.Token) : a.Phrase.CompareTo(b.Phrase));
+        return instances;
+    }
+
+    public double Rank(long rowid, string? query, IReadOnlyList<double> columnWeights)
+    {
+        if (query == null || !DocLengths.TryGetValue(rowid, out int length))
+            return -0.0;
+        FtsQuery parsed = Parse(query);
+        _lastQueryWeights ??= InverseFrequencies(parsed);
+        var frequencies = new double[parsed.Phrases.Count];
+        foreach (FtsPhraseInstance instance in FindPhraseInstances(rowid, query))
+            frequencies[instance.Phrase] += instance.Column - 1 < columnWeights.Count ? columnWeights[instance.Column - 1] : 1.0;
+
+        double averageLength = (double)_totalTokens / Docs.Count;
+        double score = 0.0;
+        for (int i = 0; i < frequencies.Length; i++)
         {
-            while (i < len && !IsConsonant(s, i)) i++;
-            while (i < len && IsConsonant(s, i)) i++;
-            m++;
+            score += _lastQueryWeights[i] * (frequencies[i] * (TermSaturation + 1.0) /
+                (frequencies[i] + TermSaturation * (1 - LengthNormalization + LengthNormalization * length / averageLength)));
         }
-        return m;
+        return -1.0 * score;
     }
 
-    private static bool IsDoubleConsonant(ReadOnlySpan<char> s)
-        => s.Length >= 2 && s[^1] == s[^2] && IsConsonant(s, s.Length - 1);
-
-    private static bool EndsWithCvc(ReadOnlySpan<char> s)
+    private double[] InverseFrequencies(FtsQuery query)
     {
-        if (s.Length < 3) return false;
-        int i = s.Length - 1;
-        return IsConsonant(s, i) && !IsConsonant(s, i - 1) && IsConsonant(s, i - 2) &&
-               s[i] != 'w' && s[i] != 'x' && s[i] != 'y';
+        var weights = new double[query.Phrases.Count];
+        for (int i = 0; i < weights.Length; i++)
+        {
+            var node = new FtsNode(FtsNodeKind.Phrases) { Columns = query.Phrases[i].Columns };
+            node.Phrases.Add(query.Phrases[i].Phrase);
+            int rows = RowsWithPhrases(node).Count;
+            double weight = Math.Log((Docs.Count - rows + 0.5) / (rows + 0.5));
+            weights[i] = weight <= 0.0 ? LeastFrequencyWeight : weight;
+        }
+        return weights;
     }
-
-    private static readonly (string, string)[] _step2Rules =
-    {
-        ("ational","ate"), ("tional","tion"), ("enci","ence"), ("anci","ance"),
-        ("izer","ize"), ("abli","able"), ("alli","al"), ("entli","ent"),
-        ("eli","e"), ("ousli","ous"), ("ization","ize"), ("ation","ate"),
-        ("ator","ate"), ("alism","al"), ("iveness","ive"), ("fulness","ful"),
-        ("ousness","ous"), ("aliti","al"), ("iviti","ive"), ("biliti","ble"),
-        ("logi","log"),
-    };
-
-    private static readonly (string, string)[] _step3Rules =
-    {
-        ("icate","ic"), ("ative",""), ("alize","al"), ("iciti","ic"),
-        ("ical","ic"), ("ful",""), ("ness",""),
-    };
-
-    private static readonly string[] _step4Suffixes =
-    {
-        "al","ance","ence","er","ic","able","ible","ant","ement","ment","ent",
-        "ion","ou","ism","ate","iti","ous","ive","ize",
-    };
 }

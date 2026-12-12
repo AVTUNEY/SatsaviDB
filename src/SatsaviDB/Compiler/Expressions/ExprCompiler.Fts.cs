@@ -39,13 +39,7 @@ internal static partial class ExprCompiler
 
     private static bool TryCompileFtsAuxiliaryFunction(Expr expr, int targetReg, CompileContext ctx)
     {
-        string? function = expr.Name switch
-        {
-            _ when SqlIdentifier.Equals(expr.Name, "HIGHLIGHT") => "fts_highlight",
-            _ when SqlIdentifier.Equals(expr.Name, "SNIPPET") => "fts_snippet",
-            _ => null,
-        };
-        if (function == null || expr.Args is not { Count: > 0 } args || args[0].Kind != ExprKind.Column)
+        if (!FtsAuxiliaryFunctions.IsBound(expr.Name) || expr.Args is not { Count: > 0 } args || args[0].Kind != ExprKind.Column)
             return false;
 
         TableInfo? table = null;
@@ -69,7 +63,7 @@ internal static partial class ExprCompiler
         b.AddOp2(Opcode.Rowid, cursor, argsBase + 1);
         for (int i = 1; i < args.Count; i++)
             Compile(args[i], argsBase + 1 + i, ctx);
-        b.AddOp4Str(Opcode.Function, args.Count + 1, argsBase, targetReg, function);
+        b.AddOp4Str(Opcode.Function, args.Count + 1, argsBase, targetReg, expr.Name!.ToLowerInvariant());
         return true;
     }
 }

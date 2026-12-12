@@ -136,9 +136,12 @@ compared in order), or extend the generator.
 
 ### Random query comparison
 
-`tools/query-comparison/compare.py FIRST LAST` (needs Python and the `sqlite3` command) compares random schemas, queries and
-rolled back writes with SQLite, 120 statements per seed; `shrink.py SEED NUMBER` reduces a difference. Run it after
-planner or executor changes and keep every reduced case in `Sql/RandomQueryRegressionTests.cs`.
+`tools/query-comparison/` (Python, `sqlite3`) compares random work with SQLite; each script explains itself. Run them
+after planner, executor or storage changes and keep every reduced case in a `Random*RegressionTests` file.
+- `compare.py FIRST LAST`: queries, 120 per seed; `ROWS=240 QUERIES=40` for large tables; `shrink.py SEED NUMBER`.
+- `compare_writes.py FIRST LAST`: writes, triggers, foreign keys, transactions, reopened files; compares every table after
+  every statement; `STATEMENTS=500` for long runs; `shrink_writes.py SEED`.
+- `compare_fts.py FIRST LAST`: full-text search.
 
 ### Semantic differential
 

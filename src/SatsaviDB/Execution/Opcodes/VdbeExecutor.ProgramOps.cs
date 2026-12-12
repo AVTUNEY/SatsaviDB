@@ -58,24 +58,4 @@ internal sealed partial class VdbeExecutor
         else
             registers[op.P2].SetNull();
     }
-
-    private void ExecuteForeignKeyCounter(in VdbeOp op)
-    {
-        bool deferred = op.P1 == 0 ||
-                        (_v.Db is SatsaviConnection connection && connection.DeferForeignKeys);
-        if (deferred && _v.Db is SatsaviConnection deferredConnection)
-            deferredConnection.DeferredFkViolations += op.P2;
-        else
-            _v.FkViolations += op.P2;
-    }
-
-    private bool ShouldJumpForeignKeyIfZero(in VdbeOp op)
-    {
-        int count;
-        if (op.P1 == 0 && _v.Db is SatsaviConnection connection)
-            count = connection.DeferredFkViolations;
-        else
-            count = op.P1 == 0 ? _v.FkViolations : _v.FkImmViolations;
-        return count == 0;
-    }
 }

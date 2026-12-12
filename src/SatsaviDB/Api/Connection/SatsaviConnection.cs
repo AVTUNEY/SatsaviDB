@@ -90,7 +90,6 @@ public sealed partial class SatsaviConnection : IDisposable
     public long Changes { get; internal set; }
     public long TotalChanges { get; internal set; }
     public bool InExplicitTransaction { get; internal set; }
-    public int DeferredFkViolations { get; internal set; }
 
     public bool VdbeTrace { get; internal set; }
     public bool VdbeListing { get; internal set; }
@@ -146,7 +145,7 @@ public sealed partial class SatsaviConnection : IDisposable
     public string? LastFtsQuery { get; internal set; }
     public long? LastFtsRowid { get; internal set; }
     internal string? LastFtsMatchTable { get; private set; }
-    internal HashSet<long>? LastFtsMatchRows { get; private set; }
+    internal SatsaviDB.Compiler.FtsMatches? LastFtsMatchRows { get; private set; }
     private byte[]? _lastFtsMatchTableUtf8;
     private byte[]? _lastFtsQueryUtf8;
 
@@ -260,7 +259,8 @@ public sealed partial class SatsaviConnection : IDisposable
             {
                 Connection = this,
                 CommandText = sql.ToString(),
-                BypassOperationLease = true
+                BypassOperationLease = true,
+                ReadsStoredRowids = true
             };
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -336,7 +336,8 @@ public sealed partial class SatsaviConnection : IDisposable
         {
             Connection = this,
             CommandText = sql.ToString(),
-            BypassOperationLease = true
+            BypassOperationLease = true,
+            ReadsStoredRowids = true
         };
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -597,7 +598,7 @@ public sealed partial class SatsaviConnection : IDisposable
         return true;
     }
 
-    internal bool TryGetCachedFtsMatch(string tableName, string query, out HashSet<long>? matches)
+    internal bool TryGetCachedFtsMatch(string tableName, string query, out SatsaviDB.Compiler.FtsMatches? matches)
     {
         if (SqlIdentifier.Equals(LastFtsMatchTable, tableName) &&
             string.Equals(LastFtsQuery, query, StringComparison.Ordinal))
@@ -611,7 +612,7 @@ public sealed partial class SatsaviConnection : IDisposable
     }
 
     internal bool TryGetCachedFtsMatch(
-        ReadOnlySpan<byte> tableName, ReadOnlySpan<byte> query, out HashSet<long>? matches)
+        ReadOnlySpan<byte> tableName, ReadOnlySpan<byte> query, out SatsaviDB.Compiler.FtsMatches? matches)
     {
         if (_lastFtsMatchTableUtf8 != null && _lastFtsQueryUtf8 != null &&
             tableName.SequenceEqual(_lastFtsMatchTableUtf8) &&
@@ -626,7 +627,7 @@ public sealed partial class SatsaviConnection : IDisposable
     }
 
     internal bool TryGetCachedFtsMatch(
-        string tableName, ReadOnlySpan<byte> query, out HashSet<long>? matches)
+        string tableName, ReadOnlySpan<byte> query, out SatsaviDB.Compiler.FtsMatches? matches)
     {
         if (SqlIdentifier.Equals(LastFtsMatchTable, tableName) &&
             _lastFtsQueryUtf8 != null &&
@@ -640,7 +641,7 @@ public sealed partial class SatsaviConnection : IDisposable
         return false;
     }
 
-    internal void CacheFtsMatch(string tableName, string query, HashSet<long> matches)
+    internal void CacheFtsMatch(string tableName, string query, SatsaviDB.Compiler.FtsMatches matches)
     {
         LastFtsMatchTable = tableName;
         LastFtsQuery = query;

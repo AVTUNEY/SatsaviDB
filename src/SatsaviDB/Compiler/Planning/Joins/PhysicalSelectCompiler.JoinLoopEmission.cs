@@ -116,6 +116,7 @@ internal static partial class PhysicalSelectCompiler
             frame.Kind[i] = InnerJoinLoopKind.RowidProbe;
             int rowidReg = ctx.AllocTemp();
             CompileWithOptionalCache(inputs.RowidProbeExpr[i]!, rowidReg, ctx, regs);
+            ExprCompiler.ForgetConvertedColumn(inputs.RowidProbeExpr[i]!, rowidReg, Affinity.Integer, ctx, regs);
             b.AddOp2(Opcode.MustBeInt, rowidReg, endLabel);
             int notExistsOp = b.AddOp3(Opcode.NotExists, cursor, endLabel, rowidReg);
             b.Vdbe.AOp[notExistsOp].P5 = !isOuter && inputs.RowidProbeExistsOnly != null && inputs.RowidProbeExistsOnly(i)
@@ -203,7 +204,18 @@ internal static partial class PhysicalSelectCompiler
         }
 
         if (!isOuter && inputs.IndexProbeRowidOnly != null && inputs.IndexProbeRowidOnly[i])
-            return;
+        {
+            if (inputs.RowidProbeExistsOnly?.Invoke(i) == true)
+                return;
+            int alias = tableInfo == null ? -1 : SchemaObjectFactory.RowidAliasColumn(tableInfo);
+            if (alias >= 0)
+            {
+                int keyRegister = ctx.AllocTemp();
+                b.AddOp2(Opcode.IdxRowid, idxCursor, keyRegister);
+                MergeColumnRegs(ref regs, new Dictionary<(int Cursor, int Column), int> { [(cursor, alias)] = keyRegister });
+                return;
+            }
+        }
 
         int rowidReg = ctx.AllocTemp();
         b.AddOp2(Opcode.IdxRowid, idxCursor, rowidReg);

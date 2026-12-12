@@ -24,7 +24,7 @@ internal static partial class PhysicalSelectCompiler
                     for (int j = 0; j < actualArgCount; j++)
                     {
                         var argExpr = resultExprs[ci].Expression!.Args![j];
-                        if (emission.IndexProbeRowidOnly[1] &&
+                        if (emission.ColumnRegs == null && emission.IndexProbeRowidOnly[1] &&
                             TryCompileIndexProbeRowidArg(argExpr, emission.CursorMap[1].cursor,
                                 emission.IdxProbeCursor[1], argReg + j, ctx, b))
                             continue;

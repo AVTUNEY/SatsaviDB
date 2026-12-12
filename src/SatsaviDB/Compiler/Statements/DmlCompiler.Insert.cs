@@ -146,7 +146,7 @@ internal static partial class DmlCompiler
         }
 
         return index.WhereExpr == null ||
-               (ins.UpsertConflictWhere != null && ExpressionText.Same(index.WhereExpr, ins.UpsertConflictWhere));
+               (ins.UpsertConflictWhere != null && ExpressionText.Same(index.WhereExpr, ExpressionText.WithinTable(ins.UpsertConflictWhere, out _)));
     }
 
     private static void CheckUpsertTarget(InsertStmt ins, TableInfo table, DatabaseSchema schema)
@@ -275,7 +275,7 @@ internal static partial class DmlCompiler
 
     private static int RowidConflictCode(TableInfo table)
     {
-        if (table.IsRTree)
+        if (table.IsRTree || table.IsFts5)
             return (int)ResultCode.Constraint;
         return RowidAliasColumn(table) >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
     }

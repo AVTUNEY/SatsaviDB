@@ -155,7 +155,10 @@ internal static partial class PhysicalSelectCompiler
                 StatementSerializer.ExprToSql(term.ValueExpr));
 
         if (term.ExprSql != null)
-            return ExpressionText.Same(StatementSerializer.ExprToSql(expr), term.ExprSql);
+        {
+            return ExpressionText.Same(ExpressionText.WithinTable(expr, out string table), term.ExprSql) &&
+                   (table.Length == 0 || string.IsNullOrEmpty(term.TableAlias) || SqlIdentifier.Equals(table, term.TableAlias));
+        }
 
         if (expr.Kind == ExprKind.Column)
         {

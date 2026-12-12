@@ -211,15 +211,15 @@ internal static class QueryPlanningHelpers
 
         if (lhs.Kind == ExprKind.Function && IsComparableOperand(rhs, exactKeys))
         {
-            string exprSql = StatementSerializer.ExprToSql(lhs);
-            return new WhereTerm { ColName = "", TableAlias = "", Op = op, ValueExpr = rhs, ExprSql = exprSql };
+            string exprSql = ExpressionText.WithinTable(lhs, out string table);
+            return new WhereTerm { ColName = "", TableAlias = table, Op = op, ValueExpr = rhs, ExprSql = exprSql };
         }
 
         if (rhs.Kind == ExprKind.Function && IsComparableOperand(lhs, exactKeys))
         {
-            string exprSql = StatementSerializer.ExprToSql(rhs);
+            string exprSql = ExpressionText.WithinTable(rhs, out string table);
             string flippedOp = op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
-            return new WhereTerm { ColName = "", TableAlias = "", Op = flippedOp, ValueExpr = lhs, Reversed = true, ExprSql = exprSql };
+            return new WhereTerm { ColName = "", TableAlias = table, Op = flippedOp, ValueExpr = lhs, Reversed = true, ExprSql = exprSql };
         }
 
         return null;

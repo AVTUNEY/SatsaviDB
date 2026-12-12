@@ -73,7 +73,7 @@ internal class TableInfo
             return _colIndexCache;
         var dict = new Dictionary<string, int>(Columns.Count, SqlIdentifier.Comparer);
         for (int i = 0; i < Columns.Count; i++)
-            dict[Columns[i].Name] = i;
+            dict.TryAdd(Columns[i].Name, i);
         _colIndexCache = dict;
         _colCacheVersion = Columns.Count;
         return dict;

@@ -10,6 +10,8 @@ namespace SatsaviDB.Compiler;
 
 internal static class ComparisonLiteralAffinity
 {
+    private static readonly ColumnInfo s_rowid = new() { Name = "rowid", TypeName = "INTEGER", PrimaryKey = true, IsRowidAlias = true };
+
     public static void Apply(Select select, DatabaseSchema schema)
     {
         for (var branch = select; branch != null; branch = branch.Prior)
@@ -18,7 +20,6 @@ internal static class ComparisonLiteralAffinity
             if (scope == null)
                 continue;
             Rewrite(branch.Where, scope);
-            Rewrite(branch.Having, scope);
             foreach (var item in branch.From)
                 Rewrite(item.JoinOn, scope);
         }
@@ -91,7 +92,13 @@ internal static class ComparisonLiteralAffinity
 
     private static void ConvertOperand(Expr column, Expr value, List<(string Alias, TableInfo? Table)> scope)
     {
-        if (column.Kind != ExprKind.Column || TryResolve(column, scope) is not { } info)
+        ColumnInfo? info = column.Kind switch
+        {
+            ExprKind.Column => TryResolve(column, scope),
+            ExprKind.Rowid => s_rowid,
+            _ => null,
+        };
+        if (info == null)
             return;
         Affinity columnAffinity = ExprCompiler.ColumnComparisonAffinity(info);
         Affinity affinity = ExprCompiler.CombineComparisonAffinity(columnAffinity, value.OuterAffinity);
@@ -163,6 +170,8 @@ internal static class ComparisonLiteralAffinity
             if (table == null)
                 return null;
             int index = table.ColumnIndex(name);
+            if (index < 0 && !table.WithoutRowid && SqlIdentifier.IsRowidName(name))
+                return s_rowid;
             if (index < 0)
                 continue;
             if (found != null)

@@ -27,7 +27,8 @@ internal static class SqlStatementCompiler
         if (stmt.HasCtes)
             SchemaQualifier.PrepareCommonTables(stmt, schema);
         SchemaQualifier.ResolveSearchOrder(stmt, schema);
-        NameResolver.Resolve(stmt, schema, reportNameErrors);
+        if (stmt is not CreateTableStmt { IfNotExists: true } create || schema.FindTable(create.Table, create.Schema ?? "main") == null)
+            NameResolver.Resolve(stmt, schema, reportNameErrors);
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);
 

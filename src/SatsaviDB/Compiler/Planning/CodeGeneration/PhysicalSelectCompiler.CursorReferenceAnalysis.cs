@@ -12,7 +12,8 @@ internal static partial class PhysicalSelectCompiler
         int innerCursor,
         CompileContext ctx)
     {
-        if (ExprRefsCursor(sel.Where, innerCursor, ctx))
+        if (ExprRefsCursor(sel.Where, innerCursor, ctx) || !ExprRefsCursorOnlyAsRowid(sel.Having, innerCursor, ctx) ||
+            sel.OrderBy?.Exists(item => !ExprRefsCursorOnlyAsRowid(item.Expr, innerCursor, ctx)) == true)
             return false;
         if (sel.GroupBy != null)
             foreach (var groupExpr in sel.GroupBy)
@@ -122,10 +123,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
         if (expr.Kind == ExprKind.Rowid)
         {
-            if (expr.TableName == null)
-                return false;
-            var (rowidCursor, _) = ctx.ResolveColumn(expr.TableName, "rowid");
-            return rowidCursor == cursor;
+            return ctx.ResolveColumn(expr.TableName, "rowid").cursor == cursor;
         }
         if (expr.Kind != ExprKind.Column)
             return false;
@@ -145,10 +143,7 @@ internal static partial class PhysicalSelectCompiler
         }
         if (expr.Kind == ExprKind.Rowid)
         {
-            if (expr.TableName == null)
-                return false;
-            var (rowidCursor, _) = ctx.ResolveColumn(expr.TableName, "rowid");
-            return rowidCursor == cursor;
+            return ctx.ResolveColumn(expr.TableName, "rowid").cursor == cursor;
         }
         if (expr.SubSelect != null || ExprRefsCursor(expr.LeftExpr, cursor, ctx) || ExprRefsCursor(expr.Filter, cursor, ctx))
             return true;

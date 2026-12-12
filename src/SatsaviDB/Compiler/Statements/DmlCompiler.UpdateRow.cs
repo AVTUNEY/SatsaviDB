@@ -119,7 +119,7 @@ internal static partial class DmlCompiler
         private ConflictClause Mode => _upd.OnConflict;
 
         private bool ProbesUniqueIndexes => Mode is ConflictClause.Ignore or ConflictClause.Replace
-            or ConflictClause.Fail or ConflictClause.Rollback;
+            or ConflictClause.Fail or ConflictClause.Rollback || _foreignKeys != null;
 
         private bool DeletesConflictingRows
         {
@@ -151,10 +151,12 @@ internal static partial class DmlCompiler
 
         private void SelectIndexes()
         {
+            bool rowMayChangeFirst = Mode == ConflictClause.Replace ||
+                _schema.TriggersForTable(_table, TriggerEvent.Update, TriggerTiming.Before).Any();
             var changed = new HashSet<string>(SqlIdentifier.Comparer);
             for (int i = 0; i < _upd.Sets.Count; i++)
             {
-                if (!IsIdentityColumnAssignment(_upd, _upd.Sets[i].Col, _upd.Sets[i].Val))
+                if (rowMayChangeFirst || !IsIdentityColumnAssignment(_upd, _upd.Sets[i].Col, _upd.Sets[i].Val))
                     changed.Add(_upd.Sets[i].Col);
             }
             AddDependentGeneratedColumns(_table, changed);
@@ -249,10 +251,10 @@ internal static partial class DmlCompiler
             }
 
             EmitNewRowid();
-            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
+            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b, skipLabel,
-                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
+                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
             if (_hasBeforeTriggers)
             {
                 _b.AddOp3(Opcode.NotExists, _tableCursor, skipLabel, _oldRowid);
@@ -284,7 +286,7 @@ internal static partial class DmlCompiler
             }
 
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.After, _schema, _b, skipLabel,
-                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
+                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
             if (_upd.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_upd.Returning, _newBase, _columnCount, _newRowid, _table, _ctx, _b);
         }
@@ -421,8 +423,8 @@ internal static partial class DmlCompiler
                     ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, _newBase + i);
             }
 
-            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
+            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
         }
 
         private int EmitCurrentRowForIndexDeletes()
@@ -431,15 +433,7 @@ internal static partial class DmlCompiler
                 return _oldBase;
 
             int currentBase = _ctx.AllocTemp(Math.Max(_columnCount, 1));
-            for (int i = 0; i < _columnCount; i++)
-            {
-                if (i == _rowidAlias)
-                    _b.AddOp2(Opcode.SCopy, _oldRowid, currentBase + i);
-                else
-                    ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, currentBase + i);
-            }
-
-            EmitGeneratedColumns(_table, currentBase, _upd.Table, _ctx, virtualOnly: true);
+            EmitStoredRowRead(_table, _upd.Table, _tableCursor, _oldRowid, currentBase, _ctx);
             return currentBase;
         }
 

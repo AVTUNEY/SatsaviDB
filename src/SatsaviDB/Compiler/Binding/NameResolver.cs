@@ -94,12 +94,14 @@ internal sealed partial class NameResolver
     private void ResolveSimpleSelect(Select select, Scope parent, bool resolveOrderBy)
     {
         FtsMatchTarget.RewriteTableFunctionCalls(select, _schema);
+        FtsAuxiliaryFunctions.Bind(select, _schema);
         var scope = new Scope(parent);
-        NameSourcesJoinedByColumn(select.From);
+        NameUnnamedSubqueries(select.From);
         foreach (FromItem item in select.From)
             scope.Sources.Add(BuildFromSource(item, scope, parent));
 
         RewriteJoinConstraints(select.From, scope.Sources);
+        CheckStars(select);
         ExpandStarOverCoalescedJoins(select, scope.Sources);
         ExpandStarOverFtsTables(select, parent);
 
@@ -142,6 +144,8 @@ internal sealed partial class NameResolver
             AggregatePlacement.Check(select);
             CheckOrderByAggregates(select, resolveOrderBy);
         }
+        if (resolveOrderBy)
+            OuterAggregates.Separate(select, _schema);
     }
 
     private static void CheckOrderByAggregates(Select select, bool resolveOrderBy)
@@ -175,7 +179,7 @@ internal sealed partial class NameResolver
         if (item.SubSelect != null)
         {
             ResolveSelect(item.SubSelect, parent);
-            return new Source(item.Alias, OutputColumns(item.SubSelect, parent), hasRowid: true);
+            return new Source(item.Alias, OutputColumns(item.SubSelect, parent), hasRowid: false) { IsDerived = true };
         }
 
         if (item.TableName == null)
@@ -183,16 +187,21 @@ internal sealed partial class NameResolver
 
         string bindingName = item.Alias ?? item.TableName;
         if (item.SchemaName == null && parent.FindCte(item.TableName) is { } cte)
-            return new Source(bindingName, CteColumns(cte, parent), hasRowid: true);
+            return new Source(bindingName, CteColumns(cte, parent), hasRowid: false) { IsDerived = true };
 
         TableInfo? table = _schema.FindTable(item.TableName, item.SchemaName ?? "main");
         if (item.IndexedBy != null && table != null &&
             !_schema.IndexesForTable(table).Any(index => SqlIdentifier.Equals(index.Name, item.IndexedBy)))
             Fail($"no such index: {item.IndexedBy}");
         return table is { IsView: true }
-            ? new Source(bindingName, DerivedTableColumns.SourceColumns(item, _schema, null), hasRowid: true)
+            ? new Source(bindingName, DerivedTableColumns.SourceColumns(item, _schema, null), hasRowid: false) { IsDerived = true }
             : TableSource(bindingName, table);
     }
+
+    private Source TargetSource(string bindingName, TableInfo? table)
+        => table is { IsView: true }
+            ? new Source(bindingName, DerivedTableColumns.SourceColumns(new FromItem { TableName = table.Name, SchemaName = table.Schema }, _schema, null), hasRowid: true)
+            : TableSource(bindingName, table);
 
     private static Source TableSource(string bindingName, TableInfo? table)
     {
@@ -202,16 +211,15 @@ internal sealed partial class NameResolver
         var columns = new List<string>(table.Columns.Count);
         foreach (ColumnInfo column in table.Columns)
             columns.Add(column.Name);
-        return new Source(bindingName, columns, hasRowid: !table.WithoutRowid);
+        string? rowidColumn = table.WithoutRowid ? null : table.Columns.Find(QueryPlanningHelpers.IsIntegerPrimaryKey)?.Name;
+        return new Source(bindingName, columns, hasRowid: !table.WithoutRowid) { RowidColumn = rowidColumn };
     }
 
-    private static void NameSourcesJoinedByColumn(List<FromItem> from)
+    private static void NameUnnamedSubqueries(List<FromItem> from)
     {
-        if (!from.Exists(static item => item.JoinUsing != null || (item.Join & JoinType.Natural) != 0))
-            return;
         for (int i = 0; i < from.Count; i++)
         {
-            if (from[i].Alias == null && from[i].TableName == null)
+            if (from[i].Alias == null && from[i].TableName == null && from[i].FuncName == null)
                 from[i].Alias = $"(subquery-{i + 1})";
         }
     }
@@ -286,6 +294,16 @@ internal sealed partial class NameResolver
                 return source;
         }
         return open;
+    }
+
+    private void CheckStars(Select select)
+    {
+        foreach (ResultColumn column in select.Columns)
+        {
+            if (IsStarColumn(column, out string? qualifier) && qualifier != null &&
+                !select.From.Exists(item => SqlIdentifier.Equals(item.Alias ?? item.TableName ?? item.FuncName, qualifier)))
+                Fail($"no such table: {qualifier}");
+        }
     }
 
     private static void ExpandStarOverCoalescedJoins(Select select, List<Source> sources)
@@ -416,7 +434,7 @@ internal sealed partial class NameResolver
     {
         Scope scope = WithCtes(insert.Ctes, root);
         TableInfo? table = _schema.FindTable(insert.Table, insert.Schema ?? "main");
-        Source target = TableSource(insert.Alias ?? insert.Table, table);
+        Source target = TargetSource(insert.Alias ?? insert.Table, table);
         if (table is { IsFts5: true })
             BindFtsInsertColumns(insert, table);
 
@@ -461,12 +479,14 @@ internal sealed partial class NameResolver
     {
         Scope parent = WithCtes(update.Ctes, root);
         var scope = new Scope(parent);
-        Source target = TableSource(update.Alias ?? update.Table, _schema.FindTable(update.Table, update.Schema ?? "main"));
+        Source target = TargetSource(update.Alias ?? update.Table, _schema.FindTable(update.Table, update.Schema ?? "main"));
         scope.Sources.Add(target);
         if (update.From != null)
         {
+            NameUnnamedSubqueries(update.From);
             foreach (FromItem item in update.From)
                 scope.Sources.Add(BuildFromSource(item, scope, parent));
+            RewriteJoinConstraints(update.From, scope.Sources.GetRange(1, update.From.Count));
             foreach (FromItem item in update.From)
                 ResolveExpr(item.JoinOn, scope, allowAliases: false);
         }
@@ -475,9 +495,11 @@ internal sealed partial class NameResolver
         {
             EnsureSetColumn(target, column);
             ResolveExpr(value, scope, allowAliases: false);
+            OuterAggregates.Reject(value, scope.Sources.Select(static source => source.Name));
         }
 
         ResolveExpr(update.Where, scope, allowAliases: false);
+        OuterAggregates.Reject(update.Where, scope.Sources.Select(static source => source.Name));
         if (update.OrderBy != null)
         {
             foreach (OrderByItem item in update.OrderBy)
@@ -490,8 +512,9 @@ internal sealed partial class NameResolver
     {
         Scope parent = WithCtes(delete.Ctes, root);
         var scope = new Scope(parent);
-        scope.Sources.Add(TableSource(delete.Alias ?? delete.Table, _schema.FindTable(delete.Table, delete.Schema ?? "main")));
+        scope.Sources.Add(TargetSource(delete.Alias ?? delete.Table, _schema.FindTable(delete.Table, delete.Schema ?? "main")));
         ResolveExpr(delete.Where, scope, allowAliases: false);
+        OuterAggregates.Reject(delete.Where, scope.Sources.Select(static source => source.Name));
         if (delete.OrderBy != null)
         {
             foreach (OrderByItem item in delete.OrderBy)
@@ -509,7 +532,7 @@ internal sealed partial class NameResolver
     private Scope ReturningScope(Scope parent, string table, string? schema)
     {
         var scope = new Scope(parent);
-        scope.Sources.Add(TableSource(table, _schema.FindTable(table, schema ?? "main")));
+        scope.Sources.Add(TargetSource(table, _schema.FindTable(table, schema ?? "main")));
         return scope;
     }
 
@@ -562,6 +585,10 @@ internal sealed partial class NameResolver
                     expr.Kind = ExprKind.Column;
                     expr.Name = "rowid";
                     ResolveColumn(expr, scope, allowAliases);
+                }
+                else if (expr.TableName == null)
+                {
+                    ResolveUnqualifiedRowid(expr, scope);
                 }
                 return;
             case ExprKind.Subquery:
@@ -647,7 +674,7 @@ internal sealed partial class NameResolver
         string name = expr.Name ?? string.Empty;
         if (expr.TableName != null)
         {
-            ResolveQualifiedColumn(expr.TableName, name, scope);
+            ResolveQualifiedColumn(expr, name, scope);
             return;
         }
 
@@ -655,8 +682,10 @@ internal sealed partial class NameResolver
         {
             int matches = 0;
             bool open = false;
-            bool rowidSource = false;
+            Source? rowidSource = null;
+            int rowidSources = 0;
             Source? coalescing = null;
+            Source? owner = null;
             foreach (Source source in current.Sources)
             {
                 if (source.QualifiedOnly)
@@ -669,8 +698,15 @@ internal sealed partial class NameResolver
                 if (source.CoalescedPartners.ContainsKey(name))
                     coalescing ??= source;
                 else if (source.HasColumn(name))
+                {
                     matches++;
-                rowidSource |= source.HasRowid;
+                    owner = source;
+                }
+                if (source.HasRowid)
+                {
+                    rowidSource ??= source;
+                    rowidSources++;
+                }
             }
 
             if (matches > 1)
@@ -683,8 +719,23 @@ internal sealed partial class NameResolver
                 QualifyCoalescedReference(expr, coalescing, name);
                 return;
             }
-            if (matches == 1 || open || (rowidSource && IsRowidAlias(name)))
+            if (matches == 1 && !open)
+                QualifyReference(expr, owner!, current, scope);
+            if (matches == 1 || open)
                 return;
+            if (rowidSources > 0 && IsRowidAlias(name))
+            {
+                if (rowidSources > 1)
+                {
+                    Fail($"ambiguous column name: {name}");
+                }
+                else
+                {
+                    NameRowidColumn(expr, rowidSource!);
+                    QualifyReference(expr, rowidSource!, current, scope);
+                }
+                return;
+            }
             if (allowAliases && current == scope && current.Aliases.TryGetValue(name, out Expr? aliased))
             {
                 if (aliased != null)
@@ -705,6 +756,59 @@ internal sealed partial class NameResolver
         }
 
         throw NoSuchColumn(name);
+    }
+
+    private void ResolveUnqualifiedRowid(Expr expr, Scope scope)
+    {
+        for (Scope? current = scope; current != null; current = current.Parent)
+        {
+            Source? owner = null;
+            foreach (Source source in current.Sources)
+            {
+                if (!source.HasRowid || source.QualifiedOnly)
+                    continue;
+                if (owner != null)
+                {
+                    Fail($"ambiguous column name: {expr.Name ?? "rowid"}");
+                    return;
+                }
+                owner = source;
+            }
+
+            if (owner == null)
+                continue;
+            NameRowidColumn(expr, owner);
+            QualifyReference(expr, owner, current, scope);
+            return;
+        }
+
+        Fail($"no such column: {expr.Name ?? "rowid"}");
+    }
+
+    private static void NameRowidColumn(Expr expr, Source source)
+    {
+        if (source.RowidColumn == null)
+            return;
+        expr.Kind = ExprKind.Column;
+        expr.Name = source.RowidColumn;
+    }
+
+    private static void QualifyReference(Expr expr, Source owner, Scope owning, Scope reading)
+    {
+        if (owner.Name == null)
+            return;
+        for (Scope? current = reading; current != null; current = current.Parent)
+        {
+            foreach (Source source in current.Sources)
+            {
+                if (source != owner && SqlIdentifier.Equals(source.Name, owner.Name))
+                    return;
+            }
+            if (current == owning)
+                break;
+        }
+
+        expr.TableName = owner.Name;
     }
 
     private static void ReplaceAlias(Expr reference, Expr aliased)
@@ -729,17 +833,30 @@ internal sealed partial class NameResolver
         expr.Args = new List<Expr> { ColumnRef(left.Name, name), ColumnRef(right.Name, name) };
     }
 
-    private void ResolveQualifiedColumn(string qualifier, string name, Scope scope)
+    private void ResolveQualifiedColumn(Expr expr, string name, Scope scope)
     {
+        string qualifier = expr.TableName!;
         for (Scope? current = scope; current != null; current = current.Parent)
         {
+            Source? owner = null;
             foreach (Source source in current.Sources)
             {
-                if (!SqlIdentifier.Equals(source.Name, qualifier))
+                if (!SqlIdentifier.Equals(source.Name, qualifier) ||
+                    (source.Columns != null && !source.HasColumn(name) && !(source.HasRowid && IsRowidAlias(name))))
                     continue;
-                if (source.Columns == null || source.HasColumn(name) || (source.HasRowid && IsRowidAlias(name)))
+                if (owner != null && !source.CoalescedPartners.ContainsKey(name))
+                {
+                    Fail($"ambiguous column name: {qualifier}.{name}");
                     return;
+                }
+                owner ??= source;
             }
+
+            if (owner == null)
+                continue;
+            if (owner.Columns != null && !owner.HasColumn(name))
+                NameRowidColumn(expr, owner);
+            return;
         }
 
         Fail($"no such column: {qualifier}.{name}");
@@ -804,6 +921,10 @@ internal sealed partial class NameResolver
         public List<string>? Columns { get; }
 
         public bool HasRowid { get; }
+
+        public string? RowidColumn { get; init; }
+
+        public bool IsDerived { get; init; }
 
         public Dictionary<string, Source> CoalescedPartners { get; } = new(SqlIdentifier.Comparer);
 

@@ -24,6 +24,8 @@ public sealed class SatsaviCommand : IDisposable
     private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
+    internal bool ReadsStoredRowids { get; init; }
+
     public SatsaviCommand() { }
 
     public SatsaviCommand(string sql)
@@ -107,7 +109,7 @@ public sealed class SatsaviCommand : IDisposable
     {
         ReleaseReader();
         ReleaseCompiled();
-        _compiled = Connection!.Prepare(CommandText, Traits);
+        _compiled = ReadsStoredRowids ? Connection!.GetOrPrepareSubquery(CommandText) : Connection!.Prepare(CommandText, Traits);
         _compiledPlanGeneration = Connection.PlanGeneration;
     }
 

@@ -172,32 +172,6 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-    public ResultCode DropTable(uint tableRoot, out int moved)
-    {
-        moved = 0;
-
-        return ClearTable(tableRoot, out _);
-    }
-
-    public ResultCode ClearTable(uint tableRoot, out long nChange)
-    {
-        nChange = 0;
-        var bt = Bt!;
-        if (bt.Page1 == null || bt.Pager == null) return ResultCode.Error;
-
-        var rc = OpenCursor(out var cur, tableRoot, wrFlag: true, keyInfo: null);
-        if (rc != ResultCode.OK) return rc;
-
-        rc = cur!.First(out _);
-        while (rc == ResultCode.OK && cur!.EState == CursorState.Valid)
-        {
-            rc = cur.Delete(0);
-            nChange++;
-        }
-        cur!.Close();
-        return rc == ResultCode.OK || rc == ResultCode.Done ? ResultCode.OK : rc;
-    }
-
     public ResultCode TripAllCursors(int errCode, bool writeOnly)
     {
         var cur = Bt?.Cursors;

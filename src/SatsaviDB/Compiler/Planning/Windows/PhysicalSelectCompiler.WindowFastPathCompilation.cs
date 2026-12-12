@@ -577,7 +577,7 @@ internal static partial class PhysicalSelectCompiler
 
         b.SetNumCols(resultExprs.Count);
         for (int i = 0; i < resultExprs.Count; i++)
-            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+            b.SetColName(i, 0, StatementSerializer.ResultName(resultExprs[i]));
         return true;
     }
 
@@ -788,7 +788,7 @@ internal static partial class PhysicalSelectCompiler
 
         b.SetNumCols(resultExprs.Count);
         for (int i = 0; i < resultExprs.Count; i++)
-            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+            b.SetColName(i, 0, StatementSerializer.ResultName(resultExprs[i]));
         return true;
     }
 
@@ -975,7 +975,7 @@ internal static partial class PhysicalSelectCompiler
 
         b.SetNumCols(3);
         for (int i = 0; i < resultExprs.Count; i++)
-            b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
+            b.SetColName(i, 0, StatementSerializer.ResultName(resultExprs[i]));
         return true;
     }
 

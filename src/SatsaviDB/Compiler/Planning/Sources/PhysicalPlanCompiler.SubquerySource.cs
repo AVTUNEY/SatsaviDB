@@ -127,11 +127,16 @@ internal static partial class PhysicalPlanCompiler
             IsTransient = true,
         };
 
+        var names = new List<string>(source.Columns.Count);
+        for (int i = 0; i < source.Columns.Count; i++)
+            names.Add(GetSubquerySourceColumnName(source.Columns[i], i));
+        names = DerivedTableColumns.UniqueNames(names);
+
         for (int i = 0; i < source.Columns.Count; i++)
         {
             table.Columns.Add(new ColumnInfo
             {
-                Name = GetSubquerySourceColumnName(source.Columns[i], i),
+                Name = names[i],
                 Index = i,
                 ResultAffinity = ResultAffinities.ColumnAffinity(from.SubSelect!, i, schema, null),
                 Collation = ResultCollations.ColumnCollation(from.SubSelect!, i, schema, null),

@@ -314,7 +314,7 @@ internal static partial class PhysicalPlanCompiler
                 expandedColumns.Add(column);
                 projectedColumns.Add(new ColumnInfo
                 {
-                    Name = column.Alias ?? StatementSerializer.ExprToSql(column.Expression),
+                    Name = StatementSerializer.ResultName(column),
                     Index = -1,
                     DefaultExpr = column.Expression,
                 });

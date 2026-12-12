@@ -9,7 +9,6 @@ namespace SatsaviDB.Compiler;
 internal static partial class DmlCompiler
 {
     private const int ForeignKeyCursorBase = 150;
-    private const string ForeignKeyFailure = "FOREIGN KEY constraint failed";
 
     private enum ParentLookupKind { Rowid, Index, Scan }
 
@@ -58,7 +57,7 @@ internal static partial class DmlCompiler
                     _b.AddOp2(Opcode.IsNull, keyRegs[i], done);
                 }
                 EmitParentLookup(parentKey, keyRegs, done);
-                EmitViolation(foreignKey, done);
+                EmitViolation(child, foreignKey, parentKey, keyRegs, done);
                 _b.ResolveLabel(done);
             }
         }
@@ -71,8 +70,7 @@ internal static partial class DmlCompiler
             {
                 var action = onDelete ? foreignKey.OnDelete : foreignKey.OnUpdate;
                 bool isRestrict = action == FkAction.Restrict;
-                bool isNoAction = action == FkAction.NoAction;
-                if ((restrictOnly && !isRestrict) || (!restrictOnly && !isNoAction))
+                if (restrictOnly ? !isRestrict : isRestrict || !MayLeaveOrphans(child, action, onDelete))
                     continue;
                 var parentKey = ResolveParentKey(child, foreignKey, _schema);
                 if (changedColumns != null && !TouchesAny(parent, parentKey.Columns, changedColumns))
@@ -90,13 +88,14 @@ internal static partial class DmlCompiler
                 int match = _b.MakeLabel();
                 EmitChildScan(child, foreignKey, oldKey, match, done);
                 _b.ResolveLabel(match);
-                if (isRestrict)
-                    _b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintTrigger, 0, 0, ForeignKeyFailure);
-                else
-                    EmitViolation(foreignKey, done);
+                EmitViolation(child, foreignKey, parentKey, oldKey, done, isRestrict);
                 _b.ResolveLabel(done);
             }
         }
+
+        private bool MayLeaveOrphans(TableInfo child, FkAction action, bool onDelete)
+            => action == FkAction.NoAction ||
+               _schema.HasTriggerForTable(child, onDelete && action == FkAction.Cascade ? TriggerEvent.Delete : TriggerEvent.Update);
 
         internal void EmitParentActions(TableInfo parent, int oldBase, int newBase, bool onDelete,
             IReadOnlyCollection<string>? changedColumns)
@@ -147,15 +146,33 @@ internal static partial class DmlCompiler
             _b.ResolveLabel(changed);
         }
 
-        private void EmitViolation(ForeignKeyInfo foreignKey, int done)
+        private void EmitViolation(TableInfo child, ForeignKeyInfo foreignKey, ParentKey parentKey, int[] keyRegs, int done,
+            bool isRestrict = false)
         {
-            if (foreignKey.InitiallyDeferred)
+
+            int key = _ctx.AllocTemp(keyRegs.Length);
+            for (int i = 0; i < keyRegs.Length; i++)
+                _b.AddOp2(Opcode.SCopy, keyRegs[i], key + i);
+            int timing = isRestrict ? ForeignKeyTiming.Immediately
+                : foreignKey.InitiallyDeferred ? ForeignKeyTiming.AtCommit : ForeignKeyTiming.AfterStatement;
+            _b.AddOp4Str(Opcode.FkCheck, key, keyRegs.Length, timing, OrphanQuery(child, foreignKey, parentKey));
+            _b.AddOp2(Opcode.Goto, 0, done);
+        }
+
+        private static string OrphanQuery(TableInfo child, ForeignKeyInfo foreignKey, ParentKey parentKey)
+            => $"SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM {SqlTableName(parentKey.Parent)} WHERE {KeyMatchSql(parentKey.Parent, parentKey.Columns)}) " +
+               $"AND EXISTS (SELECT 1 FROM {SqlTableName(child)} WHERE {KeyMatchSql(child, foreignKey.ChildColumns)})";
+
+        private static string KeyMatchSql(TableInfo table, IReadOnlyList<int> columns)
+        {
+            var sql = new StringBuilder();
+            for (int i = 0; i < columns.Count; i++)
             {
-                _b.AddOp2(Opcode.FkCounter, 0, 1);
-                _b.AddOp2(Opcode.Goto, 0, done);
-                return;
+                if (i > 0)
+                    sql.Append(" AND ");
+                sql.Append(SchemaSqlRewriter.QuoteIdentifier(table.Columns[columns[i]].Name)).Append(" = ?").Append(i + 1);
             }
-            _b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintForeignKey, 0, 0, ForeignKeyFailure);
+            return sql.ToString();
         }
 
         private void EmitParentLookup(ParentKey parentKey, int[] keyRegs, int found)
@@ -340,12 +357,6 @@ internal static partial class DmlCompiler
     private static bool ForeignKeysApply(TableInfo table, DatabaseSchema schema)
         => schema.ForeignKeysEnabled && (table.ForeignKeys.Count > 0 || IsReferencedByForeignKey(table.Name, schema));
 
-    internal static string ForeignKeyViolationQuery(DatabaseSchema schema)
-    {
-        string sql = ForeignKeyCheckQuery(schema, null);
-        return sql.Length == 0 ? sql : sql + " LIMIT 1";
-    }
-
     internal static string ForeignKeyCheckQuery(DatabaseSchema schema, string? tableName)
     {
         var sql = new StringBuilder();
@@ -356,6 +367,17 @@ internal static partial class DmlCompiler
             for (int id = 0; id < child.ForeignKeys.Count; id++)
             {
                 var foreignKey = child.ForeignKeys[child.ForeignKeys.Count - 1 - id];
+                if (schema.FindTable(foreignKey.ParentTable, child.Schema) == null)
+                {
+                    if (sql.Length > 0)
+                        sql.Append(" UNION ALL ");
+                    sql.Append("SELECT ").Append(SqlText(child.Name)).Append(child.WithoutRowid ? ", NULL, " : ", r, ").Append(SqlText(foreignKey.ParentTable))
+                        .Append(", ").Append(id).Append(" FROM ").Append(ChildKeySource(child, foreignKey)).Append(" WHERE k0 IS NOT NULL");
+                    for (int i = 1; i < foreignKey.ChildColumns.Count; i++)
+                        sql.Append(" AND k").Append(i).Append(" IS NOT NULL");
+                    continue;
+                }
+
                 ParentKey parentKey;
                 try
                 {
@@ -369,7 +391,7 @@ internal static partial class DmlCompiler
                 if (sql.Length > 0)
                     sql.Append(" UNION ALL ");
                 string source = ChildKeySource(child, foreignKey);
-                sql.Append("SELECT ").Append(SqlText(child.Name)).Append(", r, ").Append(SqlText(foreignKey.ParentTable))
+                sql.Append("SELECT ").Append(SqlText(child.Name)).Append(child.WithoutRowid ? ", NULL, " : ", r, ").Append(SqlText(foreignKey.ParentTable))
                     .Append(", ").Append(id).Append(" FROM ").Append(source).Append(" WHERE ");
                 for (int i = 0; i < foreignKey.ChildColumns.Count; i++)
                     sql.Append('k').Append(i).Append(" IS NOT NULL AND ");

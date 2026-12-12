@@ -89,13 +89,23 @@ internal static partial class ExprCompiler
         return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
     }
 
+    internal static Expr CollatedOperand(Expr e)
+    {
+        while (e.Collation == null && (e.Kind == ExprKind.Cast || e is { Kind: ExprKind.Unary, Name: "+" }))
+            e = e.Args![0];
+        return e;
+    }
+
     internal static string? ColumnCollation(Expr e, CompileContext ctx)
     {
+        e = CollatedOperand(e);
+        if (e.Collation != null)
+            return e.Collation;
         if (e.Kind == ExprKind.Variable)
             return e.OuterCollation;
         if (e.Kind != ExprKind.Column)
             return null;
-        var info = ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo;
+        ColumnInfo? info = ReadColumn(e, ctx);
         return info == null ? null : info.Collation ?? "BINARY";
     }
 
@@ -463,7 +473,7 @@ internal static partial class ExprCompiler
         CompileContext ctx,
         Dictionary<(int Cursor, int Column), int>? columnRegs)
     {
-        if (expr.Kind != ExprKind.Column)
+        if (expr.Kind != ExprKind.Column || TriggerRowColumn(expr, ctx) != null)
         {
             CompileReadingCachedColumns(expr, targetReg, ctx, columnRegs);
             return;
@@ -824,11 +834,15 @@ internal static partial class ExprCompiler
 
     private static string? GetCollation(Expr e, CompileContext ctx)
     {
+        e = CollatedOperand(e);
         if (e.Collation != null) return e.Collation;
         if (e.Kind == ExprKind.Column)
-            return ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo?.Collation;
+            return ReadColumn(e, ctx)?.Collation;
         return null;
     }
+
+    private static ColumnInfo? ReadColumn(Expr e, CompileContext ctx)
+        => TriggerRowColumn(e, ctx) ?? ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo;
 
     internal static string? GetOrderByCollation(Expr e, CompileContext ctx) => GetCollation(e, ctx);
 

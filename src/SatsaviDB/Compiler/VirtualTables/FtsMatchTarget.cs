@@ -51,6 +51,9 @@ internal static class FtsMatchTarget
         return Concat(Concat(Text("{" + column + "} : ("), query), Text(")"));
     }
 
+    internal static Expr Both(Expr left, Expr right)
+        => Concat(Concat(Concat(Concat(Text("("), left), Text(") AND (")), right), Text(")"));
+
     internal static void RewriteTableFunctionCalls(Select select, DatabaseSchema schema)
     {
         foreach (var item in select.From)

@@ -605,7 +605,7 @@ internal static partial class PhysicalPlanCompiler
             Builder.AddOp0(Opcode.Halt);
             Builder.SetNumCols(select.Columns.Count);
             for (int i = 0; i < select.Columns.Count; i++)
-                Builder.SetColName(i, 0, select.Columns[i].Alias ?? StatementSerializer.ExprToSql(select.Columns[i].Expression));
+                Builder.SetColName(i, 0, StatementSerializer.ResultName(select.Columns[i]));
         }
 
         private static int[] BuildIndexCountRangeStopSpec(

@@ -57,7 +57,7 @@
 - Keep `SorterReleaseMem` the only place that returns row payloads.
 
 ## Known issues and risks
-1. `ExecuteSorterData` (non-result path), `ExecuteSorterKeys` and `ExecuteSorterRow` use the executor `Copy`, which aliases the sorter's payload (`Ephem`). After `SorterState.Reset`/`ReleaseBuffers`, or after the next spilled `ReadRow` reuses `_loadedRow`, those registers point at buffers owned by `s_bytePool` or the next row. Combined with the flag-overwrite write-through described in [memory-and-records.md](memory-and-records.md#known-issues-and-risks), this can write into a buffer another connection's sorter has rented. Unverified by repro.
+1. Rows read back from a spilled sort share one buffer (`SorterState.ReusesRowBuffer`), so registers get their own bytes (`CopyFromSortedRow`, `CopySortedValue` for windows). Any new reader of `SorterState.Row` must do the same: without it `GROUP BY` split groups (`SpilledSortDifferentialTests`).
 2. `PresortedInputDetector` / `CursorOrderingInfo` have no callers outside their file (verified by search).
 3. `ExecuteSorterOpen` allocates a new `SorterState` per open and scans `AOp` for `SorterRow`/`WindowRow` each time.
 4. The inline `Opcode.Sort` handler ignores spilled runs (`RowCount == 0` after a spill makes it jump as if empty); safe only while the compiler never emits it for sorter cursors.

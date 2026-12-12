@@ -311,7 +311,7 @@ internal static partial class PhysicalPlanCompiler
             }
 
             ExprCompiler.Compile(column.Expression, resultBase + outputIndex, ctx);
-            outputNames.Add(column.Alias ?? StatementSerializer.ExprToSql(column.Expression));
+            outputNames.Add(StatementSerializer.ResultName(column));
             outputIndex++;
         }
 
@@ -379,7 +379,7 @@ internal static partial class PhysicalPlanCompiler
     }
 
     private static string GetConstantColumnName(ResultColumn column)
-        => column.Alias ?? StatementSerializer.ExprToSql(column.Expression!);
+        => StatementSerializer.ResultName(column);
 
     private static void SetConstantDerivedColumnNames(IReadOnlyList<string> outputNames, VdbeBuilder b)
     {
@@ -394,7 +394,7 @@ internal static partial class PhysicalPlanCompiler
         for (int i = 0; i < select.Columns.Count; i++)
         {
             var column = select.Columns[i];
-            string name = column.Alias ?? StatementSerializer.ExprToSql(column.Expression!);
+            string name = StatementSerializer.ResultName(column);
             b.SetColName(i, 0, name);
         }
     }

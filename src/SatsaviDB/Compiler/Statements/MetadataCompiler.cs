@@ -31,6 +31,8 @@ internal static class MetadataCompiler
         if (schema.FindIndex(cvt.Name, "main") != null)
             throw new SatsaviException($"there is already an index named {cvt.Name}", ResultCode.Error);
 
+        if (cvt.ModuleName == "fts5")
+            FtsOptions.Parse(cvt.Name, cvt.ModuleArgs, strict: true);
         string sql = SchemaSqlRewriter.CatalogStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
         var table = SchemaObjectFactory.CreateVirtualTable(cvt, sql)
             ?? throw new SatsaviException($"no such module: {cvt.ModuleName}", ResultCode.Error);
@@ -91,14 +93,7 @@ internal static class MetadataCompiler
 
         int columnCount = idx.Columns.Count;
         int keysBase = ctx.AllocTemp(columnCount + 1);
-        for (int i = 0; i < columnCount; i++)
-        {
-            var columnExpr = i < idx.ColumnExprs.Count ? idx.ColumnExprs[i] : null;
-            if (columnExpr != null)
-                ExprCompiler.Compile(columnExpr, keysBase + i, ctx);
-            else
-                ExprCompiler.EmitTableColumnRead(b, tableCursor, idx.ColumnIndexes[i], table, keysBase + i);
-        }
+        EmitStoredIndexKey(idx, table, tableCursor, keysBase, ctx);
         b.AddOp2(Opcode.Rowid, tableCursor, keysBase + columnCount);
 
         int skipInsert = -1;
@@ -115,6 +110,21 @@ internal static class MetadataCompiler
 
         b.AddOp2(Opcode.Next, tableCursor, loopTop);
         b.ResolveLabel(endLabel);
+    }
+
+    internal static void EmitStoredIndexKey(IndexInfo index, TableInfo table, int tableCursor, int keysBase, CompileContext ctx)
+    {
+        for (int i = 0; i < index.Columns.Count; i++)
+        {
+            Expr? expression = i < index.ColumnExprs.Count ? index.ColumnExprs[i] : null;
+            int column = index.ColumnIndexes[i];
+            if (expression == null && column >= 0 && table.Columns[column] is { IsGenerated: true, IsStored: false } computed)
+                expression = new Expr { Kind = ExprKind.Column, Name = computed.Name };
+            if (expression != null)
+                ExprCompiler.Compile(expression, keysBase + i, ctx);
+            else
+                ExprCompiler.EmitTableColumnRead(ctx.Builder, tableCursor, column, table, keysBase + i);
+        }
     }
 
     internal static void Compile(ReindexStmt rei, VdbeBuilder b, DatabaseSchema schema)

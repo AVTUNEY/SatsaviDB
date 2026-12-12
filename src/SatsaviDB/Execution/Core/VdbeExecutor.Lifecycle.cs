@@ -126,7 +126,12 @@ internal sealed partial class VdbeExecutor
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
         {
-            EndStatementScopeAfterException();
+            if (EndStatementScopeAfterException())
+            {
+                _v.EVdbeState = VdbeState.Halt;
+                return StepResult.Error;
+            }
+
             ReleaseExecutionState();
             _frame.ResetProgram();
             throw;

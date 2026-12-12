@@ -54,9 +54,18 @@ internal sealed partial class VdbeExecutor
         }
     }
 
-    private void EndFailedStatementScope()
+    private bool EndFailedStatementScope()
     {
+        bool violatesForeignKey = false;
         int action = TakeFailureAction();
+        if (action == ConstraintAction.Fail &&
+            (!ForeignKeysHoldAtStatementEnd() || (OwnsAutocommitTransaction() && _v.Db is SatsaviConnection { IsRunningNestedStatement: false } owner && !owner.DeferredForeignKeysHold())))
+        {
+            ReportForeignKeyFailure();
+            violatesForeignKey = true;
+            action = ConstraintAction.Abort;
+        }
+        ForgetForeignKeysOfFailedStatement();
         if (action == ConstraintAction.Fail)
             KeepFailedStatementChanges();
         else if (action == ConstraintAction.Rollback)
@@ -64,6 +73,7 @@ internal sealed partial class VdbeExecutor
         else
             AbortStatementScope(_v.Rc);
         PublishRowChanges(action == ConstraintAction.Fail ? _v.NChange : 0);
+        return violatesForeignKey;
     }
 
     private int TakeFailureAction()
@@ -80,16 +90,21 @@ internal sealed partial class VdbeExecutor
         return nested && action == ConstraintAction.Rollback ? ConstraintAction.Abort : action;
     }
 
-    private void EndStatementScopeAfterException()
+    private bool EndStatementScopeAfterException()
     {
         if (_v.Db is SatsaviConnection { PendingConstraintAction: not ConstraintAction.Abort })
-        {
-            EndFailedStatementScope();
-            return;
-        }
+            return EndFailedStatementScope();
 
+        ForgetForeignKeysOfFailedStatement();
         AbortStatementScopeAfterException();
         PublishRowChanges(0);
+        return false;
+    }
+
+    private void ForgetForeignKeysOfFailedStatement()
+    {
+        if (_v.Db is SatsaviConnection { IsRunningNestedStatement: false } connection)
+            connection.ForgetStatementForeignKeys();
     }
 
     private void KeepFailedStatementChanges()

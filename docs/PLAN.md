@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 4,547 / 4,547 at `60bfef5`; durability (173), hardening (300,000 steps), production benchmark (without timing) and package-smoke gates pass; 0 code comments |
+| Full test suite | 5,810 / 5,810 on `test/wider-sqlite-comparison`; durability (173) gate passes; 0 code comments |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | MIT (`LICENSE`, `PackageLicenseExpression`) |
@@ -191,6 +191,13 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.85 | Derived tables in joins: merging captured names, lost filters under outer joins and doubled totals of grouped subqueries; a CTE or subquery named like a table used that table's indexes or rows; `SELECT *` sources lost column types; window clauses ignored renamed columns; USING with unnamed subqueries was a cross join; CTEs reading each other ended the process | differential review | done (`Sql/DerivedTableJoinDifferentialTests.cs`, `Sql/DerivedTableShadowingDifferentialTests.cs`) |
 | W5.86 | `SELECT *` over two sources with the same name (`FROM (SELECT 1 AS id) t, t`) repeats the first source's columns | W5.85 follow-up | not started |
 | W5.87 | Found by random queries (about 1 in 40 was wrong): OR with a bare column looped forever; nested joins mixed values of two rows; FULL JOIN ignored WHERE, later joins and LIMIT; a CTE read twice was joined only with itself; CTEs missing in later UNION branches; in-memory `DESC` indexes missed rows after ANALYZE; `1.5` matched `1` in UNION and aggregated joins; FILTER in HAVING ignored; OFFSET before DISTINCT; `LIMIT 0` on ordered joins never ended | `tools/query-comparison` | done (`Sql/RandomQueryRegressionTests.cs`) |
+| W5.88 | Writes compared with SQLite over whole databases: foreign keys were checked per row instead of per statement; indexes on virtual generated columns stored NULL; BEFORE triggers left stale index entries; `UPDATE ... FROM a JOIN b ON` ignored ON; upsert and OR clauses in triggers; `RandomWriteRegressionTests` | `compare_writes.py` | done |
+| W5.89 | Data loss: an UPDATE that makes rows longer stopped at the first page split (1 of 20,000 rows changed) and reported success; large rows between large rows and indexes with short and long keys failed with `Full` | `compare.py` with `ROWS=240` | done (PR #26) |
+| W5.90 | Names and merged subqueries: `SELECT * ... WHERE x IN (SELECT ...)` returned columns of both tables or repeated rows; views over views read another column; unqualified names in joins with subqueries; `GROUP BY` with `x.a` and `a`; `HAVING s LIKE 'a%'`; lost collations; aggregates of outer columns in subqueries (`RandomNameResolutionRegressionTests`) | `compare.py` | done |
+| W5.91 | Sorts larger than memory split groups (spilled rows share a buffer, `CopyFromSortedRow`); rows served by the rowid cache gave other rows' values to fast column readers (`ReadPayload`) | `compare.py` with `ROWS=240` | done |
+| W5.92 | Pages of dropped tables and of promoted index keys were never reused (`BTree.TreeRelease.cs`) | W5.89 follow-up | done |
+| W5.93 | Full-text search followed none of FTS5's tokenizer, query, ranking or option rules; every random run differed | `compare_fts.py` | done |
+| W5.94 | A join whose inner table has only a constant range (`FROM a JOIN b ON b.id < 9`) scans the whole inner table for every outer row; a correlated EXISTS over a join without indexes repeats the whole join (over 70 s for 240-row tables, SQLite under 1 s) | W5.91 follow-up | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | done (wave 2) |

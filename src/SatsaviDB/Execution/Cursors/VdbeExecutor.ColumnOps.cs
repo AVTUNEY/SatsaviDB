@@ -55,19 +55,10 @@ internal sealed partial class VdbeExecutor
                     break;
                 }
 
-                if (!cur.FtsTable.Docs.TryGetValue(cur.FtsCurrentRowid, out var docVals))
-                {
+                if (!cur.FtsTable.TryGetRecord(cur.FtsCurrentRowid, out byte[]? record))
                     aMem[op.P3].SetNull();
-                    break;
-                }
-
-                if (op.P2 < docVals.Length)
-                {
-                    SetUtf8String(ref aMem[op.P3], docVals[op.P2]);
-                }
                 else
-                    aMem[op.P3].SetNull();
-
+                    ReadRecordColumn(record!, op.P2, ref aMem[op.P3]);
                 break;
             }
 

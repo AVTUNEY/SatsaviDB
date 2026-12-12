@@ -162,15 +162,19 @@ internal static partial class DmlCompiler
                 EmitStrictTypeChecks(_table, _baseReg, _b);
             EmitBeforeTriggers(rowDone);
             EmitRowid();
+            EmitSequenceAdvance();
             EmitGeneratedColumns(_table, _baseReg, _ins.Table, Context, virtualOnly: false);
             EmitNotNullAndCheckConstraints(rowDone);
+            bool targetsIndex = HasUpsert && HasUpsertTarget(_ins) && Indexes.Any(index => index.Unique && UpsertCovers(index));
+            if (targetsIndex)
+                EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: true);
             EmitPrimaryKeyConflict(rowDone, upsertLabel);
-            EmitUniqueConflicts(rowDone, upsertLabel);
+            EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: targetsIndex ? false : null);
 
             EmitStoredRecord(_table, _baseReg, _columnCount, _recordReg, Context);
             int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
-            _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
-            EmitSequenceAdvance();
+            if (!_table.WithoutRowid)
+                _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
             EmitIndexWrites(Opcode.IdxInsert, _baseReg, _rowidReg);
             if (_schema.ForeignKeysEnabled && _table.ForeignKeys.Count > 0)
                 new ForeignKeyEmitter(_b, Context, _schema).EmitChildChecks(_table, _baseReg, null);
@@ -178,7 +182,7 @@ internal static partial class DmlCompiler
             if (_ins.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_ins.Returning, _baseReg, _columnCount, _rowidReg, _table, Context, _b);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b, rowDone,
-                newRowBase: _baseReg, nCols: _columnCount);
+                newRowBase: _baseReg, nCols: _columnCount, conflict: _ins.OnConflict);
 
             if (HasUpsertUpdate)
             {
@@ -222,11 +226,19 @@ internal static partial class DmlCompiler
             int triggerRow = Context.AllocTemp(_columnCount);
             for (int i = 0; i < _columnCount; i++)
                 _b.AddOp2(Opcode.SCopy, _baseReg + i, triggerRow + i);
-            if (_rowidAlias >= 0)
+            if (RowidComesFromValue)
+            {
+                int rowid = _rowidAlias >= 0 ? triggerRow + _rowidAlias : Context.AllocTemp();
+                EmitTriggerRowid(rowid);
+                EmitIntegerCheck(rowid);
+            }
+            else if (_rowidAlias >= 0)
+            {
                 EmitTriggerRowid(triggerRow + _rowidAlias);
+            }
             EmitGeneratedColumns(_table, triggerRow, _ins.Table, Context, virtualOnly: false);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b, rowDone,
-                newRowBase: triggerRow, nCols: _columnCount);
+                newRowBase: triggerRow, nCols: _columnCount, conflict: _ins.OnConflict);
         }
 
         private void EmitTriggerRowid(int aliasReg)
@@ -241,6 +253,17 @@ internal static partial class DmlCompiler
 
         private bool RowidComesFromValue => _explicitRowidPosition >= 0 || _rowidAlias >= 0;
 
+        private void EmitIntegerCheck(int register)
+        {
+            int mismatch = _b.MakeLabel();
+            int valid = _b.MakeLabel();
+            _b.AddOp2(Opcode.MustBeInt, register, mismatch);
+            _b.AddOp2(Opcode.Goto, 0, valid);
+            _b.ResolveLabel(mismatch);
+            _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
+            _b.ResolveLabel(valid);
+        }
+
         private void EmitRowid()
         {
             if (!RowidComesFromValue)
@@ -251,14 +274,11 @@ internal static partial class DmlCompiler
 
             int source = _explicitRowidPosition >= 0 ? _explicitRowidReg : _baseReg + _rowidAlias;
             int newRowid = _b.MakeLabel();
-            int mismatch = _b.MakeLabel();
             int done = _b.MakeLabel();
             _b.AddOp2(Opcode.IsNull, source, newRowid);
             _b.AddOp2(Opcode.SCopy, source, _rowidReg);
-            _b.AddOp2(Opcode.MustBeInt, _rowidReg, mismatch);
+            EmitIntegerCheck(_rowidReg);
             _b.AddOp2(Opcode.Goto, 0, done);
-            _b.ResolveLabel(mismatch);
-            _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
             _b.ResolveLabel(newRowid);
             EmitNewRowid();
             _b.ResolveLabel(done);
@@ -310,7 +330,7 @@ internal static partial class DmlCompiler
 
         private void EmitPrimaryKeyConflict(int rowDone, int upsertLabel)
         {
-            if (!RowidComesFromValue || _table.IsFts5)
+            if (!RowidComesFromValue)
                 return;
 
             string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
@@ -339,12 +359,13 @@ internal static partial class DmlCompiler
             }
             else
             {
-                _b.AddOp4Str(Opcode.Halt, RowidConflictCode(_table), HaltAction(), 0, $"UNIQUE constraint failed: {_table.Name}.{keyName}");
+                _b.AddOp4Str(Opcode.Halt, RowidConflictCode(_table), HaltAction(), 0,
+                    _table.IsFts5 ? "constraint failed" : $"UNIQUE constraint failed: {_table.Name}.{keyName}");
             }
             _b.ResolveLabel(noConflict);
         }
 
-        private void EmitUniqueConflicts(int rowDone, int upsertLabel)
+        private void EmitUniqueConflicts(int rowDone, int upsertLabel, bool? coveredByUpsert)
         {
             for (int i = 0; i < Indexes.Count; i++)
             {
@@ -352,6 +373,8 @@ internal static partial class DmlCompiler
                 if (!index.Unique)
                     continue;
                 bool covered = UpsertCovers(index);
+                if (coveredByUpsert != null && covered != coveredByUpsert)
+                    continue;
                 if (!covered && Mode is not (ConflictClause.Ignore or ConflictClause.Replace or ConflictClause.Fail or ConflictClause.Rollback))
                     continue;
 

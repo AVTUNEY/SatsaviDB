@@ -65,10 +65,19 @@ rewrite references; code generation still resolves them its own way.
   a bare ORDER BY identifier equal to an alias is accepted first. Any other
   alias reference is replaced by a copy of the aliased expression
   (`NameResolver.ReplaceAlias`), as SQLite does.
+- Every column that belongs to one known source is qualified with that source's name
+  (`QualifyReference`), so planner rewrites and text comparisons see one spelling.
+  Skipped when another source in between has the same name. Unnamed subqueries get
+  the name `(subquery-N)`. Code that names results uses `StatementSerializer.ResultName`;
+  code that compares with index expressions uses `ExpressionText.WithinTable`.
+- `OuterAggregates.Separate` handles an aggregate in a subquery that reads only outer
+  columns: it belongs to the outer SELECT, which becomes a subquery
+  (`__outer_aggregates`) that computes it. In WHERE, GROUP BY, UPDATE and DELETE it fails
+  with `misuse of aggregate`.
 - Sources with unknown column lists are "open" and accept any name: views,
   FTS5/R-tree/fts5vocab tables, table-valued functions, VALUES, missing
   tables (code generation reports those), and subqueries/CTEs whose output
-  names cannot be derived. `rowid`/`oid`/`_rowid_` are accepted on any source. The parser turns an
+  names cannot be derived. `rowid`/`oid`/`_rowid_` need a source with a rowid; two such sources are ambiguous. The parser turns an
   unqualified `rowid` into `ExprKind.Rowid`; `NameResolver.ResolveExpr` changes it back to a column reference
   when a source in scope has a real column named `rowid` (`HasRealRowidColumn`), as SQLite prefers real columns.
 - `new`/`old` (when `DatabaseSchema.TriggerTableInfo` is set) and `excluded`

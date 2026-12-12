@@ -10,65 +10,52 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
-    internal static string[] DecodeRecordStrings(ReadOnlySpan<byte> data)
+    internal static string?[] DecodeRecordStrings(ReadOnlySpan<byte> data)
     {
-        if (data.IsEmpty) return Array.Empty<string>();
-        int pos = 0;
-        var hdrLen = (int)ReadVarint(data, ref pos);
-        Span<ulong> typesBuf = stackalloc ulong[64];
-        int typeCount = 0;
-        var hdrEnd = hdrLen;
-        while (pos < hdrEnd && typeCount < 64)
-            typesBuf[typeCount++] = ReadVarint(data, ref pos);
-        var results = new string[typeCount];
-        Span<char> numBuf = stackalloc char[32];
-        for (int i = 0; i < typeCount; i++)
+        if (data.IsEmpty)
+            return [];
+        var values = new List<string?>();
+        int position = 0;
+        int headerLength = (int)ReadVarint(data, ref position);
+        int dataPosition = headerLength;
+        var value = new Mem();
+        while (position < headerLength)
         {
-            var t = typesBuf[i];
-            if (t == 0)
-            {
-                results[i] = "";
-                continue;
-            }
-
-            if (t >= 13 && (t & 1) == 1)
-            {
-                var len = (int)((t - 13) / 2);
-                results[i] = Encoding.UTF8.GetString(data.Slice(pos, len));
-                pos += len;
-            }
-            else if (t >= 12 && (t & 1) == 0)
-            {
-                var len = (int)((t - 12) / 2);
-                pos += len;
-                results[i] = "";
-            }
-            else if (t == 8)
-                results[i] = "0";
-            else if (t == 9)
-                results[i] = "1";
-            else
-            {
-                var sz = t switch { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, 6 => 8, 7 => 8, _ => 0 };
-                if (t == 7 && sz == 8)
-                {
-                    var v = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(pos, 8));
-                    v.TryFormat(numBuf, out int numLen, "G", System.Globalization.CultureInfo.InvariantCulture);
-                    results[i] = new string(numBuf[..numLen]);
-                }
-                else
-                {
-                    long iv = 0;
-                    for (int b = 0; b < sz; b++) iv = (iv << 8) | data[pos + b];
-                    iv.TryFormat(numBuf, out int numLen);
-                    results[i] = new string(numBuf[..numLen]);
-                }
-
-                pos += (int)sz;
-            }
+            uint serialType = (uint)ReadVarint(data, ref position);
+            dataPosition += VdbeMem.SerialGet(data[dataPosition..], serialType, ref value);
+            values.Add(TextOf(in value));
         }
+        value.Release();
+        return values.ToArray();
+    }
 
-        return results;
+    private static string? TextOf(in Mem value)
+    {
+        if ((value.Flags & MemFlags.Null) != 0)
+            return null;
+        if ((value.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+            return value.Z == null ? "" : Encoding.UTF8.GetString(value.Z, 0, value.N);
+        return (value.Flags & MemFlags.Real) != 0
+            ? VdbeMem.FormatDouble(value.R)
+            : value.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static void ReadRecordColumn(ReadOnlySpan<byte> record, int column, ref Mem destination)
+    {
+        int position = 0;
+        int headerLength = (int)ReadVarint(record, ref position);
+        int dataPosition = headerLength;
+        for (int i = 0; position < headerLength; i++)
+        {
+            uint serialType = (uint)ReadVarint(record, ref position);
+            if (i == column)
+            {
+                VdbeMem.SerialGet(record[dataPosition..], serialType, ref destination);
+                return;
+            }
+            dataPosition += VdbeMem.SerialTypeLen(serialType);
+        }
+        destination.SetNull();
     }
 
     internal static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)
@@ -285,6 +272,34 @@ internal sealed partial class VdbeExecutor
     private static bool TryReadColumnFast(VdbeCursor cur, int column, ref Mem dest)
         => TryReadColumnFast(cur, column, ref dest, null);
 
+    private static bool TryGetCurrentPayload(VdbeCursor cur, out ReadOnlySpan<byte> payload)
+    {
+        if (!cur.HasCachedPayloadRowid || cur.ARow == null)
+            return cur.PBtCursor!.TryGetLocalPayload(out payload);
+        payload = cur.ARow;
+        return true;
+    }
+
+    private static ResultCode ReadPayloadPrefix(VdbeCursor cur, Span<byte> destination, out uint payloadSize, out uint copied)
+    {
+        if (!cur.HasCachedPayloadRowid || cur.ARow == null)
+            return cur.PBtCursor!.PayloadPrefix(destination, out payloadSize, out copied);
+        payloadSize = (uint)cur.ARow.Length;
+        copied = (uint)Math.Min(cur.ARow.Length, destination.Length);
+        cur.ARow.AsSpan(0, (int)copied).CopyTo(destination);
+        return ResultCode.OK;
+    }
+
+    private static ResultCode ReadPayload(VdbeCursor cur, uint offset, uint length, Span<byte> destination)
+    {
+        if (!cur.HasCachedPayloadRowid || cur.ARow == null)
+            return cur.PBtCursor!.Payload(offset, length, destination);
+        if (offset + length > (uint)cur.ARow.Length)
+            return ResultCode.Corrupt;
+        cur.ARow.AsSpan((int)offset, (int)length).CopyTo(destination);
+        return ResultCode.OK;
+    }
+
     private static bool TryReadTextColumnPrefixMatch(
         VdbeCursor cur,
         int column,
@@ -314,7 +329,7 @@ internal sealed partial class VdbeExecutor
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
-        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+        if (ReadPayloadPrefix(cur, header, out uint payloadSize, out uint copied) != ResultCode.OK)
             return false;
         if (payloadSize == 0)
             return true;
@@ -405,7 +420,7 @@ internal sealed partial class VdbeExecutor
         try
         {
             if (cur.PBtCursor == null ||
-                cur.PBtCursor.Payload(dataOffset, (uint)prefix.Length, value) != ResultCode.OK)
+                ReadPayload(cur, dataOffset, (uint)prefix.Length, value) != ResultCode.OK)
             {
                 return false;
             }
@@ -435,7 +450,7 @@ internal sealed partial class VdbeExecutor
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
-        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+        if (ReadPayloadPrefix(cur, header, out uint payloadSize, out uint copied) != ResultCode.OK)
             return false;
         if (payloadSize == 0)
         {
@@ -520,7 +535,7 @@ internal sealed partial class VdbeExecutor
 
         try
         {
-            if (cur.PBtCursor.Payload(dataOffset, (uint)len, value) != ResultCode.OK)
+            if (ReadPayload(cur, dataOffset, (uint)len, value) != ResultCode.OK)
                 return false;
             VdbeMem.SerialGet(value, serialType, ref dest);
             return true;
@@ -549,7 +564,7 @@ internal sealed partial class VdbeExecutor
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
-        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+        if (ReadPayloadPrefix(cur, header, out uint payloadSize, out uint copied) != ResultCode.OK)
             return false;
         if (payloadSize == 0)
         {
@@ -616,7 +631,7 @@ internal sealed partial class VdbeExecutor
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
-        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+        if (ReadPayloadPrefix(cur, header, out uint payloadSize, out uint copied) != ResultCode.OK)
             return false;
         if (payloadSize == 0)
         {
@@ -664,7 +679,7 @@ internal sealed partial class VdbeExecutor
             return true;
         }
 
-        if (cur.PBtCursor.TryGetLocalPayload(out var localPayload))
+        if (TryGetCurrentPayload(cur, out var localPayload))
         {
             if (localPayload.IsEmpty)
             {
@@ -689,7 +704,7 @@ internal sealed partial class VdbeExecutor
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
-        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+        if (ReadPayloadPrefix(cur, header, out uint payloadSize, out uint copied) != ResultCode.OK)
             return false;
         if (payloadSize == 0)
         {
@@ -726,7 +741,7 @@ internal sealed partial class VdbeExecutor
 
         if (cur.PBtCursor == null || cur.NullRow || firstColumn < 0 || secondColumn < 0)
             return false;
-        if (!cur.PBtCursor.TryGetLocalPayload(out var payload))
+        if (!TryGetCurrentPayload(cur, out var payload))
             return false;
         return TryReadTwoInt64ColumnsLocalNoCache(
             payload,
@@ -975,7 +990,7 @@ internal sealed partial class VdbeExecutor
         if (cur.PBtCursor == null || cur.NullRow || column < 0)
             return false;
 
-        if (cur.PBtCursor.TryGetLocalPayload(out var localPayload))
+        if (TryGetCurrentPayload(cur, out var localPayload))
         {
             if (localPayload.IsEmpty)
             {
@@ -998,7 +1013,7 @@ internal sealed partial class VdbeExecutor
 
         const int StackSize = 128;
         Span<byte> header = stackalloc byte[StackSize];
-        if (cur.PBtCursor.PayloadPrefix(header, out uint payloadSize, out uint copied) != ResultCode.OK)
+        if (ReadPayloadPrefix(cur, header, out uint payloadSize, out uint copied) != ResultCode.OK)
             return false;
         if (payloadSize == 0)
         {
@@ -1059,7 +1074,7 @@ internal sealed partial class VdbeExecutor
             return TryDecodeInt64Serial(prefix.Slice((int)dataOffset, len), serialType, out value);
 
         Span<byte> stackValue = stackalloc byte[8];
-        if (cur.PBtCursor == null || cur.PBtCursor.Payload(dataOffset, (uint)len, stackValue[..len]) != ResultCode.OK)
+        if (cur.PBtCursor == null || ReadPayload(cur, dataOffset, (uint)len, stackValue[..len]) != ResultCode.OK)
             return false;
 
         return TryDecodeInt64Serial(stackValue[..len], serialType, out value);
@@ -1271,7 +1286,7 @@ internal sealed partial class VdbeExecutor
 
         try
         {
-            if (cur.PBtCursor == null || cur.PBtCursor.Payload(dataOffset, (uint)len, value) != ResultCode.OK)
+            if (cur.PBtCursor == null || ReadPayload(cur, dataOffset, (uint)len, value) != ResultCode.OK)
                 return false;
             VdbeMem.SerialGet(value, serialType, ref dest);
             return true;

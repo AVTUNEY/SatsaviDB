@@ -76,3 +76,8 @@ All reproduced with the Release build unless marked.
 - **Hash join keys.** `HashJoinTable.HashMem` hashes an integral REAL like the equal integer, so `1` and `1.0` meet. An equality whose comparison affinity would convert a key (`TEXT` column = `INTEGER` column) is not used as a hash key (`HashKeyNeedsNoConversion`), so the join falls back to a probe or a nested loop with the ON check. An index probe is used only when the index column serves the comparison affinity (`ExprCompiler.IndexColumnServesComparison`) and its key is converted (`IndexJoinProbe.KeyAffinities`, `CompileIndexProbeKey`). Equalities whose comparison collation is not BINARY are never used as hash keys or index probes.
 - **Plan label vs execution.** `IndexedJoin` labelled for a partial index runs as a nested loop ([core-models.md](core-models.md)).
 - **Unqualified columns in `JoinOrderPlanner`.** `TryGetInnerColumn` requires `expr.TableName == innerAlias`, so ON clauses with unqualified columns are never probe-able and block reordering (performance only).
+- A filtered subquery that no equality connects to another table is not merged into the join
+  (`DerivedTableMerge.IsJoinedByEquality`): its filter would run for every pair of rows.
+- `OptimizeInSubqueries` turns `x IN (SELECT key ...)` and `EXISTS` into a join only when the key can match one row
+  under the comparison used (rowid, or a unique column with the same affinity and BINARY collation on both sides), after
+  `ColumnReferenceQualifier` has qualified every name; `*` is limited to the outer table first.

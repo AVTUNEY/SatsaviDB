@@ -298,18 +298,7 @@ internal static class LogicalPlanBuilder
 
     private static void AddScanUniqueKeys(LogicalPlanNode scan)
     {
-        var pk = scan.Table?.Table.PkColumnIndex ?? -1;
-        if (pk < 0 && scan.Table != null)
-        {
-            for (int i = 0; i < scan.Table.Table.Columns.Count; i++)
-            {
-                if (scan.Table.Table.Columns[i].PrimaryKey)
-                {
-                    pk = i;
-                    break;
-                }
-            }
-        }
+        int pk = scan.Table == null ? -1 : SchemaObjectFactory.RowidAliasColumn(scan.Table.Table);
 
         if (pk < 0)
             return;
@@ -753,18 +742,7 @@ internal static class LogicalProjectionPruner
 
     private static void AddScanUniqueKeys(LogicalPlanNode scan)
     {
-        var pk = scan.Table?.Table.PkColumnIndex ?? -1;
-        if (pk < 0 && scan.Table != null)
-        {
-            for (int i = 0; i < scan.Table.Table.Columns.Count; i++)
-            {
-                if (scan.Table.Table.Columns[i].PrimaryKey)
-                {
-                    pk = i;
-                    break;
-                }
-            }
-        }
+        int pk = scan.Table == null ? -1 : SchemaObjectFactory.RowidAliasColumn(scan.Table.Table);
 
         if (pk < 0)
             return;

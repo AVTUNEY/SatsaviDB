@@ -524,6 +524,7 @@ internal static partial class ExprCompiler
             CompileWithColumnCache(outerExpr, keyReg, ctx, columnRegs);
         else
             CompileProbeKey(outerExpr, keyReg, ctx, innerTable.Columns[innerCol]);
+        ForgetConvertedColumn(outerExpr, keyReg, Affinity.Integer, ctx, columnRegs);
 
         if (expr.Negated)
         {
@@ -594,6 +595,7 @@ internal static partial class ExprCompiler
             CompileWithColumnCache(outerExpr, keyReg, ctx, columnRegs);
         else
             CompileProbeKey(outerExpr, keyReg, ctx, innerTable.Columns[innerCol]);
+        ForgetConvertedColumn(outerExpr, keyReg, Affinity.Integer, ctx, columnRegs);
 
         int notFoundLabel = b.MakeLabel();
         b.AddOp2(Opcode.MustBeInt, keyReg, notFoundLabel);

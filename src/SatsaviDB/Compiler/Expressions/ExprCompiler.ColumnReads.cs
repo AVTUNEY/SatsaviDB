@@ -132,7 +132,7 @@ internal static partial class ExprCompiler
         => string.IsNullOrWhiteSpace(column.TypeName) ||
            SqlIdentifier.Equals(column.TypeName.Trim(), "ANY");
 
-    private static Affinity DeclaredTypeAffinity(string? typeName)
+    internal static Affinity DeclaredTypeAffinity(string? typeName)
     {
         if (string.IsNullOrEmpty(typeName))
             return Affinity.Blob;

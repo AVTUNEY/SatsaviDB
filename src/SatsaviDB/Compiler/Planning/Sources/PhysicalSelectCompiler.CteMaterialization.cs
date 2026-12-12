@@ -47,6 +47,25 @@ internal static partial class PhysicalSelectCompiler
         }
     }
 
+    internal static TableInfo EmitSourceRows(
+        FromItem item, int cursor, List<CteDefinition>? visibleCtes, VdbeBuilder b, DatabaseSchema schema)
+    {
+        FromItem source = item.ShallowCopy();
+        source.Join = JoinType.None;
+        source.JoinOn = null;
+        var reader = new Select
+        {
+            Columns = new List<ResultColumn> { new() { IsStar = true } },
+            From = new List<FromItem> { source },
+        };
+        TableInfo rows = MetadataCompiler.MakeSubSelectTableInfo(
+            item.Alias ?? item.TableName ?? item.FuncName ?? "__source", reader, null, schema, visibleCtes);
+        b.AllocCursor(cursor + 1);
+        b.AddOp2(Opcode.OpenEphemeral, cursor, 0);
+        b.AddOp4Str(Opcode.SubQueryEval, cursor, 0, 0, SqlReading(reader, visibleCtes ?? []));
+        return rows;
+    }
+
     private static string SqlReading(Select body, List<CteDefinition> visibleCtes)
     {
         Select source = body.ShallowCopy();

@@ -75,7 +75,7 @@ internal sealed partial class VdbeExecutor
         ref readonly var queryMem = ref registers[op.P2];
         if ((queryMem.Flags & MemFlags.Str) == 0 || queryMem.Z == null)
         {
-            cursor.FtsMatchRows = new HashSet<long>();
+            cursor.FtsMatchRows = SatsaviDB.Compiler.FtsMatches.None;
             return;
         }
 

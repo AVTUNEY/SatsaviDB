@@ -19,23 +19,6 @@ public sealed partial class SatsaviConnection
             _statementSavepointDepth--;
     }
 
-    internal bool ResolveDeferredForeignKeyViolations()
-    {
-        if (DeferredFkViolations == 0)
-            return true;
-        string sql = SatsaviDB.Compiler.DmlCompiler.ForeignKeyViolationQuery(Schema);
-        bool violated = false;
-        if (sql.Length > 0)
-        {
-            using var check = Prepare(sql);
-            check.Vdbe.NoAutoCommit = true;
-            violated = check.Step() == SatsaviDB.Execution.StepResult.Row;
-        }
-        if (!violated)
-            DeferredFkViolations = 0;
-        return !violated;
-    }
-
     private static string[] CreateStatementSavepointNames(int count)
     {
         var names = new string[count];

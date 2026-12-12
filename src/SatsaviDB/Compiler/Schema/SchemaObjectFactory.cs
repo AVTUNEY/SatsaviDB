@@ -76,6 +76,8 @@ internal static class SchemaObjectFactory
             ValidateStrictColumnTypes(ct);
 
         AssignPrimaryKey(table, ct);
+        if (table.WithoutRowid)
+            table.PrimaryKeyColumns.ForEach(column => table.Columns[column].NotNull = true);
         int alias = RowidAliasColumn(ct, rowidRule);
         if (alias >= 0 && alias < table.Columns.Count)
             table.Columns[alias].IsRowidAlias = true;
@@ -286,16 +288,7 @@ internal static class SchemaObjectFactory
 
     private static TableInfo CreateFtsTable(string tableName, List<string> moduleArguments)
     {
-        var columns = new List<string>(moduleArguments.Count);
-        foreach (string argument in moduleArguments)
-        {
-            if (argument.Contains('='))
-                continue;
-            string column = argument.Trim().Trim('\'', '"');
-            if (column.Length > 0)
-                columns.Add(column);
-        }
-
+        FtsOptions options = FtsOptions.Parse(tableName, moduleArguments, strict: false);
         var table = new TableInfo
         {
             Name = tableName,
@@ -303,9 +296,15 @@ internal static class SchemaObjectFactory
             ContentTable = tableName + FtsContentSuffix,
         };
         table.Columns.Add(new ColumnInfo { Name = tableName, TypeName = "TEXT" });
-        foreach (string column in columns)
-            table.Columns.Add(new ColumnInfo { Name = column, TypeName = "TEXT", Index = table.Columns.Count });
-        table.FtsIndex = new FtsIndex { ContentColumns = columns, ContentTable = table.ContentTable };
+        foreach (string column in options.Columns)
+            table.Columns.Add(new ColumnInfo { Name = column, Index = table.Columns.Count });
+        table.FtsIndex = new FtsIndex
+        {
+            ContentColumns = options.Columns,
+            UnindexedColumns = options.UnindexedColumns,
+            Tokenizer = options.Tokenizer,
+            ContentTable = table.ContentTable,
+        };
         return table;
     }
 
