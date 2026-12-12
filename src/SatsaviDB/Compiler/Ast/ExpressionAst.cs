@@ -20,6 +20,7 @@ internal enum ExprKind
     Variable,
     Rowid,
     Raise,
+    Row,
 }
 
 internal class Expr
@@ -46,6 +47,34 @@ internal class Expr
     public string? Alias;
     public bool DoubleQuoted;
     public Execution.Affinity ComparisonAffinity;
+
+    internal Expr ShallowCopy() => (Expr)MemberwiseClone();
+
+    internal void ReplaceWith(Expr source)
+    {
+        Kind = source.Kind;
+        Name = source.Name;
+        TableName = source.TableName;
+        SchemaName = source.SchemaName;
+        IntVal = source.IntVal;
+        FloatVal = source.FloatVal;
+        StrVal = source.StrVal;
+        Args = source.Args;
+        SubSelect = source.SubSelect;
+        CastType = source.CastType;
+        Negated = source.Negated;
+        Distinct = source.Distinct;
+        Collation = source.Collation;
+        VarNumber = source.VarNumber;
+        VarName = source.VarName;
+        Over = source.Over;
+        Filter = source.Filter;
+        RaiseHow = source.RaiseHow;
+        LeftExpr = source.LeftExpr;
+        Alias = source.Alias;
+        DoubleQuoted = source.DoubleQuoted;
+        ComparisonAffinity = source.ComparisonAffinity;
+    }
 }
 
 internal sealed class FunctionCallExpr : Expr

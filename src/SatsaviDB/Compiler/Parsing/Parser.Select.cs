@@ -41,9 +41,13 @@ internal sealed partial class Parser
         return sel;
     }
 
-    private Select ParseCompoundSelect()
+    private bool AtSelectStart()
+        => _tok.Check(TokenType.Select) || _tok.Check(TokenType.With) ||
+           (_tok.Check(TokenType.Values) && _tok.LookAhead(1)?.Type == TokenType.LParen);
+
+    private Select ParseCompoundSelect(Select? first = null)
     {
-        var sel = ParseSimpleSelect();
+        var sel = first ?? ParseSimpleSelect();
         int termCount = 1;
 
         while (true)
@@ -89,17 +93,7 @@ internal sealed partial class Parser
         if (_tok.Check(TokenType.Values))
         {
             _tok.Next();
-            sel.Columns = new List<ResultColumn>(8);
-            sel.From = new List<FromItem>(2);
-
-            _tok.Expect(TokenType.LParen);
-            var vals = new List<Expr>(8);
-            do { vals.Add(ParseExpr()); } while (_tok.TryConsume(TokenType.Comma));
-            CheckColumnCount(vals.Count);
-            _tok.Expect(TokenType.RParen);
-            for (int i = 0; i < vals.Count; i++)
-                sel.Columns.Add(new ResultColumn { Expression = vals[i] });
-            return sel;
+            return SelectFromValues(ParseValuesRows());
         }
 
         _tok.Expect(TokenType.Select);
@@ -171,6 +165,37 @@ internal sealed partial class Parser
         ParseWindowDefinitions(sel);
 
         return sel;
+    }
+
+    private List<List<Expr>> ParseValuesRows()
+    {
+        var rows = new List<List<Expr>>();
+        do
+        {
+            int start = _tok.Expect(TokenType.LParen).Pos;
+            List<Expr> row = ParseExprList();
+            CheckColumnCount(row.Count);
+            _tok.Expect(TokenType.RParen);
+            if (rows.Count > 0 && rows[0].Count != row.Count)
+                throw new SatsaviParseException("all VALUES must have the same number of terms", start);
+            rows.Add(row);
+        } while (_tok.TryConsume(TokenType.Comma));
+        return rows;
+    }
+
+    private static Select SelectFromValues(List<List<Expr>> rows)
+    {
+        var select = new Select();
+        if (rows.Count > 1)
+        {
+            select.Columns.Add(new ResultColumn { IsStar = true });
+            select.From.Add(new FromItem { ValuesList = rows });
+            return select;
+        }
+
+        for (int i = 0; i < rows[0].Count; i++)
+            select.Columns.Add(new ResultColumn { Expression = rows[0][i], Alias = $"column{i + 1}" });
+        return select;
     }
 
     private (Expr Limit, Expr? Offset) ParseLimitAndOffset()
@@ -290,17 +315,13 @@ internal sealed partial class Parser
 
         if (_tok.TryConsume(TokenType.LParen))
         {
-            if (_tok.Check(TokenType.Values))
+            if (_tok.TryConsume(TokenType.Values))
             {
-
-                _tok.Next();
-                item.ValuesList = new List<List<Expr>>(10);
-                do
-                {
-                    _tok.Expect(TokenType.LParen);
-                    item.ValuesList.Add(ParseExprList());
-                    _tok.Expect(TokenType.RParen);
-                } while (_tok.TryConsume(TokenType.Comma));
+                List<List<Expr>> rows = ParseValuesRows();
+                if (_tok.Check(TokenType.RParen))
+                    item.ValuesList = rows;
+                else
+                    item.SubSelect = ParseCompoundSelect(SelectFromValues(rows));
                 _tok.Expect(TokenType.RParen);
             }
             else
@@ -309,16 +330,9 @@ internal sealed partial class Parser
                 _tok.Expect(TokenType.RParen);
             }
         }
-        else if (_tok.Check(TokenType.Values))
+        else if (_tok.TryConsume(TokenType.Values))
         {
-            _tok.Next();
-            item.ValuesList = new List<List<Expr>>(10);
-            do
-            {
-                _tok.Expect(TokenType.LParen);
-                item.ValuesList.Add(ParseExprList());
-                _tok.Expect(TokenType.RParen);
-            } while (_tok.TryConsume(TokenType.Comma));
+            item.ValuesList = ParseValuesRows();
         }
         else
         {

@@ -116,6 +116,12 @@ internal sealed partial class Parser
                 CheckColumnCount(stmt.Values[^1].Count);
                 _tok.Expect(TokenType.RParen);
             } while (_tok.TryConsume(TokenType.Comma));
+
+            if (IsCompoundKeyword(_tok.Peek().Type))
+            {
+                stmt.SelectSource = ParseCompoundSelect(SelectFromValues(stmt.Values));
+                stmt.Values = null;
+            }
         }
 
         if (_tok.Check(TokenType.On))
