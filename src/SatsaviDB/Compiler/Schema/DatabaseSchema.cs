@@ -14,7 +14,6 @@ internal class DatabaseSchema
     private readonly Dictionary<string, List<TriggerInfo>> _triggersByTable =
         new(StringComparer.OrdinalIgnoreCase);
     private IndexKeyOrder _mainIndexKeyOrder = IndexKeyOrder.Legacy;
-    private Dictionary<string, IndexKeyOrder>? _attachedIndexKeyOrders;
 
     public int SchemaVersion { get; private set; }
     public bool ForeignKeysEnabled { get; set; }
@@ -37,6 +36,7 @@ internal class DatabaseSchema
         public string MainFile = "";
         public readonly List<string> Names = new();
         public readonly List<string> Files = new();
+        public Dictionary<string, IndexKeyOrder>? IndexKeyOrders;
     }
 
     private DatabaseList? _databases;
@@ -225,7 +225,7 @@ internal class DatabaseSchema
     {
         if (IsMainSchema(schema))
             return _mainIndexKeyOrder;
-        return _attachedIndexKeyOrders != null && _attachedIndexKeyOrders.TryGetValue(schema!, out var order)
+        return _databases?.IndexKeyOrders != null && _databases.IndexKeyOrders.TryGetValue(schema!, out var order)
             ? order
             : IndexKeyOrder.Legacy;
     }
@@ -237,7 +237,8 @@ internal class DatabaseSchema
             _mainIndexKeyOrder = order;
             return;
         }
-        (_attachedIndexKeyOrders ??= new Dictionary<string, IndexKeyOrder>(StringComparer.OrdinalIgnoreCase))[schema!] = order;
+        var databases = _databases ??= new DatabaseList();
+        (databases.IndexKeyOrders ??= new Dictionary<string, IndexKeyOrder>(StringComparer.OrdinalIgnoreCase))[schema!] = order;
     }
 
     public void AddIndex(IndexInfo idx)
