@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Storage;
 
 namespace SatsaviDB.Compiler;
 
@@ -25,6 +26,8 @@ internal static class CatalogWriter
         else
             b.AddOp2(Opcode.Integer, 0, baseReg + 3);
         b.AddOp4Str(Opcode.String8, 0, baseReg + 4, 0, sql);
+        if (RequiresTriggerAndVirtualTableFormat(type, sql))
+            EmitMinimumFileFormat(b, FileFormatVersion.TriggersAndVirtualTables);
         b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, masterTag);
         b.AddOp3(Opcode.NewRowid, cursor, rowidReg, 0);
         b.AddOp3(Opcode.MakeRecord, baseReg, 5, recordReg);
@@ -86,6 +89,22 @@ internal static class CatalogWriter
         b.AddOp3(Opcode.ReadCookie, 0, cookie, 1);
         b.AddOp2(Opcode.AddImm, cookie, 1);
         b.AddOp3(Opcode.SetCookie, 0, cookie, 1);
+    }
+
+    private static bool RequiresTriggerAndVirtualTableFormat(string type, string sql)
+        => string.Equals(type, "trigger", StringComparison.OrdinalIgnoreCase) ||
+            sql.StartsWith("CREATE VIRTUAL TABLE", StringComparison.OrdinalIgnoreCase);
+
+    private static void EmitMinimumFileFormat(VdbeBuilder b, int minimumFormat)
+    {
+        int current = b.AllocReg(2);
+        int required = current + 1;
+        int done = b.MakeLabel();
+        b.AddOp3(Opcode.ReadCookie, 0, current, BTreeConstants.FileFormat);
+        b.AddOp2(Opcode.Integer, minimumFormat, required);
+        b.AddOp3(Opcode.Ge, current, done, required);
+        b.AddOp3(Opcode.SetCookie, 0, required, BTreeConstants.FileFormat);
+        b.ResolveLabel(done);
     }
 
     internal static string NameOf(TableInfo table) => table.CatalogName ?? table.Name;

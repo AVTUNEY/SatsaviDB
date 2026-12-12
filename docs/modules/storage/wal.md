@@ -71,10 +71,20 @@ Byte layouts of the WAL header, frames and `-shm` are in
   after registering; if the generation or salts changed or the committed frame
   moved past the snapshot (`Wal.PublishedStateMovedPastSnapshot`), it drops the
   slot, refreshes, and registers again (at most 100 retries, then `Busy`).
-  `BTree.BeginTrans` then discards the page cache
-  (`ConsumeWalSnapshotMovedDuringLock`). Same idea as SQLite's
-  `walTryBeginRead` header re-check
+  The B-tree then discards the page cache (`ConsumeSnapshotMovedDuringLock`).
+  Same idea as SQLite's `walTryBeginRead` header re-check
   ([ADR-0004](../../adr/0004-storage-ordering-fixes.md)).
+- **W10. A statement compiles against the snapshot it executes on.**
+  `BTree.AcquireStatementSnapshot` registers the reader slot (W9 re-take
+  included) before `SatsaviConnection.SynchronizeWithWalSnapshot` compares
+  the snapshot and reloads a changed schema, and the slot is kept until the
+  statement's read transaction ends, so the `Transaction` opcode finds the
+  pager already in the reader state and cannot move the snapshot. A schema
+  reload ends its own read transactions, so the connection re-acquires and
+  re-checks until the snapshot is unchanged (at most 100 rounds, then
+  `Busy`). An idle registered slot left by a statement that never began a
+  transaction is released before the next acquisition
+  (`BTree.ReleaseIdleWalReader`). Tests: `WalSnapshotRetakeSchemaTests`.
 - **W8. Torn `-shm` headers are detected.** Two header copies, written with a
   zeroed-checksum-first protocol (`PublishChecksummedBlock`) and read only if
   the checksum is stable and valid (`CopyStableChecksummedBlock`).
@@ -206,9 +216,6 @@ more for writer/process coordination.
   `-shm` and lock files, and `FaultInjectingVfs`'s `FaultFileRole.WalIndex` can
   never match. A staged design is in
   [ADR-0004](../../adr/0004-storage-ordering-fixes.md) (W1c.6).
-- A WAL reader whose snapshot was re-taken during registration (W9) runs a
-  statement compiled against the schema it saw before; nothing re-checks the
-  schema cookie at the `Transaction` opcode.
 - Frame checksums are not chained, and the WAL header checksum is not verified
   on recovery (`RecoverFromExistingWal` checks magic and page size only).
 - Passive mode resets and truncates the WAL when no reader is registered,

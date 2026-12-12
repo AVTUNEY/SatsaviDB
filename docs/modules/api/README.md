@@ -16,8 +16,7 @@ internal namespace `SatsaviDB.Types` (storage helper types such as `LogEst`,
 (`SqlCompilationPipeline`, `Parser`, `SqlStatementCompiler`), execution
 (`SatsaviStatement`, `Vdbe`, `StatementPool`), storage (`BTree`, `Pager`,
 `DatabaseEnvironment`, `Wal`) and infrastructure caches. Used by applications,
-`src/SatsaviDB.Console`, `src/SatsaviDB.Desktop` (which also uses internals via
-`InternalsVisibleTo` in `src/SatsaviDB/Properties/AssemblyInfo.cs`), samples,
+`src/SatsaviDB.Console`, `src/SatsaviDB.Desktop` (public API only), samples,
 tests and benchmarks.
 
 ## Invariants

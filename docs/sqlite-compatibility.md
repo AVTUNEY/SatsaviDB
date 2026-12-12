@@ -8,7 +8,7 @@ human approval.
 
 | ID | Behavior | SatsaviDB | SQLite | Pinned by | Approved |
 |---|---|---|---|---|---|
-| C1 | File format | Own header `SatsaviDB v1.0`, schema format 4, catalog table `satsavi_master`, stats table `satsavi_stat1` | `SQLite format 3`, `sqlite_master`, `sqlite_stat1` | `FileFormatCompatibilityTests` | yes (`docs/file-format-policy.md`) |
+| C1 | File format | Own header `SatsaviDB v1.0`, schema format 4, or 5 once trigger/virtual-table rows exist (ADR-0016), catalog table `satsavi_master`, stats table `satsavi_stat1` | `SQLite format 3`, `sqlite_master`, `sqlite_stat1` | `FileFormatCompatibilityTests` | yes (`docs/file-format-policy.md`) |
 
 ## Known gaps (not yet supported or not yet matching)
 

@@ -1,11 +1,13 @@
 using System;
 using System.IO;
 using SatsaviDB;
+using SatsaviDB.IO;
 using SatsaviDB.Storage;
 using Xunit;
 
 namespace SatsaviDB.Tests;
 
+[Collection("VFS fault serialization")]
 public sealed class WalReaderCheckpointRaceTests : IDisposable
 {
     private readonly string _tempDir;
@@ -36,17 +38,22 @@ public sealed class WalReaderCheckpointRaceTests : IDisposable
         uint rootPage = uint.Parse(DbHelper.Scalar(writer,
             "SELECT rootpage FROM satsavi_master WHERE name = 't'")!);
 
-        using SatsaviConnection reader = DbHelper.OpenFile(_path);
+        SharedLockHookVfs vfs = new(new DefaultVfs());
+        using SatsaviConnection reader = OpenWith(vfs);
         reader.WalAutoCheckpoint = 0;
         Assert.Equal("1", DbHelper.Scalar(reader, "SELECT count(*) FROM small"));
         BTree readerTree = reader.Btree!;
         readerTree.ReleaseIdleReadSnapshot();
 
+        bool checkpointBusy = true;
+        vfs.ArmOnce(() =>
+        {
+            checkpointBusy = writer.Checkpoint(SatsaviCheckpointMode.Truncate).Busy;
+            InsertRows(writer, 1001, 200);
+        });
         Assert.Equal(ResultCode.OK, readerTree.AcquireStatementSnapshot());
-
-        SatsaviCheckpointResult checkpoint = writer.Checkpoint(SatsaviCheckpointMode.Truncate);
-        Assert.False(checkpoint.Busy);
-        InsertRows(writer, 1001, 200);
+        Assert.True(vfs.Fired);
+        Assert.False(checkpointBusy);
 
         Assert.Equal(ResultCode.OK, readerTree.BeginTrans(0, out _));
         try
@@ -62,6 +69,19 @@ public sealed class WalReaderCheckpointRaceTests : IDisposable
 
         Assert.Equal("400", DbHelper.Scalar(reader, "SELECT count(*) FROM t"));
         Assert.Equal("ok", DbHelper.Scalar(reader, "PRAGMA integrity_check"));
+    }
+
+    private SatsaviConnection OpenWith(SharedLockHookVfs vfs)
+    {
+        SatsaviConnection.VirtualFileSystemFactory = _ => vfs;
+        try
+        {
+            return DbHelper.OpenFile(_path);
+        }
+        finally
+        {
+            SatsaviConnection.VirtualFileSystemFactory = null;
+        }
     }
 
     private static void InsertRows(SatsaviConnection connection, int start, int count)

@@ -256,9 +256,9 @@ internal static class InternalColumnNames
 
 internal static class FileFormatVersion
 {
-    public const int LegacyMax = 4;
-    public const int Current = 4;
-    public const int WithoutRowid = 4;
+    public const int Baseline = 4;
+    public const int TriggersAndVirtualTables = 5;
+    public const int Current = TriggersAndVirtualTables;
 }
 
 internal static class PageType

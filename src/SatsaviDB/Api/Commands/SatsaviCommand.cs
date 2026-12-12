@@ -309,12 +309,10 @@ public sealed class SatsaviCommand : IDisposable
 
         if (HasParameters)
             throw new InvalidOperationException("Parameters are not supported for multi-statement ExecuteNonQuery scripts.");
-        RefreshSnapshot(Connection!);
 
-        bool invalidatePlanCaches = false;
-        bool invalidateResultCaches = false;
         foreach (var ast in statements)
         {
+            RefreshSnapshot(Connection!);
             using var stmt = SqlStatementCompiler.Compile(
                 ast,
                 Connection!.Schema,
@@ -335,11 +333,10 @@ public sealed class SatsaviCommand : IDisposable
 
             totalChanges += (int)changes;
             StatementTraits traits = StatementClassifier.ClassifyStatement(ast);
-            invalidatePlanCaches |= (traits & StatementTraits.PlanAffecting) != 0;
-            invalidateResultCaches |= (traits & (StatementTraits.PlanAffecting | StatementTraits.DataWrite)) != 0;
+            InvalidateCachesAfterExecution(
+                (traits & StatementTraits.PlanAffecting) != 0,
+                (traits & (StatementTraits.PlanAffecting | StatementTraits.DataWrite)) != 0);
         }
-
-        InvalidateCachesAfterExecution(invalidatePlanCaches, invalidateResultCaches);
 
         return true;
     }
@@ -451,17 +448,10 @@ public sealed class SatsaviCommand : IDisposable
             return;
 
         if (dataAffecting)
-        {
-            var connection = executionConnection ?? Connection;
-            connection?.NoteDataChange();
-            connection?.InvalidateFtsCaches();
-        }
+            (executionConnection ?? Connection)?.InvalidateFtsCaches();
 
         if (planAffecting)
         {
-            // The compiler has already applied this connection's DDL to its
-            // in-memory schema. Mark the committed cookie as observed so the
-            // next statement does not discard and reload that same schema.
             var connection = executionConnection ?? Connection;
             connection?.ObserveOwnSchemaCookie();
             connection?.ClearQueryPlanCache();

@@ -37,13 +37,15 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0012](0012-rollback-mode-change-detection.md) | Rollback-mode change detection through the header change counter | accepted |
 | [0013](0013-writer-role-release-and-journal-durability.md) | Writer role release per statement; rollback-journal durability fixes | accepted |
 | [0014](0014-foreign-keys.md) | Foreign key enforcement follows SQLite (off by default, actions, deferred keys) | accepted |
+| [0016](0016-schema-format-5-for-trigger-and-virtual-table-rows.md) | Schema format 5 for trigger and virtual-table catalog rows | accepted |
+| [0017](0017-temp-schema-design.md) | TEMP schema: design and blocking issues | proposed (blocked) |
 | [0018](0018-statement-level-rollback.md) | Statement-level rollback of a failed statement | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 
 | Topic | Current source |
 |---|---|
-| File format v1, schema format 4, immutable fixtures, copy-based migration | `docs/file-format-policy.md` |
+| File format v1, immutable fixtures, copy-based migration (schema format 5: ADR-0016) | `docs/file-format-policy.md` |
 | Supported production profile, release gates, power-loss evidence rule | `docs/production-hardening.md` |
 | Writer cache 8,000 pages for scale ingest, 2,000-page default, 500-page readers | `docs/perf/scale-optimization/` (OPT-03, OPT-05) |
 | Conservative full B-tree cache refresh on externally published WAL snapshots | `docs/perf/scale-optimization/` (execution summary) |

@@ -8,9 +8,16 @@ empty means `database.satsavi`) then `OpenStorage` (VFS choice: factory, else
 `CountingVfs(new DefaultVfs())`, or `MemoryVfs.Instance` for `:memory:`;
 registers it as default in `VfsRegistry`) then `BTree.Open`, cache size,
 `DatabaseEnvironment.Acquire` (file DBs; keyed by full path), group-commit
-callback, busy timeout, `ValidateAndInitializeStorage` (initial empty
-transaction for new files), read schema cookie, `LoadSchema`,
-`LoadPersistedStatistics`, optional `PRAGMA integrity_check`. Any
+callback, busy timeout, `ValidateAndInitializeStorage` (SHARED lock and
+header check; an empty file is initialized by one empty write transaction
+taken under the writer gate after the SHARED lock is dropped, and re-checked
+there, so concurrent openers queue instead of deadlocking), read schema cookie,
+`LoadSchemaAndStatistics`, optional `PRAGMA integrity_check`.
+`LoadSchemaAndStatistics` sets `_loadingSchema`, so the internal commands it
+runs acquire a snapshot without synchronizing the schema; otherwise another
+connection's DDL seen by one of them reloaded the schema inside the load and
+the outer load then failed with "duplicate table" (`ConcurrentOpenTests`,
+`WalSnapshotRetakeSchemaTests.DdlCommittedWhileOpenLoadsSchema_*`). Any
 non-critical failure runs `CleanupFailedOpen`; non-`SatsaviException`s are
 wrapped as `ResultCode.IoErr` with `Operation = "open"`.
 
@@ -24,12 +31,17 @@ after this connection's own DDL, schema reloads and maintenance ops);
 first tries three shortcuts: TCL (`TryExecuteTclDirectNonQuery`),
 `PRAGMA cache_size` (`TryExecutePragmaDirectNonQuery`) and multi-statement
 scripts (`TryExecuteScriptNonQuery`). After success,
-`InvalidateCachesAfterExecution` bumps the data version, clears FTS and result
-caches, and on DDL clears plan caches and records the own schema cookie.
+`InvalidateCachesAfterExecution` clears FTS caches after data writes, and after
+DDL records the own schema cookie (`ObserveOwnSchemaCookie`; the compiler has
+already applied the DDL to the in-memory schema, so the next statement must not
+discard and reload it) and clears plan caches.
 
 **Dispose** (`Dispose`): JSON document cache, `Close` (disposes the active
 transaction, i.e. rolls back; releases writer ownership; closes the B-tree;
-releases the environment), plan cache. Cleanup failures are reported as
+releases the environment), plan cache. Closing is best-effort: an explicit
+`Rollback()` reports failures to the caller, while transaction disposal inside
+`Close` records and suppresses them so the remaining handles and process locks
+are still released. Cleanup failures are reported as
 `SatsaviDiagnosticKind.CleanupFailed`, never thrown.
 
 ### Statement classification
@@ -106,8 +118,11 @@ row fails the open with `Corrupt`. Unknown row types are ignored
 - `AcquireWriterGate`: only a `Busy` from `AcquireCrossProcessWriter` becomes
   "another process owns this database's writer role"; the WAL hard-limit
   `Busy` from `ApplyWalBackpressure` propagates unchanged.
-- Scripts (`TryExecuteScriptNonQuery`) refresh the read snapshot first and
-  rethrow each statement's `ErrorCode`/`ExtendedErrorCode`.
+- Scripts (`TryExecuteScriptNonQuery`) refresh the read snapshot before compiling
+  each statement and invalidate caches after each one, exactly like a standalone
+  command, so a later statement sees another connection's DDL committed in
+  between (`ScriptSnapshotRefreshTests`); they rethrow each statement's
+  `ErrorCode`/`ExtendedErrorCode`.
 - SQL `BEGIN`/`COMMIT`/`ROLLBACK` (`TryExecuteTclDirectNonQuery`) map the API's
   `InvalidOperationException` to SQLite's message with `ResultCode.Error` and
   keep it as `InnerException`.
